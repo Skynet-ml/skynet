@@ -42,7 +42,7 @@ function OptionLine({
   return (
     <span className="flex w-full min-w-0 items-center gap-2">
       {icon}
-      <span className="min-w-0 flex-1 truncate text-start" dir="auto">
+      <span className="min-w-0 flex-1 truncate text-start rtl:text-right" dir="auto">
         {name}
       </span>
       {state && <span className="shrink-0 text-xs font-normal text-muted-foreground">{state}</span>}

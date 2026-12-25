@@ -57,7 +57,7 @@ export function FilePreviewBody({ preview }: { preview: FilePreview }) {
         preview.tables.map((table, i) => (
           <section key={i} className="flex flex-col gap-1.5">
             {table.name && (
-              <h3 className="text-xs font-medium text-muted-foreground">{table.name}</h3>
+              <h3 className="text-xs! font-medium! text-muted-foreground">{table.name}</h3>
             )}
             <PreviewTableView rows={table.rows} />
           </section>

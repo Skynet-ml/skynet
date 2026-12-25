@@ -69,6 +69,8 @@
   "submit.v2.optimizer.budget.no_run_limit_uncapped": "لا حد لعدد التشغيلات ولا حد للإنفاق. يستمر التشغيل حتى ينتهي أو توقفه.",
   "submit.v2.optimizer.budget.no_limit": "بلا حد",
   "submit.v2.optimizer.budget.min_runs.guided": "اسمح بـ {p1} محاولات على الأقل.",
+  "submit.v2.optimizer.budget.min_runs_cases": "يحتاج Best-of-N إلى {p1} تشغيلات للمُقيِّم على الأقل: تشغيل واحد لكل حالة تدريب.",
+  "submit.v2.optimizer.budget.min_runs_cases.guided": "اسمح بـ {p1} محاولات على الأقل: محاولة واحدة لكل مثال تدريب.",
   "submit.v2.optimizer.budget.title": "الميزانية",
   "submit.v2.optimizer.budget.question": "كم يمكنه أن ينفق؟",
   "submit.v2.optimizer.issue.choice": "المُحسِّن المختار لا يناسب المهمة والمُدخلات الحالية. اختر غيره.",

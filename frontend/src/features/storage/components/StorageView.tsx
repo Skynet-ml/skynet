@@ -126,7 +126,7 @@ export function StorageView() {
       </section>
 
       <section className="mt-10">
-        <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
+        <h2 className="flex items-center gap-2 text-sm! font-semibold! text-foreground">
           <Database className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           {msg("storage.breakdown.title")}
         </h2>

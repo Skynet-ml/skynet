@@ -69,6 +69,8 @@
   "submit.v2.optimizer.budget.no_run_limit_uncapped": "रन की कोई सीमा नहीं और खर्च की कोई सीमा नहीं। रन तब तक चलता है जब तक वह पूरा न हो जाए या आप उसे रोक न दें।",
   "submit.v2.optimizer.budget.no_limit": "कोई सीमा नहीं",
   "submit.v2.optimizer.budget.min_runs.guided": "कम से कम {p1} प्रयासों की अनुमति दें।",
+  "submit.v2.optimizer.budget.min_runs_cases": "Best-of-N को कम से कम {p1} स्कोरर रन चाहिए: हर प्रशिक्षण केस के लिए एक।",
+  "submit.v2.optimizer.budget.min_runs_cases.guided": "कम से कम {p1} प्रयासों की अनुमति दें: हर प्रशिक्षण उदाहरण के लिए एक।",
   "submit.v2.optimizer.budget.title": "बजट",
   "submit.v2.optimizer.budget.question": "यह कितना खर्च कर सकता है?",
   "submit.v2.optimizer.issue.choice": "चुना गया ऑप्टिमाइज़र मौजूदा टास्क और इनपुट के अनुकूल नहीं है। कोई और चुनें।",

@@ -69,6 +69,8 @@
   "submit.v2.optimizer.budget.no_run_limit_uncapped": "Sin límite de ejecuciones ni límite de gasto. La ejecución continúa hasta que termina o la detienes.",
   "submit.v2.optimizer.budget.no_limit": "Sin límite",
   "submit.v2.optimizer.budget.min_runs.guided": "Permite al menos {p1} intentos.",
+  "submit.v2.optimizer.budget.min_runs_cases": "Best-of-N necesita al menos {p1} ejecuciones del puntuador: una por cada caso de entrenamiento.",
+  "submit.v2.optimizer.budget.min_runs_cases.guided": "Permite al menos {p1} intentos: uno por cada ejemplo de entrenamiento.",
   "submit.v2.optimizer.budget.title": "Presupuesto",
   "submit.v2.optimizer.budget.question": "¿Cuánto puede gastar?",
   "submit.v2.optimizer.issue.choice": "El optimizador elegido no encaja con la tarea y las entradas actuales. Elige otro.",

@@ -69,6 +69,8 @@
   "submit.v2.optimizer.budget.no_run_limit_uncapped": "Çalıştırma sınırı ve harcama sınırı yok. Çalıştırma, bitene veya siz durdurana kadar sürer.",
   "submit.v2.optimizer.budget.no_limit": "Sınır yok",
   "submit.v2.optimizer.budget.min_runs.guided": "En az {p1} denemeye izin verin.",
+  "submit.v2.optimizer.budget.min_runs_cases": "Best-of-N en az {p1} puanlayıcı çalıştırması gerektirir: her eğitim örneği için bir tane.",
+  "submit.v2.optimizer.budget.min_runs_cases.guided": "En az {p1} denemeye izin verin: her eğitim örneği için bir tane.",
   "submit.v2.optimizer.budget.title": "Bütçe",
   "submit.v2.optimizer.budget.question": "Ne kadar harcayabilir?",
   "submit.v2.optimizer.issue.choice": "Seçilen optimize edici mevcut görev ve girdilere uymuyor. Başka birini seçin.",

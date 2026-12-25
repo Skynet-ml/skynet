@@ -236,7 +236,7 @@ function AccountRow({
           />
         ) : (
           <div className="min-w-0 flex-1">
-            <p className="truncate text-sm" dir="auto" title={name}>
+            <p className="truncate text-sm rtl:text-right" dir="auto" title={name}>
               {name}
             </p>
             {/* The line keeps its height while the CLI is asked, so the list does not jump. */}

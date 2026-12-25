@@ -69,6 +69,8 @@
   "submit.v2.optimizer.budget.no_run_limit_uncapped": "Без лимита запусков и лимита расходов. Запуск продолжается, пока не завершится или пока вы его не остановите.",
   "submit.v2.optimizer.budget.no_limit": "Без лимита",
   "submit.v2.optimizer.budget.min_runs.guided": "Разрешите не меньше {p1} попыток.",
+  "submit.v2.optimizer.budget.min_runs_cases": "Best-of-N нужно не меньше {p1} запусков оценщика: по одному на каждый обучающий пример.",
+  "submit.v2.optimizer.budget.min_runs_cases.guided": "Разрешите не меньше {p1} попыток: по одной на каждый обучающий пример.",
   "submit.v2.optimizer.budget.title": "Бюджет",
   "submit.v2.optimizer.budget.question": "Сколько можно потратить?",
   "submit.v2.optimizer.issue.choice": "Выбранный оптимизатор не подходит для текущей задачи и входных данных. Выберите другой.",

@@ -69,6 +69,8 @@
   "submit.v2.optimizer.budget.no_run_limit_uncapped": "実行回数の上限も支出上限もありません。実行は完了するか停止するまで続きます。",
   "submit.v2.optimizer.budget.no_limit": "上限なし",
   "submit.v2.optimizer.budget.min_runs.guided": "少なくとも {p1} 回の試行を許可してください。",
+  "submit.v2.optimizer.budget.min_runs_cases": "Best-of-N には少なくとも {p1} 回のスコアラー実行が必要です。学習ケース 1 件につき 1 回です。",
+  "submit.v2.optimizer.budget.min_runs_cases.guided": "少なくとも {p1} 回の試行を許可してください。学習用の例 1 件につき 1 回です。",
   "submit.v2.optimizer.budget.title": "予算",
   "submit.v2.optimizer.budget.question": "いくらまで使えますか？",
   "submit.v2.optimizer.issue.choice": "選んだオプティマイザーは現在のタスクと入力に合いません。別のものを選んでください。",

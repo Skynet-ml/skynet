@@ -69,6 +69,8 @@
   "submit.v2.optimizer.budget.no_run_limit_uncapped": "Kein Lauflimit und kein Ausgabenlimit. Der Lauf läuft weiter, bis er fertig ist oder gestoppt wird.",
   "submit.v2.optimizer.budget.no_limit": "Kein Limit",
   "submit.v2.optimizer.budget.min_runs.guided": "Erlauben Sie mindestens {p1} Versuche.",
+  "submit.v2.optimizer.budget.min_runs_cases": "Best-of-N braucht mindestens {p1} Bewertungsläufe: einen für jeden Trainingsfall.",
+  "submit.v2.optimizer.budget.min_runs_cases.guided": "Erlauben Sie mindestens {p1} Versuche: einen für jedes Trainingsbeispiel.",
   "submit.v2.optimizer.budget.title": "Budget",
   "submit.v2.optimizer.budget.question": "Wie viel darf es ausgeben?",
   "submit.v2.optimizer.issue.choice": "Der gewählte Optimierer passt nicht zur aktuellen Aufgabe und den Eingaben. Wählen Sie einen anderen.",

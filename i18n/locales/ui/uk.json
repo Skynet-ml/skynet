@@ -69,6 +69,8 @@
   "submit.v2.optimizer.budget.no_run_limit_uncapped": "Без ліміту запусків і ліміту витрат. Запуск триває, доки не завершиться або доки ви його не зупините.",
   "submit.v2.optimizer.budget.no_limit": "Без ліміту",
   "submit.v2.optimizer.budget.min_runs.guided": "Дозвольте щонайменше {p1} спроб.",
+  "submit.v2.optimizer.budget.min_runs_cases": "Best-of-N потрібно щонайменше {p1} запусків оцінювача: по одному на кожен навчальний приклад.",
+  "submit.v2.optimizer.budget.min_runs_cases.guided": "Дозвольте щонайменше {p1} спроб: по одній на кожен навчальний приклад.",
   "submit.v2.optimizer.budget.title": "Бюджет",
   "submit.v2.optimizer.budget.question": "Скільки можна витратити?",
   "submit.v2.optimizer.issue.choice": "Вибраний оптимізатор не підходить для поточного завдання та вхідних даних. Виберіть інший.",

@@ -1963,8 +1963,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     // The backend's name for the account of a CLI with one account.
     cliAccount ? (cliAccount.current?.id ?? null) : "first",
     shownWorkspace?.provider === "local" ? shownWorkspace.path : null,
-    // The model list reloads after an update too, and can bring the commands of its CLI.
-    React.useMemo(() => ({ activeBusy, models: localMenu.models }), [activeBusy, localMenu.models]),
+    activeBusy,
+    localMenu.models,
   );
   // T3 shows a subagent's Stop only where a stop can reach it. The server marks each such
   // subagent when it registers the stop, so a CLI or chat that cannot stop it shows no Stop.

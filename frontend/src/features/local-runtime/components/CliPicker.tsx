@@ -54,7 +54,7 @@ export function CliPicker({
           <SelectItem key={option.id} value={option.id} className={FILL}>
             <span className="flex w-full min-w-0 items-center gap-2">
               {option.logo}
-              <span className="min-w-0 flex-1 truncate text-start" dir="auto">
+              <span className="min-w-0 flex-1 truncate text-start rtl:text-right" dir="auto">
                 {option.name}
               </span>
               {option.state && (
