@@ -104,7 +104,9 @@ function useSavedDraft<T>(saved: T) {
   const latest = React.useRef(sent);
   if (seen !== saved && !sent?.open) {
     setSeen(saved);
-    if (draft === seen || (sent && draft === sent.draft)) setDraft(saved);
+    setSent(null);
+    // After a save, the old value in the field is an edit too: the user typed it while the save was open.
+    if (draft === (sent ? sent.draft : seen)) setDraft(saved);
   }
   const save = async (value: T, commit: () => Promise<SettingsFailure | null>) => {
     if (sent?.open && value === sent.value) return;

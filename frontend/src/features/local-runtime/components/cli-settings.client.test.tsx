@@ -243,7 +243,7 @@ for (const [label, first, second, saved] of [
       const m = await mount((change) => (change === 1 ? held : undefined));
       await m.type(label, first);
       // The new text can still be unsaved when the answer of the first save arrives.
-      await m.type(label, next, 0, next === second);
+      await m.type(label, next, 0, true);
       release();
       await flush();
       await act(async () => m.named(label).blur());
