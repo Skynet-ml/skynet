@@ -3,7 +3,7 @@
  * UI catalog.
  *
  * SERVER-ONLY BY CONTRACT: this module value-imports the full per-locale catalog
- * registry (`generated/ui-catalog`), so importing it from a client component
+ * registry (`generated/ui-catalogs.json`), so importing it from a client component
  * would pull every locale's strings into the browser bundle — defeating the
  * whole point of lazy per-locale delivery. Only the root layout imports it, to
  * build the active catalog it then injects (window shim) and pins (server slot).
@@ -11,9 +11,11 @@
  * string may appear in any client chunk.
  */
 
-import { UI_CATALOGS } from "@/shared/lib/generated/ui-catalog";
+import uiCatalogs from "@/shared/lib/generated/ui-catalogs.json";
 import { fallbackChain, type Locale } from "@/shared/lib/locale";
 import type { UiCatalog } from "@/shared/lib/runtime-messages";
+
+const UI_CATALOGS: Record<string, UiCatalog | undefined> = uiCatalogs;
 
 /**
  * Merge the active locale's fallback chain into a single complete catalog.
