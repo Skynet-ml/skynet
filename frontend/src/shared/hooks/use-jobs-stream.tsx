@@ -4,6 +4,7 @@ import * as React from "react";
 
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { useStreamWithPollFallback } from "@/shared/hooks/use-stream-with-poll-fallback";
+import { useTabActive } from "@/shared/hooks/use-tab-active";
 
 const POLL_FALLBACK_MS = 15_000;
 
@@ -37,6 +38,9 @@ export function JobsStreamProvider({ children }: { children: React.ReactNode }) 
   const subscribersRef = React.useRef<Set<() => void>>(new Set());
   const activeReportsRef = React.useRef<Map<string, boolean>>(new Map());
   const [hasActive, setHasActive] = React.useState(false);
+  // A closed stream needs no catch-up of its own: when the tab shows again, the
+  // first event of the new stream refetches the lists.
+  const tabActive = useTabActive();
 
   const reportActive = React.useCallback((key: string, active: boolean) => {
     if (activeReportsRef.current.get(key) === active) return;
@@ -64,7 +68,7 @@ export function JobsStreamProvider({ children }: { children: React.ReactNode }) 
 
   const apiUrl = getRuntimeEnv().apiUrl;
   useStreamWithPollFallback({
-    url: hasActive ? `${apiUrl}/optimizations/stream` : "",
+    url: hasActive && tabActive ? `${apiUrl}/optimizations/stream` : "",
     enabled: hasActive,
     onMessage: broadcast,
     events: { idle: broadcast },

@@ -93,6 +93,7 @@ import { UsageTab } from "./UsageTab";
 import { ContinuousTab } from "./ContinuousTab";
 import { linkifyMessage } from "@/shared/lib/linkify";
 import { useStreamWithPollFallback } from "@/shared/hooks/use-stream-with-poll-fallback";
+import { useTabActive } from "@/shared/hooks/use-tab-active";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
 
 const BLACKBOX_LOG_FETCH_DELAY_MS = 3000;
@@ -585,9 +586,13 @@ export function OptimizationDetailView({
   }, [fetchedLogs]);
   const hasJob = !!job;
   const jobRunning = !!job && !TERMINAL_STATUSES.has(job.status);
+  const tabActive = useTabActive();
+  // The server ends the run stream here. A paused run keeps it open, so another
+  // tab's resume shows up.
+  const runOver = !!job && job.status !== "paused" && TERMINAL_STATUSES.has(job.status);
   const quotaToastShownRef = useRef(false);
   const logStreamStatus = useRunLogStream(
-    !skipNetwork && authReady && hasJob && jobRunning
+    !skipNetwork && authReady && hasJob && jobRunning && tabActive
       ? apiUrl(`/optimizations/${encodeURIComponent(id)}/logs/stream`, source)
       : "",
     () => maxLogId(fetchedLogsRef.current),
@@ -688,7 +693,9 @@ export function OptimizationDetailView({
 
   useStreamWithPollFallback({
     url: skipNetwork ? "" : apiUrl(`/optimizations/${encodeURIComponent(id)}/stream`, source),
-    enabled: !skipNetwork && authReady,
+    // An ended run stays enabled in a hidden tab: its stream is closed already,
+    // and turning it off and on would open it again on each return.
+    enabled: !skipNetwork && authReady && (tabActive || runOver),
     onMessage: (event) => {
       try {
         const sseData = JSON.parse(event.data);

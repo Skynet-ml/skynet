@@ -140,7 +140,12 @@ function useRunUsage(job: OptimizationStatusResponse): {
         });
     void load();
     const timer = polling
-      ? window.setInterval(() => void load(), running ? LIVE_REFRESH_MS : SETTLE_POLL_MS)
+      ? window.setInterval(
+          () => {
+            if (document.visibilityState === "visible") void load();
+          },
+          running ? LIVE_REFRESH_MS : SETTLE_POLL_MS,
+        )
       : undefined;
     return () => {
       cancelled = true;
