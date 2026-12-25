@@ -6,6 +6,8 @@ Provides RemoteDBJobStore for persisting job state to a PostgreSQL database.
 from __future__ import annotations
 
 import contextlib
+import functools
+import hashlib
 import logging
 import threading
 from collections import defaultdict
@@ -26,16 +28,19 @@ from sqlalchemy import (
     create_engine,
     func,
     literal,
+    null,
     or_,
+    select,
     text,
     true,
 )
+from sqlalchemy import cast as cast_column
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import CursorResult, make_url
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Query, Session, aliased, defer, sessionmaker
+from sqlalchemy.orm import Query, Session, aliased, defer, load_only, sessionmaker
 
 from .. import run_log
 from ..billing.budgets import (
@@ -50,8 +55,10 @@ from ..config import settings
 from ..constants import (
     PAYLOAD_OVERVIEW_DATASET_ROWS,
     PAYLOAD_OVERVIEW_MODEL_NAME,
+    PAYLOAD_OVERVIEW_NAME,
     PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE,
     PAYLOAD_OVERVIEW_OPTIMIZER_NAME,
+    PAYLOAD_OVERVIEW_SOURCE_DATASET_ID,
     PROGRESS_CANDIDATE,
     PROGRESS_LANE_STARTED,
     PROGRESS_REJECTED,
@@ -61,7 +68,14 @@ from ..constants import (
 )
 from ..i18n import CANCELLATION_REASON, PAUSE_REASON
 from ..sandbox.pool import CLAIMABLE_TRIAL_STATUSES, TrialClaim, TrialFingerprintError, TrialStatus
-from ..worker.checkpoint_compat import CheckpointCompatibilityError, validate_checkpoint
+from ..worker.checkpoint_compat import (
+    CheckpointCompatibilityError,
+    configuration_hash,
+    supports_checkpoint,
+    validate_checkpoint,
+    validate_checkpoint_hashes,
+    worker_runtime,
+)
 from .agent_run_store import PostgresAgentRunStore
 from .artifacts import make_storable
 from .base import JobRecord, LogEntryRecord, ProgressEventRecord
@@ -113,6 +127,11 @@ from .usage import (
     imported_job_extra_bytes,
     json_byte_size,
 )
+
+# configuration_hash of a stored payload, by the SHA-256 that PostgreSQL computes of the payload text.
+# The key names the exact content, so an entry is never stale and holds no account data.
+_CONFIGURATION_HASHES: dict[str, str | None] = {}
+_CONFIGURATION_HASHES_MAX = 4096
 
 
 def _mark_resume_budget_stop(job: JobModel) -> None:
@@ -1712,7 +1731,41 @@ class RemoteDBJobStore(ImageBuildStore):
         finally:
             session.close()
 
-    def get_job_status_fields(self, optimization_id: str) -> JobRecord:
+    def get_job_and_payload_username(
+        self, optimization_id: str, *, include_result: bool = True
+    ) -> tuple[JobRecord, Any]:
+        """Retrieve a job without its payload, plus the one payload member the access rules read.
+
+        Args:
+            optimization_id: ID of the job to fetch.
+            include_result: When ``False``, the (potentially multi-MB)
+                ``result`` also stays in the database and is reported as ``None``.
+
+        Returns:
+            The ``JobRecord`` with ``payload`` as ``None``, and the decoded
+            ``payload["username"]``, or ``None`` when the payload has none.
+
+        Raises:
+            KeyError: When the job does not exist.
+        """
+        session = self._get_session()
+        try:
+            deferred = (
+                [defer(JobModel.payload)] if include_result else [defer(JobModel.payload), defer(JobModel.result)]
+            )
+            row = (
+                session.query(JobModel, JobModel.payload["username"])
+                .options(*deferred)
+                .filter(JobModel.optimization_id == optimization_id)
+                .first()
+            )
+            if row is None:
+                raise KeyError(f"Job '{optimization_id}' not found")
+            return self._job_to_dict(row[0], include_payload=False, include_result=include_result), row[1]
+        finally:
+            session.close()
+
+    def get_job_status_fields(self, optimization_id: str, *, with_counts: bool = False) -> JobRecord:
         """Retrieve only the live-polling fields for a job.
 
         Selects the status columns plus the budget id and owner directly so the
@@ -1721,14 +1774,29 @@ class RemoteDBJobStore(ImageBuildStore):
 
         Args:
             optimization_id: ID of the job to read.
+            with_counts: Also count the job's log entries and progress events
+                in the same statement.
 
         Returns:
             A partial ``JobRecord`` with ``status``, ``message`` and
-            ``latest_metrics``.
+            ``latest_metrics``, plus ``log_count`` and ``progress_count``
+            when ``with_counts``.
 
         Raises:
             KeyError: When the job does not exist.
         """
+        counts = (
+            [
+                select(func.count())
+                .select_from(model)
+                .where(model.optimization_id == optimization_id)
+                .scalar_subquery()
+                .label(label)
+                for model, label in ((LogEntryModel, "log_count"), (ProgressEventModel, "progress_count"))
+            ]
+            if with_counts
+            else []
+        )
         session = self._get_session()
         try:
             row = (
@@ -1742,6 +1810,7 @@ class RemoteDBJobStore(ImageBuildStore):
                     JobModel.result_availability,
                     JobModel.execution_budget_id,
                     JobModel.username,
+                    *counts,
                 )
                 .filter(JobModel.optimization_id == optimization_id)
                 .first()
@@ -1760,6 +1829,7 @@ class RemoteDBJobStore(ImageBuildStore):
                     "result_availability": row[6],
                     "execution_budget_id": row[7],
                     "username": row[8],
+                    **({"log_count": row[9], "progress_count": row[10]} if with_counts else {}),
                 },
             )
         finally:
@@ -2080,28 +2150,7 @@ class RemoteDBJobStore(ImageBuildStore):
         Returns:
             Whether the current worker can restore every saved state blob.
         """
-        try:
-            job = self.get_job(optimization_id)
-            if job.get("execution_budget_id") is None:
-                return False
-            checkpoints = self._checkpoints.list_for_optimization(optimization_id)
-            if not checkpoints:
-                return False
-            # A run pinned to a sandbox image resumes on any worker version: its
-            # optimizer, code included, lives in that image, not in the worker.
-            if job.get("sandbox_image") is None and job.get("code_version") != self._current_code_version:
-                return False
-            for checkpoint in checkpoints:
-                validate_checkpoint(
-                    checkpoint.data,
-                    checkpoint.manifest,
-                    job.get("payload") or {},
-                    job.get("code_version"),
-                    sandbox_image=job.get("sandbox_image"),
-                )
-            return True
-        except (KeyError, CheckpointCompatibilityError):
-            return False
+        return bool(self._compatible_checkpoint_ids([optimization_id]))
 
     def resumable_state_ids(self, optimization_ids: list[str]) -> set[str]:
         """Return only jobs with fully compatible persisted recovery evidence.
@@ -2112,7 +2161,83 @@ class RemoteDBJobStore(ImageBuildStore):
         Returns:
             The subset with a supported, intact checkpoint for this runtime.
         """
-        return {identifier for identifier in optimization_ids if self.has_compatible_gepa_checkpoint(identifier)}
+        return self._compatible_checkpoint_ids(optimization_ids)
+
+    def _compatible_checkpoint_ids(self, optimization_ids: list[str]) -> set[str]:
+        """Return the jobs whose every saved checkpoint this worker can restore.
+
+        Args:
+            optimization_ids: Candidate job ids; an unknown id is left out.
+
+        Returns:
+            The subset that passes the source, task, runtime, and integrity checks.
+        """
+        if not optimization_ids:
+            return set()
+        # PostgreSQL hashes the multi-MB columns itself, so only the hashes travel. SQLite has no sha256.
+        hashes = self._engine.dialect.name == "postgresql"
+        payload_key = func.encode(func.sha256(func.convert_to(cast_column(JobModel.payload, Text), "UTF8")), "hex")
+        state_hash = func.encode(func.sha256(GepaCheckpointModel.data), "hex")
+        session = self._get_session()
+        try:
+            rows = (
+                session.query(
+                    JobModel.optimization_id,
+                    JobModel.code_version,
+                    JobModel.sandbox_image,
+                    (payload_key if hashes else null()).label("payload_key"),
+                    GepaCheckpointModel.manifest,
+                    (state_hash if hashes else GepaCheckpointModel.data).label("state"),
+                )
+                .join(GepaCheckpointModel, GepaCheckpointModel.optimization_id == JobModel.optimization_id)
+                .filter(
+                    JobModel.optimization_id.in_(optimization_ids),
+                    JobModel.execution_budget_id.is_not(None),
+                    # A run pinned to a sandbox image resumes on any worker version: its
+                    # optimizer, code included, lives in that image, not in the worker.
+                    or_(JobModel.sandbox_image.is_not(None), JobModel.code_version == self._current_code_version),
+                )
+                .all()
+            )
+            configurations: dict[str, str | None] = {}
+            for row in rows:
+                identifier = row.optimization_id
+                if identifier in configurations:
+                    continue
+                # One lookup with a default: another thread can clear the memo between a test and a read.
+                known = _CONFIGURATION_HASHES.get(row.payload_key, "")
+                if known != "":
+                    configurations[identifier] = known
+                    continue
+                # The key comes with the payload it names, because the row can change after the first query.
+                loaded = (
+                    session.query(JobModel.payload, (payload_key if hashes else null()).label("payload_key"))
+                    .filter(JobModel.optimization_id == identifier)
+                    .first()
+                )
+                payload = (loaded.payload if loaded is not None else None) or {}
+                configurations[identifier] = configuration_hash(payload) if supports_checkpoint(payload) else None
+                if loaded is not None and loaded.payload_key is not None:
+                    if len(_CONFIGURATION_HASHES) >= _CONFIGURATION_HASHES_MAX:
+                        _CONFIGURATION_HASHES.clear()
+                    _CONFIGURATION_HASHES[loaded.payload_key] = configurations[identifier]
+        finally:
+            session.close()
+        runtime = functools.cache(worker_runtime)
+        compatible = set(configurations)
+        for row in rows:
+            try:
+                validate_checkpoint_hashes(
+                    row.state if hashes else hashlib.sha256(row.state).hexdigest(),
+                    row.manifest,
+                    configurations[row.optimization_id],
+                    row.code_version,
+                    sandbox_image=row.sandbox_image,
+                    runtime=runtime,
+                )
+            except CheckpointCompatibilityError:
+                compatible.discard(row.optimization_id)
+        return compatible
 
     def requeue_for_resume(
         self,
@@ -3060,6 +3185,15 @@ class RemoteDBJobStore(ImageBuildStore):
         session = self._get_session()
         try:
             now = datetime.now(UTC)
+            # A judge session (SKY-696) runs on no worker and holds no lease, so
+            # a requeue would waive its budget; only its budget or stop_run ends it.
+            # The type function sees a JSON ``null`` member too, and it gives SQL
+            # ``NULL`` for a payload that is absent or is not an object.
+            judge_type = (
+                func.jsonb_typeof(JobModel.payload["judge"])
+                if self._engine.dialect.name == "postgresql"
+                else func.json_type(JobModel.payload, "$.judge")
+            )
             candidates = [
                 (
                     job.optimization_id,
@@ -3067,15 +3201,16 @@ class RemoteDBJobStore(ImageBuildStore):
                     job.execution_budget_id is not None,
                     isinstance(job.recovery, dict) and job.recovery.get("cause") == WORKER_RESTART_CAUSE,
                 )
-                for job in session.query(JobModel)
-                .filter(
+                for job in session.query(
+                    JobModel.optimization_id,
+                    JobModel.execution_generation,
+                    JobModel.execution_budget_id,
+                    JobModel.recovery,
+                ).filter(
                     JobModel.status.in_(["running", "validating"]),
                     (JobModel.lease_expires_at.is_(None)) | (JobModel.lease_expires_at < now),
+                    judge_type.is_(None),
                 )
-                .all()
-                # A judge session (SKY-696) runs on no worker and holds no lease, so
-                # a requeue would waive its budget; only its budget or stop_run ends it.
-                if not (isinstance(job.payload, dict) and "judge" in job.payload)
             ]
         finally:
             session.close()
@@ -3514,6 +3649,31 @@ class RemoteDBJobStore(ImageBuildStore):
         finally:
             session.close()
 
+    def get_job_claim(self, optimization_id: str) -> tuple[str, str | None]:
+        """Read a job's status and the worker that holds its claim.
+
+        Args:
+            optimization_id: ID of the job to read.
+
+        Returns:
+            The status, and the claiming worker's identity or ``None``.
+
+        Raises:
+            KeyError: When the job does not exist.
+        """
+        session = self._get_session()
+        try:
+            row = (
+                session.query(JobModel.status, JobModel.claimed_by)
+                .filter(JobModel.optimization_id == optimization_id)
+                .first()
+            )
+            if row is None:
+                raise KeyError(f"Job '{optimization_id}' not found")
+            return row.status, row.claimed_by
+        finally:
+            session.close()
+
     def extend_lease(
         self,
         optimization_id: str,
@@ -3658,6 +3818,10 @@ class RemoteDBJobStore(ImageBuildStore):
             jobs = {
                 job.optimization_id: job
                 for job in session.query(JobModel)
+                # A payload can hold megabytes, and each scored case comes here.
+                .options(
+                    load_only(JobModel.execution_generation, JobModel.status, JobModel.latest_metrics, raiseload=True)
+                )
                 .filter(JobModel.optimization_id.in_(sorted({source_optimization_id, optimization_id})))
                 .order_by(JobModel.optimization_id)
                 .with_for_update()
@@ -4110,6 +4274,7 @@ class RemoteDBJobStore(ImageBuildStore):
         offset: int = 0,
         level: str | None = None,
         after_id: int | None = None,
+        exclude_ids: Sequence[int] = (),
     ) -> list[LogEntryRecord]:
         """Retrieve log entries for a job, ordered ascending.
 
@@ -4120,6 +4285,7 @@ class RemoteDBJobStore(ImageBuildStore):
             level: When set, restricts results to the given level.
             after_id: When set, returns only entries written after the entry with this id,
                 in write order, which is what a live reader resumes from.
+            exclude_ids: Ids of entries to leave out; keep it short, each one is a bound parameter.
 
         Returns:
             Matching log entries in chronological order.
@@ -4129,6 +4295,8 @@ class RemoteDBJobStore(ImageBuildStore):
             q = session.query(LogEntryModel).filter(LogEntryModel.optimization_id == optimization_id)
             if level:
                 q = q.filter(LogEntryModel.level == level)
+            if exclude_ids:
+                q = q.filter(LogEntryModel.id.not_in(exclude_ids))
             if after_id is not None:
                 q = q.filter(LogEntryModel.id > after_id).order_by(LogEntryModel.id.asc())
             else:
@@ -4159,6 +4327,64 @@ class RemoteDBJobStore(ImageBuildStore):
             return q.count()
         finally:
             session.close()
+
+    def list_jobs_by_status(
+        self, statuses: Sequence[str], *, username: str | None = None, limit_per_status: int = 100
+    ) -> list[dict[str, Any]]:
+        """List the runs in some statuses with the few fields the dashboard stream sends.
+
+        One statement gives one view of all statuses, so a run that changes
+        status during the read is not missed or listed twice. It never reads
+        ``payload`` or ``result``.
+
+        Args:
+            statuses: Statuses to list; the rows follow this order.
+            username: Restrict to jobs owned by this user when set.
+            limit_per_status: Maximum number of rows for each status.
+
+        Returns:
+            ``optimization_id``, ``status``, ``payload_overview``,
+            ``latest_metrics``, ``progress_count`` and ``log_count`` of each
+            run, by status and then newest first.
+        """
+        session = self._get_session()
+        try:
+            newest = func.row_number().over(partition_by=JobModel.status, order_by=JobModel.created_at.desc())
+            ranked = session.query(
+                JobModel.optimization_id,
+                JobModel.status,
+                JobModel.payload_overview,
+                JobModel.latest_metrics,
+                newest.label("place"),
+            ).filter(JobModel.status.in_(statuses))
+            if username:
+                ranked = ranked.filter(JobModel.username == username)
+            job = ranked.subquery("ranked").c
+            progress_count, log_count = (
+                session.query(func.count()).filter(model.optimization_id == job.optimization_id).scalar_subquery()
+                for model in (ProgressEventModel, LogEntryModel)
+            )
+            rows = (
+                session.query(
+                    job.optimization_id, job.status, job.payload_overview, job.latest_metrics, progress_count, log_count
+                )
+                .filter(job.place <= limit_per_status)
+                .order_by(case({name: place for place, name in enumerate(statuses)}, value=job.status), job.place)
+                .all()
+            )
+        finally:
+            session.close()
+        return [
+            {
+                "optimization_id": optimization_id,
+                "status": status,
+                "payload_overview": overview or {},
+                "latest_metrics": metrics or {},
+                "progress_count": progress,
+                "log_count": logs,
+            }
+            for optimization_id, status, overview, metrics, progress, logs in rows
+        ]
 
     def scan_jobs_for_analytics(
         self,
@@ -4556,6 +4782,57 @@ class RemoteDBJobStore(ImageBuildStore):
                 with_result=with_result,
                 with_repo=with_repo,
             )
+        finally:
+            session.close()
+
+    def list_dataset_runs(self, username: str, dataset_id: str, *, limit: int) -> list[dict[str, Any]]:
+        """List the visible runs that a user submitted from one library dataset, newest first.
+
+        The match runs in the database and reads only the named fields. The
+        list SELECT of :meth:`list_jobs_visible_to` also opens the large
+        ``payload`` and ``result`` of every run.
+
+        Args:
+            username: The caller; the visibility rule is that of
+                :meth:`list_jobs_visible_to`.
+            dataset_id: The dataset that the runs recorded at submit time.
+            limit: Maximum number of runs to return.
+
+        Returns:
+            The id, name, status, type, owner and ISO creation time of each run.
+        """
+        overview = JobModel.payload_overview
+        session = self._get_session()
+        try:
+            grant_ids = session.query(OptimizationShareGrantModel.optimization_id).filter(
+                OptimizationShareGrantModel.grantee_username == username.strip().lower(),
+                OptimizationShareGrantModel.hidden_at.is_(None),
+            )
+            rows = (
+                session.query(
+                    JobModel.optimization_id,
+                    overview[PAYLOAD_OVERVIEW_NAME].as_string(),
+                    JobModel.status,
+                    overview[PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE].as_string(),
+                    JobModel.username,
+                    JobModel.created_at,
+                )
+                .filter(or_(JobModel.username == username, JobModel.optimization_id.in_(grant_ids)))
+                .filter(overview[PAYLOAD_OVERVIEW_SOURCE_DATASET_ID].as_string() == dataset_id)
+                .order_by(JobModel.created_at.desc())
+                .limit(limit)
+            )
+            return [
+                {
+                    "optimization_id": run_id,
+                    "name": name,
+                    "status": status,
+                    "optimization_type": kind,
+                    "username": owner,
+                    "created_at": created_at.isoformat(),
+                }
+                for run_id, name, status, kind, owner, created_at in rows
+            ]
         finally:
             session.close()
 

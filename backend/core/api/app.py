@@ -1545,7 +1545,7 @@ def create_app(
     app.add_middleware(CacheControlMiddleware)
     # Outermost so it compresses the fully-assembled response body. Skips
     # text/event-stream to keep SSE streams flushing incrementally.
-    app.add_middleware(SSEFriendlyGZipMiddleware, minimum_size=1024)
+    app.add_middleware(SSEFriendlyGZipMiddleware, minimum_size=1024, compresslevel=6)
     if settings.local_mode:
         # DNS rebinding: a web page can point its own hostname at 127.0.0.1 and
         # call this API from the browser, but its Host header keeps naming that

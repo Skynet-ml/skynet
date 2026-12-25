@@ -13,7 +13,7 @@ import httpx
 
 from ..config import VERCEL_SANDBOX_LIFETIME_CEILING_SECONDS
 from .budget_amounts import cent_units
-from .budgets import BudgetConflictError, BudgetError, OperationSnapshot
+from .budgets import BudgetConflictError, BudgetError, BudgetService, OperationSnapshot
 from .operation_pricing import (
     ChargePolicy,
     OperationQuote,
@@ -76,9 +76,9 @@ PACKAGE_REGISTRY_HOSTS = tuple(
 # serves the files that pypi.org's index points to.
 PROPOSER_REGISTRY_HOSTS = ("files.pythonhosted.org", "pypi.org", "registry.npmjs.org")
 _MS_PER_HOUR = Decimal(3_600_000)
-# Assumed snapshot storage price and size bound (SKY-430): the public pricing
-# page names no snapshot rate yet, so the hold uses this rate and cap, and a
-# larger snapshot stays pending for manual reconciliation.
+# Snapshot storage price and size bound (SKY-430): the public pricing page
+# lists this rate. The cap is our own assumption: a larger snapshot stays
+# pending for manual reconciliation.
 _SNAPSHOT_GB_MONTH_USD = Decimal("0.08")
 _HOURS_PER_MONTH = Decimal(730)
 SANDBOX_SNAPSHOT_BYTES_CAP = 32_000_000_000
@@ -900,6 +900,51 @@ def vercel_snapshot_actual_usd(
     return _snapshot_usd(size, ended - created, rate)
 
 
+def settle_vercel_snapshot(
+    service: BudgetService,
+    operation_id: str,
+    username: str,
+    snapshot: Mapping[str, Any],
+    *,
+    snapshot_id: str,
+    price_snapshot: Mapping[str, Any],
+) -> OperationSnapshot:
+    """Settle the hold of a deleted snapshot at its stored size and lifetime.
+
+    Args:
+        service: The shared budget ledger.
+        operation_id: The snapshot's hold.
+        username: The owner of the hold.
+        snapshot: The provider state of the snapshot after the delete call.
+        snapshot_id: The one admitted snapshot.
+        price_snapshot: The admitted snapshot quote.
+
+    Returns:
+        The settled operation. When the run and the recovery job both delete
+        the snapshot, the first charge stays.
+
+    Raises:
+        UsagePendingError: When the deletion or the size is uncertain.
+        BudgetError: When the evidence breaks the reserved bounds.
+    """
+    usd = vercel_snapshot_actual_usd(snapshot, snapshot_id=snapshot_id, price_snapshot=price_snapshot)
+    charge = vercel_charge_policy(price_snapshot).convert(usd)
+    try:
+        return service.settle(
+            operation_id,
+            username,
+            evidence_key=f"vercel-snapshot-delete:{snapshot_id}",
+            actual_cents=charge.total,
+            actual_wallet_cents=charge.wallet,
+            evidence={"provider": "vercel", "snapshot": dict(snapshot), "provider_usd": str(usd)},
+        )
+    except BudgetConflictError:
+        current = service.get_operation(operation_id, username)
+        if current.state == "settled":
+            return current
+        raise
+
+
 class VercelSnapshotReservation:
     """Own the sandbox-cost hold of one run-scoped snapshot until it is deleted."""
 
@@ -974,17 +1019,13 @@ class VercelSnapshotReservation:
         try:
             if self.snapshot_id is None:
                 raise UsagePendingError("The snapshot call returned no snapshot identity.")
-            usd = vercel_snapshot_actual_usd(
-                snapshot, snapshot_id=self.snapshot_id, price_snapshot=self.quote.price_snapshot
-            )
-            charge = vercel_charge_policy(self.quote.price_snapshot).convert(usd)
-            self.runtime.service.settle(
+            settle_vercel_snapshot(
+                self.runtime.service,
                 self.operation.id,
                 self.runtime.username,
-                evidence_key=f"vercel-snapshot-delete:{self.snapshot_id}",
-                actual_cents=charge.total,
-                actual_wallet_cents=charge.wallet,
-                evidence={"provider": "vercel", "snapshot": dict(snapshot), "provider_usd": str(usd)},
+                snapshot,
+                snapshot_id=self.snapshot_id,
+                price_snapshot=self.quote.price_snapshot,
             )
             self.runtime.unpin(self.operation.id)
         except BaseException:

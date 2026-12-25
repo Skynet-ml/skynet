@@ -8,6 +8,9 @@ from contextlib import contextmanager
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+# ``main`` imports it. Loaded here, before the first test, so the guards of the conftest files apply to it.
+import core.api.app  # noqa: F401
+
 
 def _fake_service_registry() -> MagicMock:
     """Return a labelled ``MagicMock`` standing in for ``ServiceRegistry``."""

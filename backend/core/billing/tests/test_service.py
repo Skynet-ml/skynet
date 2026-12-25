@@ -132,23 +132,25 @@ def test_pricing_policy_no_subsidy_packs_at_par() -> None:
     assert PACK_CENTS == {"starter": 500, "plus": 2000, "pro": 5000}
 
 
-def test_purchase_fee_cents_covers_card_and_provider_costs() -> None:
-    """The platform fee is 12.5% of the top-up amount, rounded up to the cent, plus 35 cents."""
-    assert purchase_fee_cents(50) == 42
-    assert purchase_fee_cents(500) == 98
-    assert purchase_fee_cents(2000) == 285
-    assert purchase_fee_cents(5000) == 660
-    # 1637 * 12.5% = 204.625c, so the percentage rounds up to 205c.
-    assert purchase_fee_cents(1637) == 240
+def test_purchase_fee_cents_is_a_rounded_up_percentage_plus_a_flat_part() -> None:
+    """The platform fee is 5.4% of the top-up amount, rounded up to the cent, plus 30 cents."""
+    assert purchase_fee_cents(50) == 33
+    assert purchase_fee_cents(500) == 57
+    assert purchase_fee_cents(2000) == 138
+    assert purchase_fee_cents(5000) == 300
+    # 1637 * 5.4% = 88.398c, so the percentage rounds up to 89c.
+    assert purchase_fee_cents(1637) == 119
 
 
-def test_purchase_fee_cents_keeps_a_margin_on_non_us_cards() -> None:
-    """After Stripe's non-US card cut and OpenRouter's top-up fee, every purchase nets a gain."""
-    for cents in (CUSTOM_CENTS_MIN, 500, 1000, 1637, 2000, 5000, CUSTOM_CENTS_MAX):
+def test_purchase_fee_cents_breaks_even_on_every_normal_card() -> None:
+    """No allowed top-up loses money on a non-US card, and a US card leaves about 2%."""
+    for cents in range(CUSTOM_CENTS_MIN, CUSTOM_CENTS_MAX + 1):
         fee = purchase_fee_cents(cents)
-        stripe_cut = (cents + fee) * 0.044 + 30
-        openrouter_cut = cents * 0.055
-        assert fee - stripe_cut - openrouter_cut > 0, cents
+        charge = cents + fee
+        # Stripe charges 0.4% for the invoice of a Checkout payment, at most $2.
+        invoice = min(charge * 0.004, 200)
+        assert fee - (charge * 0.044 + 30) - invoice > 0, cents
+        assert fee - (charge * 0.029 + 30) - invoice < cents * 0.0225 + 1, cents
 
 
 def test_wallet_reports_empty_grant_for_new_account(engine: object) -> None:
@@ -1069,7 +1071,22 @@ def test_custom_checkout_builds_ad_hoc_price_and_metadata(engine: object, config
         "payment_method_save": "enabled",
         "payment_method_remove": "enabled",
     }
-    assert "payment_method_types" not in captured
+
+
+@pytest.mark.parametrize("embedded", [False, True])
+def test_checkout_accepts_only_cards(engine: object, configured: None, embedded: bool) -> None:
+    """No top-up can use a method, such as Klarna or Affirm, that costs more than the platform fee."""
+    _seed_customer(engine, "u@x.com")
+    captured: dict[str, object] = {}
+
+    def _create(**kwargs: object) -> object:
+        """Record the session arguments and return a session for either page."""
+        captured.update(kwargs)
+        return type("Obj", (), {"url": "https://stripe.test/c/cs_123", "client_secret": "cs_123_secret_abc"})()
+
+    with patch("stripe.checkout.Session.create", side_effect=_create):
+        StripeBillingService(engine=engine).create_custom_checkout("u@x.com", 1234, embedded=embedded)
+    assert captured["payment_method_types"] == ["card"]
 
 
 def test_embedded_checkout_returns_client_secret_without_return_urls(engine: object, configured: None) -> None:

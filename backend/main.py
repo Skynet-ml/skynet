@@ -45,8 +45,11 @@ with contextlib.suppress(Exception):
 configure_logging()
 configure_error_reporting("backend")
 
-registry = ServiceRegistry()
-app = create_app(registry=registry)
+# multiprocessing "spawn" runs this file again as __mp_main__ in each run's child
+# process (core/worker/engine.py). The child serves no HTTP, so it skips the app.
+if __name__ != "__mp_main__":
+    registry = ServiceRegistry()
+    app = create_app(registry=registry)
 
 
 # The Mac app kills the backend 15 s after it asks it to stop, and an open chat reply can last longer.
@@ -57,7 +60,9 @@ def run_server() -> None:
     """Boot the FastAPI application using Uvicorn, honouring API_HOST / API_PORT."""
     host = settings.api_host
     drain = _LOCAL_DRAIN_SECONDS if settings.local_mode else None
-    uvicorn.run("main:app", host=host, port=settings.port, reload=False, timeout_graceful_shutdown=drain)
+    # The app object, not "main:app": uvicorn would import this file again under that name and build a second app.
+    # workers=1, because uvicorn exits when WEB_CONCURRENCY asks for more workers of an app object.
+    uvicorn.run(app, host=host, port=settings.port, reload=False, workers=1, timeout_graceful_shutdown=drain)
 
 
 if __name__ == "__main__":

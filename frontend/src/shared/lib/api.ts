@@ -1733,9 +1733,11 @@ export interface BillingUsageEntry {
   kind: string;
 }
 
-/** The backend's live pricing terms (markup, BYOK fee, top-up fee). */
+/** The backend's live pricing terms (markups, BYOK fee, top-up fee). */
 interface BillingPricingTerms {
   usage_markup: number;
+  /** Absent from an older backend, which applies `usage_markup` to sandbox usage too. */
+  sandbox_markup?: number;
   byok_fee_fraction: number;
   purchase_fee_rate: number;
   purchase_fee_fixed_cents: number;
@@ -3384,6 +3386,11 @@ export interface DatasetSharingState {
 /** List the caller's saved datasets plus those shared with them, with usage. */
 export function listDatasets() {
   return cachedGet<DatasetListResponse>("/datasets/library", 0);
+}
+
+/** List the same datasets without the usage meter, which costs the server a full storage scan. */
+export function listDatasetEntries() {
+  return cachedGet<Pick<DatasetListResponse, "datasets">>("/datasets/library?include_usage=false", 0);
 }
 
 /** Fetch one saved dataset's rows and saved column schema (viewer+). */

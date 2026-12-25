@@ -61,8 +61,10 @@ Add a new Problem / Solution pair each time you solve a new failure.
   `cd deploy/litellm && docker compose up -d`. The proxy needs provider keys
   in its own env; ask the user for them.
 - **Problem:** `npm ci` takes about 95 seconds in a fresh worktree.
-  **Solution:** This is normal. The next `just setup` skips it while
-  `node_modules` matches `package-lock.json`.
+  **Solution:** This is normal when no other worktree has an install that
+  matches this `package-lock.json`. If one has, `just setup` copies it in
+  seconds. The next `just setup` skips this step while `node_modules`
+  matches the lockfile.
 - **Problem:** `npm ci` FAIL: `frontend/node_modules is a symlink`.
   **Solution:** Turbopack needs a real folder. Remove the link
   (`rm frontend/node_modules`) and run `just setup` again.

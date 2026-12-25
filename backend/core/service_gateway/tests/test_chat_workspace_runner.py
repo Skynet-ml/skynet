@@ -594,7 +594,9 @@ def test_a_failed_save_keeps_the_idle_sandbox_and_tells_the_agent(chat: RepoChat
 
 def test_a_running_command_keeps_the_sandbox_open(chat: RepoChat) -> None:
     """Check that the close waits for the command and then for five idle minutes."""
-    chat.runner.exec_command("until [ -e go ]; do sleep 0.02; done; echo x > repo/new.txt", None, 250, variables=True)
+    chat.runner.exec_command(
+        "until [ ! -d repo ] || [ -e go ]; do sleep 0.02; done; echo x > repo/new.txt", None, 250, variables=True
+    )
 
     chat.advance(IDLE_CLOSE_SECONDS * 2)
     assert len(chat.open_boxes) == 1
@@ -688,7 +690,9 @@ def test_a_read_without_a_timer_does_not_wait_for_a_busy_sandbox(
     with monkeypatch.context() as patch:
         patch.setattr(FakeTimer, "start", _refuse)
         started = str(
-            chat.runner.exec_command("echo hi; while [ ! -e go ]; do sleep 0.02; done", None, 250, variables=True)
+            chat.runner.exec_command(
+                "echo hi; while [ -d repo ] && [ ! -e go ]; do sleep 0.02; done", None, 250, variables=True
+            )
         )
     session = re.search(r"session ID (\d+)", started)
     assert session is not None
@@ -990,7 +994,7 @@ def test_a_command_that_ended_with_its_box_is_not_called_unknown(
     chat: RepoChat, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Run the next command as soon as the end shows: its new sandbox must not report the ended command again."""
-    chat.runner.exec_command("until [ -e go ]; do sleep 0.02; done", None, 250, variables=True)
+    chat.runner.exec_command("until [ ! -d repo ] || [ -e go ]; do sleep 0.02; done", None, 250, variables=True)
     old = chat.boxes[-1]
     finish = CommandSession.finish
     results: list[str] = []

@@ -128,6 +128,23 @@ def test_only_the_workspace_reads_its_objects(engine: Engine, packs: LocalObject
         log.close()
 
 
+def test_a_batch_read_gives_a_workspace_only_its_own_objects(engine: Engine, packs: LocalObjectStore) -> None:
+    """Keep the files of one chat away from another chat of the same user when one read names both.
+
+    Args:
+        engine: The database.
+        packs: The pack store.
+    """
+    one, two = _save(engine, packs, "ws-one", b"mine"), _save(engine, packs, "ws-two", b"other")
+    log = StepLogStore(engine, packs, "chat-reader")
+    try:
+        for workspace_id, own in (("ws-one", one), ("ws-two", two), ("ws-gone", set())):
+            read = dict(log.get_objects(workspace_id, [*one, *two]))
+            assert {object_id for object_id, stored in read.items() if stored is not None} == own
+    finally:
+        log.close()
+
+
 def test_a_chat_workspace_has_no_steps(engine: Engine, packs: LocalObjectStore) -> None:
     """Refuse a step that names a chat workspace as its run.
 

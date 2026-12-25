@@ -157,6 +157,18 @@ def test_each_account_shows_its_own_limits(calls: Path, provider: str, cli: str)
     assert len(_reads(calls)) == len(reads) == 3
 
 
+def test_a_message_reads_the_kept_account_and_starts_no_cli(calls: Path) -> None:
+    """The details of a chat turn use the last quota read, and say nothing before the first one (SKY-1443)."""
+    account, _ = _add("codex-cli", "Work", 40)
+    assert cli_quota.cached_account("codex-cli", account) is None
+    assert _reads(calls) == []
+    _shown("codex")
+    reads = len(_reads(calls))
+    assert cli_quota.cached_account("codex-cli", account) == {"email": "user@example.com", "plan": "pro"}
+    assert cli_quota.cached_account("codex-cli", "another") is None
+    assert len(_reads(calls)) == reads
+
+
 def test_an_added_codex_account_offers_no_reset(calls: Path) -> None:
     """The reset acts on the first account, so an added account has no credits to use."""
     _add("codex-cli", "Work", 40)

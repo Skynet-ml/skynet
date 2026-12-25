@@ -1389,6 +1389,7 @@ def process_next_hardening_job(
     local_mode: bool,
     settings: Settings,
     run: Callable[..., HardeningJob] = run_hardening_job,
+    on_claim: Callable[[], None] = lambda: None,
     on_renew: Callable[[], None] = lambda: None,
 ) -> bool:
     """Claim one hardening job, run it until it waits or ends, and store the result.
@@ -1403,6 +1404,8 @@ def process_next_hardening_job(
         local_mode: Whether this worker runs jobs on the user's machine.
         settings: The deployment settings.
         run: The job driver; :func:`run_hardening_job` by default.
+        on_claim: Called after a claim, before the job runs, so an idle thread
+            can look for the next job at once.
         on_renew: Called after each lease renewal, so the worker's liveness
             check sees a long pass as alive.
 
@@ -1415,6 +1418,7 @@ def process_next_hardening_job(
     if claimed is None:
         _sweep_ended_holds(engine)
         return False
+    on_claim()
     job_id, username, job, operation_id, claim = claimed
     state: dict[str, Any] = {"operation": operation_id, "commit": None}
     vault = ProviderKeyVault(engine=engine)

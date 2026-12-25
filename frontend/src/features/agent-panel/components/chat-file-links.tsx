@@ -11,6 +11,7 @@ import * as React from "react";
 
 import { resolveFileLink } from "@/shared/lib/file-links";
 import { msg } from "@/shared/lib/messages";
+import { useSameData } from "@/shared/lib/same-data";
 import { openInDefaultApp } from "@/shared/ui/agent/file-actions";
 import { FileLinkContext, type FileLinks } from "@/shared/ui/agent/markdown-media";
 import { FilePage } from "@/shared/ui/agent/file-preview-body";
@@ -51,14 +52,17 @@ export function ChatFileLinks({
     page && (!folder || (page.folder !== null && trimSlash(page.folder) === trimSlash(folder)))
       ? page
       : null;
-  const attached = React.useMemo(() => {
-    if (folder && openFile) return new Map<string, string>();
-    const files = new Map<string, string>();
-    for (const m of messages)
-      if (m.role === "user")
-        for (const f of splitPastes(m.content).files) files.set(baseName(f.name), f.text);
-    return files;
-  }, [folder, openFile, messages]);
+  // Each streamed token gives new messages; new links would reach every turn of the chat.
+  const attached = useSameData(
+    React.useMemo(() => {
+      if (folder && openFile) return new Map<string, string>();
+      const files = new Map<string, string>();
+      for (const m of messages)
+        if (m.role === "user")
+          for (const f of splitPastes(m.content).files) files.set(baseName(f.name), f.text);
+      return files;
+    }, [folder, openFile, messages]),
+  );
   const links = React.useMemo<FileLinks | null>(() => {
     if (folder && openFile)
       return {

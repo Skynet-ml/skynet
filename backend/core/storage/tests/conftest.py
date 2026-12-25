@@ -7,6 +7,7 @@ omitted (create_job, record_progress, append_log, bulk helpers, recovery).
 """
 
 import threading
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -89,8 +90,8 @@ class FakeJobStore:
             raise KeyError(optimization_id)
         return dict(self._jobs[optimization_id])
 
-    def get_job_status_fields(self, optimization_id: str) -> dict[str, Any]:
-        """Return only the SSE-polling projection (status / message / latest_metrics)."""
+    def get_job_status_fields(self, optimization_id: str, *, with_counts: bool = False) -> dict[str, Any]:
+        """Return only the SSE-polling projection (status / message / latest_metrics), plus the counts on request."""
         if optimization_id not in self._jobs:
             raise KeyError(optimization_id)
         job = self._jobs[optimization_id]
@@ -98,6 +99,14 @@ class FakeJobStore:
             "status": job.get("status"),
             "message": job.get("message"),
             "latest_metrics": job.get("latest_metrics") or {},
+            **(
+                {
+                    "log_count": self.get_log_count(optimization_id),
+                    "progress_count": self.get_progress_count(optimization_id),
+                }
+                if with_counts
+                else {}
+            ),
         }
 
     def job_exists(self, optimization_id: str) -> bool:
@@ -197,6 +206,7 @@ class FakeJobStore:
         offset: int = 0,
         level: str | None = None,
         after_id: int | None = None,
+        exclude_ids: Sequence[int] = (),
     ) -> list[dict[str, Any]]:
         """Return log entries for the job, optionally filtered/paginated."""
         entries = list(self._logs.get(optimization_id, []))

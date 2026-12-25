@@ -70,9 +70,21 @@ function source(file: string): string {
   return readFileSync(new URL(`../../../../${file}`, import.meta.url), "utf8");
 }
 
+// The tests read the same few files again and again, and a parse of the panel is slow.
+const trees = new Map<string, ts.SourceFile>();
+
+function parsed(file: string): ts.SourceFile {
+  let tree = trees.get(file);
+  if (!tree) {
+    tree = ts.createSourceFile(file, source(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    trees.set(file, tree);
+  }
+  return tree;
+}
+
 // Evaluate the value that a file gives to a JSX prop.
 function jsxProp(file: string, name: string, context: Record<string, unknown>): any {
-  const tree = ts.createSourceFile(file, source(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const tree = parsed(file);
   const values: string[] = [];
   const visit = (node: ts.Node) => {
     if (ts.isJsxAttribute(node) && node.name.getText(tree) === name) {
@@ -88,7 +100,7 @@ function jsxProp(file: string, name: string, context: Record<string, unknown>): 
 
 // Run a file's own callback body without mounting the component or hook around it.
 function expression(file: string, name: string, context: Record<string, unknown>): any {
-  const tree = ts.createSourceFile(file, source(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const tree = parsed(file);
   let found: ts.Node | undefined;
   const visit = (node: ts.Node) => {
     if (ts.isVariableDeclaration(node) && node.name.getText(tree) === name && node.initializer) {
@@ -1001,7 +1013,7 @@ test("an open_page to the wizard from a chat's Setup tab still marks its chat", 
 
 // The panel's screen effect: it opens the setup's chat as the wizard mounts.
 function screenEffect(options: { handoff: { id: string | null } | null; live: { id: string | null; messages: unknown[] } }) {
-  const tree = ts.createSourceFile(panel, source(panel), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const tree = parsed(panel);
   let found: ts.Node | undefined;
   const visit = (node: ts.Node) => {
     if (
@@ -1051,7 +1063,7 @@ test("a wizard the user opened, or opened after a chat switch, starts its own se
 });
 
 test("leaving /submit before the wizard mounts drops the setup mark", () => {
-  const tree = ts.createSourceFile(panel, source(panel), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const tree = parsed(panel);
   let found: ts.Node | undefined;
   const visit = (node: ts.Node) => {
     if (
@@ -1470,7 +1482,7 @@ test("a dataset card that left the draft unsent reopens its tool card (SKY-780)"
 // /submit; a move the user makes there sends nothing.
 // Run the panel's effect whose body holds ``marker``, with ``context`` as its scope.
 function runEffect(marker: string, context: Record<string, unknown>) {
-  const tree = ts.createSourceFile(panel, source(panel), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const tree = parsed(panel);
   let found: ts.Node | undefined;
   const visit = (node: ts.Node) => {
     if (

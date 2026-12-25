@@ -431,3 +431,99 @@ async def test_stream_with_llm_metering_shows_a_cli_turns_own_cost(engine: Engin
     assert events[-1]["data"]["stats"]["cents"] == pytest.approx(4.25)
     with Session(engine) as session:
         assert session.query(WalletLedgerModel).count() == 0
+
+
+_TOKENS = {"input_tokens": 1_000, "cached_input_tokens": 200, "output_tokens": 50, "reasoning_tokens": None}
+
+
+async def _final_stats(sink: list[Any], usage: dict[str, Any] | None = None, **options: Any) -> dict[str, Any]:
+    """Meter one turn and return the stats of its ``done`` event.
+
+    Args:
+        sink: The turn's metered LMs.
+        usage: The data of the turn's own ``context_usage`` event, or ``None`` for no event.
+        **options: More options of ``stream_with_llm_metering``.
+
+    Returns:
+        The stats.
+    """
+
+    async def source() -> AsyncIterator[dict[str, Any]]:
+        """Yield the turn's usage, then done."""
+        if usage is not None:
+            yield {"event": "context_usage", "data": usage}
+        yield {"event": "done", "data": {"model": "m"}}
+
+    events = [
+        event
+        async for event in stream_with_llm_metering(
+            source(),
+            job_store=SimpleNamespace(engine=None),
+            username="alice@x.io",
+            description="Agent chat",
+            usage_sink=sink,
+            **options,
+        )
+    ]
+    return events[-1]["data"]["stats"]
+
+
+def _lm_call(**usage: Any) -> dict[str, Any]:
+    """Build one history entry with a full usage block, with ``usage`` on top."""
+    return {
+        "usage": {
+            "prompt_tokens": 100,
+            "completion_tokens": 20,
+            "prompt_tokens_details": {"cached_tokens": 30},
+            "completion_tokens_details": {"reasoning_tokens": 7},
+            "cost": 0.01,
+            **usage,
+        }
+    }
+
+
+async def test_an_own_key_turn_shows_the_reported_cost_apart_from_the_charge() -> None:
+    """The provider's cost never enters ``cents``, which holds only what Skynet charged (SKY-1443)."""
+    account = {"kind": "own_key", "provider": "openrouter", "label": "Work"}
+    stats = await _final_stats(
+        [_FakeLm([_lm_call(), _lm_call()])], {"cost_usd": 0.02}, token_source="byok", account=lambda: account
+    )
+    assert stats["own_key_usd"] == pytest.approx(0.02)
+    assert not stats["cents"]
+    assert stats["cost_partial"] is False
+    assert (stats["input_tokens"], stats["cached_input_tokens"]) == (200, 60)
+    assert (stats["output_tokens"], stats["reasoning_tokens"]) == (40, 14)
+    assert stats["account"] == account
+
+
+async def test_an_own_key_turn_with_one_unknown_value_shows_no_part_as_the_total() -> None:
+    """One call that left out its cost, cached or reasoning tokens makes that value unknown."""
+    gap = _lm_call(cost=None, prompt_tokens_details=None, completion_tokens_details=None)
+    stats = await _final_stats([_FakeLm([_lm_call(), gap])], token_source="byok")
+    assert (stats["own_key_usd"], stats["cost_partial"]) == (None, True)
+    assert (stats["cached_input_tokens"], stats["reasoning_tokens"]) == (None, None)
+    assert (stats["input_tokens"], stats["output_tokens"]) == (200, 40)
+
+
+async def test_a_managed_turn_has_no_own_key_cost() -> None:
+    """A managed turn's provider cost is Skynet's own, so the stats do not carry it as the user's."""
+    stats = await _final_stats([_FakeLm([_lm_call()])], account=lambda: {"kind": "managed"})
+    assert (stats["own_key_usd"], stats["cost_partial"]) == (None, False)
+    assert (stats["cached_input_tokens"], stats["reasoning_tokens"]) == (30, 7)
+
+
+async def test_a_cli_turn_shows_its_own_tokens_and_its_subagents_tokens() -> None:
+    """A CLI turn's tokens come from the CLI's report; a value the CLI left out stays unknown."""
+    alone = await _final_stats([], {"cost_usd": None, "turn_tokens": _TOKENS}, cli_turn=True)
+    assert {key: alone[key] for key in _TOKENS} == _TOKENS
+    assert alone["cost_partial"] is True
+    both = await _final_stats([_FakeLm([_lm_call()])], {"cost_usd": 0.5, "turn_tokens": _TOKENS}, cli_turn=True)
+    assert {key: both[key] for key in _TOKENS} == {
+        "input_tokens": 1_100,
+        "cached_input_tokens": 230,
+        "output_tokens": 70,
+        "reasoning_tokens": None,
+    }
+    assert both["cost_partial"] is False
+    silent = await _final_stats([_FakeLm([_lm_call()])], cli_turn=True)
+    assert {silent[key] for key in _TOKENS} == {None}

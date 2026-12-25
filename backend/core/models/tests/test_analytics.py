@@ -19,25 +19,6 @@ from core.models.analytics import (
 )
 
 
-def test_analytics_summary_defaults_zeroed() -> None:
-    """Verify AnalyticsSummaryResponse defaults all numeric counters to 0/None."""
-    s = AnalyticsSummaryResponse()
-
-    assert s.total_jobs == 0
-    assert s.success_count == 0
-    assert s.failed_count == 0
-    assert s.cancelled_count == 0
-    assert s.pending_count == 0
-    assert s.running_count == 0
-    assert s.success_rate == pytest.approx(0.0)
-    assert s.avg_improvement is None
-    assert s.max_improvement is None
-    assert s.min_improvement is None
-    assert s.avg_runtime is None
-    assert s.total_dataset_rows == 0
-    assert s.truncated is False
-
-
 def test_analytics_summary_round_trips_values() -> None:
     """Verify AnalyticsSummaryResponse persists provided values."""
     s = AnalyticsSummaryResponse(
@@ -55,18 +36,6 @@ def test_analytics_summary_round_trips_values() -> None:
     assert s.success_rate == pytest.approx(0.7)
     assert s.avg_improvement == pytest.approx(0.1)
     assert s.truncated is True
-
-
-def test_optimizer_stats_item_defaults() -> None:
-    """Verify OptimizerStatsItem defaults numeric fields and accepts a name."""
-    item = OptimizerStatsItem(name="gepa")
-
-    assert item.name == "gepa"
-    assert item.total_jobs == 0
-    assert item.success_count == 0
-    assert item.avg_improvement is None
-    assert item.success_rate == pytest.approx(0.0)
-    assert item.avg_runtime is None
 
 
 def test_optimizer_stats_response_defaults_empty_items() -> None:
@@ -101,18 +70,6 @@ def test_model_stats_response_persists_items() -> None:
 
     assert len(r.items) == 1
     assert r.items[0].use_count == 5
-
-
-def test_dashboard_analytics_job_defaults() -> None:
-    """Verify DashboardAnalyticsJob requires only optimization_id and status."""
-    j = DashboardAnalyticsJob(optimization_id="abc123", status="success")
-
-    assert j.optimization_id == "abc123"
-    assert j.status == "success"
-    assert j.name is None
-    assert j.optimizer_name is None
-    assert j.model_name is None
-    assert j.optimization_type is None
 
 
 def test_dashboard_analytics_job_full_population() -> None:

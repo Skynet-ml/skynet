@@ -41,6 +41,7 @@ from sqlalchemy.orm import Session
 
 from ...sandbox import sync_bridge
 from ...sandbox.environment import ExecResult, SandboxEnvironment
+from ...sandbox.errors import sandbox_api_error
 from ...sandbox.providers.vercel import VercelEnvironment
 from ...sandbox.snapshots import BuiltSnapshot
 from ...sandbox.trees import MAX_ARCHIVE_BYTES, MAX_TREE_DEPTH, MAX_TREE_MEMBERS
@@ -1063,6 +1064,27 @@ class WorkspaceStore:
         return files, dirs
 
 
+def end_image(engine: Any, workspace_id: str, snapshot_id: str, now: datetime) -> bool:
+    """Record the end of an image before its delete, so no new sandbox starts from it.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        workspace_id: The workspace.
+        snapshot_id: The image.
+        now: The end, unless the workspace recorded an earlier one.
+
+    Returns:
+        Whether the workspace still names the image.
+    """
+    with Session(engine) as session:
+        row = session.scalar(select(ChatWorkspaceModel).where(ChatWorkspaceModel.id == workspace_id).with_for_update())
+        if row is None or not row.snapshot or row.snapshot["id"] != snapshot_id:
+            return False
+        row.snapshot = {"ended": now.isoformat(), **row.snapshot}
+        session.commit()
+        return True
+
+
 def forget_image(engine: Any, workspace_id: str, snapshot_id: str) -> None:
     """Remove an image from its workspace, when the workspace still names it.
 
@@ -1091,13 +1113,13 @@ class SnapshotKeeper(Protocol):
         ...
 
     def drop(self, snapshot: Mapping[str, Any]) -> bool:
-        """Delete an image; a failure is only logged, because the image also expires.
+        """Delete an image; a failure is logged and not raised.
 
         Args:
             snapshot: What :meth:`take` returned; ``ended`` is the time when it became useless, if it did before now.
 
         Returns:
-            Whether nobody pays for the image any more.
+            Whether the image is gone and nobody pays for it any more.
         """
         ...
 
@@ -1175,14 +1197,17 @@ class VercelSnapshots:
             snapshot: What :meth:`take` returned.
 
         Returns:
-            True, because nobody pays for these images.
+            Whether the provider has no such snapshot any more; nobody pays for these images.
         """
         try:
             sync_bridge.run(
                 VercelEnvironment.delete_snapshot, BuiltSnapshot(str(snapshot["id"]), str(snapshot["builder"]))
             )
         except Exception as error:
+            if getattr(sandbox_api_error(error), "status_code", None) in (404, 410):
+                return True
             logger.warning("Could not delete a chat sandbox snapshot: %s", type(error).__name__)
+            return False
         return True
 
     def take_cents(self) -> int:

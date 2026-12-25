@@ -33,6 +33,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import partial
 from typing import Any
 
 from fastapi import FastAPI
@@ -52,6 +53,8 @@ from ..constants import (
     PAYLOAD_OVERVIEW_TOKEN_SOURCE,
 )
 from ..notifications import notify_job_completed
+from ..sandbox import sync_bridge
+from ..sandbox.providers.vercel import VercelEnvironment
 from ..service_gateway.agents.chat_box_hold import settle_lost_holds
 from ..service_gateway.agents.chat_environment_setup import drop_old_copies
 from ..service_gateway.agents.chat_storage_hold import settle_ended_storage
@@ -133,6 +136,7 @@ STAGED_DATASET_SWEEP_LOCK_KEY = 742137000004
 # A hold that leaves the ledger without settling never sends the "settled"
 # result that drops its entry, so the memory evicts on its own.
 PENDING_REASON_MEMORY_LIMIT = 1000
+_LITELLM_LOGGERS = ("LiteLLM", "LiteLLM Router", "LiteLLM Proxy")
 _request_id_ctx: ContextVar[str] = ContextVar("request_id", default="-")
 
 _jobs_pending_gauge = _make_gauge("skynet_jobs_pending", "Number of Skynet jobs waiting to be claimed")
@@ -162,6 +166,28 @@ def get_request_id() -> str:
     return _request_id_ctx.get()
 
 
+class _McpRequestLineFilter(logging.Filter):
+    """Drop the line that the MCP library writes for each request."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Refuse the per-request line and keep every other record.
+
+        The same logger also writes, at ``INFO``, the Python warnings that a
+        tool call raises, so a higher level would hide them.
+
+        Args:
+            record: A record of the MCP low-level server logger.
+
+        Returns:
+            ``False`` for the per-request line, ``True`` for all other records.
+        """
+        return record.msg != "Processing request of type %s"
+
+
+# One shared instance: ``addFilter`` skips a filter that the logger already has.
+_mcp_request_line_filter = _McpRequestLineFilter()
+
+
 class _ContextFilter(logging.Filter):
     """Inject pod name and current request id onto every log record."""
 
@@ -177,6 +203,29 @@ class _ContextFilter(logging.Filter):
         record.pod = _POD_NAME
         record.request_id = _request_id_ctx.get()
         return True
+
+
+class _HealthProbeFilter(logging.Filter):
+    """Drop the access lines of healthy ``/health`` probes."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Refuse a ``200`` answer on ``/health`` and keep every other record.
+
+        Args:
+            record: A ``uvicorn.access`` record; Uvicorn passes the client,
+                method, path with query, HTTP version and status as arguments.
+
+        Returns:
+            ``False`` for a healthy probe, ``True`` for all other records.
+        """
+        args = record.args
+        if not isinstance(args, tuple) or len(args) != 5:
+            return True
+        return not (args[4] == 200 and str(args[2]).partition("?")[0] == "/health")
+
+
+# One shared instance: ``addFilter`` skips a filter that the logger already has.
+_health_probe_filter = _HealthProbeFilter()
 
 
 def _build_text_handler() -> logging.Handler:
@@ -235,14 +284,22 @@ def configure_logging() -> None:
     * ``LOG_LEVEL`` — DEBUG/INFO/WARNING/ERROR/CRITICAL (default ``INFO``).
     * ``LOG_FORMAT`` — ``json`` or ``text`` (default ``text``).
 
+    Unless ``LOG_LEVEL`` is ``DEBUG``, the LiteLLM lines for each model call
+    and the MCP line for each request are dropped.
+
     Existing handlers (e.g. one installed by Uvicorn or pytest at import
     time) are removed so log output has a single, predictable shape. When
     ``ALERT_WEBHOOK_URL`` is set, an :class:`~core.api.alerts.AlertLogHandler`
     is also attached so records at or above ``ALERT_MIN_LEVEL`` are forwarded
-    to the chat webhook.
+    to the chat webhook. Access lines of healthy ``/health`` probes are dropped.
     """
     level_name = os.environ.get("LOG_LEVEL", "INFO").upper()
     level = getattr(logging, level_name, logging.INFO)
+    if level > logging.DEBUG:
+        # LiteLLM writes its INFO lines for each model call. Only the level changes: its handlers must stay.
+        for name in _LITELLM_LOGGERS:
+            logging.getLogger(name).setLevel(max(level, logging.WARNING))
+        logging.getLogger("mcp.server.lowlevel.server").addFilter(_mcp_request_line_filter)
     log_format = os.environ.get("LOG_FORMAT", "text").lower()
 
     handler = _build_json_handler() if log_format == "json" else _build_text_handler()
@@ -253,6 +310,8 @@ def configure_logging() -> None:
     root.addHandler(handler)
     root.setLevel(level)
     install_alert_log_handler(root)
+    # On the logger, not a handler: Uvicorn replaces the handlers of this logger when it starts.
+    logging.getLogger("uvicorn.access").addFilter(_health_probe_filter)
 
 
 def install_metrics(app: FastAPI) -> None:
@@ -533,9 +592,9 @@ class OrphanRecoverySweeper:
             logger.warning("Old saved chat environments were not deleted: %s", type(error).__name__)
         try:
             reader = VercelSessionUsageClient(settings.vercel_token.get_secret_value(), str(settings.vercel_team_id))
-            page = VercelUsageReconciler(BudgetService(engine=engine), reader).sweep(
-                limit=4, after_id=self._vercel_reconciliation_cursor
-            )
+            page = VercelUsageReconciler(
+                BudgetService(engine=engine), reader, partial(sync_bridge.run, VercelEnvironment.end_snapshot)
+            ).sweep(limit=4, after_id=self._vercel_reconciliation_cursor)
             self._vercel_reconciliation_cursor = page.next_cursor
             self._log_pending_reasons("Vercel", page.results)
             settled = sum(result.state == "settled" for result in page.results)

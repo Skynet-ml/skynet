@@ -537,6 +537,7 @@ def test_what_makes_the_copy_again(tmp_path: Path, change: dict[str, Any], runs:
 
     assert len(rig.boxes) == runs
     assert prepared.ran == (runs == 2)
+    wait_for_deletes()
     assert rig.snapshots.events == (["take"] if runs == 1 else ["take", "take", "drop snap-1"])
 
 
@@ -676,6 +677,7 @@ def test_a_test_run_replaces_a_fresh_copy(tmp_path: Path) -> None:
     rig.setup().prepare()
 
     assert rig.setup().prepare(again=True).snapshot_id == "snap-2"
+    wait_for_deletes()
     assert rig.snapshots.events == ["take", "take", "drop snap-1"]
 
 
@@ -771,7 +773,7 @@ def test_a_copy_that_no_environment_names_is_settled(tmp_path: Path) -> None:
     rig.edit(saved_copy=None)
     _age_images(rig, 1)
 
-    assert settle_ended_storage(rig.engine) == 1
+    assert settle_ended_storage(rig.engine, keeper=rig.snapshots) == 1
     assert open_holds(rig.engine) == 0
 
 
@@ -818,6 +820,29 @@ def test_a_copy_stays_named_until_its_charge_ended(
     assert drop_old_copies(rig.engine, rig.snapshots, rig.today + timedelta(hours=1)) == 1
     assert rig.row().saved_copy is None
     assert rig.snapshots.events == ["take", "drop snap-1"]
+
+
+def test_a_provider_that_does_not_answer_holds_the_sweep_for_one_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sweep starts no delete after its time limit, and a copy that failed before does not go first."""
+    rig = Rig(tmp_path)
+    made = (rig.today - COPY_LIFE).isoformat()
+    rig.edit(saved_copy={"id": "failed-before", "created_at": made, "ended": made})
+    with Session(rig.engine) as session:
+        row = new_default("bob")
+        row.saved_copy = {"id": "not-tried", "created_at": made}
+        session.add(row)
+        session.commit()
+    tried: list[str] = []
+    monotonic = time.monotonic
+    # Each delete fails after two minutes.
+    monkeypatch.setattr(time, "monotonic", lambda: monotonic() + 120 * len(tried))
+    keeper = Mock(drop=lambda copy: tried.append(copy["id"]))
+
+    assert drop_old_copies(rig.engine, keeper, rig.today) == 0
+
+    assert tried == ["not-tried"]
 
 
 def test_a_wallet_that_cannot_hold_the_storage_keeps_no_copy(tmp_path: Path) -> None:

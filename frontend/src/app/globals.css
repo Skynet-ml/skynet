@@ -173,6 +173,13 @@
     @slot;
   }
 }
+/* Screens where the opening figure does not fit above centred letters: at full
+   size the pair needs 568px of height. */
+@custom-variant splash-phone {
+  @media (max-width: 640px), (max-height: 568px) {
+    @slot;
+  }
+}
 
 @utility no-scrollbar {
   -ms-overflow-style: none;
