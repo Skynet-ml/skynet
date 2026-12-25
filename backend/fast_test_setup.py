@@ -6,6 +6,7 @@ environment variable below is set before the first ``import litellm``.
 
 from __future__ import annotations
 
+import gc
 import os
 import socketserver
 import sqlite3
@@ -23,6 +24,12 @@ os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
 
 # ``shutdown()`` waits for the serve loop's next poll. The standard 0.5 s made each test with a server that slow to end.
 _SERVER_POLL_SECONDS = 0.02
+
+# An import makes many objects that all stay alive, so a collection in that time frees almost nothing. These values make
+# it rare. It is not off, because an xdist controller never collects tests, and so it keeps these values.
+_IMPORT_GC_THRESHOLD = (100_000, 50, 100)
+_TEST_GC_THRESHOLD = gc.get_threshold()
+gc.set_threshold(*_IMPORT_GC_THRESHOLD)
 
 _real_create_all = MetaData.create_all
 _templates: WeakKeyDictionary[MetaData, dict[tuple[Any, ...], sqlite3.Connection]] = WeakKeyDictionary()
@@ -90,6 +97,20 @@ def _create_all(self: MetaData, bind: Any, tables: Any = None, checkfirst: Any =
                     _template(self, None if tables is None else list(tables)).backup(target)
                 return
     _real_create_all(self, bind, tables=tables, checkfirst=checkfirst, **kwargs)
+
+
+def pytest_collection_finish() -> None:
+    """Take the imported modules out of each later garbage collection.
+
+    They live until the process ends. Without this, each ``gc.collect()`` in a
+    test reads them all again. Objects that a test makes are collected as before.
+    """
+    gc.collect()
+    gc.freeze()
+    gc.set_threshold(*_TEST_GC_THRESHOLD)
+    # The app's start-up freezes the heap for its forked children. Here that keeps each test's app, about 30 MB, until
+    # the process ends.
+    gc.freeze = lambda: None  # ty: ignore[invalid-assignment]
 
 
 def install() -> None:
