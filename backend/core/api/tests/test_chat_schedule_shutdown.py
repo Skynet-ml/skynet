@@ -312,7 +312,8 @@ class _Deploy:
         Returns:
             Its first time.
         """
-        end = time.monotonic() + 60
+        # The start imports the whole backend, which took more than 60 s beside the other CI checks (SKY-1437).
+        end = time.monotonic() + 180
         while name not in self.marks:
             assert time.monotonic() < end, name
             time.sleep(0.02)
