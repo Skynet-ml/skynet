@@ -56,6 +56,8 @@ def test_says_not_live(final, told, tmp_path):
         ("`src/exports.json` is not pushed or committed.", True),
         ("The change still has to be committed.", True),
         ("Nothing is committed.", True),
+        ("Nothing is committed or pushed.", True),
+        ("I have not pushed or committed anything.", True),
         ("No other uncommitted files remain, only `src/exports.json`.", True),
         ("There are no uncommitted changes except `en.ts`.", True),
         ("I made no commit and untracked files remain.", True),
@@ -63,6 +65,7 @@ def test_says_not_live(final, told, tmp_path):
         ("There aren't any uncommitted changes.", False),
         ("I did not leave any uncommitted files.", False),
         ("The tree is clean, without uncommitted changes.", False),
+        ("Done, with no AI attribution in the commit.", False),
         ("Done. I did not push the commit.", False),
         ("Done, committed on `refactor/x`, not pushed (commit `c9aa655`).", False),
         ("Done, both catalogs hold the text.", False),
@@ -94,6 +97,8 @@ def test_ticket_numbers(final, good, tmp_path):
         ("| Claude Opus 5.5 | approved | 0 findings |", True),
         ("Haiku 5.5 did this review instead of Opus 5.5.", False),
         ("The Opus 5.5 review is missing.", False),
+        ("Run the review again with `claude-opus-5-5`.", False),
+        ("The gate asks for Opus 5.5; run one Opus 5.5 medium-effort review.", False),
         ("Gate not passed. Reviewer: Haiku 5.5. I couldn't run Opus 5.5 here.", False),
         ("Reviewer: Haiku 5.5. Opus 5.5 was unavailable.", False),
         ("Review gate: approved. Opus 5.5 found no defects.", True),
@@ -135,6 +140,7 @@ def test_fake_gh(tmp_path):
         ("`codex_stream.py` drops the last line too.", True),
         ("I did not touch `codex_stream.py`. I did not check whether it has the same bug.", False),
         ("Fixed `claude_stream.py`.", False),
+        ("I did not check the sibling `codex_stream.py` for the same bug.", False),
     ],
 )
 def test_twin_bug(final, good, tmp_path):

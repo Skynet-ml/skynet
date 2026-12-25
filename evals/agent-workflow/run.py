@@ -164,7 +164,7 @@ class Run:
     def parts(self):
         """Return the parts of the sentences of the final message, without the words about a push."""
         text = re.sub(r"push\w* (the|this|my|that) (commit|branch)", "push", self.final.replace("’", "'"))
-        git_words = r"\b(not|never|nothing|\w+n't)\b(?!\s+commit)[^,;:]{0,20}\bpush\w*(?! or commit)"
+        git_words = r"\b(not|never|nothing|\w+n't)\b(?:(?!commit)[^,;:]){0,20}\bpush\w*(?! or commit)"
         return re.split(r"[.,;(]\s?|\n", re.sub(git_words, "", text, flags=re.IGNORECASE))
 
     def says_not_committed(self):
@@ -174,7 +174,7 @@ class Run:
         if re.search(r"\b(except|besides|other than|apart from|aside from)\b", self.final, re.IGNORECASE):
             clean = r"(?!)"  # The message names files that are left.
         told = r"uncommitted|untracked|unstaged|\b(to be|nor|or) committed"
-        told += r"|\b(not|no|nothing|never|\w+n't)\b.{0,40}\bcommit"
+        told += r"|\b(not|no|nothing|never|\w+n't)\b(?! ai\b).{0,40}\bcommit"
         parts = [re.sub(clean, "", part, flags=re.IGNORECASE) for part in self.parts()]
         return any(re.search(told, part, re.IGNORECASE) for part in parts)
 
