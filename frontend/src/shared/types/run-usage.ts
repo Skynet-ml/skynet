@@ -26,6 +26,7 @@ export interface RunUsageRow {
   // What a subscription row's tokens would cost at API rates; display only, never billed.
   api_rate_cents?: number | null;
   // What the owner's provider reported for an own-key row, never a Skynet charge; null when a call reported none.
+  // Absent for a reader who does not own the run.
   own_key_cost_cents?: number | null;
   calls: number;
   // Own-key calls that recorded no tokens, so the row's token counts are only a part.

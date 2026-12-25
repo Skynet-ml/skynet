@@ -133,3 +133,10 @@ void test("a run on credits only has no column for an own key", async () => {
   );
   assert.ok(!head.some((label) => label.includes(OWN_KEY)));
 });
+
+void test("a reader who does not get the own-key cost sees no column for it", async () => {
+  const { head, body } = await table([row("task", { input_tokens: 77 })], "run-shared");
+  assert.ok(!head.some((label) => label.includes(OWN_KEY)), JSON.stringify(head));
+  assert.ok(!body.flat().includes(UNKNOWN), JSON.stringify(body));
+  assert.ok(body.at(-1)!.includes("77"), JSON.stringify(body));
+});

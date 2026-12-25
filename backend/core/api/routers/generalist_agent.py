@@ -223,6 +223,8 @@ from .agent_history import (
     LOCAL_PROVIDER,
     ConversationWorkspace,
     ExtraRepository,
+    _owns,
+    _public_stats,
     add_repositories,
     bind_workspace,
     ends_on_question,
@@ -2477,6 +2479,7 @@ def _persist_assistant_turn(
     user_message_id: int | None = None,
     earlier: Sequence[_ReplyPart] = (),
     steer_id: int | None = None,
+    payer: str | None = None,
 ) -> int | None:
     """Insert the assistant's completed turn (with tool-call payloads).
 
@@ -2506,6 +2509,7 @@ def _persist_assistant_turn(
         earlier: The parts before this one. Each is stored before the message that closed it and gets its row id.
             When that message is gone, the user ran the chat again from there, so nothing after the part is stored.
         steer_id: The message that closed this part, when nothing came after it.
+        payer: Whose account and wallet paid for the turn. The stats keep them only while this user owns the chat.
 
     Returns:
         The new message's id, or ``None`` when the chat, the answered message or an earlier part's message was
@@ -2516,6 +2520,9 @@ def _persist_assistant_turn(
         row = session.get(AgentConversationModel, conversation_id, with_for_update={"key_share": True})
         if row is None:
             return None
+        if router_metadata and "stats" in router_metadata and not _owns(row, payer):
+            # An editor paid, or a transfer came before this save.
+            router_metadata = {**router_metadata, "stats": _public_stats(router_metadata["stats"])}
         before = row.updated_at
         # Read under the lock, so a later write always has a later time.
         now = datetime.now(UTC)
@@ -2598,7 +2605,7 @@ def _persist_assistant_turn(
     return message_id
 
 
-def _save_late_metadata(job_store, message_id: int, updates: dict[str, Any]) -> None:
+def _save_late_metadata(job_store, message_id: int, updates: dict[str, Any], *, payer: str | None = None) -> None:
     """Replace keys of a saved message's metadata that arrive after the message is stored.
 
     Labels and stats arrive after a turn's ``done``; a CLI turn's ``cli_session`` index
@@ -2608,18 +2615,31 @@ def _save_late_metadata(job_store, message_id: int, updates: dict[str, Any]) -> 
         job_store: Job-store instance whose engine backs the DB session.
         message_id: The message the metadata belongs to.
         updates: The keys to replace, e.g. ``thinking`` or ``cli_session``. ``stats`` updates the stored
-            stats and never writes their ``account``.
+            stats.
+        payer: Whose account and wallet paid for the turn. The stats keep them only while this user owns the chat.
     """
     with Session(job_store.engine) as session:
+        chat = None
+        if "stats" in updates:
+            # The chat is idle since ``done``, so a transfer can run now. It locks the chat before its messages.
+            chat = session.scalar(
+                select(AgentConversationModel)
+                .join(AgentMessageModel, AgentMessageModel.conversation_id == AgentConversationModel.id)
+                .where(AgentMessageModel.id == message_id)
+                .with_for_update(key_share=True, of=AgentConversationModel)
+            )
+            if chat is None:
+                return
         # Another save can replace the same value, so this one reads it again under a lock.
         message = session.get(AgentMessageModel, message_id, with_for_update=True, populate_existing=True)
         if message is None:
             return
         stored = message.router_metadata or {}
-        if "stats" in updates:
-            # The chat is idle since ``done``, so a transfer can have removed the old owner's account.
-            late = {key: value for key, value in updates["stats"].items() if key != "account"}
-            updates = {**updates, "stats": {**(stored.get("stats") or {}), **late}}
+        if chat is not None:
+            stats = {**(stored.get("stats") or {}), **updates["stats"]}
+            # After a transfer there and back, the values that the first one removed stay away.
+            keep = _owns(chat, payer) and not stats.get("private")
+            updates = {**updates, "stats": stats if keep else _public_stats(stats)}
         message.router_metadata = {**stored, **make_storable(updates)}
         session.commit()
 
@@ -3437,6 +3457,7 @@ async def _wrap_with_persistence(
                 user_message_id=user_message_id,
                 earlier=parts[:-1],
                 steer_id=reply.steer_id,
+                payer=turn_end.owner,
             )
 
         try:
@@ -3695,7 +3716,9 @@ async def _wrap_with_persistence(
                     late["notices"] = notices
                 if late and part.message_id is not None and job_store is not None:
                     try:
-                        await asyncio.to_thread(_save_late_metadata, job_store, part.message_id, late)
+                        await asyncio.to_thread(
+                            _save_late_metadata, job_store, part.message_id, late, payer=turn_end.owner
+                        )
                     except Exception:
                         logger.exception("Failed to save the turn's late labels and stats")
             # The frontend tears down the SSE stream the moment ``submit_job_run_post``
@@ -4827,18 +4850,22 @@ def _save_compaction(
     Args:
         job_store: Job-store instance whose engine backs the DB session.
         conversation_id: The saved conversation.
-        username: The caller; a chat they may not continue is left alone.
+        username: The caller, who paid for the summary; a chat they may not continue is left alone.
         anchor_id: The id of the first kept user message, or ``None`` when the
             client did not send it.
-        entry: The compaction entry, as the ``compaction`` event carries it.
+        entry: The compaction entry, as the ``compaction`` event carries it. Its cost is stored only for the
+            chat's owner.
         by_text: The ``_anchor_by_text`` lookup, used when ``anchor_id`` is ``None``.
         away: Whether Skynet started the turn by itself. Its history leaves out what is not the user's
             own, so such a summary would lose that part of the chat, and is not stored.
     """
     with Session(job_store.engine) as session:
-        owner = session.get(AgentConversationModel, conversation_id)
+        # Locked, so a transfer either finds this cost or is seen here.
+        owner = session.get(AgentConversationModel, conversation_id, with_for_update={"key_share": True})
         if owner is None or not may_continue(session, owner, username):
             return
+        if "cents" in entry and not _owns(owner, username):
+            entry = {**entry, "cents": None}
         if anchor_id is None and by_text is not None:
             text, after_id, before_id, skip, prior = by_text
             query = session.query(AgentMessageModel.id).filter(
@@ -4881,13 +4908,14 @@ def _add_side_cents(
     Args:
         job_store: Job-store instance whose engine backs the DB session.
         conversation_id: The saved conversation.
-        username: The caller; a chat they may not continue is left alone.
+        username: The caller, who paid; a chat that they do not own is left alone.
         cents: The call's cost in cents.
         message_id: The message to add them to; ``None`` picks the latest message.
     """
     with Session(job_store.engine) as session:
-        owner = session.get(AgentConversationModel, conversation_id)
-        if owner is None or not may_continue(session, owner, username):
+        # Locked, so a transfer either finds this cost or is seen here.
+        owner = session.get(AgentConversationModel, conversation_id, with_for_update={"key_share": True})
+        if owner is None or not _owns(owner, username):
             return
         query = session.query(AgentMessageModel).filter(AgentMessageModel.conversation_id == conversation_id)
         if message_id is not None:

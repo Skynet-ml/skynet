@@ -458,7 +458,9 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
       : null;
   // Display only: a settled subscription run's tokens priced at API rates, never billed.
   const showApiRate = money && costNoteKey === "usage_tab.subscription_api_rates_note_local";
-  const showOwnKey = total.ownKeyCalls > 0;
+  // Only the run's owner gets this cost; for another reader the field is absent.
+  const showOwnKey =
+    total.ownKeyCalls > 0 && rows.some((row) => row.own_key_cost_cents !== undefined);
   const noteKey = showOwnKey ? "usage_tab.own_key.note" : costNoteKey;
   useEffect(() => {
     if (!usage) return;

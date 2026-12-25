@@ -30,7 +30,7 @@ from ....constants import (
 from ....storage.models import AgentStepModel
 from ....worker.actors import RUN_AGENT_ID
 from ...auth import AuthenticatedUser, get_authenticated_user
-from ...converters import parse_overview
+from ...converters import job_owner, parse_overview
 from .._helpers import load_job_for_user
 from ..constants import TERMINAL_STATUSES
 
@@ -145,7 +145,8 @@ def register_usage_routes(router: APIRouter, *, job_store) -> None:
     ) -> dict:
         """Return a run's charges and model activity, pre-aggregated per role, model, stage and candidate.
 
-        The rows add up to what the run charged. Open to anyone the run is shared with.
+        The rows add up to what the run charged. Open to anyone the run is shared with. Only the
+        run's owner gets ``own_key_cost_cents``, what their own provider billed them.
 
         Args:
             optimization_id: Optimization id.
@@ -159,4 +160,9 @@ def register_usage_routes(router: APIRouter, *, job_store) -> None:
         """
         loop = asyncio.get_running_loop()
         job_data = await loop.run_in_executor(None, load_job_for_user, job_store, optimization_id, current_user)
-        return await loop.run_in_executor(None, run_usage, job_store, job_data)
+        usage = await loop.run_in_executor(None, run_usage, job_store, job_data)
+        # An admin loads every run with the owner role, so the name decides.
+        if job_owner(job_data) != current_user.username.strip().lower():
+            for row in usage["rows"]:
+                del row["own_key_cost_cents"]
+        return usage
