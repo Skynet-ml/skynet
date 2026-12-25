@@ -22,7 +22,7 @@ from ...api.errors import DomainError
 from ...api.routers import local_runtime
 from ...billing.mcp_oauth_client import McpOAuthError
 from .. import cli_mcp_import, local_mcp
-from ..keychain import SecretStore
+from ..keychain import SERVICE, SecretStore
 from .test_keychain import FakeSecurity
 
 SECRET = "fake-secret-value-1"
@@ -854,3 +854,412 @@ def test_a_bad_url_is_a_refused_request(home: Path, security: FakeSecurity) -> N
     with pytest.raises(McpOAuthError) as refused:
         _manager(home, security).add_server({"name": "bad", "type": "http", "url": "http://["})
     assert refused.value.code == "mcp_connection.invalid_url"
+
+
+# The state that the import's first version (commit 5cf5820f4) left, written by the code of that commit with a fake
+# home and a fake Keychain. "servers" is the Claude Code table it read. After the import the user removed, turned
+# off, turned on or edited the servers as their names say; the "changed" ones change in the CLI before the update.
+FIRST_VERSION = json.loads((Path(__file__).parent / "mcp_state_5cf5820f4.json").read_text(encoding="utf-8"))
+
+
+def _first_version(home: Path, security: FakeSecurity) -> tuple[Path, dict[str, Any]]:
+    """Put the state of the import's first version in place.
+
+    Args:
+        home: The fake home folder.
+        security: The fake Keychain.
+
+    Returns:
+        The CLI's file and its server table.
+    """
+    state = home.parent / "state"
+    state.mkdir()
+    for name, data in FIRST_VERSION["state"].items():
+        (state / name).write_text(json.dumps(data), encoding="utf-8")
+    security.items.update({(SERVICE, account): value for account, value in FIRST_VERSION["keychain"].items()})
+    servers = json.loads(json.dumps(FIRST_VERSION["servers"]))
+    return _servers(home, CLAUDE, servers), servers
+
+
+def _files(home: Path) -> dict[str, str]:
+    """Read the list and the record.
+
+    Args:
+        home: The fake home folder.
+
+    Returns:
+        The texts by file name.
+    """
+    return {
+        name: (home.parent / "state" / name).read_text(encoding="utf-8")
+        for name in (local_mcp.CONFIG_FILE, local_mcp.IMPORTED_FILE)
+    }
+
+
+def test_the_update_keeps_what_the_user_did_in_the_first_version(home: Path, security: FakeSecurity) -> None:
+    """Removed stays removed, off stays off, an edit stays, and a change in the CLI arrives; a second run is still."""
+    path, servers = _first_version(home, security)
+    servers["changed-http"] |= {"url": "https://moved.test/mcp", "headers": {"X-Key": "fake-new"}}
+    servers["changed-command"] |= {"args": ["moved"], "env": {"NOTES_KEY": "fake-new"}}
+    _servers(home, CLAUDE, servers)
+
+    manager = _manager(home, security)
+    views = _listed(manager)
+
+    assert {name: (view["url"] or view["args"][0], view["enabled"]) for name, view in views.items()} == {
+        "off-http": ("https://off-http.test/mcp", False),
+        "off-command": ("off-command", False),
+        "on-http": ("https://on-http.test/mcp", True),
+        "on-command": ("on-command", True),
+        "changed-http": ("https://moved.test/mcp", True),
+        # The user turned on another command than this one.
+        "changed-command": ("moved", False),
+        "edited-http": ("https://mine.test/mcp", True),
+        "edited-command": ("mine", False),
+        # The first version took only one account for each URL, so the user never saw this one.
+        "second-account": ("https://on-http.test/mcp", True),
+    }
+    values = {name: list(manager._imported_values(manager._get(name)).values()) for name in views}
+    assert values == {
+        **{name: [f"fake-{name}"] for name in ("off-http", "off-command", "on-http", "on-command", "second-account")},
+        **{name: ["fake-new"] for name in ("changed-http", "changed-command")},
+        **{name: [] for name in ("edited-http", "edited-command")},
+    }
+    assert {views[name]["source"] for name in ("edited-http", "edited-command")} == {None}
+    # The Keychain has one item for each server with a value, and none of an old place or an old account name.
+    assert len(security.items) == 7
+    old_accounts = {manager._first_values_account(server) for server in manager.store.read() if server.command}
+    assert not old_accounts & {account for _, account in security.items}
+
+    before = (_files(home), dict(security.items))
+    path.write_text(path.read_text(encoding="utf-8") + " ", encoding="utf-8")
+    assert _listed(_manager(home, security)) == views
+    assert (_files(home), security.items) == before
+
+    for name in views:
+        manager.remove_server(name)
+    assert security.items == {}
+    assert _listed(_manager(home, security)) == {}
+
+
+def test_a_server_removed_in_the_first_version_stays_away_when_its_entry_was_bad(
+    home: Path, security: FakeSecurity
+) -> None:
+    """The old record counts for as long as it takes until the CLI's file is good again."""
+    path, servers = _first_version(home, security)
+    path.write_text("{", encoding="utf-8")
+    before = set(_listed(_manager(home, security)))
+
+    _servers(home, CLAUDE, servers)
+
+    assert set(_listed(_manager(home, security))) == before | {"second-account"}
+
+
+def test_a_command_server_of_the_first_version_keeps_its_values_without_its_cli(
+    home: Path, security: FakeSecurity
+) -> None:
+    """The old Keychain name of a command server's values still works, and the item goes with the server."""
+    path, _ = _first_version(home, security)
+    path.unlink()
+    manager = _manager(home, security)
+    _listed(manager)
+
+    assert manager._imported_values(manager._get("on-command")) == {"NOTES_KEY": "fake-on-command"}
+    manager.update_server("off-command", {"args": ["mine"]})
+    assert manager._imported_values(manager._get("off-command")) == {}
+    manager.remove_server("on-command")
+    assert not any("on-command" in value or "off-command" in value for value in security.items.values())
+
+
+@pytest.mark.parametrize("text", ['["Claude', "", "{}", "null", '{"Claude Code:notes": 1}', "[1]", b"\xff"])
+def test_an_unreadable_record_brings_nothing_back(home: Path, security: FakeSecurity, text: str | bytes) -> None:
+    """Without the record no one knows what the user removed, so no server comes in and the file stays."""
+    _servers(home, CLAUDE, {"notes": REMOTE, "stays": {"type": "http", "url": "https://stays.test/mcp"}})
+    manager = _manager(home, security)
+    _listed(manager)
+    manager.remove_server("notes")
+    record = manager.store.directory / local_mcp.IMPORTED_FILE
+    content = text if isinstance(text, bytes) else text.encode()
+    record.write_bytes(content)
+
+    assert set(_listed(manager)) == set(_listed(_manager(home, security))) == {"stays"}
+    assert record.read_bytes() == content
+
+
+BAD_REMOTE = [
+    ("url", 5),
+    ("url", ["https://bad.test/mcp"]),
+    ("type", 5),
+    ("headers", "X-Key: 1"),
+    ("headers", ["X-Key"]),
+    ("enabled", "no"),
+    ("disabled", "yes"),
+    ("startup_timeout_sec", "soon"),
+    ("startup_timeout_sec", True),
+    ("tool_timeout_sec", []),
+]
+BAD_LOCAL = [
+    ("command", 5),
+    ("command", {"npx": 1}),
+    ("command", []),
+    ("command", ["npx", 5]),
+    ("args", 5),
+    ("args", True),
+    ("args", "-y pkg"),
+    ("args", {"-y": 1}),
+    ("args", ["-y", 5]),
+    ("env", "A=1"),
+    ("env", ["A=1"]),
+    ("env", 5),
+    ("cwd", 5),
+    ("cwd", ["/tmp"]),
+]
+BAD_JSON = [
+    *[(name, value, "remote") for name, value in BAD_REMOTE],
+    *[(name, value, "local") for name, value in BAD_LOCAL],
+    ("headersHelper", 5, "remote"),
+    ("headersHelper", ["get-key"], "remote"),
+    ("httpUrl", 5, "remote"),
+    ("serverUrl", 5, "remote"),
+    ("environment", "A=1", "local"),
+]
+GOOD = {"remote": {"url": "https://bad.test/mcp"}, "local": {"command": "npx", "args": ["bad"]}}
+
+
+@pytest.mark.parametrize("file", [CLAUDE, COPILOT, KIRO, GEMINI, ANTIGRAVITY, OLD_ANTIGRAVITY, OPENCODE])
+def test_a_bad_entry_skips_only_itself_in_json(home: Path, security: FakeSecurity, file: str) -> None:
+    """A field of a wrong type keeps its own server out, and neither its neighbours nor the other CLIs."""
+    bad = {f"bad-{i}": {**GOOD[kind], name: value} for i, (name, value, kind) in enumerate(BAD_JSON)}
+    entries = {f"entry-{i}": entry for i, entry in enumerate([None, 5, "npx", ["npx"], True, {}])}
+    _servers(home, file, {**bad, **entries, "good": {"url": URL}})
+    _put(home, CODEX, '[mcp_servers.other]\nurl = "https://other.test/mcp"\n')
+
+    assert set(_listed(_manager(home, security))) == {"good", "other"}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "url = 5",
+        'url = ["https://bad.test/mcp"]',
+        'url = "https://bad.test/mcp"\nhttp_headers = "X-Key"',
+        'url = "https://bad.test/mcp"\nenv_http_headers = ["X-Key"]',
+        'url = "https://bad.test/mcp"\nbearer_token_env_var = 5',
+        'url = "https://bad.test/mcp"\nstartup_timeout_sec = 2026-01-01',
+        'url = "https://bad.test/mcp"\nenabled = 0',
+        "command = 5",
+        'command = "npx"\nargs = 5',
+        'command = "npx"\nargs = "-y pkg"',
+        'command = "npx"\nargs = [2026-01-01]',
+        'command = "npx"\nenv_vars = "A"',
+        'command = "npx"\nenv = "A"',
+        'command = "npx"\nenv = { SINCE = 2026-01-01 }',
+        'command = "npx"\ncwd = 2026-01-01',
+    ],
+)
+def test_a_bad_entry_skips_only_itself_in_toml(
+    home: Path, security: FakeSecurity, caplog: pytest.LogCaptureFixture, line: str
+) -> None:
+    """The same for Codex, whose format also has dates."""
+    caplog.set_level(logging.INFO)
+    _put(home, CODEX, f'[mcp_servers.bad]\n{line}\n\n[mcp_servers.good]\nurl = "{URL}"\n')
+    _servers(home, CLAUDE, {"other": {"type": "http", "url": "https://other.test/mcp"}})
+
+    assert set(_listed(_manager(home, security))) == {"good", "other"}
+    assert "An MCP server of Codex" in caplog.text
+
+
+@pytest.mark.parametrize("file", [CLAUDE, CODEX, COPILOT, KIRO, GEMINI, ANTIGRAVITY, OLD_ANTIGRAVITY, OPENCODE])
+@pytest.mark.parametrize("text", ["{", "[]", "= 5", '{"mcpServers": 5, "mcp": 5}', "mcp_servers = 5"])
+def test_a_broken_file_skips_only_itself(home: Path, security: FakeSecurity, file: str, text: str) -> None:
+    """The servers of the other CLIs come in, and those of the broken file that are listed stay."""
+    _put(home, CODEX, f'[mcp_servers.listed]\nurl = "{URL}"\n') if file == CODEX else _servers(
+        home, file, {"listed": {"url": URL}}
+    )
+    before = _listed(_manager(home, security))["listed"]
+    _put(home, file, text)
+    other = KIRO if file == CLAUDE else CLAUDE
+    _servers(home, other, {"other": {"url": "https://other.test/mcp"}, "listed-too": {"url": URL}})
+
+    views = _listed(_manager(home, security))
+
+    assert set(views) == {"listed", "other"}
+    assert views["listed"] == before
+
+
+@pytest.mark.parametrize("bad", [{"command": "npx", "args": 5}, None, {"url": 5}])
+def test_a_bad_entry_does_not_count_as_gone(home: Path, security: FakeSecurity, bad: Any) -> None:
+    """A listed server whose entry turns bad does not follow another entry, and follows its own again after a fix."""
+    _servers(home, CLAUDE, {"notes": REMOTE})
+    _listed(_manager(home, security))
+
+    other = {**REMOTE, "headers": {"X-Key": "fake-other"}}
+    _servers(home, CLAUDE, {"notes": bad, "other": other})
+    manager = _manager(home, security)
+    assert set(_listed(manager)) == {"notes", "other"}
+    assert manager._imported_values(manager._get("notes")) == {"X-Key": "fake-old"}
+
+    _servers(home, CLAUDE, {"notes": {**REMOTE, "headers": {"X-Key": "fake-new"}}, "other": other})
+    manager = _manager(home, security)
+    _listed(manager)
+    assert manager._imported_values(manager._get("notes")) == {"X-Key": "fake-new"}
+    assert manager._imported_values(manager._get("other")) == {"X-Key": "fake-other"}
+
+
+def test_a_broken_second_file_does_not_make_a_server_gone(home: Path, security: FakeSecurity) -> None:
+    """A CLI with two server files hides a server while one of them cannot be read."""
+    listed = {"serverUrl": URL, "headers": {"X-Key": "fake-old"}}
+    path = _servers(home, OLD_ANTIGRAVITY, {"notes": listed})
+    _listed(_manager(home, security))
+
+    path.write_text("{", encoding="utf-8")
+    _servers(home, ANTIGRAVITY, {"other": {**listed, "headers": {"X-Key": "fake-other"}}})
+    manager = _manager(home, security)
+
+    assert set(_listed(manager)) == {"notes", "other"}
+    assert manager._imported_values(manager._get("notes")) == {"X-Key": "fake-old"}
+
+
+@pytest.mark.parametrize("listed", [REMOTE, LOCAL])
+@pytest.mark.parametrize("at_once", [False, True])
+def test_a_renamed_server_gets_its_new_key(
+    home: Path, security: FakeSecurity, listed: dict[str, Any], at_once: bool
+) -> None:
+    """A listed server keeps its name and settings here, and follows its new name in the CLI, also back again."""
+    key = "headers" if "url" in listed else "env"
+    place = {name: value for name, value in listed.items() if name != key}
+    _servers(home, CLAUDE, {"one": listed, "else": {"type": "http", "url": "https://else.test/mcp"}})
+    manager = _manager(home, security)
+    _listed(manager)
+    manager.update_server("one", {"enabled": False, "tool_approvals": {"read": "approve"}})
+
+    steps = [("uno", "fake-second"), ("uno", "fake-third"), ("one", "fake-fourth"), ("eins", "fake-fifth")]
+    for name, value in steps:
+        if not at_once:
+            old = manager._imported_values(manager._get("one"))
+            _servers(home, CLAUDE, {name: {**place, key: old}})
+            assert set(_listed(_manager(home, security))) == {"one", "else"}
+        _servers(home, CLAUDE, {name: {**place, key: {"K": value}}})
+        manager = _manager(home, security)
+        view = _listed(manager)["one"]
+        assert set(_listed(manager)) == {"one", "else"}
+        assert manager._imported_values(manager._get("one")) == {"K": value}
+        assert (view["enabled"], view["tool_approvals"]) == (False, {"read": "approve"})
+
+    manager.remove_server("one")
+    assert security.items == {}
+    assert set(_listed(_manager(home, security))) == {"else"}
+
+
+def test_a_server_renamed_before_the_update_stays_off(home: Path, security: FakeSecurity) -> None:
+    """A server of the first version is known at its old URL, whatever its name is now."""
+    _, servers = _first_version(home, security)
+    servers["uno"] = {**servers.pop("off-http"), "headers": {"X-Key": "fake-new"}}
+    _servers(home, CLAUDE, servers)
+    manager = _manager(home, security)
+    views = _listed(manager)
+
+    assert "uno" not in views
+    assert views["off-http"]["enabled"] is False
+    assert manager._imported_values(manager._get("off-http")) == {"X-Key": "fake-new"}
+
+
+@pytest.mark.parametrize("back", ["one", "eins"])
+def test_a_server_follows_its_last_name_in_the_cli(home: Path, security: FakeSecurity, back: str) -> None:
+    """Each new name in the CLI is kept, so a later change of the URL still arrives."""
+    for name in ("one", "uno", back):
+        _servers(home, CLAUDE, {name: REMOTE})
+        _listed(_manager(home, security))
+
+    _servers(home, CLAUDE, {back: {**REMOTE, "url": "https://moved.test/mcp"}})
+    views = _listed(_manager(home, security))
+
+    assert {name: view["url"] for name, view in views.items()} == {"one": "https://moved.test/mcp"}
+
+
+def test_a_removed_account_gives_its_key_to_no_other_server(home: Path, security: FakeSecurity) -> None:
+    """The last entry on a URL is no new name when the user removed that server here."""
+    other = {**REMOTE, "headers": {"X-Key": "fake-removed"}}
+    _servers(home, CLAUDE, {"one": REMOTE, "two": other})
+    manager = _manager(home, security)
+    _listed(manager)
+    manager.remove_server("two")
+
+    _servers(home, CLAUDE, {"two": other})
+    manager = _manager(home, security)
+
+    assert set(_listed(manager)) == {"one"}
+    assert manager._imported_values(manager._get("one")) == {"X-Key": "fake-old"}
+
+
+def test_a_server_removed_in_the_first_version_stays_away_beside_the_users_own(
+    home: Path, security: FakeSecurity
+) -> None:
+    """The user's own server at the same URL does not bring the removed one back."""
+    _first_version(home, security)
+    _manager(home, security, None).add_server({"name": "mine", "type": "http", "url": "https://removed-http.test/mcp"})
+
+    views = _listed(_manager(home, security))
+
+    assert "mine" in views
+    assert "removed-http" not in views
+
+
+def test_another_account_is_no_new_name(home: Path, security: FakeSecurity) -> None:
+    """A listed server that is still in the CLI, or that one of two entries can be, takes no other key."""
+    _servers(home, CLAUDE, {"one": REMOTE})
+    _listed(_manager(home, security))
+    entries = {name: {**REMOTE, "headers": {"X-Key": f"fake-{name}"}} for name in ("two", "three")}
+
+    _servers(home, CLAUDE, {"one": REMOTE, "two": entries["two"]})
+    _listed(_manager(home, security))
+    _servers(home, CLAUDE, entries)
+    manager = _manager(home, security)
+
+    assert set(_listed(manager)) == {"one", "two", "three"}
+    assert [manager._imported_values(manager._get(name))["X-Key"] for name in ("one", "two", "three")] == [
+        "fake-old",
+        "fake-two",
+        "fake-three",
+    ]
+
+
+def test_an_edited_server_does_not_take_a_new_name(home: Path, security: FakeSecurity) -> None:
+    """The user's own server follows no entry of the CLI."""
+    _servers(home, CLAUDE, {"one": REMOTE})
+    manager = _manager(home, security)
+    _listed(manager)
+    manager.update_server("one", {"url": "https://mine.test/mcp"})
+
+    _servers(home, CLAUDE, {"uno": {"type": "http", "url": "https://mine.test/mcp", "headers": {"X-Key": "fake-new"}}})
+    manager = _manager(home, security)
+
+    assert set(_listed(manager)) == {"one", "uno"}
+    assert manager._imported_values(manager._get("one")) == {}
+
+
+def test_an_edit_during_the_import_wins(home: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user can edit a server between the read of the CLI's file and the write of the list."""
+    _servers(home, CLAUDE, {"notes": REMOTE})
+    manager = _manager(home, security)
+    _listed(manager)
+    _servers(home, CLAUDE, {"notes": {**REMOTE, "url": "https://moved.test/mcp"}})
+    save = manager._save_imported
+
+    def edit_first(config: local_mcp.ServerConfig, values: dict[str, str]) -> bool:
+        """Edit the server just before its new values go to the Keychain.
+
+        Args:
+            config: The server.
+            values: The values by name.
+
+        Returns:
+            Whether the Keychain has them.
+        """
+        manager.update_server("notes", {"url": "https://mine.test/mcp"})
+        return save(config, values)
+
+    monkeypatch.setattr(manager, "_save_imported", edit_first)
+    view = _listed(manager)["notes"]
+
+    assert (view["url"], view["source"], view["secret_names"]) == ("https://mine.test/mcp", None, [])

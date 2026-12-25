@@ -16,6 +16,7 @@ comes along, and a limit that the list cannot hold leaves the server off.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -34,6 +35,15 @@ _REFERENCE = re.compile(r"\$\{(\w+)(?::-([^}]*))?\}|\{env:(\w+)\}")
 _OPEN_REFERENCE = re.compile(r"\$\{|\{(?:env|file):")
 _COMMENT = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.DOTALL)
 _LAST_COMMA = re.compile(r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])', re.DOTALL)
+# A field of another type means that the entry is not what it seems, so the whole entry stays out.
+_FIELD_TYPES: tuple[tuple[tuple[type, ...], tuple[str, ...]], ...] = (
+    ((bool,), ("enabled", "disabled")),
+    ((str,), ("type", "url", "httpUrl", "serverUrl", "cwd", "bearer_token_env_var", "headersHelper")),
+    ((str, list), ("command",)),
+    ((list,), ("args", "env_vars")),
+    ((dict,), ("env", "environment", "headers", "http_headers", "env_http_headers")),
+    ((int, float), ("startup_timeout_sec", "tool_timeout_sec")),
+)
 _ALLOWED_TOOLS = ("enabled_tools", "enabledTools", "includeTools", "tools")
 _DENIED_TOOLS = ("disabled_tools", "disabledTools", "excludeTools")
 # A flag whose next word is a key, such as ``--api-key``.
@@ -50,6 +60,19 @@ _KEY = re.compile(
 )
 
 
+def _identity(source: str, name: str) -> str:
+    """Return the text that stands for one server of one CLI.
+
+    Args:
+        source: The CLI name.
+        name: The server's name, as :func:`_server_name` gives it.
+
+    Returns:
+        The text.
+    """
+    return f"{source}:{name}"
+
+
 @dataclass(frozen=True)
 class FoundServer:
     """One server of a CLI: its config fields, and its secret values apart from them."""
@@ -64,7 +87,35 @@ class FoundServer:
         Returns:
             The CLI and the server's name. It holds no part of the URL or command, where a key can hide.
         """
-        return f"{self.config['source']}:{self.config['name']}"
+        return _identity(self.config["source"], self.config["name"])
+
+
+@dataclass(frozen=True)
+class CliServers:
+    """All that the CLIs' files hold: the servers that can come in, and what else is there."""
+
+    servers: list[FoundServer]
+    # The identity of each entry, also of one that Skynet cannot use.
+    names: set[str]
+    # The CLIs with a file that cannot be read, so a server that is not in ``names`` can still be there.
+    unread: set[str]
+
+
+def place_mark(url: str | None, command: str | None, args: list[str]) -> str:
+    """Return one text for the URL or the command line of a server.
+
+    The import's first version kept this mark in its record, so its form must stay.
+
+    Args:
+        url: The URL of a remote server.
+        command: The command of a command server.
+        args: The command's arguments.
+
+    Returns:
+        The same text for the same place, whatever CLI or name the server has.
+    """
+    place = [url.rstrip("/")] if url else [command, *args]
+    return hashlib.sha256(json.dumps(place).encode()).hexdigest()
 
 
 def config_files(home: Path, environ: Mapping[str, str]) -> list[tuple[str, Path, str, Path | None]]:
@@ -305,7 +356,14 @@ def _read_server(source: str, raw_name: str, raw: dict[str, Any], environ: Mappi
 
     Returns:
         The server, or ``None`` when Skynet cannot run it.
+
+    Raises:
+        TypeError: When a field has a wrong type.
     """
+    for types, fields in _FIELD_TYPES:
+        for value in (raw.get(name) for name in fields):
+            if value is not None and (not isinstance(value, types) or (isinstance(value, bool) and bool not in types)):
+                raise TypeError("a field has a wrong type")
     tools = _tool_filter(raw)
     on = raw.get("enabled") is not False and raw.get("disabled") is not True and tools is not None
     config: dict[str, Any] = {"name": _server_name(raw_name), "source": source, "enabled": on, **(tools or {})}
@@ -326,8 +384,10 @@ def _read_server(source: str, raw_name: str, raw: dict[str, Any], environ: Mappi
         # OpenCode writes the command and its arguments as one list.
         command = raw.get("command")
         words = command if isinstance(command, list) else [command, *(raw.get("args") or [])]
-        if not words or not words[0] or not all(isinstance(word, str) for word in words):
+        if not words or not words[0]:
             return None
+        if not all(isinstance(word, str) for word in words):
+            raise TypeError("a command line holds texts only")
         config |= {"type": "stdio", "command": words[0], "args": words[1:], "enabled": False}
         # Codex names a variable as a text, or as a table that can also mean one on another computer.
         names = raw.get("env_vars")
@@ -379,7 +439,7 @@ def _load(source: str, path: Path) -> object:
         return None
 
 
-def find_servers(home: Path, environ: Mapping[str, str]) -> list[FoundServer]:
+def find_servers(home: Path, environ: Mapping[str, str]) -> CliServers:
     """Read the user-level MCP servers of every CLI on this Mac.
 
     Args:
@@ -387,12 +447,17 @@ def find_servers(home: Path, environ: Mapping[str, str]) -> list[FoundServer]:
         environ: The app's environment.
 
     Returns:
-        The servers in file order, one for each CLI and name.
+        The servers in file order, one for each CLI and name, and what else the files hold.
     """
     found: dict[str, FoundServer] = {}
+    names: set[str] = set()
+    unread: set[str] = set()
     for source, path, key, second_path in config_files(home, environ):
-        data = _table(_load(source, path))
+        content = _load(source, path)
+        data = _table(content)
         table = _table(data.get(key))
+        if not isinstance(content, dict) or not isinstance(data.get(key, {}), dict):
+            unread.add(source)
         if not table:
             continue
         second = _load(source, second_path) if second_path else {}
@@ -400,10 +465,17 @@ def find_servers(home: Path, environ: Mapping[str, str]) -> list[FoundServer]:
             # The current form has one more level than the old one.
             table = {**table, **_table(table.get("servers"))}
         for name, raw in table.items():
-            server = _read_server(source, name, raw, environ) if isinstance(raw, dict) else None
+            names.add(_identity(source, _server_name(name)))
+            try:
+                server = _read_server(source, name, raw, environ) if isinstance(raw, dict) else None
+                limited = server is not None and _limited_elsewhere(source, name, raw, data, second)
+            except Exception as error:
+                # One bad entry must not stop the others. The message can hold a value, so only the type goes out.
+                logger.info("An MCP server of %s cannot be read and is skipped: %s", source, type(error).__name__)
+                continue
             if server is None:
                 continue
-            if _limited_elsewhere(source, name, raw, data, second):
+            if limited:
                 server.config["enabled"] = False
             found.setdefault(server.identity, server)
-    return list(found.values())
+    return CliServers(list(found.values()), names, unread)

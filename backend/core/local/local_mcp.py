@@ -79,7 +79,7 @@ from ..billing.mcp_oauth_client import (
     serves_client_documents,
 )
 from ..config import settings
-from .cli_mcp_import import FoundServer, config_files, find_servers
+from .cli_mcp_import import CliServers, FoundServer, config_files, find_servers, place_mark
 from .keychain import SecretStore, secret_name, store_key
 
 logger = logging.getLogger(__name__)
@@ -195,6 +195,8 @@ class ServerConfig(BaseModel):
     # The CLI that the server came from, and the variables or headers whose values the Keychain holds.
     source: str | None = None
     secret_names: list[str] = Field(default_factory=list)
+    # The server's name in that CLI, once the user gave it a new one there.
+    cli_name: str | None = None
 
     @model_validator(mode="after")
     def _check(self) -> ServerConfig:
@@ -355,17 +357,43 @@ def _replace_file(path: Path, data: Any) -> None:
         Path(temp_name).unlink(missing_ok=True)
 
 
-def _modified(path: Path | None) -> int:
+def _read_record(path: Path) -> set[str]:
+    """Read the record of the CLIs' servers that came in once.
+
+    A record that cannot be read stops the import: without it, no one knows
+    which servers the user removed.
+
+    Args:
+        path: The file.
+
+    Returns:
+        The identity of each server. A record of the import's first version also
+        holds the :func:`place_mark` of each server that it read.
+
+    Raises:
+        ValueError: When the file holds something else.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return set()
+    entries = json.loads(text)
+    if not isinstance(entries, list) or not all(isinstance(entry, str) for entry in entries):
+        raise ValueError("not a list of texts")
+    return set(entries)
+
+
+def _modified(path: Path) -> int:
     """Return when a file changed last.
 
     Args:
-        path: The file, if any.
+        path: The file.
 
     Returns:
         The time in nanoseconds, or 0 when the file is missing or closed to this user.
     """
     try:
-        return path.stat().st_mtime_ns if path else 0
+        return path.stat().st_mtime_ns
     except OSError:
         return 0
 
@@ -800,7 +828,7 @@ class LocalMcpManager:
         """
         directory = Path(state_dir)
         self.cli_home = cli_home
-        self._cli_stamps: list[tuple[int, int]] | None = None
+        self._cli_stamps: list[int] | None = None
         self.store = _ConfigStore(directory)
         self.secrets = secrets or SecretStore(directory)
         self.transport = transport
@@ -937,6 +965,28 @@ class LocalMcpManager:
         place = config.url or json.dumps([config.command, *config.args])
         return secret_name(store_key(config.name, place), "MCP_IMPORT")
 
+    @staticmethod
+    def _first_values_account(config: ServerConfig) -> str:
+        """Return the account that the import's first version used for a command server's variables.
+
+        Args:
+            config: The command server.
+
+        Returns:
+            The account name, from the server name and its command without the arguments.
+        """
+        return secret_name(store_key(config.name, config.command or ""), "MCP_IMPORT")
+
+    def _delete_values(self, config: ServerConfig) -> None:
+        """Remove the variables or headers of an imported server from the Keychain.
+
+        Args:
+            config: The server.
+        """
+        self.secrets.delete(self._values_account(config))
+        if config.command:
+            self.secrets.delete(self._first_values_account(config))
+
     def _imported_values(self, config: ServerConfig) -> dict[str, str]:
         """Read the variables or headers that came with an imported server.
 
@@ -948,7 +998,10 @@ class LocalMcpManager:
         """
         if not config.secret_names:
             return {}
-        values = json.loads(self.secrets.load(self._values_account(config)) or "{}")
+        stored = self.secrets.load(self._values_account(config))
+        if stored is None and config.command:
+            stored = self.secrets.load(self._first_values_account(config))
+        values = json.loads(stored or "{}")
         return {name: values[name] for name in config.secret_names if name in values}
 
     def _import_cli_servers(self) -> None:
@@ -958,50 +1011,114 @@ class LocalMcpManager:
         keys are. The record holds the servers that came in once: one that is no
         longer in the list was removed by the user and stays away. One that is
         still in the list follows its CLI, until the user edits it here.
+
+        The import's first version recorded a mark of the URL or command line in
+        place of the name. Those marks stay in the record, so what the user
+        removed then stays away too. No new mark is written.
         """
         if self.cli_home is None:
             return
-        stamps = [
-            (_modified(path), _modified(second)) for _, path, _, second in config_files(self.cli_home, self.environ)
-        ]
+        stamps = [_modified(path) for _, path, _, _ in config_files(self.cli_home, self.environ)]
         if stamps == self._cli_stamps:
             return
         record = self.store.directory / IMPORTED_FILE
         complete = True
-        changed: list[tuple[FoundServer, ServerConfig]] = []
+        changed: list[tuple[ServerConfig, Mapping[str, str]]] = []
         with self.store.locked():
-            seen = set(json.loads(record.read_text(encoding="utf-8"))) if record.is_file() else set()
+            seen = _read_record(record)
             servers = self.store.read()
-            before = len(seen)
-            for found in find_servers(self.cli_home, self.environ):
+            before = (set(seen), list(servers))
+            cli = find_servers(self.cli_home, self.environ)
+            for found in cli.servers:
                 try:
                     config, _, _ = self._validate(found.config)
                 except McpOAuthError:
                     logger.info("An MCP server of %s does not fit and is skipped.", found.config["source"])
                     continue
-                named = next((server for server in servers if server.name == config.name), None)
-                if found.identity in seen:
-                    if named and named.source == config.source:
-                        changed.append((found, config))
-                    continue
-                if any(self._same_server(server, config, found.values) for server in servers):
+                mark = place_mark(config.url, config.command, config.args)
+                index = self._listed_index(servers, config, found, cli, seen)
+                if index is not None:
+                    listed = servers[index]
+                    listed_mark = place_mark(listed.url, listed.command, listed.args)
+                    if found.identity not in seen and listed_mark != mark and listed_mark not in seen:
+                        # The first version did not note that the user edited the server, but its record shows it.
+                        self._delete_values(listed)
+                        servers[index] = listed.model_copy(update={"source": None, "secret_names": []})
+                    else:
+                        cli_name = config.name if config.name != listed.name else None
+                        servers[index] = listed.model_copy(update={"cli_name": cli_name})
+                        changed.append((config.model_copy(update={"name": listed.name}), found.values))
                     seen.add(found.identity)
                     continue
-                if named:
+                if found.identity in seen:
+                    continue
+                if any(self._same_server(server, config, found.values) for server in servers) or (
+                    # The first version took one server for each mark. When that one is listed, it never took this one.
+                    mark in seen
+                    and not any(
+                        server.source and place_mark(server.url, server.command, server.args) == mark
+                        for server in servers
+                    )
+                ):
+                    seen.add(found.identity)
+                    continue
+                if any(server.name == config.name for server in servers):
                     continue
                 if not self._save_imported(config, found.values):
                     complete = False
                     continue
                 seen.add(found.identity)
                 servers.append(config)
-            if len(seen) > before:
+            if (seen, servers) != before:
                 # The list goes first: a stop between the two writes then loses no server.
                 self.store.write(servers)
                 _replace_file(record, sorted(seen))
-        for found, config in changed:
-            complete = self._follow_cli(config, found.values) and complete
+        for config, values in changed:
+            complete = self._follow_cli(config, values) and complete
         # The next list tries a server again that waits for the Keychain.
         self._cli_stamps = stamps if complete else None
+
+    def _listed_index(
+        self, servers: list[ServerConfig], config: ServerConfig, found: FoundServer, cli: CliServers, seen: set[str]
+    ) -> int | None:
+        """Find the listed server that came from one entry of a CLI, also after a new name there.
+
+        Args:
+            servers: The list.
+            config: The entry as a server of the list.
+            found: The entry.
+            cli: All that the CLIs' files hold now.
+            seen: The record of the servers that came in once.
+
+        Returns:
+            The server's place in the list, or ``None`` when no listed server follows this entry.
+        """
+        own = {
+            f"{server.source}:{server.cli_name or server.name}": index
+            for index, server in enumerate(servers)
+            if server.source == config.source
+        }
+        if found.identity in own:
+            return own[found.identity]
+        if config.source in cli.unread:
+            return None
+        mark = place_mark(config.url, config.command, config.args)
+        # A new name with a new key at once: the CLI has nothing else at this URL or command line.
+        only = found.identity not in seen and [
+            other.identity
+            for other in cli.servers
+            if other.config["source"] == config.source
+            and place_mark(other.config.get("url"), other.config.get("command"), other.config.get("args", [])) == mark
+        ] == [found.identity]
+        for identity, index in own.items():
+            server = servers[index]
+            if (
+                identity not in cli.names
+                and place_mark(server.url, server.command, server.args) == mark
+                and (only or self._same_server(server, config, found.values))
+            ):
+                return index
+        return None
 
     def _same_server(self, listed: ServerConfig, config: ServerConfig, values: Mapping[str, str]) -> bool:
         """Tell whether a server of a CLI is in the list already, maybe under another name.
@@ -1016,8 +1133,7 @@ class LocalMcpManager:
         Returns:
             Whether they are the same.
         """
-        place = ((listed.url or "").rstrip("/"), listed.command, listed.args)
-        if place != ((config.url or "").rstrip("/"), config.command, config.args):
+        if place_mark(listed.url, listed.command, listed.args) != place_mark(config.url, config.command, config.args):
             return False
         return listed.name == config.name or (
             all(getattr(listed, field) == getattr(config, field) for field in _ACCOUNT_FIELDS)
@@ -1035,6 +1151,8 @@ class LocalMcpManager:
             Whether the Keychain has them.
         """
         if not values or self.secrets.save(self._values_account(config), json.dumps(values), fallback=False):
+            if config.command:
+                self.secrets.delete(self._first_values_account(config))
             return True
         logger.info("The Keychain does not take the values of an MCP server of %s.", config.source)
         return False
@@ -1052,7 +1170,9 @@ class LocalMcpManager:
         listed = self._get(config.name)
         changes = {field: getattr(config, field) for field in _CLI_FIELDS}
         moved = any(getattr(listed, field) != value for field, value in changes.items())
-        if not moved and self._imported_values(listed) == values:
+        # A command server of the first version has its values under another account until they are saved again.
+        stored = not values or self.secrets.load(self._values_account(listed)) is not None
+        if not moved and stored and self._imported_values(listed) == values:
             return True
         if not self._save_imported(config, values):
             return False
@@ -1125,7 +1245,7 @@ class LocalMcpManager:
                 self.secrets.delete(self._client_account(config))
             moved = self._values_account(old) != self._values_account(config)
             if old.secret_names and (moved or not config.secret_names):
-                self.secrets.delete(self._values_account(old))
+                self._delete_values(old)
                 if not from_cli:
                     config.secret_names = []
             if not from_cli and any(getattr(old, field) != getattr(config, field) for field in _CLI_FIELDS):
@@ -1162,7 +1282,7 @@ class LocalMcpManager:
                 self.secrets.delete(self._token_account(config))
             self.secrets.delete(self._client_account(config))
             if config.secret_names:
-                self.secrets.delete(self._values_account(config))
+                self._delete_values(config)
         # The name is free now for a server of another CLI.
         self._cli_stamps = None
         with self._lock:
