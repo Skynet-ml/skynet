@@ -6,7 +6,7 @@ import asyncio
 import re
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -86,7 +86,7 @@ def _files_come_back(chat: RepoChat) -> None:
     assert "late" in text
     assert len(chat.boxes) == boxes + 1
     assert not chat.boxes[-1].stopped
-    assert not chat.runner._hold.transfer_spent()
+    assert not cast(BoxHold, chat.runner._hold).transfer_spent()
 
 
 def test_a_command_stops_at_the_reserve(chat: RepoChat) -> None:

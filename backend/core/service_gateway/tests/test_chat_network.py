@@ -13,6 +13,7 @@ from ...sandbox.resources import SandboxSpec
 from ..agents.chat_network import (
     BLOCKED_SUBNETS,
     PACKAGE_MANAGER_HOSTS,
+    NetworkLevel,
     NetworkSecret,
     clean_network_host,
     header_is_usable,
@@ -67,7 +68,7 @@ def reaches(policy: NetworkPolicy, host: str) -> bool:
         ("full", ["api.example.com"], True, ["example.org"], []),
     ],
 )
-def test_levels(level: str, hosts: list[str], packages: bool, passes: list[str], blocked: list[str]) -> None:
+def test_levels(level: NetworkLevel, hosts: list[str], packages: bool, passes: list[str], blocked: list[str]) -> None:
     """Check each level with the user's hosts and the package list on and off."""
     policy = network_policy(level, hosts, packages)
     check_at_provider(policy)
@@ -262,7 +263,7 @@ LIMITED = network_policy("limited", ["api.example.com"], True)
 def test_a_blocked_host_gets_a_clear_note(command: str, output: str, policy: NetworkPolicy, note: str | None) -> None:
     """Check that the agent learns which host the network blocked, and only then."""
     said = network_note(command, output, policy)
-    assert said is None if note is None else note in said
+    assert said is None if note is None else note in (said or "")
 
 
 @pytest.mark.parametrize("part", ["lookup", "ENOTFOUND", "lookup.", "a.a.a.", "x", "https://", "lookup x.example "])

@@ -1061,7 +1061,9 @@ class VercelEnvironment(SandboxEnvironment):
         }
         if policy.disabled:
             return SdkNetworkPolicy.deny_all()
-        subnets = NetworkPolicySubnets(deny=self._denied_subnets) if self._denied_subnets else None
+        subnets = None
+        if self._denied_subnets:
+            subnets = NetworkPolicySubnets(deny=self._denied_subnets)  # ty: ignore[not-callable]
         if policy.allowed_hosts:
             allow = {host: rules.get(host, ()) for host in policy.allowed_hosts}
             return SdkNetworkPolicy.custom(allow=allow, subnets=subnets)

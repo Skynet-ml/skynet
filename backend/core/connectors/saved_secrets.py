@@ -317,7 +317,7 @@ class SavedSecretStore:
         except InvalidToken as exc:
             raise DomainError("secrets.undecryptable", status=409) from exc
 
-    def network_values(self, username: str) -> list[tuple[SavedSecretView, str]]:
+    def network_values(self, username: str) -> Sequence[tuple[SavedSecretView, str]]:
         """Decrypt the user's network secrets for the network layer of a chat's sandbox.
 
         Args:

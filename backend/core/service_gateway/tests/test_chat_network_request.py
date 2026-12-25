@@ -17,6 +17,7 @@ from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.orm import Session
 
 from core.config import app_env
+from core.sandbox.environment import NetworkPolicy
 from core.service_gateway.agents import chat_network_request
 from core.service_gateway.agents.chat_environment import ALLOWED_HOSTS_MAX, default_environment_id, new_default
 from core.service_gateway.agents.chat_network_request import (
@@ -130,7 +131,7 @@ async def test_only_an_approval_opens_the_host_and_the_same_box_gets_it(tmp_path
     assert await call == "User declined"
     await asyncio.to_thread(run, runner, "true")
     assert rig.row().allowed_hosts == []
-    assert rig.boxes[0].network_policy.disabled
+    assert cast(NetworkPolicy, rig.boxes[0].network_policy).disabled
 
     turn.events.clear()
     call, card = await turn.ask()
@@ -139,7 +140,7 @@ async def test_only_an_approval_opens_the_host_and_the_same_box_gets_it(tmp_path
     assert turn.events[-1]["data"]["status"] == "ok"
     await asyncio.to_thread(run, runner, "true")
     assert len(rig.boxes) == 1
-    assert rig.boxes[0].network_policy.allowed_hosts == (HOST,)
+    assert cast(NetworkPolicy, rig.boxes[0].network_policy).allowed_hosts == (HOST,)
     assert approved_host.get() is None
     await asyncio.to_thread(runner.close)
 

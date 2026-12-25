@@ -36,6 +36,24 @@ The key is not in Terraform now. Without step 4 the backend does not get the val
 
 A new digest rebuilds each saved environment copy at its next use, because the image is part of the copy's key. PostgreSQL and Redis are installed but do not run. Skynet starts only the Docker daemon.
 
+### Network of a chat sandbox
+
+Each chat environment has a network level (SKY-1408). `core/service_gateway/agents/chat_network.py` turns the level into the box's policy, for the start, for the setup box and for each live change. Its `DEFAULT_NETWORK_LEVEL` is the level of a new environment. The form has the same default in `ChatEnvironmentDialog.tsx`.
+
+- **None.** No outside access.
+- **Limited.** The user's hosts, and with "Allow package managers" the exact hosts of `PACKAGE_MANAGER_HOSTS`. Never add a wildcard for cloud storage to that list.
+- **Full.** All public hosts.
+- **Every level.** Private, link-local and metadata addresses are denied by subnet, so a host name that resolves to one is blocked too.
+- **HTTPS only at Limited.** Vercel's firewall reads the host from the TLS name, so it blocks plain HTTP. The chat image's own apt sources use HTTPS. An `apt-get` in a user's Dockerfile or image with `http://` sources needs Full or HTTPS sources.
+- **Changes.** An open box takes a new level, host or network secret before its next command, or within about 45 seconds. A box that does not take it loses its network, and ends when that fails too.
+- **Network secrets.** The firewall adds the header outside the box. The value never enters the box's environment, files or setup image. No run can read such a secret.
+
+### Traffic reserve
+
+Skynet reserves `SANDBOX_NETWORK_BYTES_CAP` of traffic for each box before it opens. A chat box and a run box stop when they reach it. The chat saves its files and continues with the next message in a new box. A run ends as a normal budget stop and keeps its committed steps.
+
+Vercel has no traffic limit for a box, so Skynet reads the count about every 30 seconds. Traffic between two reads can pass the reserve. Skynet pays it, never the user. For a run box, the settlement stores it as `unbilled_network_bytes` and logs a warning. If a stop fails, the provider code closes the network and tries again until Vercel confirms the stop or the funded lifetime ends.
+
 ## Local Docker sandbox (local mode)
 
 With `APP_LOCAL_MODE=1` (the Mac app), the protected parent opens its boxes as containers on the local Docker daemon instead of Vercel microVMs. The async Docker provider in `core/sandbox/providers/docker.py` implements the same `SandboxEnvironment` contract as the Vercel provider, and the sync bridge in `blackbox/sandbox_runtime.py` opens both, so the model mailbox, the sandbox broker and the guest protocol do not change. Hosted deployments (local mode off) still accept only Vercel.

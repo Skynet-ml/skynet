@@ -39,7 +39,7 @@ from core.sandbox.capabilities import SandboxSpecError
 from core.sandbox.environment import NetworkPolicy, NetworkUse
 from core.sandbox.errors import SandboxFatalError, SandboxInfraError, SandboxRejectedError
 from core.sandbox.grants import METRIC_BOX_GRANTS, Grant, resolve_grants
-from core.sandbox.pacing import SYSTEM_CLOCK
+from core.sandbox.pacing import SYSTEM_CLOCK, Clock
 from core.sandbox.providers import vercel
 from core.sandbox.providers.vercel import ImageCopyError, VercelEnvironment, box_name, policy_confirmed
 from core.sandbox.resources import ResourceRequest, SandboxSpec
@@ -810,7 +810,7 @@ def make_env(
     *,
     lifetime: float = 300,
     protected: bool = True,
-    clock: FakeClock | None = None,
+    clock: Clock | None = None,
     services: tuple[ComposeService, ...] = (),
     recorder: CallRecorder | None = None,
     options: dict[str, Any] | None = None,
@@ -823,7 +823,7 @@ def make_env(
         log: The shared call log.
         lifetime: The spec lifetime in seconds.
         protected: Fund the box from a fake budget.
-        clock: The fake clock.
+        clock: The clock; a fake one by default.
         services: The compose services.
         recorder: The run's call recorder, or ``None``.
         options: Other provider keyword arguments.
@@ -1933,7 +1933,7 @@ async def test_live_policy_adds_and_drops_headers(client: FakeClient, log: list[
 @pytest.mark.parametrize("header", ["none", "start", "live", "gone", "failed"])
 @pytest.mark.parametrize("owner_only", [False, True])
 async def test_only_an_owner_only_snapshot_takes_a_box_that_had_headers(
-    client: FakeClient, log: list[str], header: str, owner_only: bool
+    client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch, header: str, owner_only: bool
 ) -> None:
     """Check one rule for a header of the start spec and of a live policy, also after it is gone or its call failed.
 
@@ -1972,7 +1972,7 @@ async def test_only_an_owner_only_snapshot_takes_a_box_that_had_headers(
         """
         return SimpleNamespace(id="snap-1", status="created", expires_at=1_000, size_bytes=2_048)
 
-    session.snapshot = snapshot
+    monkeypatch.setattr(session, "snapshot", snapshot, raising=False)
     if header == "none" or owner_only:
         assert (await env.snapshot(run_deadline=DEADLINE, now=NOW)).snapshot_id == "snap-1"
     else:
@@ -4387,6 +4387,19 @@ async def test_a_running_box_reads_its_transfer_from_the_control_plane(
     assert env.network_use() == NetworkUse(11, final=True)
 
 
+def _task(task: asyncio.Task[None] | None) -> asyncio.Task[None]:
+    """Return a background task of a box that must run.
+
+    Args:
+        task: The box's task.
+
+    Returns:
+        The task.
+    """
+    assert task is not None
+    return task
+
+
 def _provider_counts(monkeypatch: pytest.MonkeyPatch, counts: list[int]) -> list[str]:
     """Answer each control-plane read with the next count; the last one stays.
 
@@ -4486,7 +4499,7 @@ async def _box_at_its_cap(
         """
         nonlocal asked
         asked += 1
-        log.append(f"stop:{asked}" if env._renewer.done() else "stop with a live renewer")
+        log.append(f"stop:{asked}" if _task(env._renewer).done() else "stop with a live renewer")
         if asked <= failures:
             raise ConnectionError("provider down")
         await FakeSession.stop(session)
@@ -4500,8 +4513,8 @@ async def test_a_stop_that_fails_at_the_cap_is_tried_again(
 ) -> None:
     """The box gets no new slice, its network goes off, and the stop repeats until Vercel confirms it."""
     env, session, _clock = await _box_at_its_cap(client, log, monkeypatch, failures=3)
-    await asyncio.wait_for(env._transfer_watch, 5)
-    assert env._renewer.done()
+    await asyncio.wait_for(_task(env._transfer_watch), 5)
+    assert _task(env._renewer).done()
     assert (session.stops, session.extensions) == (1, [])
     assert [entry for entry in log if entry.startswith("stop:")] == ["stop:1", "stop:2", "stop:3", "stop:4"]
     assert len(session.policies) == 1
@@ -4517,7 +4530,7 @@ async def test_a_network_that_stays_on_at_the_cap_is_tried_with_each_stop(
     """A closed network that Vercel does not confirm is asked for again."""
     env, session, _clock = await _box_at_its_cap(client, log, monkeypatch, failures=3)
     session.next_readback = readback("custom", ("pypi.org",))
-    await asyncio.wait_for(env._transfer_watch, 5)
+    await asyncio.wait_for(_task(env._transfer_watch), 5)
     assert len(session.policies) == 3
     assert env.network_policy is None
     assert caplog.text.count("did not confirm that its network is off") == 3
@@ -4529,7 +4542,7 @@ async def test_the_stop_tries_end_with_the_funded_lifetime(
 ) -> None:
     """Vercel ends the box itself then, so the tries end, with a growing and bounded wait between them."""
     env, session, clock = await _box_at_its_cap(client, log, monkeypatch, failures=10_000)
-    await asyncio.wait_for(env._transfer_watch, 5)
+    await asyncio.wait_for(_task(env._transfer_watch), 5)
     assert session.extensions == []
     assert clock.now == 600
     assert max(clock.sleeps[-10:]) == vercel.STOP_RETRY_MAX
@@ -4593,7 +4606,7 @@ async def test_the_cap_during_a_billing_call_gives_no_extension(
     session.log = log
     assert await asyncio.to_thread(billing.wait, 5)
     counts[0] = vercel.SANDBOX_NETWORK_BYTES_CAP
-    await asyncio.wait_for(env._transfer_watch, 5)
+    await asyncio.wait_for(_task(env._transfer_watch), 5)
     assert session.stops == 1
     closing = asyncio.ensure_future(env.stop())
     await asyncio.sleep(0.05)
@@ -4610,9 +4623,9 @@ async def test_an_unconfirmed_extension_also_repeats_the_stop(
 ) -> None:
     """The tries last until the end of the slice that Vercel may have given."""
     env, session, clock = await _box_at_its_cap(client, log, monkeypatch, failures=10_000)
-    env._transfer_watch.cancel()
-    env.usage.confirm_error = RuntimeError("pending")
-    await asyncio.wait_for(env._renewer, 5)
+    _task(env._transfer_watch).cancel()
+    monkeypatch.setattr(env.usage, "confirm_error", RuntimeError("pending"))
+    await asyncio.wait_for(_task(env._renewer), 5)
     assert len(session.extensions) == 1
     assert clock.now == 1200
     assert len(session.policies) == 1
@@ -4662,7 +4675,7 @@ async def test_a_run_box_with_no_network_is_not_read(
     if hosts:
         client.boxes[env.name].current_session.next_readback = readback("deny-all")
         monkeypatch.setattr(vercel, "TRANSFER_POLL", 0.01)
-        env._transfer_watch.cancel()
+        _task(env._transfer_watch).cancel()
         await env.disable_network()
         env._transfer_watch = asyncio.ensure_future(env._watch_transfer(client.boxes[env.name].current_session))
         await asyncio.sleep(0.1)

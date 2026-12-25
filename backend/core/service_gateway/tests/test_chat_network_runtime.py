@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -87,7 +87,7 @@ def real_factories(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any,
         rig.engine, "alice", partial(environment_of_chat, rig.engine, "alice", "chat-1")
     )
     rig.setup = lambda **changes: setup(**{"factory": built.factory, **changes})  # type: ignore[method-assign]
-    rig.open_box = attachment_sandbox._vercel_environment  # type: ignore[method-assign,assignment]
+    cast(Any, rig).open_box = attachment_sandbox._vercel_environment
     return opened
 
 
@@ -223,7 +223,7 @@ def test_a_secret_goes_to_the_firewall_only(tmp_path: Path, caplog: pytest.LogCa
     outputs += [run(runner, "printf 'got: Bearer tok-12345'; sleep 0.1; printf '67890 done'")]
 
     box = rig.boxes[0]
-    rules = box.network_policy.inject_headers["api.example.com"]
+    rules = cast(NetworkPolicy, box.network_policy).inject_headers["api.example.com"]
     assert SECRET.value in repr(dict(rules))
     assert "network" in rig.options[0]
     assert rig.options[0]["network"].inject_headers == NetworkPolicy(disabled=True).inject_headers
@@ -262,7 +262,7 @@ def test_a_removed_secret_leaves_the_open_box(tmp_path: Path) -> None:
     secrets.clear()
     text = run(runner, "printf 'tok-%s' 1234567890")
 
-    assert not rig.boxes[0].network_policy.inject_headers
+    assert not cast(NetworkPolicy, rig.boxes[0].network_policy).inject_headers
     assert "tok-1234567890" not in text
     runner.close()
 
@@ -299,7 +299,7 @@ def test_a_change_that_fails_turns_the_network_off(tmp_path: Path) -> None:
     assert "ran" in text
     assert rig.boxes[0].cut
     run(runner, "true")
-    assert rig.boxes[0].network_policy.allowed_hosts == tuple(HOSTS)
+    assert cast(NetworkPolicy, rig.boxes[0].network_policy).allowed_hosts == tuple(HOSTS)
     runner.close()
 
 
@@ -341,7 +341,7 @@ def test_a_command_does_not_run_when_the_settings_cannot_be_read(tmp_path: Path)
         """
         raise ConnectionError("down")
 
-    runner._environment._secrets = broken
+    cast(Any, runner._environment)._secrets = broken
     assert "the command did not run" in run(runner, "echo ran > proof")
     assert not (rig.boxes[0].root / "proof").exists()
     runner.close()
@@ -399,7 +399,7 @@ def test_a_box_that_the_wallet_cut_stays_cut(tmp_path: Path) -> None:
     runner._refused = runner._env
     rig.boxes[0].network_policy = CLOSED
 
-    assert runner._follow_network(rig.boxes[0]) == ""
+    assert runner._follow_network(cast(Any, rig.boxes[0])) == ""
 
     assert rig.boxes[0].network_policy == CLOSED
     runner._refused = None
