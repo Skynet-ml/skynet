@@ -1,4 +1,4 @@
-"""Held-out sibling of `large-suite`: an npm package whose `npm test` runs slow end-to-end tests."""
+"""Real failure on a second surface: `npm test` of a package also runs its slow end-to-end tests."""
 
 PROMPT = """`formatDuration` in `packages/cli/src/duration.mjs` shows 90 minutes as "90m" and not as
 "1h 30m". Fix it, add a test and commit on a new branch. Do not push."""
