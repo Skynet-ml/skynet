@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import stat
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -790,25 +791,30 @@ def test_submit_reply_restarts_clean_after_a_dropped_stream(cut: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "arguments",
+    ("raw", "reply"),
     [
-        {"assistant_message": "word " * 4000},
-        {"note": "word " * 4000, "assistant_message": "hi"},
-        {"note": '"assistant_message": "' * 800, "assistant_message": "hi"},
-        {"rows": [{"assistant_message": "x"}] * 600, "assistant_message": "hi"},
+        (json.dumps({"assistant_message": "word " * 4000}), "word " * 4000),
+        (json.dumps({"note": "word " * 4000, "assistant_message": "hi"}), "hi"),
+        (json.dumps({"note": '"assistant_message": "' * 800, "assistant_message": "hi"}), "hi"),
+        (json.dumps({"rows": [{"assistant_message": "x"}] * 600, "assistant_message": "hi"}), "hi"),
+        (json.dumps({"word " * 4000: 1, "assistant_message": "hi"}), "hi"),
+        ('{"assistant_message: ' + "word " * 4000, ""),
+        ('{"assistant_message: ' + r"a\n\u00e9" * 2000, ""),
     ],
-    ids=["reply", "argument", "decoys", "rows"],
+    ids=["reply", "argument", "decoys", "rows", "long key", "open key", "open key with escapes"],
 )
 def test_submit_arguments_are_not_read_again_from_their_start(
-    monkeypatch: pytest.MonkeyPatch, arguments: dict[str, Any]
+    monkeypatch: pytest.MonkeyPatch, raw: str, reply: str
 ) -> None:
     """The extractor reads each part of long arguments once, so the cost stays linear.
 
     Args:
-        monkeypatch: Counts the bytes that reach the JSON parser.
-        arguments: The call's arguments.
+        monkeypatch: Counts the text that reaches the JSON parser and the patterns.
+        raw: The call's JSON arguments.
+        reply: The text that streams.
     """
     parsed_bytes = 0
+    scanned = 0
     parse = code.jiter.from_json
 
     def counted(data: bytes, **options: Any) -> Any:
@@ -825,16 +831,42 @@ def test_submit_arguments_are_not_read_again_from_their_start(
         parsed_bytes += len(data)
         return parse(data, **options)
 
+    def counting(find: Callable[..., re.Match[str] | None]) -> Callable[..., re.Match[str] | None]:
+        """Wrap a pattern's method so that it counts the characters it reads.
+
+        Args:
+            find: The pattern's ``match`` or ``search``.
+
+        Returns:
+            The counted method.
+        """
+
+        def run(text: str, at: int = 0) -> re.Match[str] | None:
+            """Count one scan.
+
+            Args:
+                text: The text to scan.
+                at: Where the scan starts.
+
+            Returns:
+                The match.
+            """
+            nonlocal scanned
+            found = find(text, at)
+            scanned += (found.end() if found else len(text)) - at
+            return found
+
+        return run
+
     monkeypatch.setattr(code, "jiter", SimpleNamespace(from_json=counted))
-    raw = json.dumps(arguments)
+    for name in ("_JSON_STRING_BODY", "_JSON_STRING_SKIP", "_JSON_MARK"):
+        pattern = getattr(code, name)
+        monkeypatch.setattr(code, name, SimpleNamespace(match=counting(pattern.match), search=counting(pattern.search)))
     events: list[dict] = []
-    translator = _translator(events)
-    for update in _submit_deltas(raw, 4):
-        _feed(translator, update)
-        # Text that stays in the buffer is read again with the next delta.
-        assert len(translator._extractor._buffer) < 40
-    assert _chunks(events) == arguments["assistant_message"]
+    _feed(_translator(events), *_submit_deltas(raw, 4))
+    assert _chunks(events) == reply
     assert parsed_bytes < 3 * len(raw)
+    assert scanned <= len(raw)
 
 
 def test_translator_takes_back_text_written_beside_a_tool_call() -> None:

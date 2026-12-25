@@ -317,8 +317,8 @@ class _NativeSubmitArgExtractor:
     def _find_value(self) -> bool:
         """Walk the new text up to the target argument's opening quote.
 
-        The buffer keeps only what the walk could not settle: a half-received
-        escape, or a top-level key that is still open.
+        The buffer keeps only a half-received escape. An open top-level key
+        collects apart from it, so the walk never reads a part of a key again.
 
         Returns:
             Whether the target argument's value is open.
@@ -328,13 +328,16 @@ class _NativeSubmitArgExtractor:
             if self._in_string:
                 body = _JSON_STRING_SKIP.match(text, at)
                 end = body.end() if body else at
-                if not text.startswith('"', end):
-                    at = at if self._in_key else end
+                if self._in_key:
+                    self._key.write(text[at:end])
+                at = end
+                if not text.startswith('"', at):
                     break
                 if self._in_key:
-                    self._is_target = self._decode(text[at:end]) == self._target_arg
+                    self._is_target = self._decode(self._key.getvalue()) == self._target_arg
+                    self._key = io.StringIO()
                 self._in_string = self._in_key = False
-                at = end + 1
+                at += 1
                 continue
             mark = _JSON_MARK.search(text, at)
             if mark is None:
@@ -375,6 +378,7 @@ class _NativeSubmitArgExtractor:
         """Drop accumulated state between ReAct loop iterations."""
         self._buffer = ""
         self._seen = io.StringIO()
+        self._key = io.StringIO()
         self._depth = 0
         self._mark = ""
         self._in_string = False
