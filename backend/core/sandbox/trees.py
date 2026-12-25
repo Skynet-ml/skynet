@@ -37,6 +37,9 @@ MAX_TREE_DEPTH = 256
 # stops a huge header before it is in memory. File data is read in smaller chunks.
 _MAX_READ_BYTES = 4 * 1024 * 1024
 _CHUNK_BYTES = 1024 * 1024
+# An archive goes to one reader, which unpacks it at once. tarfile's default of 9 needs about four times the CPU
+# of 4 for archives that are only about 6% smaller, and that time is longer than the upload of the extra bytes.
+ARCHIVE_GZIP_LEVEL = 4
 _GZIP_MAGIC = b"\x1f\x8b"
 
 
@@ -268,7 +271,7 @@ def tree_to_tar(store: TreeStore, run_id: str, tree_id: str) -> bytes:
         run_id, (entry.object_id for _, entry in _walk(folders, tree_id, "") if entry.mode != "tree")
     )
     buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+    with tarfile.open(fileobj=buffer, mode="w:gz", compresslevel=ARCHIVE_GZIP_LEVEL) as archive:
         for path, entry in _walk(folders, tree_id, ""):
             info = tarfile.TarInfo(path)
             if entry.mode == "tree":
