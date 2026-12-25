@@ -93,6 +93,7 @@ import { UsageTab } from "./UsageTab";
 import { ContinuousTab } from "./ContinuousTab";
 import { linkifyMessage } from "@/shared/lib/linkify";
 import { useStreamWithPollFallback } from "@/shared/hooks/use-stream-with-poll-fallback";
+import { useTabActive } from "@/shared/hooks/use-tab-active";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
 
 const BLACKBOX_LOG_FETCH_DELAY_MS = 3000;
@@ -586,15 +587,19 @@ export function OptimizationDetailView({
   }, [fetchedLogs]);
   const hasJob = !!job;
   const jobRunning = !!job && !TERMINAL_STATUSES.has(job.status);
+  const tabActive = useTabActive();
+  // The server ends the run stream here. A paused run keeps it open, so another
+  // tab's resume shows up.
+  const runOver = !!job && job.status !== "paused" && TERMINAL_STATUSES.has(job.status);
   // Each open stream holds one connection, and over HTTP/1.1 the browser has only
   // six for the API. Off the Logs tab the status stream keeps job.logs current.
   const logStreamStatus = useRunLogStream(
-    !skipNetwork && authReady && hasJob && jobRunning && activeDetailTab === "logs"
+    !skipNetwork && authReady && hasJob && jobRunning && tabActive && activeDetailTab === "logs"
       ? apiUrl(`/optimizations/${encodeURIComponent(id)}/logs/stream`, source)
       : "",
     () => maxLogId(fetchedLogsRef.current),
-    // A stream that opens again resumes after the fetched rows, so it can repeat
-    // rows the last one delivered.
+    // A stream that opens again resumes after the last row it got, so it can repeat
+    // rows that a fetch delivered.
     (entries) => setLiveLogs((cur) => mergeLiveLogs(cur, entries)),
   );
   const jobLogs = useMemo(
@@ -712,7 +717,9 @@ export function OptimizationDetailView({
 
   useStreamWithPollFallback({
     url: skipNetwork ? "" : apiUrl(`/optimizations/${encodeURIComponent(id)}/stream`, source),
-    enabled: !skipNetwork && authReady,
+    // An ended run stays enabled in a hidden tab: its stream is closed already,
+    // and turning it off and on would open it again on each return.
+    enabled: !skipNetwork && authReady && (tabActive || runOver),
     onMessage: (event) => {
       try {
         const sseData = JSON.parse(event.data);

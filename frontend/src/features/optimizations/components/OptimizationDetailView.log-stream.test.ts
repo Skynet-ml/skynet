@@ -277,8 +277,8 @@ void describe("the run log stream is open on the Logs tab only", () => {
     await openTab("overview");
     await write(2);
     await openTab("logs");
-    // No fetch ran, so the stream resumes after row 3 and sends rows 4 and 5 again.
-    assert.equal(logRequests.at(-1), "?after_id=3");
+    // The stream resumes after row 5, the last row it got.
+    assert.equal(logRequests.at(-1), "?after_id=5");
     assert.deepEqual(shown(), upTo(7), "return before a fetch");
 
     await openTab("overview");
@@ -286,7 +286,8 @@ void describe("the run log stream is open on the Logs tab only", () => {
     await tick(true);
     await write(1);
     await openTab("logs");
-    assert.equal(logRequests.at(-1), "?after_id=9");
+    // A fetch delivered rows 8 and 9, so the stream sends them again.
+    assert.equal(logRequests.at(-1), "?after_id=7");
     assert.deepEqual(shown(), upTo(10), "return after a fetch");
 
     logSink!.close();
