@@ -126,6 +126,14 @@ class ArtifactRecord:
     network_enabled: bool = False
 
 
+@dataclass(frozen=True)
+class ArtifactBindingRecord:
+    """The dataset and the budget an artifact binds to, with no content."""
+
+    dataset_id: str | None
+    budget_id: str | None
+
+
 # The most artifacts one workspace list returns.
 WORKSPACE_LIST_LIMIT = 200
 
@@ -760,6 +768,28 @@ class ArtifactStore:
             row = self._owned(session, username, artifact_id)
             return _to_record(row, self._content(session, row.id, row.latest_version))
 
+    def bindings_after_setup(self, username: str, artifact_id: str) -> ArtifactBindingRecord:
+        """Read what an artifact binds to, once it is not waiting for its setup stage.
+
+        The bridge reads this on every call, so it leaves out the content.
+
+        Args:
+            username: The owner.
+            artifact_id: The artifact.
+
+        Returns:
+            The dataset and the budget.
+
+        Raises:
+            ArtifactNotFoundError: When it does not exist for this owner, or (as
+                :class:`ArtifactSetupPendingError`) when its setup stage is not confirmed.
+        """
+        with Session(self._engine) as session:
+            row = self._owned(session, username, artifact_id)
+            if row.setup_state == SETUP_PENDING:
+                raise ArtifactSetupPendingError
+            return ArtifactBindingRecord(dataset_id=row.dataset_id, budget_id=row.budget_id)
+
     def require_setup_done(self, username: str, artifact_id: str) -> None:
         """Check that the artifact exists for this owner and is not waiting for its setup stage.
 
@@ -771,9 +801,7 @@ class ArtifactStore:
             ArtifactNotFoundError: When it does not exist for this owner, or (as
                 :class:`ArtifactSetupPendingError`) when its setup stage is not confirmed.
         """
-        with Session(self._engine) as session:
-            if self._owned(session, username, artifact_id).setup_state == SETUP_PENDING:
-                raise ArtifactSetupPendingError
+        self.bindings_after_setup(username, artifact_id)
 
     def list_summaries(self, username: str, *, limit: int = WORKSPACE_LIST_LIMIT) -> list[ArtifactSummaryRecord]:
         """List the owner's artifacts from every chat, newest change first, with no content.
@@ -847,7 +875,7 @@ class ArtifactStore:
                 raise ArtifactNotFoundError
             return _to_version(row)
 
-    def bind_dataset(self, username: str, artifact_id: str, dataset_id: str) -> ArtifactRecord:
+    def bind_dataset(self, username: str, artifact_id: str, dataset_id: str) -> ArtifactBindingRecord:
         """Bind the artifact to a dataset; the caller checks that the owner owns the dataset.
 
         Args:
@@ -856,7 +884,7 @@ class ArtifactStore:
             dataset_id: The dataset the Data block reads and writes.
 
         Returns:
-            The artifact after the change.
+            The dataset and the budget after the change.
 
         Raises:
             ArtifactNotFoundError: When it does not exist for this owner.
@@ -867,9 +895,9 @@ class ArtifactStore:
             row = self._owned(session, username, artifact_id, lock=True)
             row.dataset_id = dataset_id
             row.updated_at = datetime.now(UTC)
+            bindings = ArtifactBindingRecord(dataset_id=row.dataset_id, budget_id=row.budget_id)
             session.commit()
-            session.refresh(row)
-            return _to_record(row, self._content(session, row.id, row.latest_version))
+            return bindings
 
     def rename(self, username: str, artifact_id: str, title: str) -> ArtifactRecord:
         """Rename an artifact. The content and the versions do not change.
@@ -948,10 +976,12 @@ class ArtifactStore:
             Whether the key exists, and its value (``None`` when it does not).
 
         Raises:
-            ArtifactNotFoundError: When the artifact does not exist for this owner.
+            ArtifactNotFoundError: When the artifact does not exist for this owner, or (as
+                :class:`ArtifactSetupPendingError`) when its setup stage is not confirmed.
         """
         with Session(self._engine) as session:
-            self._owned(session, username, artifact_id)
+            if self._owned(session, username, artifact_id).setup_state == SETUP_PENDING:
+                raise ArtifactSetupPendingError
             if not is_storable(key):
                 return False, None
             row = session.get(ArtifactStorageModel, (artifact_id, _storage_key(username, key)))

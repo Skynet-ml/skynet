@@ -200,6 +200,51 @@ def test_data_read_pages_rows_with_the_columns(harness: _Harness) -> None:
     assert (body["offset"], body["limit"], body["dataset_id"]) == (5, 3, harness.ds_alice)
 
 
+def test_data_read_does_not_read_the_artifact_content(harness: _Harness) -> None:
+    """A bridge data read takes one artifact query and never reads the versions, which can hold 1 MiB each."""
+    artifact_id = harness.artifact(harness.ds_alice)
+    statements: list[str] = []
+
+    def keep(_conn, _cursor, statement: str, _parameters, _context, _executemany) -> None:
+        """Keep the SQL of each statement."""
+        statements.append(statement)
+
+    event.listen(harness.store.engine, "before_cursor_execute", keep)
+    try:
+        response = harness.client.post(f"/artifacts/{artifact_id}/bridge/data/read", json={})
+    finally:
+        event.remove(harness.store.engine, "before_cursor_execute", keep)
+    assert response.status_code == 200, response.text
+    assert sum("FROM artifacts" in statement for statement in statements) == 1
+    assert not any("artifact_versions" in statement for statement in statements)
+
+
+def test_storage_read_and_dataset_binding_do_not_read_the_artifact_content(harness: _Harness) -> None:
+    """A storage read takes two queries, and neither call reads the versions, which can hold 1 MiB each."""
+    artifact_id = harness.artifact()
+    storage = f"/artifacts/{artifact_id}/bridge/storage"
+    assert harness.client.put(storage, json={"key": "k", "value": [1]}).status_code == 200
+    statements: list[str] = []
+
+    def keep(_conn, _cursor, statement: str, _parameters, _context, _executemany) -> None:
+        """Keep the SQL of each statement."""
+        statements.append(statement)
+
+    event.listen(harness.store.engine, "before_cursor_execute", keep)
+    try:
+        read = harness.client.get(storage, params={"key": "k"})
+        read_count = len(statements)
+        bound = harness.client.put(f"/artifacts/{artifact_id}/bridge/dataset", json={"dataset_id": harness.ds_alice})
+    finally:
+        event.remove(harness.store.engine, "before_cursor_execute", keep)
+    assert read.json() == {"key": "k", "found": True, "value": [1]}
+    assert read_count == 2
+    assert (bound.status_code, bound.json()) == (200, {"dataset_id": harness.ds_alice})
+    assert not any("artifact_versions" in statement for statement in statements)
+    page = harness.client.post(f"/artifacts/{artifact_id}/bridge/data/read", json={})
+    assert page.json()["dataset_id"] == harness.ds_alice
+
+
 @pytest.mark.parametrize(
     "body",
     [{"limit": 501}, {"limit": 0}, {"offset": -1}, {"limit": "many"}, {"extra": 1}],
