@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import os
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
@@ -33,7 +36,7 @@ from core.local.chat_providers.base import (
     TurnOptions,
     UsageUpdated,
 )
-from core.service_gateway.agents import cli_turn, compaction, generalist, pi_bridge
+from core.service_gateway.agents import cli_turn, compaction, generalist, pi_bridge, token_count
 from core.service_gateway.agents.generalist import ApprovalRegistry, WizardState
 from core.service_gateway.tests.test_pi_react import _ScriptedLM, _Session
 
@@ -99,11 +102,25 @@ def _usage(calls: list[dict[str, Any]], previous: dict[str, Any] | None = None, 
         "model": "openrouter/m1",
         "connector_names": {"linear_search"},
         "skill_names": ["review"],
-        "skill_chars": 1_000,
+        "skill_text": "k" * 1_000,
         "window": 200_000,
         "max_output": 8_192,
     }
     return generalist.turn_context_usage(calls, previous=previous, **{**options, **kwargs})
+
+
+def _tokens(*texts: str, model: str = "openrouter/m1") -> list[int]:
+    """Count each text as the split does.
+
+    Args:
+        *texts: The texts.
+        model: The model id.
+
+    Returns:
+        The tokens of each text.
+    """
+    count = token_count.token_counter(model, 60)
+    return [count([text]) for text in texts]
 
 
 def _rows(data: dict[str, Any]) -> dict[str, int]:
@@ -136,13 +153,13 @@ def test_the_inner_parts_sum_exactly_with_largest_remainders() -> None:
 
 
 def test_the_first_turn_prices_the_messages_by_the_call_ratio() -> None:
-    """Input tokens / request characters prices the messages; the rest is the system prompt and the tools."""
+    """Input tokens / request size prices the messages; the rest is the system prompt and the tools."""
     system_and_tools, parts = compaction.split_system_and_tools(
         10_000, 40_000, 8_000, {"system_prompt": 20_000, "builtin_tools": 12_000}
     )
     assert system_and_tools == 10_000 - 2_000
     assert parts == {"system_prompt": 5_000, "builtin_tools": 3_000}
-    assert compaction.context_rows(9_000, system_and_tools, parts) == [
+    assert compaction.context_rows(9_000, parts) == [
         {"id": "system_prompt", "tokens": 5_000},
         {"id": "builtin_tools", "tokens": 3_000},
         {"id": "messages", "tokens": 1_000},
@@ -152,15 +169,14 @@ def test_the_first_turn_prices_the_messages_by_the_call_ratio() -> None:
 def test_turn_one_splits_the_rows_and_turn_two_reuses_the_split() -> None:
     """Turn 1 measures System and tools from its first call; turn 2 shows Messages = total - System and tools."""
     tools = [_tool("search_docs", 3_960), _tool("linear_search", 1_960)]
-    tool_chars = sum(len(json.dumps(spec)) for spec in tools)
     first = _call(5_000, system="s" * 5_000, chat="u" * 2_000, tools=tools, cost=0.01)
     second = _call(7_000, system="s" * 5_000, chat="u" * 9_000, tools=tools, output=300, cost=0.02)
 
     report = _usage([first, second])
     assert report is not None
     data, state = report
-    ratio = 5_000 / (5_000 + 2_000 + tool_chars)
-    assert state["system_and_tools"] == 5_000 - round(2_000 * ratio)
+    system, chat, *schemas = _tokens("s" * 5_000, "u" * 2_000, *(json.dumps(spec) for spec in tools))
+    assert state["system_and_tools"] == 5_000 - round(chat * 5_000 / (system + chat + sum(schemas)))
     rows = _rows(data)
     assert list(rows) == _PARTS
     assert sum(rows[part] for part in _PARTS[:-1]) == state["system_and_tools"]
@@ -641,7 +657,7 @@ def test_a_tool_skill_or_model_change_measures_the_split_again(change: dict[str,
 
 
 def test_the_first_call_counts_a_replayed_tool_call_and_reasoning_as_messages() -> None:
-    """A replayed submit's arguments and the reasoning are message characters, not system characters."""
+    """A replayed submit's arguments and the reasoning are message tokens, not system tokens."""
     arguments = json.dumps({"spec": "a" * 7_990})
     call = _call(5_000, system="s" * 2_000, chat="u" * 1_000)
     call["messages"].append(
@@ -652,11 +668,10 @@ def test_the_first_call_counts_a_replayed_tool_call_and_reasoning_as_messages() 
             "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "submit", "arguments": arguments}}],
         }
     )
-    message_chars = 1_000 + 1_000 + len("submit") + len(arguments)
-    _, state = _usage([call], skill_chars=0)
-    ratio = 5_000 / (2_000 + message_chars)
-    assert state["system_and_tools"] == 5_000 - round(message_chars * ratio)
-    assert generalist._message_chars({"role": "user", "content": [{"type": "image_url", "image_url": {}}]}) == 0
+    _, state = _usage([call], skill_text="")
+    system, *messages = _tokens("s" * 2_000, "u" * 1_000, "r" * 1_000, "submit", arguments)
+    assert state["system_and_tools"] == 5_000 - round(sum(messages) * 5_000 / (system + sum(messages)))
+    assert generalist._message_texts({"role": "user", "content": [{"type": "image_url", "image_url": {}}]}) == []
 
 
 def test_the_turn_start_drops_the_images_the_replay_does_not_send() -> None:
@@ -722,16 +737,17 @@ def test_a_changed_system_prompt_measures_the_split_again() -> None:
     assert files[1]["fingerprint"] != state["fingerprint"]
 
 
-def test_replayed_reasoning_details_count_as_message_characters() -> None:
+def test_replayed_reasoning_details_count_as_message_text() -> None:
     """OpenRouter and MiniMax replay their thinking in ``reasoning_details``; its text fills the prompt too."""
     details = [
         {"type": "reasoning.text", "text": "r" * 100},
         {"type": "reasoning.summary", "summary": "s" * 10},
         {"type": "reasoning.encrypted", "data": "opaque"},
     ]
-    assert generalist._message_chars({"role": "assistant", "content": "ok", "reasoning_details": details}) == 112
+    message = {"role": "assistant", "content": "ok", "reasoning_details": details}
+    assert generalist._message_texts(message) == ["ok", "r" * 100, "s" * 10]
     both = {"role": "assistant", "content": "ok", "reasoning_content": "r" * 100, "reasoning_details": details}
-    assert generalist._message_chars(both) == 102
+    assert generalist._message_texts(both) == ["ok", "r" * 100]
 
 
 def test_a_small_window_reports_a_threshold_at_half_the_window() -> None:
@@ -741,6 +757,151 @@ def test_a_small_window_reports_a_threshold_at_half_the_window() -> None:
     data, _ = report
     assert data["auto_compact_threshold"] == 8_000
     assert data["buffer_tokens"] == 8_000
+
+
+_HEBREW = "הסוכן קורא את הקבצים ומריץ את הבדיקות לפני שהוא עונה. " * 40
+_ENGLISH = "The agent reads the files and runs the tests before it answers. " * 40
+
+
+@pytest.mark.parametrize("model", ["openrouter/openai/gpt-5.6", "openrouter/anthropic/claude-opus-5.5"])
+def test_the_rows_follow_the_tokens_of_each_part_not_its_length(model: str) -> None:
+    """A Hebrew chat takes more of the total than its share of the characters.
+
+    Args:
+        model: The turn's model id.
+    """
+    data, _ = _usage([_call(10_000, system=_ENGLISH, chat=_HEBREW)], model=model, skill_text="")
+    english, hebrew = _tokens(_ENGLISH, _HEBREW, model=model)
+    rows = _rows(data)
+    assert rows["messages"] == round(10_000 * hebrew / (english + hebrew))
+    assert rows["messages"] > 1.2 * 10_000 * len(_HEBREW) / len(_ENGLISH + _HEBREW)
+    assert sum(rows.values()) == 10_000
+
+
+def test_claude_models_use_anthropics_tokenizer_on_every_route() -> None:
+    """The model decides the tokenizer, not the route or the provider prefix."""
+    managed, own_key, other = (
+        _tokens(_HEBREW, model=model)
+        for model in ("openrouter/anthropic/claude-opus-5.5", "anthropic/claude-opus-5-5", "openai/gpt-5.6")
+    )
+    assert managed == own_key != other
+
+
+def test_a_stored_split_by_length_is_measured_again_by_tokens_once() -> None:
+    """A state of an older version, or of a failed count, gives way to a token split, which later turns reuse."""
+    call = _call(10_000, system=_ENGLISH, chat=_HEBREW)
+    _, by_length = _usage([call], by_tokens=False)
+    _, by_tokens = _usage([call], previous=by_length)
+    assert by_tokens["parts"] != by_length["parts"]
+    marked = {**by_tokens, "parts": {"system_prompt": 7}, "system_and_tools": 7}
+    assert _usage([call], previous=marked)[1] == marked
+    # A failed count keeps a split it already has, and its fingerprint, so nothing measures again.
+    assert _usage([call], previous=marked, by_tokens=False)[1] == marked
+    assert _usage([call], previous=by_length, by_tokens=False)[1] == by_length
+
+
+def test_stored_parts_larger_than_the_total_shrink_to_it() -> None:
+    """The rows sum to the provider's total also when it counts the same prompt lower on a later turn."""
+    call = _call(10_000, system=_ENGLISH, chat="go")
+    _, state = _usage([call])
+    data, _ = _usage([{**call, "usage": {"prompt_tokens": 101}}], previous=state)
+    assert sum(_rows(data).values()) == 101
+    assert _rows(data)["messages"] == 0
+    assert min(_rows(data).values()) >= 0
+
+
+@pytest.mark.parametrize("problem", ["fails", "slow", "stopped"])
+async def test_a_count_that_does_not_end_well_reports_by_text_length(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, problem: str
+) -> None:
+    """A broken or slow tokenizer, or a stop during the count, still gives both events, and no prompt text in the log.
+
+    Args:
+        monkeypatch: Replaces the tokenizer.
+        caplog: The log.
+        problem: What goes wrong.
+    """
+    counting, release = threading.Event(), threading.Event()
+
+    def broken_counter(model: str, seconds: float) -> Any:
+        """Fail, or block until the test ends.
+
+        Args:
+            model: Ignored.
+            seconds: Ignored.
+
+        Raises:
+            ValueError: Always.
+        """
+        counting.set()
+        if problem != "fails":
+            release.wait(10)
+        raise ValueError("cannot count: secret prompt")
+
+    monkeypatch.setattr(generalist, "token_counter", broken_counter)
+    monkeypatch.setattr(generalist, "_TOKEN_COUNT_SECONDS", 0.1 if problem == "slow" else 5)
+    call = _call(10_000, system=_ENGLISH, chat=_HEBREW)
+    options: dict[str, Any] = {
+        "previous": None,
+        "model": "openrouter/m1",
+        "connector_names": set(),
+        "skill_names": [],
+        "skill_text": "",
+        "window": None,
+        "max_output": None,
+    }
+    events: list[dict[str, Any]] = []
+    report = asyncio.create_task(
+        generalist._report_context_usage([call], emit=events.append, todo_counts={}, **options)
+    )
+    try:
+        while not counting.is_set():  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+        if problem == "stopped":
+            report.cancel()
+        await asyncio.wait({report}, timeout=3)
+        assert report.done()
+        assert report.cancelled() == (problem == "stopped")
+    finally:
+        release.set()
+    expected = generalist.turn_context_usage([call], **options, by_tokens=False)
+    assert expected is not None
+    assert [event["data"] for event in events] == [expected[0], {**expected[1], "todo": {}}]
+    assert "secret prompt" not in caplog.text
+
+
+def test_a_count_ends_when_its_time_is_over() -> None:
+    """The thread of a slow count stops by itself, and does not hold a worker."""
+    count = token_count.token_counter("openrouter/m1", 0)
+    with pytest.raises(TimeoutError):
+        count([_ENGLISH])
+
+
+def test_a_cut_emoji_does_not_break_the_count() -> None:
+    """Text cut inside an emoji holds a lone surrogate, which Anthropic's tokenizer refuses."""
+    assert _tokens("ok \ud83d", model="anthropic/claude-opus-5-5")[0] > 0
+
+
+def test_the_tokenizers_load_with_no_network(tmp_path: Path) -> None:
+    """A new process with an empty cache loads both tokenizers from the installed packages.
+
+    Args:
+        tmp_path: The empty temporary folder of the process.
+    """
+    script = (
+        "import socket\n"
+        "def refuse(*args, **kwargs): raise SystemExit('network')\n"
+        "socket.getaddrinfo = socket.create_connection = refuse\n"
+        "from core.service_gateway.agents.token_count import token_counter\n"
+        "print([token_counter(m, 60)(['hello world']) for m in ('gpt-5.6', 'claude-opus-5-5')])\n"
+    )
+    env = {**os.environ, "TMPDIR": str(tmp_path)}
+    for name in ("TIKTOKEN_CACHE_DIR", "DATA_GYM_CACHE_DIR", "CUSTOM_TIKTOKEN_CACHE_DIR"):
+        env.pop(name, None)
+    command = [sys.executable, "-c", script]
+    done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=60, check=False)
+    assert done.stdout.strip() == "[2, 2]", done.stderr
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_a_turn_with_no_usage_sends_no_event() -> None:
