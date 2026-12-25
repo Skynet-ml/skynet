@@ -60,7 +60,7 @@ def _store(engine: Engine, name: str, body: str, username: str = "alice", **file
         The skill's id.
     """
     uploaded = [(f"{name}/SKILL.md", _text(body)), *((f"{name}/{path}", data) for path, data in files.items())]
-    return web_skills.store_skill(engine, username, web_skills.read_upload(uploaded), written_by=None)
+    return web_skills.store_skill(engine, username, web_skills.read_upload(uploaded), written_by="web")
 
 
 def _turn_off(engine: Engine, row_id: str) -> None:

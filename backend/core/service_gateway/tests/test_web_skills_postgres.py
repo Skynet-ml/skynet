@@ -28,6 +28,9 @@ pytestmark = pytest.mark.skipif(
     reason="Set APP_BUDGET_TEST_DB_URL to an explicitly disposable PostgreSQL database.",
 )
 
+# The form of the id of a Mac's link, which is the longest writer.
+_LINK = f"dl_{uuid4()}"
+
 
 @pytest.fixture
 def engine() -> Iterator[Engine]:
@@ -59,7 +62,7 @@ def _upload(engine: Engine, name: str) -> str:
     """
     try:
         upload = web_skills.read_upload([(f"{name}/SKILL.md", b"Body.")])
-        web_skills.store_skill(engine, "alice", upload, written_by=None)
+        web_skills.store_skill(engine, "alice", upload, written_by=_LINK)
     except DomainError as error:
         return error.code
     return "stored"
@@ -69,6 +72,8 @@ def test_uploads_at_one_time_do_not_pass_the_limit(engine: Engine, monkeypatch: 
     """Check four uploads that compete for the last place."""
     monkeypatch.setattr(web_skills, "SKILLS_MAX", 2)
     assert _upload(engine, "first") == "stored"
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT written_by FROM account_skills")).all() == [(_LINK,)]
 
     @event.listens_for(engine, "after_cursor_execute")
     def wait(_conn: Any, _cursor: Any, statement: str, *_rest: Any) -> None:

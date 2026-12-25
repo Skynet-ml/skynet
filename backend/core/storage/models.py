@@ -2081,9 +2081,9 @@ class AccountSkillModel(Base):
     folder on a Mac. ``archive`` is a gzip tar that the backend built from the
     checked files, ``SKILL.md`` included. ``digest`` names the paths and the
     contents of those files. ``listed`` is false for a skill that only the
-    user may start. ``written_by`` names the token that wrote these files: the
-    link of a Mac, or ``api_token``. It is null when the web session did, and
-    the Mac sync trusts only that or its own link (SKY-1407).
+    user may start. ``written_by`` names who wrote these files: ``web``
+    for the web session, the link of a Mac, or ``api_token``. Null is not
+    known, and the Mac sync asks its user about such files (SKY-1407).
     """
 
     __tablename__ = "account_skills"
@@ -2098,7 +2098,7 @@ class AccountSkillModel(Base):
     instructions: Mapped[str] = mapped_column(Text, nullable=False)
     archive: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     digest: Mapped[str] = mapped_column(String(64), nullable=False)
-    written_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    written_by: Mapped[str | None] = mapped_column(String(40), nullable=True)
     byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
     file_count: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(

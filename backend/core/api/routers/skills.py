@@ -60,15 +60,18 @@ class AccountSkillSwitch(BaseModel):
     enabled: StrictBool
 
 
+SkillWriter = Literal["web", "this_mac", "mac", "api_token", "unknown"]
+
+
 # One skill as the Mac sync compares it. ``digest`` names the paths and the contents of the files.
-# ``enabled`` is the switch of the web chat. ``written_by`` is relative to the caller: a Mac takes
-# files that its own token or the web session wrote, and asks its user about ``other``.
+# ``enabled`` is the switch of the web chat. ``written_by`` is relative to the caller:
+# ``mac`` is the link of another Mac, or an older link of this one.
 class SyncedSkill(BaseModel):
     id: str
     name: str
     digest: str
     enabled: bool
-    written_by: Literal["web", "this_mac", "other"]
+    written_by: SkillWriter
     updated_at: datetime
 
 
@@ -112,7 +115,7 @@ def _utc(moment: datetime) -> datetime:
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
-def _writer(request: Request, user: AuthenticatedUser) -> str | None:
+def _writer(request: Request, user: AuthenticatedUser) -> str:
     """Name the token that sends files. Nothing in the request itself can set it.
 
     Args:
@@ -120,10 +123,29 @@ def _writer(request: Request, user: AuthenticatedUser) -> str | None:
         user: The authenticated caller.
 
     Returns:
-        The link of a Mac token, the channel of any other token, or ``None`` for the web session.
+        The link of a Mac token, the channel of any other token, or ``web`` for the web session.
     """
     # Only a session token has no channel. A kind of token that comes later must not count as the web.
-    return user.link_id or getattr(request.state, "auth_channel", None)
+    return user.link_id or getattr(request.state, "auth_channel", None) or "web"
+
+
+def _writer_for(stored: str | None, link_id: str | None) -> SkillWriter:
+    """Describe a stored writer to a Mac.
+
+    Args:
+        stored: The answer of :func:`_writer` at the upload, or ``None`` when no server recorded it.
+        link_id: The link of the Mac that asks.
+
+    Returns:
+        The writer. Each value that this server does not know is ``unknown``.
+    """
+    if stored == "web":
+        return "web"
+    if stored == "api_token":
+        return "api_token"
+    if stored and stored == link_id:
+        return "this_mac"
+    return "mac" if stored and stored.startswith("dl_") else "unknown"
 
 
 def _account_id(session: Session, username: str) -> str:
@@ -233,7 +255,7 @@ def create_skills_router(*, job_store) -> APIRouter:
             raise DomainError("agent.skill.not_found", status=404)
         return AccountSkillView.model_validate(dict(row._mapping))
 
-    def add(username: str, writer: str | None, files: list[tuple[str, bytes]]) -> AccountSkillView:
+    def add(username: str, writer: str, files: list[tuple[str, bytes]]) -> AccountSkillView:
         """Check and store an upload.
 
         Args:
@@ -251,7 +273,7 @@ def create_skills_router(*, job_store) -> APIRouter:
             return read_view(session, username, skill_id)
 
     def replace(
-        username: str, writer: str | None, skill_id: str, digest: str, files: list[tuple[str, bytes]]
+        username: str, writer: str, skill_id: str, digest: str, files: list[tuple[str, bytes]]
     ) -> AccountSkillView:
         """Check an upload and put it in the place of a skill's files.
 
@@ -363,13 +385,7 @@ def create_skills_router(*, job_store) -> APIRouter:
                         name=row.name,
                         digest=row.digest,
                         enabled=row.enabled,
-                        written_by=(
-                            "web"
-                            if row.written_by is None
-                            else "this_mac"
-                            if row.written_by == user.link_id
-                            else "other"
-                        ),
+                        written_by=_writer_for(row.written_by, user.link_id),
                         updated_at=_utc(row.updated_at),
                     )
                     for row in rows

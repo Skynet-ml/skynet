@@ -222,6 +222,8 @@
     "agent.environment.setup_empty": "Este ambiente não tem um script de preparação.",
     "agent.skill.not_found": "Esta habilidade não existe.",
     "agent.skill.changed": "Esta habilidade mudou ao mesmo tempo. Tente novamente.",
+    "agent.skill.sync_off": "A sincronização de habilidades está desativada. Nada mudou.",
+    "agent.skill.folder_blocked": "A sua pasta de habilidades neste Mac tem um item chamado “{name}” que a sincronização não consegue substituir, por exemplo um link. Mova esse item primeiro e tente novamente.",
     "agent.skill.limit": "Pode ter no máximo {limit} habilidades. Elimine uma primeiro.",
     "agent.skill.too_large": "Esta habilidade é demasiado grande. Pode ter no máximo {limit} MB.",
     "agent.skill.account_full": "As suas habilidades podem ocupar no máximo {limit} MB no total. Elimine uma primeiro.",

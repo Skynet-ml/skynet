@@ -26,7 +26,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from sqlalchemy import create_engine, inspect, select
+from sqlalchemy import create_engine, inspect, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -37,6 +37,7 @@ from ...connectors.vault import ConnectorVault
 from ...registry.core import ServiceRegistry
 from ...service_gateway.agents import web_skills
 from ...storage.models import (
+    AccountSkillModel,
     Base,
     BillingCustomerModel,
     DesktopLinkCodeModel,
@@ -863,8 +864,8 @@ def test_the_server_names_the_writer_of_a_skill(harness: Any, monkeypatch: pytes
         assert client.patch(f"/agent/skills/{ids['by-one']}", json={"enabled": enabled}).status_code == 200
     client.app.dependency_overrides.pop(get_authenticated_user)
 
-    assert writers(one) == {"by-one": "this_mac", "by-pat": "other", "by-web": "web"}
-    assert writers(two) == {"by-one": "other", "by-pat": "other", "by-web": "web"}
+    assert writers(one) == {"by-one": "this_mac", "by-pat": "api_token", "by-web": "web"}
+    assert writers(two) == {"by-one": "mac", "by-pat": "api_token", "by-web": "web"}
     digest = next(
         row["digest"]
         for row in client.get("/agent/skills/sync", headers=two).json()["skills"]
@@ -872,8 +873,13 @@ def test_the_server_names_the_writer_of_a_skill(harness: Any, monkeypatch: pytes
     )
     changed = upload("PUT", f"/agent/skills/{ids['by-web']}?digest={digest}", two, "by-web")
     assert changed.status_code == 200, changed.text
-    assert writers(one)["by-web"] == "other"
+    assert writers(one)["by-web"] == "mac"
     assert writers(two)["by-web"] == "this_mac"
+    # A row from before the column, or from an older server during a deploy, is not the web's.
+    for stored in (None, "", "artifact_job", "a later kind"):
+        with Session(engine) as session, session.begin():
+            session.execute(update(AccountSkillModel).values(written_by=stored))
+        assert set(writers(one).values()) == {"unknown"}
     for method, path in (("GET", "/agent/skills"), ("PATCH", f"/agent/skills/{ids['by-web']}")):
         answer = client.request(method, path, json={"enabled": False}, headers=one)
         assert (answer.status_code, _code(answer)) == (401, "auth.desktop_token_not_allowed")
@@ -886,7 +892,7 @@ def test_the_server_names_the_writer_of_a_skill(harness: Any, monkeypatch: pytes
         ("mac link", "this_mac"),
         ("mac link without the sync scope", 403),
         ("mac refresh token", 401),
-        ("personal access token", "other"),
+        ("personal access token", "api_token"),
         ("mcp token", 401),
         ("artifact job token", 401),
     ],

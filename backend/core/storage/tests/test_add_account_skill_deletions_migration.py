@@ -110,7 +110,7 @@ def test_the_migration_gives_the_schema_of_the_models_and_goes_back(conn: Connec
 
 
 def test_the_writer_column_gives_the_schema_of_the_models_and_goes_back(conn: Connection) -> None:
-    """Downgrade removes the column; upgrade gives it back, and an older row counts as written on the web."""
+    """Downgrade removes the column; upgrade gives it back, and an older row has no known writer."""
 
     def writer() -> list[tuple[str, bool]]:
         """Reflect the column.
@@ -121,21 +121,22 @@ def test_the_writer_column_gives_the_schema_of_the_models_and_goes_back(conn: Co
         columns = inspect(conn).get_columns("account_skills")
         return [(str(column["type"]), column["nullable"]) for column in columns if column["name"] == "written_by"]
 
+    old_insert = (
+        "INSERT INTO account_skills (id, username, name, name_key, description, enabled, listed, instructions,"
+        " archive, digest, byte_size, file_count, created_at, updated_at)"
+        " VALUES ('{0}', 'a', 'n{0}', 'n{0}', '', true, true, '', '', '', 0, 0, now(), now())"
+    )
     wanted = writer()
     migration = _load("e6b2d9f4a7c1_add_account_skill_writer")
 
     with Operations.context(MigrationContext.configure(conn)):
         migration.downgrade()
         assert writer() == []
-        conn.execute(
-            text(
-                "INSERT INTO account_skills (id, username, name, name_key, description, enabled, listed, instructions,"
-                " archive, digest, byte_size, file_count, created_at, updated_at)"
-                " VALUES ('1', 'a', 'n', 'n', '', true, true, '', '', '', 0, 0, now(), now())"
-            )
-        )
+        conn.execute(text(old_insert.format("1")))
         migration.upgrade()
+        # A server of the version before runs during a deploy, and it does not know the column.
+        conn.execute(text(old_insert.format("2")))
 
-    assert wanted == [("VARCHAR(36)", True)]
+    assert wanted == [("VARCHAR(40)", True)]
     assert writer() == wanted
-    assert conn.execute(text("SELECT written_by FROM account_skills")).all() == [(None,)]
+    assert conn.execute(text("SELECT written_by FROM account_skills")).all() == [(None,), (None,)]

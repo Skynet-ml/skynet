@@ -348,14 +348,14 @@ def _check_room(session: Session, username: str, skill: UploadedSkill, replaced_
         raise DomainError("agent.skill.account_full", status=409, limit=ACCOUNT_BYTES_MAX // (1024 * 1024))
 
 
-def store_skill(engine: Any, username: str, skill: UploadedSkill, *, written_by: str | None) -> str:
+def store_skill(engine: Any, username: str, skill: UploadedSkill, *, written_by: str) -> str:
     """Add a skill to an account.
 
     Args:
         engine: The SQLAlchemy engine.
         username: The account.
         skill: The checked skill.
-        written_by: The token that sent it, or ``None`` for the web session.
+        written_by: ``web`` for the web session, or the token that sent it.
 
     Returns:
         The new skill's id.
@@ -415,7 +415,7 @@ def _check_version(session: Session, username: str, skill_id: str, digest: str) 
 
 
 def replace_skill(
-    engine: Any, username: str, skill_id: str, digest: str, skill: UploadedSkill, *, written_by: str | None
+    engine: Any, username: str, skill_id: str, digest: str, skill: UploadedSkill, *, written_by: str
 ) -> None:
     """Give a skill new files. It keeps its id, its name and its on or off state.
 
@@ -425,7 +425,7 @@ def replace_skill(
         skill_id: The skill's id.
         digest: The digest of the files that this version replaces.
         skill: The checked new version.
-        written_by: The token that sent it, or ``None`` for the web session.
+        written_by: ``web`` for the web session, or the token that sent it.
 
     Raises:
         DomainError: When the account is full, or the skill is gone or changed.

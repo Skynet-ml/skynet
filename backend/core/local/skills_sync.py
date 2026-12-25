@@ -1173,7 +1173,8 @@ def turn_on(engine: Engine, username: str, approved: Sequence[Mapping[str, str]]
         approved: The rows of ``waiting`` in :func:`status` that the user agreed to. Another row does not count.
 
     Raises:
-        DomainError: When the Mac has no link, or the server cannot be reached.
+        DomainError: When the Mac has no link, or the server cannot be reached. 409 for an approval while the
+            sync is off, because an approval must not turn it on.
     """
     with _state_lock:
         state = _load(engine, username)
@@ -1183,6 +1184,8 @@ def turn_on(engine: Engine, username: str, approved: Sequence[Mapping[str, str]]
                     state["agreed"][row["side"]][_name_key(row["name"])] = row["digest"]
             _write_json(_base() / "state.json", state)
             return
+    if approved:
+        raise DomainError("agent.skill.sync_off", status=409)
     account = _read_account(engine, username)
     with _state_lock:
         _write_json(
@@ -1244,11 +1247,14 @@ def restore(engine: Engine, username: str, copy_id: str, approved: str | None = 
             came from another device needs it.
 
     Raises:
-        DomainError: 404 without the copy, 409 without the approval or when the folder cannot be replaced.
+        DomainError: 404 without the copy. 409 when the sync is off, without the approval, or when the folder
+            changed or cannot be replaced.
     """
     state = _load(engine, username)
-    copy = next((copy for copy in _copies(state["account"]) if copy["id"] == copy_id), None) if state else None
-    if state is None or copy is None:
+    if state is None:
+        raise DomainError("agent.skill.sync_off", status=409)
+    copy = next((copy for copy in _copies(state["account"]) if copy["id"] == copy_id), None)
+    if copy is None:
         raise DomainError("agent.skill.not_found", status=404)
     root = skills_root()
     key = _name_key(copy["name"])
@@ -1260,7 +1266,7 @@ def restore(engine: Engine, username: str, copy_id: str, approved: str | None = 
             local = (local_skills() or {}).get(key)
             if local is not None:
                 if local.refusal is not None:
-                    raise _MovedError
+                    raise DomainError("agent.skill.folder_blocked", status=409, name=local.name)
                 _keep_local(state["account"], root, local)
             # Without the pair, a stop between the two renames does not read as a deletion.
             with _state(engine, username, state["key"]) as current:

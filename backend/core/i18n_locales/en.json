@@ -117,6 +117,8 @@
     "agent.environment.setup_empty": "This environment has no setup script to run.",
     "agent.skill.not_found": "This skill does not exist.",
     "agent.skill.changed": "This skill changed at the same time. Try again.",
+    "agent.skill.sync_off": "The skills sync is off. Nothing changed.",
+    "agent.skill.folder_blocked": "Your skills folder on this Mac has an item named “{name}” that the sync cannot replace, for example a link. Move that item first, then try again.",
     "agent.skill.limit": "You can have at most {limit} skills. Delete one first.",
     "agent.skill.too_large": "This skill is too large. It can have at most {limit} MB.",
     "agent.skill.account_full": "Your skills can use at most {limit} MB together. Delete one first.",

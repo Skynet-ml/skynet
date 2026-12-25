@@ -222,6 +222,8 @@
     "agent.environment.setup_empty": "Diese Umgebung hat kein Setup-Skript.",
     "agent.skill.not_found": "Dieser Skill existiert nicht.",
     "agent.skill.changed": "Dieser Skill wurde gleichzeitig geändert. Versuche es noch einmal.",
+    "agent.skill.sync_off": "Die Skill-Synchronisierung ist aus. Es wurde nichts geändert.",
+    "agent.skill.folder_blocked": "Dein Skills-Ordner auf diesem Mac enthält ein Element namens „{name}“, das die Synchronisierung nicht ersetzen kann, zum Beispiel einen Link. Verschiebe es zuerst und versuche es dann noch einmal.",
     "agent.skill.limit": "Sie können höchstens {limit} Skills haben. Löschen Sie zuerst einen.",
     "agent.skill.too_large": "Dieser Skill ist zu groß. Er darf höchstens {limit} MB haben.",
     "agent.skill.account_full": "Ihre Skills dürfen zusammen höchstens {limit} MB belegen. Löschen Sie zuerst einen.",

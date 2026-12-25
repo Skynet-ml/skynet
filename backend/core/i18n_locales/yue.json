@@ -197,6 +197,8 @@
     "agent.environment.setup_empty": "呢個環境冇設定指令碼可以執行。",
     "agent.skill.not_found": "呢個技能唔存在。",
     "agent.skill.changed": "呢個技能同時有改動。請再試一次。",
+    "agent.skill.sync_off": "技能同步已關閉。冇任何改動。",
+    "agent.skill.folder_blocked": "呢部 Mac 嘅技能資料夾有一個叫「{name}」嘅項目，同步取代唔到佢，例如一個連結。請先移走佢，然後再試一次。",
     "agent.skill.limit": "最多可以有 {limit} 個技能。請先刪除一個。",
     "agent.skill.too_large": "呢個技能太大。上限係 {limit} MB。",
     "agent.skill.account_full": "所有技能加埋最多可以用 {limit} MB。請先刪除一個。",
