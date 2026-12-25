@@ -82,10 +82,14 @@ export function useCliSettings(id: string): {
       active = false;
     };
   }, [id, tries]);
+  // Two requests can arrive in the wrong order, so each change waits for the one before it.
+  const last = React.useRef<Promise<unknown>>(Promise.resolve());
   const save = React.useCallback<SaveSettings>(
     async (change, field) => {
+      const request = last.current.then(() => updateCliSettings(id, change));
+      last.current = request.catch(() => {});
       try {
-        setSettings(await updateCliSettings(id, change));
+        setSettings(await request);
       } catch (error) {
         return settingsFailure(error, field);
       }
