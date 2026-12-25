@@ -98,10 +98,11 @@ export function CliUpdateButton({
         <Button
           ref={buttonRef}
           size="icon-sm"
-          variant="plain"
+          variant="ghost"
           aria-label={label}
           aria-disabled={running || done || undefined}
           className={cn(
+            "text-muted-foreground hover:text-foreground",
             (running || done) && "cursor-default",
             done &&
               "animate-out fade-out fill-mode-forwards duration-300 [--tw-animation-delay:1700ms] motion-reduce:animate-none",
@@ -199,8 +200,8 @@ export function CliUpdateNote({
 }
 
 /**
- * The update button and note of one Usage tab. Both are empty for a CLI that is not on this Mac.
- * `row` holds the CLI switcher, which takes the focus of a button that goes away.
+ * The update button and note of one CLI. Both are empty for a CLI that is not on this Mac.
+ * `row` holds the CLI dropdown, which takes the focus of a button that goes away.
  */
 export function useCliUpdate(
   tab: string,
@@ -210,7 +211,7 @@ export function useCliUpdate(
   const id = updateId(tab);
   const state = useSyncExternalStore(subscribeUpdates, readUpdates, readUpdates);
   const buttonRef = useRef<HTMLButtonElement>(null);
-  // A success goes after DONE_MS; another result shows until the user leaves the tab.
+  // A success goes after DONE_MS; another result shows until the user leaves the CLI.
   // A result that comes after the user left waits for the next visit.
   useEffect(() => () => clearUpdateResult(id), [id]);
   const update = state.updates.find((item) => item.id === id);
@@ -223,7 +224,7 @@ export function useCliUpdate(
       // even newer version is available.
       const stays = canUpdate(readUpdates().updates.find((item) => item.id === id));
       if (!stays && buttonRef.current && document.activeElement === buttonRef.current) {
-        row.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus();
+        row.current?.querySelector<HTMLElement>('[role="combobox"]')?.focus();
       }
       clearUpdateResult(id);
     }, DONE_MS);

@@ -67,7 +67,7 @@ export function ProposedPlanCard({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
           <Badge variant="secondary">{msg("agent.plan.badge")}</Badge>
-          <h3 dir="auto" className="truncate text-sm font-medium text-foreground">
+          <h3 dir="auto" className="truncate text-sm! font-medium! text-foreground">
             {title}
           </h3>
         </div>

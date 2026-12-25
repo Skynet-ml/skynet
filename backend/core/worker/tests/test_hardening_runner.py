@@ -6,6 +6,7 @@ import contextlib
 import functools
 import json
 import math
+import shlex
 import tarfile
 import threading
 import uuid
@@ -39,6 +40,7 @@ from core.service_gateway.optimization.blackbox.repo_constraints import Constrai
 from core.service_gateway.optimization.blackbox.repo_scorer import RUN_FAILED, RepoScorer
 from core.service_gateway.optimization.blackbox.repo_workspace import WORK_DIR
 from core.service_gateway.optimization.blackbox.sandbox import LocalSubprocessRuntime, LocalSubprocessSession
+from core.service_gateway.tests.chat_shell_box import without_root_rights
 from core.storage.models import (
     AgentConversationModel,
     Base,
@@ -90,7 +92,8 @@ def _local_boxes_run_without_root(monkeypatch: pytest.MonkeyPatch) -> None:
     """Drop the scorer's root flag in a local box, which refuses root on the developer's machine.
 
     The supervisor then runs as the test's user and starts the entry as that
-    user. The Docker tests prove the root supervisor and the user switch (SKY-398).
+    user. When the tests run as root, it holds no capability, as in a local Docker box.
+    The Docker tests prove the root supervisor and the user switch (SKY-398).
 
     Args:
         monkeypatch: Restores the local box's run after the test.
@@ -109,7 +112,7 @@ def _local_boxes_run_without_root(monkeypatch: pytest.MonkeyPatch) -> None:
         Returns:
             The command's result.
         """
-        return run(self, command, **options)
+        return run(self, shlex.join(without_root_rights(["bash", "--noprofile", "--norc", "-c", command])), **options)
 
     monkeypatch.setattr(LocalSubprocessSession, "run", without_root)
 

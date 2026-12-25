@@ -348,7 +348,7 @@ function ContinuousPanel({
 
 function SectionTitle({ children }: { children: React.ReactNode }) {
   // The global h3 size is unlayered and outranks a plain utility, so the size is forced here.
-  return <h3 className="text-sm! leading-6! font-semibold">{children}</h3>;
+  return <h3 className="text-sm! leading-6! font-semibold!">{children}</h3>;
 }
 
 /**

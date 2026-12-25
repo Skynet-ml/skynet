@@ -1,0 +1,224 @@
+/*
+ * Mounts the CLI providers tab in jsdom on a fake backend.
+ * cli-settings-tab.render.test.ts spawns it through jiti inside `npm run test:unit`.
+ */
+import assert from "node:assert/strict";
+import { after, afterEach, test } from "node:test";
+import * as React from "react";
+import { JSDOM } from "jsdom";
+import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import type { HostCliProvider } from "../lib/add-provider";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://example.test/",
+  pretendToBeVisual: true,
+});
+Object.assign(globalThis, {
+  React,
+  window: dom.window,
+  self: dom.window,
+  document: dom.window.document,
+  HTMLElement: dom.window.HTMLElement,
+  HTMLInputElement: dom.window.HTMLInputElement,
+  Element: dom.window.Element,
+  DocumentFragment: dom.window.DocumentFragment,
+  Node: dom.window.Node,
+  NodeFilter: dom.window.NodeFilter,
+  Event: dom.window.Event,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  MouseEvent: dom.window.MouseEvent,
+  CustomEvent: dom.window.CustomEvent,
+  MutationObserver: dom.window.MutationObserver,
+  customElements: dom.window.customElements,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+  IS_REACT_ACT_ENVIRONMENT: true,
+  ResizeObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+});
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+const matchMedia = (query: string) => ({
+  matches: false,
+  media: query,
+  onchange: null,
+  addListener() {},
+  removeListener() {},
+  addEventListener() {},
+  removeEventListener() {},
+  dispatchEvent: () => true,
+});
+dom.window.matchMedia = matchMedia;
+Object.assign(globalThis, { matchMedia });
+dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
+dom.window.__APP_ENV__ = { apiUrl: "http://api.test", appVersion: "0", localMode: true };
+Object.assign(globalThis, { BroadcastChannel: undefined });
+
+const { createRoot } = await import("react-dom/client");
+const { SettingsModalProvider } = await import("@/features/settings");
+const { PROVIDERS_CHANGED_EVENT } = await import("../lib/add-provider");
+const { CliSettingsTab } = await import("./CliSettingsTab");
+const { act } = React;
+
+// jsdom has neither, and the open Select calls both.
+dom.window.Element.prototype.scrollIntoView = () => {};
+dom.window.Element.prototype.hasPointerCapture = () => false;
+
+after(() => dom.window.close());
+
+const provider = (id: string, name: string): HostCliProvider => ({
+  id,
+  name,
+  label: null,
+  kind: "cli",
+  binary: id,
+  installed: true,
+  enabled: true,
+  added: true,
+  login_command: null,
+  install_command: null,
+  install_url: null,
+  description: null,
+  own_plan: true,
+});
+
+const backend = {
+  providers: [provider("claude-code", "Claude"), provider("codex-cli", "Codex")],
+  folders: { claude: "signed_in", codex: "signed_out", antigravity: "signed_out" } as Record<string, string>,
+  /** Holds back the folder reads. */
+  gate: undefined as Promise<void> | undefined,
+};
+
+globalThis.fetch = async (input, init) => {
+  const path = decodeURIComponent(String(input).replace("http://api.test", ""));
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const [, cli, action] = /^\/local\/cli-usage\/(\w+)\/([\w-]+)$/.exec(path) ?? [];
+  if (cli && action === "login-folder") {
+    await backend.gate;
+    return json({ status: backend.folders[cli] });
+  }
+  if (cli && action === "logout") {
+    backend.folders[cli] = "signed_out";
+    return json({ status: "signed_out" });
+  }
+  if (path.endsWith("/settings")) return json({ program: null, found_program: null, env: [], fields: [] });
+  if (path.includes("/registry")) return json({ agents: [] });
+  if (path === "/local/host-cli/providers" || init?.method === "PUT") return json({ providers: backend.providers });
+  if (path === "/local/host-cli/accounts") {
+    const first = [{ id: "first", name: "", default: true, paused: false }];
+    return json({ accounts: { "claude-code": first, "codex-cli": first }, chat: {} });
+  }
+  if (path.endsWith("/status")) {
+    return json({ signed_in: backend.folders[path.includes("claude") ? "claude" : "codex"] === "signed_in" });
+  }
+  return json({ detail: "not here" }, 404);
+};
+
+const flush = () =>
+  act(async () => {
+    for (let i = 0; i < 30; i++) await new Promise((resolve) => setImmediate(resolve));
+  });
+
+let unmount = async () => {};
+afterEach(() => unmount());
+
+async function mount() {
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  unmount = async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  };
+  await act(async () =>
+    root.render(
+      <SettingsModalProvider>
+        <CliSettingsTab />
+      </SettingsModalProvider>,
+    ),
+  );
+  await flush();
+  const button = (name: RegExp, within: ParentNode = host) =>
+    [...within.querySelectorAll("button")].find((b) => name.test(b.getAttribute("aria-label") ?? b.textContent ?? ""));
+  return {
+    host,
+    button,
+    picker: () => host.querySelector<HTMLElement>('[role="combobox"]')!,
+    alert: () => host.querySelector("[role=alert]"),
+    click: async (name: RegExp, within?: ParentNode) => {
+      const found = button(name, within);
+      assert.ok(found, `no ${name} button`);
+      await act(async () => {
+        found.focus();
+        found.click();
+      });
+      await flush();
+    },
+    /** Open "Add an agent" from the picker. */
+    add: async () => {
+      await act(async () => {
+        host
+          .querySelector('[role="combobox"]')!
+          .dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+      const item = [...document.querySelectorAll<HTMLElement>('[role="option"]')].at(-1)!;
+      await act(async () => {
+        item.focus();
+        item.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+      await flush();
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+      assert.ok(dialog, "the dialog is open");
+      return dialog;
+    },
+  };
+}
+
+// Runs first: the module keeps what it read of a CLI for the tests that follow.
+void test("a CLI whose sign-in is not known shows no sign-in", async () => {
+  const read = Promise.withResolvers<void>();
+  backend.gate = read.promise;
+  backend.folders.claude = "error";
+  const tab = await mount();
+  assert.ok(!tab.host.querySelector("[data-cli]"), "a check that still runs shows no sign-in terminal");
+  backend.gate = undefined;
+  await act(async () => read.resolve());
+  await flush();
+  assert.ok(tab.alert(), "a failed check says so");
+  assert.ok(!tab.host.querySelector("[data-cli]"), "a failed check offers no sign-in");
+  backend.folders.claude = "signed_in";
+  await act(async () => tab.alert()!.querySelector("button")!.click());
+  await flush();
+  assert.ok(!tab.alert());
+  assert.ok(tab.button(/^Sign out$/));
+});
+
+void test("a sign-out in the header updates the row of the CLI's own account", async () => {
+  const tab = await mount();
+  assert.match(tab.picker().textContent ?? "", /Claude/);
+  const account = () => tab.host.querySelector('[data-account="first"]')?.textContent ?? "";
+  assert.match(account(), /Default · Signed in/);
+  await tab.click(/^Sign out$/);
+  assert.match(account(), /Not signed in/);
+});
+
+void test("only an agent that the dialog added becomes the picked one", async () => {
+  backend.folders = { claude: "signed_in", codex: "signed_in", antigravity: "signed_out" };
+  const tab = await mount();
+  let dialog = await tab.add();
+  await tab.click(/^Cancel$/, dialog);
+  backend.providers = [...backend.providers, provider("antigravity", "Antigravity")];
+  await act(async () => void window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT)));
+  await flush();
+  assert.match(tab.picker().textContent ?? "", /Claude/, "a cancelled dialog picks nothing");
+
+  dialog = await tab.add();
+  const codex = [...dialog.querySelectorAll<HTMLElement>('[role="radio"]')].find((r) => /Codex/.test(r.textContent ?? ""))!;
+  await act(async () => codex.click());
+  await tab.click(/^Next$/, dialog);
+  await tab.click(/^(Add|Done|Save)/, dialog);
+  assert.ok(!document.querySelector('[role="dialog"]'), "the dialog closed");
+  assert.match(tab.picker().textContent ?? "", /Codex/, "the added agent was in the list before");
+});
