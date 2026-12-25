@@ -69,8 +69,8 @@ class LateTurn:
         self.open: tuple[str, ...] = ()
         # The model clients of the late subagents. The turn's own bill leaves them out.
         self.lms: list[Any] = []
-        # The stored reply that shows the subagents, once it is known.
-        self.message_id: int | None = None
+        # The stored reply that shows each subagent call, once it is known.
+        self.homes: dict[str, int | None] = {}
         # Who pays for a client that names no source of its own.
         self.token_source = TOKEN_SOURCE_MANAGED
         # What a result of this turn starts. A later message of the same user replaces it.
@@ -126,6 +126,21 @@ class LateTurn:
         """Stop the subagents that still work."""
         if self.runs is not None:
             self.runs.closing.set()
+
+    def drop(self, replies: set[int | None]) -> None:
+        """Stop the subagents of replies that are gone, as nothing shows their work.
+
+        Args:
+            replies: The rows; ``None`` stands for a reply that was never stored.
+        """
+        gone = {call_id for call_id, home in self.homes.items() if home in replies}
+        self.homes = {call_id: home for call_id, home in self.homes.items() if call_id not in gone}
+        if not self.homes:
+            self.stop()
+        elif self.runs is not None:
+            for run in self.runs.working():
+                if run.call_id in gone:
+                    run.stop.set()
 
     def leave(self) -> None:
         """Take the turn out of the registry, after the ends of its subagents are stored."""

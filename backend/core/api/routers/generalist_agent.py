@@ -2270,6 +2270,29 @@ def _discard_from_user_turn(
         return True, (edited.router_metadata or {}).get("compaction")
 
 
+@dataclasses.dataclass
+class _ReplyPart:
+    """A part of a turn's reply. A message that the user sends during the turn closes one, as in the open chat.
+
+    Attributes:
+        steer_id: The stored message that closed the part, or ``None`` for the last part.
+        content: The text.
+        metadata: What the part shows besides its text, calls and reasoning.
+        calls: How many calls the turn had when the part closed.
+        thoughts: How many reasoning rows the turn had then.
+        tool_calls: The part's calls, once the turn is stored.
+        message_id: The part's row, once it is stored.
+    """
+
+    steer_id: int | None
+    content: str
+    metadata: dict[str, Any]
+    calls: int
+    thoughts: int
+    tool_calls: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    message_id: int | None = None
+
+
 def _persist_assistant_turn(
     job_store,
     conversation_id: str,
@@ -2284,6 +2307,8 @@ def _persist_assistant_turn(
     router_metadata: dict[str, Any] | None = None,
     saved_times: dict[str, str | None] | None = None,
     user_message_id: int | None = None,
+    earlier: Sequence[_ReplyPart] = (),
+    steer_id: int | None = None,
 ) -> int | None:
     """Insert the assistant's completed turn (with tool-call payloads).
 
@@ -2310,9 +2335,13 @@ def _persist_assistant_turn(
             ``None`` until the runtime captures it (see spec §4).
         saved_times: Receives the write's ``_saved_times`` once the reply is stored.
         user_message_id: The user message that the turn answers, when it is stored.
+        earlier: The parts before this one. Each is stored before the message that closed it and gets its row id.
+            When that message is gone, the user ran the chat again from there, so nothing after the part is stored.
+        steer_id: The message that closed this part, when nothing came after it.
 
     Returns:
-        The new message's id, or ``None`` when the chat or the answered message was deleted and nothing is stored.
+        The new message's id, or ``None`` when the chat, the answered message or an earlier part's message was
+        deleted and the message is not stored.
     """
     with Session(job_store.engine) as session:
         # Locked, so a delete that runs now either finds this message or is seen here.
@@ -2322,6 +2351,7 @@ def _persist_assistant_turn(
         before = row.updated_at
         # Read under the lock, so a later write always has a later time.
         now = created_at = datetime.now(UTC)
+        steers: dict[int | None, datetime] = {}
         if user_message_id is not None:
             # A new message takes the same lock, so its row is here or comes later than this reply.
             asked = session.scalars(
@@ -2338,6 +2368,22 @@ def _persist_assistant_turn(
             newer = next((row for row in asked[1:] if not is_steer(row)), None)
             if newer is not None:
                 created_at = newer.created_at - timedelta(microseconds=1)
+            steers = {row.id: row.created_at - timedelta(microseconds=1) for row in asked if is_steer(row)}
+        added: list[AgentMessageModel] = []
+        for part in earlier:
+            added.append(
+                AgentMessageModel(
+                    conversation_id=conversation_id,
+                    role="assistant",
+                    content=part.content,
+                    tool_calls=fold_calls(session, conversation_id, part.tool_calls) or None,
+                    router_metadata=part.metadata or None,
+                    created_at=steers.get(part.steer_id, created_at),
+                )
+            )
+            if part.steer_id not in steers:
+                break
+        cut = any(part.steer_id not in steers for part in earlier)
         message = AgentMessageModel(
             conversation_id=conversation_id,
             role="assistant",
@@ -2349,12 +2395,14 @@ def _persist_assistant_turn(
             allowed_tools=allowed_tools,
             tool_schema_hashes=tool_schema_hashes,
             router_metadata=router_metadata,
-            created_at=created_at,
+            created_at=steers.get(steer_id, created_at),
         )
-        session.add(message)
+        session.add_all(added if cut else [*added, message])
         row.updated_at = cast(Any, now)
         session.commit()
-        message_id = message.id
+        for part, stored in zip(earlier, added, strict=False):
+            part.message_id = stored.id
+        message_id = None if cut else message.id
     if saved_times is not None:
         saved_times.update(_saved_times(before, now))
     # Refresh the haystack embedding so the next search hit reflects the
@@ -2846,6 +2894,8 @@ async def _wrap_with_persistence(
     # The same text cut at the tool calls, so a reload heads each step group with its own part.
     narration: list[dict[str, Any]] = []
     todos: dict[str, Any] | None = None
+    # The parts that a message of the user closed. The values above belong to the part after them.
+    parts: list[_ReplyPart] = []
     allowed_tools: list[str] | None = None
     cli_tools: list[str] = []
     tool_schema_hashes: dict[str, str] | None = None
@@ -3024,6 +3074,53 @@ async def _wrap_with_persistence(
         turn_end.record("connection_lost")
         return turn_end.cause or "connection_lost"
 
+    def _close_part(steer_id: int | None, content: str) -> _ReplyPart:
+        """Return the part of the reply that is open now.
+
+        Args:
+            steer_id: The stored message that closes it, or ``None`` at the turn's end.
+            content: Its text.
+
+        Returns:
+            The part.
+        """
+        shown = {
+            "plan": plan,
+            "proposed_plan": proposes_plan and plan is not None,
+            "commentary": commentary,
+            "narration": narration,
+            "todos": todos,
+            "notices": notices,
+        }
+        return _ReplyPart(steer_id, content, shown, len(tool_order), len(thinking.rows()))
+
+    def _is_empty(part: _ReplyPart) -> bool:
+        """Tell whether the open part shows no work, so the open chat has no bubble for it.
+
+        Args:
+            part: The part, which is not in ``parts``.
+
+        Returns:
+            Whether it has no text, call, reasoning, plan or commentary.
+        """
+        calls, thoughts = (parts[-1].calls, parts[-1].thoughts) if parts else (0, 0)
+        worked = part.calls > calls or part.thoughts > thoughts
+        return not (part.content.strip() or worked or part.metadata["plan"] or part.metadata["commentary"])
+
+    def _thinking_of(index: int) -> list[dict[str, Any]]:
+        """Return the reasoning rows of one part of the stored reply, placed among the part's own calls.
+
+        Args:
+            index: The part's place in ``parts``.
+
+        Returns:
+            The rows.
+        """
+        calls, first = (parts[index - 1].calls, parts[index - 1].thoughts) if index else (0, 0)
+        before = sum(not tool_calls[tid]["payload"].get("parentId") for tid in tool_order[:calls])
+        rows = thinking.rows()[first : parts[index].thoughts if index < len(parts) - 1 else None]
+        return _labelled([{**row, "toolsBefore": row["toolsBefore"] - before} for row in rows])
+
     async def _do_persist(content: str, cut_off: bool = False) -> None:
         """Write the accumulated turn exactly once; never raise.
 
@@ -3034,16 +3131,29 @@ async def _wrap_with_persistence(
             content: Final assistant message text for the row.
             cut_off: Whether the turn ended without ``done``, so its open calls get their end here.
         """
-        nonlocal persisted, todos
+        nonlocal persisted, notices
         if persisted or not (conversation_id and job_store is not None):
             return
-        if wake and not content.strip() and not tool_calls:
+        if wake and not content.strip() and not tool_calls and not parts:
             return
         # Set first: a cancel that lands during the write must not let the
         # salvage in ``finally`` write the turn a second time.
         persisted = True
-        if todos is not None:
-            todos = _ended_todos(todos, cut_off)
+        if parts:
+            # ``done`` repeats the text of the earlier parts.
+            said = "".join(part.content for part in parts)
+            rest = content[len(said) :].lstrip() if content.startswith(said) and not cut_off else content
+            content = "".join(assistant_buf) or rest
+        reply = _close_part(None, content)
+        if parts and todos is None and _is_empty(reply):
+            # Nothing came after the last message, so the part before it ends the reply.
+            reply = parts.pop()
+            reply.metadata["notices"].extend(notices)
+            notices = reply.metadata["notices"]
+        parts.append(reply)
+        listed = next((part.metadata for part in reversed(parts) if part.metadata["todos"] is not None), None)
+        if listed is not None:
+            listed["todos"] = _ended_todos(listed["todos"], cut_off)
         stopped = _mark_stopped(tool_calls)
         known: set[str] = set()
         open_ids = late_subagents.open_ids() if late_subagents is not None else ()
@@ -3051,6 +3161,11 @@ async def _wrap_with_persistence(
             held = background_ends.held() if background_ends is not None else []
             known = {end["data"]["id"] for end in held} | open_background_calls()
         ordered_tools = [tool_calls[tid] for tid in tool_order if tid in tool_calls]
+        # The part of each call. A subagent's calls stay with the subagent, also after a message of the user.
+        homes: dict[str, int] = {}
+        for number, tid in enumerate(tool_order):
+            own_part = sum(number >= part.calls for part in parts[:-1])
+            homes[tid] = homes.get(tool_calls[tid]["payload"].get("parentId"), own_part)
 
         def _persist() -> None:
             """Store the row, and keep its id also when a cancel ends the wait for the thread."""
@@ -3072,7 +3187,7 @@ async def _wrap_with_persistence(
                     end = "stopped" if call["id"] in stopped else cause
                     _end_cut_call(call, end, ended_at, known, in_script=call["id"] in scripts)
             try:
-                saved_message_id = _store_reply()
+                saved_message_id = reply.message_id = _store_reply()
             except Exception:
                 helpers = [call for call in ordered_tools if call["tool"] == SUBAGENT_TOOL]
                 if helpers and user_message_id is not None:
@@ -3088,11 +3203,22 @@ async def _wrap_with_persistence(
             Returns:
                 The id of its row.
             """
+            calls = rows_while_open(ordered_tools, open_ids)
+            for index, part in enumerate(parts):
+                part.tool_calls = [call for call in calls if homes[call["id"]] == index]
+                started = tool_order[parts[index - 1].calls if index else 0 :]
+                for said in part.metadata["narration"]:
+                    # The row does not hold the calls of an earlier part's subagent.
+                    said["toolsBefore"] = sum(homes[tid] == index for tid in started[: said["toolsBefore"]])
+                shown = {**part.metadata, "thinking": _thinking_of(index)}
+                part.metadata = {key: value for key, value in shown.items() if value} | beat_now(
+                    call_id for call_id in open_ids if homes.get(call_id) == index
+                )
             return _persist_assistant_turn(
                 job_store,
                 conversation_id,
-                content,
-                rows_while_open(ordered_tools, open_ids),
+                reply.content,
+                reply.tool_calls,
                 model_used,
                 wizard_state_before=wizard_state_before,
                 wizard_state_after=wizard_state_after or None,
@@ -3103,13 +3229,6 @@ async def _wrap_with_persistence(
                     for key, value in (
                         ("served_model", served_model_used),
                         ("stats", turn_stats),
-                        ("plan", plan),
-                        ("proposed_plan", proposes_plan and plan is not None),
-                        ("commentary", commentary),
-                        ("narration", narration),
-                        ("todos", todos),
-                        ("thinking", _labelled(thinking.rows())),
-                        ("notices", notices),
                         ("context", context_state),
                         ("cli_tools", cli_tools),
                         # Whose connectors the turn had; the chat can get another owner later.
@@ -3117,10 +3236,12 @@ async def _wrap_with_persistence(
                     )
                     if value
                 }
-                | beat_now(open_ids)
+                | reply.metadata
                 or None,
                 saved_times=reply_times,
                 user_message_id=user_message_id,
+                earlier=parts[:-1],
+                steer_id=reply.steer_id,
             )
 
         try:
@@ -3130,7 +3251,8 @@ async def _wrap_with_persistence(
             return
         finally:
             if late_subagents is not None:
-                late_subagents.stored(saved_message_id, tool_calls)
+                rows = {call["id"]: part.message_id for part in parts for call in part.tool_calls}
+                late_subagents.stored(rows, tool_calls)
                 if not cut_off:
                     late_subagents.wake_for_missed(saved_message_id, ordered_tools)
         if any(call["tool"] == SUBAGENT_TOOL for call in ordered_tools):
@@ -3184,7 +3306,7 @@ async def _wrap_with_persistence(
                 if isinstance(chunk, str) and not parent:
                     if data.get("phase") == "commentary":
                         commentary = cut_utf16(commentary, cut) + chunk
-                        _add_narration(narration, chunk, cut, len(tool_order))
+                        _add_narration(narration, chunk, cut, len(tool_order) - (parts[-1].calls if parts else 0))
                     else:
                         if cut:
                             assistant_buf[:] = [cut_utf16("".join(assistant_buf), cut)]
@@ -3260,6 +3382,11 @@ async def _wrap_with_persistence(
                 steer_id = steer_ids.pop(data.get("text"), None) if steer_ids is not None else None
                 if steer_id is not None:
                     event = {**event, "data": {**data, "message_id": steer_id}}
+                    part = _close_part(steer_id, "".join(assistant_buf))
+                    if user_message_id is not None and not _is_empty(part):
+                        parts.append(part)
+                        assistant_buf.clear()
+                        plan, commentary, narration, todos, notices = None, "", [], None, []
             elif name == "tool_start":
                 tid = str(data.get("id", ""))
                 # The tool's thread may write before this hold lands; the draft's
@@ -3365,18 +3492,17 @@ async def _wrap_with_persistence(
         raise
     finally:
         try:
-            late: dict[str, Any] = {}
-            if late_labels:
-                late["thinking"] = _labelled(thinking.rows())
-            if late_stats:
-                late["stats"] = late_stats
-            if late_notices:
-                late["notices"] = notices
-            if late and saved_message_id is not None and job_store is not None:
-                try:
-                    await asyncio.to_thread(_save_late_metadata, job_store, saved_message_id, late)
-                except Exception:
-                    logger.exception("Failed to save the turn's late labels and stats")
+            for index, part in enumerate(parts if persisted else ()):
+                late: dict[str, Any] = {"thinking": _thinking_of(index)} if late_labels else {}
+                if late_stats and part is parts[-1]:
+                    late["stats"] = late_stats
+                if late_notices and part is parts[-1]:
+                    late["notices"] = notices
+                if late and part.message_id is not None and job_store is not None:
+                    try:
+                        await asyncio.to_thread(_save_late_metadata, job_store, part.message_id, late)
+                    except Exception:
+                        logger.exception("Failed to save the turn's late labels and stats")
             # The frontend tears down the SSE stream the moment ``submit_job_run_post``
             # succeeds, so ``done`` often never arrives and the wrapped generator is
             # closed (GeneratorExit / CancelledError). Salvage the turn here when it
@@ -3385,6 +3511,8 @@ async def _wrap_with_persistence(
             if not persisted and (
                 finished
                 or assistant_buf
+                or parts
+                or (todos and todos["steps"])
                 or any(c["status"] in ("done", "error") or c["tool"] == SUBAGENT_TOOL for c in tool_calls.values())
             ):
                 try:
@@ -3414,7 +3542,7 @@ async def _wrap_with_persistence(
                 background_ends.release()
             if late_subagents is not None:
                 # Only the first call counts: this one is for a turn that stored no reply.
-                late_subagents.stored(saved_message_id, tool_calls)
+                late_subagents.stored({}, tool_calls)
             # Last, and also when a cancel stops the steps above: on a cancelled
             # stream it re-raises the cancel once it ends.
             if on_saved is not None and finished is not None and saved_message_id is not None:

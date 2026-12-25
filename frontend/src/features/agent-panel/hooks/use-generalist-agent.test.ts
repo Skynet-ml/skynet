@@ -400,11 +400,22 @@ type ChatStep =
 function storedRows(chat: readonly ChatStep[]): Record<string, unknown>[] {
   let rows: Record<string, unknown>[] = [];
   let calls: Record<string, unknown>[] = [];
-  let todos: { explanation: string; steps: TodoSteps } | null = null;
+  let todos: { explanation: string; steps: TodoSteps; cut_short?: boolean } | null = null;
+  // The parts of the running turn's reply, one more for each message that found some work.
+  let parts: Record<string, unknown>[] = [];
+  const closePart = () => {
+    parts.push({ role: "assistant", content: "", tool_calls: calls, todos });
+    rows.push(parts.at(-1)!);
+    calls = [];
+    todos = null;
+  };
   const ask = (content: string, steer?: true) => rows.push({ role: "user", content, steer });
   for (const [kind, value, text] of chat) {
     if (kind === "send" || kind === "hidden") ask(value);
-    else if (kind === "steer") ask(value, true);
+    else if (kind === "steer") {
+      if (calls.length) closePart();
+      ask(value, true);
+    }
     // The reply is stored first here, but its row is newer than the steer.
     else if (kind === "late steer") rows.splice(-1, 0, { role: "user", content: value, steer: true });
     else if (kind === "edit") {
@@ -418,17 +429,20 @@ function storedRows(chat: readonly ChatStep[]): Record<string, unknown>[] {
     } else if (kind === "list") todos = { explanation: "", steps: value };
     else if (kind === "task") calls.push({ id: value, tool: "exec_command", status: "done", payload: {} });
     else {
-      const open = todos?.steps.filter((s) => s.status !== "completed") ?? [];
-      const last = todos?.steps.at(-1);
-      const ended =
-        kind !== "done"
-          ? { ...todos, cut_short: true }
-          : open.length === 1 && open[0] === last && last?.status === "in_progress"
-            ? { ...todos, steps: [...todos!.steps.slice(0, -1), { ...last, status: "completed" }] }
-            : todos;
-      rows.push({ role: "assistant", content: "", tool_calls: calls, todos: todos && ended });
-      calls = [];
-      todos = null;
+      // A cut turn with no work and no list stores no reply. After a message of the user, no turn stores an empty part.
+      const steps: TodoSteps = todos?.steps ?? [];
+      if (calls.length || (parts.length ? todos : kind === "done" || steps.length)) closePart();
+      const part = parts.findLast((row) => row.todos);
+      if (part) {
+        const list = part.todos as NonNullable<typeof todos>;
+        const open = list.steps.filter((s) => s.status !== "completed");
+        const last = list.steps.at(-1);
+        if (kind !== "done") part.todos = { ...list, cut_short: true };
+        else if (open.length === 1 && open[0] === last && last?.status === "in_progress") {
+          part.todos = { ...list, steps: [...list.steps.slice(0, -1), { ...last, status: "completed" }] };
+        }
+      }
+      parts = [];
     }
   }
   return rows.map((row, i) => ({ ...row, id: i + 1, created_at: time(i) }));
@@ -528,6 +542,102 @@ for (const [name, chat, tasksRun, shown, next] of planCases) {
     }
   });
 }
+
+for (const end of ["done", "stop", "error"] as const) {
+  for (const action of ["retry", "edit"] as const) {
+    for (const count of [1, 2]) {
+      test(`a ${action} of message ${count} that the user sent during a turn keeps the reply before it (${end})`, async () => {
+        const { agent, calls, act, unmount } = await mount();
+        const shape = () =>
+          agent().messages.map((m) => [
+            m.role,
+            m.role === "user" ? m.content : (m.toolCalls ?? []).map((c) => c.id).join(),
+            (m.todos?.steps ?? []).map((s) => s.status).join(),
+            m.todos?.cutShort ?? false,
+          ]);
+        const work = async (id: string) => {
+          const h = calls.at(-1)!.handlers;
+          await act(() => h.onToolStart!({ id, tool: "exec_command", arguments: {} }));
+          await act(() => h.onToolEnd!({ id, tool: "exec_command", status: "ok", result: "" }));
+          await act(() => h.onTodoUpdate!({ explanation: "", steps: OPEN }));
+        };
+        const chat: ChatStep[] = [["send", "go"], ["task", "t0"], ["list", OPEN]];
+        try {
+          await act(() => agent().send("go"));
+          await act(() => calls.at(-1)!.handlers.onConversationMeta!({ conversation_id: "c1", title: "go" }));
+          await work("t0");
+          for (let i = 1; i <= count; i++) {
+            await act(() => calls.at(-1)!.handlers.onSteerApplied!({ ids: [`s${i}`], text: `m${i}` }));
+            await work(`t${i}`);
+            chat.push(["steer", `m${i}`], ["task", `t${i}`], ["list", OPEN]);
+          }
+          const h = calls.at(-1)!.handlers;
+          if (end === "stop") await act(() => agent().stop());
+          else if (end === "error") await act(() => h.onError!("socket closed"));
+          else await act(() => h.onDone!({ ...done, assistant_message: "" }));
+          chat.push([end]);
+          const before = shape();
+          assert.equal(before.length, 2 + 2 * count);
+          if (action === "retry") {
+            await act(() => agent().retry());
+            chat.push(["retry"]);
+          } else {
+            await act(() => void agent().editAndResend(2 * count, "new"));
+            chat.push(["edit", 2 * count, "new"]);
+          }
+          await work("again");
+          await act(() => calls.at(-1)!.handlers.onDone!({ ...done, assistant_message: "" }));
+          chat.push(["task", "again"], ["list", OPEN], ["done"]);
+          const live = shape();
+          assert.deepEqual(live.slice(0, -2), before.slice(0, -2));
+          assert.deepEqual(live.slice(-2).map((row) => row[1]), [action === "edit" ? "new" : `m${count}`, "again"]);
+          Object.assign(globalThis, {
+            storedChat: { id: "c1", title: "go", created_at: time(0), updated_at: time(0), messages: storedRows(chat) },
+          });
+          const saved = await getConversation("c1");
+          await act(() => agent().openConversation("c1", hideKickoffs(saved!.messages)));
+          assert.deepEqual(shape(), live);
+        } finally {
+          await unmount();
+        }
+      });
+    }
+  }
+}
+
+for (const end of ["done", "error"] as const) {
+  test(`a part of a reply that holds only commentary stays beside a message sent during the turn (${end})`, async () => {
+    const { agent, calls, act, unmount } = await mount();
+    try {
+      await act(() => agent().send("go"));
+      const h = calls[0]!.handlers;
+      const say = (text: string) => act(() => h.onMessagePatch!(text, { phase: "commentary" }));
+      await say("first");
+      await act(() => h.onSteerApplied!({ ids: ["s1"], text: "also" }));
+      await say("second");
+      if (end === "error") await act(() => h.onError!("socket closed"));
+      else await act(() => h.onDone!({ ...done, assistant_message: "" }));
+      assert.deepEqual(
+        agent().messages.map((m) => m.commentary ?? m.content),
+        ["go", "first", "also", "second"],
+      );
+    } finally {
+      await unmount();
+    }
+  });
+}
+
+test("a failed turn that holds only commentary leaves no bubble, as the server stores no reply", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("go"));
+    await act(() => calls[0]!.handlers.onMessagePatch!("first", { phase: "commentary" }));
+    await act(() => calls[0]!.handlers.onError!("socket closed"));
+    assert.deepEqual(agent().messages.map((m) => m.role), ["user"]);
+  } finally {
+    await unmount();
+  }
+});
 
 test("live command output grows on the running call, and tool_end replaces it with the result (SKY-1006)", async () => {
   const { agent, calls, act, unmount } = await mount();

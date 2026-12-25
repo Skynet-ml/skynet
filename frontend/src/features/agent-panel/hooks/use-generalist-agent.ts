@@ -1287,8 +1287,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         patchThinking(key, (segments) => closeThinking(segments, Date.now()));
         patchMessages(key, (prev) => {
           const last = prev[prev.length - 1];
-          const kept = last && last.role === "assistant" && !last.content &&
-            !last.toolCalls?.length && !last.thinkingSegments?.length && !last.plan && !last.startSteps
+          const kept = last && last.role === "assistant" &&
+            !hasWork(last) && !last.commentary && !last.startSteps
             ? prev.slice(0, -1) : prev;
           // The bubble that goes can hold the turn's to-do list.
           const todos = kept === prev ? undefined : last?.todos;
@@ -1755,7 +1755,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                   }
                   reply = last.content || reply;
                   // Nothing came after the steer: no hollow bubble.
-                  if (!reply && !last.toolCalls?.length && !last.thinkingSegments?.length && !last.todos) {
+                  if (!reply && !hasWork(last) && !last.commentary && !last.todos) {
                     return prev.slice(0, -1);
                   }
                 }
@@ -1855,7 +1855,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               patchMessages(key, (prev) => {
                 const last = prev[prev.length - 1];
                 if (!last || last.role !== "assistant") return prev;
-                if (!last.content && !last.toolCalls?.length && !last.thinkingSegments?.length && !last.todos) {
+                // The server stores a part with only a plan or commentary when a message came before it.
+                const kept = replyBeforeSteer !== null && (last.plan || last.commentary);
+                if (!last.content && !last.toolCalls?.length && !last.thinkingSegments?.length && !last.todos && !kept) {
                   // Nothing rendered yet — drop the empty assistant placeholder.
                   return prev.slice(0, -1);
                 }

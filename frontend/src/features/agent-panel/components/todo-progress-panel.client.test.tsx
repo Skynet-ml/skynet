@@ -339,6 +339,7 @@ void test("the turn of the list is the messages from its user message to the nex
     [[one, before], []],
     [[one, before, two, list], [two, list]],
     [[one, before, list, wake, late], [one, before, list, wake, late]],
+    [[one, before, wake, list], [one, before, wake, list]],
     [[one, list, two, late], [one, list]],
     [[one, list, two, turn([])], []],
     [[list, late], [list, late]],
