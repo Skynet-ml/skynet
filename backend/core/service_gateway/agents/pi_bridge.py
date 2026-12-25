@@ -707,7 +707,7 @@ class PiEventTranslator:
         self._reply_tool = reply_tool
         self._extractor = _NativeSubmitArgExtractor(reply_arg)
         self._skip = pending_skip
-        self._streamed = ""
+        self._streamed = False
         self._text_reply = ""
         self._reply_index: int | None = None
         self._tool_index: dict[int, int] = {}
@@ -741,7 +741,7 @@ class PiEventTranslator:
     def retract(self) -> None:
         """Take back the reply streamed so far, if any."""
         if self._streamed:
-            self._streamed = ""
+            self._streamed = False
             self._emit({"event": "message_reset", "data": {}})
 
     def _patch(self, delta: str | None) -> None:
@@ -751,7 +751,7 @@ class PiEventTranslator:
             delta: New reply text, or ``None``.
         """
         if delta:
-            self._streamed += delta
+            self._streamed = True
             self._emit({"event": "message_patch", "data": {"chunk": delta}})
 
     def feed(self, event: dict[str, Any]) -> None:

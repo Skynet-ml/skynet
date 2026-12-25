@@ -237,13 +237,22 @@ def _extract_reasoning_token(chunk: object) -> str | None:
     return None
 
 
+# The part of an open JSON string that decodes on its own. It stops before the
+# closing quote, before a half-received escape, and before a high surrogate
+# whose low half did not arrive.
+_JSON_STRING_BODY = re.compile(
+    r"""(?:[^"\\]++|\\[^u]|\\u(?![dD][89abAB])[0-9a-fA-F]{4}|\\u[dD][89abAB][0-9a-fA-F]{2}\\u[0-9a-fA-F]{4})*+"""
+)
+
+
 class _NativeSubmitArgExtractor:
     """Recover token-level streaming of a submit argument under native function calling.
 
     With native function calling the provider streams the ``submit`` tool's
     arguments directly, as raw JSON of the shape ``{<arg>: "..."}``. This
-    parses the partial JSON and returns the new characters of
-    ``parsed[target_arg]`` as they arrive.
+    finds where the target argument's value opens, then decodes only the new
+    characters as they arrive. It never parses the value again from its start:
+    that cost grew with the square of the reply length, on the event loop.
 
     One instance per agent turn; call ``reset`` between loop iterations.
     """
@@ -256,8 +265,8 @@ class _NativeSubmitArgExtractor:
                 for the code agent or ``assistant_message`` for the generalist.
         """
         self._target_arg = target_arg
-        self._buffer = ""
-        self._emitted_chars = 0
+        self._opening = re.compile(rf'"{re.escape(target_arg)}"\s*:\s*"')
+        self.reset()
 
     def feed(self, chunk: str) -> str | None:
         """Append a chunk and return the newly streamed slice of the target arg.
@@ -266,32 +275,53 @@ class _NativeSubmitArgExtractor:
             chunk: Latest fragment of the submit call's ``arguments`` JSON.
 
         Returns:
-            The new characters of ``parsed[target_arg]`` since the last
+            The new characters of the target argument since the last
             successful feed, or ``None`` when the partial JSON has not yet
             exposed any additional content for the target arg.
         """
-        if not chunk:
+        if not chunk or self._closed:
             return None
         self._buffer += chunk
+        if not self._open and not self._find_value():
+            return None
+        body = _JSON_STRING_BODY.match(self._buffer)
+        end = body.end() if body else 0
+        self._closed = self._buffer.startswith('"', end)
+        raw, self._buffer = self._buffer[:end], self._buffer[end:]
+        if not raw:
+            return None
         try:
-            parsed = jiter.from_json(
-                self._buffer.encode("utf-8"),
-                partial_mode="trailing-strings",
-            )
+            return jiter.from_json(f'"{raw}"'.encode())
         except ValueError:
+            self._closed = True
             return None
-        if not isinstance(parsed, dict):
-            return None
-        value = parsed.get(self._target_arg)
-        if not isinstance(value, str):
-            return None
-        if len(value) <= self._emitted_chars:
-            return None
-        delta = value[self._emitted_chars :]
-        self._emitted_chars = len(value)
-        return delta
+
+    def _find_value(self) -> bool:
+        """Look for the target argument's opening quote and drop the text before it.
+
+        Returns:
+            Whether the target argument's value is open.
+        """
+        for match in self._opening.finditer(self._buffer, self._searched):
+            self._searched = match.start() + 1
+            # The same text can sit in a nested object or in another string, so
+            # the real parser says whether the top-level value opens here.
+            try:
+                parsed = jiter.from_json(self._buffer[: match.end()].encode(), partial_mode="trailing-strings")
+            except ValueError:
+                continue
+            if isinstance(parsed, dict) and parsed.get(self._target_arg) == "":
+                self._open = True
+                self._buffer = self._buffer[match.end() :]
+                return True
+        # A half-received opening holds at most two quotes, so the text before
+        # the last two is settled and the next feed skips it.
+        self._searched = max(self._searched, self._buffer.rfind('"', 0, max(self._buffer.rfind('"'), 0)))
+        return False
 
     def reset(self) -> None:
         """Drop accumulated state between ReAct loop iterations."""
         self._buffer = ""
-        self._emitted_chars = 0
+        self._searched = 0
+        self._open = False
+        self._closed = False

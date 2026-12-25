@@ -21,7 +21,7 @@ from starlette.requests import Request
 from core.api.routers.artifacts import ArtifactCreateRequest, ArtifactRewriteRequest, ArtifactUpdateRequest
 from core.api.tests.turn_ends import quiet_background
 from core.billing.signals import TRAFFIC_USED, BudgetReached
-from core.service_gateway.agents import generalist, pi_bridge
+from core.service_gateway.agents import code, generalist, pi_bridge
 from core.service_gateway.agents.pi_bridge import (
     ALLOWED_EXTENSIONS,
     TOOL_BRIDGE_EXTENSION,
@@ -685,6 +685,65 @@ def test_translator_maps_thinking_tools_and_submit_reply() -> None:
         {"event": "message_patch", "data": {"chunk": "ם"}},
     ]
     assert translator.settled
+
+
+@pytest.mark.parametrize("size", [1, 3, 7])
+@pytest.mark.parametrize("ascii_only", [True, False])
+def test_submit_reply_streams_whole_at_any_chunk_size(size: int, ascii_only: bool) -> None:
+    """Escapes, emoji and look-alike keys split across deltas still give the exact reply.
+
+    Args:
+        size: Characters in each streamed delta.
+        ascii_only: Whether the JSON escapes text outside ASCII.
+    """
+    reply = 'שלום 😀 "assistant_message": "no" \\ \\u00e9 \t\n{"a": 1}'
+    arguments = {"note": 'x "assistant_message": "decoy"', "inner": {"assistant_message": "nested"}}
+    raw = json.dumps({**arguments, "assistant_message": reply, "after": "tail"}, ensure_ascii=ascii_only)
+    events: list[dict] = []
+    translator = _translator(events)
+    _feed(
+        translator,
+        {"type": "toolcall_start", "contentIndex": 0, "id": "c", "toolName": "submit"},
+        *(
+            {"type": "toolcall_delta", "contentIndex": 0, "delta": raw[at : at + size]}
+            for at in range(0, len(raw), size)
+        ),
+    )
+    assert "".join(event["data"]["chunk"] for event in events) == reply
+
+
+def test_submit_reply_is_not_parsed_again_from_its_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The parser reads each part of a long reply once, so the cost stays linear.
+
+    Args:
+        monkeypatch: Counts the bytes that reach the JSON parser.
+    """
+    parsed_bytes = 0
+    parse = code.jiter.from_json
+
+    def counted(data: bytes, **options: Any) -> Any:
+        """Count one parse.
+
+        Args:
+            data: The JSON bytes.
+            **options: The parser options.
+
+        Returns:
+            The parsed value.
+        """
+        nonlocal parsed_bytes
+        parsed_bytes += len(data)
+        return parse(data, **options)
+
+    monkeypatch.setattr(code, "jiter", SimpleNamespace(from_json=counted))
+    raw = json.dumps({"assistant_message": "word " * 4000})
+    translator = _translator([])
+    _feed(
+        translator,
+        {"type": "toolcall_start", "contentIndex": 0, "id": "c", "toolName": "submit"},
+        *({"type": "toolcall_delta", "contentIndex": 0, "delta": raw[at : at + 4]} for at in range(0, len(raw), 4)),
+    )
+    assert parsed_bytes < 3 * len(raw)
 
 
 def test_translator_takes_back_text_written_beside_a_tool_call() -> None:
