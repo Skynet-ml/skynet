@@ -1418,17 +1418,113 @@ def test_the_skills_of_an_emptied_folder_come_back_with_the_same_trust(mac: Mac,
     assert set(web.skills()) == {"mine", "theirs"}
 
 
-def test_the_same_folder_number_on_another_disk_is_another_folder(mac: Mac, web: Web) -> None:
-    """The top folders of two disks have the same number, so the disk counts too."""
-    mac.write("a", "a")
-    mac.write("b", "b")
+def _change_folder_numbers(mac: Mac, **changes: float | None) -> None:
+    """Give the skills folder other numbers than its real ones.
+
+    Args:
+        mac: The Mac of the folder.
+        **changes: The fields of the folder's ``stat``. ``None`` takes a field away.
+    """
+    real = Path.stat
+
+    class Changed:
+        """The numbers of the folder with the changes."""
+
+        def __init__(self, info: os.stat_result) -> None:
+            """Hold the real numbers.
+
+            Args:
+                info: The real numbers.
+            """
+            self.info = info
+
+        def __getattr__(self, field: str) -> Any:
+            """Read one field.
+
+            Args:
+                field: The field.
+
+            Returns:
+                The changed value, or the real one.
+            """
+            value = changes[field] if field in changes else getattr(self.info, field)
+            if value is None:
+                raise AttributeError(field)
+            return value
+
+    def stat(path: Path, *, follow_symlinks: bool = True) -> Any:
+        """Read a path.
+
+        Args:
+            path: The path.
+            follow_symlinks: The option of :meth:`Path.stat`.
+
+        Returns:
+            The numbers.
+        """
+        info = real(path, follow_symlinks=follow_symlinks)
+        return Changed(info) if path == mac.root else info
+
+    mac.monkeypatch.setattr(Path, "stat", stat)
+
+
+@pytest.mark.parametrize("birth", ["birth time", "no birth time"])
+@pytest.mark.parametrize("by", ["web", "mac", "second"])
+def test_a_deletion_stays_after_a_restart_gave_the_disk_another_number(
+    mac: Mac, web: Web, hosted: FakeHosted, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, by: str, birth: str
+) -> None:
+    """MacOS numbers the disks at each start, so this number does not name a folder. Linux tells no birth time."""
+    unknown = {} if birth == "birth time" else {"st_birthtime": None}
+    _change_folder_numbers(mac, **unknown)
+    for name in ("a", "b", "c"):
+        mac.write(name, name)
     mac.on()
-    disk = mac.root.stat().st_dev
-    with mac.edit_state() as state:
-        state["folder"] = [disk + 1 if number == disk else number for number in state["folder"]]
+    second = Mac(tmp_path / "second", hosted, monkeypatch)
+    second.approve_all(second.on())
+    if by == "web":
+        web.delete("a")
+    elif by == "second":
+        second.remove("a")
+        second.sync()
+    else:
+        mac.remove("a")
+    _change_folder_numbers(mac, st_dev=mac.root.stat().st_dev + 1, **unknown)
+    for each in (mac, second):
+        assert each.sync()["waiting"] == []
+        _same(each, web, b="b", c="c")
+
+
+@pytest.mark.parametrize(
+    "other", [{"st_birthtime": 1.5}, {"st_ino": 2}, {"st_ino": 2, "st_birthtime": None}], ids=["birth", "both", "linux"]
+)
+def test_the_top_folder_of_another_disk_is_another_folder(mac: Mac, web: Web, other: dict[str, float | None]) -> None:
+    """The top folders of two disks have the same number, so the birth time counts too."""
+    for name in ("a", "b", "c"):
+        mac.write(name, name)
+    mac.on()
     mac.remove("a")
+    _change_folder_numbers(mac, **other)
     mac.sync()
-    _same(mac, web, a="a", b="b")
+    _same(mac, web, a="a", b="b", c="c")
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_the_first_pass_after_an_update_knows_the_folder(mac: Mac, web: Web, same: bool) -> None:
+    """An older version saved the numbers of the disk and the folder. Only the second one names the folder."""
+    for name in ("a", "b", "c"):
+        mac.write(name, name)
+    mac.on()
+    info = mac.root.stat()
+    with mac.edit_state() as state:
+        state["folder"] = [info.st_dev + 1, info.st_ino + (not same)]
+    mac.remove("a")
+    assert mac.sync()["waiting"] == []
+    _same(mac, web, **({} if same else {"a": "a"}), b="b", c="c")
+    # The pass saved the new form, so the birth time counts from here.
+    mac.remove("b")
+    _change_folder_numbers(mac, st_birthtime=1.5)
+    mac.sync()
+    assert "b" in mac.skills()
 
 
 def test_a_deletion_of_the_web_does_not_reach_another_folder(mac: Mac, web: Web) -> None:

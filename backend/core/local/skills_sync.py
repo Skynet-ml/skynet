@@ -190,21 +190,38 @@ def skills_root() -> Path:
     return (Path(config) if config else Path.home() / ".claude") / "skills"
 
 
-def _folder_id(folder: Path) -> list[int] | None:
+def _folder_id(folder: Path) -> dict[str, float | None] | None:
     """Tell one folder from another one that comes in its place later.
 
     Args:
         folder: The folder.
 
     Returns:
-        The numbers of its disk and of the folder, or ``None`` when it is missing or unreadable.
+        The number and the birth time of the folder, or ``None`` when it is missing or unreadable.
     """
     try:
         info = folder.stat()
     except OSError:
         return None
-    # The top folder of each disk can have the same number.
-    return [info.st_dev, info.st_ino]
+    # Not the number of the disk: macOS gives a new one at each start. The birth time separates two disks, whose top
+    # folders have the same number. Linux does not tell it, so there the folder number alone counts.
+    return {"inode": info.st_ino, "born": getattr(info, "st_birthtime", None)}
+
+
+def _same_folder(saved: Any, folder: dict[str, float | None] | None) -> bool:
+    """Say if the folder is the one of the last sync.
+
+    Args:
+        saved: The folder in the state file.
+        folder: The answer of :func:`_folder_id` now.
+
+    Returns:
+        True for the same folder.
+    """
+    if isinstance(saved, list) and folder is not None:
+        # An older version saved the number of the disk and the number of the folder.
+        return saved[1:] == [folder["inode"]]
+    return saved == folder
 
 
 def _lost_all(pairs: Mapping[str, Any], local: Mapping[str, LocalSkill]) -> bool:
@@ -1376,10 +1393,13 @@ def _sync(engine: Engine, username: str, state: Mapping[str, Any]) -> _Run | Non
     if (local is None and (pairs or os.path.lexists(run.root))) or _folder_id(run.root) != folder:
         raise _RefusedError("folder")
     local = local or {}
-    if state.get("folder") != folder or _lost_all(pairs, local):
+    known = state.get("folder")
+    lost = not _same_folder(known, folder) or _lost_all(pairs, local)
+    if lost:
         # Another folder is in its place, for example an empty disk or the one that a restore made, or
         # something emptied it. That is no safe sign of a deletion, so both sides join as in a first sync.
         pairs = {}
+    if lost or known != folder:
         with run.state() as current:
             current.update(folder=folder, pairs=pairs)
     _clear_stages(run.root, account.account)
