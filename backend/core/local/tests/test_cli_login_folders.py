@@ -9,7 +9,6 @@ import logging
 import os
 import re
 import stat
-import subprocess
 import threading
 import time
 from collections.abc import Callable
@@ -710,50 +709,33 @@ async def test_refresh_that_does_not_renew_restores_the_time_and_waits(tmp_path:
 
 
 async def test_refresh_restores_the_time_when_the_vm_does_not_start(tmp_path: Path) -> None:
-    """A helper VM that cannot boot leaves the login as it was, lets a copy that lasts open, and starts the back-off."""
+    """A helper VM that cannot boot leaves the login as it was and starts the back-off."""
     settings = _settings(tmp_path)
     home = _install(settings, "codex")
     now = time.time()
     path = _write_codex_login(home, now - 6 * DAY, now + 4 * DAY)
     before = path.read_text()
     FakeEnvironment.fail_start = True
-    async with cli_login_folders.run_copy("codex", settings, lifetime_seconds=3600) as login:
-        copied = (Path(login.mount.host_path) / ".codex" / "auth.json").read_text()
-        assert json.loads(copied) == json.loads(before)
+    assert await cli_login_folders.refresh_if_due("codex", settings, now=now) is False
     assert json.loads(path.read_text()) == json.loads(before)
     assert "codex" in cli_login_folders._refresh_failed_at
     assert await cli_login_folders.refresh_if_due("codex", settings) is False
     assert len(FakeEnvironment.instances) == 1
 
 
-async def test_run_copy_refreshes_a_login_that_would_refresh_inside_the_sandbox(tmp_path: Path) -> None:
-    """An access token that ends inside the lifetime gets a host refresh before the copy, even in the long back-off."""
+async def test_refresh_renews_a_login_that_ends_inside_the_lifetime(tmp_path: Path) -> None:
+    """An access token that ends inside the lifetime gets a refresh, even in the long back-off."""
     settings = _settings(tmp_path)
     home = _install(settings, "codex")
     now = time.time()
     _write_codex_login(home, now - DAY, now + 1800)
     cli_login_folders._refresh_failed_at["codex"] = now - 120
     FakeEnvironment.script = lambda env, _c, _o: _write_codex_login(env.home, now + 5, now + 10 * DAY) and 0
-    async with cli_login_folders.run_copy("codex", settings, lifetime_seconds=3600) as login:
-        copied = cli_login_folders._codex_login(Path(login.mount.host_path))
-    assert copied is not None
-    assert copied.access_expires == pytest.approx(now + 10 * DAY)
-    assert login.env == {}
+    assert await cli_login_folders.refresh_if_due("codex", settings, now=now, lifetime_seconds=3600) is True
+    renewed = cli_login_folders._codex_login(home)
+    assert renewed is not None
+    assert renewed.access_expires == pytest.approx(now + 10 * DAY)
     assert len(FakeEnvironment.instances) == 1
-
-
-async def test_run_copy_refuses_a_login_that_cannot_last(tmp_path: Path) -> None:
-    """When the refresh cannot renew a login that would refresh inside the sandbox, the run start fails clearly."""
-    settings = _settings(tmp_path)
-    home = _install(settings, "codex")
-    now = time.time()
-    _write_codex_login(home, now - DAY, now + 1800)
-    with pytest.raises(cli_login_folders.LoginFolderError, match="Sign in to Codex again"):
-        async with cli_login_folders.run_copy("codex", settings, lifetime_seconds=3600):
-            pytest.fail("the copy must not open")
-    assert len(FakeEnvironment.instances) == 1
-    copies = Path(settings.local_state_dir) / "cli-login-copies"
-    assert list(copies.iterdir()) == []
 
 
 async def test_the_lock_refuses_a_second_event_loop(tmp_path: Path) -> None:
@@ -762,79 +744,6 @@ async def test_the_lock_refuses_a_second_event_loop(tmp_path: Path) -> None:
     cli_login_folders.login_state("claude", _settings(tmp_path))
     with pytest.raises(cli_login_folders.LoginFolderError, match="bridge loop"):
         cli_login_folders._lock("claude")
-
-
-async def test_run_copy_waits_for_the_lock_and_deletes_the_copy(tmp_path: Path) -> None:
-    """A Codex run copy waits for a sign-in or refresh, is private, holds the login, and goes away at the end."""
-    settings = _settings(tmp_path)
-    home = _install(settings, "codex")
-    now = time.time()
-    _write_codex_login(home, now - DAY, now + 9 * DAY)
-    lock = cli_login_folders._lock("codex")
-    await lock.acquire()
-    mounts: list[HostMount] = []
-
-    async def use() -> None:
-        """Open a copy and keep its mount."""
-        async with cli_login_folders.run_copy("codex", settings) as login:
-            mounts.append(login.mount)
-            copy = Path(login.mount.host_path)
-            assert _mode(copy) == 0o700
-            assert (copy / ".codex" / "auth.json").read_text() == (home / ".codex" / "auth.json").read_text()
-            assert (copy / ".local" / "bin" / "codex").is_symlink()
-
-    task = asyncio.create_task(use())
-    await asyncio.sleep(0.05)
-    assert mounts == []
-    copies = Path(settings.local_state_dir) / "cli-login-copies"
-    assert not copies.exists() or not any(copies.iterdir())
-    lock.release()
-    await task
-    assert mounts[0].guest_path == "/home/user"
-    assert Path(mounts[0].host_path).parent == copies
-    assert mounts[0].host_path not in {str(path) for path in copies.iterdir()}
-    assert (home / ".codex" / "auth.json").exists()
-
-
-async def test_claude_run_copy_gets_the_token_only_as_env(tmp_path: Path) -> None:
-    """A Claude Code copy waits for the lock, has no token file and no stored login, and hides the token."""
-    settings = _settings(tmp_path)
-    home = _install(settings)
-    _write_claude_token(home)
-    (home / ".claude").mkdir()
-    (home / ".claude" / ".credentials.json").write_text("{}", encoding="utf-8")
-    (home / ".claude.json").write_text("{}", encoding="utf-8")
-    lock = cli_login_folders._lock("claude")
-    await lock.acquire()
-    logins: list[cli_login_folders.RunLogin] = []
-
-    async def use() -> None:
-        """Open a copy and check what it holds."""
-        async with cli_login_folders.run_copy("claude", settings, lifetime_seconds=3600) as login:
-            logins.append(login)
-            copy = Path(login.mount.host_path)
-            assert not (copy / ".skynet").exists()
-            assert not (copy / ".claude" / ".credentials.json").exists()
-            assert (copy / ".claude.json").exists()
-
-    task = asyncio.create_task(use())
-    await asyncio.sleep(0.05)
-    assert logins == []
-    lock.release()
-    await task
-    assert logins[0].env == {"CLAUDE_CODE_OAUTH_TOKEN": TOKEN}
-    assert TOKEN not in repr(logins[0])
-    assert (home / cli_login_folders.CLAUDE_TOKEN_FILE).exists()
-    assert FakeEnvironment.instances == []
-
-
-async def test_claude_run_copy_without_a_token_asks_to_sign_in_again(tmp_path: Path) -> None:
-    """A Claude Code master with no token gives a clear error and no copy."""
-    settings = _settings(tmp_path)
-    _install(settings)
-    with pytest.raises(cli_login_folders.LoginFolderError, match="Sign in to Claude Code again"):
-        async with cli_login_folders.run_copy("claude", settings):
-            pytest.fail("the copy must not open")
 
 
 def test_sweep_deletes_only_copies_of_dead_backends(tmp_path: Path) -> None:
@@ -861,25 +770,6 @@ def test_delete_stops_the_sign_in_and_removes_the_master(tmp_path: Path) -> None
     assert FakeEnvironment.instances[0].stopped
     assert not (home / ".skynet").exists()
     assert cli_login_folders.login_state("claude", settings) == {"status": "not_installed"}
-
-
-async def test_a_failed_copy_leaves_no_partial_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A copy that fails half way is deleted, so no partial login stays on disk."""
-    settings = _settings(tmp_path)
-    _write_claude_token(_install(settings))
-
-    def broken_copy(source: Path, target: Path) -> None:
-        """Write part of the copy, then fail like a full disk."""
-        target.mkdir()
-        (target / "partial").write_text("x", encoding="utf-8")
-        raise OSError("disk full")
-
-    monkeypatch.setattr(cli_login_folders, "_copy_tree", broken_copy)
-    with pytest.raises(OSError, match="disk full"):
-        async with cli_login_folders.run_copy("claude", settings):
-            pytest.fail("the copy must not open")
-    copies = Path(settings.local_state_dir) / "cli-login-copies"
-    assert list(copies.iterdir()) == []
 
 
 def _outside(tmp_path: Path) -> Path:
@@ -915,16 +805,13 @@ async def test_refresh_follows_no_symlink_that_a_vm_planted(tmp_path: Path, wher
     with pytest.raises(OSError):
         cli_login_folders._swap_expiry("codex", home, "2020-01-01T00:00:00Z")
     assert await cli_login_folders.refresh_if_due("codex", settings) is False
-    with pytest.raises(cli_login_folders.LoginFolderError, match="Sign in to Codex again"):
-        async with cli_login_folders.run_copy("codex", settings):
-            pytest.fail("the copy must not open")
     assert (outside / "auth.json").read_text() == before
     assert sorted(path.name for path in outside.iterdir()) == [".credentials.json", "auth.json", "claude-oauth-token"]
     assert FakeEnvironment.instances == []
 
 
 @pytest.mark.parametrize("where", ["file", "parent"])
-async def test_claude_token_follows_no_symlink_that_a_vm_planted(tmp_path: Path, where: str) -> None:
+def test_claude_token_follows_no_symlink_that_a_vm_planted(tmp_path: Path, where: str) -> None:
     """Read a link at the token file or its folder as signed out.
 
     The host never reads or chmods the link target, and sign-out keeps the target.
@@ -939,8 +826,7 @@ async def test_claude_token_follows_no_symlink_that_a_vm_planted(tmp_path: Path,
         (home / ".skynet").symlink_to(outside)
     assert cli_login_folders._claude_token_time(home) is None
     with pytest.raises(cli_login_folders.LoginFolderError, match="Sign in to Claude Code again"):
-        async with cli_login_folders.run_copy("claude", settings):
-            pytest.fail("the copy must not open")
+        cli_login_folders._claude_token(home)
     assert cli_login_folders.sign_out("claude", settings) == {"status": "signed_out"}
     assert _mode(outside / "claude-oauth-token") == 0o644
     assert (outside / "claude-oauth-token").exists()
@@ -1011,22 +897,6 @@ def test_a_broken_binary_reads_as_not_installed_even_with_a_token(tmp_path: Path
     assert FakeEnvironment.instances == []
 
 
-async def test_copy_keeps_planted_links_as_links_and_cleans_none_outside(tmp_path: Path) -> None:
-    """The copy holds a planted link as a link, never the host file, and its cleanup deletes nothing outside."""
-    settings = _settings(tmp_path)
-    home = _install(settings)
-    _write_claude_token(home)
-    outside = _outside(tmp_path)
-    (home / "leak").symlink_to(outside / "auth.json")
-    (home / ".claude").symlink_to(outside)
-    async with cli_login_folders.run_copy("claude", settings) as login:
-        copy = Path(login.mount.host_path)
-        assert (copy / "leak").is_symlink()
-        assert (copy / "leak").readlink() == outside / "auth.json"
-    assert (outside / ".credentials.json").exists()
-    assert (outside / "auth.json").exists()
-
-
 async def test_refresh_adds_a_missing_last_refresh_and_removes_it_after_a_failure(tmp_path: Path) -> None:
     """A login with tokens but no last_refresh is due; a failed refresh leaves the file with no new key."""
     settings = _settings(tmp_path)
@@ -1090,21 +960,6 @@ async def test_a_lock_of_a_closed_loop_is_replaced() -> None:
     cli_login_folders._locks["codex"] = (old, asyncio.Lock())
     lock = cli_login_folders._lock("codex")
     assert cli_login_folders._locks["codex"] == (asyncio.get_running_loop(), lock)
-
-
-def test_a_failed_cp_raises_an_os_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A cp that fails reaches the caller as an OSError with its message."""
-    source = tmp_path / "source"
-    source.mkdir()
-
-    def fail(*_args: Any, **_kwargs: Any) -> None:
-        """Act like cp on a full disk."""
-        raise subprocess.CalledProcessError(1, "cp", stderr=b"No space left on device")
-
-    monkeypatch.setattr(cli_login_folders.platform, "system", lambda: "Darwin")
-    monkeypatch.setattr(cli_login_folders.subprocess, "run", fail)
-    with pytest.raises(OSError, match="No space left on device"):
-        cli_login_folders._copy_tree(source, tmp_path / "target")
 
 
 def test_read_with_login_gives_claude_its_token_only_as_env(tmp_path: Path) -> None:
