@@ -100,6 +100,7 @@ function CommitInput({
   placeholder,
   secret = false,
   disabled,
+  problem = null,
   commit,
 }: {
   id: string;
@@ -109,6 +110,8 @@ function CommitInput({
   /** Hides the text, and empties the field after a save. */
   secret?: boolean;
   disabled?: boolean;
+  /** A failure from outside the field, which shows until the field has its own. */
+  problem?: string | null;
   commit: (value: string) => Promise<SettingsFailure | null>;
 }) {
   const [draft, setDraft] = React.useState(saved);
@@ -129,6 +132,7 @@ function CommitInput({
     setError(failure?.text ?? null);
     if (secret && !failure) setDraft("");
   };
+  const shown = error ?? problem;
   return (
     <>
       <Input
@@ -139,8 +143,8 @@ function CommitInput({
         placeholder={placeholder}
         disabled={disabled}
         aria-label={label}
-        aria-invalid={error !== null || undefined}
-        aria-describedby={error ? `${id}-error` : undefined}
+        aria-invalid={shown !== null || undefined}
+        aria-describedby={shown ? `${id}-error` : undefined}
         autoComplete={secret ? "new-password" : "off"}
         autoCapitalize="none"
         spellCheck={false}
@@ -151,7 +155,7 @@ function CommitInput({
           if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur();
         }}
       />
-      <FieldError id={`${id}-error`}>{error}</FieldError>
+      <FieldError id={`${id}-error`}>{shown}</FieldError>
     </>
   );
 }
@@ -172,6 +176,7 @@ function ToggleControl({
 }) {
   const [pending, setPending] = React.useState<boolean | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  const changes = React.useRef(0);
   return (
     <>
       <Switch
@@ -181,7 +186,10 @@ function ToggleControl({
         aria-describedby={error ? `${id}-error` : undefined}
         onCheckedChange={async (next) => {
           setPending(next);
+          const change = ++changes.current;
           const failure = await commit(next);
+          // The switch shows the last click, not the answer to an earlier one.
+          if (change !== changes.current) return;
           setError(failure?.text ?? null);
           setPending(null);
         }}
@@ -205,13 +213,18 @@ function NumberControl({
   const saved = typeof field.value === "number" ? field.value : null;
   const [draft, setDraft] = React.useState(saved);
   const [error, setError] = React.useState<string | null>(null);
+  const [seen, setSeen] = React.useState(saved);
+  if (seen !== saved) {
+    setSeen(saved);
+    setDraft(saved);
+  }
   return (
     <div
       className={CONTROL}
       onBlur={async (event) => {
         // The field and its step buttons are one control: save when the focus leaves all of it.
-        if (event.currentTarget.contains(event.relatedTarget) || draft === saved) return;
-        setError((await commit(draft))?.text ?? null);
+        if (event.currentTarget.contains(event.relatedTarget)) return;
+        setError(draft === saved ? null : ((await commit(draft))?.text ?? null));
       }}
     >
       <NumberInput
@@ -219,6 +232,8 @@ function NumberControl({
         size="sm"
         className="w-full"
         aria-label={label}
+        aria-invalid={error !== null || undefined}
+        aria-describedby={error ? `${id}-error` : undefined}
         value={draft ?? ""}
         min={field.min ?? undefined}
         max={field.max ?? undefined}
@@ -243,8 +258,14 @@ function PathsControl({
   saved: string[];
   commit: (value: string[]) => Promise<SettingsFailure | null>;
 }) {
-  const [draft, setDraft] = React.useState(saved.join("\n"));
+  const text = saved.join("\n");
+  const [draft, setDraft] = React.useState(text);
   const [error, setError] = React.useState<string | null>(null);
+  const [seen, setSeen] = React.useState(text);
+  if (seen !== text) {
+    setSeen(text);
+    setDraft(text);
+  }
   return (
     <div className={CONTROL}>
       <Textarea
@@ -261,8 +282,7 @@ function PathsControl({
         onChange={(event) => setDraft(event.target.value)}
         onBlur={async () => {
           const next = draft.split("\n").flatMap((line) => line.trim() || []);
-          if (next.join("\n") === saved.join("\n")) return;
-          setError((await commit(next))?.text ?? null);
+          setError(next.join("\n") === text ? null : ((await commit(next))?.text ?? null));
         }}
       />
       <FieldError id={`${id}-error`}>{error}</FieldError>
@@ -273,6 +293,7 @@ function PathsControl({
 /** One setting of the CLI, with the control of its kind. */
 export function FieldRow({ field, save }: { field: CliSettingsField; save: SaveSettings }) {
   const id = React.useId();
+  const [removeError, setRemoveError] = React.useState<string | null>(null);
   const text = FIELDS[field.key];
   if (!text) return null;
   const label = msg(text.title);
@@ -317,7 +338,11 @@ export function FieldRow({ field, save }: { field: CliSettingsField; save: SaveS
                 saved=""
                 secret
                 placeholder={field.stored && text.stored ? msg(text.stored) : undefined}
-                commit={commit}
+                problem={removeError}
+                commit={(next) => {
+                  setRemoveError(null);
+                  return commit(next);
+                }}
               />
             </div>
             {field.stored && (
@@ -327,10 +352,10 @@ export function FieldRow({ field, save }: { field: CliSettingsField; save: SaveS
                   size="icon-sm"
                   className="text-muted-foreground hover:text-foreground"
                   aria-label={msg("cli_settings.secret_remove")}
-                  onClick={() => {
+                  onClick={async () => {
                     // The button goes away with the value, so the field takes the focus.
                     document.getElementById(id)?.focus();
-                    void commit(null);
+                    setRemoveError((await commit(null))?.text ?? null);
                   }}
                 >
                   <Trash className="size-4 group-hover/btn:scale-110" aria-hidden />
@@ -375,8 +400,14 @@ function EnvRows({ env, save }: { env: CliSettings["env"]; save: SaveSettings })
   );
   const [error, setError] = React.useState<{ row: number | null; text: string } | null>(null);
   const addRef = React.useRef<HTMLButtonElement>(null);
+  const removing = React.useRef(false);
 
   const commit = async (next: EnvRow[]) => {
+    const nameless = next.find((row) => row.value && !row.name.trim());
+    if (nameless) {
+      setError({ row: nameless.id, text: msg("cli_settings.error.env_name") });
+      return;
+    }
     const named = next.flatMap((row) => (row.name.trim() ? [{ ...row, name: row.name.trim() }] : []));
     const double = named.find((row, index) => named.findIndex((each) => each.name === row.name) < index);
     if (double) {
@@ -426,7 +457,7 @@ function EnvRows({ env, save }: { env: CliSettings["env"]; save: SaveSettings })
               key={row.id}
               className="flex flex-col gap-1"
               onBlur={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget)) void commit(rows);
+                if (!removing.current && !event.currentTarget.contains(event.relatedTarget)) void commit(rows);
               }}
             >
               <div className="flex items-center gap-1">
@@ -454,7 +485,10 @@ function EnvRows({ env, save }: { env: CliSettings["env"]; save: SaveSettings })
                     onClick={() => {
                       const next = rows.filter((each) => each.id !== row.id);
                       setRows(next);
+                      // The focus leaves the removed row, which must not save the row once more.
+                      removing.current = true;
                       addRef.current?.focus();
+                      removing.current = false;
                       void commit(next);
                     }}
                   >

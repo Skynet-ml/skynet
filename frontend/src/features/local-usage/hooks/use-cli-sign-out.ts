@@ -14,7 +14,7 @@ import {
   setRunningLogout,
   subscribeLogouts,
 } from "../lib/logout-store";
-import { holdAutoConnect, loadLoginFolders, postCliLogout, SETUP_CLIS } from "./use-local-cli-usage";
+import { loadLoginFolders, postCliLogout } from "./use-local-cli-usage";
 
 // Shown only when the in-app sign-out fails. agy has no sign-out command; its TUI signs out.
 const LOGOUT_COMMAND: Record<CliProvider, string | null> = {
@@ -39,8 +39,6 @@ export function useCliSignOut(cli: CliProvider | null): {
   }, [cli]);
   const signOut = useCallback(async () => {
     if (!cli) return;
-    // After a sign-out the user picks what to connect, so no other CLI may start on its own.
-    SETUP_CLIS.forEach(holdAutoConnect);
     setFailedLogout(cli, null);
     setRunningLogout(cli, true);
     const status = await postCliLogout(cli).catch((): CliLogoutStatus => "error");

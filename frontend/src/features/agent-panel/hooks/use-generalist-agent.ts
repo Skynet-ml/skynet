@@ -1518,8 +1518,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               const values = Object.entries(answers).map(
                 ([id, list]) => [id, list.map((value) => mixedAnswersRef.current.get(value) ?? value)] as const,
               );
-              sendLateAnswer(key, questions, Object.fromEntries(values));
-              toast.info(msg("agent.input.sent_as_message"));
+              if (sendLateAnswer(key, questions, Object.fromEntries(values))) toast.info(msg("agent.input.sent_as_message"));
+              else toast.error(msg("agent.input.submit_failed"));
             },
             onTodoUpdate: (todos) => {
               if (ended()) return;
@@ -2964,8 +2964,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       if (outcome === "gone" && !stopped) {
         patchEntry(null);
         const sent = sendLateAnswer(key, entry.request.questions, answers);
+        if (!sent) toast.error(msg("agent.input.submit_failed"));
         // The late card already says so.
-        if (sent && asked.state === "open") toast.info(msg("agent.input.sent_as_message"));
+        else if (asked.state === "open") toast.info(msg("agent.input.sent_as_message"));
         return true;
       }
       // Nobody knows if the answer arrived, or the user stopped the turn: it must not start a new turn on its own.

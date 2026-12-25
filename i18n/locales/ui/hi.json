@@ -4046,7 +4046,6 @@
   "localUsage.unpriced": "कीमत नहीं",
   "localUsage.empty": "इस अवधि में कोई गतिविधि नहीं",
   "localUsage.noWindows": "{cli} इस प्लान के लिए कोई सीमा विंडो नहीं बताता।",
-  "localUsage.reconnect": "{cli} से साइन आउट है। साइन इन करने के लिए टर्मिनल में {command} चलाएँ।",
   "localUsage.signedOut": "{cli} से साइन आउट है।",
   "localUsage.signInLink": "साइन-इन पेज खोलें",
   "localUsage.setup.step.waiting": "प्रतीक्षा में",

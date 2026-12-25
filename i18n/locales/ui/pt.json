@@ -4046,7 +4046,6 @@
   "localUsage.unpriced": "Sem preço",
   "localUsage.empty": "Nenhuma atividade neste período",
   "localUsage.noWindows": "O {cli} não informa uma janela de limite para este plano.",
-  "localUsage.reconnect": "O {cli} está desconectado. Execute {command} em um terminal para entrar.",
   "localUsage.signedOut": "O {cli} está desconectado.",
   "localUsage.signInLink": "Abrir a página de login",
   "localUsage.setup.step.waiting": "Aguardando",

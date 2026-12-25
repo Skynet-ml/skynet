@@ -4046,7 +4046,6 @@
   "localUsage.unpriced": "Fiyat yok",
   "localUsage.empty": "Bu dönemde etkinlik yok",
   "localUsage.noWindows": "{cli} bu plan için bir sınır aralığı bildirmiyor.",
-  "localUsage.reconnect": "{cli} oturumu kapalı. Oturum açmak için bir terminalde {command} komutunu çalıştırın.",
   "localUsage.signedOut": "{cli} oturumu kapalı.",
   "localUsage.signInLink": "Giriş sayfasını aç",
   "localUsage.setup.step.waiting": "Bekliyor",

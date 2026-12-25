@@ -4046,7 +4046,6 @@
   "localUsage.unpriced": "Kein Preis",
   "localUsage.empty": "Keine Aktivität in diesem Zeitraum",
   "localUsage.noWindows": "{cli} meldet für diesen Plan kein Limitfenster.",
-  "localUsage.reconnect": "{cli} ist abgemeldet. Führe {command} in einem Terminal aus, um dich anzumelden.",
   "localUsage.signedOut": "{cli} ist abgemeldet.",
   "localUsage.signInLink": "Anmeldeseite öffnen",
   "localUsage.setup.step.waiting": "Wartet",

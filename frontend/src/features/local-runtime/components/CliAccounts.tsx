@@ -8,6 +8,7 @@
 
 import * as React from "react";
 import { toast } from "react-toastify";
+import { loadLoginFolders } from "@/features/local-usage";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
@@ -31,7 +32,6 @@ import {
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
 import { Input } from "@/shared/ui/primitives/input";
-import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { SETTINGS_DESCRIPTION_CLASS, SettingsHeading } from "@/shared/ui/settings-row";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import {
@@ -46,8 +46,14 @@ import {
 } from "../hooks/use-cli-accounts";
 import { useHostCliProviders } from "../hooks/use-host-cli-providers";
 import type { HostCliProvider } from "../lib/add-provider";
-import { FIRST_ACCOUNT, accountErrorKey, type CliAccount, tellAccountsChanged } from "../lib/cli-accounts";
-import { SignInStep } from "./ProviderSetup";
+import {
+  ACCOUNTS_CHANGED_EVENT,
+  FIRST_ACCOUNT,
+  accountErrorKey,
+  type CliAccount,
+  tellAccountsChanged,
+} from "../lib/cli-accounts";
+import { SignInStep, TERMINAL_CLIS } from "./ProviderSetup";
 
 const NAME_MAX_LENGTH = 64;
 
@@ -171,6 +177,16 @@ function AccountRow({
       active = false;
     };
   }, [provider.id, account.id, checks]);
+
+  // The CLI providers tab signs the CLI's own account in and out too. The old state shows until the new one is here.
+  React.useEffect(() => {
+    const onChange = (event: Event) => {
+      const changed = (event as CustomEvent<string | undefined>).detail;
+      if (!changed || changed === provider.id) setChecks((n) => n + 1);
+    };
+    window.addEventListener(ACCOUNTS_CHANGED_EVENT, onChange);
+    return () => window.removeEventListener(ACCOUNTS_CHANGED_EVENT, onChange);
+  }, [provider.id]);
 
   const run = async (action: () => Promise<void>) => {
     if (running.current) return;
@@ -332,6 +348,9 @@ function AccountRow({
               backToView();
               // The chat behind Settings offers accounts and Codex models by their sign-in state.
               tellAccountsChanged(accountLogin(provider.id, account.id), true);
+              // The first account is the CLI's own sign-in, which the CLI providers tab shows too.
+              const cli = first ? TERMINAL_CLIS[provider.id] : undefined;
+              if (cli) void loadLoginFolders(true, [cli]);
             }}
           />
           <Button variant="ghost" size="xs" className="w-fit" onClick={backToView}>
@@ -368,8 +387,7 @@ function CliAccountGroup({
 }: {
   provider: HostCliProvider;
   accounts: CliAccount[];
-  /** Takes the place of the CLI's logo and name, on a screen that is about this CLI. */
-  heading?: React.ReactNode;
+  heading: React.ReactNode;
 }) {
   const [adding, setAdding] = React.useState(false);
   const [added, setAdded] = React.useState<string | null>(null);
@@ -383,13 +401,8 @@ function CliAccountGroup({
   }, [adding, accounts]);
   return (
     <div role="group" aria-label={provider.name} className="flex flex-col">
-      <div className={cn("flex gap-2.5", heading ? "items-start" : "items-center")}>
-        {heading ?? (
-          <>
-            <ProviderLogo slug={provider.id} size={20} />
-            <p className="min-w-0 flex-1 truncate text-sm font-medium">{provider.name}</p>
-          </>
-        )}
+      <div className="flex items-start gap-2.5">
+        {heading}
         {provider.installed && !adding && (
           <TooltipButton tooltip={msg("cli_accounts.add")} side="top">
             <Button
@@ -405,7 +418,7 @@ function CliAccountGroup({
           </TooltipButton>
         )}
       </div>
-      <ul className={cn("flex flex-col divide-y divide-border/60", heading ? "ps-7" : "ps-[1.875rem]")}>
+      <ul className="flex flex-col divide-y divide-border/60 ps-7">
         {accounts.map((account) => (
           <AccountRow
             key={account.id}
@@ -440,12 +453,12 @@ function CliAccountGroup({
 }
 
 /** Settings → CLI providers on the Mac app: several subscriptions of the same CLI. */
-export function CliAccountsSection({ providerId }: { providerId?: string }) {
+export function CliAccountsSection({ providerId }: { providerId: string }) {
   const { data, error: accountsFailed, reload: reloadAccounts } = useCliAccounts();
   const { providers, error: providersFailed, reload: reloadProviders } = useHostCliProviders();
   const error = accountsFailed || providersFailed;
   const groups = (providers ?? []).flatMap((provider) => {
-    if (providerId && provider.id !== providerId) return [];
+    if (provider.id !== providerId) return [];
     const accounts = data?.accounts[provider.id];
     return accounts && (provider.installed || accounts.length > 1) ? [{ provider, accounts }] : [];
   });
@@ -459,13 +472,9 @@ export function CliAccountsSection({ providerId }: { providerId?: string }) {
       <p className={cn(SETTINGS_DESCRIPTION_CLASS, "ps-7")}>{msg("cli_accounts.description")}</p>
     </div>
   );
-  const inGroup = providerId !== undefined && groups.length > 0;
   return (
-    <section
-      aria-labelledby="cli-accounts-title"
-      className={cn("flex flex-col gap-4", !providerId && "mt-6")}
-    >
-      {!inGroup && heading}
+    <section aria-labelledby="cli-accounts-title" className="flex flex-col gap-4">
+      {!groups.length && heading}
       {error && (
         <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
           {msg("cli_accounts.load_failed")}
@@ -482,7 +491,7 @@ export function CliAccountsSection({ providerId }: { providerId?: string }) {
         </div>
       )}
       {groups.map(({ provider, accounts }) => (
-        <CliAccountGroup key={provider.id} provider={provider} accounts={accounts} heading={inGroup ? heading : undefined} />
+        <CliAccountGroup key={provider.id} provider={provider} accounts={accounts} heading={heading} />
       ))}
     </section>
   );

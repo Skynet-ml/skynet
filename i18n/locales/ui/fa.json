@@ -4046,7 +4046,6 @@
   "localUsage.unpriced": "بدون قیمت",
   "localUsage.empty": "در این بازه فعالیتی نیست",
   "localUsage.noWindows": "{cli} برای این طرح پنجره محدودیتی گزارش نمی‌کند.",
-  "localUsage.reconnect": "{cli} وارد نشده است. برای ورود، {command} را در ترمینال اجرا کنید.",
   "localUsage.signedOut": "{cli} از حساب خارج شده است.",
   "localUsage.signInLink": "باز کردن صفحه ورود",
   "localUsage.setup.step.waiting": "در انتظار",

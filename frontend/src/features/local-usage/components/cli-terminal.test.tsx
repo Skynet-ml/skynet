@@ -521,7 +521,8 @@ void describe("CliTerminal menu", () => {
   });
 
   void it("shows only the picked CLI while it signs in, and Escape brings the menu back", async () => {
-    await withSetup(<CliTerminal autoConnect />, {}, async ({ backend, container, poll, key }) => {
+    await withSetup(<CliTerminal />, {}, async ({ backend, container, pick, poll, key }) => {
+      await pick("claude");
       for (let turn = 0; turn < 5 && !container.querySelector("input"); turn += 1) await poll();
       assert.ok(container.querySelector("[role=listbox]") === null);
       assert.deepEqual(
@@ -579,13 +580,6 @@ void describe("CliTerminal menu", () => {
       const { act } = await import("react");
       await act(async () => container.querySelector<HTMLElement>("#cli-terminal-codex")?.click());
       assert.deepEqual(backend.calls, []);
-    });
-  });
-
-  void it("starts the sign-in of a signed-out CLI at once when asked to", async () => {
-    await withSetup(<CliTerminal clis={["claude"]} autoConnect />, {}, async ({ container, poll }) => {
-      for (let turn = 0; turn < 5 && !container.querySelector("input"); turn += 1) await poll();
-      assert.ok(container.querySelector("input"), "the sign-in did not start on its own");
     });
   });
 
@@ -920,7 +914,7 @@ function SignOutThenConnect() {
   const { signOut } = useCliSignOut("claude");
   const [connect, setConnect] = React.useState(false);
   return connect ? (
-    <CliTerminal autoConnect />
+    <CliTerminal />
   ) : (
     <button aria-label="localUsage.signOut" onClick={() => void signOut().then(() => setConnect(true))} />
   );
@@ -999,7 +993,8 @@ void describe("The account event of the CLI's own account", () => {
   });
 
   void it("does not go out when the user leaves a sign-in", async () => {
-    await withSetup(<CliTerminal autoConnect />, {}, async ({ backend, poll }) => {
+    await withSetup(<CliTerminal />, {}, async ({ backend, pick, poll }) => {
+      await pick("claude");
       await poll();
       const { act } = await import("react");
       await act(async () => {
@@ -1012,7 +1007,8 @@ void describe("The account event of the CLI's own account", () => {
   });
 
   void it("goes out when the user leaves a sign-in that another screen already read as signed in", async () => {
-    await withSetup(<CliTerminal autoConnect />, {}, async ({ backend, poll }) => {
+    await withSetup(<CliTerminal />, {}, async ({ backend, pick, poll }) => {
+      await pick("claude");
       await poll();
       const { act } = await import("react");
       backend.folders.claude = "signed_in";

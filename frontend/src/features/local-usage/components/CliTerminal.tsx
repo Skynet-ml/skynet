@@ -21,9 +21,7 @@ import { TerminalFrame } from "@/shared/ui/xterm-view";
 import {
   RUNNING_STEPS,
   SETUP_CLIS,
-  autoConnectHeld,
   cancelSetup,
-  holdAutoConnect,
   loadLoginFolders,
   postCliLoginCode,
   readSetups,
@@ -440,7 +438,6 @@ export function CliTerminal({
   reading = false,
   onPick,
   locked = false,
-  autoConnect = false,
   className,
 }: {
   clis?: readonly CliProvider[];
@@ -450,8 +447,6 @@ export function CliTerminal({
   onPick?: (cli: CliProvider) => void;
   /** A sign-out of the CLI still runs, so no connect may start. */
   locked?: boolean;
-  /** Start the sign-in of the first installed, signed-out CLI at once, one time per app session. */
-  autoConnect?: boolean;
   className?: string;
 }) {
   const reduce = useReducedMotion();
@@ -498,21 +493,6 @@ export function CliTerminal({
     return () => window.removeEventListener("keydown", onKey, true);
   }, [leavable]);
   const terminalRef = useRef<HTMLElement>(null);
-  // An install changes the user's computer, so a CLI that is not installed waits for Enter. A single CLI
-  // that shows here although its folder says signed in has a sign-in its usage read refused.
-  // A setup of any CLI, also one in another tab, would hold this sign-in in the queue.
-  const autoTarget =
-    !autoConnect || locked || unread || logs.length > 0 || SETUP_CLIS.some((cli) => RUNNING_STEPS.has(setups[cli].step))
-      ? null
-      : (clis.find(
-          (cli) =>
-            !autoConnectHeld(cli) && (setups[cli].folder === "signed_out" || (cli === single && setups[cli].folder === "signed_in")),
-        ) ?? null);
-  useEffect(() => {
-    if (autoTarget === null) return;
-    holdAutoConnect(autoTarget);
-    pick(autoTarget);
-  }, [autoTarget]);
   const view = clis
     .map((cli) => {
       const { step, folder, url, userCode } = setups[cli];

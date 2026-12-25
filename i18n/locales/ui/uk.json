@@ -4046,7 +4046,6 @@
   "localUsage.unpriced": "Немає ціни",
   "localUsage.empty": "Немає активності за цей період",
   "localUsage.noWindows": "{cli} не повідомляє вікно ліміту для цього плану.",
-  "localUsage.reconnect": "Ви не ввійшли в {cli}. Виконайте {command} у терміналі, щоб увійти.",
   "localUsage.signedOut": "Ви не ввійшли в {cli}.",
   "localUsage.signInLink": "Відкрити сторінку входу",
   "localUsage.setup.step.waiting": "Очікує",

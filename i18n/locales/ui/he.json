@@ -4342,7 +4342,6 @@
   "localUsage.unpriced": "ללא מחיר",
   "localUsage.empty": "אין פעילות בתקופה הזו",
   "localUsage.noWindows": "{cli} לא מדווח על חלון מגבלה למנוי הזה.",
-  "localUsage.reconnect": "{cli} לא מחובר. הריצו את {command} בטרמינל כדי להתחבר.",
   "localUsage.signedOut": "{cli} לא מחובר.",
   "localUsage.signInLink": "פתיחת דף ההתחברות",
   "localUsage.setup.step.waiting": "בהמתנה",

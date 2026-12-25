@@ -4046,7 +4046,6 @@
   "localUsage.unpriced": "Nessun prezzo",
   "localUsage.empty": "Nessuna attività in questo periodo",
   "localUsage.noWindows": "{cli} non indica una finestra di limite per questo piano.",
-  "localUsage.reconnect": "{cli} non ha un accesso attivo. Esegui {command} in un terminale per accedere.",
   "localUsage.signedOut": "{cli} non ha un accesso attivo.",
   "localUsage.signInLink": "Apri la pagina di accesso",
   "localUsage.setup.step.waiting": "In attesa",

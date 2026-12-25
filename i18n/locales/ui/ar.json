@@ -4046,7 +4046,6 @@
   "localUsage.unpriced": "لا يوجد سعر",
   "localUsage.empty": "لا يوجد نشاط في هذه الفترة",
   "localUsage.noWindows": "لا يُبلغ {cli} عن نافذة حد لهذه الخطة.",
-  "localUsage.reconnect": "{cli} غير مسجّل الدخول. شغّل {command} في الطرفية لتسجيل الدخول.",
   "localUsage.signedOut": "تم تسجيل الخروج من {cli}.",
   "localUsage.signInLink": "فتح صفحة تسجيل الدخول",
   "localUsage.setup.step.waiting": "قيد الانتظار",

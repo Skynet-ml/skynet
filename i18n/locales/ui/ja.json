@@ -4046,7 +4046,6 @@
   "localUsage.unpriced": "価格なし",
   "localUsage.empty": "この期間のアクティビティはありません",
   "localUsage.noWindows": "{cli} はこのプランの上限ウィンドウを報告していません。",
-  "localUsage.reconnect": "{cli} はサインアウトしています。サインインするには、ターミナルで {command} を実行してください。",
   "localUsage.signedOut": "{cli} はサインアウトしています。",
   "localUsage.signInLink": "サインインページを開く",
   "localUsage.setup.step.waiting": "待機中",

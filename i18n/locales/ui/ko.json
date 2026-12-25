@@ -4046,7 +4046,6 @@
   "localUsage.unpriced": "가격 없음",
   "localUsage.empty": "이 기간에는 활동이 없습니다",
   "localUsage.noWindows": "{cli}이(가) 이 플랜의 한도 기간을 알려 주지 않습니다.",
-  "localUsage.reconnect": "{cli}에서 로그아웃되어 있습니다. 로그인하려면 터미널에서 {command}을(를) 실행하세요.",
   "localUsage.signedOut": "{cli}에서 로그아웃되어 있습니다.",
   "localUsage.signInLink": "로그인 페이지 열기",
   "localUsage.setup.step.waiting": "대기 중",

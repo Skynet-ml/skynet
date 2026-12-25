@@ -4046,7 +4046,6 @@
   "localUsage.unpriced": "Aucun prix",
   "localUsage.empty": "Aucune activité sur cette période",
   "localUsage.noWindows": "{cli} n’indique aucune fenêtre de limite pour ce forfait.",
-  "localUsage.reconnect": "{cli} n'est pas connecté. Exécutez {command} dans un terminal pour vous connecter.",
   "localUsage.signedOut": "{cli} est déconnecté.",
   "localUsage.signInLink": "Ouvrir la page de connexion",
   "localUsage.setup.step.waiting": "En attente",

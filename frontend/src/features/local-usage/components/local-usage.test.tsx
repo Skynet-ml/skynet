@@ -18,11 +18,6 @@ import type { CliUpdate, CliUpdateProgress } from "../lib/cli-update";
 import { enumerateHourStarts, providerUsage, type TokenReport } from "../lib/token-usage";
 import type { TokenUsageState } from "./LocalCliUsagePanel";
 import {
-  SIGN_IN_POLL_MS,
-  afterSignOut,
-  markSignedOut,
-  signInFrom,
-  signInPollActive,
   type CliLogoutStatus,
   type CliUsageReport,
   type CliUsageTotals,
@@ -540,74 +535,6 @@ void describe("LocalCliUsageView", () => {
 
   void it("shows an error row when the load fails", () => {
     assert.match(render({ failed: true }), /localUsage\.loadFailed/);
-  });
-});
-
-void describe("afterSignOut", () => {
-  const claude = signInFrom("claude", { seconds_left: 600 }, 1_000);
-
-  void it("keeps the sign-in of another CLI, so its fast poll goes on", () => {
-    assert.equal(afterSignOut(claude, "codex"), claude);
-  });
-
-  void it("clears the sign-in of the CLI that signs out", () => {
-    assert.equal(afterSignOut(claude, "claude"), null);
-    assert.equal(afterSignOut(null, "claude"), null);
-  });
-});
-
-void describe("markSignedOut", () => {
-  void it("shows only the CLI that signed out as signed out", () => {
-    const next = markSignedOut(report, "claude");
-    const claude = next?.clis.find((item) => item.cli === "claude");
-    assert.deepEqual(claude?.quota, { status: "reconnect", windows: [] });
-    for (const item of next?.clis ?? []) {
-      if (item.cli !== "claude")
-        assert.equal(
-          item,
-          report.clis.find((other) => other.cli === item.cli),
-        );
-    }
-  });
-
-  void it("keeps no report as no report", () => {
-    assert.equal(markSignedOut(null, "claude"), null);
-  });
-});
-
-void describe("signInPollActive", () => {
-  const signedOut = withQuota("claude", { status: "reconnect", windows: [] });
-  const signIn = signInFrom("claude", { seconds_left: 600 }, 1_000);
-
-  void it("polls every 3 s while the CLI that signs in still reports signed out", () => {
-    assert.equal(SIGN_IN_POLL_MS, 3_000);
-    assert.equal(signInPollActive(signedOut, signIn, 1_000), true);
-    assert.equal(signInPollActive(signedOut, signIn, 1_000 + 600_000 - 1), true);
-  });
-
-  void it("stops when the status becomes ok", () => {
-    assert.equal(signInPollActive(withQuota("claude", { status: "ok", windows: [] }), signIn, 1_000), false);
-  });
-
-  void it("stops when the backend stops the sign-in", () => {
-    assert.equal(signInPollActive(signedOut, signIn, 1_000 + 600_000), false);
-  });
-
-  void it("stops at the first sign-in's end after a second click, which gets the time left", () => {
-    const again = signInFrom("claude", { seconds_left: 100 }, 500_000);
-    assert.equal(signInPollActive(signedOut, again, 599_999), true);
-    assert.equal(signInPollActive(signedOut, again, 600_000), false);
-  });
-
-  void it("polls with no report yet, and not for another CLI's sign-in", () => {
-    assert.equal(signInPollActive(null, signIn, 1_000), true);
-    // Claude reports signed out, but the sign-in is Codex's, and Codex reports ok.
-    const codexOk = { ...signedOut.clis[0]!, cli: "codex" as const, quota: { status: "ok" as const, windows: [] } };
-    const mixed: CliUsageReport = {
-      ...signedOut,
-      clis: [...signedOut.clis.filter((entry) => entry.cli !== "codex"), codexOk],
-    };
-    assert.equal(signInPollActive(mixed, signInFrom("codex", { seconds_left: 600 }, 1_000), 1_000), false);
   });
 });
 

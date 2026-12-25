@@ -4046,7 +4046,6 @@
   "localUsage.unpriced": "Sin precio",
   "localUsage.empty": "No hay actividad en este período",
   "localUsage.noWindows": "{cli} no informa una ventana de límite para este plan.",
-  "localUsage.reconnect": "{cli} no tiene la sesión iniciada. Ejecuta {command} en una terminal para iniciar sesión.",
   "localUsage.signedOut": "{cli} no tiene la sesión iniciada.",
   "localUsage.signInLink": "Abrir la página de inicio de sesión",
   "localUsage.setup.step.waiting": "En espera",

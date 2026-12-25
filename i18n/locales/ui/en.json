@@ -4342,7 +4342,6 @@
   "localUsage.unpriced": "No price",
   "localUsage.empty": "No activity in this period",
   "localUsage.noWindows": "{cli} reports no limit window for this plan.",
-  "localUsage.reconnect": "{cli} is signed out. Run {command} in a terminal to sign in.",
   "localUsage.signedOut": "{cli} is signed out.",
   "localUsage.signInLink": "Open the sign-in page",
   "localUsage.setup.step.waiting": "Waiting",
