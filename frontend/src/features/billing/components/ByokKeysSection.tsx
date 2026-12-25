@@ -469,10 +469,10 @@ function SavedKeyCard({
           {saved.label ? `${saved.label} · ` : ""}••••{saved.last4}
         </code>
         <Button
-          variant="plain"
+          variant="ghost"
           size="icon-sm"
           onClick={handleRemove}
-          className="size-[44px] text-destructive hover:text-destructive sm:size-7 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
+          className="size-[44px] text-muted-foreground hover:text-foreground sm:size-7 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
           aria-label={msg("settings.keys.remove")}
           aria-describedby={nameId}
         >
@@ -511,7 +511,7 @@ function SavedKeyCard({
 }
 
 const ROW_ICON_BUTTON =
-  "size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]";
+  "text-muted-foreground hover:text-foreground size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]";
 
 function ProviderKeyRow({
   provider,
@@ -572,7 +572,7 @@ function ProviderKeyRow({
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
-                  variant="plain"
+                  variant="ghost"
                   size="icon-sm"
                   onClick={handleOAuth}
                   disabled={oauthBusy}
@@ -587,7 +587,7 @@ function ProviderKeyRow({
                   )}
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>{msg("settings.keys.openrouter_oauth")}</TooltipContent>
+              <TooltipContent side="top">{msg("settings.keys.openrouter_oauth")}</TooltipContent>
             </Tooltip>
           )}
           {!finishingOAuth && (
@@ -595,7 +595,7 @@ function ProviderKeyRow({
               <TooltipTrigger asChild>
                 <Button
                   ref={addRef}
-                  variant="plain"
+                  variant="ghost"
                   size="icon-sm"
                   onClick={() => setAdding(true)}
                   className={ROW_ICON_BUTTON}
@@ -608,7 +608,7 @@ function ProviderKeyRow({
                   )}
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>{addLabel}</TooltipContent>
+              <TooltipContent side="top">{addLabel}</TooltipContent>
             </Tooltip>
           )}
         </div>

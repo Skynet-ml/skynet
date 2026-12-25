@@ -15,6 +15,8 @@ import {
   type BackgroundWork,
 } from "@/shared/lib/subagent-transcript";
 import { BackgroundStateLabel } from "@/shared/ui/agent/background-state";
+import { ChatImages } from "@/shared/ui/agent/chat-images";
+import { MediaUrlContext } from "@/shared/ui/agent/media-attachments";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 import {
   hasSubagentModel,
@@ -24,10 +26,11 @@ import {
 } from "@/shared/ui/agent/subagent-model";
 
 import { recipientName, subagentReport, waitedAgents } from "../lib/agent-results";
+import { resolveChatMediaUrl, toolCallImages } from "../lib/chat-media";
 import { commandAccess } from "../lib/command-access";
 import { isBlank, isPlainObject } from "../lib/entry-format";
 import { nativeToolView, parseJsonText, parseTagText, resultText } from "../lib/native-tool-view";
-import { getCallLabel, getToolMeta, kindIcon } from "../lib/tool-meta";
+import { getCallLabel, getToolMeta, imageCreationState, isImageGeneration, kindIcon } from "../lib/tool-meta";
 import { diffStat, elapsedParts } from "../lib/tool-row-stats";
 
 // The backend's sandbox shell tool (attachment_sandbox.EXEC_COMMAND_TOOL).
@@ -118,7 +121,11 @@ export function ToolCallRow({
 
   const payload = (call.payload ?? {}) as Record<string, unknown>;
   const args = isPlainObject(payload.arguments) ? payload.arguments : {};
+  const images = React.useMemo(() => toolCallImages(payload.media), [payload.media]);
   const result = payload.result;
+  // A made image is the answer itself, so it shows below the line without a click.
+  const madeImage = isImageGeneration(call);
+  const showCreation = madeImage && !awaitingApproval && !call.userDeclined && !call.autoReviewDenied;
   const argEntries = Object.entries(args);
   const hasArgs = argEntries.some(([, v]) => !isBlank(v));
   const hasResult = result !== undefined && result !== null && result !== "";
@@ -244,7 +251,7 @@ export function ToolCallRow({
     (hasArgs || hasResult || call.status === "running") &&
     !inRow(view.server ? `${view.server}: ${view.tool}` : view.tool) &&
     !inRow(`${view.server}.${view.tool}`);
-  const showRunningHint = !hasArgs && !hasResult && !liveOutput && !nativeView && call.status === "running";
+  const showRunningHint = !madeImage && !hasArgs && !hasResult && !liveOutput && !nativeView && call.status === "running";
   // A subagent's report is text; a host that answers with data shows as rows instead.
   const dataReport = nativeView?.type === "subagent" && hasResult && !resultText(result).trim();
   // A card shows its result itself; only a failure or such data shows apart.
@@ -294,6 +301,7 @@ export function ToolCallRow({
     changesShown ||
     showReasonInBody ||
     showLongText ||
+    (images.length > 0 && !madeImage) ||
     (commandBody !== undefined
       ? commandBody !== null
       : showMcpHeader || showArgs || card !== null || showResult || showRunningHint);
@@ -361,7 +369,13 @@ export function ToolCallRow({
                 )}
               </div>
             )
-          : undefined
+          : showCreation
+            ? () => (
+                <div className="pb-2 pe-1 ps-5.5 pt-0.5">
+                  <CallImages call={call} images={images} result={result} made />
+                </div>
+              )
+            : undefined
       }
     >
       {hasBody && (
@@ -405,6 +419,7 @@ export function ToolCallRow({
               )}
             </>
           )}
+          {!madeImage && images.length > 0 && <CallImages call={call} images={images} result={result} />}
           {(canOpen || canStop) && (
             <SubagentActions
               title={derivedTitle}
@@ -415,6 +430,46 @@ export function ToolCallRow({
         </>
       )}
     </StepRow>
+  );
+}
+
+/** A call's images. While an agent makes one, its frame shows the wait; then the image, or why there is none. */
+function CallImages({
+  call,
+  images,
+  result,
+  made = false,
+}: {
+  call: AgentToolCall;
+  images: React.ComponentProps<typeof ChatImages>["images"];
+  result: unknown;
+  made?: boolean;
+}) {
+  // The Subagents tab draws rows outside the transcript, which has the resolver.
+  const resolve = React.useContext(MediaUrlContext) ?? resolveChatMediaUrl;
+  const state = imageCreationState(call);
+  return (
+    <MediaUrlContext.Provider value={resolve}>
+      <ChatImages
+        images={images}
+        creation={
+          made
+            ? {
+                state,
+                label: msg(
+                  state === "creating"
+                    ? "agent.tool.verb.image.running"
+                    : state === "cancelled"
+                      ? "agent.tool.image.cancelled"
+                      : "agent.tool.image.failed",
+                ),
+              }
+            : undefined
+        }
+        // The CLI returns the prompt it used, or the error.
+        caption={made && typeof result === "string" ? result.trim() : undefined}
+      />
+    </MediaUrlContext.Provider>
   );
 }
 

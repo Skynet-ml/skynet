@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
@@ -676,7 +677,9 @@ def test_an_image_costs_nothing_after_newer_files_are_saved(
     if end == "the wallet runs out during a command":
         # The image's week stays held, and the rest pays one interval of the box.
         fund(chat.engine, math.ceil(WEEK_CENTS) + 7)
-        chat.runner.exec_command("echo y > repo/new.txt; while [ ! -e go ]; do sleep 0.02; done", None, 250)
+        chat.runner.exec_command(
+            "echo y > repo/new.txt; while [ ! -e go ]; do sleep 0.02; done", None, 250, variables=True
+        )
         chat.advance(HOLD_SECONDS)
         assert chat.open_boxes == []
         (chat.boxes[-1].root / "go").touch()
@@ -758,7 +761,7 @@ def test_no_step_waits_for_the_delete_of_an_image(chat: RepoChat, monkeypatch: p
         return delete(snapshot)
 
     monkeypatch.setattr(chat.snapshots, "drop", drop)
-    run, now = chat.runner.exec_command, chat.boxes[-1].root
+    run, now = partial(chat.runner.exec_command, variables=True), chat.boxes[-1].root
     steps: dict[str, Callable[[], object]] = {
         "a command ends": lambda: run("echo y > repo/new.txt"),
         "the box is idle": lambda: chat.advance(IDLE_CLOSE_SECONDS, wait=False),

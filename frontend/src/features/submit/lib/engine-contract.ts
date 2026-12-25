@@ -61,7 +61,13 @@ export function supportsIterationLimit(choice: OptimizerChoice): boolean {
 /** Black-box Auto explores with three engines and then continues the leader: one scorer run each at least. */
 export const AUTO_MIN_SCORER_RUNS = 4;
 
-/** The smallest scorer-run budget the resolved optimizer can spend. */
-export function minScorerRuns(choice: OptimizerChoice): number {
-  return resolveOptimizer(choice) === "auto" ? AUTO_MIN_SCORER_RUNS : 1;
+/**
+ * The smallest scorer-run budget the optimizer can spend. One Best-of-N attempt
+ * scores every training case, so the server refuses a lower limit
+ * (`blackbox/service.py`). `trainCases` is 0 when the repository holds its own cases.
+ */
+export function minScorerRuns(choice: OptimizerChoice, trainCases = 0): number {
+  const resolved = resolveOptimizer(choice);
+  if (resolved === "auto") return AUTO_MIN_SCORER_RUNS;
+  return resolved === "best_of_n" ? Math.max(1, trainCases) : 1;
 }

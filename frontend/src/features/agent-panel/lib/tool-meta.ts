@@ -878,6 +878,9 @@ const timer = (): NativeTool => ({ icon: ClockCounterClockwise });
 const web = (): NativeTool => ({ verb: "web", icon: Globe });
 
 const NATIVE_TOOLS: Record<string, NativeTool> = {
+  // Images.
+  imagegeneration: { verb: "image", icon: Image },
+  imageview: { verb: "read", icon: Image },
   // Commands.
   bash: run(),
   bashoutput: run(),
@@ -992,6 +995,7 @@ const KIND_ICONS: Record<string, Icon> = {
   web_search: Globe,
   mcp_tool: Plug,
   subagent: AgentRobot,
+  image_generation: Image,
 };
 
 /** The icon for a local CLI call's item kind; undefined for any other call. */
@@ -1012,6 +1016,21 @@ function nativeTool(tool: string): NativeTool | undefined {
 /** The verb of a local CLI's own tool ("Bash" runs); undefined for any other tool. */
 export function nativeToolVerb(tool: string): NativeTool["verb"] {
   return nativeTool(tool)?.verb;
+}
+
+/** Whether the call makes an image that the chat shows below its line. */
+export function isImageGeneration({ tool, payload }: Pick<AgentToolCall, "tool" | "payload">): boolean {
+  return payload?.kind === "image_generation" || nativeToolVerb(tool) === "image";
+}
+
+/** Where the making of a call's image stands. A call that ended with no image did not make one. */
+export function imageCreationState({
+  status,
+  payload,
+}: Pick<AgentToolCall, "status" | "payload">): "creating" | "done" | "failed" | "cancelled" {
+  if (status === "running") return "creating";
+  if (payload?.stopped === true) return "cancelled";
+  return status === "done" && Array.isArray(payload?.media) ? "done" : "failed";
 }
 
 export function getToolMeta(tool: string): ToolMeta {
@@ -1107,6 +1126,7 @@ const VERB_KEYS = {
   edit: ["agent_run.transcript.verb.editing", "agent_run.transcript.verb.edited"],
   run: ["agent_run.transcript.verb.running", "agent_run.transcript.verb.ran"],
   code: ["agent.code_run.running", "agent.code_run.done"],
+  image: ["agent.tool.verb.image.running", "agent.tool.verb.image.done"],
 } as const;
 
 const TOOL_VERBS: Record<string, keyof typeof VERB_KEYS> = {
@@ -1144,18 +1164,24 @@ export function getToolLabel(tool: string, status: "running" | "done" | "error")
  * Codex labels such a step, else its verb or title.
  */
 export function getCallLabel(
-  call: Pick<AgentToolCall, "tool" | "status" | "autoReviewDenied" | "userDeclined">,
+  call: Pick<AgentToolCall, "tool" | "status" | "payload" | "autoReviewDenied" | "userDeclined">,
   awaitingApproval = false,
 ): string {
   if (call.autoReviewDenied) return msg("agent.approval.auto_review_denied");
   if (call.userDeclined) return msg("agent.tool.declined");
   if (awaitingApproval) return msg("agent.tool.awaiting_approval");
+  if (isImageGeneration(call)) {
+    const state = imageCreationState(call);
+    if (state === "creating") return msg("agent.tool.verb.image.running");
+    // "Created an image" next to a failure mark would say that there is an image.
+    return msg(state === "done" ? "agent.tool.verb.image.done" : "agent.tool.verb.image.failed");
+  }
   return getToolLabel(call.tool, call.status);
 }
 
 /** A step's whole line, label then target, as a live group header shows "Running npm test". */
 export function toolStepLabel(
-  call: Pick<AgentToolCall, "tool" | "status" | "autoReviewDenied" | "userDeclined">,
+  call: Pick<AgentToolCall, "tool" | "status" | "payload" | "autoReviewDenied" | "userDeclined">,
   summary?: string | null,
 ): string {
   const label = getCallLabel(call);
