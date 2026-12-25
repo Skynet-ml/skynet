@@ -226,8 +226,11 @@ class FakeJobStore:
         optimization_type: str | None = None,
         limit: int = 50,
         offset: int = 0,
+        with_counts: bool = True,
+        with_result: bool = True,
+        with_repo: bool = True,
     ) -> list[dict[str, Any]]:
-        """List jobs with optional filtering and pagination."""
+        """List jobs with optional filtering and pagination; rows are whole, so the flags change nothing."""
         rows = list(self._jobs.values())
         if status is not None:
             rows = [r for r in rows if r.get("status") == status]

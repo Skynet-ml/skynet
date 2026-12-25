@@ -653,6 +653,198 @@ def test_list_rows_read_the_repository_target_from_jsonb(store: RemoteDBJobStore
         store.delete_jobs(list(ids.values()))
 
 
+_ODD_JSON: tuple[str | None, ...] = (
+    None,
+    "null",
+    "[]",
+    "5",
+    "true",
+    '"text"',
+    "{}",
+    '{"target": null}',
+    '{"target": [{"kind": "repo"}]}',
+    '{"target": "repo"}',
+    '{"target": {"kind": "repo"}}',
+    '{"target": {"kind": "repo", "repo": null}}',
+    '{"target": {"kind": "repo", "repo": ["provider"]}}',
+    '{"target": {"kind": "repo", "repo": {"provider": 7, "repository": {"a": [1, 2]}, "path": true}}}',
+    '{"target": {"kind": "repo", "repo": {"provider": "github", "repository": "שלום/é", "path": ""}}}',
+    '{"target": {"kind": "repo", "repo": {"provider": "github", "draft_files": {"a.py": "x"}}}}',
+    '{"target": {"kind": "text", "repo": {"provider": "github"}}}',
+    '{"baseline_score": "0.5", "best_score": 0.10, "direction": "minimize", "runtime_seconds": 1e3}',
+    '{"baseline_score": true, "best_score": null, "direction": {"a": 1}, "runtime_seconds": [1, "x"]}',
+    '{"baseline_test_metric": 12345678901234567890, "optimized_test_metric": "é", "direction": 3}',
+)
+
+
+@pytest.fixture
+def odd_jobs(store: RemoteDBJobStore) -> Iterator[str]:
+    """Seed one run for each odd JSON value, in both blobs, shared with one member.
+
+    Args:
+        store: The live store.
+
+    Yields:
+        The owner's username; the member is ``<owner>-member``.
+    """
+    username = f"odd-{uuid.uuid4().hex[:8]}"
+    ids = [f"{username}-{index}" for index in range(len(_ODD_JSON))]
+    with store.engine.begin() as conn:
+        for index, (oid, document) in enumerate(zip(ids, _ODD_JSON, strict=True)):
+            conn.execute(
+                text(
+                    "INSERT INTO jobs (optimization_id, status, username, created_at, latest_metrics,"
+                    " payload_overview, payload, result) VALUES (:oid, :status, :username,"
+                    " now() - make_interval(mins => :age), '{}', '{}', CAST(:doc AS jsonb), CAST(:doc AS jsonb))"
+                ),
+                {
+                    "oid": oid,
+                    "status": "failed" if index % 3 else "success",
+                    "username": username,
+                    "age": index * 7 % len(ids),
+                    "doc": document,
+                },
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO optimization_share_grants (optimization_id, grantee_username, role, created_by,"
+                    " created_at) VALUES (:oid, :member, 'viewer', :username, now())"
+                ),
+                {"oid": oid, "member": f"{username}-member", "username": username},
+            )
+    try:
+        yield username
+    finally:
+        store.delete_jobs(ids)
+
+
+@pytest.mark.parametrize(("limit", "offset"), [(100, 0), (6, 0), (6, 4), (0, 0), (5, 100)])
+@pytest.mark.parametrize("status", [None, "failed"])
+def test_list_pages_give_the_same_values_as_json_paths(
+    store: RemoteDBJobStore, odd_jobs: str, status: str | None, limit: int, offset: int
+) -> None:
+    """Each list gives, for odd JSON too, the rows, order and values of plain ``#>>`` paths.
+
+    Args:
+        store: The live store.
+        odd_jobs: Owner of the seeded runs.
+        status: Status filter.
+        limit: Page size.
+        offset: Rows to skip.
+    """
+    result_keys = remote_mod._RESULT_SUMMARY_KEYS
+    repo_paths = ("kind", "repo,provider", "repo,repository", "repo,path")
+    result_sql = ", ".join(f"result #>> '{{{key}}}'" for key in result_keys)
+    repo_sql = ", ".join(f"payload #>> '{{target,{path}}}'" for path in repo_paths)
+    with store.engine.connect() as conn:
+        plain = conn.execute(
+            text(
+                f"SELECT optimization_id, result IS NULL, {result_sql}, {repo_sql} FROM jobs WHERE username = :username"
+                " AND (CAST(:status AS text) IS NULL OR status = :status)"
+                " ORDER BY created_at DESC LIMIT :limit OFFSET :offset"
+            ),
+            {"username": odd_jobs, "status": status, "limit": limit, "offset": offset},
+        ).all()
+    split = 2 + len(result_keys)
+    expected = [
+        (row[0], remote_mod._assemble_result_summary(row[1:split]), remote_mod._assemble_repo_target(row[split:]))
+        for row in plain
+    ]
+    page: dict[str, Any] = {"limit": limit, "offset": offset}
+
+    def read(rows: list[Any]) -> list[tuple[Any, ...]]:
+        """Reduce list rows to the compared fields.
+
+        Args:
+            rows: Rows of one list method.
+
+        Returns:
+            The id, the result scalars and the repository of each row.
+        """
+        return [(row["optimization_id"], row["result"], row["repo"]) for row in rows]
+
+    assert read(store.list_jobs(username=odd_jobs, status=status, **page)) == expected
+    assert read(store.list_jobs_visible_to(f"{odd_jobs}-member", status=status, **page)) == expected
+    if status is None:
+        assert read(store.list_jobs_shared_with(f"{odd_jobs}-member", **page)) == expected
+    if offset == 0:
+        scanned = store.scan_jobs_for_analytics(username=odd_jobs, status=status, limit=limit)
+        assert [(row["optimization_id"], row["result"]) for row in scanned] == [row[:2] for row in expected]
+
+
+@pytest.mark.parametrize("index_plan", [True, False])
+def test_a_list_page_reads_each_json_blob_once_and_only_for_its_own_rows(
+    store: RemoteDBJobStore, index_plan: bool
+) -> None:
+    """A page of 1 from 4 runs reads at most one payload and one result, with or without a sort.
+
+    A read of the same blob for each JSON path, or for each matching run before the sort, fails here.
+
+    Args:
+        store: The live store.
+        index_plan: Whether PostgreSQL may use an index for the order.
+    """
+    username = f"once-{uuid.uuid4().hex[:8]}"
+    ids = [f"{username}-{index}" for index in range(4)]
+    blob_bytes = 400_000
+    blob_pages = blob_bytes // 8192
+    for oid in ids:
+        store.create_job(oid, username=username)
+        noise = random.randbytes(blob_bytes // 2).hex()
+        store.update_job(
+            oid,
+            payload={"target": {"kind": "repo", "repo": {"provider": "github"}}, "cases": noise},
+            result={"best_score": 1, "versions": noise},
+        )
+    captured: list[tuple[str, Any]] = []
+
+    def capture(connection, cursor, statement, parameters, context, executemany) -> None:
+        """Record each statement on the ``jobs`` table.
+
+        Args:
+            connection: The connection.
+            cursor: The DB-API cursor.
+            statement: The SQL text.
+            parameters: The statement parameters.
+            context: The execution context.
+            executemany: Whether the call is an executemany.
+        """
+        if "FROM jobs" in statement:
+            captured.append((statement, parameters))
+
+    def pages_read(*, with_result: bool = True, with_repo: bool = True) -> int:
+        """List one run and count the pages that its statement reads.
+
+        Args:
+            with_result: Whether the list reads the result scores.
+            with_repo: Whether the list reads the repository.
+
+        Returns:
+            The shared buffers of the list statement.
+        """
+        captured.clear()
+        rows = store.list_jobs(
+            username=username, limit=1, with_counts=False, with_result=with_result, with_repo=with_repo
+        )
+        assert len(rows) == 1
+        [(statement, parameters)] = captured
+        with store.engine.connect() as conn:
+            if not index_plan:
+                conn.exec_driver_sql("SET LOCAL enable_indexscan = off")
+            [[[plan]]] = conn.exec_driver_sql(f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {statement}", parameters).all()
+            return plan["Plan"]["Shared Hit Blocks"] + plan["Plan"]["Shared Read Blocks"]
+
+    event.listen(store.engine, "before_cursor_execute", capture)
+    try:
+        assert pages_read(with_result=False, with_repo=False) < blob_pages
+        assert blob_pages <= pages_read(with_result=False) < 2 * blob_pages
+        assert blob_pages <= pages_read(with_repo=False) < 2 * blob_pages
+        assert pages_read() < 3 * blob_pages
+    finally:
+        event.remove(store.engine, "before_cursor_execute", capture)
+        store.delete_jobs(ids)
+
+
 @pytest.fixture
 def trial_job(store: RemoteDBJobStore) -> Iterator[str]:
     """Create one job for trial rows and delete it, with its rows, after the test.

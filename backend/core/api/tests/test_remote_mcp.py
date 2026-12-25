@@ -507,7 +507,7 @@ def test_list_runs_lists_only_the_callers_runs(harness: Any, monkeypatch: pytest
     )
     body = _payload(_call(client, "list_runs", {"limit": 5, "status": "running"}, token=READ_TOKEN))
     assert calls["count"]["username"] == USER
-    assert calls["list"] == {"status": "running", "username": USER, "limit": 5, "offset": 0}
+    assert calls["list"] == {"status": "running", "username": USER, "limit": 5, "offset": 0, "with_repo": False}
     assert body["runs"] == [{"id": "opt-1", "stop_reason": None}]
     assert "Unknown status" in _error_text(_call(client, "list_runs", {"status": "bogus"}, token=READ_TOKEN))
 
