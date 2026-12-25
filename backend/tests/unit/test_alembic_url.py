@@ -1,8 +1,7 @@
 """Tests that each Alembic config keeps a database URL that contains ``%``.
 
 An Alembic config reads ``%`` as a placeholder, so an encoded character in the URL raised a
-``ValueError`` that also showed the password. The checks here compare inside a boolean, so a
-failure does not print the URL.
+``ValueError`` that also showed the password.
 """
 
 from __future__ import annotations
