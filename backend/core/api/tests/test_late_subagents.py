@@ -22,6 +22,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import QueuePool
 
+from ...local import command_sandbox
 from ...models import ModelConfig
 from ...service_gateway.agents import generalist, late_helpers, start_line
 from ...service_gateway.agents.background_calls import running_background_count
@@ -323,6 +324,27 @@ async def test_a_result_wakes_the_main_agent_with_the_accounts_that_the_user_pic
     chat.gates["one"].set()
     await _until(lambda: "answer 3" in chat.rows())
     assert routed == [picks, picks]
+
+
+async def test_a_wake_turn_has_the_command_sandbox_of_the_last_message(
+    chat: _Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user turned the sandbox on in another chat after this chat's last message, and the wake turn has it."""
+    seen: list[bool | None] = []
+    real = agent_mod.run_generalist_agent
+
+    def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Note the setting of a turn, and run it."""
+        seen.append(kwargs["command_sandbox"])
+        return real(**kwargs)
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    await chat.send("And now?")
+    command_sandbox.remember(True)
+    chat.gates["one"].set()
+    await _until(lambda: "answer 3" in chat.rows())
+    assert seen == [False, True]
 
 
 async def test_a_wake_turn_stays_a_caller_of_the_mac_that_sent_the_message(

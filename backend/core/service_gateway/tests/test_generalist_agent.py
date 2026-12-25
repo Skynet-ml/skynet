@@ -5343,19 +5343,21 @@ async def test_stored_chat_turn_offers_send_feedback_and_stores_one_report(monke
         (False, False, False, True),
         (False, True, False, True),
         (True, False, False, True),
+        (None, False, False, True),
+        pytest.param(None, True, False, True, marks=pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")),
         pytest.param(True, True, False, False, marks=pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")),
         pytest.param(True, True, True, True, marks=pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")),
     ],
 )
 async def test_a_mac_chat_on_a_picked_folder_asks_then_runs_a_host_command(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sandbox: bool, runtime: bool, plan: bool, asks: bool
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sandbox: bool | None, runtime: bool, plan: bool, asks: bool
 ) -> None:
     """A Mac plain chat runs exec_command in the picked folder after an Ask-mode card, and streams its output.
 
     Args:
         monkeypatch: Pytest's patcher.
         tmp_path: Pytest's temporary directory.
-        sandbox: Whether the command sandbox is on.
+        sandbox: Whether the command sandbox is on. ``None``, an unknown setting, has it and still asks.
         runtime: Whether the app has a sandbox runtime, here a fake. Without one, a sandboxed command must not run.
         plan: Whether the turn is in plan mode, which gets no new rights from the sandbox.
         asks: Whether the command shows its card.
@@ -5421,8 +5423,10 @@ async def test_a_mac_chat_on_a_picked_folder_asks_then_runs_a_host_command(
 
     assert await turn == "Done."
     assert {"exec_command", "write_stdin"} <= set(events[0]["data"]["allowed_tools"])
+    system = lm.requests[0]["messages"][0]["content"]
+    assert (generalist_module.COMMAND_SANDBOX_PROMPT in system) is (sandbox is not False)
     [end] = [e["data"] for e in events if e["event"] == "tool_end" and e["data"]["tool"] == "exec_command"]
-    if sandbox and not runtime:
+    if sandbox is not False and not runtime:
         assert "the command sandbox cannot start" in end["result"]
         assert "marker.txt" not in end["result"]
         return

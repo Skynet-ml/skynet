@@ -314,7 +314,8 @@ test("a turn asks for code mode only while the setting is on", async () => {
   try {
     await act(() => agent().send("one"));
     assert.equal(calls[0]!.req.code_mode, undefined);
-    assert.equal(calls[0]!.req.command_sandbox, undefined);
+    // The Mac keeps the setting for scheduled turns, so "off" must differ from "not sent".
+    assert.equal(calls[0]!.req.command_sandbox, false);
     await act(() => calls[0]!.handlers.onDone!(done));
     Object.assign(globalThis, { codeMode: true, commandSandbox: true });
     await act(() => agent().send("two"));
