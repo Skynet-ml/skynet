@@ -213,6 +213,21 @@ void test("a slow list answer does not replace a newer list", async () => {
   assert.deepEqual(shown(), ["two", "one"]);
 });
 
+void test("a slow list answer does not cancel the retry of a newer failed read", async () => {
+  let release = () => {};
+  holdList = new Promise((resolve) => (release = resolve));
+  await render();
+  ids = ["two", "one"];
+  counts = { focused: 2, everything: 2 };
+  listDown = true;
+  assert.deepEqual(await tick(), ["counts", "list"]);
+  listDown = false;
+  release();
+  await settle();
+  assert.deepEqual(await tick(), ["counts", "list"]);
+  assert.deepEqual(shown(), ["two", "one"]);
+});
+
 void test("a failed list read is repaired by the next poll", async () => {
   listDown = true;
   await render();
