@@ -28,7 +28,7 @@ registerHooks({
     if (specifier.startsWith("@/")) {
       return nextResolve(new URL(`../../../${specifier.slice(2)}.ts`, import.meta.url).href, context);
     }
-    if (/^\.\.?\//.test(specifier) && !specifier.endsWith(".ts") && context.parentURL?.includes("/src/")) {
+    if (/^\.\.?\//.test(specifier) && !specifier.endsWith(".ts") && !context.parentURL?.includes("/node_modules/")) {
       return nextResolve(`${specifier}.ts`, context);
     }
     return nextResolve(specifier, context);

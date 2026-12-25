@@ -684,7 +684,7 @@ def test_an_image_costs_nothing_after_newer_files_are_saved(
         # The image's week stays held, and the rest pays one interval of the box.
         fund(chat.engine, math.ceil(WEEK_CENTS) + 7)
         chat.runner.exec_command(
-            "echo y > repo/new.txt; while [ ! -e go ]; do sleep 0.02; done", None, 250, variables=True
+            "echo y > repo/new.txt; while [ -d repo ] && [ ! -e go ]; do sleep 0.02; done", None, 250, variables=True
         )
         chat.advance(HOLD_SECONDS)
         assert chat.open_boxes == []
@@ -780,7 +780,7 @@ def test_no_step_waits_for_the_delete_of_an_image(chat: RepoChat, monkeypatch: p
     elif step == "the wallet is empty":
         # The old image's week stays held, and the box gets no second interval.
         fund(chat.engine, math.ceil(WEEK_CENTS) + 7)
-        run("echo y > repo/new.txt; while [ ! -e go ]; do sleep 0.02; done", None, 250)
+        run("echo y > repo/new.txt; while [ -d repo ] && [ ! -e go ]; do sleep 0.02; done", None, 250)
     elif step != "a command ends":
         (now / "repo/new.txt").write_text("y\n")
         # The close keeps no new image, so only its save can delete the old one.
