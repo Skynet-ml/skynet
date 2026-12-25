@@ -11,7 +11,7 @@ import json
 import logging
 import os
 import time
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Callable, Generator, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -297,17 +297,17 @@ class Mac:
         skills_sync.sync_skills(self.engine, _USER)
         return self.status()
 
-    def on(self, approved: dict[str, str] | None = None) -> dict[str, Any]:
+    def on(self, approved: Sequence[dict[str, str]] = ()) -> dict[str, Any]:
         """Turn the sync on and run it.
 
         Args:
-            approved: The approved skills.
+            approved: The rows of ``waiting`` that the user approves.
 
         Returns:
             The status after it.
         """
         self.use()
-        skills_sync.turn_on(self.engine, _USER, approved or {})
+        skills_sync.turn_on(self.engine, _USER, approved)
         return self.sync()
 
     def approve_all(self, status: dict[str, Any]) -> dict[str, Any]:
@@ -320,7 +320,7 @@ class Mac:
             The status after it.
         """
         assert status["waiting"]
-        return self.on({row["name"]: row["digest"] for row in status["waiting"]})
+        return self.on(status["waiting"])
 
     def status(self) -> dict[str, Any]:
         """Read the status.
@@ -608,13 +608,14 @@ def test_a_skill_of_another_mac_waits_for_an_approval(
     first = web._id("greet")[1]
     assert status["waiting"] == [{"name": "greet", "digest": first, "side": "web"}]
 
-    status = other.on({"greet": first})
+    seen = status["waiting"]
+    status = other.on(seen)
     assert status["waiting"] == []
     _same(other, web, greet="one")
 
     mac.write("greet", "two")
     mac.sync()
-    status = other.on({"greet": first})
+    status = other.on(seen)
     assert other.skills()["greet"]["SKILL.md"] == _text("one")
     assert status["waiting"] == [{"name": "greet", "digest": web._id("greet")[1], "side": "web"}]
     other.approve_all(status)
@@ -714,6 +715,172 @@ def test_a_kept_version_of_another_device_comes_back_only_after_an_approval(mac:
         skills_sync.restore(mac.engine, _USER, own["id"])
         mac.sync()
         _same(mac, web, greet="mine")
+
+
+@pytest.mark.parametrize("moved_on", ["changed on the mac", "changed on the web", "deleted", "gone before the pass"])
+def test_an_approval_does_not_bring_an_old_version_back(mac: Mac, web: Web, moved_on: str) -> None:
+    """An approval ends with its use, or when the server no longer offers the version."""
+    mac.on()
+    web.put("greet", "one", writer=mac.link)
+    status = mac.sync()
+    if moved_on == "gone before the pass":
+        skills_sync.turn_on(mac.engine, _USER, status["waiting"])
+        web.delete("greet")
+        mac.sync()
+    else:
+        mac.approve_all(status)
+        _same(mac, web, greet="one")
+        mac.age_pairs(_HOUR)
+        if moved_on == "changed on the mac":
+            mac.write("greet", "two")
+        elif moved_on == "changed on the web":
+            web.put("greet", "two")
+        else:
+            mac.remove("greet")
+        mac.sync()
+    before = mac.skills()
+    assert _shape(mac, web)[0] == _shape(mac, web)[1]
+    mac.age_pairs(_HOUR)
+    web.put("greet", "one", writer=mac.link)
+    assert mac.sync()["waiting"] == status["waiting"]
+    assert mac.skills() == before
+
+
+def test_a_consent_to_send_is_no_consent_to_add(mac: Mac, web: Web) -> None:
+    """The user agreed that a possible secret leaves the Mac. The same version from a token still waits."""
+    mac.write("greet", "hi", extra={".env": b"x"})
+    status = mac.on()
+    skills_sync.turn_on(mac.engine, _USER, status["waiting"])
+    files = mac.skills()["greet"]
+    web.put("greet", "hi", extra={".env": files[".env"]}, writer="another-link")
+    mac.remove("greet")
+    assert mac.sync()["waiting"] == [{**status["waiting"][0], "side": "web"}]
+    assert mac.skills() == {}
+
+
+def test_a_consent_to_add_is_no_consent_to_send(mac: Mac, web: Web) -> None:
+    """The user agreed to add a version. The same files, once they are the Mac's, need the other consent."""
+    mac.on()
+    web.put("greet", "hi", extra={".env": b"x"}, writer="another-link")
+    status = mac.sync()
+    skills_sync.turn_on(mac.engine, _USER, status["waiting"])
+    web.delete("greet")
+    mac.write("greet", "hi", extra={".env": b"x"})
+    assert mac.sync()["waiting"] == [{**status["waiting"][0], "side": "mac"}]
+    assert web.skills() == {}
+
+
+def test_only_a_version_that_waits_can_be_approved(mac: Mac, web: Web) -> None:
+    """An answer to an older list, or for the other side, is no approval in advance."""
+    web.put("greet", "one", writer="another-link")
+    row = {"name": "greet", "digest": web._id("greet")[1], "side": "web"}
+    assert mac.on([row])["waiting"] == [row]
+    assert mac.on([{**row, "side": "mac"}])["waiting"] == [row]
+    web.put("greet", "two", writer="another-link")
+    [newer] = mac.sync()["waiting"]
+    mac.on([row])
+    web.put("greet", "one", writer="another-link")
+    assert mac.sync()["waiting"] == [row]
+    assert newer != row
+    assert mac.skills() == {}
+
+
+@pytest.mark.parametrize("replaces", [True, False])
+def test_a_failed_placement_keeps_the_approval_for_the_retry_only(
+    mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch, replaces: bool
+) -> None:
+    """The user does not answer twice when the disk fails, and the answer ends with the retry."""
+    if replaces:
+        mac.write("greet", "base", age=2 * _HOUR)
+    mac.on()
+    mac.age_pairs(_HOUR)
+    web.put("greet", "one", writer="another-link")
+    status = mac.sync()
+    before = mac.skills()
+    with monkeypatch.context() as patch:
+        patch.setattr(skills_sync, "_place", MagicMock(side_effect=OSError))
+        assert mac.approve_all(status)["skipped"] == [{"name": "greet", "reason": "unreadable"}]
+    assert mac.skills() == before
+    assert mac.sync()["waiting"] == []
+    _same(mac, web, greet="one")
+
+    mac.age_pairs(_HOUR)
+    mac.write("greet", "two")
+    mac.sync()
+    mac.age_pairs(_HOUR)
+    web.put("greet", "one", writer="another-link")
+    assert mac.sync()["waiting"] == status["waiting"]
+    assert mac.skills()["greet"]["SKILL.md"] == _text("two")
+
+
+def test_a_failed_placement_keeps_the_approval_only_while_the_version_is_offered(
+    mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An approval that nothing used ends when the account holds another version."""
+    mac.on()
+    web.put("greet", "one", writer="another-link")
+    status = mac.sync()
+    with monkeypatch.context() as patch:
+        patch.setattr(skills_sync, "_place", MagicMock(side_effect=OSError))
+        mac.approve_all(status)
+    web.put("greet", "two", writer="another-link")
+    mac.sync()
+    web.put("greet", "one", writer="another-link")
+    assert mac.sync()["waiting"] == status["waiting"]
+    assert mac.skills() == {}
+
+
+def test_a_stop_after_the_placement_uses_the_approval_up_in_the_next_pass(
+    mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The files are in place, but the state file does not say so yet."""
+    mac.on()
+    web.put("greet", "one", writer="another-link")
+    status = mac.sync()
+    with monkeypatch.context() as patch:
+        patch.setattr(skills_sync._Run, "pair", MagicMock(side_effect=skills_sync._StoppedError))
+        mac.approve_all(status)
+    _same(mac, web, greet="one")
+    mac.sync()
+    mac.remove("greet")
+    mac.sync()
+    _same(mac, web)
+    web.put("greet", "one", writer="another-link")
+    assert mac.sync()["waiting"] == status["waiting"]
+    assert mac.skills() == {}
+
+
+def test_a_record_of_a_sent_version_ends_when_the_account_loses_it(mac: Mac, web: Web) -> None:
+    """Also without a pair, for example after a stop during a restore."""
+    mac.write("mine", "one")
+    mac.on()
+    with mac.edit_state() as state:
+        state["pairs"].clear()
+    web.delete("mine")
+    mac.remove("mine")
+    mac.sync()
+    web.put("mine", "one", writer=mac.link)
+    assert [row["name"] for row in mac.sync()["waiting"]] == ["mine"]
+    assert mac.skills() == {}
+
+
+@pytest.mark.parametrize("side", ["web", "mac"])
+def test_an_old_state_file_keeps_the_sync_on_and_drops_its_approvals(mac: Mac, web: Web, side: str) -> None:
+    """The one map of an older version does not say what the user agreed to, so each version asks again."""
+    if side == "web":
+        web.put("greet", "hi", writer="another-link")
+    else:
+        mac.write("greet", "hi", extra={".env": b"x"})
+    status = mac.on()
+    assert [row["side"] for row in status["waiting"]] == [side]
+    with mac.edit_state() as state:
+        state.pop("agreed", None)
+        state["approved"] = {"greet": status["waiting"][0]["digest"]}
+    before = mac.skills(), web.skills()
+    assert mac.sync()["waiting"] == status["waiting"]
+    assert (mac.skills(), web.skills()) == before
+    assert mac.approve_all(status)["waiting"] == []
+    assert set(mac.skills()) == set(web.skills()) == {"greet"}
 
 
 def test_a_copy_without_a_record_of_trust_needs_an_approval(mac: Mac, web: Web) -> None:
@@ -1181,7 +1348,7 @@ def test_a_possible_secret_waits_for_the_user(mac: Mac, web: Web, extra: dict[st
     status = mac.on()
     assert web.skills() == {}
     assert [skill["name"] for skill in status["waiting"]] == ["greet"]
-    status = mac.on({"greet": status["waiting"][0]["digest"]})
+    status = mac.approve_all(status)
     assert set(web.skills()) == {"greet"}
     assert status["waiting"] == []
     mac.write("greet", "changed", extra=extra)
@@ -1333,6 +1500,12 @@ def test_local_routes(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> No
     _same(mac, web, greet="mine")
     assert client.post(restore, json={"approved": copy["digest"]}).status_code == 200
     _same(mac, web, greet="planted")
+    web.put("new", "one", writer="another-link")
+    [row] = mac.sync()["waiting"]
+    unnamed = {name: row[name] for name in ("name", "digest")}
+    assert client.put("/local/skills-sync", json={"on": True, "approved": [unnamed]}).status_code == 422
+    assert client.put("/local/skills-sync", json={"on": True, "approved": [row]}).status_code == 200
+    _same(mac, web, greet="planted", new="one")
     assert client.put("/local/skills-sync", json={"on": False}).json() == {"on": False}
     monkeypatch.setattr(settings, "local_mode", False)
     assert client.get("/local/skills-sync").status_code == 404
@@ -1344,5 +1517,5 @@ def test_turning_on_needs_a_link(web: Web, tmp_path: Path, monkeypatch: pytest.M
     Base.metadata.create_all(engine)
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
     with pytest.raises(DomainError):
-        skills_sync.turn_on(engine, _USER, {})
+        skills_sync.turn_on(engine, _USER)
     assert skills_sync.status(engine, _USER) == {"on": False}

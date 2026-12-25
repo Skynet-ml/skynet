@@ -149,7 +149,7 @@ export function SkillsSync() {
                     className="shrink-0"
                     disabled={busy}
                     onClick={() =>
-                      void change(() => updateLocalSkillsSync(true, [{ name, digest }]))
+                      void change(() => updateLocalSkillsSync(true, [{ name, digest, side }]))
                     }
                     aria-label={
                       side === "web"

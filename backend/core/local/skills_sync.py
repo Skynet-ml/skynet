@@ -70,7 +70,7 @@ _STAGE_PREFIX = ".skynet-sync-"
 # The CLI keeps its own downloaded skills in this folder of the skills folder.
 _NOT_OURS = frozenset({"synced"})
 _ENTRIES_MAX = 5_000
-_FIELDS = frozenset({"key", "account", "approved", "synced_at", "error", "waiting", "skipped"})
+_FIELDS = frozenset({"key", "account", "synced_at", "error", "waiting", "skipped"})
 _FULL_CODES = frozenset({"agent.skill.limit", "agent.skill.account_full", "user.storage.quota_exceeded"})
 # The hosted skill changed after this run read the list, so the next run compares again.
 _MOVED_CODES = frozenset({"agent.skill.changed", "agent.skill.not_found", "agent.skill.name_taken"})
@@ -228,6 +228,11 @@ def _load(engine: Engine, username: str) -> dict[str, Any] | None:
             return None
         # A state file of an older version has no record, so no version counts as sent by this Mac.
         if not isinstance(state.setdefault("sent", {}), dict):
+            return None
+        # Its one map of approvals did not say if the user agreed to send or to add, so it counts for neither.
+        state.pop("approved", None)
+        agreed = state.setdefault("agreed", {"mac": {}, "web": {}})
+        if not isinstance(agreed["mac"], dict) or not isinstance(agreed["web"], dict):
             return None
         stamp = state["link"]
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
@@ -555,7 +560,8 @@ class _Run:
         self.engine = engine
         self.username = username
         self.key = state["key"]
-        self.approved: dict[str, str] = state["approved"]
+        # By the side that holds the version: "mac" is a consent to send it, "web" to add it to this Mac.
+        self.agreed: dict[str, dict[str, str]] = state["agreed"]
         self.sent: dict[str, str] = state["sent"]
         self.account = account
         self.root = skills_root()
@@ -584,13 +590,13 @@ class _Run:
         """
         return (
             hosted.writer == "web"
-            or hosted.digest == self.approved.get(key)
+            or hosted.digest == self.agreed["web"].get(key)
             or (pair is not None and hosted.digest == pair["digest"])
             or (hosted.writer == "this_mac" and hosted.digest == self.sent.get(key))
         )
 
     def pair(self, key: str, skill_id: str, digest: str, *, sent: bool = False) -> None:
-        """Record that both sides hold the same files.
+        """Record that both sides hold the same files. This uses up the user's approvals of the skill.
 
         Args:
             key: The skill's name key.
@@ -604,17 +610,36 @@ class _Run:
             elif state["sent"].get(key) != digest:
                 # An older version of this Mac must not come back with a stolen token.
                 state["sent"].pop(key, None)
+            for agreed in state["agreed"].values():
+                agreed.pop(key, None)
             state["pairs"][key] = {"id": skill_id, "digest": digest, "seen": time.time() + self.account.offset}
 
     def forget(self, key: str) -> None:
-        """Drop a pair, and the record of what this Mac sent.
+        """Drop a pair, the record of what this Mac sent and the user's approvals of the skill.
 
         Args:
             key: The skill's name key.
         """
         with self.state() as state:
-            state["pairs"].pop(key, None)
-            state["sent"].pop(key, None)
+            for records in (state["pairs"], state["sent"], *state["agreed"].values()):
+                records.pop(key, None)
+
+    def drop_outdated(self, local: Mapping[str, LocalSkill]) -> None:
+        """Drop each record of a version that its side no longer holds, so the version asks if it comes back.
+
+        Args:
+            local: The skills on the Mac.
+        """
+        on_mac = {key: skill.digest for key, skill in local.items()}
+        on_web = {key: skill.digest for key, skill in self.account.skills.items()}
+        with self.state() as state:
+            for records, held in (
+                (state["agreed"]["mac"], on_mac),
+                (state["agreed"]["web"], on_web),
+                (state["sent"], on_web),
+            ):
+                for key in [key for key, digest in records.items() if held.get(key) != digest]:
+                    del records[key]
 
     def call(self, method: str, path: str, files: Sequence[tuple[str, bytes]] | None = None) -> Any:
         """Call a skill route, only while the sync is on.
@@ -693,7 +718,7 @@ class _Run:
             hosted: The version that it replaces, or ``None``.
             pair: The state at the last sync.
         """
-        if local.secret and self.approved.get(key) != local.digest:
+        if local.secret and self.agreed["mac"].get(key) != local.digest:
             self.waiting.append({"name": local.name, "digest": local.digest, "side": "mac"})
             return
         files = _read(_walk(self.root / local.name)[0])
@@ -725,7 +750,9 @@ class _Run:
             if pair is None or pair["digest"] != local.digest:
                 _keep_local(self.account.account, self.root, local)
             # Without the pair, a stop between the two renames reads as "new on the web", not as a deletion.
-            self.forget(key)
+            # The approval stays until the files are in place, so the next run can try again.
+            with self.state() as state:
+                state["pairs"].pop(key, None)
         with self.state():
             _place(self.root, hosted.name, files, local)
         self.pair(key, hosted.id, hosted.digest)
@@ -1016,6 +1043,7 @@ def _sync(engine: Engine, username: str, state: Mapping[str, Any]) -> _Run | Non
     run = _Run(engine, username, state, account)
     pairs: dict[str, Any] = state["pairs"]
     local = local_skills()
+    run.drop_outdated(local or {})
     if local is None:
         # A folder that is gone or not readable is not "the user deleted every skill".
         if pairs or os.path.lexists(run.root):
@@ -1136,22 +1164,23 @@ def preview(engine: Engine, username: str) -> dict[str, Any]:
     }
 
 
-def turn_on(engine: Engine, username: str, approved: Mapping[str, str]) -> None:
-    """Turn the sync on for the linked account, or approve skills while it is on.
+def turn_on(engine: Engine, username: str, approved: Sequence[Mapping[str, str]] = ()) -> None:
+    """Turn the sync on for the linked account, or approve versions that wait while it is on.
 
     Args:
         engine: The local database.
         username: The local user.
-        approved: The names of waiting skills, with the digests that the user agreed to send or to add to this Mac.
+        approved: The rows of ``waiting`` in :func:`status` that the user agreed to. Another row does not count.
 
     Raises:
         DomainError: When the Mac has no link, or the server cannot be reached.
     """
-    agreed = {_name_key(name): digest for name, digest in approved.items()}
     with _state_lock:
         state = _load(engine, username)
         if state is not None:
-            state["approved"].update(agreed)
+            for row in approved:
+                if row in state["waiting"]:
+                    state["agreed"][row["side"]][_name_key(row["name"])] = row["digest"]
             _write_json(_base() / "state.json", state)
             return
     account = _read_account(engine, username)
@@ -1164,7 +1193,7 @@ def turn_on(engine: Engine, username: str, approved: Mapping[str, str]) -> None:
                 "link": _link_stamp(engine, username),
                 "root": str(skills_root()),
                 "pairs": {},
-                "approved": agreed,
+                "agreed": {"mac": {}, "web": {}},
                 "sent": {},
                 "error": None,
                 "synced_at": None,

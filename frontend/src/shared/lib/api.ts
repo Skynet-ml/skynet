@@ -1251,7 +1251,7 @@ export function previewLocalSkillsSync() {
 /** Turn the skills sync on or off, or approve the exact versions that wait. */
 export function updateLocalSkillsSync(
   on: boolean,
-  approved: Array<{ name: string; digest: string }> = [],
+  approved: Array<{ name: string; digest: string; side: SkillsSyncSide }> = [],
 ) {
   return request<LocalSkillsSync>("/local/skills-sync", {
     method: "PUT",

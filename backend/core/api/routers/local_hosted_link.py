@@ -52,10 +52,11 @@ class HostedEmailVerifyRequest(BaseModel):
     recovery_code: str = Field(default="", max_length=64)
 
 
-# One waiting skill that the user agreed to send or to add to this Mac, with the digest of that version.
+# One waiting version that the user agreed to: ``mac`` to send it, ``web`` to add it to this Mac.
 class ApprovedSkill(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     digest: str = Field(min_length=1, max_length=64)
+    side: Literal["mac", "web"]
 
 
 # Request body of PUT /local/skills-sync.
@@ -310,7 +311,7 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
             The new state.
         """
         if body.on:
-            skills_sync.turn_on(engine, user.username, {skill.name: skill.digest for skill in body.approved})
+            skills_sync.turn_on(engine, user.username, [skill.model_dump() for skill in body.approved])
             tasks.add_task(skills_sync.sync_skills, engine, user.username)
         else:
             skills_sync.turn_off()

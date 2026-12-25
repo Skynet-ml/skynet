@@ -220,14 +220,14 @@ void test("each waiting version is approved alone, with its exact digest", () =>
       await click("Send deploy anyway");
       assert.deepEqual(changes().at(-1)!.body, {
         on: true,
-        approved: [{ name: "deploy", digest: "d1" }],
+        approved: [{ name: "deploy", digest: "d1", side: "mac" }],
       });
       state = waiting;
       await React.act(async () => new Promise((done) => setTimeout(done, 3200)));
       await click(`Add ${HEBREW} to this Mac`);
       assert.deepEqual(changes().at(-1)!.body, {
         on: true,
-        approved: [{ name: HEBREW, digest: "d2" }],
+        approved: [{ name: HEBREW, digest: "d2", side: "web" }],
       });
     },
   ));
