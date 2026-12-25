@@ -1019,7 +1019,7 @@ class SandboxCommandRunner(SessionTable):
         command: str,
         output: _CommandOutput,
         *,
-        variables: bool = True,
+        variables: bool,
     ) -> str:
         """Send a command to the box.
 

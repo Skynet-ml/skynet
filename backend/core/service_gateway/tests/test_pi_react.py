@@ -1462,6 +1462,7 @@ async def _setup_turn(
         emit=emit,
         lm=lm,
         reply_language="English",
+        command_variables=True,
     )
     return reply, events, lm
 
@@ -1560,6 +1561,7 @@ async def test_setup_turn_without_an_answer_fails(monkeypatch: pytest.MonkeyPatc
             emit=lambda event: None,
             lm=_ScriptedLM(["", ""]),
             reply_language="English",
+            command_variables=True,
         )
 
 

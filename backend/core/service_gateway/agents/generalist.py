@@ -6570,7 +6570,7 @@ async def _drive_generalist_agent(
     todos: dict[str, Any] | None = None,
     todo_counts: dict[str, Any] | None = None,
     follow_up: FollowedPull | None = None,
-    command_variables: bool = True,
+    command_variables: bool,
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 

@@ -551,16 +551,166 @@ void test("a second compare that shows another text on the draft's line marks it
   assert.deepEqual(places(), [[12, false]]);
 });
 
-void test("a draft that moved in a compare gets a mark when its line moves again", async () => {
-  const at = (start: number) => ({ ...FILE, hunks: [block(start, "def a():", NONE)] });
+const added = (...hunks: Array<ReturnType<typeof block>>): ChatChangedFile => ({ ...FILE, hunks });
+/** The lines that the next message names, with the line text that goes with each. */
+const sentLines = () =>
+  splitLineComments(joinLineComments("Fix it", wizard?.lineComments ?? [])).comments.map((c) => [
+    c.line,
+    c.quote,
+  ]);
+
+void test("a compare that did not show a draft's line marks it, and the draft's own diff moves it", async () => {
+  const at = (start: number) => added(block(start, "def a():", NONE));
   const { set, turn } = await afterCompare();
   await comment("Return a number", 11);
   await pickMain();
   await turn({ own: at(30), main: at(30) });
-  assert.deepEqual(places(), [[31, false]]);
+  assert.deepEqual(places(), [[11, true]]);
   set({ own: at(50), main: at(50) });
   await pickOwn();
-  assert.deepEqual(places(), [[31, true]]);
+  assert.deepEqual(places(), [[51, false]]);
+});
+
+void test("a turn during a compare marks a draft only when the hunks of its file changed", async () => {
+  const { turn } = await afterCompare();
+  await comment("Return a number", 11);
+  await pickMain();
+  await turn({});
+  assert.deepEqual(places(), [[11, false]]);
+  await turn({
+    own: added(block(30, "def a():", NONE)),
+    main: added(block(50, "x = 1")),
+  });
+  assert.deepEqual(places(), [[11, true]]);
+  await pickOwn();
+  assert.deepEqual(places(), [[31, false]]);
+});
+
+void test("a turn during a compare does not move a draft to a new equal line", async () => {
+  const { turn } = await afterCompare();
+  await comment("Return a number", 11);
+  await pickMain();
+  const more = block(60, "def b():", NONE);
+  await turn({
+    own: added(block(10, "def a():", NONE), more),
+    main: added(block(30, "x = 1"), more),
+  });
+  assert.deepEqual(places(), [[11, true]]);
+  assert.deepEqual(sentLines(), [[11, NONE]]);
+  // The chat's own diff shows that the line did not change.
+  await pickOwn();
+  assert.deepEqual(places(), [[11, false]]);
+  assert.deepEqual(sentLines(), [[11, NONE]]);
+});
+
+void test("a draft gets a mark when a second change deletes its line", async () => {
+  const at = (start: number) => added(block(start, "def a():", NONE));
+  // The compare shows the draft's line only after the turn, or also before it.
+  for (const main of [added(block(30, "x = 1")), at(10)]) {
+    const { set, turn } = await afterCompare();
+    await turn({ main });
+    await comment("Return a number", 11);
+    await pickMain();
+    await turn({ own: at(30), main: at(30) });
+    assert.deepEqual(places(), main.hunks[0]?.new_start === 10 ? [[31, false]] : [[11, true]]);
+    set({ own: added(block(30, "def a():")) });
+    await pickOwn();
+    assert.equal(places()?.[0]?.[1], true);
+    for (const unmount of mounted) unmount();
+  }
+});
+
+void test("another text on the draft's line marks it, also with no equal line", async () => {
+  const { set } = await afterCompare();
+  await comment("Return a number", 11);
+  set({ main: added(block(11, "import os")) });
+  await pickMain();
+  assert.deepEqual(places(), [[11, true]]);
+});
+
+void test("an old compare with another text on the draft's line does not prove that the line stays", async () => {
+  const { set, turn } = await afterCompare();
+  const old = added(block(11, "import os"));
+  set({ main: old });
+  await pickMain();
+  await pickOwn();
+  await turn({});
+  await comment("Return a number", 11);
+  await pickMain();
+  assert.deepEqual(places(), [[11, true]]);
+});
+
+void test("an equal line in an old compare is not the draft's line", async () => {
+  const far = block(60, "def b():", NONE);
+  const { set, turn } = await afterCompare();
+  await turn({ own: added(block(10, "def a():", NONE), far), main: added(far) });
+  await pickMain();
+  await pickOwn();
+  await comment("Return a number", 11);
+  set({ main: added(block(30, "x = 1"), far) });
+  await pickMain();
+  assert.deepEqual(places(), [[11, false]]);
+  // A new equal line can be the draft's own one, so this compare is not certain.
+  await pickOwn();
+  set({ main: added(block(70, "def b():", NONE)) });
+  await pickMain();
+  assert.deepEqual(places(), [[11, true]]);
+  await pickOwn();
+  assert.deepEqual(places(), [[11, false]]);
+});
+
+void test("a draft on an unchanged line stays without a mark when equal lines come or move", async () => {
+  const { turn } = await afterCompare();
+  await comment("Return a number", 11);
+  await turn({ own: added(block(10, "def a():", NONE), block(60, "def b():", NONE)) });
+  assert.deepEqual(places(), [[11, false]]);
+  await comment("And here", 61);
+  await turn({ own: added(block(10, "def a():", NONE), block(62, "def b():", NONE)) });
+  // The second draft has two candidates, so it stays and says so.
+  assert.deepEqual(places(), [
+    [11, false],
+    [61, true],
+  ]);
+  // The mark is certain, so another look at the same diff keeps it.
+  await pickMain();
+  await pickOwn();
+  assert.deepEqual(places(), [
+    [11, false],
+    [61, true],
+  ]);
+});
+
+void test("a new equal line on the draft's old number marks the draft", async () => {
+  const { turn } = await afterCompare();
+  await comment("Return a number", 11);
+  const twice = block(10, "def b():", NONE, "def a():", NONE);
+  await turn({ own: added(twice) });
+  assert.deepEqual(places(), [[11, true]]);
+  // The next diff cannot tell the two lines apart either.
+  await turn({ own: added(twice, block(60, "x = 1")) });
+  assert.deepEqual(places(), [[11, true]]);
+});
+
+void test("a draft gets its mark when its file leaves the diff, and loses it when the line is back", async () => {
+  const { turn } = await afterCompare();
+  await comment("Return a number", 11);
+  await turn({ own: REVIEW });
+  assert.deepEqual(places(), [[11, true]]);
+  await turn({ own: added(block(10, "def a():", NONE)) });
+  assert.deepEqual(places(), [[11, false]]);
+});
+
+void test("a draft of a renamed file, or of a line that is now only on the old side, gets a mark", async () => {
+  for (const own of [
+    { ...added(block(10, "def a():", NONE)), path: "src/main.py", old_path: "src/app.py" },
+    added({ old_start: 10, new_start: 10, lines: [" def a():", `-${NONE}`] }),
+  ]) {
+    const { turn } = await afterCompare();
+    await comment("Return a number", 11);
+    await turn({ own });
+    assert.deepEqual(places(), [[11, true]]);
+    for (const unmount of mounted) unmount();
+  }
 });
 
 void test("the first compare during a turn does not move a draft to an equal line", async () => {

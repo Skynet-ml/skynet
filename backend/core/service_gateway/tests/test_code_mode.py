@@ -3248,6 +3248,7 @@ async def _drive(
         chat_history=[],
         user_message="hi",
         reply_language="English",
+        command_variables=True,
         **cast(
             Any,
             {

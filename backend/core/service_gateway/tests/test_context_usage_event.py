@@ -1498,6 +1498,7 @@ async def test_a_failing_context_report_does_not_hide_the_turns_own_error(monkey
             emit=lambda event: None,
             lm=_ScriptedLM([""]),
             reply_language="English",
+            command_variables=True,
         )
 
 
@@ -1563,6 +1564,7 @@ async def test_a_stopped_pi_turn_still_emits_its_last_context_measure(monkeypatc
             reply_language="English",
             context_window=100_000,
             todo_counts={"write": 2, "reminder": 5},
+            command_variables=True,
         )
     )
     await asyncio.wait_for(called.wait(), timeout=5)

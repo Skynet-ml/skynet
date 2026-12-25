@@ -228,6 +228,7 @@ async def _turn(
         reply_language="English",
         feedback_target=FeedbackTarget(engine, owner, "chat-1", None) if stored else None,
         github_token=lambda: "gh-token",
+        command_variables=True,
     )
     system = next(m["content"] for m in lm.requests[0]["messages"] if m["role"] == "system")
     return str(system), str(lm.requests[-1]["messages"])

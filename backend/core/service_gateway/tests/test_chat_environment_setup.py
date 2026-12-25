@@ -487,6 +487,35 @@ def test_a_command_can_run_without_the_variables(tmp_path: Path) -> None:
     restarted.close()
 
 
+def test_a_command_that_runs_again_in_a_new_box_still_gets_no_variables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The box can close just before the command, and the second try must keep the turn's rule."""
+    rig = Rig(tmp_path, script="")
+    rig.edit(variables=seal_variables(f'TOKEN="{VALUE}"'))
+    runner = rig.runner()
+    runner.set_workspace(None)
+    launch, tries = runner._launch, []
+
+    def closed_once(*args: Any, **options: Any) -> str:
+        """Close the box before the first try.
+
+        Args:
+            *args: The arguments of the launch.
+            **options: Its options.
+
+        Returns:
+            Why the command did not start, or an empty string.
+        """
+        tries.append(options)
+        return attachment_sandbox._CLOSED_FIRST if len(tries) == 1 else launch(*args, **options)
+
+    monkeypatch.setattr(runner, "_launch", closed_once)
+    assert "[]" in runner.exec_command('printf "[%s]" "$TOKEN"', yield_time_ms=20_000, variables=False)
+    assert len(tries) == 2
+    runner.close()
+
+
 @pytest.mark.parametrize(
     ("change", "runs"),
     [
