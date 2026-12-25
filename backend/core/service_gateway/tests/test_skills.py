@@ -361,15 +361,44 @@ def test_open_comments_in_nested_images_take_bounded_work(monkeypatch: pytest.Mo
     assert 0 < read < 50_000_000
 
 
-@pytest.mark.parametrize("tail", ["$deploy-prod", "$deployment", "$deploy版"])
-def test_a_name_at_the_cut_of_a_huge_message_loads_no_shorter_skill(tail: str) -> None:
-    """A name that the cut shortens is not the skill that the user named."""
-    names = ("review", "deploy", "deploy-prod", "deploy版")
+@pytest.mark.parametrize(
+    ("kept", "rest"),
+    [
+        ("$deploy", "-prod"),
+        ("$deploy", "ment"),
+        ("$deploy", "版"),
+        ("$deploy.:", "x"),
+        ("$deploy版", " now"),
+        ("$deploy prod", " now"),
+        ("$deploy pr", "od now"),
+        ("$deploy " + "long" * 60, " now"),
+        ("$deploy " + "long" * 59, "long now"),
+        ("`$deploy", "` now"),
+        ("`$deploy it", " now`"),
+        ("[$deploy](https://exa", "mple.com) now"),
+        ("`$deploy for $5", "0` now"),
+        ("&#36;deploy", "-prod now"),
+        ("&#36;deploy&#45;", "prod now"),
+        ("$5", "0 now"),
+    ],
+)
+def test_a_name_at_the_cut_of_a_huge_message_loads_no_other_skill(kept: str, rest: str) -> None:
+    """The text at the cut never loads a skill that the full message does not name there."""
+    names = ("review", "deploy", "deploy-prod", "deploy版", "deploy prod", "deploy " + "long" * 60)
     skills = [Skill(name=name, description="", path=Path("SKILL.md"), body="x") for name in names]
     head = "line\n$review "
-    message = head + "x" * (_PROSE_LIMIT - len(head) - len(" $deploy")) + f" {tail} and more"
-    assert message[:_PROSE_LIMIT].endswith(" $deploy")
+    message = head + "x" * (_PROSE_LIMIT - len(head) - len(kept) - 1) + f" {kept}{rest} and more"
+    assert message[:_PROSE_LIMIT].endswith(f" {kept}")
     assert mentioned_skills(message, skills) == [skills[0]]
+
+
+def test_only_a_name_near_the_cut_of_a_huge_message_is_dropped() -> None:
+    """A message at the limit keeps its last name, and a cut message keeps a name that is not near the cut."""
+    skill = Skill(name="deploy", description="", path=Path("SKILL.md"), body="x")
+    whole = "x" * (_PROSE_LIMIT - len(" $deploy")) + " $deploy"
+    assert mentioned_skills(whole, [skill]) == [skill]
+    assert mentioned_skills(f"{whole} now", [skill]) == []
+    assert mentioned_skills("x" * (_PROSE_LIMIT - 300) + " $deploy for $50 " + "x" * 400, [skill]) == [skill]
 
 
 @pytest.mark.parametrize("message", ["&#36;deploy", "| a | b |\n| - | - |\n| `x|$deploy` |"], ids=["entity", "table"])
