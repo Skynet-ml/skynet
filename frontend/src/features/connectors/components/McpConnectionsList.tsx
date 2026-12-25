@@ -10,6 +10,8 @@ import {
   deleteMcpConnection,
   finishMcpConnection,
   getMcpDirectory,
+  listLocalMcpServers,
+  listMcpConnections,
   mcpConnectionSource,
   reconnectMcpConnection,
   removeConnector,
@@ -1342,12 +1344,26 @@ export function McpConnectionsList({
     void begin(server.name, async () => {
       const url = server.url ?? "";
       const modes = accountModes(server);
+      // This screen's list can be old or missing, and an add with a known name changes that
+      // connection. So the account tells what it has now, and refuses a name taken since then.
+      const { connections: held } = await listMcpConnections("hosted");
+      if (held.some((c) => c.name === server.name)) {
+        refetch();
+        const code = "mcp_connection.name_reserved";
+        throw new ApiError(code, { status: 409, code, params: { name: server.name } });
+      }
+      const terms = { client, tool_approvals: modes, must_be_new: true };
       const started = await addMcpConnection(
         directory.some((preset) => preset.name === server.name && preset.url === url)
-          ? { preset: server.name, client, tool_approvals: modes }
-          : { name: server.name, url, client, tool_approvals: modes },
+          ? { preset: server.name, ...terms }
+          : { name: server.name, url, ...terms },
         "hosted",
       );
+      // An account of an older version does not know `must_be_new`; this is then another connection.
+      if (started.connection.server_url !== url) {
+        refetch();
+        throw new Error(msg("connectors.toast.failed"));
+      }
       // An account that did not take the modes would run tools with fewer questions
       // than the Mac. Off is safe, and a removal could take a connection that was there before.
       if (!sameModes(started.connection.tool_approvals, modes)) {
@@ -1362,28 +1378,52 @@ export function McpConnectionsList({
   // cancelled sign-in loses no server.
   const { servers: macServers, loading: macLoading, error: macError } = mac;
   const { update: updateMac, reload: reloadMac } = mac;
+  const endingRef = React.useRef(new Set<string>());
   React.useEffect(() => {
-    if (macLoading || macError) return;
-    for (const [name, move] of Object.entries(readMoves())) {
-      const server = macServers.find((s) => s.name === name);
-      const connected = connections.some(
-        (c) => c.id === move.connection && c.status === "connected",
+    const end = async (name: string, move: Moves[string]) => {
+      // The Mac server goes for good, so both sides say again what they have now.
+      const answers = await Promise.all([
+        listMcpConnections("hosted"),
+        listLocalMcpServers(),
+      ]).catch(() => null);
+      const works = answers?.[0].connections.some(
+        (c) =>
+          c.id === move.connection &&
+          c.status === "connected" &&
+          c.enabled &&
+          c.server_url === move.url,
       );
-      if (server && !connected) continue;
+      // The move waits: the next load of this list tries again.
+      if (!answers || !works) return;
       // The move ends here in each case, so a failed removal shows one error and
       // the user can remove the row.
       writeMove(name, null);
-      if (!server || server.url !== move.url || !fitsAccount(server)) continue;
+      const server = answers[1].servers.find((s) => s.name === name);
+      if (!server || server.url !== move.url || !fitsAccount(server)) return;
       // The user changed a tool mode on the Mac during the sign-in, and the account has the old one.
-      if (!sameModes(move.modes, accountModes(server))) continue;
-      void deleteLocalMcpServer(name).then(
-        () => {
-          updateMac(name, null);
-          // The end of the sign-in also reads the list, and that read can be older than the removal.
-          void reloadMac();
-        },
-        (err) => toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS),
+      if (!sameModes(move.modes, accountModes(server))) return;
+      try {
+        await deleteLocalMcpServer(name);
+        updateMac(name, null);
+        // The end of the sign-in also reads the list, and that read can be older than the removal.
+        void reloadMac();
+      } catch (err) {
+        toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
+      }
+    };
+    if (macLoading || macError) return;
+    for (const [name, move] of Object.entries(readMoves())) {
+      if (!macServers.some((s) => s.name === name)) {
+        writeMove(name, null);
+        continue;
+      }
+      const connected = connections.some(
+        (c) => c.id === move.connection && c.status === "connected",
       );
+      const ending = endingRef.current;
+      if (!connected || ending.has(name)) continue;
+      ending.add(name);
+      void end(name, move).finally(() => ending.delete(name));
     }
   }, [connections, macServers, macLoading, macError, updateMac, reloadMac]);
   const reconnect = (connection: McpConnection) => {

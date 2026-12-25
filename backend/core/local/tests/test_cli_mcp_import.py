@@ -664,7 +664,7 @@ def test_a_change_in_the_cli_does_not_bring_a_removed_server_back(
 def test_a_listed_server_follows_its_cli(
     home: Path, security: FakeSecurity, old: dict[str, Any], new: dict[str, Any], restart: bool
 ) -> None:
-    """New values and a new place come along; the settings made here stay, but a new command waits for the user."""
+    """New values and a new place come along and the limits stay, but a new host or command starts with no grant."""
     path = _servers(home, CLAUDE, {"notes": old})
     manager = _manager(home, security)
     _listed(manager)
@@ -676,8 +676,9 @@ def test_a_listed_server_follows_its_cli(
 
     values = new.get("headers") or new.get("env") or {}
     assert (view["url"], view["command"], view["args"]) == (new.get("url"), new.get("command"), new.get("args", []))
-    assert view["enabled"] is ("url" in new or new["args"] == old.get("args"))
-    assert (view["disabled_tools"], view["tool_approvals"]) == (["write"], {"read": "auto"})
+    same_place = all(new.get(field) == old.get(field) for field in ("url", "command", "args"))
+    assert view["enabled"] is same_place
+    assert (view["disabled_tools"], view["tool_approvals"]) == (["write"], {"read": "auto"} if same_place else {})
     assert (view["source"], view["secret_names"]) == ("Claude Code", list(values))
     assert manager._imported_values(manager._get("notes")) == values
     assert len(security.items) == bool(values)
@@ -911,23 +912,23 @@ def test_the_update_keeps_what_the_user_did_in_the_first_version(home: Path, sec
         "off-command": ("off-command", False),
         "on-http": ("https://on-http.test/mcp", True),
         "on-command": ("on-command", True),
-        "changed-http": ("https://moved.test/mcp", True),
-        # The user turned on another command than this one.
+        # The user turned on another host and another command than these.
+        "changed-http": ("https://moved.test/mcp", False),
         "changed-command": ("moved", False),
         "edited-http": ("https://mine.test/mcp", True),
         "edited-command": ("mine", False),
-        # The first version took only one account for each URL, so the user never saw this one.
-        "second-account": ("https://on-http.test/mcp", True),
+        # The first version never took this one. It can also be a removed server with a new URL, so it waits.
+        "second-account": ("https://on-http.test/mcp", False),
     }
     values = {name: list(manager._imported_values(manager._get(name)).values()) for name in views}
     assert values == {
-        **{name: [f"fake-{name}"] for name in ("off-http", "off-command", "on-http", "on-command", "second-account")},
+        **{name: [f"fake-{name}"] for name in ("off-http", "off-command", "on-http", "on-command")},
         **{name: ["fake-new"] for name in ("changed-http", "changed-command")},
-        **{name: [] for name in ("edited-http", "edited-command")},
+        **{name: [] for name in ("edited-http", "edited-command", "second-account")},
     }
-    assert {views[name]["source"] for name in ("edited-http", "edited-command")} == {None}
+    assert {views[name]["source"] for name in ("edited-http", "edited-command", "second-account")} == {None}
     # The Keychain has one item for each server with a value, and none of an old place or an old account name.
-    assert len(security.items) == 7
+    assert len(security.items) == 6
     old_accounts = {manager._first_values_account(server) for server in manager.store.read() if server.command}
     assert not old_accounts & {account for _, account in security.items}
 
@@ -1293,7 +1294,7 @@ def test_a_server_renamed_before_the_update_stays_off(home: Path, security: Fake
 
     assert (views["off-http"]["enabled"], views["uno"]["enabled"]) == (False, False)
     assert manager._imported_values(manager._get("off-http")) == {"X-Key": "fake-off-http"}
-    assert manager._imported_values(manager._get("uno")) == {"X-Key": "fake-new"}
+    assert manager._imported_values(manager._get("uno")) == {}
 
 
 @pytest.mark.parametrize("back", ["one", "eins"])
@@ -1395,3 +1396,322 @@ def test_an_edit_during_the_import_wins(home: Path, security: FakeSecurity, monk
     view = _listed(manager)["notes"]
 
     assert (view["url"], view["source"], view["secret_names"]) == ("https://mine.test/mcp", None, [])
+
+
+@pytest.mark.parametrize("file", [CLAUDE, KIRO])
+@pytest.mark.parametrize("listed", [LOCAL, {**REMOTE, "headersHelper": "fake-helper"}])
+@pytest.mark.parametrize("off", [False, True])
+def test_a_command_that_the_user_turned_on_stays_on_with_a_new_name(
+    home: Path, security: FakeSecurity, file: str, listed: dict[str, Any], off: bool
+) -> None:
+    """The import turns each command off at first; only the CLI's own off flag counts at a new name."""
+    _servers(home, file, {"one": listed})
+    manager = _manager(home, security)
+    _listed(manager)
+    manager.update_server("one", {"enabled": True, "tool_approvals": {"read": "auto"}})
+
+    _servers(home, file, {"uno": {**listed, "disabled": off}})
+    [view] = _listed(_manager(home, security)).values()
+
+    assert (view["name"], view["cli_name"]) == ("one", "uno")
+    assert (view["enabled"], view["tool_approvals"]) == (not off, {"read": "auto"})
+
+
+@pytest.mark.parametrize("swapped", [False, True])
+def test_a_server_that_the_user_has_off_does_not_come_on_beside_it(
+    home: Path, security: FakeSecurity, swapped: bool
+) -> None:
+    """A new name with a new key waits for the user also with a second CLI, or when the old name has another URL."""
+    renamed = {**REMOTE, "headers": {"X-Key": "fake-new"}}
+    _servers(home, CLAUDE, {"one": REMOTE})
+    if not swapped:
+        _servers(home, KIRO, {"one": REMOTE})
+    manager = _manager(home, security)
+    _listed(manager)
+    manager.update_server("one", {"enabled": False})
+
+    if swapped:
+        _servers(home, CLAUDE, {"one": {**REMOTE, "url": "https://moved.test/mcp"}, "two": renamed})
+    else:
+        _servers(home, KIRO, {"two": renamed})
+    views = _listed(_manager(home, security))
+
+    assert {name: view["enabled"] for name, view in views.items()} == {"one": False, "two": False}
+
+
+@pytest.mark.parametrize("server", [REMOTE, LOCAL])
+def test_a_lost_record_takes_nothing_from_a_server_that_nobody_edited(
+    home: Path, security: FakeSecurity, server: dict[str, Any]
+) -> None:
+    """Only a record of the first version can show an edit; with no record the server keeps its CLI and values."""
+    _servers(home, CLAUDE, {"notes": server})
+    manager = _manager(home, security)
+    view = _listed(manager)["notes"]
+    (manager.store.directory / local_mcp.IMPORTED_FILE).unlink()
+    _servers(home, CLAUDE, {})
+
+    manager = _manager(home, security)
+
+    assert _listed(manager)["notes"] == view
+    assert manager._imported_values(manager._get("notes")) == (server.get("headers") or server["env"])
+    manager.remove_server("notes")
+    _servers(home, CLAUDE, {"notes": server})
+    assert _listed(_manager(home, security)) == {}
+
+
+def test_a_closed_file_hides_whether_a_name_is_new(home: Path, security: FakeSecurity) -> None:
+    """The same server in the CLI's other file does not take the place of an entry that can still be there."""
+    listed = {"serverUrl": URL, "headers": {"X-Key": "fake-old"}}
+    path = _servers(home, OLD_ANTIGRAVITY, {"notes": listed})
+    _listed(_manager(home, security))
+
+    path.write_text("{", encoding="utf-8")
+    _servers(home, ANTIGRAVITY, {"other": {**listed, "disabled": True}})
+    [view] = _listed(_manager(home, security)).values()
+
+    assert (view["name"], view["cli_name"], view["enabled"]) == ("notes", None, True)
+
+
+@pytest.mark.parametrize("change", [{"url": "https://moved.test/mcp"}, {"command": "npx", "args": ["moved"]}])
+@pytest.mark.parametrize("name", ["removed-http", "uno"])
+def test_a_server_removed_in_the_first_version_comes_back_only_off_and_empty(
+    home: Path, security: FakeSecurity, change: dict[str, Any], name: str
+) -> None:
+    """Its record has no name, so after a new URL no one can tell it from a new server; a real new one still works."""
+    _, servers = _first_version(home, security)
+    entry = servers.pop("removed-http")
+    servers[name] = {**(entry if "url" in change else {"env": {"K": "fake-removed-http"}}), **change}
+    _servers(home, CLAUDE, servers)
+
+    for _ in range(2):
+        view = _listed(_manager(home, security))[name]
+        assert (view["enabled"], view["source"], view["secret_names"]) == (False, None, [])
+        assert not any("removed-http" in value for value in security.items.values())
+
+    _servers(home, CLAUDE, {**servers, "later": {**REMOTE, "url": "https://later.test/mcp"}})
+    manager = _manager(home, security)
+    assert _listed(manager)["later"]["enabled"] is True
+    assert manager._imported_values(manager._get("later")) == {"X-Key": "fake-old"}
+    manager.remove_server(name)
+    assert name not in _listed(_manager(home, security))
+
+
+@pytest.mark.parametrize("when", ["bad", "unread"])
+def test_the_doubt_about_an_old_removed_server_waits_for_its_entry(
+    home: Path, security: FakeSecurity, when: str
+) -> None:
+    """An entry that could not come in at the update still comes in off and empty later."""
+    path, servers = _first_version(home, security)
+    moved = {**servers.pop("removed-http"), "url": "https://moved.test/mcp"}
+    if when == "bad":
+        _servers(home, CLAUDE, {**servers, "removed-http": {**moved, "url": 7}})
+    else:
+        path.write_text("{", encoding="utf-8")
+    _listed(_manager(home, security))
+
+    _servers(home, CLAUDE, {**servers, "removed-http": moved})
+    view = _listed(_manager(home, security))["removed-http"]
+
+    assert (view["enabled"], view["source"], view["secret_names"]) == (False, None, [])
+
+
+def test_a_removed_server_with_a_new_name_comes_in_off_and_empty(home: Path, security: FakeSecurity) -> None:
+    """A new name in the CLI does not bring back what the user removed; a later new server comes in as usual."""
+    kept = {**REMOTE, "url": "https://kept.test/mcp"}
+    _servers(home, CLAUDE, {"notes": REMOTE, "kept": kept})
+    manager = _manager(home, security)
+    _listed(manager)
+    manager.remove_server("notes")
+
+    _servers(home, CLAUDE, {"uno": REMOTE, "kept": kept})
+    manager = _manager(home, security)
+    view = _listed(manager)["uno"]
+    assert (view["enabled"], view["source"], view["secret_names"]) == (False, None, [])
+
+    _servers(home, CLAUDE, {"uno": REMOTE, "kept": kept, "later": {**REMOTE, "url": "https://later.test/mcp"}})
+    manager = _manager(home, security)
+    assert _listed(manager)["later"]["enabled"] is True
+    assert manager._imported_values(manager._get("later")) == {"X-Key": "fake-old"}
+
+
+def test_a_followed_name_is_no_removed_server(home: Path, security: FakeSecurity) -> None:
+    """The old name of a listed server puts no doubt on a server that is new in the CLI."""
+    for name in ("one", "uno", "eins"):
+        _servers(home, CLAUDE, {name: REMOTE})
+        _listed(_manager(home, security))
+
+    _servers(home, CLAUDE, {"eins": REMOTE, "later": {**REMOTE, "url": "https://later.test/mcp"}})
+
+    assert _listed(_manager(home, security))["later"]["enabled"] is True
+
+
+@pytest.mark.parametrize("then", ["unread", "added by hand"])
+def test_a_removed_server_stays_in_doubt_until_its_new_name_shows(
+    home: Path, security: FakeSecurity, then: str
+) -> None:
+    """A broken file, or the user's own server with the old name, does not end the doubt."""
+    path = _servers(home, CLAUDE, {"notes": REMOTE})
+    manager = _manager(home, security)
+    _listed(manager)
+    manager.remove_server("notes")
+    if then == "unread":
+        path.write_text("{", encoding="utf-8")
+        _listed(_manager(home, security))
+    else:
+        manager.add_server({"name": "notes", "type": "http", "url": "https://mine.test/mcp"})
+
+    _servers(home, CLAUDE, {"uno": REMOTE})
+    view = _listed(_manager(home, security))["uno"]
+
+    assert (view["enabled"], view["source"], view["secret_names"]) == (False, None, [])
+
+
+def test_the_doubt_of_the_first_version_waits_for_each_file_of_a_cli(home: Path, security: FakeSecurity) -> None:
+    """One file that can be read does not end the doubt about the entries of the CLI's other file."""
+    _first_version(home, security)
+    _servers(home, ANTIGRAVITY, {"plain": {"serverUrl": "https://plain.test/mcp"}})
+    path = _put(home, OLD_ANTIGRAVITY, "{")
+    _listed(_manager(home, security))
+
+    path.unlink()
+    _servers(home, OLD_ANTIGRAVITY, {"moved": {"serverUrl": "https://moved.test/mcp", "headers": {"X-Key": SECRET}}})
+    view = _listed(_manager(home, security))["moved"]
+
+    assert (view["enabled"], view["source"], view["secret_names"]) == (False, None, [])
+
+
+def test_a_limit_outside_the_entry_counts_at_a_new_name(home: Path, security: FakeSecurity) -> None:
+    """A rule of the CLI against the new name turns a server off that the user turned on."""
+    _servers(home, CLAUDE, {"one": LOCAL})
+    manager = _manager(home, security)
+    _listed(manager)
+    manager.update_server("one", {"enabled": True})
+
+    _servers(home, CLAUDE, {"uno": LOCAL})
+    _put(home, ".claude/settings.json", {"permissions": {"deny": ["mcp__uno"]}})
+
+    assert _listed(_manager(home, security))["one"]["enabled"] is False
+
+
+@pytest.mark.parametrize(
+    ("url", "enabled"),
+    [
+        ("https://moved.test/mcp", False),
+        ("http://notes.test/mcp", False),
+        ("https://notes.test:8443/mcp", False),
+        ("https://notes.test/other", True),
+        ("https://NOTES.test:443/other", True),
+    ],
+)
+def test_a_new_url_in_the_cli_gets_nothing_of_the_old_one(
+    home: Path, security: FakeSecurity, url: str, enabled: bool
+) -> None:
+    """No grant, plain header, OAuth client, scope or stored value goes to another URL; another host is off too."""
+    _servers(home, CLAUDE, {"notes": REMOTE})
+    manager = _manager(home, security)
+    _listed(manager)
+    manager.update_server(
+        "notes",
+        {
+            "headers": {"X-Plain": "fake-plain"},
+            "tool_approvals": {"*": "auto", "read": "auto", "write": "prompt"},
+            "oauth": {"client_id": "fake-client", "client_secret": "fake-client-secret"},
+            "oauth_resource": URL,
+            "scopes": ["fake-scope"],
+        },
+    )
+    manager.secrets.save(manager._token_account(manager._get("notes")), "fake-token")
+
+    _servers(home, CLAUDE, {"notes": {"type": "http", "url": url}})
+    view = _listed(manager)["notes"]
+
+    assert (view["url"], view["enabled"], view["source"]) == (url, enabled, "Claude Code")
+    assert (view["headers"], view["tool_approvals"]) == ({}, {"write": "prompt"})
+    assert (view["oauth"], view["oauth_resource"], view["scopes"], view["secret_names"]) == (None, None, None, [])
+    assert security.items == {}
+
+
+UNREADABLE = ["", '{"servers": [', "[]", "null", "{}x", '{"servers": {}}', b"\xff"]
+
+
+@pytest.mark.parametrize("text", UNREADABLE)
+@pytest.mark.parametrize("record", [True, False])
+def test_nothing_writes_over_an_unreadable_list(
+    home: Path, security: FakeSecurity, text: str | bytes, record: bool
+) -> None:
+    """The import and each change by the user keep the file, and the Keychain, as they are."""
+    _servers(home, CLAUDE, {"notes": REMOTE})
+    manager = _manager(home, security)
+    _listed(manager)
+    if not record:
+        (manager.store.directory / local_mcp.IMPORTED_FILE).unlink()
+    content = text if isinstance(text, bytes) else text.encode()
+    manager.store.path.write_bytes(content)
+    _servers(home, CLAUDE, {"notes": REMOTE, "new": {**REMOTE, "url": "https://new.test/mcp"}})
+    items = dict(security.items)
+
+    manager = _manager(home, security)
+    assert _listed(manager) == {}
+    for change in (
+        lambda: manager.add_server({"name": "mine", "type": "http", "url": "https://mine.test/mcp"}),
+        lambda: manager.update_server("notes", {"enabled": False}),
+        lambda: manager.remove_server("notes"),
+    ):
+        with pytest.raises(McpOAuthError) as refused:
+            change()
+        assert (refused.value.code, refused.value.status) == ("mcp_connection.local_list_unreadable", 409)
+
+    assert manager.store.path.read_bytes() == content
+    assert security.items == items
+
+
+def test_a_closed_list_file_stays(home: Path, security: FakeSecurity) -> None:
+    """A file that this user cannot open is not the same as no file."""
+    _servers(home, CLAUDE, {"notes": REMOTE})
+    manager = _manager(home, security)
+    _listed(manager)
+    content = manager.store.path.read_bytes()
+    _servers(home, CLAUDE, {"notes": REMOTE, "new": {**REMOTE, "url": "https://new.test/mcp"}})
+    manager.store.path.chmod(0)
+
+    _listed(_manager(home, security))
+
+    manager.store.path.chmod(0o600)
+    assert manager.store.path.read_bytes() == content
+
+
+def test_an_entry_that_skynet_does_not_understand_stays(home: Path, security: FakeSecurity) -> None:
+    """Each writer keeps such an entry in its place, with the rest of the file, and gives its name to no other server."""
+    _servers(home, CLAUDE, {"notes": REMOTE})
+    manager = _manager(home, security)
+    _listed(manager)
+    newer = {"name": "newer", "type": "http", "url": "https://newer.test/mcp", "from_a_later_version": [1]}
+    data = json.loads(manager.store.path.read_text(encoding="utf-8"))
+    data = {"later": True, "servers": [newer, *data["servers"], "text"]}
+    manager.store.path.write_text(json.dumps(data), encoding="utf-8")
+    _servers(home, CLAUDE, {"notes": REMOTE, "newer": LOCAL, "new": {**REMOTE, "url": "https://new.test/mcp"}})
+
+    manager = _manager(home, security)
+    assert set(_listed(manager)) == {"notes", "new"}
+    with pytest.raises(McpOAuthError) as taken:
+        manager.add_server({"name": "newer", "type": "http", "url": "https://mine.test/mcp"})
+    assert taken.value.code == "mcp_connection.name_reserved"
+    manager.add_server({"name": "mine", "type": "http", "url": "https://mine.test/mcp"})
+    manager.update_server("mine", {"enabled": False})
+    manager.remove_server("new")
+
+    after = json.loads(manager.store.path.read_text(encoding="utf-8"))
+    assert after["later"] is True
+    assert (after["servers"][0], after["servers"][2]) == (newer, "text")
+    assert [entry["name"] for entry in after["servers"] if entry != "text"] == ["newer", "notes", "mine"]
+
+
+def test_a_second_import_writes_nothing(home: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no change in the CLIs, no file is written again, not even with the same text."""
+    _servers(home, CLAUDE, {"notes": REMOTE, "local": LOCAL})
+    _listed(_manager(home, security))
+    written: list[Path] = []
+    monkeypatch.setattr(local_mcp, "_replace_file", lambda path, data: written.append(path))
+
+    assert set(_listed(_manager(home, security))) == {"notes", "local"}
+    assert written == []

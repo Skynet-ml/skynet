@@ -90,6 +90,8 @@ _ACCOUNT_FIELDS = ("env", "cwd", "headers_helper", "bearer_token_env_var")
 # What a listed server takes from its CLI again after a change there.
 _CLI_FIELDS = ("type", "url", "command", "args", *_ACCOUNT_FIELDS)
 IMPORTED_FILE = "mcp_imported.json"
+# The signs of the notes in the import's record; see ``_note_doubts``.
+_GONE, _SETTLED, _DOUBT = "-", "+", "?"
 STATUS_CONNECTED = "connected"
 STATUS_NEEDS_AUTH = "needs_auth"
 STATUS_FAILED = "failed"
@@ -383,6 +385,21 @@ def _read_record(path: Path) -> set[str]:
     return set(entries)
 
 
+def _origin(url: str | None) -> tuple[str, str | None, int | None] | None:
+    """Return the scheme, host and port that a URL sends its requests to.
+
+    Args:
+        url: The URL, or ``None`` for a command server.
+
+    Returns:
+        The three parts, with the scheme's own port when the URL names none.
+    """
+    if url is None:
+        return None
+    parts = urlsplit(url)
+    return parts.scheme, parts.hostname, parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+
+
 def _modified(path: Path) -> int:
     """Return when a file changed last.
 
@@ -410,23 +427,55 @@ class _ConfigStore:
         self.directory = directory
         self.path = directory / CONFIG_FILE
 
-    def read(self) -> list[ServerConfig]:
-        """Read the servers; skip an entry that no longer validates.
+    def _load(self) -> tuple[dict[str, Any], list[ServerConfig], dict[int, Any]]:
+        """Read all that the file holds, so a write can keep what this version does not understand.
 
         Returns:
-            The servers in file order.
+            The file's data, the servers in file order, and by position each entry that does not validate.
+
+        Raises:
+            McpOAuthError: 409 when there is a file but it cannot be read.
         """
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return []
-        servers = []
-        for entry in data.get("servers", []) if isinstance(data, dict) else []:
+        except FileNotFoundError:
+            data = {}
+        except (OSError, ValueError, RecursionError) as error:
+            raise McpOAuthError("mcp_connection.local_list_unreadable", 409) from error
+        entries = data.get("servers", []) if isinstance(data, dict) else None
+        if not isinstance(entries, list):
+            raise McpOAuthError("mcp_connection.local_list_unreadable", 409)
+        servers, unknown = [], {}
+        for position, entry in enumerate(entries):
             try:
                 servers.append(ServerConfig.model_validate(entry))
             except ValidationError:
                 logger.warning("A local MCP server entry is not valid and is skipped.")
-        return servers
+                unknown[position] = entry
+        return data, servers, unknown
+
+    def read(self) -> list[ServerConfig]:
+        """Read the servers to show or use them; skip an entry that no longer validates.
+
+        Returns:
+            The servers in file order; none when the file cannot be read.
+        """
+        try:
+            return self._load()[1]
+        except McpOAuthError:
+            return []
+
+    def read_to_change(self) -> tuple[list[ServerConfig], set[str]]:
+        """Read the servers before a write; call it under ``locked``.
+
+        Returns:
+            The servers in file order, and the names of the entries that do not validate.
+
+        Raises:
+            McpOAuthError: 409 when the file cannot be read, so nothing writes over it.
+        """
+        _, servers, unknown = self._load()
+        return servers, {str(entry.get("name")) for entry in unknown.values() if isinstance(entry, dict)}
 
     @contextlib.contextmanager
     def locked(self) -> Generator[None]:
@@ -444,12 +493,21 @@ class _ConfigStore:
             os.close(fd)
 
     def write(self, servers: list[ServerConfig]) -> None:
-        """Replace the file in one step; call it under ``locked``.
+        """Replace the servers in one step; call it under ``locked``.
+
+        What this version does not understand stays in the file unchanged.
 
         Args:
             servers: The full server list.
+
+        Raises:
+            McpOAuthError: 409 when the file cannot be read.
         """
-        _replace_file(self.path, {"servers": [server.model_dump(exclude_none=True) for server in servers]})
+        data, _, unknown = self._load()
+        entries: list[Any] = [server.model_dump(exclude_none=True) for server in servers]
+        for position, entry in unknown.items():
+            entries.insert(position, entry)
+        _replace_file(self.path, {**data, "servers": entries})
 
 
 def _keep_tool(config: ServerConfig, name: str) -> bool:
@@ -1027,6 +1085,12 @@ class LocalMcpManager:
     def _import_cli_servers(self) -> None:
         """Bring the servers of the user's CLIs into this list.
 
+        One rule holds for each step: an import never makes anything looser,
+        never sends an old value to a new destination, never brings back what
+        the user removed, and never writes over data that it could not read.
+        When it cannot tell, it takes the stricter side: the server comes in
+        off and with no values.
+
         A server is known by its CLI and its name, whatever its URL, command or
         keys are. The record holds the servers that came in once: one that is no
         longer in the list was removed by the user and stays away. One that is
@@ -1034,7 +1098,8 @@ class LocalMcpManager:
 
         The import's first version recorded a mark of the URL or command line in
         place of the name. Those marks stay in the record, so what the user
-        removed then stays away too. No new mark is written.
+        removed then stays away too. No new mark is written. :meth:`_note_doubts`
+        tells what else the record holds.
         """
         if self.cli_home is None:
             return
@@ -1046,9 +1111,11 @@ class LocalMcpManager:
         changed: list[tuple[ServerConfig, Mapping[str, str]]] = []
         with self.store.locked():
             seen = _read_record(record)
-            servers = self.store.read()
+            servers, unknown_names = self.store.read_to_change()
             before = (set(seen), list(servers))
             cli = find_servers(self.cli_home, self.environ)
+            old_marks = {entry for entry in seen if ":" not in entry}
+            self._note_doubts(seen, servers, cli, old_marks)
             for found in cli.servers:
                 try:
                     config, _, _ = self._validate(found.config)
@@ -1064,7 +1131,9 @@ class LocalMcpManager:
                         servers[index] = self._users_own(listed)
                     else:
                         if config.name != (listed.cli_name or listed.name):
-                            listed = self._stricter(listed, config, found.values)
+                            listed = self._stricter(listed, config, found)
+                            # The old name is no removed server.
+                            seen.add(f"{_GONE}{listed.source}:{listed.cli_name or listed.name}")
                         cli_name = config.name if config.name != listed.name else None
                         servers[index] = listed.model_copy(update={"cli_name": cli_name})
                         changed.append((config.model_copy(update={"name": listed.name}), found.values))
@@ -1082,16 +1151,27 @@ class LocalMcpManager:
                 ):
                     seen.add(found.identity)
                     continue
-                if any(server.name == config.name for server in servers):
+                if config.name in unknown_names or any(server.name == config.name for server in servers):
                     continue
                 if any(
-                    server.source == config.source
-                    and f"{server.source}:{server.cli_name or server.name}" not in cli.names
-                    and place_mark(server.url, server.command, server.args) == mark
+                    place_mark(server.url, server.command, server.args) == mark
+                    and (
+                        not server.enabled
+                        or (
+                            server.source == config.source
+                            and f"{server.source}:{server.cli_name or server.name}" not in cli.names
+                        )
+                    )
                     for server in servers
                 ):
                     # Maybe a new name with a new key at once. The user can have the listed one off, so this one waits.
                     config.enabled = False
+                if f"{_DOUBT}{found.identity}" in seen:
+                    seen.add(found.identity)
+                    nothing = {"env": [], "headers_helper": None, "bearer_token_env_var": None, "secret_names": []}
+                    # With no CLI it is the user's own, so no later run gives it the values either.
+                    servers.append(config.model_copy(update={"enabled": False, "source": None, **nothing}))
+                    continue
                 if not self._save_imported(config, found.values):
                     complete = False
                     continue
@@ -1101,9 +1181,12 @@ class LocalMcpManager:
                 identity = f"{server.source}:{server.cli_name or server.name}"
                 mark = place_mark(server.url, server.command, server.args)
                 if server.source and identity not in seen and mark not in seen:
-                    # The same edit, of a server that the CLI no longer has.
-                    servers[index] = self._users_own(server)
+                    if old_marks:
+                        # The same edit, of a server that the CLI no longer has. Only a record of the first version
+                        # shows it: with the record lost, no one edited the server as far as Skynet knows.
+                        servers[index] = self._users_own(server)
                     seen.add(identity)
+            seen -= {f"{_DOUBT}{identity}" for identity in seen}
             if (seen, servers) != before:
                 # The list goes first: a stop between the two writes then loses no server.
                 self.store.write(servers)
@@ -1112,6 +1195,41 @@ class LocalMcpManager:
             complete = self._follow_cli(config, values) and complete
         # The next list tries a server again that waits for the Keychain.
         self._cli_stamps = stamps if complete else None
+
+    def _note_doubts(self, seen: set[str], servers: list[ServerConfig], cli: CliServers, old_marks: set[str]) -> None:
+        """Note each new entry of the CLIs that can be a server that the user removed.
+
+        The record then holds, next to the identities, each with a sign in front:
+
+        - ``_GONE``: a removed server that its CLI no longer has. Entries that
+          are new when it goes can be that server with a new name.
+        - ``_SETTLED``: a CLI that was read after the import's first version.
+          Until then a mark that fits no listed server can be a removed server
+          whose URL or command changed.
+        - ``_DOUBT``: such an entry, for as long as it cannot come in.
+
+        Args:
+            seen: The record; the notes go into it.
+            servers: The list.
+            cli: All that the CLIs' files hold now.
+            old_marks: The marks of the import's first version in the record.
+        """
+        lost = old_marks - {place_mark(server.url, server.command, server.args) for server in servers}
+        followed = {f"{server.source}:{name}" for server in servers for name in (server.cli_name, server.name)}
+        known = {entry for entry in seen if ":" in entry and entry[0] not in (_GONE, _SETTLED, _DOUBT)}
+        for source in {identity.partition(":")[0] for identity in known | cli.names}:
+            names = {identity for identity in cli.names if identity.startswith(f"{source}:")}
+            gone = {
+                identity
+                for identity in known - names - followed
+                if identity.startswith(f"{source}:") and source not in cli.unread and f"{_GONE}{identity}" not in seen
+            }
+            unsettled = bool(old_marks) and f"{_SETTLED}{source}:" not in seen
+            if gone or (unsettled and lost):
+                seen |= {f"{_DOUBT}{identity}" for identity in names - known}
+            seen |= {f"{_GONE}{identity}" for identity in gone}
+            if unsettled and names and source not in cli.unread:
+                seen.add(f"{_SETTLED}{source}:")
 
     def _listed_index(
         self, servers: list[ServerConfig], config: ServerConfig, found: FoundServer, cli: CliServers
@@ -1155,25 +1273,25 @@ class LocalMcpManager:
         self._delete_values(listed)
         return listed.model_copy(update={"source": None, "secret_names": []})
 
-    def _stricter(self, listed: ServerConfig, config: ServerConfig, values: Mapping[str, str]) -> ServerConfig:
+    def _stricter(self, listed: ServerConfig, config: ServerConfig, found: FoundServer) -> ServerConfig:
         """Join the limits of a listed server and of its new entry in the CLI, so a new name loosens nothing.
 
         Args:
             listed: The server of the list.
             config: The entry with the new name, as a server of the list.
-            values: The variables or headers of the entry.
+            found: The entry.
 
         Returns:
             The listed server with the limits of both. For another account it
             is off, and no tool runs unasked, until the user says so.
         """
-        same = self._same_account(listed, config, values)
+        same = self._same_account(listed, config, found.values)
         enabled_tools = config.enabled_tools if listed.enabled_tools is None else listed.enabled_tools
         if enabled_tools is not None and config.enabled_tools is not None:
             enabled_tools = [tool for tool in enabled_tools if tool in config.enabled_tools]
         return listed.model_copy(
             update={
-                "enabled": listed.enabled and config.enabled and same,
+                "enabled": listed.enabled and not found.off and same,
                 "enabled_tools": enabled_tools,
                 "disabled_tools": list(dict.fromkeys([*listed.disabled_tools, *config.disabled_tools])),
                 "tool_approvals": {
@@ -1270,12 +1388,12 @@ class LocalMcpManager:
             The server view.
 
         Raises:
-            McpOAuthError: When the body is not valid or the name is taken.
+            McpOAuthError: When the body is not valid, the name is taken or the list cannot be read.
         """
         config, client_secret, _ = self._validate(body)
         with self.store.locked():
-            servers = self.store.read()
-            if any(server.name == config.name for server in servers):
+            servers, unknown_names = self.store.read_to_change()
+            if config.name in unknown_names or any(server.name == config.name for server in servers):
                 raise McpOAuthError("mcp_connection.name_reserved", 409, name=config.name)
             if client_secret:
                 self.secrets.save(self._client_account(config), client_secret)
@@ -1297,10 +1415,10 @@ class LocalMcpManager:
             The server view.
 
         Raises:
-            McpOAuthError: When the server is missing or the result is not valid.
+            McpOAuthError: When the server is missing, the result is not valid or the list cannot be read.
         """
         with self._name_lock(name), self.store.locked():
-            servers = self.store.read()
+            servers, _ = self.store.read_to_change()
             index = next((i for i, server in enumerate(servers) if server.name == name), None)
             if index is None:
                 raise McpOAuthError("mcp_connection.not_found", 404)
@@ -1309,6 +1427,14 @@ class LocalMcpManager:
                 return self._view(old)
             merged = {**old.model_dump(exclude_none=True), **dict(changes), "name": name}
             config, client_secret, has_secret = self._validate(merged)
+            if from_cli and place_mark(old.url, old.command, old.args) != place_mark(
+                config.url, config.command, config.args
+            ):
+                # The user gave all this to the old place. Another host or command is another server, so it is off too.
+                config.headers, config.oauth, config.oauth_resource, config.scopes = {}, None, None, None
+                config.tool_approvals = {tool: mode for tool, mode in config.tool_approvals.items() if mode != "auto"}
+                if config.url is None or _origin(old.url) != _origin(config.url):
+                    config.enabled = False
             if self._client_account(old) != self._client_account(config):
                 self.secrets.delete(self._client_account(old))
             if has_secret:
@@ -1343,11 +1469,11 @@ class LocalMcpManager:
             name: The server name.
 
         Raises:
-            McpOAuthError: When there is no such server.
+            McpOAuthError: When there is no such server or the list cannot be read.
         """
         with self._name_lock(name):
             with self.store.locked():
-                servers = self.store.read()
+                servers, _ = self.store.read_to_change()
                 config = next((server for server in servers if server.name == name), None)
                 if config is None:
                     raise McpOAuthError("mcp_connection.not_found", 404)

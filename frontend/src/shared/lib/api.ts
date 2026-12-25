@@ -3829,12 +3829,13 @@ export function getMcpDirectory(source?: ApiSource) {
  * Add a connection from a preset, or from a name and an HTTPS URL, and start its sign-in.
  * An access key in ``credentials`` connects at once, with no sign-in.
  * ``tool_approvals`` gives a new connection its first tool modes; ``*`` is the mode of every other tool.
+ * ``must_be_new`` refuses a name that a connection has already, and changes nothing.
  */
 export function addMcpConnection(
   body: (
     | { preset: string; client: McpClientApp }
     | { name: string; url: string; client: McpClientApp; credentials?: { token: string } }
-  ) & { tool_approvals?: Record<string, McpToolApproval> },
+  ) & { tool_approvals?: Record<string, McpToolApproval>; must_be_new?: boolean },
   source?: ApiSource,
 ) {
   return request<McpConnectionStart>(

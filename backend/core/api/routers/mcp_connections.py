@@ -151,7 +151,8 @@ class McpConnectionListResponse(BaseModel):
 # ``credentials.token`` connects with that access key and no sign-in.
 # ``tool_approvals`` gives a new remote connection its first modes, so a server
 # that moves here from the Mac is never looser for a moment. ``*`` is the default.
-# A ``dataset`` connection refuses them.
+# ``must_be_new`` refuses a name that a connection has already, so that move never
+# changes a connection that the Mac did not know of. A ``dataset`` connection refuses both.
 class McpConnectionCreateRequest(BaseModel):
     preset: str | None = Field(default=None, max_length=40)
     name: str | None = Field(default=None, max_length=40)
@@ -161,6 +162,7 @@ class McpConnectionCreateRequest(BaseModel):
     kind: Literal["remote", "dataset"] = "remote"
     credentials: dict[CredentialField, CredentialValue] | None = Field(default=None, max_length=20)
     tool_approvals: dict[ToolName, ToolApproval] | None = Field(default=None, max_length=500)
+    must_be_new: bool = False
 
 
 # Start a new sign-in for a connection.
@@ -332,6 +334,7 @@ def _start(
     title: str | None,
     client: str,
     tool_approvals: dict[ToolName, ToolApproval] | None = None,
+    must_be_new: bool = False,
 ) -> McpConnectionStartResponse:
     """Start a sign-in and return the connection with its sign-in URL.
 
@@ -344,6 +347,7 @@ def _start(
         title: Name the clients show, or ``None`` for the default.
         client: ``web``, ``mac`` or ``mac-staging``.
         tool_approvals: The first tool modes of a new connection.
+        must_be_new: Refuse the name when any connection has it.
 
     Returns:
         The connection and the authorization URL, or no URL when the server needs no sign-in.
@@ -362,6 +366,7 @@ def _start(
             title=title,
             client=client,
             tool_approvals=tool_approvals,
+            must_be_new=must_be_new,
         )
     except McpOAuthError as error:
         raise _http_error(error) from error
@@ -394,6 +399,7 @@ def _start_with_key(user: AuthenticatedUser, body: McpConnectionCreateRequest) -
             body.credentials.get("token", "").strip(),
             title=body.title,
             tool_approvals=body.tool_approvals,
+            must_be_new=body.must_be_new,
         )
     except McpOAuthError as error:
         raise _http_error(error) from error
@@ -715,7 +721,8 @@ def create_mcp_connections_router() -> APIRouter:
             DomainError: 422 for an unknown preset, tool modes for a dataset, a preset whose required
                 OAuth client is not configured, a bad name or URL, or a URL
                 that resolves to a private or loopback address; 409 when the
-                server needs a pre-registered client, ``connectors.mac_uses_git``
+                server needs a pre-registered client or a connection has the name
+                of one that must be new, ``connectors.mac_uses_git``
                 for a repository host's dataset link on the Mac, or
                 ``mcp_connection.mac_uses_hosted`` for a remote server on the Mac;
                 502 when discovery fails.
@@ -723,8 +730,8 @@ def create_mcp_connections_router() -> APIRouter:
         if body.kind == KIND_DATASET:
             if body.preset not in DATASET_PROVIDERS:
                 raise _http_error(McpOAuthError("mcp_connection.invalid_preset", 422))
-            if body.tool_approvals is not None:
-                # A dataset link has no first modes; to drop them silently could loosen a tool.
+            if body.tool_approvals is not None or body.must_be_new:
+                # A dataset link has no first modes and can replace a link; to drop either silently is not safe.
                 raise _http_error(McpOAuthError("mcp_connection.invalid_request", 422))
             # Before a pasted token is saved or a sign-in starts: the Mac keeps no repository host token.
             refuse_mac_repo_host(body.preset)
@@ -753,6 +760,7 @@ def create_mcp_connections_router() -> APIRouter:
             title=body.title,
             client=body.client,
             tool_approvals=body.tool_approvals,
+            must_be_new=body.must_be_new,
         )
 
     @router.post(

@@ -509,6 +509,7 @@
     "mcp_connection.invalid_preset": "خادم MCP هذا ليس في القائمة.",
     "mcp_connection.invalid_request": "قدّم إعدادًا مسبقًا، أو اسمًا وعنوان خادم MCP.",
     "mcp_connection.invalid_tool_approval": "قدّم اسم أداة من 1 إلى 128 حرفًا ووضع موافقة صالحًا.",
+    "mcp_connection.local_list_unreadable": "تتعذر قراءة قائمة خوادم MCP على جهاز Mac هذا. لم يغيّرها {term.appName}.",
     "mcp_connection.disabled": "الاتصال {name} متوقف. شغّله في الموصّلات.",
     "mcp_connection.not_found": "اتصال خادم MCP هذا غير موجود.",
     "mcp_connection.needs_auth": "سجّل الدخول إلى خادم MCP {name} مرة أخرى لترى أدواته.",

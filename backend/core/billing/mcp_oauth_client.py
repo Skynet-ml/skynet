@@ -1159,7 +1159,22 @@ def _check_provider_free(session: Session, username: str, name: str, preset: str
         raise McpOAuthError("mcp_connection.provider_taken", 409, provider=PRESETS[preset].title)
 
 
-def _check_target(username: str, name: str, server_url: str, preset: str | None) -> None:
+def _check_new(row: McpServerConnectionModel | None, name: str, *, must_be_new: bool) -> None:
+    """Refuse a name that a connection has, for a request that may not change one.
+
+    Args:
+        row: The connection with the name, or ``None``.
+        name: Connector name.
+        must_be_new: What the request asks for.
+
+    Raises:
+        McpOAuthError: 409 ``name_reserved`` when a connection has the name.
+    """
+    if must_be_new and row is not None:
+        raise McpOAuthError("mcp_connection.name_reserved", 409, name=name)
+
+
+def _check_target(username: str, name: str, server_url: str, preset: str | None, *, must_be_new: bool) -> None:
     """Check that the name is free for this server and that the server's address is public.
 
     Args:
@@ -1167,6 +1182,7 @@ def _check_target(username: str, name: str, server_url: str, preset: str | None)
         name: Connector name.
         server_url: Remote MCP endpoint.
         preset: Preset the user picked, or ``None`` for a URL they typed.
+        must_be_new: Refuse the name when any connection has it.
 
     Raises:
         McpOAuthError: 409 ``name_reserved`` or ``provider_taken``; 422
@@ -1175,6 +1191,7 @@ def _check_target(username: str, name: str, server_url: str, preset: str | None)
     """
     with Session(_db()) as session:
         held = _row(session, username, name)
+        _check_new(held, name, must_be_new=must_be_new)
         # Only the provider's own preset may turn a dataset row into a remote
         # one (decision D1). Another server would take the row, and the linked
         # connector would have no connection for its tools.
@@ -1201,6 +1218,7 @@ def start_connection(
     title: str | None = None,
     client: str = CLIENT_WEB,
     tool_approvals: Mapping[str, str] | None = None,
+    must_be_new: bool = False,
 ) -> str | None:
     """Discover the server, pick Skynet's OAuth client and return the URL where the user signs in.
 
@@ -1218,6 +1236,7 @@ def start_connection(
         title: Name the management UI shows; defaults to the preset title or the name.
         client: ``web``, ``mac`` or ``mac-staging``: the app the callback sends the browser back to.
         tool_approvals: The first modes of a new connection. A known connection keeps its own.
+        must_be_new: Refuse the name when any connection has it, and change nothing.
 
     Returns:
         The authorization URL for the browser, or ``None`` when the server needs no sign-in.
@@ -1226,7 +1245,8 @@ def start_connection(
         McpOAuthError: When the name, URL, client or preset is invalid, the URL
             resolves to a private or loopback address, or discovery or
             registration fails. 409 ``name_reserved`` when a dataset
-            connection holds the name and the preset is not its own; 409
+            connection holds the name and the preset is not its own, or
+            when any connection holds it and it must be new; 409
             ``provider_taken`` when another connection serves the preset's
             dataset tools.
     """
@@ -1241,13 +1261,15 @@ def start_connection(
             raise McpOAuthError("mcp_connection.invalid_preset", 422)
         title = title or entry.title
     title = (title or name)[:200]
-    _check_target(username, name, server_url, preset)
+    _check_target(username, name, server_url, preset, must_be_new=must_be_new)
     with Session(_db()) as session:
         existing = _row(session, username, name)
         must_sign_in = existing is not None and _holds_auth(existing)
     refusal = _connection_refusal(server_url, preset, must_sign_in=must_sign_in)
     if refusal is None:
-        _store_connected(username, name, server_url, preset, title, tool_approvals=tool_approvals)
+        _store_connected(
+            username, name, server_url, preset, title, tool_approvals=tool_approvals, must_be_new=must_be_new
+        )
         return None
     metadata, resource, scope, iss_supported = _discover(server_url, refusal)
     _require_https(str(metadata.authorization_endpoint))
@@ -1273,7 +1295,10 @@ def start_connection(
     }
     now = datetime.now(UTC)
     with Session(_db()) as session:
+        lock_user_connections(session, username)
         row = _row(session, username, name)
+        # Another request can take the name while the server answers.
+        _check_new(row, name, must_be_new=must_be_new)
         if row is None:
             row = McpServerConnectionModel(
                 username=username,
@@ -1440,6 +1465,7 @@ def connect_with_key(
     *,
     title: str | None = None,
     tool_approvals: Mapping[str, str] | None = None,
+    must_be_new: bool = False,
 ) -> None:
     """Connect a server that takes an access key in place of an OAuth sign-in.
 
@@ -1454,6 +1480,7 @@ def connect_with_key(
         access_key: The key, sent as ``Authorization: Bearer``.
         title: Name the management UI shows; defaults to the name.
         tool_approvals: The first modes of a new connection. A known connection keeps its own.
+        must_be_new: Refuse the name when any connection has it, and change nothing.
 
     Raises:
         McpOAuthError: When the name or URL is invalid, the URL resolves to a
@@ -1465,7 +1492,7 @@ def connect_with_key(
     _validate_server_url(server_url)
     if _ACCESS_KEY.fullmatch(access_key) is None:
         raise McpOAuthError("mcp_connection.key_refused", 422)
-    _check_target(username, name, server_url, None)
+    _check_target(username, name, server_url, None, must_be_new=must_be_new)
     if _connection_refusal(server_url, None, access_key=access_key) is not None:
         raise McpOAuthError("mcp_connection.key_refused", 422)
     _store_connected(
@@ -1476,6 +1503,7 @@ def connect_with_key(
         (title or name)[:200],
         access_key=access_key,
         tool_approvals=tool_approvals,
+        must_be_new=must_be_new,
     )
 
 
@@ -1504,6 +1532,7 @@ def _store_connected(
     *,
     access_key: str = "",
     tool_approvals: Mapping[str, str] | None = None,
+    must_be_new: bool = False,
 ) -> None:
     """Store a connected row for a server that needs no sign-in, or that took an access key.
 
@@ -1518,11 +1547,13 @@ def _store_connected(
         title: Name the management UI shows.
         access_key: The key that the server took, or an empty string for a server with no auth.
         tool_approvals: The first modes of a new connection. A known connection keeps its own.
+        must_be_new: Refuse the name when any connection has it, and change nothing.
 
     Raises:
         McpOAuthError: ``discovery_failed`` when a parallel request stored
             OAuth state on the row after the probe; ``name_reserved`` (409)
-            when a dataset connection of another preset took the name;
+            when a dataset connection of another preset took the name, or
+            any connection did and it must be new;
             ``provider_taken`` (409) when another connection took the
             preset's provider.
     """
@@ -1541,6 +1572,7 @@ def _store_connected(
         # start_connection ran before the probe, so run them again under the lock.
         lock_user_connections(session, username)
         row = _row(session, username, name)
+        _check_new(row, name, must_be_new=must_be_new)
         upgrade = row is not None and row.kind == KIND_DATASET and row.preset == preset
         if row is not None and row.kind == KIND_DATASET and not upgrade:
             raise McpOAuthError("mcp_connection.name_reserved", 409, name=name)

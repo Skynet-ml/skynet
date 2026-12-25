@@ -509,6 +509,7 @@
     "mcp_connection.invalid_preset": "此 MCP 服务器不在列表中。",
     "mcp_connection.invalid_request": "请提供预设，或提供名称和 MCP 服务器 URL。",
     "mcp_connection.invalid_tool_approval": "请提供 1 到 128 个字符的工具名称和有效的审批模式。",
+    "mcp_connection.local_list_unreadable": "无法读取此 Mac 上的 MCP 服务器列表。{term.appName} 未更改该列表。",
     "mcp_connection.disabled": "连接 {name} 已关闭。请在连接器中开启。",
     "mcp_connection.not_found": "此 MCP 服务器连接不存在。",
     "mcp_connection.needs_auth": "请重新登录 MCP 服务器 {name} 以查看其工具。",
