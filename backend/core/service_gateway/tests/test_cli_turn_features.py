@@ -660,6 +660,10 @@ async def test_cli_questions_reach_the_user_and_the_answers_reach_the_cli(
                 "header": "DB",
                 "options": [{"label": "Postgres", "description": "SQL"}, {"label": "Redis", "description": ""}],
                 "multi_select": False,
+                "optional": False,
+                "skippable": False,
+                "confirm": False,
+                "link": "",
             }
         ]
     ]
@@ -803,7 +807,17 @@ async def test_an_answer_the_cli_does_not_take_comes_back_to_the_chat(
     events: list[dict[str, Any]] = []
     await asyncio.wait_for(_turn(tmp_path, events, ask_input=ask_input), 5)
     lost = [event["data"] for event in events if event["event"] == "user_input_undelivered"]
-    question = {"id": "q1", "question": "Which DB?", "header": "", "options": [], "multi_select": False}
+    question = {
+        "id": "q1",
+        "question": "Which DB?",
+        "header": "",
+        "options": [],
+        "multi_select": False,
+        "optional": False,
+        "skippable": False,
+        "confirm": False,
+        "link": "",
+    }
     assert lost == ([{"questions": [question], "answers": given}] if given else [])
 
 
