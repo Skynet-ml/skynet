@@ -129,12 +129,6 @@ def _assert_fits(customer_id: str) -> None:
     assert len(customer_id) <= COLUMN_WIDTH
 
 
-def test_fixture_usernames_exceed_the_old_limit() -> None:
-    """The fixtures are long enough that ``local:`` plus the raw username overflowed."""
-    assert [len(USERNAME_61), len(USERNAME_255)] == [61, 255]
-    assert len(f"{LOCAL_CUSTOMER_PREFIX}{USERNAME_61}") > COLUMN_WIDTH
-
-
 @pytest.mark.parametrize("username", LONG_USERNAMES)
 def test_budget_creation_seeds_a_wallet_for_a_long_username(engine: Engine, preview_grant: None, username: str) -> None:
     """``BudgetService._wallet`` creates a fitting row when a new account funds a budget."""

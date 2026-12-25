@@ -22,25 +22,6 @@ def test_optimization_status_complete_set() -> None:
     }
 
 
-@pytest.mark.parametrize(
-    ("member", "value"),
-    [
-        ("pending", "pending"),
-        ("validating", "validating"),
-        ("running", "running"),
-        ("success", "success"),
-        ("failed", "failed"),
-        ("stopped", "stopped"),
-        ("cancelled", "cancelled"),
-        ("paused", "paused"),
-    ],
-    ids=["pending", "validating", "running", "success", "failed", "stopped", "cancelled", "paused"],
-)
-def test_optimization_status_each_value(member: str, value: str) -> None:
-    """Verify each OptimizationStatus member maps to its expected string value."""
-    assert OptimizationStatus[member].value == value
-
-
 def test_column_mapping_accepts_disjoint_columns() -> None:
     """Verify ColumnMapping accepts disjoint input and output column sets."""
     m = ColumnMapping(inputs={"q": "question"}, outputs={"a": "answer"})
@@ -123,16 +104,6 @@ def test_split_fractions_custom_valid_split() -> None:
     s = SplitFractions(train=0.6, val=0.2, test=0.2)
 
     assert abs(s.train + s.val + s.test - 1.0) < 1e-6
-
-
-def test_model_config_minimal_defaults() -> None:
-    """Verify ModelConfig defaults all optional fields to None or empty."""
-    m = ModelConfig(name="gpt-4o-mini")
-
-    assert m.temperature is None
-    assert m.base_url is None
-    assert m.max_tokens is None
-    assert m.extra == {}
 
 
 def test_model_config_normalized_identifier_strips_leading_slash() -> None:

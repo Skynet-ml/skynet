@@ -878,6 +878,8 @@ def test_the_tool_descriptions_state_their_limits_from_the_constants() -> None:
     assert f"{artifact_job.AGENT_COMMAND_SECONDS:,.0f} seconds" in run
     assert f"last {artifact_job.TOOL_RESULT_CHARS:,} characters" in run
     assert f"first {artifact_job.TOOL_RESULT_CHARS:,} characters" in read
+    assert "600 seconds" in run
+    assert "8,000 characters" in read
 
 
 @pytest.mark.parametrize("arguments", ['{"command": "python x', "[1, 2]", "[]", "0", "false", '""', "", [], 0, False])

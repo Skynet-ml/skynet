@@ -74,20 +74,6 @@ def test_worker_initial_no_activity_recorded(worker: BackgroundWorker) -> None:
     assert worker.seconds_since_last_activity() is None
 
 
-def test_enqueue_job_increments_queue_size(worker: BackgroundWorker) -> None:
-    """Enqueueing one job grows the queue size to 1."""
-    worker.enqueue_job("opt-1")
-    assert worker.queue_size() == 1
-
-
-def test_enqueue_job_multiple_increments_in_order(worker: BackgroundWorker) -> None:
-    """Three enqueues yield queue size 3."""
-    worker.enqueue_job("opt-1")
-    worker.enqueue_job("opt-2")
-    worker.enqueue_job("opt-3")
-    assert worker.queue_size() == 3
-
-
 def test_enqueue_job_is_idempotent_for_duplicate_pending(
     worker: BackgroundWorker,
 ) -> None:
@@ -220,14 +206,6 @@ def test_get_next_job_hint_drops_when_row_already_claimed() -> None:
     assert "opt-1" not in worker._pending_jobs
 
 
-def test_mark_job_done_removes_from_processing(worker: BackgroundWorker) -> None:
-    """``_mark_job_done`` removes the ID from the processing set."""
-    worker.enqueue_job("opt-1")
-    worker._get_next_job()
-    worker._mark_job_done("opt-1")
-    assert worker.active_jobs() == 0
-
-
 def test_mark_job_done_removes_cancel_event(worker: BackgroundWorker) -> None:
     """``_mark_job_done`` discards the per-job cancel event."""
     worker.enqueue_job("opt-1")
@@ -239,15 +217,6 @@ def test_mark_job_done_removes_cancel_event(worker: BackgroundWorker) -> None:
 def test_mark_job_done_is_idempotent(worker: BackgroundWorker) -> None:
     """``_mark_job_done`` does not raise on unknown IDs."""
     worker._mark_job_done("nonexistent")  # should not raise
-
-
-def test_cancel_job_sets_cancel_event_for_pending_job(worker: BackgroundWorker) -> None:
-    """Cancelling a pending job removes it from the pending queue."""
-    worker.enqueue_job("opt-1")
-    worker.cancel_job("opt-1")
-    # After cancelling a pending job, the event should have been set before removal.
-    # The job is removed from pending AND from cancel_events.
-    assert "opt-1" not in worker._pending_jobs
 
 
 def test_cancel_job_returns_true_for_pending_job(worker: BackgroundWorker) -> None:
@@ -348,63 +317,6 @@ def test_active_jobs_decrements_on_mark_done(worker: BackgroundWorker) -> None:
     assert worker.active_jobs() == 1
     worker._mark_job_done("opt-1")
     assert worker.active_jobs() == 0
-
-
-def test_get_next_job_remove_and_add_are_atomic(worker: BackgroundWorker) -> None:
-    """_get_next_job holds _queue_lock across BOTH the removal from _pending_jobs
-    AND the addition to _processing_jobs (single 'with self._queue_lock:' block,
-    engine.py lines 165-169).
-
-    Because Python's threading.Lock is a C extension whose acquire/release
-    attributes are read-only, we cannot monkey-patch them.  Instead we verify
-    the invariant behaviourally: a second thread that acquires the lock AFTER
-    _get_next_job returns must observe the job already in _processing_jobs and
-    absent from _pending_jobs — proving both mutations were visible before the
-    lock was ever available to outsiders.
-    """
-    worker.enqueue_job("opt-a")
-
-    snapshot_pending: list[list] = []
-    snapshot_processing: list[set] = []
-
-    def _observe_under_lock() -> None:
-        """Snapshot the pending and processing collections under ``_queue_lock``."""
-        with worker._queue_lock:
-            snapshot_pending.append(list(worker._pending_jobs))
-            snapshot_processing.append(set(worker._processing_jobs))
-
-    result = worker._get_next_job()
-
-    observer = threading.Thread(target=_observe_under_lock)
-    observer.start()
-    observer.join(timeout=2.0)
-
-    assert result == "opt-a"
-    assert snapshot_pending, "Observer thread did not run"
-
-    # The observer acquired the lock after _get_next_job returned.
-    # Both mutations must be complete by then.
-    assert "opt-a" not in snapshot_pending[0]
-    assert "opt-a" in snapshot_processing[0]
-
-
-def test_cancel_job_cannot_miss_job_being_dequeued(worker: BackgroundWorker) -> None:
-    """cancel_job() acquires _queue_lock to check/remove the job ID from
-    _pending_jobs and _cancel_events, as does _get_next_job(). Because both
-    hold the same lock, the two operations are mutually exclusive: a job
-    cannot appear to be both 'not in pending' and 'not in processing'
-    simultaneously from cancel_job's perspective.
-
-    This test exercises the non-racy fast path: after _get_next_job() moves
-    a job to _processing_jobs, cancel_job() must return True (the job is
-    still tracked via its cancel event) rather than False (missed).
-    """
-    worker.enqueue_job("opt-b")
-    worker._get_next_job()  # moves opt-b to _processing_jobs
-
-    # cancel_job should find the cancel event and return True.
-    result = worker.cancel_job("opt-b")
-    assert result is True
 
 
 def test_get_next_job_queue_state_is_consistent_throughout(

@@ -353,12 +353,13 @@ def _tools(state: dict[str, Any], turn: _TurnAuthoringFlag, token: Any = None) -
 
 
 def test_metric_focus_has_the_agent_read_and_write_the_code_itself() -> None:
-    """The Metric instructions name the workspace tools and the guide, and no fetch_url."""
+    """The Metric instructions name the workspace tools and the guide, never a hand-off."""
     focus = SCREEN_FOCUS["metric"]
     for name in (LIST_REPO_TOOL, READ_REPO_TOOL, WRITE_FILE_TOOL, EDIT_FILE_TOOL):
         assert name in focus
     assert METRIC_GUIDE in focus
     assert "fetch_url" not in focus
+    assert "hand_off_to_coding_agent" not in focus
 
 
 def test_workspace_tools_are_offered_on_the_metric_and_check_screens_only() -> None:
