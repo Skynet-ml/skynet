@@ -39,6 +39,7 @@ print("Fixed app.py.")
 def test_spec_declares_exactly_the_levels_it_passes() -> None:
     """Declare the Qwen Code settings schema levels, so submit refuses any other level before paid work."""
     assert REGISTRY[BLACKBOX_HARNESS_QWEN_CODE].supported_efforts == QWEN_CODE_EFFORTS
+    assert QWEN_CODE_EFFORTS == ("none", "low", "medium", "high", "xhigh", "max")
 
 
 def _merge(target: dict, source: dict) -> dict:

@@ -53,7 +53,3 @@ class TestTqdmKeys:
         """``TQDM_N_KEY`` is the string ``"tqdm_n"``."""
         assert C.TQDM_N_KEY == "tqdm_n"
         assert isinstance(C.TQDM_N_KEY, str)
-
-
-class TestPayloadOverviewKeys:
-    """Pin payload overview keys used as dict keys throughout the API layer."""
