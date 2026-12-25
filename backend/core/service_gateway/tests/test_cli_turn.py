@@ -295,7 +295,7 @@ async def test_a_slash_command_reaches_the_cli_as_typed(monkeypatch: pytest.Monk
     assert not any("cli_session" in turn for turn in (names[0], names[1], names[3]))
 
 
-@pytest.mark.parametrize("message", ["/Users/me/notes is the folder", "/tmp/a.txt"])
+@pytest.mark.parametrize("message", ["/tmp/notes is the folder", "/tmp/a.txt"])
 async def test_a_path_brings_the_history_to_a_new_session(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, message: str
 ) -> None:
