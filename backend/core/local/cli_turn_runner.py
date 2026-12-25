@@ -657,16 +657,19 @@ def _cache_folders(name: str) -> Generator[list[Path]]:
 
 
 @contextlib.contextmanager
-def _transcript(cli: str, env: Mapping[str, str], workdir: Path) -> Generator[tuple[str | None, list[Path]]]:
-    """Name the folder that Claude Code makes for the turn's folder, and delete it after the turn.
+def _transcript(
+    cli: str, env: Mapping[str, str], workdir: Path, session: str | None
+) -> Generator[tuple[str | None, list[Path]]]:
+    """Name the folder that Claude Code makes for the turn's folder, and delete what the turn leaves in its state.
 
     Args:
         cli: The chat provider id.
         env: The CLI's environment.
         workdir: The turn's folder.
+        session: The id of the turn's session, or ``None`` for another CLI.
 
     Yields:
-        The folder's name under ``projects``, or ``None`` for another CLI, and the folder if it ends with the turn.
+        The folder's name under ``projects``, or ``None`` for another CLI, and the folders that end with the turn.
     """
     state = cli_sandbox.state_folder(cli, env) if cli_sandbox.keeps_projects(cli) else None
     if state is None:
@@ -675,12 +678,14 @@ def _transcript(cli: str, env: Mapping[str, str], workdir: Path) -> Generator[tu
     name = project_folder_name(workdir)
     folder = state / "projects" / name
     # A folder from before this turn can hold the user's own chats.
-    fresh = not folder.exists()
+    leftovers = [] if folder.exists() else [folder]
+    if session:
+        leftovers.append(state / "session-env" / session)
     try:
-        yield name, [folder] if fresh else []
+        yield name, leftovers
     finally:
-        if fresh:
-            shutil.rmtree(folder, ignore_errors=True)
+        for left in leftovers:
+            shutil.rmtree(left, ignore_errors=True)
 
 
 @dataclass(frozen=True)
@@ -696,6 +701,7 @@ class _Request:
     tools: bool
     setup: CliSetup | None
     closed: tuple[Path, ...]
+    discard: tuple[Path, ...]
 
 
 async def _run(request: _Request, root: Path, outcome: _Outcome) -> str:
@@ -760,7 +766,7 @@ async def _run(request: _Request, root: Path, outcome: _Outcome) -> str:
         }
         whole = _whole_env(cli, env)
         async with _empty_mcp() as (mcp, port):
-            with _transcript(cli, whole, request.workdir) as (transcript, leftovers):
+            with _transcript(cli, whole, request.workdir, session) as (transcript, leftovers):
                 profile = cli_sandbox.turn_profile(
                     cli,
                     # The last word is the CLI; one before it is an interpreter.
@@ -792,7 +798,7 @@ async def _run(request: _Request, root: Path, outcome: _Outcome) -> str:
                     tools=request.tools,
                 )
                 try:
-                    guard = cli_reaper.Guard(marker, [root, *caches, *leftovers])
+                    guard = cli_reaper.Guard(marker, [root, *caches, *leftovers], request.discard)
                 except OSError as exc:
                     raise cli_sandbox.CliSandboxError("Skynet cannot guard the processes of the CLI.") from exc
                 clean = False
@@ -922,6 +928,7 @@ def run_turn(
     timeout: float,
     cancel: threading.Event | None = None,
     closed: Sequence[Path] = (),
+    discard: Sequence[Path] = (),
 ) -> CliTurnReply:
     """Run one turn and leave no process behind.
 
@@ -937,12 +944,14 @@ def run_turn(
         timeout: The longest time of the turn, in seconds.
         cancel: Ends the turn when it is set.
         closed: More folders that the CLI must not read, such as the original repository.
+        discard: Folders of the caller to delete if this process dies during the turn.
 
     Returns:
         The reply. A failure is in ``error``; this function does not raise for it.
     """
     # The real path: the profile and Claude Code's folder name both use it.
-    request = _Request(cli, model, prompt, system, effort, Path(workdir).resolve(), tools, setup, tuple(closed))
+    folder = Path(workdir).resolve()
+    request = _Request(cli, model, prompt, system, effort, folder, tools, setup, tuple(closed), tuple(discard))
     # Set when the calling thread itself is interrupted.
     abandoned = threading.Event()
     stops = [abandoned, *([cancel] if cancel else [])]

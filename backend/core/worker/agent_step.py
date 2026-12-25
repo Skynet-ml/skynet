@@ -255,6 +255,7 @@ def run_agent_step(
             timeout=timeout_seconds,
             cancel=agent.cancel,
             closed=agent.closed,
+            discard=[folder],
         )
         # Recorded before the commit: a stopped or refused turn also used the subscription, and a replay runs no turn.
         _record(agent, reply, time.monotonic() - started)

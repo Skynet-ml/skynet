@@ -4399,6 +4399,27 @@ async def test_the_state_of_a_kept_cli_sets_its_time_limit_and_the_update(
         assert await _gone(entry.proc.pid)
 
 
+async def test_a_prompt_that_a_hook_blocks_does_not_end_an_open_task(fed: _Fed) -> None:
+    """The turn reports the hook's reason, and the CLI with the open background task stays.
+
+    Args:
+        fed: The chat.
+    """
+    entry = await fed.reach("open")
+    blocked = {
+        "type": "system",
+        "subtype": "informational",
+        "level": "warning",
+        "session_id": "sess-1",
+        "content": "UserPromptSubmit operation blocked by hook:\nno secrets\n\nOriginal prompt: hi",
+    }
+    events = await fed.turn(_INIT, blocked, _RESULT, _SUGGESTION, resume_id="sess-1")
+    [final] = [event for event in events if isinstance(event, TurnCompleted)]
+    assert final.error is not None
+    assert "no secrets" in final.error
+    assert kept_clis.kept["sess-1"].proc.pid == entry.proc.pid
+
+
 async def test_an_end_that_the_turn_used_blocks_an_update_only_for_the_short_limit(
     fed: _Fed, monkeypatch: pytest.MonkeyPatch
 ) -> None:

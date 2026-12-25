@@ -2159,7 +2159,7 @@ class PiChatSession:
             config: The session config.
         """
         session_file = self._session_file or config.resume_id
-        self._folder = tempfile.mkdtemp(prefix="skynet-pi-")
+        self._folder = tempfile.mkdtemp(prefix="skynet-pi-", dir=config.launcher.parent if config.launcher else None)
         folder = Path(self._folder)
         (folder / _EXTENSION_FILE).write_text(EXTENSION_SOURCE, encoding="utf-8")
         if config.system_prompt:

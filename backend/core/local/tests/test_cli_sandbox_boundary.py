@@ -27,7 +27,7 @@ from core.local.chat_providers.base import ProviderEvent, SessionConfig, TextDel
 from core.models.blackbox import CliSetup
 from core.worker.engine import BackgroundWorker
 
-pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="sandbox-exec is a program of macOS")
+pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="needs macOS sandbox-exec")
 
 _PYTHON = "/usr/bin/python3"
 _ACP_IDS = ("goose", "cursor", "devin", "grok-build", "auggie", "gemini", "claude-acp", "codex-acp", "amp-acp")
@@ -88,11 +88,33 @@ _NEEDED = {
     "acp:goose": (".local/share/goose/logs/a.log",),
 }
 # Where each CLI keeps the user's chats. Antigravity has them in three places; the last is Skynet's profile for it.
-_AGY = ".gemini/antigravity/conversations/a.db", ".gemini/antigravity-cli/conversations/a.db"
+_AGY = (
+    ".gemini/antigravity/conversations/a.db",
+    ".gemini/antigravity-cli/conversations/a.db",
+    ".gemini/antigravity/brain/a/plan.md",
+    ".gemini/antigravity-cli/conversation_summaries.db-wal",
+    ".gemini/antigravity-ide/annotations/a.pbtxt",
+    ".gemini/history/a/a.txt",
+    ".gemini/tmp/a/chats/a.json",
+)
 _AGY_PROFILE = "Library/Application Support/Skynet/state/chat-providers/antigravity/antigravity-acp"
 _CHATS = {
-    "claude-code": (".claude/projects/a/a.jsonl", ".claude/history.jsonl"),
-    "codex-cli": (".codex/sessions/a.jsonl", ".codex/archived_sessions/a.jsonl", ".codex/history.jsonl"),
+    "claude-code": (
+        ".claude/projects/a/a.jsonl",
+        ".claude/history.jsonl",
+        ".claude/uploads/a/metric.py",
+        ".claude/jobs/a/state.json",
+        ".claude/worktrees/a/metric.py",
+    ),
+    "codex-cli": (
+        ".codex/sessions/a.jsonl",
+        ".codex/archived_sessions/a.jsonl",
+        ".codex/history.jsonl",
+        ".codex/worktrees/a/metric.py",
+        ".codex/attachments/a.txt",
+        ".codex/state_5.sqlite",
+        ".codex/logs_1.sqlite-wal",
+    ),
     "antigravity": (
         *_AGY,
         f"{_AGY_PROFILE}/conversations/a.db",
@@ -100,14 +122,21 @@ _CHATS = {
         f"{_AGY_PROFILE}/conversation_summaries.db",
         f"{_AGY_PROFILE}/conversation_summaries.db-wal",
     ),
-    "copilot": (".copilot/session-state/a/events.jsonl",),
-    "opencode": (".local/share/opencode/opencode.db", ".local/share/opencode/storage/a.json"),
+    "copilot": (".copilot/session-state/a/events.jsonl", ".copilot/session-store.db-wal"),
+    "opencode": (
+        ".local/share/opencode/opencode.db",
+        ".local/share/opencode/storage/a.json",
+        ".local/share/opencode/opencode-dev.db-wal",
+        ".local/share/opencode/snapshot/a/objects/b",
+        ".local/share/opencode/worktree/a/metric.py",
+        ".local/share/opencode/tool-output/a",
+    ),
     "kiro": (".kiro/sessions/cli/a.json",),
     "pi": (".pi/agent/sessions/a.jsonl",),
     "muse": (".muse/sessions/a/session.jsonl",),
     "fx": (".fx/sessions/a.json",),
     "acp:antigravity-acp": _AGY,
-    "acp:gemini": (".gemini/tmp/a/chats/a.json", *_AGY),
+    "acp:gemini": (".gemini/tmp/a/b.json", *_AGY),
     "acp:grok-build": (".grok/sessions/a/updates.jsonl",),
     "acp:kimi": (".kimi-code/sessions/a/wire.jsonl",),
 }
@@ -318,13 +347,127 @@ def test_the_chats_of_the_user_stay_closed(mac: Path, cli: str) -> None:
         cli: The provider.
     """
     chats = [mac / name for name in _CHATS[cli]]
-    # Both before and after the files exist.
-    assert _writable(mac, _profile(mac, cli), chats) == set()
+    # Both before and after the files exist. Only OpenCode makes new files here, for the output of its commands.
+    drops = {name for name in _CHATS[cli] if "/opencode/tool-output/" in name}
+    assert _writable(mac, _profile(mac, cli), chats) == drops
     for chat in chats:
         chat.write_text("the user's")
     profile = _profile(mac, cli)
     assert _writable(mac, profile, [*chats, *(chat.with_name(f"new-{chat.name}") for chat in chats[:1])]) == set()
     assert [chat for chat in chats if not _hidden(mac, profile, chat)] == []
+
+
+def test_the_setup_beside_the_chats_stays_open(mac: Path) -> None:
+    """The names of the chats close no settings file and no user rules.
+
+    Args:
+        mac: The home folder.
+    """
+    for cli, name in (
+        ("opencode", ".config/opencode/opencode.json"),
+        ("opencode", ".config/opencode/opencode-local.json"),
+        ("codex-cli", ".codex/memories/a.md"),
+        ("claude-code", ".claude/settings.json"),
+    ):
+        path = mac / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("setup")
+        assert _inside(mac, _profile(mac, cli), "/bin/cat", str(path)).stdout == "setup", name
+
+
+@pytest.mark.parametrize(
+    ("cli", "name"),
+    [
+        ("claude-code", ".claude/debug/old.txt"),
+        ("codex-cli", ".codex/log/old.log"),
+        ("copilot", ".copilot/logs/old.log"),
+        ("opencode", ".local/share/opencode/log/old.log"),
+    ],
+)
+def test_a_turn_adds_to_the_logs_and_reads_none(mac: Path, cli: str, name: str) -> None:
+    """An older log can hold text of the user's chats, so a turn only writes there (CS-1).
+
+    Args:
+        mac: The home folder.
+        cli: The provider.
+        name: The log.
+    """
+    log = mac / name
+    log.parent.mkdir(parents=True)
+    log.write_text("the user's")
+    profile = _profile(mac, cli)
+    assert _inside(mac, profile, "/bin/cat", str(log)).returncode != 0
+    assert _writable(mac, profile, [log, log.with_name("new.log")]) == {name, f"{Path(name).parent}/new.log"}
+
+
+def test_a_cli_can_check_that_a_closed_folder_exists(mac: Path) -> None:
+    """A CLI that makes its folders at the start does not stop at a closed one, and still sees nothing in it.
+
+    OpenCode 2.6.6 does so with ``repos``: with the folder's own data closed it ends with ``EEXIST``.
+
+    Args:
+        mac: The home folder.
+    """
+    repos = mac / ".local/share/opencode/repos"
+    (repos / "inner").mkdir(parents=True)
+    (repos / "a").write_text("the user's")
+    profile = _profile(mac, "opencode")
+    assert _inside(mac, profile, "/bin/mkdir", "-p", str(repos)).returncode == 0
+    assert _inside(mac, profile, "/bin/ls", str(repos)).returncode != 0
+    assert _inside(mac, profile, "/usr/bin/stat", str(repos / "inner")).returncode != 0
+    assert _hidden(mac, profile, repos / "a")
+    assert _writable(mac, profile, [repos / "b"]) == set()
+
+
+def test_opencode_writes_the_output_of_its_commands_and_reads_no_older_one(mac: Path) -> None:
+    """OpenCode runs no command when it cannot write the output file, but no older output is open to it.
+
+    Args:
+        mac: The home folder.
+    """
+    data = mac / ".local/share/opencode"
+    old = data / "shell/project/sh_old.out"
+    old.parent.mkdir(parents=True)
+    old.write_text("the user's")
+    profile = _profile(mac, "opencode")
+    for new in (old.parent / "sh_new.out", data / "shell/other/sh_new.out", data / "tool-output/tool_new"):
+        made = _inside(
+            mac,
+            profile,
+            "/bin/sh",
+            "-c",
+            'mkdir -p "${1%/*}" && echo out > "$1" && cat "$1" && rm "$1"',
+            "sh",
+            str(new),
+        )
+        assert (made.returncode, made.stdout) == (0, "out\n"), made.stderr
+    for folder in (data / "shell", old.parent):
+        assert _inside(mac, profile, "/bin/ls", str(folder)).returncode != 0
+        assert _inside(mac, profile, "/bin/mv", str(folder), str(mac.parent / "ws/taken")).returncode != 0
+        assert _inside(mac, profile, "/bin/ln", "-s", str(mac), str(folder / "link")).returncode != 0
+    assert _hidden(mac, profile, old)
+    assert old.read_text() == "the user's"
+
+
+def test_a_link_of_a_chat_folder_opens_nothing(mac: Path) -> None:
+    """A chat folder that is a link stays closed at its target, also when another link opens the folder around it (CS-3).
+
+    Args:
+        mac: The home folder.
+    """
+    kept = mac / "dotfiles"
+    for name in ("chats/a.jsonl", "sessions/a.jsonl", "skills/a.md"):
+        (kept / name).parent.mkdir(parents=True)
+        (kept / name).write_text("text")
+    (mac / ".claude/projects").mkdir(parents=True)
+    (mac / ".claude/projects/inner").symlink_to(kept / "sessions")
+    (mac / ".claude/tasks").symlink_to(kept / "chats")
+    profile = _profile(mac, "claude-code")
+    assert [name for name in ("chats", "sessions") if not _hidden(mac, profile, kept / name / "a.jsonl")] == []
+    (mac / ".claude/skills").symlink_to(kept)
+    profile = _profile(mac, "claude-code")
+    assert _hidden(mac, profile, kept / "chats/a.jsonl")
+    assert _inside(mac, profile, "/bin/cat", str(kept / "skills/a.md")).stdout == "text"
 
 
 @pytest.mark.parametrize(("cli", "lists"), [("muse", True), ("fx", True), ("pi", False), ("claude-code", False)])

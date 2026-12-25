@@ -8,7 +8,11 @@ registerHooks({
     if (specifier.startsWith("@/")) {
       return { shortCircuit: true, url: new URL(`${specifier.slice(2)}.ts`, srcUrl).href };
     }
-    if (specifier.startsWith("./") && !specifier.endsWith(".ts") && context.parentURL?.startsWith(srcUrl)) {
+    if (
+      specifier.startsWith("./") &&
+      !specifier.endsWith(".ts") &&
+      context.parentURL?.startsWith(srcUrl)
+    ) {
       return { shortCircuit: true, url: new URL(`${specifier}.ts`, context.parentURL).href };
     }
     return nextResolve(specifier, context);
@@ -61,7 +65,10 @@ test("a distinct legacy metric model is pinned when the code names it", () => {
 test("a legacy metric model is dropped when cloning a metric that never calls llm", () => {
   const slices = cloneToSlices({
     reflection_model_config: { name: "r" },
-    scorer: { metric_code: "def score(example, output):\n    return 1.0\n", model: { name: "old" } },
+    scorer: {
+      metric_code: "def score(example, output):\n    return 1.0\n",
+      model: { name: "old" },
+    },
   });
   assert.equal(slices.workspace.metricModel, null);
 });
@@ -92,7 +99,8 @@ test("a black-box clone keeps same-name models with distinct settings", () => {
     { name: "openai/r", token_source: "managed", byok_provider: "openrouter" },
     { name: "openai/r", token_source: "managed", extra: { economy_mode: true } },
     { name: "openai/r", token_source: "managed", temperature: 0.2 },
-  ]) assert.notEqual(clone(metric), null);
+  ])
+    assert.notEqual(clone(metric), null);
   assert.equal(clone({ name: "openai/r" }), null);
 });
 
@@ -194,7 +202,10 @@ const {
 } = LEGACY_REPO_RUN.proposer;
 
 test("a clone of an older This Mac run with plan shares still loads, and ignores the shares", () => {
-  const payload = { ...LEGACY_REPO_RUN, plan_shares: [{ cli: "claude", limit: "model:Opus", percent: 12 }] };
+  const payload = {
+    ...LEGACY_REPO_RUN,
+    plan_shares: [{ cli: "claude", limit: "model:Opus", percent: 12 }],
+  };
   const slices = cloneToSlices(payload);
   assert.deepEqual(slices, cloneToSlices(LEGACY_REPO_RUN));
   assert.equal("planShares" in slices.optimizer, false);
@@ -255,7 +266,10 @@ test("a clone or a draft drops the Mac host CLI fields, which the server now ref
     host_cli_auto: true,
     host_permission: "full_access",
   };
-  assert.deepEqual(cloneToSlices({ ...LEGACY_REPO_RUN, proposer: old }).optimizer.proposer, CLONED_PROPOSER);
+  assert.deepEqual(
+    cloneToSlices({ ...LEGACY_REPO_RUN, proposer: old }).optimizer.proposer,
+    CLONED_PROPOSER,
+  );
   const { max_candidates_per_iter: candidates } = LEGACY_REPO_RUN.proposer;
   assert.deepEqual(withoutRemovedProposerFields(old), {
     ...CLONED_PROPOSER,
@@ -281,6 +295,20 @@ test("a repository run clone keeps the setup draft's files", () => {
     repo: { ...LEGACY_REPO_RUN.target.repo, draft_base: base },
   };
   assert.equal(cloneToSlices({ ...LEGACY_REPO_RUN, target: bare }).workspace.filesBase, undefined);
+});
+
+test("a folder run clone removes the files its source removed, also with no draft files", () => {
+  const folder = {
+    provider: "local",
+    repository: "local/app",
+    path: "/Users/me/app",
+    draft_deleted: ["old.py", "lib/new"],
+  };
+  const target = { ...LEGACY_REPO_RUN.target, repo: folder };
+  const { workspace } = cloneToSlices({ ...LEGACY_REPO_RUN, target });
+  assert.deepEqual(workspace.deleted, ["old.py", "lib/new"]);
+  assert.equal(workspace.files, undefined);
+  assert.equal(cloneToSlices(LEGACY_REPO_RUN).workspace.deleted, undefined);
 });
 
 test("a legacy Auto-mode run keeps the default engine", () => {
@@ -329,9 +357,12 @@ test("a clone compares the role actually copied by the resolver", () => {
   assert.equal(clone(base, "llm()"), null);
 });
 
-test("a clone keeps the source run's \"No limit\" apart from a payload that stored no limit", () => {
+test('a clone keeps the source run\'s "No limit" apart from a payload that stored no limit', () => {
   assert.equal(cloneToSlices({ ...LEGACY_REPO_RUN, max_cost_cents: null }).limit, null);
-  assert.equal(cloneToSlices({ ...LEGACY_REPO_RUN, max_cost_cents: null }).optimizer.maxCostCents, undefined);
+  assert.equal(
+    cloneToSlices({ ...LEGACY_REPO_RUN, max_cost_cents: null }).optimizer.maxCostCents,
+    undefined,
+  );
   const { max_cost_cents: _limit, ...noLimitStored } = LEGACY_REPO_RUN;
   assert.equal("limit" in cloneToSlices(noLimitStored), false);
 });

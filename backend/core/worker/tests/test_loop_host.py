@@ -3090,10 +3090,14 @@ def test_a_local_cli_run_gives_the_job_its_cli_and_closes_the_hidden_files_to_it
         agents.append(loop._loop._agent)
 
     monkeypatch.setattr(loop_host, "run_service_in_subprocess", job)
-    payload = {
+    payload: dict[str, Any] = {
         **_host_payload(owner, tmp_path, monkeypatch),
         "proposer": {"subscription_cli": "codex-cli", "subscription_model": "gpt", "cli_setup": {"hooks": False}},
     }
+    # The user's own folder still holds the files that the snapshot hides.
+    mine = tmp_path / "mine"
+    mine.mkdir()
+    payload["target"]["repo"] |= {"provider": "local", "path": str(mine)}
 
     assert _host(payload, owner, engine, tmp_path, generation=1, model=None) == []
 
@@ -3102,7 +3106,8 @@ def test_a_local_cli_run_gives_the_job_its_cli_and_closes_the_hidden_files_to_it
     assert context.remaining_cost_usd is None
     assert (agent.cli, agent.model, agent.setup.hooks) == ("codex-cli", "gpt", False)
     assert agent.record is not None
-    hidden = {(tmp_path / "host-1").resolve(), Path(str(payload["_repo_snapshot"]["archive"])).resolve()}
+    archive = Path(str(payload["_repo_snapshot"]["archive"]))
+    hidden = {(tmp_path / "host-1").resolve(), archive.resolve(), mine.resolve()}
     assert hidden <= set(agent.closed)
 
 

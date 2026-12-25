@@ -2302,7 +2302,8 @@ class ClaudeCodeSession:
                 yield event
         self._keep = (
             self._keep_key is not None
-            and final.stop_reason == "end_turn"
+            # A hook that blocked the message ran no turn, so the CLI and its background tasks are as before.
+            and (final.stop_reason == "end_turn" or bool(self._hook_block and final.error == self._hook_block))
             and not self._interrupted
             and not self._steers
             and not self._pending
@@ -2780,7 +2781,9 @@ class ClaudeCodeSession:
         """
         self._spent = self._spent_before = None if resume_id else 0.0
         # A file keeps the bearer token off argv, where any local user could read it in ps.
-        self._tmpdir = tempfile.TemporaryDirectory(prefix="skynet-claude-")
+        self._tmpdir = tempfile.TemporaryDirectory(
+            prefix="skynet-claude-", dir=config.launcher.parent if config.launcher else None
+        )
         path = Path(self._tmpdir.name) / "mcp.json"
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as handle:

@@ -97,6 +97,7 @@ from ..storage.base import ObjectStore
 from ..storage.models import ExecutionOperationModel, ExecutionUsageEvidenceModel
 from ..storage.object_store import pack_store
 from ..storage.tree_store import TreeStore
+from . import local_folder
 from .actors import Run, User
 from .agent_step import CliAgent
 from .engine_loop import EngineLoop, LoopStoppedError, ModelCall, ModelCallBilledError, Prompt
@@ -898,6 +899,8 @@ def host_loop_job(
                 if not settings.local_mode:
                     raise ValueError("A run with a CLI on your Mac runs only in the Mac app.")
                 setup = proposer.get("cli_setup")
+                repo = payload["target"]["repo"]
+                original = [Path(repo["path"]).resolve()] if local_folder.is_local(repo) else []
                 agent = CliAgent(
                     cli=proposer["subscription_cli"],
                     model=proposer.get("subscription_model"),
@@ -905,8 +908,8 @@ def host_loop_job(
                     setup=CliSetup.model_validate(setup) if setup else None,
                     cancel=cancel or threading.Event(),
                     record=cli_call_recorder(run, payload),
-                    # Both hold the hidden files that the agent's tree leaves out.
-                    closed=(folder.resolve(), Path(snapshot["archive"]).resolve()),
+                    # Each holds the hidden files that the agent's tree leaves out.
+                    closed=(folder.resolve(), Path(snapshot["archive"]).resolve(), *original),
                 )
             model_unpaid = model is None
             if model is None:

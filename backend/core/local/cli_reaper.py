@@ -28,6 +28,7 @@ _GLOBAL_NAME = 2 | 0x40000000
 _EMPTY_LOOKS = 3
 _PAUSE_SECONDS = 0.01
 _DONE = b"d"
+_LEFT = b"l"
 # How long the guard goes on: a launcher that had no profile yet at the first look has one after this time.
 _GUARD_SECONDS = 2.0
 
@@ -68,8 +69,9 @@ def marked(marker: str) -> list[int]:
         """
         return check(pid, b"mach-lookup", _GLOBAL_NAME, ctypes.c_char_p(name.encode())) == 0
 
-    # A process with no profile allows every name, so the second name must be denied.
-    return [pid for pid in pids[:count] if pid > 0 and allows(pid, marker) and not allows(pid, f"{marker}.no")]
+    # A process with no profile allows every name, so the second name must be denied. It is asked first: a process
+    # can enter a sandbox of its own between the two answers, and it can only lose rights.
+    return [pid for pid in pids[:count] if pid > 0 and not allows(pid, f"{marker}.no") and allows(pid, marker)]
 
 
 def sweep(marker: str, seconds: float) -> bool:
@@ -99,19 +101,23 @@ def sweep(marker: str, seconds: float) -> bool:
 class Guard:
     """A small process that ends a turn's processes when the process that runs the turn dies."""
 
-    def __init__(self, marker: str, folders: Sequence[Path]) -> None:
+    def __init__(self, marker: str, folders: Sequence[Path], discard: Sequence[Path] = ()) -> None:
         """Start the guard.
 
         Args:
             marker: The turn's marker.
             folders: The turn's private folders, which the guard also deletes.
+            discard: Folders of the turn's caller. The guard deletes them only when this process dies.
 
         Raises:
             OSError: When this Mac cannot find a turn's processes, or the guard cannot start.
         """
         marked(marker)
         self._process = subprocess.Popen(
-            [sys.executable, "-I", str(Path(__file__).resolve()), marker, *map(str, folders)],
+            [
+                *(sys.executable, "-I", str(Path(__file__).resolve()), marker, str(len(folders))),
+                *map(str, [*folders, *discard]),
+            ],
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -128,25 +134,28 @@ class Guard:
         """
         assert self._process.stdin is not None
         with contextlib.suppress(OSError):
-            if clean:
-                self._process.stdin.write(_DONE)
+            self._process.stdin.write(_DONE if clean else _LEFT)
             self._process.stdin.close()
         with contextlib.suppress(subprocess.TimeoutExpired):
             self._process.wait(1.0 if clean else 0.0)
 
 
-def main(marker: str, folders: Sequence[str]) -> None:
+def main(marker: str, folders: Sequence[str], discard: Sequence[str]) -> None:
     """Wait for the end of the turn, and clean up when the process that ran it died.
 
     Args:
         marker: The turn's marker.
         folders: The turn's private folders.
+        discard: Folders of the turn's caller, which it still needs while it lives.
     """
     # The app can send these to all of its processes at once. The guard ends by itself when the turn's process ends.
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(number, signal.SIG_IGN)
-    if sys.stdin.buffer.read(1) == _DONE:
+    answer = sys.stdin.buffer.read(1)
+    if answer == _DONE:
         return
+    if not answer:
+        folders = [*folders, *discard]
     # First the folders: a launcher that starts now finds no profile, so it starts no CLI.
     end = time.monotonic() + _GUARD_SECONDS
     while time.monotonic() < end:
@@ -157,4 +166,5 @@ def main(marker: str, folders: Sequence[str]) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2:])
+    count = 3 + int(sys.argv[2])
+    main(sys.argv[1], sys.argv[3:count], sys.argv[count:])

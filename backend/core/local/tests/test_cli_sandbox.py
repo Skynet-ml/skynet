@@ -23,7 +23,7 @@ done
 """
 _TURN = "-the-turn"
 
-macos = pytest.mark.skipif(sys.platform != "darwin", reason="sandbox-exec is a program of macOS")
+macos = pytest.mark.skipif(sys.platform != "darwin", reason="needs macOS sandbox-exec")
 
 
 @pytest.fixture

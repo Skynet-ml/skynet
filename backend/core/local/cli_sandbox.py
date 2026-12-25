@@ -18,10 +18,10 @@ import json
 import os
 import re
 import shlex
-import tempfile
 import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
@@ -102,8 +102,12 @@ class _State:
     shared: tuple[str, ...] = (".agents",)
     # What a turn may write in each folder. A name with ``/`` at its end is a folder; another is the start of a name.
     writes: tuple[str, ...] = ()
-    # The user's own chats, which can hold the metric. Never read or written here.
+    # The user's own chats and what the CLI keeps with them, such as copies of a repository. They can hold the metric.
+    # Never read or written here. A ``*`` stands for any part of a file name.
     private: tuple[str, ...] = ()
+    # Closed folders in which the CLI makes files with random names. A turn uses a file there by its exact name, and it
+    # cannot list the folder or open a file that was there before it.
+    drops: tuple[str, ...] = ()
     # The files in the first folder that name the user's own hook commands.
     hooks: tuple[str, ...] = ()
     # The CLI does not start when it cannot list the home folder and the folders above its work folder. It gets their
@@ -111,31 +115,93 @@ class _State:
     lists: bool = False
 
 
-# The Antigravity app and its CLI keep the user's chats here, see ``cli_token_usage``.
-_ANTIGRAVITY_CHATS = ("antigravity/conversations", "antigravity-cli/conversations")
+# A turn writes to these folders but reads no file there, because an older log can hold text of the user's chats.
+_LOGS = ("log/", "logs/", "debug/", "telemetry/", "crashes/")
+# What Antigravity keeps of the chats, in each of its folders.
+_ANTIGRAVITY_DATA = ("conversations", "implicit", "brain", "annotations", "conversation_summaries.db*")
+# The Antigravity app and its CLI keep the user's chats here, see ``cli_token_usage``. The rest is Gemini CLI's.
+_GEMINI_CHATS = (
+    *(
+        f"{folder}/{name}"
+        for folder in ("antigravity", "antigravity-cli")
+        for name in (
+            *_ANTIGRAVITY_DATA,
+            "*_summaries_proto.pb",
+            "browser_recordings",
+            "chapter_titles",
+            "code_tracker",
+            "context_state",
+            "html_artifacts",
+            "persistent_terminals",
+            "playground",
+            "scratch",
+            "cli.log",
+        )
+    ),
+    "antigravity-ide",
+    "antigravity-backup",
+    "antigravity-browser-profile",
+    "tmp",
+    "history",
+)
 _STATES: dict[str, _State] = {
     "claude-code": _State(
         variable="CLAUDE_CONFIG_DIR",
         folders=(".claude",),
         files=(".claude.json",),
         writes=(".credentials.json", "debug/", "telemetry/"),
-        private=("projects", "history.jsonl", "file-history", "todos", "tasks", "plans", "paste-cache"),
+        private=(
+            "projects",
+            "history.jsonl",
+            "file-history",
+            "todos",
+            "tasks",
+            "plans",
+            "paste-cache",
+            "transcripts",
+            "uploads",
+            "image-cache",
+            "jobs",
+            "teams",
+            "worktrees",
+            "backups",
+        ),
         hooks=("settings.json",),
     ),
     "codex-cli": _State(
         variable="CODEX_HOME",
         folders=(".codex",),
         writes=("auth.json", ".credentials.json", "installation_id", "log/", "mcp-oauth-locks/"),
-        private=("sessions", "archived_sessions", "history.jsonl"),
+        # The turn has its own databases, see ``cli_run_options``.
+        private=(
+            "sessions",
+            "archived_sessions",
+            "history.jsonl",
+            "session_index.jsonl",
+            "worktrees",
+            "attachments",
+            "generated_images",
+            "shell_snapshots",
+            "dictation-history",
+            "ambient-suggestions",
+            "automations",
+            "backups",
+            "browser",
+            "sqlite",
+            "*.sqlite*",
+            "*codex-global-state.json*",
+            "artifact-page-handoffs.json",
+            "external_agent_session_imports.json",
+        ),
         hooks=("hooks.json", "config.toml"),
     ),
     # agy itself works in the private profile of ``_ANTIGRAVITY_PROFILE``, which links to this folder.
-    "antigravity": _State(folders=(".gemini",), private=_ANTIGRAVITY_CHATS),
+    "antigravity": _State(folders=(".gemini",), private=_GEMINI_CHATS),
     "copilot": _State(
         variable="COPILOT_HOME",
         folders=(".copilot", "Library/Caches/copilot"),
         writes=("logs/",),
-        private=("session-state", "history-session-state"),
+        private=("session-state", "history-session-state", "session-store.db*", "command-history-state.json"),
     ),
     "opencode": _State(
         folders=(
@@ -147,7 +213,9 @@ _STATES: dict[str, _State] = {
         ),
         writes=("auth.json", "log/", "locks/"),
         # The turn has its own database, see ``cli_run_options``.
-        private=("opencode.db", "opencode.db-wal", "opencode.db-shm", "storage"),
+        private=("opencode*.db*", "storage", "snapshot", "worktree", "tool-output", "repos", "shell", "pty"),
+        # The output of each command goes to ``shell/<project>/<random id>.out``, a long one to ``tool-output/<id>``.
+        drops=("shell", "tool-output"),
     ),
     "kiro": _State(
         folders=(".kiro", "Library/Application Support/kiro-cli", ".aws/sso/cache"),
@@ -180,18 +248,7 @@ _STATES: dict[str, _State] = {
 # The private profile that Skynet makes for agy. The user's chats in Skynet use it too.
 _ANTIGRAVITY_PROFILE = _State(
     writes=tuple(f"antigravity-acp/{name}" for name in ("antigravity-oauth-token", "log/", "crashes/", "media_cas/")),
-    private=tuple(
-        f"antigravity-acp/{name}"
-        for name in (
-            "conversations",
-            "implicit",
-            "brain",
-            "annotations",
-            "conversation_summaries.db",
-            "conversation_summaries.db-wal",
-            "conversation_summaries.db-shm",
-        )
-    ),
+    private=tuple(f"antigravity-acp/{name}" for name in _ANTIGRAVITY_DATA),
 )
 
 
@@ -227,9 +284,7 @@ _ACP_STATES: dict[str, _State] = {
     "claude-code-acp": _STATES["claude-code"],
     "codex-acp": _STATES["codex-cli"],
     "antigravity-acp": _STATES["antigravity"],
-    "gemini": _State(
-        folders=(".gemini",), writes=("oauth_creds.json", "google_accounts.json"), private=("tmp", *_ANTIGRAVITY_CHATS)
-    ),
+    "gemini": _State(folders=(".gemini",), writes=("oauth_creds.json", "google_accounts.json"), private=_GEMINI_CHATS),
     "github-copilot-cli": _STATES["copilot"],
     "opencode": _STATES["opencode"],
     "kiro": _STATES["kiro"],
@@ -362,20 +417,59 @@ def _entries(folder: Path) -> list[Path]:
         return []
 
 
-def _link_targets(folders: Sequence[Path]) -> list[Path]:
+def _is_private(state: _State, name: str) -> bool:
+    """Tell whether an entry of a CLI's folder holds the user's chats.
+
+    Args:
+        state: What Skynet knows about the CLI.
+        name: The entry's name.
+
+    Returns:
+        Whether it does.
+    """
+    return any(fnmatchcase(name, pattern) for pattern in state.private)
+
+
+def _link_targets(state: _State, folders: Sequence[Path]) -> tuple[list[Path], list[Path]]:
     """Find what the links in a CLI's folders point to, since many users keep their setup in another folder.
 
     Args:
+        state: What Skynet knows about the CLI.
         folders: The CLI's folders.
 
     Returns:
-        The targets of the links in these folders and one level below. Never the home folder or one around it.
+        The targets of the links in these folders and one level below: first those of the setup, then those of the
+        user's chats. Never the home folder or one around it.
     """
     home = Path(os.path.realpath(Path.home()))
-    top = [entry for folder in folders for entry in _entries(folder)]
-    links = [entry for entry in (*top, *(inner for entry in top for inner in _entries(entry))) if entry.is_symlink()]
-    targets = dict.fromkeys(Path(os.path.realpath(link)) for link in links)
-    return [target for target in targets if target.exists() and not home.is_relative_to(target)]
+    found: tuple[dict[Path, None], dict[Path, None]] = ({}, {})
+    for top in (entry for folder in folders for entry in _entries(folder)):
+        for link in (top, *_entries(top)):
+            target = Path(os.path.realpath(link))
+            if link.is_symlink() and target.exists() and not home.is_relative_to(target):
+                found[_is_private(state, top.name)][target] = None
+    return list(found[0]), list(found[1])
+
+
+def _private_filters(state: _State, folders: Sequence[Path]) -> str:
+    """Write the filters for the user's chats in a CLI's folders.
+
+    Args:
+        state: What Skynet knows about the CLI.
+        folders: The folders.
+
+    Returns:
+        The filters, separated by spaces.
+    """
+    plain = [folder / name for folder in folders for name in state.private if "*" not in name]
+    # The folder stays out of the expression, so no character of its name needs an escape there.
+    patterns = [
+        f'(require-all {one} (regex #"/{"[^/]*".join(map(re.escape, name.split("*")))}$"))'
+        for name in state.private
+        if "*" in name
+        for one in _each("subpath", folders)
+    ]
+    return " ".join([_filters("subpath", plain), *patterns])
 
 
 def _state_rules(state: _State, folders: Sequence[Path], extra: Sequence[Path] = ()) -> list[str]:
@@ -391,10 +485,31 @@ def _state_rules(state: _State, folders: Sequence[Path], extra: Sequence[Path] =
     """
     writes = [folder / name for folder in folders for name in state.writes if name.endswith("/")]
     starts = [folder / name for folder in folders for name in state.writes if not name.endswith("/")]
+    logs = [folder / name for folder in folders for name in state.writes if name.endswith(_LOGS)]
+    drops = [folder / name for folder in folders for name in state.drops]
     return [
         _rule("allow", f"{_READ} process-exec", _filters("subpath", folders)),
         _rule("allow", _WRITE, _filters("subpath", writes), _filters("prefix", starts)),
-        _rule("deny", _ALL, _filters("subpath", [folder / name for folder in folders for name in state.private])),
+        *(f"(deny file-read-data (require-all (vnode-type REGULAR-FILE) {one}))" for one in _each("subpath", logs)),
+        _rule("deny", _ALL, _private_filters(state, folders), _filters("subpath", _link_targets(state, folders)[1])),
+        # A CLI that makes its folders at the start ends with an error when it cannot see that a closed one is there.
+        *(
+            f"(allow file-read-metadata (require-all (vnode-type DIRECTORY) {one}))"
+            for one in _each(
+                "literal", [folder / name for folder in folders for name in state.private if "*" not in name]
+            )
+        ),
+        # The files that are there already stay closed. The names of later files of the user's chats are random, and a
+        # turn can neither list these folders nor move one away to list it elsewhere.
+        *(
+            rule
+            for one in _each("subpath", drops)
+            for rule in (
+                f"(allow {_READ} file-read-metadata {_WRITE} (require-all (vnode-type REGULAR-FILE) {one}))",
+                f"(allow file-read-metadata file-write-create (require-all (vnode-type DIRECTORY) {one}))",
+            )
+        ),
+        _rule("deny", _ALL, _filters("literal", [file for top in drops for file in top.rglob("*") if file.is_file()])),
         _rule("allow", f"{_READ} file-read-metadata {_WRITE}", _filters("subpath", extra)),
         # The CLI makes the folders around its own when they are missing.
         _rule("allow", "file-read-metadata file-write-create", _filters("literal", [path.parent for path in extra])),
@@ -601,7 +716,7 @@ def turn_profile(
     folders = [*([main] if main else []), *(home / name for name in state.folders[1:])]
     # With its folder moved, the chats in the usual folder are still the user's own.
     moved = main is not None and bool(state.variable and env.get(state.variable))
-    usual = [home / state.folders[0] / name for name in state.private] if moved else []
+    usual = _private_filters(state, [home / state.folders[0]]) if moved else ""
     mine = [main / "projects" / transcript] if main and transcript else []
     mine += [main / "session-env" / session] if main and session else []
     program = _install_folder(Path(os.path.realpath(binary)))
@@ -661,7 +776,9 @@ def turn_profile(
         _rule(
             "allow",
             _READ,
-            _filters("subpath", [*tools, *named, *_link_targets(folders), *(home / name for name in state.shared)]),
+            _filters(
+                "subpath", [*tools, *named, *_link_targets(state, folders)[0], *(home / name for name in state.shared)]
+            ),
         ),
         _rule("allow", _READ, "" if moved else _filters("prefix", [home / name for name in state.files])),
         _rule("allow", "process-exec", _filters("subpath", [*_EXEC_ROOTS, *tools])),
@@ -673,7 +790,7 @@ def turn_profile(
         _rule("allow", f"{_READ} process-exec", _filters("literal", _hook_scripts(state, main) if hooks else [])),
         *_state_rules(state, folders, mine),
         # From here on Skynet closes. A rule below opens only a folder that Skynet made.
-        _rule("deny", _ALL, _filters("subpath", [*skynet, *usual])),
+        _rule("deny", _ALL, _filters("subpath", skynet), usual),
         _rule("allow", "file-read-metadata", _filters("literal", list(above))),
         _rule("allow", f"{_READ} file-read-metadata process-exec", _filters("subpath", [*acp_tools])),
         _rule("allow", "file-read-metadata", _filters("subpath", [*account, *profile])),
@@ -705,9 +822,9 @@ def write_launcher(
 ) -> Path:
     """Write the script that starts the real CLI inside the profile.
 
-    Claude Code and Pi get files that the provider writes to its own ``skynet-*`` temporary folder after this
-    script exists. The script finds that folder in the arguments and opens only it, because the folders of the
-    user's chats beside it hold their MCP tokens.
+    Claude Code and Pi get files that the provider writes to its own ``skynet-*`` folder in ``folder`` after this
+    script exists. The script finds that folder in the arguments and opens only it, because the CLI must not
+    read the profile and the program beside it.
 
     The script also adds its process id to ``PIDS_FILE``. ``exec`` keeps that id, so it is the CLI's own.
 
@@ -732,7 +849,7 @@ def write_launcher(
     script = folder / "cli"
     start = f'exec {shlex.quote(str(SANDBOX_EXEC))} -D PRIVATE="$private" -f {shlex.quote(str(rules))} '
     start += shlex.join(command) + ' "$@"'
-    temp = shlex.quote(tempfile.gettempdir())
+    here = shlex.quote(str(folder))
     script.write_text(
         "\n".join(
             [
@@ -742,7 +859,7 @@ def write_launcher(
                 f"turn={'' if turn_word else '1'}",
                 'for word in "$@"; do',
                 '  case "$word" in',
-                f"    {temp}/skynet-claude-*/mcp.json|{temp}/skynet-pi-*/*)",
+                f"    {here}/skynet-claude-*/mcp.json|{here}/skynet-pi-*/*)",
                 '      private=$(cd "$(dirname "$word")" && pwd -P) || exit 126 ;;',
                 "  esac",
                 *([f'  if [ "$word" = {shlex.quote(turn_word)} ]; then turn=1; fi'] if turn_word else []),

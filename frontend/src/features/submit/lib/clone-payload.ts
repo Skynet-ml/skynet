@@ -54,12 +54,17 @@ function modelConfig(value: unknown): ModelConfig | null {
 function sameValue(left: unknown, right: unknown): boolean {
   if (left == null || right == null) return left == null && right == null;
   if (Array.isArray(left) || Array.isArray(right)) {
-    return Array.isArray(left) && Array.isArray(right) &&
-      left.length === right.length && left.every((value, index) => sameValue(value, right[index]));
+    return (
+      Array.isArray(left) &&
+      Array.isArray(right) &&
+      left.length === right.length &&
+      left.every((value, index) => sameValue(value, right[index]))
+    );
   }
   if (isRecord(left) && isRecord(right)) {
-    return [...new Set([...Object.keys(left), ...Object.keys(right)])]
-      .every((key) => sameValue(left[key], right[key]));
+    return [...new Set([...Object.keys(left), ...Object.keys(right)])].every((key) =>
+      sameValue(left[key], right[key]),
+    );
   }
   return left === right;
 }
@@ -75,16 +80,27 @@ function retainedMetricModel(
   if (!metric || !reflection) return metric;
   const declaration = scanMetricDeclarations(code);
   const scan = scanMetricModel(code, reflection.name);
-  if (!scan.uses || scan.unknown || declaration.unsafe || declaration.names.length > 1) return metric;
+  if (!scan.uses || scan.unknown || declaration.unsafe || declaration.names.length > 1)
+    return metric;
   const name = scan.name;
   if (declaration.names.length && !name) return metric;
   const derived = name
     ? [task, reflection, ...extras].find((role) => role?.name === name)
     : reflection;
   if (!derived) return metric;
-  const fields = ["name", "byok_provider", "base_url", "temperature", "max_tokens", "extra", "economy_mode"] as const;
+  const fields = [
+    "name",
+    "byok_provider",
+    "base_url",
+    "temperature",
+    "max_tokens",
+    "extra",
+    "economy_mode",
+  ] as const;
   return (metric.token_source || "managed") === (derived.token_source || "managed") &&
-    fields.every((key) => sameValue(metric[key], derived[key])) ? null : metric;
+    fields.every((key) => sameValue(metric[key], derived[key]))
+    ? null
+    : metric;
 }
 
 /** Fields every payload shape stores the same way; the job row's display name wins. */
@@ -169,11 +185,22 @@ function legacyRepo(target: unknown): RepoDraft | null {
 
 /** The setup draft's repository files a run wrote over its commit, or null when it had none. */
 function repoDraftFiles(target: unknown): Record<string, string> | null {
-  if (!isRecord(target) || !isRecord(target.repo) || !isRecord(target.repo.draft_files)) return null;
+  if (!isRecord(target) || !isRecord(target.repo) || !isRecord(target.repo.draft_files))
+    return null;
   const files = Object.entries(target.repo.draft_files).filter(
     (entry): entry is [string, string] => typeof entry[1] === "string",
   );
   return files.length > 0 ? Object.fromEntries(files) : null;
+}
+
+/** The folder files that a run removed before it started, or null when it removed none. */
+function repoDraftDeletes(target: unknown): string[] | null {
+  if (!isRecord(target) || !isRecord(target.repo) || !Array.isArray(target.repo.draft_deleted))
+    return null;
+  const paths = target.repo.draft_deleted.filter(
+    (path): path is string => typeof path === "string",
+  );
+  return paths.length > 0 ? paths : null;
 }
 
 /** The CLI that a run's `metric_model` names, or null when the user picked none. */
@@ -191,18 +218,29 @@ function cloneLegacyBlackbox(payload: ClonePayload): Omit<CloneSlices, "meta"> {
   const repo = legacyRepo(payload.target);
   if (repo) task.repo = repo;
   const scorer = isRecord(payload.scorer) ? payload.scorer : {};
-  const reflection = modelConfig(payload.reflection_model_config ?? payload.reflection_model_settings);
+  const reflection = modelConfig(
+    payload.reflection_model_config ?? payload.reflection_model_settings,
+  );
   const metricModel = modelConfig(scorer.model);
   const metricCode = typeof scorer.metric_code === "string" ? scorer.metric_code : "";
   const metricCli = storedMetricCli(payload.metric_model);
   // On a CLI run the user can pick the model of a metric that names none.
   const pickedModel =
-    isRecord(payload.proposer) && payload.proposer.subscription_cli && metricModelIsOpen(metricCode);
+    isRecord(payload.proposer) &&
+    payload.proposer.subscription_cli &&
+    metricModelIsOpen(metricCode);
   const workspace: Partial<WorkspaceSlice> = {
-    metricModel: pickedModel ? metricModel : retainedMetricModel(
-      metricModel, metricCode, modelConfig(payload.task_model_config ?? payload.task_model_settings),
-      reflection, modelConfigs(payload.extra_reflection_model_configs ?? payload.extra_reflection_model_settings),
-    ),
+    metricModel: pickedModel
+      ? metricModel
+      : retainedMetricModel(
+          metricModel,
+          metricCode,
+          modelConfig(payload.task_model_config ?? payload.task_model_settings),
+          reflection,
+          modelConfigs(
+            payload.extra_reflection_model_configs ?? payload.extra_reflection_model_settings,
+          ),
+        ),
     ...(metricCli && { metricCli }),
   };
   if (typeof scorer.metric_code === "string") workspace.metricCode = scorer.metric_code;
@@ -211,6 +249,8 @@ function cloneLegacyBlackbox(payload: ClonePayload): Omit<CloneSlices, "meta"> {
   // Without them the clone would run on the bare commit, not the tree its source ran on.
   const files = repo ? repoDraftFiles(payload.target) : null;
   if (files) workspace.files = files;
+  const deleted = repo ? repoDraftDeletes(payload.target) : null;
+  if (deleted) workspace.deleted = deleted;
   // The base pin travels with the files, so a clone of a run that never pinned its
   // commit is still refused when the branch moves under the drafts.
   const base =

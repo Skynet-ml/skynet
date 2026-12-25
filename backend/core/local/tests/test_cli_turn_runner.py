@@ -2,22 +2,30 @@
 
 from __future__ import annotations
 
+import io
 import os
+import signal
 import sys
+import tarfile
+import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from core.config import settings
-from core.local import cli_turn_runner
+from core.local import cli_reaper, cli_turn_runner
 from core.local.chat_providers import claude
 from core.local.chat_providers.base import TurnCompleted
 from core.local.cli_turn_runner import CliTurnReply, run_turn
 from core.models.blackbox import CliSetup
+from core.worker import agent_step
 
-pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="the turn needs sandbox-exec of macOS")
+pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="needs macOS sandbox-exec")
 
 # Speaks the stream-json protocol. The prompt says what to do. Perl, because the profile closes the test's Python.
 _FAKE_CLAUDE = r"""#!/usr/bin/perl
@@ -28,6 +36,13 @@ sub put { my ($path, $text) = @_; open(my $file, '>', $path) or return 0; print 
 sub result { say_json({type => 'result', subtype => 'success', session_id => 's1', is_error => JSON::PP::false,
     result => 'done', usage => {input_tokens => 7, output_tokens => 3}, @_}); }
 if (grep { $_ eq '--version' } @ARGV) { print "9.9.9 (Claude Code)\n"; exit 0; }
+# A hook of the session start leaves its variables in a folder of the session.
+for my $i (0 .. $#ARGV) {
+    next unless $ARGV[$i] eq '--session-id';
+    my $folder = "$ENV{HOME}/.claude/session-env/$ARGV[$i + 1]";
+    mkdir $folder;
+    put('variables', put("$folder/hook-0.sh", 'export A=1') ? 'written' : 'refused');
+}
 while (my $line = <STDIN>) {
     my $message = decode_json($line);
     if ($message->{type} eq 'control_request') {
@@ -84,6 +99,7 @@ def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     mine = home / ".claude/projects/-mine/chat.jsonl"
     mine.parent.mkdir(parents=True)
     mine.write_text("mine")
+    (home / ".claude/session-env").mkdir()
     workdir.mkdir()
     env = {"HOME": str(home), "PATH": "/usr/bin:/bin"}
     monkeypatch.setenv("HOME", str(home))
@@ -124,6 +140,22 @@ def _turn(
     return run_turn(cli, "fake-model", prompt, workdir=work, tools=True, setup=setup, timeout=timeout, cancel=cancel)
 
 
+def _wait_for(look: Callable[[], Any]) -> Any:
+    """Wait for at most 30 seconds until a look finds something.
+
+    Args:
+        look: Returns a true value when it finds it.
+
+    Returns:
+        That value.
+    """
+    end = time.monotonic() + 30
+    while not (found := look()):
+        assert time.monotonic() < end
+        time.sleep(0.05)
+    return found
+
+
 def _assert_nothing_stays(work: Path) -> None:
     """Check that the turn's processes ended and that the user's chats are as before.
 
@@ -141,6 +173,8 @@ def _assert_nothing_stays(work: Path) -> None:
     projects = Path(os.environ["HOME"]) / ".claude/projects"
     assert [path.name for path in projects.iterdir()] == ["-mine"]
     assert (projects / "-mine/chat.jsonl").read_text() == "mine"
+    assert (work / "variables").read_text() == "written"
+    assert list((projects.parent / "session-env").iterdir()) == []
 
 
 def test_a_turn_gives_the_reply_and_leaves_nothing(work: Path) -> None:
@@ -253,8 +287,75 @@ def test_the_sign_in_error_of_the_agent_protocol_says_what_to_do(tmp_path: Path)
     Args:
         tmp_path: The test's folder.
     """
-    request = cli_turn_runner._Request("copilot", None, "hi", "", None, tmp_path, True, None, ())
+    request = cli_turn_runner._Request("copilot", None, "hi", "", None, tmp_path, True, None, (), ())
     outcome = cli_turn_runner._Outcome()
     outcome.add(TurnCompleted(resume_id=None, stop_reason="error", error="Authentication required"))
     reply = cli_turn_runner._reply(request, outcome, "Copilot")
     assert reply.error == "Copilot could not finish the turn: it is signed out. Sign in to it in Skynet's settings."
+
+
+def test_a_server_that_dies_during_an_agent_step_leaves_nothing(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The guard ends the CLI's processes and deletes the step's copy of the repository.
+
+    Args:
+        work: The working folder.
+        monkeypatch: Gives the step its own temporary folder and one file.
+    """
+    turns = work.parent / "turns"
+    turns.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(turns))
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w:gz") as tar:
+        source = tarfile.TarInfo("app.py")
+        source.size = 5
+        tar.addfile(source, io.BytesIO(b"x = 1"))
+    monkeypatch.setattr(agent_step, "tree_to_tar", lambda *_args: archive.getvalue())
+    agent = agent_step.CliAgent("claude-code", "fake-model", None, None, threading.Event(), None)
+    step: Any = SimpleNamespace(run_id="run", step_id="step")
+    trees: Any = None
+
+    server = os.fork()
+    if server == 0:
+        try:
+            agent_step.run_agent_step(
+                agent,
+                trees,
+                step,
+                "tree",
+                "start a child and hang",
+                timeout_seconds=80,
+                refuse=lambda _tree: False,
+                commit=lambda _body, _tree: None,
+            )
+        finally:
+            os._exit(0)
+    try:
+        ready = _wait_for(lambda: next(turns.glob("skynet-agent-*/ready"), None))
+        child = int((ready.parent / "child").read_text())
+        assert (ready.parent / "app.py").read_text() == "x = 1"
+    finally:
+        os.kill(server, signal.SIGKILL)
+        os.waitpid(server, 0)
+
+    _wait_for(lambda: not list(turns.iterdir()))
+    with pytest.raises(ProcessLookupError):
+        os.kill(child, 0)
+    state = Path(os.environ["HOME"]) / ".claude"
+    assert [path.name for path in (state / "projects").iterdir()] == ["-mine"]
+    assert list((state / "session-env").iterdir()) == []
+
+
+def test_processes_that_stay_do_not_cost_the_caller_its_folder(work: Path, tmp_path: Path) -> None:
+    """While the server lives, the guard deletes the turn's own folders and not the caller's.
+
+    Args:
+        work: The caller's folder.
+        tmp_path: Pytest's temporary folder.
+    """
+    private = tmp_path / "private"
+    private.mkdir()
+    guard = cli_reaper.Guard("org.skynet.test.none", [private], [work])
+    guard.release(clean=False)
+    guard._process.wait(20)
+    assert not private.exists()
+    assert work.exists()
