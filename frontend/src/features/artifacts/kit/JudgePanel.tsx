@@ -122,7 +122,7 @@ export function JudgePanel({ node, kit }: { node: JudgeNode; kit: KitState }) {
   const blocked = running || !control || labeled.length === 0 || !prompt.trim();
   return (
     <section aria-label={msg("artifacts.kit.judge.title")} className="flex flex-col gap-2 rounded-lg border p-3">
-      <h3 className="text-sm font-medium">{msg("artifacts.kit.judge.title")}</h3>
+      <h3 className="text-sm! font-medium!">{msg("artifacts.kit.judge.title")}</h3>
       <label htmlFor={promptId} className="text-xs text-muted-foreground">
         {msg("artifacts.kit.judge.prompt")}
       </label>

@@ -1,7 +1,8 @@
 """Find the user's own ``claude`` CLI and build the environment it runs with.
 
-The chat turn itself lives in ``chat_providers.claude``. Skynet never reads
-the CLI's credentials: the CLI reads its own login from its own home. Unlike
+The chat turn itself lives in ``chat_providers.claude``. A chat never reads
+the CLI's credentials: the CLI reads its own login from its own home. Only a
+local run reads them, in ``cli_session``. Unlike
 the usage and sign-in probes, which run each vendor CLI in a VM on its login
 folder (SKY-1219), a chat turn runs the host binary, as the user asked.
 """
@@ -13,6 +14,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from core.local import cli_settings
 from core.local.cli_probe import cli_env, cli_folder_env
 
 # A GUI app gets launchd's short PATH, which has none of the usual install folders.
@@ -36,7 +38,8 @@ def search_path() -> str:
 def find_cli(name: str) -> str | None:
     """Find a host CLI binary.
 
-    It looks on PATH and the usual install folders first, then asks the
+    The program that the user set for the CLI comes first. Without one, it
+    looks on PATH and the usual install folders, then asks the
     user's login shell, which reads the PATH their profile sets.
 
     Args:
@@ -45,6 +48,9 @@ def find_cli(name: str) -> str | None:
     Returns:
         The binary's absolute path, or ``None`` when it is not installed.
     """
+    chosen = cli_settings.program_for(name)
+    if chosen:
+        return chosen
     found = shutil.which(name, path=search_path())
     if found:
         return found
@@ -79,17 +85,18 @@ def claude_env() -> dict[str, str]:
 
     It is the probe allow-list, so no provider key or Skynet secret reaches
     the CLI, and the CLI uses its own sign-in. HOME and ``CLAUDE_CONFIG_DIR``
-    stay, because the CLI reads its login from there.
+    stay, because the CLI reads its login from there. The variables from the
+    user's CLI settings go below Skynet's own.
 
     Returns:
         The environment.
     """
     return {
         **cli_env(),
+        **cli_settings.user_env("claude-code"),
         **cli_folder_env("CLAUDE_CONFIG_DIR"),
         "PATH": search_path(),
         "MCP_TOOL_TIMEOUT": _MCP_TOOL_TIMEOUT_MS,
-        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         "DISABLE_AUTOUPDATER": "1",
         # Claude Code 2.1 offers no to-do tool in print mode. This pair turns on
         # ``TodoWrite``, the tool the chat reads into its plan card; without

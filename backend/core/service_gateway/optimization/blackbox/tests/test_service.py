@@ -297,7 +297,7 @@ def _payload(**overrides: Any) -> BlackboxRunRequest:
         "scorer": {"kind": "python", "metric_code": VOWEL_SCORER_CODE},
         "cases": _CASES,
         "seed": 1,
-        "budget": {"max_scorer_runs": 12},
+        "budget": {"max_scorer_runs": 28},
         "strategy": {"mode": "single", "engine": BLACKBOX_ENGINE_BEST_OF_N},
         "reflection_model_config": {"name": "fake/model"},
         # Every run now passes the native proposer checks, which need a total spending budget.
@@ -473,7 +473,7 @@ def test_run_scores_baseline_and_best_in_a_separate_final_run(fake_lm: FakeRefle
     assert response.best_score == 1.0
     assert response.metric_improvement == pytest.approx(1 - 3 / 11)
     assert response.regression_guard_applied is False
-    assert response.total_scorer_runs <= 12
+    assert response.total_scorer_runs <= 28
     assert [(lane.engine, lane.phase, lane.status) for lane in response.lanes] == [
         (BLACKBOX_ENGINE_BEST_OF_N, "single", "completed")
     ]
@@ -487,7 +487,7 @@ def test_run_scores_baseline_and_best_in_a_separate_final_run(fake_lm: FakeRefle
     assert reflection_stats.calls == len(fake_lm.history)
     assert reflection_stats.avg_response_time_ms is not None
     assert response.optimization_metadata["budget"] == {
-        "max_scorer_runs": 12,
+        "max_scorer_runs": 28,
         "max_iterations": None,
     }
     assert response.optimization_metadata["target"]["kind"] == "text"
@@ -506,7 +506,7 @@ def test_run_scores_baseline_and_best_in_a_separate_final_run(fake_lm: FakeRefle
     assert optimized_event[DETAIL_OPTIMIZED] == 1.0
     optimizer_events = [m for e, m in sink if e == PROGRESS_OPTIMIZER]
     assert optimizer_events
-    assert optimizer_events[-1][TQDM_TOTAL_KEY] == 12
+    assert optimizer_events[-1][TQDM_TOTAL_KEY] == 28
     assert optimizer_events[-1][TQDM_N_KEY] == response.total_scorer_runs
 
 
@@ -601,6 +601,21 @@ def test_every_engine_runs_the_requests_split(
     assert (response.split_counts.train, response.split_counts.val, response.split_counts.test) == counts
     assert response.split_counts.held_out is (counts[2] > 0)
     assert response.case_count == (counts[2] or counts[0])
+
+
+def test_a_limit_below_one_best_of_n_attempt_stops_the_run(fake_lm: FakeReflectionLM, tmp_path: Path) -> None:
+    """A run that cannot finish one attempt says so, and does not end as a success that changed nothing.
+
+    Args:
+        fake_lm: Metered model fake used by the in-process engines.
+        tmp_path: Per-test artifact directory.
+    """
+    payload = _payload(strategy=_BEST_OF_N, budget={"max_scorer_runs": 9}, max_cost_cents=100, split=_TRAIN_ONLY)
+
+    with pytest.raises(
+        ServiceError, match="Best-of-N needs at least 10 scorer runs for one attempt, and the limit is 9"
+    ):
+        _run(payload, artifact_id="job-low", gepa_log_dir_path=str(tmp_path))
 
 
 def test_auto_run_hands_off_between_engines(
@@ -1905,7 +1920,7 @@ def test_final_run_rescores_both_versions_outside_the_budget(
     calls = recorders[0].calls
     splits = service_mod.legacy_case_splits(list(_CASES), 1)
     held_out = len(splits.val) + len(splits.test)
-    assert response.total_scorer_runs <= 12
+    assert response.total_scorer_runs <= 28
     assert response.final_scorer_runs == 2 * held_out
     assert len(calls) == response.total_scorer_runs + response.final_scorer_runs
     test_ids = {case["i"] for case in splits.test}
@@ -2038,7 +2053,7 @@ def test_budget_backed_native_run_leaves_its_cost_ceiling_to_the_ledger(
 def test_new_requests_naming_claude_code_are_rejected() -> None:
     """Refuse a new Claude Code proposer outside the Mac app (SKY-1218)."""
     # ``_payload`` loads a stored payload, which skips the Mac app check (SKY-1218).
-    with pytest.raises(ValueError, match="Claude Code is no longer available"):
+    with pytest.raises(ValueError, match="runs only in the Mac app"):
         BlackboxProposer.model_validate({"harness": "claude_code"})
 
 

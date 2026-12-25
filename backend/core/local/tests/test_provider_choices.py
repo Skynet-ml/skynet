@@ -148,6 +148,8 @@ def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         _FakeAgent("devin", True),
     ]
     monkeypatch.setattr(registry, "PROVIDERS", {p.provider_id: p for p in fakes})
+    own_plan = frozenset({"goose", "devin", "norunner", "bumped", "site"})
+    monkeypatch.setattr(provider_choices, "OWN_PLAN_AGENT_IDS", own_plan)
 
     async def no_refresh() -> None:
         """Skip the registry fetch."""
@@ -162,7 +164,7 @@ def test_shows_follows_t3() -> None:
     assert not provider_choices.shows(None, registry_agent=True, installed=False)
     assert provider_choices.shows(None, registry_agent=True, installed=True)
     assert provider_choices.shows(ProviderChoice(enabled=True), registry_agent=True, installed=False)
-    assert not provider_choices.shows(ProviderChoice(enabled=False), registry_agent=False, installed=True)
+    assert not provider_choices.shows(ProviderChoice(enabled=False, removed=True), registry_agent=True, installed=True)
 
 
 def test_load_and_save_round_trip(tmp_path: Path) -> None:
@@ -173,10 +175,10 @@ def test_load_and_save_round_trip(tmp_path: Path) -> None:
     """
     path = provider_choices.choices_path(str(tmp_path))
     assert provider_choices.load(path) == {}
-    provider_choices.save_choice(path, "kiro", ProviderChoice(enabled=False, label="Work"))
+    provider_choices.save_choice(path, "kiro", ProviderChoice(enabled=False, label="Work", removed=True))
     provider_choices.save_choice(path, "acp:goose", ProviderChoice())
     assert provider_choices.load(path) == {
-        "kiro": ProviderChoice(enabled=False, label="Work"),
+        "kiro": ProviderChoice(enabled=False, label="Work", removed=True),
         "acp:goose": ProviderChoice(),
     }
     provider_choices.remove_choice(path, "kiro")
@@ -278,9 +280,12 @@ async def test_models_show_only_installed_and_added(state: Path) -> None:
     rows = await registry.host_cli_models()
     assert sorted({row["provider"] for row in rows}) == ["acp:devin", "claude-code"]
     await registry.save_provider("acp:goose", enabled=True, label="My Goose")
-    await registry.save_provider("claude-code", enabled=False, label=None)
     rows = await registry.host_cli_models()
-    assert {row["provider"]: row["provider_label"] for row in rows} == {"acp:goose": "My Goose", "acp:devin": "Devin"}
+    assert {row["provider"]: row["provider_label"] for row in rows} == {
+        "claude-code": "Claude-Code",
+        "acp:goose": "My Goose",
+        "acp:devin": "Devin",
+    }
     assert provider_choices.load(state)["acp:goose"].label == "My Goose"
 
 
@@ -299,8 +304,6 @@ async def test_the_listing_names_the_signed_out_clis(state: Path, monkeypatch: p
     assert rows == await registry.host_cli_models()
     assert "claude-code/m" in {row["value"] for row in rows}
     assert out == [{"provider": "claude-code", "provider_label": "Work Claude"}]
-    await registry.save_provider("claude-code", enabled=False, label=None)
-    assert (await registry.host_cli_listing())[1] == []
 
 
 async def test_the_listing_asks_the_sign_in_of_the_chats_claude_account(
@@ -414,14 +417,15 @@ async def test_provider_list_and_registry_search(state: Path) -> None:
     assert "acp:goose" not in {entry["id"] for entry in await registry.provider_list()}
 
 
-async def test_registry_search_hides_agents_without_a_runner(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The search offers only the agents whose runner is on this host.
+async def test_registry_search_hides_agents_that_cannot_work(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The search offers only the agents whose runner is on this host and that take the user's own plan.
 
     Args:
         state: The choices file.
         monkeypatch: The pytest monkeypatch.
     """
     monkeypatch.setitem(registry.PROVIDERS, "acp:norunner", _FakeAgent("norunner", False, available=False))
+    monkeypatch.setitem(registry.PROVIDERS, "acp:keys-only", _FakeAgent("keys-only", False))
     assert [row["id"] for row in await registry.registry_agents("")] == ["acp:goose", "acp:devin"]
 
 

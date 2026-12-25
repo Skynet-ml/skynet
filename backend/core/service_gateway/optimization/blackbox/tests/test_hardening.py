@@ -1335,6 +1335,17 @@ def test_a_retry_after_a_traffic_stop_runs_the_round_again_and_counts_both(tmp_p
     assert job.spent_usd == pytest.approx(0.5 + 0.5 + 0.1)
 
 
+def test_a_budget_stop_before_the_next_round_keeps_the_fixed_round(tmp_path: Path) -> None:
+    """The money can end at the first call of round 2, and round 1 then still shows its fix (SKY-1408)."""
+    runner = FakeRunner([[(_CASE, _EXPLOIT)], []], failure=BudgetReached("No money is left."))
+    job = _run(_confirm_all(_run(_job(rounds=2), runner, tmp_path)), runner, tmp_path)
+    runner.fail_on = "attack"
+    job = _run(decide_fix(job, approve=True), runner, tmp_path)
+
+    assert (job.status, job.error) == ("budget_stop", None)
+    assert [r.status for r in job.rounds_detail] == ["fixed"]
+
+
 def test_a_box_stop_in_the_noise_check_keeps_the_job_done(tmp_path: Path) -> None:
     """Every round ended, so a stop in the last check skips it and does not fail the job (SKY-1408)."""
     stop = BudgetReached("The box stopped.", TRAFFIC_USED)

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
@@ -20,6 +21,7 @@ from sqlalchemy.orm import Session
 from ...billing.budgets import BudgetError, BudgetService
 from ...config import settings
 from ...models.blackbox import BlackboxScorer
+from ...models.common import cli_model_name
 from ...models.hardening import (
     ACTIVE_STATUSES,
     CreateHardeningJobRequest,
@@ -41,6 +43,7 @@ from ...service_gateway.optimization.blackbox.hardening import (
 )
 from ...storage.artifacts import make_storable
 from ...worker.hardening_runner import finish_hardening_budget
+from ..agent_engine import check_subscription_clis
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..model_catalog import require_known_model
@@ -209,11 +212,20 @@ def create_hardening_router(*, job_store) -> APIRouter:
             The new job.
 
         Raises:
-            DomainError: 422 for an unknown model, 404 when the caller owns no
+            AppError: 422 when the metric's CLI cannot run here.
+            DomainError: 422 for an unknown or missing model, 404 when the caller owns no
                 such budget, 409 when the draft already has an unfinished job.
         """
-        _require_model(body.attacker_model)
-        _require_model(body.judge_model, role="judge")
+        picked = body.metric_model
+        check_subscription_clis(SimpleNamespace(metric_model=picked))
+        cli_name = cli_model_name(picked.cli, picked.model) if picked else None
+        attacker, judge = body.attacker_model or cli_name, body.judge_model or cli_name
+        if attacker is None or judge is None:
+            raise DomainError("models.unknown_model", status=422)
+        if attacker != cli_name:
+            _require_model(attacker)
+        if judge != cli_name:
+            _require_model(judge, role="judge")
         if body.binding_id is not None:
             # The same owner check a run submit makes on its execution budget.
             try:
@@ -233,8 +245,8 @@ def create_hardening_router(*, job_store) -> APIRouter:
             if active is not None:
                 raise DomainError("hardening.job_active", status=409)
             job = new_job(
-                attacker_model=body.attacker_model,
-                judge_model=body.judge_model,
+                attacker_model=attacker,
+                judge_model=judge,
                 place="local" if settings.local_mode else "cloud",
                 rounds=body.rounds,
                 round_cap_usd=body.round_cap_usd,
@@ -245,6 +257,7 @@ def create_hardening_router(*, job_store) -> APIRouter:
                     "target": None if body.target is None else body.target.model_dump(mode="json"),
                     "binding_id": body.binding_id,
                     "scorer": _stored_scorer(body.scorer),
+                    "metric_model": picked.model_dump(mode="json") if picked else None,
                     "artifact": HardeningArtifact(),
                 }
             )
