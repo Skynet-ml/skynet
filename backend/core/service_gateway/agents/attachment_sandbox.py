@@ -115,6 +115,8 @@ _SAVE_LOOK_SECONDS = 5.0
 CUT_TRIES = 3
 # The longest wait for one of these tries, because the box still moves unpaid bytes.
 _CUT_SECONDS = 20
+# How long the end of the backend waits for a box that already ends; the backend waits as long for all its boxes.
+_EXIT_WAIT_SECONDS = 10.0
 _NO_NETWORK = NetworkPolicy(disabled=True)
 _NETWORK_UNPAID_NOTE = (
     "Note: the sandbox has no network, because the balance cannot pay for its transfer. Tell the user to add credit.\n"
@@ -598,6 +600,8 @@ class SandboxCommandRunner(SessionTable):
         self._box_started = 0.0
         self._make_hold = hold
         self._hold: BoxHold | None = None
+        # Set when the end of a box is done, for each box whose end runs now.
+        self._endings: set[threading.Event] = set()
         # Each ended box without its last settle: its hold, its live time, and the box that counts its transfer.
         self._ended: list[tuple[BoxHold, float, SandboxEnvironment | None]] = []
         # The cents that left the wallet and that no turn showed yet.
@@ -1013,15 +1017,22 @@ class SandboxCommandRunner(SessionTable):
             self._settle_ended()
 
     def shutdown(self) -> None:
-        """Settle and stop the box because this backend process ends; the saved files stay for the next one."""
+        """Settle and stop the box because this backend process ends; the saved files stay for the next one.
+
+        A box that already ends has a thread that dies with the process, so this waits a short time for its last settle.
+        """
+        until = time.monotonic() + _EXIT_WAIT_SECONDS
         self._shutdown = True
         if self._environment is not None:
             self._environment.stopped.set()
         with self._box_lock:
             self._closed = True
             env = self._detach()
+            endings = list(self._endings)
         if env is not None:
             self._stop(env)
+        for ending in endings:
+            ending.wait(max(0.0, until - time.monotonic()))
 
     def _ready_box(self) -> SandboxEnvironment | None:
         """Open the box when it is not open or near its end, and copy in new files.
@@ -1785,6 +1796,8 @@ class SandboxCommandRunner(SessionTable):
             What stops the box, for the caller to call without the lock.
         """
         copied, hold, started = set(self._copied), self._hold, self._box_started
+        ending = threading.Event()
+        self._endings.add(ending)
         self._detach(settle=copy is None)
 
         def live() -> float:
@@ -1792,6 +1805,14 @@ class SandboxCommandRunner(SessionTable):
             return min(max(self._clock() - started, 0.0), self._lifetime)
 
         def stop() -> None:
+            """Stop and settle the box, and tell a process that ends meanwhile."""
+            try:
+                end()
+            finally:
+                ending.set()
+                self._endings.discard(ending)
+
+        def end() -> None:
             """Stop the box, with an image of it when its files are saved."""
             if copy is not None:
                 try:

@@ -43,7 +43,7 @@ from ...storage.models import (
     ExecutionOperationModel,
 )
 from .chat_box_hold import CHAT_BOX_PROVIDER, LIVE_STATES, BoxHoldError, BoxUnpaidError, write_off
-from .chat_workspace import SNAPSHOT_DAYS, SnapshotKeeper, VercelSnapshots, forget_image
+from .chat_workspace import SNAPSHOT_DAYS, SnapshotKeeper, VercelSnapshots, forget_image, read_receipt
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +95,7 @@ class PaidSnapshots:
         try:
             self._hold(image, size)
         except Exception as error:
+            read_receipt(env)
             self._keeper.drop(image)
             if isinstance(error, (BudgetInsufficientError, BudgetInFlightError)):
                 raise BoxUnpaidError("The wallet cannot pay for the storage of the sandbox's image.") from error

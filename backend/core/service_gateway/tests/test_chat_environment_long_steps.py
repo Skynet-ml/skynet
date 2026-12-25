@@ -405,9 +405,15 @@ def test_a_hold_names_its_box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, p
     assert [price["builder"] for price in prices] == [f"box-of-{place}"]
 
 
-def test_a_save_that_lost_its_answer_leaves_no_image(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The provider made the image and the answer did not come, so the image goes and the error stays."""
-    dropped: list[Any] = []
+@pytest.mark.parametrize(
+    ("made", "stop_fails", "done"),
+    [(True, False, ["stop", "drop snap-a"]), (True, True, ["stop", "drop snap-a"]), (False, False, [])],
+)
+def test_a_save_that_lost_its_answer_leaves_no_image(
+    monkeypatch: pytest.MonkeyPatch, made: bool, stop_fails: bool, done: list[str]
+) -> None:
+    """An image without its answer goes after the last transfer count is read; without an image the caller stops."""
+    steps: list[str] = []
 
     async def lose(**_: Any) -> None:
         """Lose the answer."""
@@ -415,13 +421,20 @@ def test_a_save_that_lost_its_answer_leaves_no_image(monkeypatch: pytest.MonkeyP
 
     async def find(builder: str) -> Any:
         """Find the image that the provider made."""
-        return SimpleNamespace(snapshot_id="snap-a", builder_name=builder, size_bytes=1)
+        return SimpleNamespace(snapshot_id="snap-a", builder_name=builder, size_bytes=1) if made else None
+
+    async def stop() -> None:
+        """Read the last count of the box."""
+        steps.append("stop")
+        if stop_fails:
+            raise ConnectionError("no answer")
 
     env = VercelEnvironment.__new__(VercelEnvironment)
     monkeypatch.setattr(env, "name", "box-a", raising=False)
     monkeypatch.setattr(env, "snapshot", lose, raising=False)
+    monkeypatch.setattr(env, "stop", stop, raising=False)
     monkeypatch.setattr(VercelEnvironment, "find_snapshot", find)
-    monkeypatch.setattr(VercelSnapshots, "drop", lambda _self, snapshot: dropped.append(snapshot["id"]))
+    monkeypatch.setattr(VercelSnapshots, "drop", lambda _self, snapshot: steps.append(f"drop {snapshot['id']}"))
     with pytest.raises(TimeoutError):
         VercelSnapshots().take(env)
-    assert dropped == ["snap-a"]
+    assert steps == done

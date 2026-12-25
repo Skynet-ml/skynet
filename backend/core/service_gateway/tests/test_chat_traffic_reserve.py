@@ -5,18 +5,25 @@ from __future__ import annotations
 import asyncio
 import re
 import threading
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from sqlalchemy import delete as delete_rows
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from core.billing.vercel_usage import SANDBOX_NETWORK_BYTES_CAP
 from core.service_gateway.agents import attachment_sandbox
 from core.service_gateway.agents.attachment_sandbox import CUT_TRIES
-from core.service_gateway.agents.chat_box_hold import BoxHold
+from core.service_gateway.agents.chat_box_hold import HOLD_SECONDS, BoxHold, BoxUnpaidError, settle_lost_holds
+from core.service_gateway.agents.chat_storage_hold import PaidSnapshots
 from core.service_gateway.agents.chat_workspace import IDLE_CLOSE_SECONDS, DurableCopy
 from core.service_gateway.tests.chat_repo_rig import RepoChat
 from core.service_gateway.tests.chat_shell_box import box_cents, open_holds, wait_for_deletes, wallet_charges
+from core.storage.models import ChatWorkspaceModel
 
 STOPPED = "used the 2 GB of network traffic"
 
@@ -331,3 +338,204 @@ def test_a_box_with_no_paid_network_needs_no_count(tmp_path: Path, monkeypatch: 
     chat.runner._on_timer()
 
     assert not chat.boxes[-1].stopped
+
+
+def _while_the_image_is_made(chat: RepoChat, monkeypatch: pytest.MonkeyPatch, work: Callable[[], None]) -> None:
+    """Do something once, after the provider made the image of the open box and before Skynet stores its name.
+
+    Args:
+        chat: The chat.
+        monkeypatch: Replaces the provider's image call.
+        work: What to do.
+    """
+    take = chat.snapshots.take
+
+    def slow(env: Any) -> dict[str, Any]:
+        """Make the image, and do the work before the answer.
+
+        Args:
+            env: The box.
+
+        Returns:
+            The image.
+        """
+        image = take(env)
+        monkeypatch.setattr(chat.snapshots, "take", take)
+        work()
+        return image
+
+    monkeypatch.setattr(chat.snapshots, "take", slow)
+
+
+def _next_message(chat: RepoChat) -> None:
+    """Run a command of a new message, which opens a new box.
+
+    Args:
+        chat: The chat.
+    """
+    chat.runner.start_turn()
+    # Not `chat.run`, which waits for the thread that calls this.
+    assert "first" in str(chat.runner.exec_command("cat repo/kept.txt"))
+
+
+@pytest.mark.parametrize("why", ["idle", "unmeasured", "stricter", "unpaid"])
+def test_a_fast_next_message_does_not_lose_the_receipt(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """The new box makes the old image useless, but the receipt is read before the delete removes it (NW-m-1)."""
+    box = chat.boxes[-1]
+    box.late = SANDBOX_NETWORK_BYTES_CAP // 2
+    chat.now += {"idle": IDLE_CLOSE_SECONDS + 1, "unpaid": HOLD_SECONDS - 5}.get(why, 10)
+    lived = chat.now - chat.runner._box_started
+    box.unreadable = why == "unmeasured"
+    if why == "stricter":
+        cast(Any, chat.runner)._stale = box
+    if why == "unpaid":
+        cover = BoxHold.cover
+
+        def refuse(_hold: BoxHold, _seconds: float) -> None:
+            """Refuse the next minutes of the old box only."""
+            monkeypatch.setattr(BoxHold, "cover", cover)
+            raise BoxUnpaidError("no credit")
+
+        monkeypatch.setattr(BoxHold, "cover", refuse)
+    _while_the_image_is_made(chat, monkeypatch, lambda: _next_message(chat))
+
+    chat.runner._on_timer()
+    wait_for_deletes()
+
+    assert len(chat.boxes) == 2
+    assert [event.split()[0] for event in chat.snapshots.events] == ["take", "drop"]
+    assert (box.deleted, box.receipt) == (True, True)
+    assert sum(wallet_charges(chat.engine)) == box_cents(lived, transferred=box.late)
+    # Only the new box holds funds, and its own look charges nothing more for the old one.
+    assert open_holds(chat.engine) == 1
+    chat.runner.take_charge_cents()
+    assert sum(wallet_charges(chat.engine)) == box_cents(lived, transferred=box.late)
+
+
+def test_an_image_has_no_name_before_the_receipt_is_read(chat: RepoChat) -> None:
+    """A chat delete, an account delete and a transfer drop the image that the chat names, so it gets no name yet."""
+    box = chat.boxes[-1]
+    box.late = SANDBOX_NETWORK_BYTES_CAP // 2
+    named: list[Any] = []
+
+    def look() -> None:
+        """Read what a delete at this moment would drop."""
+        with Session(chat.engine) as session:
+            named.extend(session.scalars(select(ChatWorkspaceModel.snapshot)))
+
+    box.on_stop = look
+    chat.advance(IDLE_CLOSE_SECONDS)
+
+    assert named[0] is None
+    assert named[-1] is not None
+    assert box.receipt
+
+
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_a_chat_delete_while_the_box_ends(chat: RepoChat, monkeypatch: pytest.MonkeyPatch, unreadable: bool) -> None:
+    """The image goes and the box is paid once; without a receipt the last count of the box is paid."""
+    box = chat.boxes[-1]
+    box.transferred = 100_000_000
+    asyncio.run(box.read_network_use())
+    box.late = SANDBOX_NETWORK_BYTES_CAP // 2
+
+    def delete() -> None:
+        """Delete the chat, as the router does."""
+        chat.runner.close()
+        with Session(chat.engine) as session:
+            session.execute(delete_rows(ChatWorkspaceModel))
+            session.commit()
+        # A provider that forgot the box gives no receipt.
+        box.deleted = unreadable
+
+    _while_the_image_is_made(chat, monkeypatch, delete)
+    lived = IDLE_CLOSE_SECONDS + 1
+    chat.now += lived
+    chat.runner._on_timer()
+    wait_for_deletes()
+
+    paid = box.transferred + (0 if unreadable else box.late)
+    assert [event.split()[0] for event in chat.snapshots.events] == ["take", "drop"]
+    assert sum(wallet_charges(chat.engine)) == box_cents(lived, transferred=paid)
+    assert open_holds(chat.engine) == 0
+
+
+def test_a_failed_stop_keeps_no_image_and_no_message_waiting(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The delete ends the box, the last count is paid, and the next message works."""
+    box = chat.boxes[-1]
+    box.transferred, box.stop_failures = 100_000_000, 1
+    _while_the_image_is_made(chat, monkeypatch, lambda: _next_message(chat))
+    chat.now += IDLE_CLOSE_SECONDS + 1
+    asyncio.run(box.read_network_use())
+    chat.runner._on_timer()
+    wait_for_deletes()
+
+    assert (box.deleted, box.receipt, box.stop_failures) == (True, False, 0)
+    assert sum(wallet_charges(chat.engine)) == box_cents(IDLE_CLOSE_SECONDS + 1, transferred=box.transferred)
+    assert open_holds(chat.engine) == 1
+    assert "first" in chat.run("cat repo/kept.txt")
+
+
+def test_an_image_that_nobody_pays_keeps_the_receipt(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The wallet refuses the storage, so the image goes at once, but only after the receipt is read."""
+    chat.snapshots.size = 1_000_000_000
+
+    def refuse(*_: Any) -> None:
+        """Fail as a database that is down.
+
+        Raises:
+            ConnectionError: Always.
+        """
+        raise ConnectionError("no database")
+
+    monkeypatch.setattr(PaidSnapshots, "_hold", refuse)
+    box = chat.boxes[-1]
+    box.late = SANDBOX_NETWORK_BYTES_CAP // 2
+    chat.now += IDLE_CLOSE_SECONDS + 1
+    chat.runner._on_timer()
+
+    assert (box.deleted, box.receipt) == (True, True)
+    assert sum(wallet_charges(chat.engine)) == box_cents(IDLE_CLOSE_SECONDS + 1, transferred=box.late)
+    assert open_holds(chat.engine) == 0
+
+
+@pytest.mark.parametrize("slow", [False, True])
+def test_the_end_of_the_backend_waits_for_a_box_that_ends(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch, slow: bool
+) -> None:
+    """The process pays a box whose image it still makes. After its short wait Skynet pays the rest, once."""
+    making, go_on = threading.Event(), threading.Event()
+
+    def hang() -> None:
+        """Make the image until the test lets it end."""
+        making.set()
+        assert go_on.wait(30)
+
+    _while_the_image_is_made(chat, monkeypatch, hang)
+    monkeypatch.setattr(attachment_sandbox, "_RUNNERS", {"chat-1": chat.runner})
+    monkeypatch.setattr(attachment_sandbox, "_EXIT_WAIT_SECONDS", 0.2 if slow else 30)
+    box = chat.boxes[-1]
+    box.late = SANDBOX_NETWORK_BYTES_CAP // 2
+    chat.now += IDLE_CLOSE_SECONDS + 1
+    ending = threading.Thread(target=chat.runner._on_timer)
+    leaving = threading.Thread(target=attachment_sandbox.close_all_chat_boxes)
+    ending.start()
+    try:
+        assert making.wait(10)
+        leaving.start()
+        leaving.join(10 if slow else 0.5)
+        assert leaving.is_alive() is not slow
+        if slow:
+            # The process is gone now, and the sweep of another one finds the hold.
+            settle_lost_holds(chat.engine, datetime.now(UTC) + timedelta(hours=1))
+            assert open_holds(chat.engine) == 0
+    finally:
+        go_on.set()
+        ending.join(30)
+        leaving.join(30)
+    assert box.receipt
+    paid = 0 if slow else box_cents(IDLE_CLOSE_SECONDS + 1, transferred=box.late)
+    assert sum(wallet_charges(chat.engine)) == paid
+    assert open_holds(chat.engine) == 0

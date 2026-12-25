@@ -1098,6 +1098,21 @@ class SnapshotKeeper(Protocol):
         ...
 
 
+def read_receipt(env: SandboxEnvironment) -> None:
+    """Read the provider's last count of a sandbox that its image stopped; a failure is only logged.
+
+    The delete of an image also deletes the sandbox that made it, and the count goes with it. So this comes before any
+    other work can learn the name of the image. The stop runs once, so the runner's own stop later waits for nothing.
+
+    Args:
+        env: The sandbox.
+    """
+    try:
+        sync_bridge.run(env.stop)
+    except Exception as error:
+        logger.warning("The last transfer count of a chat sandbox was not read: %s", type(error).__name__)
+
+
 class VercelSnapshots:
     """Keep the images as Vercel Sandbox snapshots."""
 
@@ -1123,6 +1138,9 @@ class VercelSnapshots:
             # The provider can make the image and lose the answer, and then nobody would know the image.
             with suppress(Exception):
                 if left := self.find(env.name):
+                    # Only for an image that exists, because that sandbox is stopped. The caller ends any other one, and
+                    # tries again when the provider refuses.
+                    read_receipt(env)
                     self.drop(left)
             raise
         return {"id": built.snapshot_id, "builder": built.builder_name, "size": built.size_bytes}
@@ -1725,6 +1743,7 @@ class DurableCopy:
             if listing is None or listing.shut:
                 raise WorkspaceError("The sandbox does not hold exactly the saved files.")
             image = self._snapshots.take(self._env)
+            read_receipt(self._env)
             entry = {**image, "state": self.saved.state(), "shape": listing.shape(), "files": sorted(copied)}
             try:
                 old = self._store.set_snapshot(self.saved.id, self.box_id, entry)
