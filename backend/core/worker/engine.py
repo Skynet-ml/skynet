@@ -448,9 +448,9 @@ class BackgroundWorker:
         Raises:
             KeyError: When the job no longer exists.
         """
-        read_status = getattr(self._job_store, "get_job_status_fields", None)
-        if callable(read_status):
-            return read_status(optimization_id).get("status")
+        read_statuses = getattr(self._job_store, "get_jobs_status_by_ids", None)
+        if callable(read_statuses):
+            return read_statuses([optimization_id])[optimization_id]
         return self._job_store.get_job(optimization_id).get("status")
 
     def _raise_if_interrupted(
@@ -2154,11 +2154,11 @@ class BackgroundWorker:
         Raises:
             CancellationError: When the persisted status is cancelled/paused.
         """
-        status_fields = getattr(self._job_store, "get_job_status_fields", None)
-        if status_fields is None:
+        read_statuses = getattr(self._job_store, "get_jobs_status_by_ids", None)
+        if read_statuses is None:
             return
         try:
-            status = status_fields(optimization_id).get("status")
+            status = read_statuses([optimization_id]).get(optimization_id)
         except Exception:
             # A transient read failure must not abort an otherwise-healthy run;
             # the next tick retries.
