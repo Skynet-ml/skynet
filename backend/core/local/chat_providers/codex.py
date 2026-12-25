@@ -31,6 +31,7 @@ import uuid
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from textwrap import shorten
 from typing import Any, Literal
 
 from core.async_tasks import log_failure
@@ -1122,6 +1123,9 @@ class CodexChatSession:
         self._final_items: list[str] = []
         self._final_texts: set[str] = set()
         self._review = ""
+        # Why a hook blocked or stopped the turn, and whether the turn did anything that the chat shows.
+        self._hook_block = ""
+        self._active = False
         self._plans: dict[str, str] = {}
         self._file_kinds: dict[str, dict[str, Any]] = {}
         self._denials: dict[str, str] = {}
@@ -1272,6 +1276,8 @@ class CodexChatSession:
         """
         if isinstance(event, ToolStarted) and event.kind in ("command", "subagent"):
             self._rows[event.call_id] = event
+        if isinstance(event, TextDelta | ReasoningDelta | ToolStarted | ProposedPlan):
+            self._active = True
         self._events.put_nowait(event)
 
     def _on_notification(self, method: str, params: dict[str, Any]) -> None:
@@ -1453,6 +1459,9 @@ class CodexChatSession:
     def _on_hook(self, run: dict[str, Any]) -> None:
         """Report a hook's warnings and its stop reason (T3's ``hook/completed`` handler).
 
+        Codex ends a turn whose prompt a hook blocked as a good turn with nothing in it, so the reason is kept for
+        the turn's end.
+
         Args:
             run: The hook run.
         """
@@ -1461,7 +1470,7 @@ class CodexChatSession:
             """Join the run's entries of one kind.
 
             Args:
-                kind: ``warning`` or ``stop``.
+                kind: ``warning``, ``stop`` or ``feedback``.
 
             Returns:
                 The plain entry texts, one per line.
@@ -1478,6 +1487,14 @@ class CodexChatSession:
             self._emit(Notice("warning", f"{label}: {warning}"))
         if run.get("status") == "stopped" and (reason := text("stop")):
             self._emit(Notice("info", f"{label}: {reason}"))
+        if run.get("status") in ("blocked", "stopped"):
+            detail = shorten(text("feedback") or text("stop") or "it gave no reason", 300, placeholder="...")
+            blocked = f"The {label} blocked the message: {detail}"
+            if not self._active:
+                self._hook_block = self._hook_block or blocked
+            elif run["status"] == "blocked" and run.get("eventName") == "userPromptSubmit":
+                # A message sent into a running turn: the turn goes on without it.
+                self._emit(Notice("warning", blocked))
 
     def _on_text_delta(self, item_id: str, delta: str, parent: str | None) -> None:
         """Stream assistant text (T3's ``item/agentMessage/delta`` handler).
@@ -1745,8 +1762,11 @@ class CodexChatSession:
             event = TurnCompleted(
                 self._thread_id, "error", str(message or "the turn failed"), signed_out="unauthorized" in codes
             )
+        elif self._hook_block and not self._active:
+            event = TurnCompleted(self._thread_id, "error", self._hook_block)
         else:
             event = TurnCompleted(self._thread_id)
+        self._hook_block, self._active = "", False
         self._turn_id = None
         self._interrupting = False
         self._compacting = False
@@ -2121,6 +2141,7 @@ class CodexChatSession:
             self._final_items.clear()
             self._final_texts.clear()
             self._review = ""
+            self._hook_block, self._active = "", False
             # A resumed thread can keep its older instructions, so the note also goes with the turn.
             note = turn_input(config.command_note)
             goal = goal_command(prompt)
