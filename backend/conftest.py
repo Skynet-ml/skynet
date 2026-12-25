@@ -13,6 +13,7 @@ from core.service_gateway.agents import local_command_runner
 from core.service_gateway.agents.local_command_runner import allow_commands
 
 # pytest reads these hooks from this module.
+from pytest_auto_workers import pytest_xdist_auto_num_workers  # noqa: F401
 from required_tests import pytest_make_collect_report, pytest_runtest_makereport  # noqa: F401
 
 fast_test_setup.install()
