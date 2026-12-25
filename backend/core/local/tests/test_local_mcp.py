@@ -1613,3 +1613,19 @@ def test_an_account_server_gives_only_its_host(
     _manager(tmp_path, security).host_icon("mcp.acme.com")
 
     assert seen == [server_icons.IconSubject(url="https://mcp.acme.com")]
+
+
+def test_the_logo_search_gets_the_environment_of_the_app(
+    tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``HOME`` and ``PATH`` come from the manager, not from the process."""
+    seen: list[Any] = []
+    monkeypatch.setattr(local_mcp, "find_icon", lambda _folder, _subject, environ=None: seen.append(environ))
+    environ = {"HOME": str(tmp_path / "home"), "PATH": "/picked"}
+    manager = _manager(tmp_path, security, environ=environ)
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
+
+    manager.server_icon("docs")
+    manager.host_icon("mcp.acme.com")
+
+    assert seen == [environ, environ]

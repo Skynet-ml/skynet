@@ -27,6 +27,10 @@ Object.assign(globalThis, {
   Text: dom.window.Text,
   NodeFilter: dom.window.NodeFilter,
   DocumentFragment: dom.window.DocumentFragment,
+  customElements: dom.window.customElements,
+  HTMLStyleElement: dom.window.HTMLStyleElement,
+  ShadowRoot: dom.window.ShadowRoot,
+  SVGElement: dom.window.SVGElement,
   Event: dom.window.Event,
   MouseEvent: dom.window.MouseEvent,
   KeyboardEvent: dom.window.KeyboardEvent,
@@ -218,12 +222,15 @@ function field(id: string): HTMLElement {
   return el;
 }
 
+// antd's Modal module starts a timer of this length at each click.
+const MODAL_CLICK_MS = 100;
+
 /** Run `body` with each retry timer firing at once; return the delays it asked for. */
 async function withFastTimers(body: () => Promise<void>): Promise<number[]> {
   const delays: number[] = [];
   const realSetTimeout = globalThis.setTimeout;
   globalThis.setTimeout = ((fn: () => void, ms?: number) => {
-    if (ms) delays.push(ms);
+    if (ms && ms !== MODAL_CLICK_MS) delays.push(ms);
     return realSetTimeout(fn, 0);
   }) as typeof setTimeout;
   try {
@@ -385,7 +392,7 @@ void test("a sign-in is read every few seconds, not with the retry backoff", asy
   servers = [waiting];
   let reads = 0;
   extra = (call) => {
-    if (call.method !== "GET") return undefined;
+    if (call.method !== "GET" || call.path !== "/local/mcp/servers") return undefined;
     reads += 1;
     // The load and two polls see the sign-in; the third poll sees it end.
     return reads <= 3 ? undefined : { body: { servers: [server({ ...NOTES })] } };
@@ -477,22 +484,13 @@ void test("connect starts the sign-in, then reads the list until the sign-in end
     call.method === "POST" && call.path === "/local/mcp/servers/notes/connect"
       ? { body: { ...signIn, authorization_url: "https://auth.example.com/authorize" } }
       : undefined;
-  const delays: number[] = [];
-  const realSetTimeout = globalThis.setTimeout;
-  // Run each retry timer at once, and keep its delay.
-  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
-    if (ms) delays.push(ms);
-    return realSetTimeout(fn, 0);
-  }) as typeof setTimeout;
-  try {
+  const delays = await withFastTimers(async () => {
     await mount();
     servers = [{ ...signIn, status: "connected", tools: ["search"] }];
     await click(byLabel("Reconnect notes"));
     await React.act(flush);
     await React.act(flush);
-  } finally {
-    globalThis.setTimeout = realSetTimeout;
-  }
+  });
   assert.equal(calls.filter((c) => c.path === "/local/mcp/servers/notes/connect").length, 1);
   assert.equal(delays[0], RETRY_DELAYS_MS[0]);
   assert.match(row("notes").textContent ?? "", /Connected/);
@@ -504,19 +502,11 @@ void test("a server that does not answer retries with backoff, then stops", asyn
     call.method === "POST" && call.path === "/local/mcp/servers/files/connect"
       ? { body: server({ status: "failed", error: "mcp_connection.tools_unavailable" }) }
       : undefined;
-  const delays: number[] = [];
-  const realSetTimeout = globalThis.setTimeout;
-  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
-    if (ms) delays.push(ms);
-    return realSetTimeout(fn, 0);
-  }) as typeof setTimeout;
-  try {
+  const delays = await withFastTimers(async () => {
     await mount();
     await click(byLabel("Reconnect files"));
-    for (let i = 0; i < 20; i++) await React.act(flush);
-  } finally {
-    globalThis.setTimeout = realSetTimeout;
-  }
+    await settle();
+  });
   assert.deepEqual(delays, [...RETRY_DELAYS_MS]);
   assert.equal(
     calls.filter((c) => c.path === "/local/mcp/servers/files/connect").length,
@@ -568,7 +558,7 @@ void test("a request in flight at unmount starts no new timer", async () => {
   const held = deferred();
   let reads = 0;
   extra = (call) => {
-    if (call.method !== "GET") return undefined;
+    if (call.method !== "GET" || call.path !== "/local/mcp/servers") return undefined;
     reads += 1;
     // The first read loads the list; the second is the poll, held until after unmount.
     return reads === 2 ? { body: { servers }, wait: held.promise } : undefined;
@@ -628,7 +618,7 @@ void test("a sign-in poll changes only its own row", async () => {
   let reads = 0;
   extra = (call) => {
     if (call.method === "DELETE") return { status: 204, body: null };
-    if (call.method !== "GET") return undefined;
+    if (call.method !== "GET" || call.path !== "/local/mcp/servers") return undefined;
     reads += 1;
     // The second read is the poll; it answers with the old list after "files" is removed.
     return reads === 2
@@ -654,7 +644,7 @@ void test("a sign-in that runs at mount is followed until it ends", async () => 
   servers = [server({ ...NOTES, status: "needs_auth", tools: null, authorization_url: AUTH_URL })];
   let reads = 0;
   extra = (call) => {
-    if (call.method !== "GET") return undefined;
+    if (call.method !== "GET" || call.path !== "/local/mcp/servers") return undefined;
     reads += 1;
     return reads === 1 ? undefined : { body: { servers: [server({ ...NOTES })] } };
   };

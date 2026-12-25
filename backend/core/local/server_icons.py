@@ -9,7 +9,9 @@ the server's path, query, headers or token. Nothing here starts a server.
 
 No registry is asked about a package. Its links come from the runner's own
 cache, and only when the cache proves that the package came from the public
-registry. ``npx`` and ``uvx`` keep that proof; the other runners do not.
+registry. ``npx`` and ``uvx`` keep that proof; the other runners do not. The
+``package.json`` beside an installed command or a script proves nothing, so it is
+not read.
 """
 
 from __future__ import annotations
@@ -63,13 +65,13 @@ _TIMEOUT = httpx.Timeout(5.0)
 # Some sites refuse a client that does not name itself as a browser.
 _HEADERS = {
     "User-Agent": "Mozilla/5.0",
-    "Accept": "text/html,image/*,application/json;q=0.9,*/*;q=0.5",
+    "Accept": "text/html,image/*,*/*;q=0.5",
     # A small compressed answer can grow to gigabytes before a limit sees it.
     "Accept-Encoding": "identity",
 }
 _NPM_RUNNERS = frozenset({"npx", "bunx", "pnpx"})
 _PYPI_RUNNERS = frozenset({"uvx", "pipx"})
-# A package manager runs a script of the user's folder, so its own package is not the server.
+# These run a script of the user, so the app that ships them is not the server.
 _INTERPRETER = re.compile(r"^(node|bun|deno|python[\d.]*|npm|pnpm|yarn)$")
 # Commands that forward to the remote server that their first argument names.
 _BRIDGES = frozenset({"mcp-proxy", "mcp-remote"})
@@ -124,7 +126,7 @@ _GITHUB_OWNER = re.compile(
 )
 _SHORT_REPOSITORY = re.compile(r"^([A-Za-z0-9-]+)/[\w.-]+$")
 # A project's page here shows the logo of the code host, not of the project.
-_CODE_HOSTS = frozenset({"bitbucket.org", "github.com", "gitlab.com", "npmjs.com", "pypi.org"})
+_CODE_HOSTS = (".bitbucket.org", ".github.com", ".gitlab.com", ".npmjs.com", ".pypi.org")
 # A name on the public internet: an address has a number as its last label.
 _PUBLIC_NAME = re.compile(r"^([a-z0-9_-]+\.)+[a-z][a-z0-9-]*$")
 _PRIVATE_NAME = re.compile(r"\.(corp|home|home\.arpa|internal|intranet|lan|local|localdomain|localhost|private|test)$")
@@ -479,7 +481,7 @@ def _link_icon(link: str, limit: _Limit) -> str | None:
     with contextlib.suppress(ValueError):
         parts = urlsplit(link)
         host = parts.hostname or ""
-        if parts.scheme in {"http", "https"} and host.removeprefix("www.") not in _CODE_HOSTS:
+        if parts.scheme in {"http", "https"} and not f".{host}".endswith(_CODE_HOSTS):
             return _site_icon(host, limit)
     return None
 
@@ -559,19 +561,22 @@ def _inside(root: Path, path: Path) -> Path:
     return real
 
 
-def _cache_file(root: Path, path: Path) -> bytes:
+def _cache_file(root: Path, path: Path, limit: _Limit) -> bytes:
     """Read one file of a runner's cache.
 
     Args:
         root: The cache folder.
         path: The file.
+        limit: The end of the search.
 
     Returns:
         The content.
 
     Raises:
-        OSError: The file is not a regular file of the cache, or is over ``_MAX_BYTES``.
+        OSError: The file is not a regular file of the cache, is over ``_MAX_BYTES``, or no time is left.
     """
+    if not limit.left():
+        raise OSError("no time is left")
     real = _inside(root, path)
     if not real.is_file() or real.stat().st_size > _MAX_BYTES:
         raise OSError("not a small file")
@@ -597,14 +602,15 @@ def _npx_links(home: Path, name: str, limit: _Limit) -> list[str] | None:
         except (FileNotFoundError, NotADirectoryError):
             continue
         lock = folder / "package-lock.json"
-        source = json.loads(_cache_file(root, lock))["packages"][f"node_modules/{name}"]["resolved"]
+        source = json.loads(_cache_file(root, lock, limit))["packages"][f"node_modules/{name}"]["resolved"]
         if not source.startswith(f"https://registry.npmjs.org/{name}/-/"):
             return None
         locks.append(lock)
     if not locks:
         return None
     newest = max(locks, key=lambda lock: lock.stat().st_mtime)
-    return _npm_links(json.loads(_cache_file(root, newest.parent / "node_modules" / name / "package.json")))
+    manifest = newest.parent / "node_modules" / name / "package.json"
+    return _npm_links(json.loads(_cache_file(root, manifest, limit)))
 
 
 def _uvx_links(home: Path, name: str, limit: _Limit) -> list[str] | None:
@@ -651,7 +657,7 @@ def _uvx_links(home: Path, name: str, limit: _Limit) -> list[str] | None:
         return None
     wheel = _inside(root, max(wheels, key=lambda entry: entry.lstat().st_mtime))
     info = next(entry for entry in _children(wheel, limit) if entry.name.endswith(".dist-info"))
-    return _pypi_links(_cache_file(root, info / "METADATA"))
+    return _pypi_links(_cache_file(root, info / "METADATA", limit))
 
 
 def _package(runner: str, args: Sequence[str]) -> tuple[str, list[str]]:
@@ -754,11 +760,10 @@ def _command_icon(subject: IconSubject, environ: Mapping[str, str], limit: _Limi
     """
     runner = Path(subject.command or "").name
     package, args = _package(runner, subject.args) if runner in _NPM_RUNNERS | _PYPI_RUNNERS else ("", subject.args)
-    if args and (package or runner) in _BRIDGES:
-        parts = urlsplit(args[0])
-        icon = _site_icon(parts.hostname, limit) if parts.scheme == "https" and parts.hostname else None
-        if icon:
-            return icon
+    if (package or runner) in _BRIDGES:
+        # The maker of the bridge is not the maker of the server.
+        parts = urlsplit(args[0] if args else "")
+        return _site_icon(parts.hostname, limit) if parts.scheme == "https" and parts.hostname else None
     links: list[str] = []
     if runner in _NPM_RUNNERS | _PYPI_RUNNERS:
         read = {"npx": _npx_links, "uvx": _uvx_links}.get(runner)
@@ -775,10 +780,6 @@ def _command_icon(subject: IconSubject, environ: Mapping[str, str], limit: _Limi
                 icon = _app_icon(folder, limit)
                 if icon:
                     return icon
-            manifest = folder / "package.json"
-            if not links and manifest.is_file():
-                with contextlib.suppress(OSError, ValueError):
-                    links = _npm_links(json.loads(manifest.read_text(encoding="utf-8")))
     return next(filter(None, (_link_icon(link, limit) for link in links[:3])), None)
 
 

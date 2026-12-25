@@ -93,6 +93,18 @@ def test_routes_are_404_when_local_mode_is_off(
     assert client.request(method, path, json={}).status_code == 404
 
 
+@pytest.mark.parametrize(("method", "path"), _PATHS)
+def test_routes_are_401_without_a_login(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, method: str, path: str
+) -> None:
+    """Local mode does not open the routes to each page or program of the Mac."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    assert isinstance(client.app, FastAPI)
+    client.app.dependency_overrides.clear()
+
+    assert client.request(method, path, json={}).status_code == 401
+
+
 def test_add_edit_connect_disable_and_remove_a_stdio_server(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

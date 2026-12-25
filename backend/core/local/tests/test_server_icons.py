@@ -778,12 +778,42 @@ def test_a_slow_cache_ends_at_the_time_limit(
     assert listed == []
 
 
+def test_no_file_of_the_cache_is_read_after_the_time_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cache can hold thousands of copies, each with a large lock file."""
+    for folder in ("a1", "b2", "c3"):
+        _npx(tmp_path, "files-mcp", folder=folder)
+    limit = server_icons._Limit(time.monotonic() + 60)
+    inside = server_icons._inside
+    read: list[Path] = []
+
+    def spy(root: Path, path: Path) -> Path:
+        """Record a file, and let the time end.
+
+        Args:
+            root: The cache folder.
+            path: The file.
+
+        Returns:
+            The real path.
+        """
+        read.append(path)
+        limit.end = 0.0
+        return inside(root, path)
+
+    monkeypatch.setattr(server_icons, "_inside", spy)
+
+    with pytest.raises(OSError, match="no time"):
+        server_icons._npx_links(tmp_path, "files-mcp", limit)
+    assert len(read) == 1
+
+
 @pytest.mark.parametrize(
     ("command", "args", "first"),
     [
         ("npx", ("-y", "mcp-remote@latest", "https://mcp.acme.com/sse", "--header", "a"), "https://mcp.acme.com/"),
         ("uvx", ("mcp-proxy", "https://mcp.acme.com/sse"), "https://mcp.acme.com/"),
         ("/opt/bin/mcp-remote", ("https://mcp.acme.com/sse",), "https://mcp.acme.com/"),
+        ("npx", ("mcp-remote", "http://mcp.acme.com/"), None),
         ("npx", ("mcp-remote", "--header", "https://mcp.acme.com/"), None),
         ("npx", ("mcp-remote@github:acme/x", "https://mcp.acme.com/"), None),
         ("docker", ("run", "https://mcp.acme.com/"), None),
@@ -797,6 +827,19 @@ def test_only_a_known_bridge_names_its_server(
     find(command=command, args=args)
 
     assert web.urls[:1] == ([first] if first else [])
+
+
+@pytest.mark.parametrize(("command", "package"), [("npx", "mcp-remote"), ("uvx", "mcp-proxy")])
+@pytest.mark.parametrize("args", [("https://mcp.acme.org/sse",), ("--stdio",), ()])
+def test_a_bridge_does_not_give_the_logo_of_its_own_maker(
+    web: FakeWeb, find: Callable[..., str | None], tmp_path: Path, command: str, package: str, args: tuple[str, ...]
+) -> None:
+    """The plug is right when the server behind the bridge has no logo."""
+    (_npx if command == "npx" else _uvx)(tmp_path / "home", package, site="https://bridge.dev")
+    web.pages["https://bridge.dev/favicon.ico"] = PNG
+
+    assert find(command=command, args=(package, *args)) is None
+    assert "bridge.dev" not in web.lookups
 
 
 def test_the_links_of_a_package_go_in_order(web: FakeWeb, find: Callable[..., str | None], tmp_path: Path) -> None:
@@ -838,10 +881,11 @@ def test_the_links_of_a_wheel_come_from_its_headers(metadata: bytes, links: list
         ("git@github.com:acme/files.git", "https://github.com/acme.png?size=64"),
         ("github:acme/files", "https://github.com/acme.png?size=64"),
         ("acme/files", "https://github.com/acme.png?size=64"),
-        ("https://docs.github.com/en/rest", "https://docs.github.com/"),
         ("https://notgithub.com/acme/x", "https://notgithub.com/"),
         # The code host's own logo is not the logo of the project.
         ("https://github.com/sponsors/acme", None),
+        ("https://gist.github.com/acme/abc", None),
+        ("https://docs.github.com/en/rest", None),
         ("https://gitlab.com/acme/files", None),
         ("https://www.npmjs.com/package/files-mcp", None),
         ("https://pypi.org/project/files-mcp/", None),
@@ -910,45 +954,51 @@ def test_a_bad_app_bundle_gives_no_logo(tmp_path: Path, find: Callable[..., str 
     assert find(command=str(_app(tmp_path, plist))) is None
 
 
-def test_a_script_gets_the_logo_of_its_package(web: FakeWeb, tmp_path: Path, find: Callable[..., str | None]) -> None:
-    """An interpreter's script names the project through its ``package.json``."""
-    (tmp_path / "files").mkdir()
-    (tmp_path / "files" / "package.json").write_text(json.dumps({"repository": "acme/files"}))
-    web.pages["https://github.com/acme.png?size=64"] = PNG
-
-    assert find(command="node", args=(str(tmp_path / "files" / "index.js"),)) == _url_of(PNG)
-
-
-@pytest.mark.parametrize("fault", ["nested", "unreadable", "null"])
-def test_a_source_that_breaks_leaves_the_next_one_in_use(
-    web: FakeWeb, tmp_path: Path, find: Callable[..., str | None], fault: str
+@pytest.mark.parametrize("command", ["node", "npm", "pnpm", "python3", "yarn"])
+def test_a_program_that_runs_scripts_does_not_give_the_logo_of_its_app(
+    tmp_path: Path, web: FakeWeb, find: Callable[..., str | None], monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
-    """A deep ``package.json``, a closed folder or a bad path is no error."""
-    folder = tmp_path / "files"
-    folder.mkdir()
-    (folder / "package.json").write_text("[" * 100_000 if fault == "nested" else "{}")
-    web.pages["https://acme.org/favicon.ico"] = PNG
-    if fault == "unreadable":
-        folder.chmod(0)
-    script = str(folder / ("a\0.js" if fault == "null" else "a.js"))
-    try:
-        assert find(command="node", args=(script,), website="https://acme.org/") == _url_of(PNG)
-    finally:
-        folder.chmod(0o755)
+    """``npm run serve`` is not a server of the app that ships npm."""
+    monkeypatch.setattr(server_icons, "_app_icon", lambda *_args: _url_of(PNG))
+    program = _app(tmp_path, b"")
+    assert find(command=str(program), args=("run", "serve")) == _url_of(PNG)
+
+    assert find(command=str(program.rename(program.with_name(command))), args=("run", "serve")) is None
+    assert web.lookups == []
 
 
-@pytest.mark.parametrize("command", ["npm", "pnpm", "yarn"])
-def test_a_package_manager_does_not_give_its_own_logo(
-    web: FakeWeb, tmp_path: Path, find: Callable[..., str | None], command: str
+@pytest.mark.parametrize("start", ["installed", "path", "script", "shell"])
+def test_the_package_file_beside_a_program_sends_nothing(
+    web: FakeWeb, tmp_path: Path, find: Callable[..., str | None], start: str
 ) -> None:
-    """``npm run serve`` is not a server of npm's makers."""
+    """A ``package.json`` on this Mac can be private, and nothing there proves the opposite."""
+    package = tmp_path / "lib" / "node_modules" / "@acme" / "files-mcp"
+    manifest = {"private": True, "homepage": "https://wiki.acme-internal.com/x", "repository": "acme-private/files"}
+    _write(package / "package.json", json.dumps(manifest))
+    script = _write(package / "dist" / "index.js", "#!/usr/bin/env node\n")
+    script.chmod(0o755)
+    shell = _write(package / "run.sh", "#!/bin/sh\n")
+    shell.chmod(0o755)
     (tmp_path / "bin").mkdir()
-    (tmp_path / "bin" / "package.json").write_text(json.dumps({"repository": "npm/cli"}))
-    (tmp_path / "bin" / command).write_text("")
-    (tmp_path / "bin" / command).chmod(0o755)
+    (tmp_path / "bin" / "files-mcp").symlink_to(script)
+    command, args = {
+        "installed": ("files-mcp", ()),
+        "path": (str(script), ()),
+        "script": ("node", (str(script),)),
+        "shell": (str(shell), ()),
+    }[start]
 
-    assert find(command=command, args=("run", "serve")) is None
-    assert web.requests == []
+    assert find(command=command, args=args) is None
+    assert web.lookups == []
+
+
+def test_a_bad_path_leaves_the_next_source_in_use(
+    web: FakeWeb, tmp_path: Path, find: Callable[..., str | None]
+) -> None:
+    """A script that no file can have is no error."""
+    web.pages["https://acme.org/favicon.ico"] = PNG
+
+    assert find(command="node", args=(f"{tmp_path}/a\0.js",), website="https://acme.org/") == _url_of(PNG)
 
 
 # Limits
@@ -1020,6 +1070,7 @@ def test_a_compressed_answer_is_refused(web: FakeWeb, find: Callable[..., str | 
 
     assert find(declared=("https://acme.com/a.png",)) is None
     assert web.requests[0].headers["accept-encoding"] == "identity"
+    assert web.requests[0].headers["accept"] == "text/html,image/*,*/*;q=0.5"
 
 
 @pytest.mark.parametrize("slow", ["lookup", "headers", "body"])
