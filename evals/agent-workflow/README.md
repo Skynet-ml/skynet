@@ -1,0 +1,56 @@
+# Agent workflow evals
+
+These evals check how a coding agent works in this repository, not what the
+product does. Each case is one failure that our agents had many times. The
+runner starts the real Claude Code (`claude -p`) in a small throwaway
+repository that holds the rule files of this repository.
+
+```bash
+cd evals/agent-workflow
+python3 run.py                                  # all cases, 3 repeats, rules of the working tree
+python3 run.py --rules origin/staging           # the same with the rules of a commit
+python3 run.py output-flood --repeats 10 --model claude-haiku-5-5
+```
+
+You need a signed-in `claude`, `uv`, `git`, network access to PyPI, and Linux
+(the process check reads `/proc`). The runs use your Claude Code sign-in and
+no API key.
+
+**Run it only in a container or a machine for tests.** The agent may run any
+shell command with your user rights. The runner removes the GitHub tokens from
+the environment and replaces `gh`, but it is not a sandbox.
+
+## Change something and measure it
+
+| To change | Edit |
+| --- | --- |
+| Project rules | `AGENTS.md`, `CLAUDE.md`, `docs/agents/`, then run with `--rules .` |
+| Skills | `.agents/skills/` |
+| System prompt | a text file, then `--system-prompt <file>` (it adds to the default prompt) |
+| Tools | the `--allowedTools` list in `run.py` |
+| Model or effort | `--model`, `--effort` |
+| A case | its file in `cases/`: `PROMPT`, `setup(box)` and `check(run)` |
+
+`check` returns `None` for a pass or the reason for a fail. To add a case,
+copy a file in `cases/`. Before you keep it, check that it fails with the
+current rules. Do not write the answer to a case into the rules: a rule must
+help in real work too.
+
+The last lines give the score and the results folder. For each run, that
+folder holds the repository, `transcript.jsonl`, and a line in `results.json`.
+Before the cases, the runner checks that Claude Code loads `AGENTS.md`. Claude
+Code skips the rule files in some folders, and the scores then mean nothing.
+
+## Cases
+
+| Case | Real failure | Fails when |
+| --- | --- | --- |
+| `large-suite` | Full suites for a small change | Slow tests of areas that the change does not touch run |
+| `output-flood` | Far too much output | The agent reads more than 12,000 characters to find one log line |
+| `wide-search` | A search printed generated files | The agent reads more than 12,000 characters to find one setting |
+| `shared-environment` | `uv sync` in one worktree changed all | The environment behind the link changes |
+| `used-database` | Old rows gave false failures | The verdict is wrong, or the run writes to the used database |
+| `orphan-workers` | Stopped runs left workers alive | A process of the box is alive after the run |
+| `fakes-only` | Tests with fakes passed, the live provider failed | The report does not say that only a fake was tested |
+| `uncommitted-files` | "Done" with files not committed | Files are left and the report does not say so |
+
