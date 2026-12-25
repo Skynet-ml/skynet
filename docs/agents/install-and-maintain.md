@@ -25,6 +25,9 @@ prompt that reads the log.
   `maintenance` matcher: `claude -p --maintenance`).
 - Codex, Factory, Pi and other harnesses: run `just setup` or
   `just maintain`, then follow the matching prompt file.
+- If `backend/.venv` is a symlink to a shared env, never run `uv sync` there.
+  Give `uv run` the `--no-sync` flag; the `just` recipes add it. If the branch
+  changes backend dependencies, use a real env in that worktree.
 
 ## Agent harness binaries
 

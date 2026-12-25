@@ -89,7 +89,12 @@ for key in NEXT_PUBLIC_API_URL AUTH_SECRET BACKEND_AUTH_SECRET; do
 done
 
 # --- Dependencies ------------------------------------------------------------
-timed "uv sync" bash -c "cd backend && uv sync --extra dev --frozen"
+# A sync through a link changes the shared env of every other worktree.
+if [ -L backend/.venv ]; then
+  record FAIL "uv sync" "backend/.venv is a symlink; remove it and run again"
+else
+  timed "uv sync" bash -c "cd backend && uv sync --extra dev --frozen"
+fi
 
 # npm ci deletes node_modules first, so skip it when the install already
 # matches the lockfile. Turbopack needs a real node_modules dir, not a symlink.
@@ -125,7 +130,7 @@ if [ "$db_state" != set ]; then
 elif [ "$pg_up" -eq 0 ]; then
   record SKIP migrations "Postgres not reachable"
 else
-  timed migrations bash -c "cd backend && uv run --frozen --env-file .env alembic upgrade head"
+  timed migrations bash -c "cd backend && uv run --no-sync --env-file .env alembic upgrade head"
 fi
 
 # --- i18n --------------------------------------------------------------------
