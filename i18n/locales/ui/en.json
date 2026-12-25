@@ -5335,6 +5335,7 @@
   "agent.workspace.environment.network_none_hint": "The sandbox cannot reach any host.",
   "agent.workspace.environment.network_limited_hint": "The sandbox reaches only the hosts you allow, and only with HTTPS. In a Docker build, apt needs https sources and CA certificates in the base image. Or choose Full.",
   "agent.workspace.environment.network_full_hint": "The sandbox reaches every public host. Private addresses stay blocked.",
+  "agent.workspace.environment.network_restart_hint": "If you remove access, open sandboxes restart and the programs that run in them stop.",
   "agent.workspace.environment.packages": "Allow package managers",
   "agent.workspace.environment.packages_hint": "Adds package and container registries, GitHub and cloud SDK hosts.",
   "agent.workspace.environment.hosts": "Allowed hosts",
@@ -5365,5 +5366,6 @@
   "agent.start_steps.agent": "Start the agent",
   "agent.start_steps.skipped": "Skipped",
   "agent.start_steps.failed": "Failed",
-  "agent.start_steps.traffic": "The sandbox stopped: it used the 2 GB of network traffic that was reserved for it. Send a message to continue from the saved files."
+  "agent.start_steps.traffic": "The sandbox stopped: it used the 2 GB of network traffic that was reserved for it. Send a message to continue from the saved files.",
+  "agent.start_steps.traffic_unknown": "The sandbox stopped: Skynet could not measure its network traffic. Send a message to continue from the saved files."
 }

@@ -5335,6 +5335,7 @@
   "agent.workspace.environment.network_none_hint": "Le bac à sable ne peut joindre aucun hôte.",
   "agent.workspace.environment.network_limited_hint": "Le bac à sable ne joint que les hôtes que vous autorisez, et uniquement en HTTPS. Dans un build Docker, apt a besoin de sources https et de certificats CA dans l’image de base. Sinon, choisissez Complet.",
   "agent.workspace.environment.network_full_hint": "Le bac à sable joint tous les hôtes publics. Les adresses privées restent bloquées.",
+  "agent.workspace.environment.network_restart_hint": "Si vous retirez un accès, les bacs à sable ouverts redémarrent et les programmes qui s’y exécutent s’arrêtent.",
   "agent.workspace.environment.packages": "Autoriser les gestionnaires de paquets",
   "agent.workspace.environment.packages_hint": "Ajoute les registres de paquets et de conteneurs, GitHub et les hôtes des SDK cloud.",
   "agent.workspace.environment.hosts": "Hôtes autorisés",
@@ -5365,5 +5366,6 @@
   "agent.start_steps.agent": "Démarrer l'agent",
   "agent.start_steps.skipped": "Ignoré",
   "agent.start_steps.failed": "Échec",
-  "agent.start_steps.traffic": "Le bac à sable s’est arrêté : il a utilisé les 2 Go de trafic réseau qui lui étaient réservés. Envoyez un message pour continuer à partir des fichiers enregistrés."
+  "agent.start_steps.traffic": "Le bac à sable s’est arrêté : il a utilisé les 2 Go de trafic réseau qui lui étaient réservés. Envoyez un message pour continuer à partir des fichiers enregistrés.",
+  "agent.start_steps.traffic_unknown": "Le bac à sable s’est arrêté : Skynet n’a pas pu mesurer son trafic réseau. Envoyez un message pour continuer à partir des fichiers enregistrés."
 }

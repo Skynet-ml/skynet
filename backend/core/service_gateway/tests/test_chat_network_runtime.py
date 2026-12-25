@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from collections.abc import Callable
 from dataclasses import replace
@@ -12,6 +13,7 @@ from typing import Any, cast
 
 import pytest
 
+from core.billing.vercel_usage import SANDBOX_NETWORK_BYTES_CAP
 from core.sandbox.environment import ExecResult, NetworkPolicy
 from core.service_gateway.agents import attachment_sandbox
 from core.service_gateway.agents.attachment_sandbox import CUT_TRIES, SandboxCommandRunner
@@ -20,6 +22,7 @@ from core.service_gateway.agents.chat_box_hold import HOLD_SECONDS
 from core.service_gateway.agents.chat_environment import environment_of_chat
 from core.service_gateway.agents.chat_environment_setup import _SCRIPT_PATH
 from core.service_gateway.agents.chat_network import BLOCKED_SUBNETS, PACKAGE_MANAGER_HOSTS, NetworkSecret
+from core.service_gateway.agents.chat_workspace import WorkspaceError
 from core.service_gateway.agents.local_command_runner import CommandSession
 from core.service_gateway.tests.chat_repo_rig import RepoChat
 from core.service_gateway.tests.chat_shell_box import box_cents, fund, open_holds
@@ -35,6 +38,36 @@ LEVELS = [
     ("full", False, NetworkPolicy(disabled=False)),
     ("a level of a newer server", True, CLOSED),
 ]
+
+
+def start_long(rig: Rig, runner: SandboxCommandRunner) -> int:
+    """Start a command that runs until :func:`end_long`.
+
+    Args:
+        rig: The rig.
+        runner: The runner.
+
+    Returns:
+        Its session id.
+    """
+    rig.boxes[-1].hangs = "long-command"
+    text = str(runner.exec_command("true long-command", yield_time_ms=250))
+    found = re.search(r"session[^0-9]*(\d+)", text)
+    assert found, text
+    return int(found[1])
+
+
+def end_long(rig: Rig, runner: SandboxCommandRunner, session: int) -> None:
+    """Let the long command end.
+
+    Args:
+        rig: The rig.
+        runner: The runner.
+        session: The command's session.
+    """
+    for box in rig.boxes:
+        box.hangs = ""
+    runner.write_stdin(session, yield_time_ms=5000)
 
 
 def level_rig(tmp_path: Path, level: str, packages: bool, script: str = "") -> Rig:
@@ -141,17 +174,145 @@ def test_a_replaced_box_of_a_repository_chat_uses_the_level(
 
 @pytest.mark.parametrize(("level", "packages", "policy"), LEVELS)
 def test_an_open_box_follows_the_level(tmp_path: Path, level: str, packages: bool, policy: NetworkPolicy) -> None:
-    """A saved change reaches the open box before its next command, with no new sandbox."""
-    start = "none" if level == "full" else "full"
-    rig = level_rig(tmp_path, start, False)
+    """A change that only adds access reaches the open box before its next command, with no new sandbox."""
+    rig = level_rig(tmp_path, "none", False)
     runner = rig.runner()
     run(runner, "true")
 
     rig.edit(network_level=level, allow_package_managers=packages)
-    run(runner, "true")
+    text = run(runner, "true")
 
     assert len(rig.boxes) == 1
-    assert rig.boxes[0].policies == [policy]
+    assert rig.boxes[0].network_policy == policy
+    assert "restarted the sandbox" not in text
+    runner.close()
+
+
+@pytest.mark.parametrize(("level", "packages", "policy"), [case for case in LEVELS if case[0] != "full"])
+def test_a_stricter_level_ends_the_open_connections(
+    tmp_path: Path, level: str, packages: bool, policy: NetworkPolicy
+) -> None:
+    """The firewall checks only new connections, so the old box ends before the next command (NW-l-1)."""
+    rig = level_rig(tmp_path, "full", False)
+    runner = rig.runner()
+    run(runner, "true")
+    assert rig.boxes[0].connect("evil.example.net")
+
+    rig.edit(network_level=level, allow_package_managers=packages)
+    text = run(runner, "echo ran")
+
+    assert rig.boxes[0].connections == []
+    assert len(rig.boxes) == 2
+    assert rig.options[1]["network"] == policy
+    assert not rig.boxes[1].connect("evil.example.net")
+    assert "restarted the sandbox" in text
+    assert "ran" in text
+    assert "restarted the sandbox" not in run(runner, "true")
+    runner.close()
+    assert open_holds(rig.engine) == 0
+
+
+def test_a_removed_host_ends_its_open_connection(tmp_path: Path) -> None:
+    """One host less is a stricter network too, and a host that the user adds back does not save the old box."""
+    rig = level_rig(tmp_path, "limited", False)
+    runner = rig.runner()
+    run(runner, "true")
+    assert rig.boxes[0].connect("api.example.com")
+    session = start_long(rig, runner)
+
+    rig.edit(allowed_hosts=["*.example.org"])
+    runner._on_timer()
+    rig.edit(allowed_hosts=HOSTS)
+    runner._on_timer()
+    assert not rig.boxes[0].stopped
+    end_long(rig, runner, session)
+    runner._on_timer()
+
+    assert rig.boxes[0].connections == []
+    run(runner, "true")
+    assert len(rig.boxes) == 2
+    runner.close()
+
+
+def test_a_restart_keeps_the_files_of_a_repository_chat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The new box starts from the image of the old one, and the agent reads that background programs stopped."""
+    chat = RepoChat(tmp_path, monkeypatch)
+    (tmp_path / "rig").mkdir()
+    rig = level_rig(tmp_path / "rig", "full", False)
+    chat.runner = chat.open_runner(environment=ChatBoxEnvironment(rig.setup()))
+    chat.select("dev")
+    chat.run("echo one > repo/new.txt; echo tool > outside.txt")
+    assert chat.boxes[0].connect("evil.example.net")
+
+    rig.edit(network_level="none")
+    text = chat.run("cat repo/new.txt outside.txt")
+
+    assert chat.boxes[0].connections == []
+    assert "The files were saved first" in text
+    assert "background stopped" in text
+    assert "one" in text
+    assert "tool" in text
+    assert len(chat.boxes) == 2
+    assert chat.box_options[1]["network"] == CLOSED
+
+
+def test_a_restart_with_no_save_still_ends_the_box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The old access never goes on, also when the files cannot be saved, and the agent reads what is lost."""
+    chat = RepoChat(tmp_path, monkeypatch)
+    (tmp_path / "rig").mkdir()
+    rig = level_rig(tmp_path / "rig", "full", False)
+    chat.runner = chat.open_runner(environment=ChatBoxEnvironment(rig.setup()))
+    chat.select("dev")
+    chat.run("echo one > repo/new.txt")
+    assert chat.boxes[0].connect("evil.example.net")
+    (chat.boxes[0].root / "repo/late.txt").write_text("late\n")
+    chat.objects.down = True
+
+    rig.edit(network_level="none")
+    chat.runner._on_timer()
+    chat.objects.down = False
+
+    assert chat.boxes[0].connections == []
+    text = chat.run("cat repo/new.txt; ls repo")
+    assert "could not be saved" in text
+    assert "restarted the sandbox" in text
+    assert "one" in text
+    assert "late.txt" not in text
+
+
+def test_a_box_that_does_not_stop_is_halted(tmp_path: Path) -> None:
+    """One refused stop does not leave a box with the old access."""
+    rig = level_rig(tmp_path, "full", False)
+    runner = rig.runner()
+    run(runner, "true")
+    box = rig.boxes[0]
+    box.connect("evil.example.net")
+    box.stop_failures = 1
+
+    rig.edit(network_level="none")
+    run(runner, "true")
+
+    assert box.connections == []
+    assert box.halts == 1
+    assert len(rig.boxes) == 2
+    runner.close()
+
+
+def test_a_restart_gives_no_second_reserve(tmp_path: Path) -> None:
+    """The traffic of the replaced box counts for the next one, so many changes cannot spend many reserves."""
+    rig = level_rig(tmp_path, "full", False)
+    runner = rig.runner()
+    run(runner, "true")
+    rig.boxes[0].transferred = SANDBOX_NETWORK_BYTES_CAP - 10
+    rig.edit(network_level="limited")
+    run(runner, "true")
+    assert not rig.boxes[1].stopped
+
+    rig.boxes[1].transferred = 10
+    runner._on_timer()
+
+    assert rig.boxes[1].stopped
+    assert "2 GB of network traffic" in run(runner, "true")
     runner.close()
 
 
@@ -171,23 +332,64 @@ def test_limited_with_package_managers_names_them_once(tmp_path: Path) -> None:
 
 
 def test_a_change_reaches_an_open_box_while_a_command_runs(tmp_path: Path) -> None:
-    """The timer of the box looks often enough, so a long command does not keep the old rules."""
+    """The new rules go out at once, no other command starts, and the box restarts when the command ends."""
     rig = level_rig(tmp_path, "full", False)
     runner = rig.runner()
     run(runner, "true")
     assert runner._timer is not None
     assert runner._timer.interval <= 60
+    assert rig.boxes[0].connect("evil.example.net")
+    session = start_long(rig, runner)
 
     rig.edit(network_level="none")
     runner._on_timer()
 
     assert rig.boxes[0].network_policy == CLOSED
+    assert not rig.boxes[0].stopped
+    text = run(runner, "echo second > proof")
+    assert "restarts when the command that runs now ends" in text
+    assert not (rig.boxes[0].root / "proof").exists()
+
+    end_long(rig, runner, session)
+    runner._on_timer()
+    assert rig.boxes[0].connections == []
+    assert "restarted the sandbox" in run(runner, "true")
+    assert len(rig.boxes) == 2
     runner.close()
 
 
 def test_a_change_reaches_a_running_setup(tmp_path: Path) -> None:
-    """The setup's box takes a lower level while its script runs."""
+    """A lower level ends the setup's box, because its script can keep a connection, and says why."""
     rig = level_rig(tmp_path, "full", False, script="echo made > tool.txt")
+
+    def clock() -> float:
+        """Move the time by more than one sign step for each look, and let the script end after the change.
+
+        Returns:
+            The seconds.
+        """
+        rig.seconds += 31
+        return rig.seconds
+
+    def edit() -> None:
+        """Hold the script, and save the lower level."""
+        rig.boxes[0].hangs = _SCRIPT_PATH
+        rig.boxes[0].connect("evil.example.net")
+        rig.edit(network_level="none")
+
+    hook(rig, on_start=edit)
+    with pytest.raises(WorkspaceError, match="got stricter while its setup script ran"):
+        rig.setup(clock=clock, lifetime=36_000).prepare()
+
+    assert rig.boxes[0].connections == []
+    assert rig.boxes[0].halts == 1
+    assert rig.row().saved_copy is None
+    assert open_holds(rig.engine) == 0
+
+
+def test_an_added_level_reaches_a_running_setup(tmp_path: Path) -> None:
+    """More access needs no new run of the script."""
+    rig = level_rig(tmp_path, "none", False, script="echo made > tool.txt")
 
     def clock() -> float:
         """Move the time by more than one sign step for each look, and let the script end after the change.
@@ -201,14 +403,14 @@ def test_a_change_reaches_a_running_setup(tmp_path: Path) -> None:
         return rig.seconds
 
     def edit() -> None:
-        """Hold the script, and save the lower level."""
+        """Hold the script, and save the higher level."""
         rig.boxes[0].hangs = _SCRIPT_PATH
-        rig.edit(network_level="none")
+        rig.edit(network_level="full")
 
     hook(rig, on_start=edit)
     rig.setup(clock=clock, lifetime=36_000).prepare()
 
-    assert rig.boxes[0].policies == [CLOSED]
+    assert rig.boxes[0].policies == [NetworkPolicy(disabled=False)]
 
 
 def test_a_secret_goes_to_the_firewall_only(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -253,7 +455,7 @@ def secret_runner(rig: Rig, secrets: Callable[[], tuple[NetworkSecret, ...]]) ->
 
 
 def test_a_removed_secret_leaves_the_open_box(tmp_path: Path) -> None:
-    """The firewall drops the header, and the old value stays hidden in later output."""
+    """The next box has no header, and the old value stays hidden in later output."""
     rig = level_rig(tmp_path, "limited", False)
     secrets: list[NetworkSecret] = [SECRET]
     runner = secret_runner(rig, lambda: tuple(secrets))
@@ -262,7 +464,8 @@ def test_a_removed_secret_leaves_the_open_box(tmp_path: Path) -> None:
     secrets.clear()
     text = run(runner, "printf 'tok-%s' 1234567890")
 
-    assert not cast(NetworkPolicy, rig.boxes[0].network_policy).inject_headers
+    assert rig.boxes[0].stopped
+    assert not cast(NetworkPolicy, rig.boxes[1].network_policy).inject_headers
     assert "tok-1234567890" not in text
     runner.close()
 
@@ -286,8 +489,8 @@ def test_a_value_in_parts_is_hidden(parts: list[str]) -> None:
 
 
 def test_a_change_that_fails_turns_the_network_off(tmp_path: Path) -> None:
-    """Old rules can allow a host that the user removed, so they never stay."""
-    rig = level_rig(tmp_path, "full", False)
+    """Nobody knows which rules the box has after a failure, so its network goes off until they are sent again."""
+    rig = level_rig(tmp_path, "none", False)
     runner = rig.runner()
     run(runner, "true")
     rig.boxes[0].policy_failures = 1
@@ -304,17 +507,20 @@ def test_a_change_that_fails_turns_the_network_off(tmp_path: Path) -> None:
 
 
 def test_a_box_that_never_takes_its_rules_closes(tmp_path: Path) -> None:
-    """No command runs with old rules, and after some tries the next command gets a new box."""
+    """No command runs with old rules, and the box is stopped until the provider confirms."""
     rig = level_rig(tmp_path, "full", False)
     runner = rig.runner()
     run(runner, "true")
+    session = start_long(rig, runner)
     box = rig.boxes[0]
     box.policy_failures = box.cut_failures = 99
     rig.edit(network_level="none")
 
-    for _ in range(CUT_TRIES):
-        text = run(runner, "echo ran > proof")
-        assert "did not run" in text
+    for _ in range(CUT_TRIES - 1):
+        runner._on_timer()
+        assert "did not run" in run(runner, "echo ran > proof")
+    runner._on_timer()
+    end_long(rig, runner, session)
 
     assert not (box.root / "proof").exists()
     assert "mine" in run(runner, "echo mine")

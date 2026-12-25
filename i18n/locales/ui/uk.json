@@ -5335,6 +5335,7 @@
   "agent.workspace.environment.network_none_hint": "Пісочниця не може підключитися до жодного хоста.",
   "agent.workspace.environment.network_limited_hint": "Пісочниця підключається лише до дозволених вами хостів і лише через HTTPS. Під час збирання Docker для apt потрібні джерела https і сертифікати CA в базовому образі. Або виберіть «Повний».",
   "agent.workspace.environment.network_full_hint": "Пісочниця підключається до будь-якого публічного хоста. Приватні адреси залишаються заблокованими.",
+  "agent.workspace.environment.network_restart_hint": "Якщо прибрати доступ, відкриті пісочниці перезапустяться, а програми, що в них працюють, зупиняться.",
   "agent.workspace.environment.packages": "Дозволити менеджери пакетів",
   "agent.workspace.environment.packages_hint": "Додає реєстри пакетів і контейнерів, GitHub та хости хмарних SDK.",
   "agent.workspace.environment.hosts": "Дозволені хости",
@@ -5365,5 +5366,6 @@
   "agent.start_steps.agent": "Запустити агента",
   "agent.start_steps.skipped": "Пропущено",
   "agent.start_steps.failed": "Помилка",
-  "agent.start_steps.traffic": "Пісочницю зупинено: вона використала 2 ГБ мережевого трафіку, зарезервовані для неї. Надішліть повідомлення, щоб продовжити зі збережених файлів."
+  "agent.start_steps.traffic": "Пісочницю зупинено: вона використала 2 ГБ мережевого трафіку, зарезервовані для неї. Надішліть повідомлення, щоб продовжити зі збережених файлів.",
+  "agent.start_steps.traffic_unknown": "Пісочницю зупинено: Skynet не вдалося виміряти її мережевий трафік. Надішліть повідомлення, щоб продовжити зі збережених файлів."
 }

@@ -5335,6 +5335,7 @@
   "agent.workspace.environment.network_none_hint": "لا يمكن للبيئة المعزولة الوصول إلى أي مضيف.",
   "agent.workspace.environment.network_limited_hint": "تصل البيئة المعزولة فقط إلى المضيفين الذين تسمح بهم، وعبر HTTPS فقط. عند بناء Docker يحتاج apt إلى مصادر https وشهادات CA في الصورة الأساسية. أو اختر الوصول الكامل.",
   "agent.workspace.environment.network_full_hint": "تصل البيئة المعزولة إلى كل مضيف عام. تبقى العناوين الخاصة محظورة.",
+  "agent.workspace.environment.network_restart_hint": "إذا أزلت إمكانية وصول، يُعاد تشغيل البيئات المعزولة المفتوحة وتتوقف البرامج التي تعمل فيها.",
   "agent.workspace.environment.packages": "السماح بمديري الحزم",
   "agent.workspace.environment.packages_hint": "يضيف سجلات الحزم والحاويات وGitHub ومضيفي حزم SDK السحابية.",
   "agent.workspace.environment.hosts": "المضيفون المسموح بهم",
@@ -5365,5 +5366,6 @@
   "agent.start_steps.agent": "بدء الوكيل",
   "agent.start_steps.skipped": "تم التخطي",
   "agent.start_steps.failed": "فشل",
-  "agent.start_steps.traffic": "توقفت البيئة المعزولة: استهلكت ‎2 GB من حركة الشبكة المحجوزة لها. أرسل رسالة للمتابعة من الملفات المحفوظة."
+  "agent.start_steps.traffic": "توقفت البيئة المعزولة: استهلكت ‎2 GB من حركة الشبكة المحجوزة لها. أرسل رسالة للمتابعة من الملفات المحفوظة.",
+  "agent.start_steps.traffic_unknown": "توقفت البيئة المعزولة: لم يتمكن Skynet من قياس حركة الشبكة الخاصة بها. أرسل رسالة للمتابعة من الملفات المحفوظة."
 }

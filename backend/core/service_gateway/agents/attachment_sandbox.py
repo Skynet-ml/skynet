@@ -67,7 +67,7 @@ from .chat_box_hold import HOLD_MARGIN_SECONDS, BoxHold, BoxHoldError, BoxUnpaid
 from .chat_box_image import ChatBoxImages, image_start_errors
 from .chat_environment import ChatEnvironment, environment_of_chat
 from .chat_environment_setup import EnvironmentSetup
-from .chat_network import BLOCKED_SUBNETS, network_note
+from .chat_network import BLOCKED_SUBNETS, network_note, removes_access
 from .chat_start_steps import StartSteps, StepListener, tell_traffic_stop
 from .chat_storage_hold import PaidSnapshots
 from .chat_workspace import (
@@ -461,20 +461,27 @@ _UNPAID_STOP_TEXT = (
 )
 _UNPAID_NOTE = "Note: the wallet balance could not pay for more sandbox time, so Skynet closed the last sandbox. "
 _TRAFFIC_TEXT = f"used the {SANDBOX_NETWORK_BYTES_CAP // 10**9} GB of network traffic that Skynet reserved for it"
+_UNMEASURED_TEXT = "had network traffic that Skynet could not measure"
 _SPENT_STOP_TEXT = (
-    f"\nThe sandbox {_TRAFFIC_TEXT}, so Skynet stopped this command and closed the sandbox. Skynet did not run the "
-    "command again."
+    "\nThe sandbox {why}, so Skynet stopped this command and closed the sandbox. Skynet did not run the command again."
 )
 _SPENT_REFUSAL = (
-    f"Error: the sandbox {_TRAFFIC_TEXT}, so no more commands run in this turn. This command did not run. End the turn "
+    "Error: the sandbox {why}, so no more commands run in this turn. This command did not run. End the turn "
     "now. Tell the user why the work stopped, and that their next message starts a new sandbox with the same files and "
     "a new reserve."
 )
 _SPENT_SAVING_TEXT = (
-    f"Error: the last sandbox {_TRAFFIC_TEXT}, and Skynet still saves its files. This command did not run. Try again "
-    "in a minute."
+    "Error: the last sandbox {why}, and Skynet still saves its files. This command did not run. Try again in a minute."
 )
-_SPENT_NOTE = f"Note: the last sandbox {_TRAFFIC_TEXT}, so Skynet closed it and this is a new one with a new reserve. "
+_SPENT_NOTE = "Note: the last sandbox {why}, so Skynet closed it and this is a new one with a new reserve. "
+_STRICTER_BUSY = (
+    "Error: the user made the network of this environment stricter, so the sandbox restarts when the command that runs "
+    "now ends. This command did not run. Wait for the running command with write_stdin, and then try again."
+)
+_RESTART_NOTE = (
+    "Note: the user made the network of this environment stricter, so Skynet restarted the sandbox to close its open "
+    "connections. Programs that ran in the background stopped. "
+)
 _NO_IMAGE_NOTE = (
     "Note: the wallet could not pay for the storage of the last sandbox, so Skynet kept only its saved files. They are "
     "all here. Programs that earlier commands installed outside the workspace folder are not. Tell the user.\n\n"
@@ -604,10 +611,17 @@ class SandboxCommandRunner(SessionTable):
         self._cut_failures = 0
         # The box that used its reserved traffic, and the number of that turn, which then runs no more commands.
         self._spent: SandboxEnvironment | None = None
+        self._spent_why = _TRAFFIC_TEXT
         self._turn = 0
         self._spent_turn = -1
         # The failed tries to give the open box its network settings.
         self._network_failures = 0
+        # Each set of rules whose connections can still be open in the box.
+        self._network_had: list[NetworkPolicy] = []
+        # The box that had access which the user removed. An open connection keeps it, so this box must end.
+        self._stale: SandboxEnvironment | None = None
+        # The traffic of the boxes that the next one replaces, because Skynet restarted the sandbox.
+        self._earlier = 0
         self._copied: set[str] = set()
         # Files that failed to copy into this box; they are not tried again until a new box opens.
         self._failed: set[str] = set()
@@ -675,8 +689,9 @@ class SandboxCommandRunner(SessionTable):
         # so nothing runs in the wrong folder when the workdir does not exist.
         command = cmd if folder == "." else f"cd -- {shlex.quote(folder)} && {{\n{cmd}\n}}"
         problem = self._launch(env, session, cmd, command, output)
-        if problem == _CLOSED_FIRST and self._choice is not None:
-            # An idle close, or a newer box of the chat, came first. Nothing ran yet, so a new box can take the command.
+        if problem == _CLOSED_FIRST and (self._choice is not None or self._stale is env):
+            # An idle close, a stricter network, or a newer box of the chat came first. Nothing ran yet, so a new box
+            # can take the command.
             env = self._try_ready()
             problem = env if isinstance(env, str) else self._launch(env, session, cmd, command, output)
         if problem:
@@ -699,10 +714,19 @@ class SandboxCommandRunner(SessionTable):
         """
         self._catch_up()
         with self._box_lock:
+            stop, old = None, self._env
+            if old is not None and self._stale is old and self._spent is not old:
+                if self._futures:
+                    return _STRICTER_BUSY
+                stop = self._restart(old, self._copy)
+        if stop is not None:
+            # First, so the next box starts from the image of this one.
+            stop()
+        with self._box_lock:
             if self._spent_turn == self._turn:
-                return _SPENT_REFUSAL
+                return _SPENT_REFUSAL.format(why=self._spent_why)
             if self._env is not None and self._spent is self._env:
-                return _SPENT_SAVING_TEXT
+                return _SPENT_SAVING_TEXT.format(why=self._spent_why)
         try:
             env = self._ready_box()
             self._end_steps(None)
@@ -813,9 +837,11 @@ class SandboxCommandRunner(SessionTable):
                 # A chat delete, a failed command or a reopen can close the box here; the chat may still exist.
                 return _CLOSED_FIRST
             if self._spent is env:
-                return _SPENT_REFUSAL
+                return _SPENT_REFUSAL.format(why=self._spent_why)
             if problem := self._follow_network(env):
                 return problem
+            if self._stale is env:
+                return _CLOSED_FIRST
             copy = self._copy
             command_id = ""
             if copy is not None:
@@ -1138,11 +1164,14 @@ class SandboxCommandRunner(SessionTable):
             self._step("setup", "skipped")
         self._step("sandbox", "active")
         hold = None if self._make_hold is None else self._make_hold(self._lifetime)
+        if hold is not None:
+            hold.earlier = self._earlier
+        policy = options.get("network", _NO_NETWORK)
         try:
             env = self._start(
                 self._factory(self._conversation_id, **options),
                 hold,
-                network=not options.get("network", _NO_NETWORK).disabled,
+                network=not policy.disabled,
             )
         except Exception as error:
             if hold is not None:
@@ -1153,6 +1182,7 @@ class SandboxCommandRunner(SessionTable):
                 self._billed += self._environment.take_cents()
             raise
         self._env, self._hold = env, hold
+        self._network_had, self._earlier = [policy], 0
         self._box_started = self._active = self._clock()
         self._copied, self._failed = set(), set()
         if self._environment is not None:
@@ -1458,6 +1488,11 @@ class SandboxCommandRunner(SessionTable):
                     wait = _COVER_RETRY_SECONDS
                 if self._env is None:
                     return False
+                if self._stale is self._env:
+                    wait = _COVER_RETRY_SECONDS
+                    # A running command is not broken off; no other command starts before the restart.
+                    stop = None if self._futures else self._restart(self._env, self._copy)
+            if stop is None:
                 self._arm(wait)
                 return self._timer is None
         stop()
@@ -1522,7 +1557,9 @@ class SandboxCommandRunner(SessionTable):
         if hold is None:
             return None
         if hold.network_covered:
-            hold.count(env.network_use().transferred)
+            use = env.network_use()
+            hold.count(use.transferred)
+            hold.watch(use.measured)
         if self._refused is not env:
             if hold.transfer_spent():
                 return self._stop_spent(env, copy, hold)
@@ -1582,7 +1619,8 @@ class SandboxCommandRunner(SessionTable):
         """
         if self._spent is not env:
             self._spent, self._spent_turn, self._cut_failures = env, self._turn, 0
-            tell_traffic_stop(self._step_listener)
+            self._spent_why = _UNMEASURED_TEXT if hold.unmeasured() else _TRAFFIC_TEXT
+            tell_traffic_stop(self._step_listener, measured=not hold.unmeasured())
         for future in list(self._futures.values()):
             # The provider ends the command's process. Its session says why when the future ends.
             future.cancel()
@@ -1600,7 +1638,7 @@ class SandboxCommandRunner(SessionTable):
                 lost = _unsaved_note(copy)
             except WorkspaceError:
                 lost = _unsaved_note(copy)
-        self._notice = lost + _SPENT_NOTE
+        self._notice = lost + _SPENT_NOTE.format(why=self._spent_why)
         if copy is None:
             self._notice += "The attached files are here, but files that earlier commands made are not."
         elif not lost:
@@ -1629,6 +1667,9 @@ class SandboxCommandRunner(SessionTable):
                 type(error).__name__,
             )
             return "Error: the storage did not answer, so the command did not run. Try again later."
+        if any(removes_access(had, policy) for had in self._network_had):
+            # The new rules still go out now, so the box opens no new connection until its restart.
+            self._stale = env
         try:
             change_network(env, self._hold, self._live(), policy)
         except BoxUnpaidError:
@@ -1636,11 +1677,49 @@ class SandboxCommandRunner(SessionTable):
                 self._notice += _NETWORK_UNPAID_NOTE
             return ""
         except Exception as error:
+            # The provider can have taken the rules without an answer.
+            self._network_had.append(policy)
             logger.warning("The network of a chat sandbox was not changed: %s", type(error).__name__)
             return self._close_network(env)
         self._notice += self._environment.tell(environment)
         self._network_failures = 0
+        # Older rules allowed no more than these, or the box is stale.
+        self._network_had = [policy]
         return ""
+
+    def _restart(self, env: SandboxEnvironment, copy: DurableCopy | None) -> Callable[[], None] | None:
+        """End a box that had access which the user removed; the caller holds ``_box_lock``, and no command runs.
+
+        The next command opens a new box from the image of this one. The box also ends when its files cannot be saved,
+        because its open connections must not go on.
+
+        Args:
+            env: The open box.
+            copy: Its saved copy; None for a box whose files are not saved.
+
+        Returns:
+            What stops the box, or None while a box that used its reserved traffic is not saved.
+        """
+        hold = self._hold
+        if hold is not None:
+            if hold.network_covered:
+                sync_bridge.run(env.read_network_use)
+                use = env.network_use()
+                hold.count(use.transferred)
+                hold.watch(use.measured)
+                if hold.transfer_spent():
+                    return self._stop_spent(env, copy, hold)
+            self._earlier = hold.used_bytes()
+        lost, files = "", "The attached files are here, but files that earlier commands made are not.\n\n"
+        if copy is not None:
+            files = "The files were saved first.\n\n"
+            try:
+                copy.save()
+            except WorkspaceError:
+                lost, files = _unsaved_note(copy), "\n\n"
+                copy = None
+        self._notice = lost + _RESTART_NOTE + files + self._notice.replace(_NETWORK_OFF_NOTE, "")
+        return self._end_box(env, copy)
 
     def _close_network(self, env: SandboxEnvironment) -> str:
         """Turn off the network of a box that did not take its settings; the caller holds ``_box_lock``.
@@ -1743,7 +1822,7 @@ class SandboxCommandRunner(SessionTable):
             sync_bridge.run(env.halt)
         except Exception as error:
             logger.warning("A chat sandbox with an open network did not halt: %s", type(error).__name__)
-        self._stop(env)
+        self._stop_now(env)
 
     def _pay_while(self, work: Future[Any], hold: BoxHold | None, live: Callable[[], float]) -> None:
         """Wait for the last work of a box, and hold its next minutes meanwhile.
@@ -1885,7 +1964,7 @@ class SandboxCommandRunner(SessionTable):
         if future.cancelled():
             if self._spent is env:
                 output.end()
-                session.append(_SPENT_STOP_TEXT)
+                session.append(_SPENT_STOP_TEXT.format(why=self._spent_why))
             session.finish(130)
             return
         error = future.exception()
@@ -1963,7 +2042,7 @@ class SandboxCommandRunner(SessionTable):
                 copy.forget(command_id)
                 if self._spent is env:
                     output.end()
-                    session.append(_SPENT_STOP_TEXT)
+                    session.append(_SPENT_STOP_TEXT.format(why=self._spent_why))
                 return
             if future.exception() is not None:
                 # The box stops too, so a command that still runs there cannot go on unseen.
@@ -2028,6 +2107,22 @@ class SandboxCommandRunner(SessionTable):
 
     def _stop(self, env: SandboxEnvironment) -> None:
         """Stop a box, and log a failure instead of failing the chat.
+
+        Args:
+            env: The box to stop.
+        """
+        if self._stale is env:
+            # Its connections keep the access that the user removed, so one failed stop is not enough. The tries can
+            # last as long as the box, and the chat does not wait for all of them.
+            halted = in_thread(lambda: sync_bridge.run(env.halt))
+            wait([halted], timeout=_CUT_SECONDS)
+            if not halted.done():
+                halted.add_done_callback(lambda _: self._stop_now(env))
+                return
+        self._stop_now(env)
+
+    def _stop_now(self, env: SandboxEnvironment) -> None:
+        """Ask the provider once to stop a box, and settle it.
 
         Args:
             env: The box to stop.

@@ -5335,6 +5335,7 @@
   "agent.workspace.environment.network_none_hint": "O sandbox não consegue acessar nenhum host.",
   "agent.workspace.environment.network_limited_hint": "O sandbox acessa apenas os hosts que você permitir, e somente com HTTPS. Em um build do Docker, o apt precisa de fontes https e de certificados CA na imagem base. Ou escolha Completo.",
   "agent.workspace.environment.network_full_hint": "O sandbox acessa todos os hosts públicos. Endereços privados continuam bloqueados.",
+  "agent.workspace.environment.network_restart_hint": "Se você remover um acesso, os sandboxes abertos reiniciam e os programas em execução neles param.",
   "agent.workspace.environment.packages": "Permitir gerenciadores de pacotes",
   "agent.workspace.environment.packages_hint": "Adiciona registros de pacotes e contêineres, o GitHub e hosts de SDKs de nuvem.",
   "agent.workspace.environment.hosts": "Hosts permitidos",
@@ -5365,5 +5366,6 @@
   "agent.start_steps.agent": "Iniciar o agente",
   "agent.start_steps.skipped": "Ignorado",
   "agent.start_steps.failed": "Falhou",
-  "agent.start_steps.traffic": "O sandbox parou: usou os 2 GB de tráfego de rede reservados para ele. Envie uma mensagem para continuar a partir dos arquivos salvos."
+  "agent.start_steps.traffic": "O sandbox parou: usou os 2 GB de tráfego de rede reservados para ele. Envie uma mensagem para continuar a partir dos arquivos salvos.",
+  "agent.start_steps.traffic_unknown": "O sandbox parou: o Skynet não conseguiu medir o tráfego de rede dele. Envie uma mensagem para continuar a partir dos arquivos salvos."
 }

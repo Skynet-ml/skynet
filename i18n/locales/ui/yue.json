@@ -5335,6 +5335,7 @@
   "agent.workspace.environment.network_none_hint": "沙箱連接唔到任何主機。",
   "agent.workspace.environment.network_limited_hint": "沙箱只可以用 HTTPS 連接你允許嘅主機。喺 Docker 建置入面，apt 需要 https 來源，基礎映像亦要有 CA 憑證。或者揀「完整」。",
   "agent.workspace.environment.network_full_hint": "沙箱可以連接所有公開主機。私人地址會繼續封鎖。",
+  "agent.workspace.environment.network_restart_hint": "如果你移除存取權，已開啟嘅沙箱會重新啟動，入面執行緊嘅程式會停止。",
   "agent.workspace.environment.packages": "允許套件管理器",
   "agent.workspace.environment.packages_hint": "加入套件同容器登錄庫、GitHub 同雲端 SDK 主機。",
   "agent.workspace.environment.hosts": "允許嘅主機",
@@ -5365,5 +5366,6 @@
   "agent.start_steps.agent": "啟動代理",
   "agent.start_steps.skipped": "已略過",
   "agent.start_steps.failed": "失敗",
-  "agent.start_steps.traffic": "沙箱停咗：佢用晒預留嘅 2 GB 網絡流量。傳送訊息就可以由已儲存嘅檔案繼續。"
+  "agent.start_steps.traffic": "沙箱停咗：佢用晒預留嘅 2 GB 網絡流量。傳送訊息就可以由已儲存嘅檔案繼續。",
+  "agent.start_steps.traffic_unknown": "沙箱停咗：Skynet 量度唔到佢嘅網絡流量。傳送訊息就可以由已儲存嘅檔案繼續。"
 }

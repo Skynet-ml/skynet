@@ -1071,3 +1071,22 @@ def test_a_setup_stops_when_its_reserved_transfer_is_used_up(tmp_path: Path) -> 
     assert rig.row().saved_copy is None
     assert open_holds(rig.engine) == 0
     assert 0 < sum(wallet_charges(rig.engine)) <= box_cents(rig.seconds, vcpus=8, transferred=2 * GB)
+
+
+def test_a_setup_stops_when_its_traffic_cannot_be_counted(tmp_path: Path) -> None:
+    """An unreadable counter is not 0, so the script does not run on (NW-l-2)."""
+    rig = Rig(tmp_path, script="sleep 5")
+    rig.edit(network_level="limited", allowed_hosts=["pypi.org"])
+
+    def clock() -> float:
+        """Move one second at each look."""
+        rig.seconds += 1
+        return rig.seconds
+
+    hook(rig, on_start=lambda: setattr(rig.boxes[0], "unreadable", True))
+    with pytest.raises(SetupFailedError, match="could not measure the network traffic"):
+        rig.setup(clock=clock).prepare()
+
+    assert rig.boxes[0].stopped
+    assert rig.row().saved_copy is None
+    assert open_holds(rig.engine) == 0

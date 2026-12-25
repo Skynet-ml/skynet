@@ -5335,6 +5335,7 @@
   "agent.workspace.environment.network_none_hint": "Sandbox hiçbir ana makineye erişemez.",
   "agent.workspace.environment.network_limited_hint": "Sandbox yalnızca izin verdiğiniz ana makinelere ve yalnızca HTTPS ile erişir. Docker derlemesinde apt için https kaynakları ve temel imajda CA sertifikaları gerekir. Ya da Tam'ı seçin.",
   "agent.workspace.environment.network_full_hint": "Sandbox herkese açık tüm ana makinelere erişir. Özel adresler engelli kalır.",
+  "agent.workspace.environment.network_restart_hint": "Erişimi kaldırırsanız açık sandbox’lar yeniden başlar ve içlerinde çalışan programlar durur.",
   "agent.workspace.environment.packages": "Paket yöneticilerine izin ver",
   "agent.workspace.environment.packages_hint": "Paket ve kapsayıcı kayıt depolarını, GitHub'ı ve bulut SDK ana makinelerini ekler.",
   "agent.workspace.environment.hosts": "İzin verilen ana makineler",
@@ -5365,5 +5366,6 @@
   "agent.start_steps.agent": "Ajanı başlat",
   "agent.start_steps.skipped": "Atlandı",
   "agent.start_steps.failed": "Başarısız",
-  "agent.start_steps.traffic": "Sandbox durdu: kendisi için ayrılan 2 GB ağ trafiğini kullandı. Kayıtlı dosyalardan devam etmek için bir mesaj gönderin."
+  "agent.start_steps.traffic": "Sandbox durdu: kendisi için ayrılan 2 GB ağ trafiğini kullandı. Kayıtlı dosyalardan devam etmek için bir mesaj gönderin.",
+  "agent.start_steps.traffic_unknown": "Sandbox durdu: Skynet ağ trafiğini ölçemedi. Kayıtlı dosyalardan devam etmek için bir mesaj gönderin."
 }

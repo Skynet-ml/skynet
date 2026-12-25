@@ -73,15 +73,17 @@ class StartSteps:
             logger.info("The start steps of a chat were not shown: %s", type(error).__name__)
 
 
-def tell_traffic_stop(listener: StepListener | None) -> None:
-    """Show the user that the sandbox stopped because it used its reserved network traffic.
+def tell_traffic_stop(listener: StepListener | None, *, measured: bool) -> None:
+    """Show the user that the sandbox stopped because of its reserved network traffic.
 
     Args:
         listener: Takes each event of the turn; None shows nothing.
+        measured: Whether the sandbox used the reserve; False when nobody could count its traffic.
     """
     if listener is None:
         return
+    step = {"id": "traffic" if measured else "traffic_unknown", "state": "failed"}
     try:
-        listener({"event": START_STEPS_EVENT, "data": {"steps": [{"id": "traffic", "state": "failed"}]}})
+        listener({"event": START_STEPS_EVENT, "data": {"steps": [step]}})
     except Exception as error:
         logger.info("The traffic stop of a chat was not shown: %s", type(error).__name__)

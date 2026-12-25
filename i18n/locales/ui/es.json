@@ -5335,6 +5335,7 @@
   "agent.workspace.environment.network_none_hint": "El sandbox no puede acceder a ningún host.",
   "agent.workspace.environment.network_limited_hint": "El sandbox solo accede a los hosts que permitas, y solo con HTTPS. En una compilación de Docker, apt necesita fuentes https y certificados CA en la imagen base. O elige Completo.",
   "agent.workspace.environment.network_full_hint": "El sandbox accede a todos los hosts públicos. Las direcciones privadas siguen bloqueadas.",
+  "agent.workspace.environment.network_restart_hint": "Si quitas acceso, los sandboxes abiertos se reinician y los programas que se ejecutan en ellos se detienen.",
   "agent.workspace.environment.packages": "Permitir gestores de paquetes",
   "agent.workspace.environment.packages_hint": "Añade registros de paquetes y contenedores, GitHub y hosts de SDK de la nube.",
   "agent.workspace.environment.hosts": "Hosts permitidos",
@@ -5365,5 +5366,6 @@
   "agent.start_steps.agent": "Iniciar el agente",
   "agent.start_steps.skipped": "Omitido",
   "agent.start_steps.failed": "Error",
-  "agent.start_steps.traffic": "El sandbox se detuvo: usó los 2 GB de tráfico de red que tenía reservados. Envía un mensaje para continuar desde los archivos guardados."
+  "agent.start_steps.traffic": "El sandbox se detuvo: usó los 2 GB de tráfico de red que tenía reservados. Envía un mensaje para continuar desde los archivos guardados.",
+  "agent.start_steps.traffic_unknown": "El sandbox se detuvo: Skynet no pudo medir su tráfico de red. Envía un mensaje para continuar desde los archivos guardados."
 }

@@ -26,7 +26,8 @@ export interface AgentToolCall {
   userDeclined?: boolean;
 }
 
-export type StartStepId = "repository" | "setup" | "sandbox" | "agent" | "traffic";
+export type StartStepId =
+  "repository" | "setup" | "sandbox" | "agent" | "traffic" | "traffic_unknown";
 export type StartStepState = "waiting" | "active" | "done" | "skipped" | "failed";
 
 /** One step of the first start of a web chat's sandbox. */

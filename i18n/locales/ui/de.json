@@ -5335,6 +5335,7 @@
   "agent.workspace.environment.network_none_hint": "Die Sandbox erreicht keinen Host.",
   "agent.workspace.environment.network_limited_hint": "Die Sandbox erreicht nur die Hosts, die du erlaubst, und nur über HTTPS. In einem Docker-Build braucht apt https-Quellen und CA-Zertifikate im Basis-Image. Oder wähle „Voll“.",
   "agent.workspace.environment.network_full_hint": "Die Sandbox erreicht jeden öffentlichen Host. Private Adressen bleiben gesperrt.",
+  "agent.workspace.environment.network_restart_hint": "Wenn du Zugriff entfernst, starten offene Sandboxes neu und die darin laufenden Programme werden beendet.",
   "agent.workspace.environment.packages": "Paketmanager erlauben",
   "agent.workspace.environment.packages_hint": "Fügt Paket- und Container-Registries, GitHub und Hosts von Cloud-SDKs hinzu.",
   "agent.workspace.environment.hosts": "Erlaubte Hosts",
@@ -5365,5 +5366,6 @@
   "agent.start_steps.agent": "Agent starten",
   "agent.start_steps.skipped": "Übersprungen",
   "agent.start_steps.failed": "Fehlgeschlagen",
-  "agent.start_steps.traffic": "Die Sandbox wurde angehalten: Sie hat die 2 GB Netzwerkverkehr verbraucht, die für sie reserviert waren. Sende eine Nachricht, um mit den gespeicherten Dateien weiterzumachen."
+  "agent.start_steps.traffic": "Die Sandbox wurde angehalten: Sie hat die 2 GB Netzwerkverkehr verbraucht, die für sie reserviert waren. Sende eine Nachricht, um mit den gespeicherten Dateien weiterzumachen.",
+  "agent.start_steps.traffic_unknown": "Die Sandbox wurde angehalten: Skynet konnte ihren Netzwerkverkehr nicht messen. Sende eine Nachricht, um mit den gespeicherten Dateien weiterzumachen."
 }

@@ -220,7 +220,8 @@ def test_a_box_that_does_not_stop_keeps_nobody_waiting(chat: RepoChat, monkeypat
     chat.runner._on_timer()
     try:
         assert not box.stopped
-        assert sum(wallet_charges(chat.engine)) == box_cents(10, transferred=SANDBOX_NETWORK_BYTES_CAP)
+        # The provider counts the traffic only after the stop.
+        assert sum(wallet_charges(chat.engine)) == box_cents(10)
         chat.runner.start_turn()
         assert "first" in chat.run("cat repo/kept.txt")
         assert len(chat.boxes) == 2
@@ -228,6 +229,7 @@ def test_a_box_that_does_not_stop_keeps_nobody_waiting(chat: RepoChat, monkeypat
         ended.set()
     wait_for_deletes()
     assert box.stopped
+    assert sum(wallet_charges(chat.engine)) >= box_cents(10, transferred=SANDBOX_NETWORK_BYTES_CAP)
     # Only the new box still holds funds.
     assert open_holds(chat.engine) == 1
 
@@ -282,3 +284,37 @@ def test_a_late_count_is_not_paid_above_the_reserve(chat: RepoChat) -> None:
     assert sum(wallet_charges(chat.engine)) == box_cents(IDLE_CLOSE_SECONDS + 1, transferred=SANDBOX_NETWORK_BYTES_CAP)
     chat.run("true")
     assert len(chat.boxes) == 2
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_the_count_in_the_box_stops_it(chat: RepoChat, broken: bool) -> None:
+    """The provider says 0 while the box runs, so Skynet reads its counters; an unreadable one is no 0 (NW-l-2)."""
+    events: list[Any] = []
+    chat.runner.set_step_listener(events.append)
+    box = chat.boxes[-1]
+    box.transferred = 5 if broken else SANDBOX_NETWORK_BYTES_CAP
+    box.unreadable = broken
+    assert box.network_use().transferred == 0
+    (box.root / "repo/late.txt").write_text("late\n")
+
+    chat.now += 10
+    chat.runner._on_timer()
+    wait_for_deletes()
+
+    assert box.stopped
+    assert events[-1]["data"]["steps"] == [{"id": "traffic_unknown" if broken else "traffic", "state": "failed"}]
+    text = chat.run("true")
+    assert ("could not measure" in text, STOPPED in text) == (broken, not broken)
+    assert sum(wallet_charges(chat.engine)) == box_cents(10, transferred=box.transferred)
+    _files_come_back(chat)
+
+
+def test_a_box_with_no_paid_network_needs_no_count(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unreadable counter does not stop a box that has no network."""
+    chat = RepoChat(tmp_path, monkeypatch)
+    chat.run("true")
+    chat.boxes[-1].unreadable = True
+    chat.now += 10
+    chat.runner._on_timer()
+
+    assert not chat.boxes[-1].stopped

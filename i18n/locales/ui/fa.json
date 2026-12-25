@@ -5335,6 +5335,7 @@
   "agent.workspace.environment.network_none_hint": "سندباکس به هیچ میزبانی دسترسی ندارد.",
   "agent.workspace.environment.network_limited_hint": "سندباکس فقط به میزبان‌هایی که مجاز کرده‌اید و فقط با HTTPS دسترسی دارد. در ساخت Docker، ‏apt به منابع https و گواهی‌های CA در ایمیج پایه نیاز دارد. یا «کامل» را انتخاب کنید.",
   "agent.workspace.environment.network_full_hint": "سندباکس به همهٔ میزبان‌های عمومی دسترسی دارد. نشانی‌های خصوصی مسدود می‌مانند.",
+  "agent.workspace.environment.network_restart_hint": "اگر دسترسی را حذف کنید، سندباکس‌های باز دوباره راه‌اندازی می‌شوند و برنامه‌های در حال اجرا در آن‌ها متوقف می‌شوند.",
   "agent.workspace.environment.packages": "اجازه به مدیرهای بسته",
   "agent.workspace.environment.packages_hint": "مخزن‌های بسته و کانتینر، GitHub و میزبان‌های SDK ابری را اضافه می‌کند.",
   "agent.workspace.environment.hosts": "میزبان‌های مجاز",
@@ -5365,5 +5366,6 @@
   "agent.start_steps.agent": "شروع عامل",
   "agent.start_steps.skipped": "رد شد",
   "agent.start_steps.failed": "ناموفق",
-  "agent.start_steps.traffic": "سندباکس متوقف شد: ‎2 GB ترافیک شبکه‌ای را که برایش رزرو شده بود مصرف کرد. برای ادامه از فایل‌های ذخیره‌شده یک پیام بفرستید."
+  "agent.start_steps.traffic": "سندباکس متوقف شد: ‎2 GB ترافیک شبکه‌ای را که برایش رزرو شده بود مصرف کرد. برای ادامه از فایل‌های ذخیره‌شده یک پیام بفرستید.",
+  "agent.start_steps.traffic_unknown": "سندباکس متوقف شد: Skynet نتوانست ترافیک شبکهٔ آن را اندازه بگیرد. برای ادامه از فایل‌های ذخیره‌شده یک پیام بفرستید."
 }

@@ -28,11 +28,12 @@ from sqlalchemy.orm import Session
 
 from ...billing.vercel_usage import SANDBOX_NETWORK_BYTES_CAP
 from ...sandbox import sync_bridge
-from ...sandbox.environment import ExecResult, SandboxEnvironment
+from ...sandbox.environment import ExecResult, NetworkPolicy, SandboxEnvironment
 from ...storage.models import ChatEnvironmentModel
 from .chat_box_hold import BoxHold, change_network, in_thread
 from .chat_box_image import BoxImage, ChatBoxImages, image_start_errors
 from .chat_environment import ChatEnvironment, loaded_environment
+from .chat_network import removes_access
 from .chat_storage_hold import PaidSnapshots
 from .chat_workspace import SnapshotKeeper, WorkspaceError, drop_snapshots
 
@@ -54,6 +55,10 @@ _SCRIPT_PATH = ".skynet-setup.sh"
 # The output stays in this file of the sandbox: a noisy script must not fill the memory of the backend.
 _LOG_PATH = ".skynet-setup.log"
 _CLOSED = "This chat closed while its environment was prepared."
+_STRICTER = (
+    "The network of this environment got stricter while its setup script ran, so Skynet stopped the script. The next "
+    "command runs it again with the new network."
+)
 
 
 class SetupFailedError(WorkspaceError):
@@ -91,6 +96,10 @@ class _LiveBox:
     env: SandboxEnvironment
     hold: BoxHold
     started: float
+    # The network rules that the box has.
+    policy: NetworkPolicy
+    # Whether the box had access that the user removed, so only its confirmed end is enough.
+    stale: bool = False
     # Whether the script still runs, so the box can be read and an unpaid one must end.
     runs_script: bool = True
 
@@ -346,7 +355,7 @@ class EnvironmentSetup:
         Raises:
             SetupStoppedError: When nobody waits any more.
             BoxUnpaidError: When the balance ran out while the script ran.
-            SetupFailedError: When the script used the traffic that is reserved for it.
+            SetupFailedError: When the script used the traffic that is reserved for it, or nobody can count it.
             Exception: What the step raised.
         """
         try:
@@ -387,6 +396,7 @@ class EnvironmentSetup:
 
         Raises:
             BoxUnpaidError: When the balance cannot pay for a network that opens.
+            WorkspaceError: When the user removed access, which open connections of the script would keep.
             Exception: When the provider did not confirm the rules, so the setup must not go on.
         """
         try:
@@ -395,8 +405,14 @@ class EnvironmentSetup:
             logger.warning("The network settings of a running setup were not read: %s", type(error).__name__)
             return
         # The chat can use another environment now, and this box is still the setup of the first one.
-        if current.id == claim.environment.id:
-            change_network(box.env, box.hold, self.clock() - box.started, current.network())
+        if current.id != claim.environment.id:
+            return
+        policy = current.network()
+        if removes_access(box.policy, policy):
+            box.stale = True
+            raise WorkspaceError(_STRICTER)
+        change_network(box.env, box.hold, self.clock() - box.started, policy)
+        box.policy = policy
 
     def _pay(self, box: _LiveBox, sign: bool) -> None:
         """Hold the next minutes of the setup's box when the last ones end soon.
@@ -412,7 +428,13 @@ class EnvironmentSetup:
         if box.runs_script:
             if sign and box.hold.network_covered:
                 sync_bridge.run(box.env.read_network_use)
-                box.hold.count(box.env.network_use().transferred)
+                use = box.env.network_use()
+                box.hold.count(use.transferred)
+                box.hold.watch(use.measured)
+                if box.hold.unmeasured():
+                    raise SetupFailedError(
+                        "Skynet could not measure the network traffic of its sandbox, so Skynet stopped it"
+                    )
                 if box.hold.transfer_spent():
                     raise SetupFailedError(
                         f"it used the {SANDBOX_NETWORK_BYTES_CAP // 10**9} GB of network traffic that Skynet reserves "
@@ -580,7 +602,8 @@ class EnvironmentSetup:
                     self._wait_for(sync_bridge.submit(env.prepare), claim)
                     if claim.stopped.is_set():
                         raise SetupStoppedError(_CLOSED)
-                    hold.open(network=not claim.environment.network().disabled, builder=getattr(env, "name", ""))
+                    policy = claim.environment.network()
+                    hold.open(network=not policy.disabled, builder=getattr(env, "name", ""))
                     self._wait_for(sync_bridge.submit(env.start), claim, can_stop=False)
                 hold.confirm()
             except SetupStoppedError:
@@ -588,7 +611,7 @@ class EnvironmentSetup:
             except Exception as error:
                 self.images.start_failed(image, error)
                 raise
-            box = _LiveBox(env, hold, self.clock())
+            box = _LiveBox(env, hold, self.clock(), policy)
             result = self._follow(box, claim)
             if not result.ok:
                 raise SetupFailedError(
@@ -604,6 +627,10 @@ class EnvironmentSetup:
                 if box is not None:
                     box.runs_script = False
                 # After a snapshot the sandbox is stopped already, and a stop of it does nothing.
+                if box is not None and box.stale:
+                    # Its connections keep the access that the user removed, so one failed stop is not enough.
+                    with suppress(Exception):
+                        self._wait_for(sync_bridge.submit(env.halt), claim, box=box, can_stop=False)
                 with suppress(Exception):
                     self._wait_for(sync_bridge.submit(env.stop), claim, box=box, can_stop=False)
                 if hold.network_covered:

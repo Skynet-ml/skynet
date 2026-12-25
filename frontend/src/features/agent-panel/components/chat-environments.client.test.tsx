@@ -340,13 +340,24 @@ void test("saving an environment with no network gives it none", async () => {
   assert.deepEqual([body.network_level, body.allow_package_managers], ["none", false]);
 });
 
-void test("a box that used its traffic says how to continue", async () => {
-  const view = await render(<StartSteps streaming steps={[{ id: "traffic", state: "failed" }]} />);
-  try {
-    assert.match(view.container.textContent ?? "", /2 GB.*Send a message to continue/);
-  } finally {
-    await view.unmount();
-  }
+for (const [id, reason] of [
+  ["traffic", /2 GB.*Send a message to continue/],
+  ["traffic_unknown", /could not measure.*Send a message to continue/],
+] as const) {
+  void test(`a box that stopped for ${id} says how to continue`, async () => {
+    const view = await render(<StartSteps streaming steps={[{ id, state: "failed" }]} />);
+    try {
+      assert.match(view.container.textContent ?? "", reason);
+    } finally {
+      await view.unmount();
+    }
+  });
+}
+
+void test("the settings say that less network access stops running programs", async () => {
+  await savedBody(PYTHON, async () => {
+    assert.match(document.body.textContent ?? "", /remove access, open sandboxes restart/);
+  });
 });
 
 void test("the setup runs with the saved settings and shows its failure", async () => {

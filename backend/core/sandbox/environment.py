@@ -89,6 +89,9 @@ class NetworkUse:
     transferred: int = 0
     # False while the sandbox can still send and receive.
     final: bool = True
+    # What the running sandbox's own counters show, for a provider that counts only after the stop. It can stop a
+    # sandbox at its limit. None means that nobody knows the traffic, which is never the same as 0.
+    measured: int | None = 0
 
 
 class SandboxEnvironment(ABC):

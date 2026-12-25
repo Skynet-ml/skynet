@@ -5335,6 +5335,7 @@
   "agent.workspace.environment.network_none_hint": "הסנדבוקס לא יכול להגיע לשום מארח.",
   "agent.workspace.environment.network_limited_hint": "הסנדבוקס מגיע רק למארחים שאישרתם, ורק ב-HTTPS. בבניית Docker,‏ apt צריך מקורות https ותעודות CA באימג' הבסיס. אפשר גם לבחור בגישה מלאה.",
   "agent.workspace.environment.network_full_hint": "הסנדבוקס מגיע לכל מארח ציבורי. כתובות פרטיות נשארות חסומות.",
+  "agent.workspace.environment.network_restart_hint": "אם מסירים גישה, סנדבוקסים פתוחים מופעלים מחדש והתוכנות שרצות בהם נעצרות.",
   "agent.workspace.environment.packages": "לאפשר מנהלי חבילות",
   "agent.workspace.environment.packages_hint": "מוסיף מאגרי חבילות וקונטיינרים, את GitHub ומארחים של ערכות SDK לענן.",
   "agent.workspace.environment.hosts": "מארחים מורשים",
@@ -5365,5 +5366,6 @@
   "agent.start_steps.agent": "הפעלת הסוכן",
   "agent.start_steps.skipped": "דולג",
   "agent.start_steps.failed": "נכשל",
-  "agent.start_steps.traffic": "הסנדבוקס נעצר: הוא ניצל את ‎2 GB של תעבורת הרשת שנשמרו לו. שלחו הודעה כדי להמשיך מהקבצים השמורים."
+  "agent.start_steps.traffic": "הסנדבוקס נעצר: הוא ניצל את ‎2 GB של תעבורת הרשת שנשמרו לו. שלחו הודעה כדי להמשיך מהקבצים השמורים.",
+  "agent.start_steps.traffic_unknown": "הסנדבוקס נעצר: Skynet לא הצליחה למדוד את תעבורת הרשת שלו. שלחו הודעה כדי להמשיך מהקבצים השמורים."
 }

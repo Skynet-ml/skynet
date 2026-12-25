@@ -5335,6 +5335,7 @@
   "agent.workspace.environment.network_none_hint": "サンドボックスはどのホストにも接続できません。",
   "agent.workspace.environment.network_limited_hint": "サンドボックスは許可したホストにのみ、HTTPS でのみ接続できます。Docker ビルドの apt には、https のソースとベースイメージ内の CA 証明書が必要です。または「フル」を選択してください。",
   "agent.workspace.environment.network_full_hint": "サンドボックスはすべての公開ホストに接続できます。プライベートアドレスは引き続きブロックされます。",
+  "agent.workspace.environment.network_restart_hint": "アクセスを削除すると、開いているサンドボックスが再起動し、その中で実行中のプログラムは停止します。",
   "agent.workspace.environment.packages": "パッケージマネージャーを許可",
   "agent.workspace.environment.packages_hint": "パッケージとコンテナのレジストリ、GitHub、クラウド SDK のホストを追加します。",
   "agent.workspace.environment.hosts": "許可するホスト",
@@ -5365,5 +5366,6 @@
   "agent.start_steps.agent": "エージェントを起動",
   "agent.start_steps.skipped": "スキップ",
   "agent.start_steps.failed": "失敗",
-  "agent.start_steps.traffic": "サンドボックスが停止しました。確保されていた 2 GB のネットワーク通信量を使い切りました。メッセージを送信すると、保存済みのファイルから続行します。"
+  "agent.start_steps.traffic": "サンドボックスが停止しました。確保されていた 2 GB のネットワーク通信量を使い切りました。メッセージを送信すると、保存済みのファイルから続行します。",
+  "agent.start_steps.traffic_unknown": "サンドボックスが停止しました。Skynet がネットワーク通信量を測定できませんでした。メッセージを送信すると、保存済みのファイルから続行します。"
 }

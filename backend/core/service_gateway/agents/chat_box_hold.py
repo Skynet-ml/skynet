@@ -145,7 +145,12 @@ class BoxHold:
         # The transfer that is reserved for the box, in bytes; 0 for a box with no network. It never grows, so the
         # user pays no more transfer than this, and the box closes when it is used up.
         self.network_covered = 0
+        # The provider's count, which the user pays. A provider can give it only after the box stopped.
         self._transferred = 0
+        # The count from inside the running box, or None when nobody knows it. It only stops the box; nobody pays by it.
+        self._measured: int | None = 0
+        # What the boxes before this one used, when Skynet restarted the sandbox in the middle of the work.
+        self.earlier = 0
         # The most that the hold can pay, in cents.
         self._bound = Decimal(0)
         # The whole cents that left the wallet for this box, and the part that take_cents() gave out.
@@ -186,6 +191,22 @@ class BoxHold:
         """
         self._transferred = max(self._transferred, transferred)
 
+    def watch(self, measured: int | None) -> None:
+        """Take the count from inside the running box, which only :meth:`transfer_spent` uses.
+
+        Args:
+            measured: The bytes since the box started, or None when the count could not be read.
+        """
+        self._measured = measured
+
+    def unmeasured(self) -> bool:
+        """Tell whether the box has a network whose traffic nobody can count now."""
+        return self.network_covered > 0 and self._measured is None
+
+    def used_bytes(self) -> int:
+        """Return the traffic of this box and of the boxes that it replaced, as far as it is known."""
+        return self.earlier + max(self._transferred, self._measured or 0)
+
     def due(self, seconds: float) -> bool:
         """Tell whether the box needs more funds soon.
 
@@ -198,8 +219,8 @@ class BoxHold:
         return self.covered < self._lifetime and seconds >= self.covered - HOLD_MARGIN_SECONDS
 
     def transfer_spent(self) -> bool:
-        """Tell whether the box used all the transfer that is reserved for it."""
-        return 0 < self.network_covered <= self._transferred
+        """Tell whether the box used all the transfer that is reserved for it, or nobody can tell that it did not."""
+        return self.network_covered > 0 and (self._measured is None or self.used_bytes() >= self.network_covered)
 
     def open(self, *, network: bool = False, builder: str = "") -> None:
         """Hold the first interval, before the box starts.
