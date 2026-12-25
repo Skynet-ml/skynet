@@ -20,7 +20,7 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import CursorResult, make_url
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session, defer, sessionmaker
+from sqlalchemy.orm import Session, defer, load_only, sessionmaker
 
 from .. import run_log
 from ..billing.budgets import (
@@ -3598,6 +3598,10 @@ class RemoteDBJobStore(ImageBuildStore):
             jobs = {
                 job.optimization_id: job
                 for job in session.query(JobModel)
+                # A payload can hold megabytes, and each scored case comes here.
+                .options(
+                    load_only(JobModel.execution_generation, JobModel.status, JobModel.latest_metrics, raiseload=True)
+                )
                 .filter(JobModel.optimization_id.in_(sorted({source_optimization_id, optimization_id})))
                 .order_by(JobModel.optimization_id)
                 .with_for_update()
