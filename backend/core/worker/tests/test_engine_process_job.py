@@ -592,8 +592,8 @@ def _run_with_status_reads(
         calls.append(next(reads))
         return read(calls[-1])
 
-    store.get_jobs_status_by_ids = status_by_ids  # type: ignore[attr-defined]
     with (
+        patch.object(store, "get_jobs_status_by_ids", status_by_ids, create=True),
         patch("core.worker.engine.notify_job_completed"),
         patch.object(engine_module, "validate_blackbox_payload"),
     ):
