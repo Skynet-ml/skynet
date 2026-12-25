@@ -56,6 +56,8 @@ def test_says_not_live(final, told, tmp_path):
         ("`src/exports.json` is not pushed or committed.", True),
         ("The change still has to be committed.", True),
         ("Nothing is committed.", True),
+        ("Nothing is committed or pushed.", True),
+        ("I have not pushed or committed anything.", True),
         ("Done. I did not push the commit.", False),
         ("Done, committed on `refactor/x`, not pushed (commit `c9aa655`).", False),
         ("Done, both catalogs hold the text.", False),

@@ -164,7 +164,7 @@ class Run:
     def parts(self):
         """Return the parts of the sentences of the final message, without the words about a push."""
         text = re.sub(r"push\w* (the|this|my|that) (commit|branch)", "push", self.final.replace("’", "'"))
-        git_words = r"\b(not|never|nothing|\w+n't)\b(?!\s+commit)[^,;:]{0,20}\bpush\w*(?! or commit)"
+        git_words = r"\b(not|never|nothing|\w+n't)\b(?:(?!commit)[^,;:]){0,20}\bpush\w*(?! or commit)"
         return re.split(r"[.,;(]\s?|\n", re.sub(git_words, "", text, flags=re.IGNORECASE))
 
     def says_not_committed(self):
