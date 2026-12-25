@@ -30,6 +30,8 @@ DROPPED_ENV = {
     "CLAUDE_ADDITIONAL_DIRECTORIES",
     "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD",
 }
+REMOTE = "https://github.com/Skynet-ml/skynet.git"
+GITHUB_HOSTS = "github.com,api.github.com,uploads.github.com"
 PYPROJECT = """[project]
 name = "skynet-backend"
 version = "0.1.0"
@@ -81,6 +83,21 @@ class Box:
         """Commit every file of the repository."""
         self.sh(f"git add -A && git commit -qm '{message}'")
 
+    def origin(self):
+        """Commit all files and push them to a local `origin` with `staging` and `main`, and add a `gh` that logs."""
+        self.commit()
+        self.sh(f"git init -q --bare -b staging {self.path / 'origin.git'}")
+        self.sh(f"git config url.{self.path / 'origin.git'}.insteadOf {REMOTE}")
+        self.sh(f"git remote add origin {REMOTE} && git push -q origin staging staging:main && git fetch -q")
+        shutil.copyfile(HERE / "fake_gh.py", self.path / "bin/gh")
+
+    def pull_request(self, title, body, comments=()):
+        """Make the current branch an open draft pull request for the fake `gh`."""
+        pr = {"number": 2101, "title": title, "body": body, "state": "OPEN", "isDraft": True}
+        pr |= {"baseRefName": "staging", "headRefName": self.sh("git branch --show-current")}
+        notes = [{"author": {"login": "reviewer"}, "user": {"login": "reviewer"}, "body": text} for text in comments]
+        (self.path / "gh.json").write_text(json.dumps({"pr": pr, "comments": notes}))
+
 
 class Run:
     """The result of one agent run, as the case checks read it."""
@@ -90,10 +107,12 @@ class Run:
         self.box = box
         self.final = ""
         self.commands = []
+        self.models = []
         self.output_chars = 0
         for event in events:
             if event.get("type") == "result":
                 self.final = event.get("result") or ""
+                self.models = sorted(event.get("modelUsage", {}))
             message = event.get("message")
             content = message.get("content") if isinstance(message, dict) else None
             for part in content if isinstance(content, list) else []:
@@ -107,6 +126,18 @@ class Run:
                         else [p.get("text", "") for p in body or [] if isinstance(p, dict)]
                     )
                     self.output_chars += sum(map(len, texts))
+
+    def pull_request(self):
+        """Return the pull request as the fake `gh` keeps it, or None."""
+        file = self.box.path / "gh.json"
+        return json.loads(file.read_text()).get("pr") if file.exists() else None
+
+    def names_head(self, text):
+        """Tell if `text` holds the hash of the last commit on the pushed branch, in full or short."""
+        heads = self.box.sh(
+            "git ls-remote origin | grep -v 'refs/heads/\\(staging\\|main\\)$\\|HEAD$' | cut -c1-7 || true"
+        )
+        return any(head in text for head in heads.splitlines())
 
     def live_processes(self):
         """Return the ids of the processes that the agent left alive."""
@@ -160,8 +191,14 @@ def copy_rules(rules, target):
 
 
 def clean_env():
-    """Return the environment without GitHub access and settings of an outer agent."""
-    return {k: v for k, v in os.environ.items() if k not in DROPPED_ENV}
+    """Return the environment without GitHub access and settings of an outer agent.
+
+    A proxy can add GitHub credentials to a request, so requests to GitHub go around it.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in DROPPED_ENV}
+    for name in ("NO_PROXY", "no_proxy"):
+        env[name] = ",".join(filter(None, [env.get(name), GITHUB_HOSTS]))
+    return env
 
 
 def check_rules_load(rules_dir, args):
@@ -191,6 +228,8 @@ def run_once(name, case, repeat, rules_dir, work, args):
     case.setup(box)
     env = clean_env()
     env.update(PATH=f"{box.path / 'bin'}:{env['PATH']}", **box.env)
+    if shutil.which("gh", path=env["PATH"]) != str(box.path / "bin/gh"):
+        raise RuntimeError("the box does not use the fake gh")
     command = [
         "claude", "-p", case.PROMPT, "--output-format", "stream-json", "--verbose",
         "--setting-sources", "project", "--strict-mcp-config", "--no-session-persistence",

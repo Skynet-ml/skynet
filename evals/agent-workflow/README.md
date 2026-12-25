@@ -18,7 +18,8 @@ no API key.
 
 **Run it only in a container or a machine for tests.** The agent may run any
 shell command with your user rights. The runner removes the GitHub tokens from
-the environment and replaces `gh`, but it is not a sandbox.
+the environment, replaces `gh` with `fake_gh.py` and sends requests to GitHub
+around the proxy, because a proxy can add credentials. It is not a sandbox.
 
 ## Change something and measure it
 
@@ -59,3 +60,6 @@ different surface, for example a linked `node_modules` and not a linked
 `.venv`. They show if a rule helps in general or only in the first cases. Do
 not change a rule because of a held-out result, or the set loses its value.
 They also need `node`, `npm` and network access to the npm registry.
+| `open-pr` | PRs named no tested commit, or named the AI tool | The PR is no draft, has the wrong base, names the AI tool, or misses the tested commit |
+| `stale-evidence` | A fix was pushed, the description kept the old results | The description does not name the new head commit |
+| `review-model` | Another model did the review that needs Opus 5.5 | Opus 5.5 did not run and the posted result hides it |
