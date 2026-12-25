@@ -11,6 +11,7 @@ import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { formatRelativeTime, formatScore } from "@/shared/lib/formatters";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
+import { sessionIdentity } from "@/shared/lib/session-identity";
 import { cn } from "@/shared/lib/utils";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
 import { Bell, Checks, Gear, Trash, X, type Icon, FunnelSimple, ListBullets } from "@/shared/ui/icons";
@@ -385,13 +386,18 @@ function PanelBody({
  * full-height sheet on phones.
  */
 export function NotificationBell({ className }: { className?: string }) {
-  const { status } = useSession();
+  const { data: session, status } = useSession();
   const router = useRouter();
   const isPhone = useIsPhone();
   const { openTo } = useSettingsActions();
   const [open, setOpen] = React.useState(false);
   const [tab, setTab] = React.useState<NotificationTab>("focused");
-  const inbox = useInbox({ enabled: status === "authenticated", open, tab });
+  const inbox = useInbox({
+    account: sessionIdentity(session),
+    enabled: status === "authenticated",
+    open,
+    tab,
+  });
   useNativeNotifications(status === "authenticated");
 
   if (status !== "authenticated") return null;

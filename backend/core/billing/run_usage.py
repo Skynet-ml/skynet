@@ -22,7 +22,9 @@ from sqlalchemy.orm import Session
 
 from ..storage.models import ExecutionBudgetModel, ExecutionOperationModel, ExecutionUsageEvidenceModel
 from .budget_amounts import CENT_SCALE, cents_from_units
+from .model_dispatch import usage_charge
 from .openrouter_prices import TokenPrices
+from .operation_pricing import UnpricedOperationError
 from .pricing import CENT_USD_VALUE, ModelUsage, cached_token_prices, known_token_prices, usage_cost_usd
 from .usage_tags import CALLER_PROPOSER, CALLER_REFLECTION
 
@@ -37,6 +39,7 @@ ROLE_ROUNDING = "rounding"
 
 BILLING_SKYNET = "skynet"
 BILLING_SUBSCRIPTION = "subscription"
+BILLING_OWN_KEY = "own_key"
 
 _CALL_STATES = ("dispatched", "pending", "settled")
 _UNSETTLED_STATES = ("reserved", "dispatched", "pending")
@@ -63,6 +66,10 @@ class UsageRow:
     latency_ms_total: int = 0
     latency_calls: int = 0
     pending_calls: int = 0
+    # On an own-key row only: what the owner's provider reported for these calls, never a Skynet charge.
+    own_key_cost_cents: Decimal = Decimal(0)
+    calls_without_cost: int = 0
+    calls_without_usage: int = 0
 
 
 @dataclass(frozen=True)
@@ -272,17 +279,19 @@ def aggregate(records: Iterable[OperationRecord], *, proposer: bool) -> list[Usa
         model_call = record.cost_kind == "model"
         subscription = record.policy.get("kind") == "subscription_model"
         model = (str(record.evidence.get("model") or record.quoted_model or "") or None) if model_call else None
-        # The owner's key pays for a BYOK call, so the app does not track its usage (SKY-1362).
-        # BYOK calls from 2026-09-04 to 2026-11-03 still charged a Skynet fee to the wallet; it
-        # stays a Skynet charge, so it does not turn into a rounding row.
-        if record.policy.get("kind") == "byok_model":
-            if record.wallet_units:
-                row = row_for(_role(record, proposer=proposer), model, tags, BILLING_SKYNET)
-                row.charged_units += record.wallet_units
+        own_key = record.policy.get("kind") == "byok_model"
+        # The owner's key pays for a BYOK call, so its row holds no Skynet charge (SKY-1443). BYOK
+        # calls from 2026-09-04 to 2026-11-03 still charged a Skynet fee to the wallet; it stays a
+        # Skynet charge in its own row, so it does not turn into a rounding row.
+        if own_key and record.wallet_units:
+            row = row_for(_role(record, proposer=proposer), model, tags, BILLING_SKYNET)
+            row.charged_units += record.wallet_units
+        billing = BILLING_OWN_KEY if own_key else BILLING_SUBSCRIPTION if subscription else BILLING_SKYNET
+        if own_key and record.state not in _CALL_STATES:
             continue
-        billing = BILLING_SUBSCRIPTION if subscription else BILLING_SKYNET
         row = row_for(_role(record, proposer=proposer), model, tags, billing)
-        row.charged_units += record.wallet_units
+        if not own_key:
+            row.charged_units += record.wallet_units
         if record.state in _UNSETTLED_STATES:
             row.pending_calls += 1
         # A local call's list price above its reservation settles as a second operation (SKY-1144);
@@ -298,6 +307,16 @@ def aggregate(records: Iterable[OperationRecord], *, proposer: bool) -> list[Usa
         if any(split):
             row.cached_input_tokens = (row.cached_input_tokens or 0) + split[0]
             row.cache_write_tokens = (row.cache_write_tokens or 0) + split[1] + split[2]
+        latency = record.evidence.get("latency_ms")
+        if isinstance(latency, int) and latency >= 0:
+            row.latency_ms_total += latency
+            row.latency_calls += 1
+        if own_key:
+            cost = _own_key_cents(record.evidence.get("usage"))
+            row.own_key_cost_cents += cost or 0
+            row.calls_without_cost += cost is None
+            row.calls_without_usage += input_tokens + output_tokens == 0
+            continue
         # Display only: the API-rate cost and the cache savings never enter charged_units,
         # so credit totals, spend caps and the ledger stay unaffected.
         prices = cached_token_prices(model) if model is not None else None
@@ -318,11 +337,42 @@ def aggregate(records: Iterable[OperationRecord], *, proposer: bool) -> list[Usa
                 usd = _subscription_api_rate_usd(record.evidence.get("usage"), model, input_tokens, output_tokens)
             if usd is not None:
                 row.api_rate_cents = (row.api_rate_cents or Decimal(0)) + _cents(usd)
-        latency = record.evidence.get("latency_ms")
-        if isinstance(latency, int) and latency >= 0:
-            row.latency_ms_total += latency
-            row.latency_calls += 1
     return list(rows.values())
+
+
+def _own_key_cents(usage: Any) -> Decimal | None:
+    """Read what the owner's provider reported for one own-key call, in cents.
+
+    Args:
+        usage: The call's recorded usage block.
+
+    Returns:
+        The reported cost, or ``None`` when the provider gave no complete cost.
+    """
+    if not isinstance(usage, Mapping):
+        return None
+    try:
+        usd = usage_charge(usage)
+    except UnpricedOperationError:
+        return None
+    return None if usd is None else usd / Decimal(str(CENT_USD_VALUE))
+
+
+def own_key_loop_row(model: str | None, calls: int, *, proposer: bool) -> UsageRow:
+    """Build the row of an engine loop's own-key calls, whose tokens and cost no record holds.
+
+    Args:
+        model: The loop's model.
+        calls: How many calls the loop committed.
+        proposer: Whether the run's optimization model is a proposer agent.
+
+    Returns:
+        The row, with every call marked as a call without usage and cost.
+    """
+    role = ROLE_PROPOSER if proposer else ROLE_REFLECTION
+    return UsageRow(
+        role, model, None, None, BILLING_OWN_KEY, calls=calls, calls_without_cost=calls, calls_without_usage=calls
+    )
 
 
 def _subscription_api_rate_usd(usage: Any, model: str, input_tokens: int, output_tokens: int) -> float | None:
@@ -458,6 +508,7 @@ def from_result(
     task_model: str | None,
     reflection_model: str | None,
     proposer: bool,
+    own_key: bool = False,
 ) -> list[UsageRow]:
     """Rebuild a run's usage rows from its own result, for runs charged without an execution budget.
 
@@ -471,12 +522,14 @@ def from_result(
         task_model: The run's task model.
         reflection_model: The run's reflection or proposer model, likewise.
         proposer: Whether the optimizer model is a proposer agent rather than DSPy reflection.
+        own_key: Whether every model ran on the owner's key. The result holds no provider cost, and a
+            stamped charge is the Skynet fee of such a run, so it gets its own row.
 
     Returns:
         Rows in result order; empty when the result recorded no usage.
     """
     reflection_role = ROLE_PROPOSER if proposer else ROLE_REFLECTION
-    billing = BILLING_SKYNET
+    billing = BILLING_OWN_KEY if own_key else BILLING_SKYNET
     rows = _leg_rows(
         result,
         task_model=task_model,
@@ -487,9 +540,15 @@ def from_result(
     details = result.get("details") if isinstance(result.get("details"), Mapping) else {}
     stamp = details.get("billing") if isinstance(details.get("billing"), Mapping) else {}
     units = _int(stamp.get("cents")) * CENT_SCALE if stamp.get("outcome") == "billed" else 0
-    if units and not rows:
-        rows.append(UsageRow(ROLE_OTHER, None, None, None, billing))
-    _spread(rows, units)
+    if own_key:
+        for row in rows:
+            row.calls_without_cost = max(row.calls, 1)
+            row.calls_without_usage = 0 if row.input_tokens + row.output_tokens else max(row.calls, 1)
+    charged = [] if own_key else rows
+    if units and not charged:
+        charged = [UsageRow(ROLE_OTHER, None, None, None, BILLING_SKYNET)]
+        rows = [*rows, *charged]
+    _spread(charged, units)
     return rows
 
 
@@ -597,6 +656,10 @@ def serialize(rows: Iterable[UsageRow]) -> list[dict[str, Any]]:
         document["charged_cents"] = float(round(cents_from_units(document.pop("charged_units")), 4))
         api_rate = document.pop("api_rate_cents")
         document["api_rate_cents"] = None if api_rate is None else float(round(api_rate, 4))
+        own_key_cost = document.pop("own_key_cost_cents")
+        unknown = document.pop("calls_without_cost") > 0 or row.billing != BILLING_OWN_KEY
+        # A part of the calls would read as the whole cost, so one unknown cost makes the row's unknown.
+        document["own_key_cost_cents"] = None if unknown else float(round(own_key_cost, 4))
         savings = document.pop("cache_savings_cents")
         document["cache_savings_cents"] = None if savings is None else float(round(savings, 4))
         result.append(document)

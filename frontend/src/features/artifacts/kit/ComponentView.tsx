@@ -12,7 +12,7 @@
 
 import * as React from "react";
 
-import { listDatasets } from "@/shared/lib/api";
+import { listDatasetEntries } from "@/shared/lib/api";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
@@ -122,7 +122,7 @@ function viewErrorText(error: ViewError): string {
  *   onBound: Called after the user binds a dataset, so the view reads it.
  */
 async function askForDataset(artifactId: string, onBound: () => void): Promise<void> {
-  const library = await listDatasets().catch(() => null);
+  const library = await listDatasetEntries().catch(() => null);
   // Only the dataset's owner may write to it, so only owned datasets are choices.
   const own = (library?.datasets ?? []).filter((dataset) => dataset.role === "owner");
   const question: ArtifactQuestion = {

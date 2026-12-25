@@ -89,7 +89,10 @@ def real_program(executable: Any, args: Any, env: Any) -> str | None:
 
 
 def _asks_login_shell(args: Any) -> bool:
-    """Tell whether a command is ``find_cli``'s search for a vendor CLI in the user's login shell.
+    """Tell whether a command is ``find_cli``'s search for a program in the user's login shell.
+
+    The answer holds for each name, also a fake one: a login shell reads the developer's profile,
+    which costs CPU time in each chat turn of a test and can give a different result on each computer.
 
     Args:
         args: The command.
@@ -97,7 +100,7 @@ def _asks_login_shell(args: Any) -> bool:
     Returns:
         Whether it is that search.
     """
-    return isinstance(args, list) and args[1:] in [["-lc", f"command -v {name}"] for name in VENDOR_CLIS]
+    return isinstance(args, list) and len(args) == 3 and args[1] == "-lc" and str(args[2]).startswith("command -v ")
 
 
 def _refuse(event: str, args: tuple[Any, ...]) -> None:
@@ -115,7 +118,7 @@ def _refuse(event: str, args: tuple[Any, ...]) -> None:
         return
     executable, command, _cwd, env = args
     if _asks_login_shell(command):
-        raise FileNotFoundError("a test does not search the login shell for a vendor CLI")
+        raise FileNotFoundError("a test does not search the login shell for a CLI")
     if found := real_program(executable, command, env):
         blocked.append(found)
         raise RealProgramError(f"a test must not start {found}; use a fake CLI in tmp_path")

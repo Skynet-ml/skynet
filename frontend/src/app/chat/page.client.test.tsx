@@ -9,6 +9,7 @@ import * as React from "react";
 import { JSDOM, VirtualConsole } from "jsdom";
 import type { EditorView } from "prosemirror-view";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import { drawnProps, drawnSince } from "@/shared/ui/agent/__fixtures__/drawn";
 import type { ModelTag } from "@/shared/ui/agent/types";
 
 // An error thrown in a page event handler does not reach the test; jsdom only
@@ -1755,5 +1756,162 @@ void test("a good end clears only the used-up mark that its turn started with", 
     assert.equal(await older(done), "Supervised", "the old key's turn does not clear the new key");
   } finally {
     await chat.close();
+  }
+});
+
+/** A chat of finished turns, and a send whose reply the test streams. */
+function streamedChat(messages: unknown[]) {
+  localStorage.clear();
+  const encoder = new TextEncoder();
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  answer = (url, init) => {
+    if (url.endsWith("/optimizations/generalist-agent"))
+      return new Response(new ReadableStream({ start: (c) => void (stream = c) }), {
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    const reply = savedChat(url, init);
+    return reply && "messages" in (reply as object) ? { ...(reply as object), messages } : reply;
+  };
+  return async (event: string, data: unknown) => {
+    await React.act(async () =>
+      stream.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)),
+    );
+    await wait(80);
+  };
+}
+
+// A long chat draws hundreds of rows, so a key press or a streamed token must leave its finished turns alone.
+void test("a key press and a reply chunk draw no finished turn again", async () => {
+  const at = "2026-12-06T10:00:00Z";
+  const call = (id: string, tool: string, payload: unknown = { arguments: { command: "ls" } }) => ({
+    id,
+    tool,
+    reason: "",
+    status: "done",
+    startedAt: 1,
+    endedAt: 2,
+    payload,
+  });
+  const messages = [
+    { role: "user", content: "first", created_at: at },
+    {
+      role: "assistant",
+      // A link reads the chat's file links, which come from its messages.
+      content: "one [notes](notes.md)",
+      model: "openai/one",
+      tool_calls: [
+        call("c1", "Bash"),
+        call("c2", "Task", { kind: "subagent", arguments: { description: "look" } }),
+        call("c3", "Read", { parentId: "c2", arguments: { file_path: "a.py" } }),
+      ],
+      created_at: at,
+    },
+    { role: "user", content: "second", created_at: at },
+    // The model changed here, and its question got an answer.
+    {
+      role: "assistant",
+      content: "",
+      model: "openai/two",
+      tool_calls: [
+        call("c4", "ask_user", {
+          result: { questions: [{ question: "Which?", options: [{ label: "Red" }, { label: "Blue" }] }] },
+        }),
+      ],
+      created_at: at,
+    },
+    { role: "user", content: "Red", created_at: at },
+    { role: "assistant", content: "three", model: "openai/two", created_at: at },
+  ];
+  const emit = streamedChat(messages);
+  const { container, root } = await renderChat("chat=a");
+  const turns = () => [...container.querySelectorAll("[data-user-message]")];
+  try {
+    await wait(800);
+    assert.equal(turns().length, 3);
+    assert.match(turns()[2]!.textContent ?? "", /Which\?/, "the answered question shows");
+    let before = turns().map(drawnProps);
+    await type(container, "h");
+    await wait(50);
+    assert.deepEqual(turns().map((turn, i) => drawnSince(turn, before[i]!)), [[], [], []], "a key press");
+
+    await send(container);
+    await wait(100);
+    await emit("message_patch", { chunk: "Hel" });
+    assert.equal(turns().length, 4);
+    before = turns().map(drawnProps);
+    await emit("message_patch", { chunk: "lo there" });
+    assert.match(turns()[3]!.textContent ?? "", /Hello there/, "the reply shows the chunk");
+    assert.deepEqual(
+      turns().slice(0, 3).map((turn, i) => drawnSince(turn, before[i]!)),
+      [[], [], []],
+      "a reply chunk",
+    );
+
+    before = turns().map(drawnProps);
+    await emit("tool_start", { id: "c9", tool: "Bash", reason: "", arguments: { command: "ls" } });
+    assert.notDeepEqual(drawnSince(turns()[3]!, before[3]!), [], "the live turn shows its call");
+    assert.deepEqual(
+      turns().slice(0, 3).map((turn, i) => drawnSince(turn, before[i]!)),
+      [[], [], []],
+      "a new tool call",
+    );
+  } finally {
+    await React.act(async () => root.unmount());
+    answer = () => undefined;
+  }
+});
+
+void test("the finished turns follow the chat while a new turn runs", async () => {
+  const at = "2026-12-06T10:00:00Z";
+  const ask = {
+    id: "c1",
+    tool: "ask_user",
+    reason: "",
+    status: "done",
+    startedAt: 1,
+    endedAt: 2,
+    payload: { result: { questions: [{ question: "Which?", options: [{ label: "Red" }, { label: "Blue" }] }] } },
+  };
+  const plan = "# Paint it\n\nUse the red paint.";
+  const emit = streamedChat([
+    { role: "user", content: "first", created_at: at },
+    { role: "assistant", content: "", model: "openai/one", tool_calls: [ask], created_at: at },
+    { role: "user", content: "Red", created_at: at },
+    { role: "assistant", content: plan, plan, proposed_plan: true, model: "openai/two", created_at: at },
+  ]);
+  const { container, root } = await renderChat("chat=a");
+  const turn = (index: number) =>
+    container.querySelectorAll("[data-user-message]")[index]?.textContent ?? "";
+  try {
+    await wait(800);
+    assert.match(turn(1), /one.*two/);
+    assert.match(turn(1), /Which\?/, "the answered question shows as its card");
+    assert.match(turn(1), /Run this plan/);
+
+    // Only the chat's last message offers to run its plan.
+    await type(container, "wait");
+    await send(container);
+    await wait(100);
+    await emit("tool_start", { id: "c9", tool: "delete_job", reason: "", arguments: { id: "j" } });
+    assert.doesNotMatch(turn(1), /Run this plan/);
+    assert.match(turn(1), /Which\?/);
+
+    const waits = () => container.querySelector("[data-option]") !== null;
+    assert.equal(waits(), false);
+    await emit("pending_approval", { id: "c9", tool: "delete_job", arguments: { id: "j" } });
+    assert.equal(waits(), true, `the approval shows: ${turn(2)}`);
+    await emit("approval_resolved", { id: "c9", tool: "delete_job", approved: true });
+    assert.equal(waits(), false, "the approval goes");
+
+    // The connection drops and the reply starts again.
+    await emit("message_patch", { chunk: "half" });
+    assert.match(turn(2), /half/);
+    await emit("message_reset", {});
+    await emit("message_patch", { chunk: "whole reply" });
+    assert.match(turn(2), /whole reply/);
+    assert.doesNotMatch(turn(2), /half/);
+  } finally {
+    await React.act(async () => root.unmount());
+    answer = () => undefined;
   }
 });

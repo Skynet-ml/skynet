@@ -29,7 +29,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -37,8 +37,6 @@ from ...config import settings
 from ...constants import (
     PAYLOAD_OVERVIEW_DATASET_FILENAME,
     PAYLOAD_OVERVIEW_NAME,
-    PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE,
-    PAYLOAD_OVERVIEW_SOURCE_DATASET_ID,
 )
 from ...models import (
     BulkDeleteByIdsRequest,
@@ -64,13 +62,9 @@ from ._helpers import enforce_storage_quota, load_job_for_user
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
-# Upper bound on how many of the caller's visible runs the reverse-link endpoint
-# scans for a matching ``source_dataset_id``. The payload-overview has no indexed
-# column to filter on, so the match is a list-then-filter in Python (the pattern
-# the analytics routes use); this caps that scan. A user with more than this many
-# runs that used one dataset would see the link truncate — acceptable for v1, and
-# the natural upgrade is a promoted indexed column.
-_REVERSE_LINK_SCAN_LIMIT = 1000
+# The most runs that the reverse link lists. A user with more visible runs of
+# one dataset sees only the newest ones.
+_REVERSE_LINK_LIMIT = 1000
 
 
 class SaveDatasetRequest(BaseModel):
@@ -134,7 +128,7 @@ class DatasetListResponse(BaseModel):
     """Envelope for ``GET /datasets/library`` — the caller's entries and usage."""
 
     datasets: list[DatasetSummary]
-    usage: UsageMeter
+    usage: UsageMeter | None
 
 
 class DatasetRowsResponse(BaseModel):
@@ -461,6 +455,10 @@ def create_dataset_library_router(*, job_store) -> APIRouter:
     def list_datasets(
         current_user: AuthenticatedUserDep,
         include_shared: bool = True,
+        include_usage: Annotated[
+            bool,
+            Query(description="Set false to skip the storage total; ``usage`` is then null."),
+        ] = True,
     ) -> DatasetListResponse:
         """Return the caller's datasets plus, optionally, those shared with them.
 
@@ -473,10 +471,12 @@ def create_dataset_library_router(*, job_store) -> APIRouter:
         Args:
             current_user: Authenticated caller whose library is listed.
             include_shared: Whether to fold in datasets shared with the caller.
+            include_usage: Whether to total the caller's storage for the meter.
 
         Returns:
             A :class:`DatasetListResponse` with one summary per entry and the
-            compressed-bytes usage meter for the "X of Y used" display.
+            compressed-bytes usage meter for the "X of Y used" display, or no
+            meter when ``include_usage`` is false.
         """
         owned = store.list_datasets(current_user.username)
         summaries = [_summary(r, ShareRole.owner) for r in owned]
@@ -489,10 +489,13 @@ def create_dataset_library_router(*, job_store) -> APIRouter:
                 if record.owner_username == current_user.username:
                     continue
                 summaries.append(_summary(record, ShareRole(shared_roles[record.id])))
-        usage = UsageMeter(
-            used_bytes=job_store.compute_user_storage(current_user.username).total,
-            quota_bytes=job_store.get_effective_user_storage_quota(current_user.username),
-        )
+        usage = None
+        # The total reads every storage category, so it costs far more than the list.
+        if include_usage:
+            usage = UsageMeter(
+                used_bytes=job_store.compute_user_storage(current_user.username).total,
+                quota_bytes=job_store.get_effective_user_storage_quota(current_user.username),
+            )
         return DatasetListResponse(datasets=summaries, usage=usage)
 
     @router.get(
@@ -765,23 +768,8 @@ def create_dataset_library_router(*, job_store) -> APIRouter:
             DomainError: 404 when the dataset is unknown or inaccessible.
         """
         _require(dataset_id, current_user, ShareRole.viewer)
-        visible = job_store.list_jobs_visible_to(current_user.username, limit=_REVERSE_LINK_SCAN_LIMIT)
-        refs: list[DatasetOptimizationRef] = []
-        for job in visible:
-            overview = parse_overview(job)
-            if overview.get(PAYLOAD_OVERVIEW_SOURCE_DATASET_ID) != dataset_id:
-                continue
-            refs.append(
-                DatasetOptimizationRef(
-                    optimization_id=job["optimization_id"],
-                    name=overview.get(PAYLOAD_OVERVIEW_NAME),
-                    status=job.get("status"),
-                    optimization_type=overview.get(PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE),
-                    username=job.get("username"),
-                    created_at=job.get("created_at"),
-                )
-            )
-        return DatasetOptimizationsResponse(optimizations=refs)
+        runs = job_store.list_dataset_runs(current_user.username, dataset_id, limit=_REVERSE_LINK_LIMIT)
+        return DatasetOptimizationsResponse(optimizations=[DatasetOptimizationRef(**run) for run in runs])
 
     @router.post(
         "/datasets/library/from-optimization/{optimization_id}",

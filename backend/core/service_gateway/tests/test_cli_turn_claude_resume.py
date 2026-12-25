@@ -140,6 +140,8 @@ async def chat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncIterator
     monkeypatch.setattr(claude, "find_claude", lambda: str(binary))
     monkeypatch.setattr(claude, "claude_env", lambda: {**env, "FAKE_KIND": os.environ["FAKE_KIND"]})
     monkeypatch.setattr(claude, "_context_silenced", lambda _binary: True)
+    # The fake CLI sends no suggestion, so each turn waits this long at its end.
+    monkeypatch.setattr(claude, "_LIVE_SUGGESTION_SECONDS", 0.1)
     monkeypatch.setattr(cli_turn, "claude_login_token", lambda _settings: None)
     monkeypatch.setattr(registry, "PROVIDERS", {claude.PROVIDER.provider_id: claude.PROVIDER})
     kept_clis.kept.clear()
@@ -290,6 +292,8 @@ async def test_a_failed_turn_runs_once_and_shows_its_error(
         _turn(chat, message, code_mode=code_mode, history=_HISTORY if resumed else None, files=files)
     )
     if failure == "stop":
+        # The fake CLI does not answer the interrupt, so the stop always waits this long.
+        monkeypatch.setattr(cli_turn, "_INTERRUPT_GRACE_SECONDS", 0.05)
         async with asyncio.timeout(20):
             await asyncio.to_thread(_wait_for_prompt, chat)
         turn.cancel()
@@ -575,6 +579,8 @@ async def test_the_left_session_goes_when_the_new_one_answers(
             await asyncio.to_thread(_wait_for_prompt, chat)
             if message == "TALK":
                 await shown.wait()
+        # The fake CLI does not answer the interrupt, so the stop always waits this long.
+        monkeypatch.setattr(cli_turn, "_INTERRUPT_GRACE_SECONDS", 0.05)
         turn.cancel()
         with pytest.raises(asyncio.CancelledError):
             await turn

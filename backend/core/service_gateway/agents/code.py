@@ -8,6 +8,7 @@ lookup.
 
 from __future__ import annotations
 
+import io
 import logging
 import re
 
@@ -237,27 +238,41 @@ def _extract_reasoning_token(chunk: object) -> str | None:
     return None
 
 
+# The part of an open JSON string that decodes on its own. It stops before the
+# closing quote, before a half-received escape, and before a high surrogate
+# whose low half did not arrive.
+_JSON_STRING_BODY = re.compile(
+    r"""(?:[^"\\]++|\\[^u]|\\u(?![dD][89abAB])[0-9a-fA-F]{4}|\\u[dD][89abAB][0-9a-fA-F]{2}\\u[0-9a-fA-F]{4})*+"""
+)
+# The longest wait for the rest of an escape: a surrogate pair without its last digit.
+_JSON_ESCAPE_WAIT = len(r"\ud83d\ude0")
+# The same part of a string that nobody decodes: only its closing quote matters.
+_JSON_STRING_SKIP = re.compile(r"""(?:[^"\\]++|\\.)*+""", re.DOTALL)
+_JSON_MARK = re.compile(r"""["{}\[\]:,]""")
+
+
 class _NativeSubmitArgExtractor:
     """Recover token-level streaming of a submit argument under native function calling.
 
     With native function calling the provider streams the ``submit`` tool's
     arguments directly, as raw JSON of the shape ``{<arg>: "..."}``. This
-    parses the partial JSON and returns the new characters of
-    ``parsed[target_arg]`` as they arrive.
+    walks the JSON once to find where the target argument's value opens, then
+    decodes only the new characters as they arrive. It never reads the
+    arguments again from their start: that cost grew with the square of their
+    length, on the event loop.
 
     One instance per agent turn; call ``reset`` between loop iterations.
     """
 
-    def __init__(self, target_arg: str):
+    def __init__(self, target_arg: str) -> None:
         """Bind the extractor to a specific submit argument name.
 
         Args:
-            target_arg: Name of the ``submit`` arg to extract — e.g. ``reply``
+            target_arg: JSON key whose value should be streamed — ``reply``
                 for the code agent or ``assistant_message`` for the generalist.
         """
         self._target_arg = target_arg
-        self._buffer = ""
-        self._emitted_chars = 0
+        self.reset()
 
     def feed(self, chunk: str) -> str | None:
         """Append a chunk and return the newly streamed slice of the target arg.
@@ -266,32 +281,108 @@ class _NativeSubmitArgExtractor:
             chunk: Latest fragment of the submit call's ``arguments`` JSON.
 
         Returns:
-            The new characters of ``parsed[target_arg]`` since the last
+            The new characters of the target argument since the last
             successful feed, or ``None`` when the partial JSON has not yet
             exposed any additional content for the target arg.
         """
-        if not chunk:
+        if not chunk or self._closed:
             return None
         self._buffer += chunk
+        if not self._open:
+            self._seen.write(chunk)
+            if not self._find_value():
+                return None
+        body = _JSON_STRING_BODY.match(self._buffer)
+        end = body.end() if body else 0
+        raw, self._buffer = self._buffer[:end], self._buffer[end:]
+        # A longer rest is a broken escape, which no later text can repair.
+        self._closed = self._buffer.startswith('"') or len(self._buffer) > _JSON_ESCAPE_WAIT
+        return self._decode(raw) or None
+
+    def _decode(self, raw: str) -> str | None:
+        """Decode the inside of a JSON string, and close the stream when it is invalid.
+
+        Args:
+            raw: Whole characters and escapes, without the quotes.
+
+        Returns:
+            The text, or ``None`` when it is not valid JSON.
+        """
         try:
-            parsed = jiter.from_json(
-                self._buffer.encode("utf-8"),
-                partial_mode="trailing-strings",
-            )
+            return jiter.from_json(f'"{raw}"'.encode())
         except ValueError:
+            self._closed = True
             return None
-        if not isinstance(parsed, dict):
-            return None
-        value = parsed.get(self._target_arg)
-        if not isinstance(value, str):
-            return None
-        if len(value) <= self._emitted_chars:
-            return None
-        delta = value[self._emitted_chars :]
-        self._emitted_chars = len(value)
-        return delta
+
+    def _find_value(self) -> bool:
+        """Walk the new text up to the target argument's opening quote.
+
+        The buffer keeps only a half-received escape. An open top-level key
+        collects apart from it, so the walk never reads a part of a key again.
+
+        Returns:
+            Whether the target argument's value is open.
+        """
+        text, at = self._buffer, 0
+        while not self._closed:
+            if self._in_string:
+                body = _JSON_STRING_SKIP.match(text, at)
+                end = body.end() if body else at
+                if self._in_key:
+                    self._key.write(text[at:end])
+                at = end
+                if not text.startswith('"', at):
+                    break
+                if self._in_key:
+                    self._is_target = self._decode(self._key.getvalue()) == self._target_arg
+                    self._key = io.StringIO()
+                self._in_string = self._in_key = False
+                at += 1
+                continue
+            mark = _JSON_MARK.search(text, at)
+            if mark is None:
+                at = len(text)
+                break
+            at = mark.end()
+            if mark[0] == '"':
+                if self._depth == 1 and self._mark == ":" and self._is_target:
+                    self._buffer = text[at:]
+                    self._open = self._prefix_is_valid()
+                    self._closed = not self._open
+                    return self._open
+                self._in_string = True
+                self._in_key = self._depth == 1 and self._mark in ("{", ",")
+                continue
+            self._mark = mark[0]
+            self._depth += {"{": 1, "[": 1, "}": -1, "]": -1}.get(self._mark, 0)
+        self._buffer = text[at:]
+        return False
+
+    def _prefix_is_valid(self) -> bool:
+        """Parse the text up to the opening quote, once, so damaged JSON streams nothing.
+
+        Returns:
+            Whether the text so far is the start of a valid object.
+        """
+        seen = self._seen.getvalue()
+        self._seen = io.StringIO()
+        try:
+            parsed = jiter.from_json(seen[: len(seen) - len(self._buffer)].encode(), partial_mode="trailing-strings")
+        except ValueError:
+            return False
+        # The partial parser stops at a missing comma without an error, so the
+        # value itself must be there.
+        return isinstance(parsed, dict) and parsed.get(self._target_arg) == ""
 
     def reset(self) -> None:
         """Drop accumulated state between ReAct loop iterations."""
         self._buffer = ""
-        self._emitted_chars = 0
+        self._seen = io.StringIO()
+        self._key = io.StringIO()
+        self._depth = 0
+        self._mark = ""
+        self._in_string = False
+        self._in_key = False
+        self._is_target = False
+        self._open = False
+        self._closed = False

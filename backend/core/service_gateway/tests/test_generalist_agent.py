@@ -4063,7 +4063,6 @@ async def test_every_agent_path_gets_the_same_skynet_tools(
         lm=_ScriptedLM([]),
         reply_language="English",
         cli_model="claude-code/sonnet" if path == "cli" else None,
-        byok=path == "byok",
         feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
         command_variables=True,
     )

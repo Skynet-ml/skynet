@@ -9,6 +9,7 @@ background worker, the service registry) so the suite runs without any I/O.
 from __future__ import annotations
 
 import contextlib
+import gzip
 import os
 import signal
 import sys
@@ -17,7 +18,11 @@ from collections.abc import Iterator
 from unittest.mock import MagicMock, patch
 
 import pytest
+from fastapi._compat import v2 as fastapi_models
+from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
+
+import fast_test_setup
 
 from ...config import settings as app_settings
 from ...exceptions import AppError
@@ -120,6 +125,26 @@ def app_client(mock_worker, mock_job_store):
         application = create_app(registry=registry)
         with TestClient(application, raise_server_exceptions=False) as client:
             yield client, mock_worker, mock_job_store
+
+
+def test_create_app_accepts_each_model_with_the_model_search_of_fastapi(
+    mock_worker: MagicMock, mock_job_store: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The app builds as in production, where FastAPI refuses a model that it cannot validate.
+
+    Args:
+        mock_worker: Worker mock.
+        mock_job_store: Job store mock.
+        monkeypatch: Puts FastAPI's own model search back, which the other tests replace.
+    """
+    search = MagicMock(wraps=fast_test_setup.real_flat_models_from_model)
+    monkeypatch.setattr(fastapi_models, "get_flat_models_from_model", search)
+    with (
+        patch("core.api.app.get_job_store", return_value=mock_job_store),
+        patch("core.api.app.get_worker", return_value=mock_worker),
+    ):
+        create_app(registry=ServiceRegistry())
+    search.assert_called()
 
 
 def _start_app(stack: contextlib.ExitStack, job_store: MagicMock, get_worker: MagicMock) -> TestClient:
@@ -648,3 +673,27 @@ def test_the_agent_tools_do_not_include_the_call_approval_route(shared_client):
     [operation] = client.app.openapi()["paths"][path].values()
 
     assert AGENT_TAG not in operation["tags"]
+
+
+def test_large_answer_is_gzipped_at_level_6(app_client):
+    """A large answer decodes, and its size on the wire is the size that gzip level 6 gives."""
+    client, _, _ = app_client
+    plain = client.get("/openapi.public.json", headers={"Accept-Encoding": "identity"})
+    packed = client.get("/openapi.public.json", headers={"Accept-Encoding": "gzip"})
+
+    assert "content-encoding" not in plain.headers
+    assert packed.headers["content-encoding"] == "gzip"
+    assert packed.content == plain.content
+    assert int(packed.headers["content-length"]) == len(gzip.compress(plain.content, 6))
+
+
+def test_event_stream_is_not_gzipped(app_client):
+    """A large event stream keeps its raw bytes, so each event reaches the browser at once."""
+    client, _, _ = app_client
+    event = "data: " + "x" * 2000 + "\n\n"
+    client.app.add_api_route("/probe-stream", lambda: StreamingResponse(iter([event]), media_type="text/event-stream"))
+
+    response = client.get("/probe-stream", headers={"Accept-Encoding": "gzip"})
+
+    assert "content-encoding" not in response.headers
+    assert response.text == event

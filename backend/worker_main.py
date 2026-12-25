@@ -22,11 +22,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from core.api.observability import (
-    configure_logging,
-    start_orphan_recovery_sweeper,
-    start_queue_metrics_refresher,
-)
+from core.api.observability import configure_logging, start_orphan_recovery_sweeper
 from core.billing.data_policy import configure_data_policy
 from core.billing.mcp_oauth_client import configure_mcp_connections
 from core.config import settings
@@ -53,10 +49,7 @@ def run_worker() -> None:
     job_store.recover_orphaned_jobs()
     pending_ids = job_store.recover_pending_jobs()
     worker = get_worker(job_store, pending_optimization_ids=pending_ids)
-    sweepers = [
-        start_queue_metrics_refresher(job_store),
-        start_orphan_recovery_sweeper(job_store),
-    ]
+    sweepers = [start_orphan_recovery_sweeper(job_store)]
     if settings.embeddings_enabled:
         sweepers.append(start_embedding_index_sweeper(job_store))
     tree_compactor = start_tree_compactor(job_store.engine)

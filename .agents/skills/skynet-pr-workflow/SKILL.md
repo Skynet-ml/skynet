@@ -88,7 +88,9 @@ Use the repository template when there is one. Include, in this order:
    checks for staging after the merge, or the section 4 exemption that
    applies. Say if the change is visible in the UI. UI PRs need no Before and
    After images or videos (section 5).
-3. Test scope and the results table.
+3. Test scope and the results table. Start with this line, with the real
+   hashes (`git rev-parse HEAD origin/staging`):
+   "Tested head commit: `<sha>`. Baseline: `<sha>`."
 4. Material gaps or follow-up work, only when present.
 5. Automated review verdicts.
 
@@ -105,6 +107,12 @@ for review until the evidence is there.
   approve the current head commit and its base commit with 0 findings. Do
   not substitute another model silently. Do not add a GPT review or a paid
   review service.
+- The model alias `opus` of a subagent can be a newer model. Name the exact
+  model. With Claude Code, start the reviewer in the PR's worktree:
+  `claude -p "<task>" --model claude-opus-5-5 --effort medium --allowedTools
+  Read Grep Glob "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)"`.
+  If Opus 5.5 does not run, or cannot read the repository, the gate is **not
+  passed**. Then name the model that ran and say that the review is missing.
 - The orchestrator starts a fresh reviewer subagent after implementation
   stops. **The implementer never reviews its own work as the final gate.**
 - RevEngine steps: **Review, Verify, Rank.**

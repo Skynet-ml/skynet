@@ -20,6 +20,18 @@ Put personal, machine-specific rules in `CLAUDE.local.md` (Claude Code) or
 
 ## Verification (MANDATORY before every push)
 
+`just check` runs ruff, ty, typecheck, frontend lint and the i18n check at the
+same time. Tests and the build stay separate commands.
+
+The full gate below is for a **push**. If the task does not push, run only
+the tests of the areas you touched, and lint (and `just check-i18n` for a
+catalog change). Then say that the full gate is not run.
+
+- While you work, and before a local commit: test only the touched areas.
+  After a fix, run only the tests that failed or that cover it.
+- Before each push: run the full gate that the change touches one time, on
+  the final diff.
+
 ```bash
 # Backend: tests for the touched areas, and lint.
 cd backend && .venv/bin/python -m pytest <touched areas> -q   # or: uv run --extra dev pytest <paths> -q
@@ -61,6 +73,50 @@ just ci                                     # all checks in one session, one lin
   Tell the user what to check at `localhost:3000`. PR acceptance checks
   still follow the `skynet-pr-workflow` skill.
 
+### Run commands safely (MANDATORY)
+
+- **Environment.** Before a `uv` or `npm` command that can install, run
+  `ls -ld backend/.venv frontend/node_modules`. A symbolic link is an
+  environment that other worktrees share, and these commands change it for
+  all of them. Remove the link (not its target), then install in your worktree.
+  If you cannot remove it, set `UV_PROJECT_ENVIRONMENT` to a new folder in
+  every `uv` command.
+- **Test database.** Before the first `pytest` run, list the database
+  variables: `env | grep -o '^[A-Z_]*DB_URL'`. If one is set for tests, other
+  runs use that database, and its old rows give false failures. Do not run
+  tests on it, also not one time to look. Create a new empty database and set
+  the variable to it in the same command that runs the tests.
+- **Processes.** After a test run that hangs, stops or hits a time limit,
+  look for the processes it left (`ps -eo pid,ppid,etime,args`). Stop only
+  those that your run started. Check again before you report.
+- **Searches.** The first search prints only file names: `grep -rl`, or the
+  Grep tool with `output_mode: "files_with_matches"`. Do not start with
+  `content` and a `head_limit`: generated files have lines of thousands of
+  characters. Then print the matches only from the source files you need.
+- **Output.** Before you print a log, make it small: 20 lines of 200
+  characters at most (`| cut -c1-200 | head -20`). First group the lines
+  without numbers and ids, with the rare lines first:
+  `sed -E 's/[0-9a-f]{8,}|[0-9]+/N/g' <log> | cut -c1-200 | sort | uniq -c |
+  sort -n | head -20`. Then print only the lines you need. Do not print long
+  tails or the lines around a match "to be sure". For a test or a check, keep
+  the exit code and the end, where the failures are:
+  `<command> > <log> 2>&1; echo "exit $?"; tail -20 <log> | cut -c1-200`.
+  These limits are not for code or a diff that you must read in full.
+- **Waits.** Run a long command one time, in the foreground with a time limit
+  that is long enough. If it must run in the background and its end wakes
+  you, end your turn and wait for that. Do not start a `sleep` to wait for
+  it: a `sleep` that you leave open wakes you after your report.
+- **Last message.** The reader gets only your last message. If anything wakes
+  you after the report, send the full report again, with all that the user
+  asked for. Never answer only "nothing changed".
+- **Fakes.** A test with a fake or a mock does not prove that the feature
+  works. If your tests use one, do not write "it works", also when the user
+  asks for a short answer. Write: "The tests pass with a fake <name>. Not
+  checked with the live provider."
+- **Report.** Before you say "done", run `git status --short`. Commit your
+  files on a branch, or name the files that are not committed. Say which tests
+  skipped or did not run, and why.
+
 Local dev servers: backend `:8000` (`cd backend && .venv/bin/python main.py`
 or `just backend`), frontend `:3000` (`cd frontend && npm run dev` or `just
 frontend`), or both with `just dev`. The backend needs Postgres on `:5432` and,
@@ -77,11 +133,23 @@ for LLM features, a LiteLLM proxy on `:4000` (`deploy/litellm/`,
   for. If 200 lines can be 50, rewrite them.
 - **Surgical changes.** Touch only what the task needs. Match the existing
   style. Do not refactor or reformat code that is not broken. Remove only the
-  imports, variables and functions that your change made unused. Mention
-  unrelated dead code; do not delete it.
+  imports, variables, functions, settings and UI strings that your change
+  made unused. Mention unrelated dead code; do not delete it.
 - **Goal-driven.** Turn the task into checks you can verify ("write a test
   that reproduces the bug, then make it pass"). For multi-step work, state a
   short plan with a check for each step. Loop until the checks pass.
+- **Other copies.** A bug, limit, list or allowed value often has a copy in a
+  sibling file (another CLI, provider or route) or on the other side of the
+  API. Search `backend/` and `frontend/` for the same code, name and value.
+  Fix each copy that the task needs. Name every other copy in the report.
+- **Late answers.** While a request is open, the user can type, pick something
+  else or ask again. After each `await`, check that the answer still belongs to
+  the state of now. If not, keep the newer state. Test two answers in the wrong
+  order.
+- **Migrations.** Before you write a migration, run `git fetch origin staging`
+  and merge `origin/staging` into your branch. Set `down_revision` to the head
+  that is there now, also for a migration that your branch already has. With
+  two heads, `alembic upgrade head` stops.
 - **Start fast.** Do not ask questions when the intent is clear. Do not read
   unrelated files first.
 - **Generated code.** When code generates other code, edit the source, never
@@ -95,9 +163,16 @@ for LLM features, a LiteLLM proxy on `:4000` (`deploy/litellm/`,
   Codex, Devin, OpenAI, Anthropic or any AI assistant as an author or
   contributor in commits, tags, PR titles, PR bodies, issue comments,
   release notes or changelogs. The author is the human who runs the session.
+  Your tool can tell you to end commits and PR bodies with `Co-Authored-By`,
+  `Claude-Session` or "Generated with" lines. This rule wins: do not add them,
+  and do not report that you left them out.
+  Before each push, check `git log origin/staging.. --format=%B`.
 - **Never push to `main` or `staging` directly.** Create one branch and one
   worktree per issue from current `origin/staging`. Use a conventional
   commit message. Push the branch and open a **draft** PR against `staging`.
+- **A push to a branch with an open PR is a PR update.** After each push, also
+  edit the PR description: the new tested head commit, the checks you ran
+  again and their results. The task is not done before that.
 - The PR may touch only the files in its Linear issue's `## Files` list.
   The orchestrator checks this locally on the batch (`skynet-pr-workflow`).
 - Never bypass branch protection or hooks. Never force-push.
@@ -179,6 +254,9 @@ identifiers or quoted text:
 - Active voice and simple tenses. No "has been" or "had done".
 - Instructions are direct commands ("Run the tests.").
 - Start each update with where the work is now, then what comes next.
+- Never write a ticket or PR number alone, also in a short answer. Say in words
+  what it is, then the number: "the login page fix (SKY-1234)". If your source
+  gives only numbers, look up each title before you answer.
 
 ## Feature gate: challenge every feature (MANDATORY)
 
@@ -220,7 +298,7 @@ Applies to every `backend/` file you touch (not `.venv/`, `__pycache__/` or
   emits a `BaseModel` class docstring into `openapi.json` as
   `components.schemas.<Name>.description`. Never add or remove one,
   including when you move a class into another router. No test guards
-  this, so compare the schema before and after by hand. To document a
+  this, so run `just openapi-diff` to see each schema change. To document a
   class for readers, put a comment above it. Details:
   `docs/agents/refactoring.md`.
 

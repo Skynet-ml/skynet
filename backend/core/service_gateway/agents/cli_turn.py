@@ -1526,6 +1526,52 @@ def _same_call(previous: UsageUpdated, usage: UsageUpdated) -> bool:
     return previous.input_tokens == usage.input_tokens and previous.cached_input_tokens == usage.cached_input_tokens
 
 
+_TOKEN_KINDS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_tokens")
+
+
+def _turn_tokens(calls: list[UsageUpdated]) -> dict[str, int | None]:
+    """Total the tokens of a CLI turn's model calls, for the message details (SKY-1443).
+
+    Args:
+        calls: One counted snapshot for each model call of the turn.
+
+    Returns:
+        The total of each token kind, or ``None`` for a kind that the CLI left out of a call.
+    """
+    if calls and calls[-1].turn_total:
+        # This snapshot is already the total of every call.
+        calls = calls[-1:]
+    return {kind: _sum_known([getattr(call, kind) for call in calls]) if calls else None for kind in _TOKEN_KINDS}
+
+
+def _sum_known(counts: list[int | None]) -> int | None:
+    """Add token counts, without showing a part as the total.
+
+    Args:
+        counts: The counts to add.
+
+    Returns:
+        Their sum, or ``None`` when one of them is unknown.
+    """
+    known = [count for count in counts if count is not None]
+    return sum(known) if len(known) == len(counts) else None
+
+
+def _final_usage(usage: UsageUpdated, cost: float | None, calls: list[UsageUpdated]) -> dict[str, Any]:
+    """Build a turn's last ``context_usage`` event, which also carries the totals of the whole turn.
+
+    Args:
+        usage: The last snapshot the CLI sent.
+        cost: The turn's cost in USD, or ``None``.
+        calls: One counted snapshot for each model call of the turn.
+
+    Returns:
+        The ``{event, data}`` dict.
+    """
+    event = context_usage_payload(dataclasses.replace(usage, cost_usd=cost))
+    return {**event, "data": {**event["data"], "turn_tokens": _turn_tokens(calls)}}
+
+
 def _turn_cost(
     reported: float | None,
     calls: list[UsageUpdated],
@@ -2175,7 +2221,7 @@ async def _stream_turn(
         # A stopped turn sends the last report the CLI gave, as the Pi path does, before the interrupt waits.
         if usage is not None:
             cost = _turn_cost(reported, calls, prices, config)
-            emit(context_usage_payload(dataclasses.replace(usage, cost_usd=cost)))
+            emit(_final_usage(usage, cost, calls))
             usage = None
         await _interrupt(provider, pump)
         while trace is not None and not queue.empty():
@@ -2192,7 +2238,7 @@ async def _stream_turn(
                 # A stop during the wait still sends the report and runs the cleanup below, then stops the turn.
                 stopped = error
             cost = _turn_cost(reported, calls, prices, config)
-            emit(context_usage_payload(dataclasses.replace(usage, cost_usd=cost)))
+            emit(_final_usage(usage, cost, calls))
         pump.cancel()
         prices.cancel()
         for task in list(helpers):
@@ -2839,6 +2885,8 @@ class _TurnResult:
         self._shown = self._written = False
         self._cost: float | None = 0.0
         self._prompt_cost: float | None = None
+        self._tokens: dict[str, int | None] = dict.fromkeys(_TOKEN_KINDS, 0)
+        self._prompt_tokens: dict[str, int | None] = dict.fromkeys(_TOKEN_KINDS)
         self._reply = ""
         # The part of the reply that no steer closed.
         self._rest = ""
@@ -2864,6 +2912,10 @@ class _TurnResult:
         """Return the cost of all prompts, or ``None`` when one of them is unknown."""
         return None if self._cost is None or self._prompt_cost is None else self._cost + self._prompt_cost
 
+    def _total_tokens(self) -> dict[str, int | None]:
+        """Return the tokens of all prompts. A kind is ``None`` when one prompt did not report it."""
+        return {kind: _sum_known([self._tokens[kind], self._prompt_tokens[kind]]) for kind in _TOKEN_KINDS}
+
     def send(self, event: dict) -> None:
         """Send an event of the running prompt.
 
@@ -2885,8 +2937,13 @@ class _TurnResult:
             if data.get("phase") != "commentary" and "parent_id" not in data:
                 self.open = cut_utf16(self.open, data.get("replace", 0)) + data["chunk"]
         elif event["event"] == "context_usage":
-            self._prompt_cost = event["data"]["cost_usd"]
-            event = {**event, "data": {**event["data"], "cost_usd": self._total_cost()}}
+            data: dict[str, Any] = event["data"]
+            self._prompt_cost = data["cost_usd"]
+            data = {**data, "cost_usd": self._total_cost()}
+            if "turn_tokens" in data:
+                self._prompt_tokens = data["turn_tokens"]
+                data["turn_tokens"] = self._total_tokens()
+            event = {**event, "data": data}
         self._emit(event)
 
     def add(self, reply: str, ended: TurnCompleted | None) -> bool:
@@ -2902,6 +2959,7 @@ class _TurnResult:
         """
         self.prompts += 1
         self._cost, self._prompt_cost = self._total_cost(), None
+        self._tokens, self._prompt_tokens = self._total_tokens(), dict.fromkeys(_TOKEN_KINDS)
         failed = ended is None or ended.stop_reason == "error"
         # The session can hold a part of a failed prompt, so its count is not known.
         self.joined = self.joined or ended is None or failed or ended.joined

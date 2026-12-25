@@ -8,10 +8,10 @@ import httpx
 import pytest
 
 from core.exceptions import ServiceError
-from core.service_gateway.safe_exec import validate_scorer_code
+from core.service_gateway.safe_exec import load_scorer_from_code, validate_scorer_code
 
 from .. import scorer as scorer_mod
-from ..scorer import RemoteScorer, load_scorer_from_code, normalize_score
+from ..scorer import RemoteScorer, normalize_score
 
 
 @pytest.mark.parametrize(

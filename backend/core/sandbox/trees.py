@@ -13,7 +13,7 @@ import gzip
 import io
 import tarfile
 import zlib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import Protocol, TypeVar
 
 from core.storage.tree_store import TreeEntry, TreeStore, is_git_part
@@ -262,46 +262,74 @@ def tree_to_tar(store: TreeStore, run_id: str, tree_id: str) -> bytes:
     Raises:
         LookupError: When the run cannot see the tree or one of its objects.
     """
+    folders = _load_folders(store, run_id, tree_id)
+    # The blobs come in the order of the walk below, so each file takes the next one.
+    blobs = store.get_blobs(
+        run_id, (entry.object_id for _, entry in _walk(folders, tree_id, "") if entry.mode != "tree")
+    )
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-        _add_tree(store, run_id, tree_id, "", archive)
+        for path, entry in _walk(folders, tree_id, ""):
+            info = tarfile.TarInfo(path)
+            if entry.mode == "tree":
+                info.type, info.mode = tarfile.DIRTYPE, _DIR_MODE
+                archive.addfile(info)
+                continue
+            _, data = next(blobs)
+            if data is None:
+                raise LookupError(f"Run {run_id} cannot see blob {entry.object_id}.")
+            if entry.mode == "symlink":
+                info.type, info.linkname = tarfile.SYMTYPE, data.decode("utf-8")
+                archive.addfile(info)
+            else:
+                info.size, info.mode = len(data), _EXEC_MODE if entry.mode == "exec" else _FILE_MODE
+                archive.addfile(info, io.BytesIO(data))
     return buffer.getvalue()
 
 
-def _add_tree(store: TreeStore, run_id: str, tree_id: str, prefix: str, archive: tarfile.TarFile) -> None:
-    """Add one tree and its subtrees to an archive.
+def _load_folders(store: TreeStore, run_id: str, tree_id: str) -> dict[str, list[TreeEntry]]:
+    """Read a tree and all its subtrees, one folder level at a time.
 
     Args:
         store: The tree store that holds the tree.
         run_id: The run that reads the tree.
         tree_id: The tree's object id.
-        prefix: The tree's path in the archive, empty or ending in ``/``.
-        archive: The archive to add to.
+
+    Returns:
+        The entries of each tree by its object id, without ``.git`` entries.
 
     Raises:
-        LookupError: When the run cannot see the tree or one of its objects.
+        LookupError: When the run cannot see the tree or one of its subtrees.
     """
-    entries = store.get_tree(run_id, tree_id)
-    if entries is None:
-        raise LookupError(f"Run {run_id} cannot see tree {tree_id}.")
-    for entry in entries:
-        if is_git_part(entry.name):
-            continue
-        info = tarfile.TarInfo(prefix + entry.name)
+    folders: dict[str, list[TreeEntry]] = {}
+    level = {tree_id}
+    while level:
+        below: set[str] = set()
+        for object_id, entries in store.get_trees(run_id, level):
+            if entries is None:
+                raise LookupError(f"Run {run_id} cannot see tree {object_id}.")
+            folders[object_id] = [entry for entry in entries if not is_git_part(entry.name)]
+            below.update(entry.object_id for entry in folders[object_id] if entry.mode == "tree")
+        level = below - folders.keys()
+    return folders
+
+
+def _walk(folders: dict[str, list[TreeEntry]], tree_id: str, prefix: str) -> Iterator[tuple[str, TreeEntry]]:
+    """Yield each entry of a tree and its subtrees, a folder before its content.
+
+    Args:
+        folders: The entries of each tree by its object id.
+        tree_id: The tree to walk.
+        prefix: The tree's path in the archive, empty or ending in ``/``.
+
+    Yields:
+        The entry's path in the archive, and the entry.
+    """
+    for entry in folders[tree_id]:
+        path = prefix + entry.name
+        yield path, entry
         if entry.mode == "tree":
-            info.type, info.mode = tarfile.DIRTYPE, _DIR_MODE
-            archive.addfile(info)
-            _add_tree(store, run_id, entry.object_id, f"{info.name}/", archive)
-            continue
-        data = store.get_blob(run_id, entry.object_id)
-        if data is None:
-            raise LookupError(f"Run {run_id} cannot see blob {entry.object_id}.")
-        if entry.mode == "symlink":
-            info.type, info.linkname = tarfile.SYMTYPE, data.decode("utf-8")
-            archive.addfile(info)
-        else:
-            info.size, info.mode = len(data), _EXEC_MODE if entry.mode == "exec" else _FILE_MODE
-            archive.addfile(info, io.BytesIO(data))
+            yield from _walk(folders, entry.object_id, f"{path}/")
 
 
 def tar_to_tree(store: TreeStore, run_id: str, data: bytes) -> str:

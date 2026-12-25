@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { listDatasets, type DatasetSummary } from "@/shared/lib/api";
+import { listDatasetEntries, type DatasetSummary } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { Table } from "@/shared/ui/icons";
 
@@ -115,7 +115,7 @@ function readNames(id?: string): void {
   asked.clear();
   if (batch.length === 0) return;
   let read = false;
-  reading = listDatasets()
+  reading = listDatasetEntries()
     .then(
       (res) => {
         read = true;

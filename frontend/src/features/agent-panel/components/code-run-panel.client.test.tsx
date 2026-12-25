@@ -92,8 +92,11 @@ const panelSource = ts.createSourceFile(
   ts.ScriptKind.TSX,
 );
 
-/** The callback that the panel keeps in a constant, built with these values around it. */
-function panelCallback<T>(name: string, scope: Record<string, unknown>): T {
+// Each test asks for the same few callbacks, and one search reads the whole panel.
+const compiled = new Map<string, string>();
+
+/** The code of the callback that the panel keeps in a constant. */
+function compile(name: string): string {
   let found: ts.Node | undefined;
   const visit = (node: ts.Node): void => {
     if (
@@ -108,10 +111,16 @@ function panelCallback<T>(name: string, scope: Record<string, unknown>): T {
   };
   visit(panelSource);
   assert.ok(found, `GeneralistPanel has no callback ${name}`);
-  const { outputText } = ts.transpileModule(`(${found.getText(panelSource)})`, {
+  return ts.transpileModule(`(${found.getText(panelSource)})`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
-  });
-  return new Function(...Object.keys(scope), `return ${outputText}`)(...Object.values(scope)) as T;
+  }).outputText;
+}
+
+/** The callback that the panel keeps in a constant, built with these values around it. */
+function panelCallback<T>(name: string, scope: Record<string, unknown>): T {
+  const code = compiled.get(name) ?? compile(name);
+  compiled.set(name, code);
+  return new Function(...Object.keys(scope), `return ${code}`)(...Object.values(scope)) as T;
 }
 
 type Test = (call: AgentToolCall) => boolean;

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import posixpath
+import random
 import shlex
 import threading
 import time
@@ -35,7 +36,7 @@ from .chat_box_hold import BoxHold, change_network, in_thread
 from .chat_box_image import BoxImage, ChatBoxImages, image_start_errors
 from .chat_environment import ChatEnvironment, loaded_environment
 from .chat_network import removes_access
-from .chat_storage_hold import PaidSnapshots
+from .chat_storage_hold import CLEANUP_SECONDS, PaidSnapshots
 from .chat_workspace import SnapshotKeeper, WorkspaceError, drop_snapshots
 
 logger = logging.getLogger(__name__)
@@ -857,6 +858,8 @@ def _as_root(who: list[str]) -> str:
 def drop_old_copies(engine: Engine, keeper: SnapshotKeeper | None = None, now: datetime | None = None) -> int:
     """Delete the copies that ended or are too old for a new chat, so nobody pays to store them.
 
+    A pass has a time limit, so the copies that no pass ended come first, and the others come in a random order.
+
     Args:
         engine: The database.
         keeper: Deletes a copy; Vercel by default.
@@ -875,9 +878,15 @@ def drop_old_copies(engine: Engine, keeper: SnapshotKeeper | None = None, now: d
         old = [
             (row_id, owner, copy) for row_id, owner, copy in stored if copy and ("ended" in copy or _is_old(copy, now))
         ]
-    return sum(
-        _drop_named(engine, PaidSnapshots(engine, owner, keeper), row_id, copy, now) for row_id, owner, copy in old
-    )
+    random.shuffle(old)
+    old.sort(key=lambda row: "ended" in row[2])
+    dropped = 0
+    stop = time.monotonic() + CLEANUP_SECONDS
+    for row_id, owner, copy in old:
+        if time.monotonic() >= stop:
+            break
+        dropped += _drop_named(engine, PaidSnapshots(engine, owner, keeper), row_id, copy, now)
+    return dropped
 
 
 def _drop_named(

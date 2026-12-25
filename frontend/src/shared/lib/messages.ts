@@ -3,7 +3,7 @@
  *
  * The strings themselves are no longer bundled here. They live in
  * ``i18n/locales/ui/<locale>.json`` (Hebrew is the complete base; other locales
- * are overlays), are compiled into ``generated/ui-catalog.ts`` by
+ * are overlays), are compiled into ``generated/ui-catalogs.json`` by
  * ``scripts/generate_i18n.py``, and reach the runtime as the *active* locale's
  * merged catalog only — built server-side (``messages.server.ts``) and read
  * through the ``runtime-messages`` slot. So the browser ships one locale's
@@ -11,8 +11,8 @@
  * registry row in ``locale.ts``, regenerate.
  *
  * Backend i18n codes (errors, validations) take a different path: they live in
- * ``i18n/locales/he.json``, regenerate into ``generated/i18n-catalog.ts``, and
- * resolve via ``tI18n``.
+ * ``i18n/locales/he.json``, regenerate into ``generated/code-catalog.ts``,
+ * travel in the same active catalog, and resolve via ``tI18n``.
  */
 
 import { formatTemplate } from "@/shared/lib/i18n";

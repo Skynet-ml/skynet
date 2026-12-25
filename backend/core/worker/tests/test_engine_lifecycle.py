@@ -17,8 +17,10 @@ Methods intentionally NOT tested here:
 
 from __future__ import annotations
 
+import itertools
 import queue
 import threading
+import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -26,6 +28,7 @@ from typing import Any, cast
 from unittest.mock import MagicMock, call, patch
 
 import pytest
+from sqlalchemy import event as sql_event
 from sqlalchemy.orm import Session
 
 import core.worker.engine as engine_module
@@ -631,6 +634,186 @@ def _claimed_worker(tmp_path: Path) -> tuple[BackgroundWorker, StepJobStore, int
     # A running worker, so a failed park restores the cancel event unset, as in production.
     w._running = True
     return w, job_store, generation, cancel
+
+
+class _WatchClock:
+    """A stand-in for the engine's ``time`` module whose wall time the test sets."""
+
+    monotonic = staticmethod(time.monotonic)
+    sleep = staticmethod(time.sleep)
+
+    def __init__(self) -> None:
+        """Start at a fixed wall time."""
+        self.now = 1_000_000.0
+
+    def time(self) -> float:
+        """Return the wall time.
+
+        Returns:
+            Seconds since the epoch.
+        """
+        return self.now
+
+
+@pytest.fixture
+def watched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[BackgroundWorker, StepJobStore, threading.Event, _WatchClock, list[str]]:
+    """Build a claimed run that was renewed just now, with a wall clock and a list of its SQL.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Pytest's patcher.
+
+    Returns:
+        The worker, its store, the run's cancel event, the clock, and the statement verbs.
+    """
+    w, job_store, _generation, cancel = _claimed_worker(tmp_path)
+    clock = _WatchClock()
+    monkeypatch.setattr(engine_module, "time", clock)
+    w._touch_activity(0)
+    statements: list[str] = []
+    sql_event.listen(job_store.engine, "before_cursor_execute", lambda *args: statements.append(args[2].split()[0]))
+    return w, job_store, cancel, clock, statements
+
+
+def test_the_watch_renews_the_lease_each_sixth_of_its_window(watched: Any) -> None:
+    """Ten one-second ticks make one UPDATE, and each other tick is one SELECT that still records activity."""
+    w, _job_store, cancel, clock, statements = watched
+
+    for _ in range(9):
+        clock.now += 1
+        w._last_activity.clear()
+        w._watch_run(0, RUN)
+        assert w.seconds_since_last_activity() is not None
+    assert statements == ["SELECT"] * 9
+
+    clock.now += 1
+    w._watch_run(0, RUN)
+    assert statements == ["SELECT"] * 9 + ["UPDATE", "SELECT"]
+    assert not cancel.is_set()
+
+
+def test_a_failed_renewal_runs_again_at_the_next_tick(watched: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A renewal that raises does not count, so the next tick renews."""
+    w, job_store, cancel, clock, statements = watched
+    extend = job_store.extend_lease
+    monkeypatch.setattr(job_store, "extend_lease", MagicMock(side_effect=RuntimeError("database down")))
+    clock.now += 10
+    w._watch_run(0, RUN)
+    assert "UPDATE" not in statements
+
+    monkeypatch.setattr(job_store, "extend_lease", extend)
+    clock.now += 1
+    w._watch_run(0, RUN)
+    assert statements.count("UPDATE") == 1
+    assert not cancel.is_set()
+
+
+@pytest.mark.parametrize("jump", [3600.0, -3600.0], ids=["after-a-sleep", "clock-moved-back"])
+def test_a_wall_clock_jump_renews_at_once(watched: Any, jump: float) -> None:
+    """After a Mac sleeps, monotonic time shows no gap, but the stored lease is out of date."""
+    w, _job_store, _cancel, clock, statements = watched
+    clock.now += jump
+    w._watch_run(0, RUN)
+    assert statements[0] == "UPDATE"
+
+
+@pytest.mark.parametrize("claimed_by", [None, "pod-b"], ids=["released", "stolen"])
+def test_a_lost_claim_cancels_the_run_at_the_next_tick(watched: Any, claimed_by: str | None) -> None:
+    """A pause and quick resume, or a peer's claim, stops this worker although no renewal is due."""
+    w, job_store, cancel, clock, _statements = watched
+    with Session(job_store.engine) as session:
+        session.query(JobModel).filter_by(optimization_id=RUN).update({"claimed_by": claimed_by})
+        session.commit()
+    clock.now += 1
+    w._watch_run(0, RUN)
+    assert cancel.is_set()
+
+
+def test_a_deleted_run_is_cancelled_at_the_next_tick(watched: Any) -> None:
+    """A run whose row is gone stops although no renewal is due."""
+    w, job_store, cancel, clock, _statements = watched
+    job_store.delete_job(RUN)
+    clock.now += 1
+    w._watch_run(0, RUN)
+    assert cancel.is_set()
+
+
+@pytest.mark.parametrize("status", ["cancelled", "paused"])
+@pytest.mark.parametrize("seconds", [1, 10], ids=["read-tick", "renewal-tick"])
+def test_a_stored_stop_ends_the_run_at_the_next_tick(watched: Any, status: str, seconds: int) -> None:
+    """A cancel or a pause from another process stops the run, with and without a renewal."""
+    w, job_store, _cancel, clock, _statements = watched
+    job_store.update_job(RUN, status=status)
+    clock.now += seconds
+    with pytest.raises(engine_module.CancellationError):
+        w._watch_run(0, RUN)
+
+
+def test_a_failed_claim_read_leaves_the_run_alone(watched: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A database error in the read is not a lost claim."""
+    w, job_store, cancel, clock, statements = watched
+    monkeypatch.setattr(job_store, "get_job_claim", MagicMock(side_effect=RuntimeError("database down")))
+    clock.now += 1
+    w._watch_run(0, RUN)
+    assert not cancel.is_set()
+    assert statements == []
+
+
+def test_a_run_reads_its_claim_on_each_tick_of_its_child(
+    worker: BackgroundWorker, store: FakeJobStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A child that lives for five ticks costs five claim reads and no renewal of its own."""
+    store.seed_job("opt-watch", payload=REAL_RUN_PAYLOAD)
+    worker.enqueue_job("opt-watch")
+    worker._claimed_jobs.add("opt-watch")
+    worker._thread_current_job[0] = "opt-watch"
+    ctx, proc = make_mp_context(exitcode=0, result_events=[{"type": EVENT_RESULT, "result": {}}])
+    proc.is_alive.side_effect = itertools.chain([True] * 5, itertools.repeat(False))
+    protect_dispatch(store, ctx)
+    calls: list[str] = []
+
+    def renew(*_args: Any) -> bool:
+        """Record one renewal.
+
+        Args:
+            *_args: The run, the pod and the window.
+
+        Returns:
+            True: the worker holds the claim.
+        """
+        calls.append("renew")
+        return True
+
+    def read(_optimization_id: str) -> tuple[str, str]:
+        """Record one claim read.
+
+        Args:
+            _optimization_id: The run.
+
+        Returns:
+            A running status and this worker's claim.
+        """
+        calls.append("read")
+        return "running", worker._pod_name
+
+    monkeypatch.setattr(store, "extend_lease", renew, raising=False)
+    monkeypatch.setattr(store, "get_job_claim", read, raising=False)
+    with patch("core.worker.engine.notify_job_completed"), patch.object(engine_module, "validate_blackbox_payload"):
+        worker._process_job("opt-watch", 0)
+
+    assert calls.count("read") == 5
+    first = calls.index("read")
+    assert calls[first : first + 5] == ["read"] * 5
+
+
+def test_the_steps_before_the_child_starts_always_renew(watched: Any) -> None:
+    """The renewals around validation, restore and publishing do not wait for the watch interval."""
+    w, _job_store, _cancel, _clock, statements = watched
+    w._touch_activity(0)
+    w._touch_activity(0)
+    assert statements == ["UPDATE", "UPDATE"]
 
 
 def test_park_job_frees_the_claim_so_the_heartbeat_does_not_cancel_the_run(tmp_path: Path) -> None:

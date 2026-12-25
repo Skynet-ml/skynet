@@ -286,6 +286,7 @@ from .subagents import (
 )
 from .tagged_models import TaggedModels
 from .todo_tools import TODO_WRITE_TOOL, TodoState, todo_tool
+from .token_count import token_counter, tokenizer_name
 from .tool_output import ToolOutputStream, tool_stream
 from .web_skills import SKILL_WORKSPACE_PROMPT, WEB_SKILLS_PROMPT, chat_skills, has_skill_files, repo_skills_note
 from .workspace_tools import (
@@ -6269,6 +6270,10 @@ def _thinking_summaries(
     return ThinkingSummaries(summarize, out_queue.put_nowait)
 
 
+# The reply is on the screen when the count runs; the end of the turn waits at most this long for it.
+_TOKEN_COUNT_SECONDS = 2.0
+
+
 def _record_model_calls(lm: Any) -> list[dict[str, Any]]:
     """Record each model call of the turn's LM: its request, usage and cost (SKY-1334).
 
@@ -6337,24 +6342,24 @@ def _usage_field(usage: Any, *path: str) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
-def _content_chars(content: Any) -> int:
-    """Count the text characters of a chat message's content.
+def _content_texts(content: Any) -> list[str]:
+    """Read the texts of a chat message's content.
 
     Args:
         content: A string, or a list of content parts.
 
     Returns:
-        The characters of the text; image parts count as none.
+        The texts; image parts have none.
     """
     if isinstance(content, str):
-        return len(content)
+        return [content]
     if isinstance(content, list):
-        return sum(_content_chars(part.get("text")) for part in content if isinstance(part, dict))
-    return 0
+        return [text for part in content if isinstance(part, dict) for text in _content_texts(part.get("text"))]
+    return []
 
 
-def _message_chars(message: Mapping[str, Any]) -> int:
-    """Count the text characters of one chat message as the model reads it.
+def _message_texts(message: Mapping[str, Any]) -> list[str]:
+    """Read the texts of one chat message as the model reads it.
 
     A replayed submit sends its arguments as a tool call, and a reasoning
     model's earlier steps send their reasoning; both fill the prompt as much
@@ -6364,30 +6369,44 @@ def _message_chars(message: Mapping[str, Any]) -> int:
         message: One LiteLLM chat message.
 
     Returns:
-        The characters of the content text, the reasoning (or the text of its
+        The content text, the reasoning (or the text of its
         ``reasoning_details`` blocks), and each tool call's name and
-        arguments; image parts count as none.
+        arguments; image parts have no text.
     """
-    chars = _content_chars(message.get("content"))
+    texts = _content_texts(message.get("content"))
     reasoning = message.get("reasoning_content")
     if isinstance(reasoning, str):
-        chars += len(reasoning)
+        texts.append(reasoning)
     else:
         # OpenRouter and MiniMax replay the thinking as ``reasoning_details`` blocks instead; Pi sends one
         # form or the other, so only one counts. Encrypted blocks hold no readable text.
         for block in message.get("reasoning_details") or []:
             text = (block.get("text") or block.get("summary")) if isinstance(block, Mapping) else None
-            chars += len(text) if isinstance(text, str) else 0
+            if isinstance(text, str):
+                texts.append(text)
     for call in message.get("tool_calls") or []:
         function = call.get("function") if isinstance(call, Mapping) else getattr(call, "function", None)
         if function is None:
             continue
         name = function.get("name") if isinstance(function, Mapping) else getattr(function, "name", None)
         arguments = function.get("arguments") if isinstance(function, Mapping) else getattr(function, "arguments", None)
-        chars += len(name) if isinstance(name, str) else 0
+        if isinstance(name, str):
+            texts.append(name)
         if arguments is not None:
-            chars += len(arguments if isinstance(arguments, str) else json.dumps(arguments, ensure_ascii=False))
-    return chars
+            texts.append(arguments if isinstance(arguments, str) else json.dumps(arguments, ensure_ascii=False))
+    return texts
+
+
+def _text_length(texts: Iterable[str]) -> int:
+    """Count the characters of some texts, the size of a part when no tokenizer can count it.
+
+    Args:
+        texts: The texts.
+
+    Returns:
+        The characters.
+    """
+    return sum(len(text) for text in texts)
 
 
 def _image_parts(message: Mapping[str, Any]) -> int:
@@ -6427,10 +6446,11 @@ def turn_context_usage(
     connector_names: Collection[str],
     skill_names: Collection[str],
     named_skills: Collection[str] = (),
-    skill_chars: int,
+    skill_text: str,
     window: int | None,
     max_output: int | None,
-    byok: bool = False,
+    by_tokens: bool = True,
+    too_slow: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
     """Build a Skynet turn's ``context_usage`` event data and the state the chat stores (SKY-1334).
 
@@ -6438,9 +6458,10 @@ def turn_context_usage(
     already holds the cache reads and writes. The system and tool tokens come
     from ``previous`` while the system text, tools, skills and model stay the
     same.
-    Otherwise this turn's first call measures them: its tokens for each
-    request character price the chat messages, and the rest of its input is
-    the system prompt and the tools.
+    Otherwise this turn's first call measures them: a tokenizer counts each
+    part, and the parts share the call's input tokens in that ratio (SKY-1333).
+    The count blocks, so call this in a worker thread, or with ``by_tokens``
+    off.
 
     Args:
         calls: The turn's recorded model calls, from :func:`_record_model_calls`.
@@ -6451,17 +6472,20 @@ def turn_context_usage(
         skill_names: The names of the listed skills.
         named_skills: The names of the skills the user message names; their
             full text joins the system prompt for this turn only.
-        skill_chars: The characters of the skill listing and the picked skills
-            in the system prompt.
+        skill_text: The skill listing and the picked skills in the system
+            prompt.
         window: The model's context window, or ``None`` when unknown.
         max_output: The model's output limit, or ``None`` when unknown.
-        byok: Whether the turn runs on the user's own key. Skynet does not
-            track its cost, so ``cost_usd`` is ``None``.
+        by_tokens: Whether a tokenizer counts the parts. Off, their text
+            length does, and the next turn measures again by tokens.
+        too_slow: Whether a count by tokens ran out of time. The next turns
+            then keep the split by text length while the parts stay the same,
+            so only one turn waits for the count.
 
     Returns:
         The event data and the new state, or ``None`` when no call reported usage.
         ``cost_usd`` is the sum of the provider-reported costs, or ``None``
-        when the turn is BYOK or a call reported no cost.
+        when a call reported no cost.
     """
     measured = [call for call in calls if _usage_field(call.get("usage"), "prompt_tokens") > 0]
     if not measured:
@@ -6475,8 +6499,11 @@ def turn_context_usage(
         [sorted(_tool_name(spec) for spec in tools), sorted(skill_names), sorted(named_skills), model, system],
         default=str,
     )
-    fingerprint = hashlib.sha256(key.encode()).hexdigest()[:16]
-    # Image parts count as 0 characters in the split, and the next turn replays this turn without them (SKY-1334).
+    # A split by text length, from an older version or a failed or stopped count, has no tokenizer in its
+    # fingerprint. So the next turn with a tokenizer measures it again (SKY-1333).
+    by_length = hashlib.sha256(key.encode()).hexdigest()[:16]
+    fingerprint = hashlib.sha256((key + tokenizer_name(model)).encode()).hexdigest()[:16]
+    # Image parts have no size in the split, and the next turn replays this turn without them (SKY-1334).
     turn_start = max(
         0,
         _usage_field(first["usage"], "prompt_tokens")
@@ -6486,37 +6513,40 @@ def turn_context_usage(
     stored_total = previous.get("system_and_tools") if previous else None
     if (
         previous
-        and previous.get("fingerprint") == fingerprint
+        and previous.get("fingerprint") in ({fingerprint} if by_tokens else {fingerprint, by_length})
         and isinstance(stored_total, int)
         and isinstance(stored_parts, dict)
     ):
         system_and_tools, parts = stored_total, stored_parts
+        fingerprint = fingerprint if too_slow else previous["fingerprint"]
     else:
-        system_chars = sum(_message_chars(m) for m in messages if m.get("role") == "system")
-        message_chars = sum(_message_chars(m) for m in messages if m.get("role") != "system")
-        tool_chars = {"builtin_tools": 0, "connector_tools": 0}
+        size = token_counter(model, _TOKEN_COUNT_SECONDS) if by_tokens else _text_length
+        fingerprint = fingerprint if by_tokens or too_slow else by_length
+        system_size = size(text for m in messages if m.get("role") == "system" for text in _message_texts(m))
+        message_size = size(text for m in messages if m.get("role") != "system" for text in _message_texts(m))
+        tool_texts: dict[str, list[str]] = {"builtin_tools": [], "connector_tools": []}
         for spec in tools:
             part = "connector_tools" if _tool_name(spec) in connector_names else "builtin_tools"
-            tool_chars[part] += len(json.dumps(spec, ensure_ascii=False))
-        skills = min(skill_chars, system_chars)
-        part_chars = {"system_prompt": system_chars - skills, "skills": skills, **tool_chars}
+            tool_texts[part].append(json.dumps(spec, ensure_ascii=False))
+        tool_sizes = {part: size(texts) for part, texts in tool_texts.items()}
+        skills = min(size([skill_text]), system_size)
         system_and_tools, parts = split_system_and_tools(
             turn_start,
-            system_chars + message_chars + sum(tool_chars.values()),
-            message_chars,
-            part_chars,
+            system_size + message_size + sum(tool_sizes.values()),
+            message_size,
+            {"system_prompt": system_size - skills, "skills": skills, **tool_sizes},
         )
     total = _usage_field(last["usage"], "prompt_tokens")
     costs = [call["cost"] for call in measured if isinstance(call.get("cost"), int | float)]
     # A part sum would show a cost lower than the bill, so one unknown cost makes the total unknown.
-    known = not byok and len(costs) == len(measured)
+    known = len(costs) == len(measured)
     threshold = compact_threshold(window, max_output)
     data = {
         "used_tokens": total,
         "context_window": window,
         "auto_compact_threshold": threshold,
         "buffer_tokens": window - threshold if window and threshold is not None else None,
-        "rows": context_rows(total, system_and_tools, parts),
+        "rows": context_rows(total, parts),
         "input_tokens": sum(_usage_field(call["usage"], "prompt_tokens") for call in measured),
         "cached_input_tokens": sum(
             _usage_field(call["usage"], "prompt_tokens_details", "cached_tokens")
@@ -6536,6 +6566,40 @@ def turn_context_usage(
         "turn_start": turn_start,
     }
     return data, state
+
+
+async def _report_context_usage(
+    calls: list[dict[str, Any]], *, emit: Callable[[dict], None], todo_counts: Any, **options: Any
+) -> None:
+    """Emit a turn's ``context_usage`` and ``context_state`` events, with its parts counted off the event loop.
+
+    A count that fails, is slow, or that a stop cuts short falls back to the
+    text length, so the turn always reports (SKY-1333).
+
+    Args:
+        calls: The turn's recorded model calls.
+        emit: The turn's emitter.
+        todo_counts: The to-do counts that the stored state keeps.
+        **options: The other arguments of :func:`turn_context_usage`.
+
+    Raises:
+        asyncio.CancelledError: If the turn stops during the count, after the events.
+    """
+    stop: asyncio.CancelledError | None = None
+    try:
+        async with asyncio.timeout(_TOKEN_COUNT_SECONDS):
+            report = await asyncio.to_thread(turn_context_usage, calls, **options)
+    except (asyncio.CancelledError, Exception) as error:
+        stop = error if isinstance(error, asyncio.CancelledError) else None
+        if stop is None:
+            # Only the type: the message of a tokenizer error can hold prompt text.
+            logger.warning("Could not count the context by tokens: %s", type(error).__name__)
+        report = turn_context_usage(calls, **options, by_tokens=False, too_slow=isinstance(error, TimeoutError))
+    if report is not None:
+        emit({"event": "context_usage", "data": report[0]})
+        emit({"event": "context_state", "data": {**report[1], "todo": todo_counts}})
+    if stop is not None:
+        raise stop
 
 
 async def _drive_generalist_agent(
@@ -6572,7 +6636,6 @@ async def _drive_generalist_agent(
     hand_over: Callable[[str, Iterable[str]], None] | None = None,
     asks_user: Callable[[], bool] = lambda: False,
     away: bool = False,
-    byok: bool = False,
     code_mode: bool = False,
     command_sandbox: bool | None = False,
     code_journal: CallJournal | None = None,
@@ -6642,8 +6705,6 @@ async def _drive_generalist_agent(
         hand_over: Sends the reply while the given subagent calls still work.
         asks_user: Tells whether a subagent waits for the user.
         away: Whether nobody watches the turn, so nothing waits for an approval or an answer.
-        byok: Whether ``lm`` runs on the user's own key; its ``context_usage``
-            then sends no cost.
         code_mode: Whether the model may call its tools from a script. A
             host CLI turns on its own code mode instead, where Skynet knows
             how; its subagents on other models follow the value.
@@ -7659,21 +7720,19 @@ async def _drive_generalist_agent(
                     # A stopped turn still used its context, so it reports it too. The report runs in a
                     # ``finally``: its own failure must not hide the turn's error, so it is only logged.
                     try:
-                        report = turn_context_usage(
+                        await _report_context_usage(
                             calls,
+                            emit=emit,
+                            todo_counts=todo.counts(),
                             previous=context_state,
                             model=str(getattr(lm, "model", "")),
                             connector_names={tool.name for tool in account_connectors.tools if tool.name},
                             skill_names=[skill.name for skill in skills],
                             named_skills=[skill.name for skill in picked],
-                            skill_chars=len(listing_text or "") + len(picked_text or ""),
+                            skill_text=(listing_text or "") + (picked_text or ""),
                             window=context_window,
                             max_output=max_output_tokens,
-                            byok=byok,
                         )
-                        if report is not None:
-                            emit({"event": "context_usage", "data": report[0]})
-                            emit({"event": "context_state", "data": {**report[1], "todo": todo.counts()}})
                     except Exception:
                         logger.exception("Could not report the turn's context usage")
             # Only a turn that ran to its end surely read them; after a stop they come again.
@@ -8205,7 +8264,6 @@ async def run_generalist_agent(
             model_tags=model_tags,
             model_parts=model_parts,
             subagent_lm=subagent_lm,
-            byok=byok,
             code_mode=code_mode,
             command_sandbox=command_sandbox,
             code_journal=code_journal,
