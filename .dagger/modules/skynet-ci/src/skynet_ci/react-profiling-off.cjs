@@ -16,7 +16,8 @@ const internalsKey = "__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UP
 const load = Module._load;
 Module._load = function (...args) {
   const loaded = load.apply(this, args);
-  const internals = loaded?.[internalsKey];
+  // Node warns when code reads a missing key of a half-loaded module, so look first.
+  const internals = loaded && Object.hasOwn(loaded, internalsKey) && loaded[internalsKey];
   if (internals && Object.getOwnPropertyDescriptor(internals, "recentlyCreatedOwnerStacks")?.writable) {
     Object.defineProperty(internals, "recentlyCreatedOwnerStacks", { get: () => Infinity, set() {} });
   }

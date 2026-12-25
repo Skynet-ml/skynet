@@ -53,3 +53,13 @@ def test_other_modules_and_a_react_without_the_counter_load_unchanged(
     )
     react = f"exports.{_INTERNALS} = {{ other: 1 }};"
     assert _run(tmp_path, react, script) == [{_INTERNALS: {"other": 1}}, "/"]
+
+
+def test_a_circular_import_prints_no_warning(tmp_path: Path) -> None:
+    """The warning would hide the cause of a failed test, which prints its stderr."""
+    (tmp_path / "other.js").write_text("require('./react.js');", encoding="utf-8")
+    script = (
+        "const warnings = []; process.on('warning', (warning) => warnings.push(warning.message));"
+        "require('./react.js'); setImmediate(() => console.log(JSON.stringify(warnings)))"
+    )
+    assert _run(tmp_path, "require('./other.js');", script) == []
