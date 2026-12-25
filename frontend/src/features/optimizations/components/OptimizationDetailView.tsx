@@ -686,14 +686,14 @@ export function OptimizationDetailView({
     },
     [cancelLogFetch, fetchJob],
   );
-  // The long wait holds only while the log stream is live. "idle" means the
-  // page turned the stream off because the run is over.
+  // The long wait holds only while the log stream is live. A run that ended
+  // gets its last fetch from the status change, so a waiting one is dropped.
   useEffect(() => {
-    if (logStreamStatus === "idle") cancelLogFetch();
+    if (!jobRunning) cancelLogFetch();
     else if (logStreamStatus !== "live" && logFetchRef.current) {
       scheduleLogFetch(BLACKBOX_LOG_FETCH_DELAY_MS);
     }
-  }, [logStreamStatus, cancelLogFetch, scheduleLogFetch]);
+  }, [jobRunning, logStreamStatus, cancelLogFetch, scheduleLogFetch]);
   useEffect(() => cancelLogFetch, [cancelLogFetch]);
 
   useEffect(() => {
