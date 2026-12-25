@@ -37,8 +37,6 @@ from ...config import settings
 from ...constants import (
     PAYLOAD_OVERVIEW_DATASET_FILENAME,
     PAYLOAD_OVERVIEW_NAME,
-    PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE,
-    PAYLOAD_OVERVIEW_SOURCE_DATASET_ID,
 )
 from ...models import (
     BulkDeleteByIdsRequest,
@@ -64,13 +62,9 @@ from ._helpers import enforce_storage_quota, load_job_for_user
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
-# Upper bound on how many of the caller's visible runs the reverse-link endpoint
-# scans for a matching ``source_dataset_id``. The payload-overview has no indexed
-# column to filter on, so the match is a list-then-filter in Python (the pattern
-# the analytics routes use); this caps that scan. A user with more than this many
-# runs that used one dataset would see the link truncate — acceptable for v1, and
-# the natural upgrade is a promoted indexed column.
-_REVERSE_LINK_SCAN_LIMIT = 1000
+# The most runs that the reverse link lists. A user with more visible runs of
+# one dataset sees only the newest ones.
+_REVERSE_LINK_LIMIT = 1000
 
 
 class SaveDatasetRequest(BaseModel):
@@ -765,26 +759,8 @@ def create_dataset_library_router(*, job_store) -> APIRouter:
             DomainError: 404 when the dataset is unknown or inaccessible.
         """
         _require(dataset_id, current_user, ShareRole.viewer)
-        # The response has no counts or summary text, so skip their queries.
-        visible = job_store.list_jobs_visible_to(
-            current_user.username, limit=_REVERSE_LINK_SCAN_LIMIT, with_counts=False
-        )
-        refs: list[DatasetOptimizationRef] = []
-        for job in visible:
-            overview = parse_overview(job)
-            if overview.get(PAYLOAD_OVERVIEW_SOURCE_DATASET_ID) != dataset_id:
-                continue
-            refs.append(
-                DatasetOptimizationRef(
-                    optimization_id=job["optimization_id"],
-                    name=overview.get(PAYLOAD_OVERVIEW_NAME),
-                    status=job.get("status"),
-                    optimization_type=overview.get(PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE),
-                    username=job.get("username"),
-                    created_at=job.get("created_at"),
-                )
-            )
-        return DatasetOptimizationsResponse(optimizations=refs)
+        runs = job_store.list_dataset_runs(current_user.username, dataset_id, limit=_REVERSE_LINK_LIMIT)
+        return DatasetOptimizationsResponse(optimizations=[DatasetOptimizationRef(**run) for run in runs])
 
     @router.post(
         "/datasets/library/from-optimization/{optimization_id}",

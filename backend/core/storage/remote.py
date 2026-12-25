@@ -35,8 +35,10 @@ from ..config import settings
 from ..constants import (
     PAYLOAD_OVERVIEW_DATASET_ROWS,
     PAYLOAD_OVERVIEW_MODEL_NAME,
+    PAYLOAD_OVERVIEW_NAME,
     PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE,
     PAYLOAD_OVERVIEW_OPTIMIZER_NAME,
+    PAYLOAD_OVERVIEW_SOURCE_DATASET_ID,
     PROGRESS_CANDIDATE,
     PROGRESS_LANE_STARTED,
     PROGRESS_REJECTED,
@@ -4415,6 +4417,57 @@ class RemoteDBJobStore(ImageBuildStore):
             if not with_counts:
                 return records
             return self._rows_with_counts(session, records)
+        finally:
+            session.close()
+
+    def list_dataset_runs(self, username: str, dataset_id: str, *, limit: int) -> list[dict[str, Any]]:
+        """List the visible runs that a user submitted from one library dataset, newest first.
+
+        The match runs in the database and reads only the named fields. The
+        list SELECT of :meth:`list_jobs_visible_to` also opens the large
+        ``payload`` and ``result`` of every run.
+
+        Args:
+            username: The caller; the visibility rule is that of
+                :meth:`list_jobs_visible_to`.
+            dataset_id: The dataset that the runs recorded at submit time.
+            limit: Maximum number of runs to return.
+
+        Returns:
+            The id, name, status, type, owner and ISO creation time of each run.
+        """
+        overview = JobModel.payload_overview
+        session = self._get_session()
+        try:
+            grant_ids = session.query(OptimizationShareGrantModel.optimization_id).filter(
+                OptimizationShareGrantModel.grantee_username == username.strip().lower(),
+                OptimizationShareGrantModel.hidden_at.is_(None),
+            )
+            rows = (
+                session.query(
+                    JobModel.optimization_id,
+                    overview[PAYLOAD_OVERVIEW_NAME].as_string(),
+                    JobModel.status,
+                    overview[PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE].as_string(),
+                    JobModel.username,
+                    JobModel.created_at,
+                )
+                .filter(or_(JobModel.username == username, JobModel.optimization_id.in_(grant_ids)))
+                .filter(overview[PAYLOAD_OVERVIEW_SOURCE_DATASET_ID].as_string() == dataset_id)
+                .order_by(JobModel.created_at.desc())
+                .limit(limit)
+            )
+            return [
+                {
+                    "optimization_id": run_id,
+                    "name": name,
+                    "status": status,
+                    "optimization_type": kind,
+                    "username": owner,
+                    "created_at": created_at.isoformat(),
+                }
+                for run_id, name, status, kind, owner, created_at in rows
+            ]
         finally:
             session.close()
 
