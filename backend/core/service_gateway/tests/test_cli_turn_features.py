@@ -19,7 +19,7 @@ from collections.abc import AsyncIterator, Callable
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 import dspy
 import pytest
@@ -1171,6 +1171,29 @@ def _inbox(events: list[dict[str, Any]], stored: list[str]) -> SteerInbox:
     )
 
 
+def _watched_inbox(events: list[dict[str, Any]]) -> tuple[SteerInbox, asyncio.Event]:
+    """Build the inbox of :func:`_inbox` and tell when its message is in the chat.
+
+    Args:
+        events: Receives the inbox's events.
+
+    Returns:
+        The inbox, and an event that is set after ``steer_applied``.
+    """
+    applied = asyncio.Event()
+
+    def emit(event: dict[str, Any]) -> None:
+        """Record one event.
+
+        Args:
+            event: The event.
+        """
+        events.append(event)
+        applied.set()
+
+    return dataclasses.replace(_inbox(events, []), emit=emit), applied
+
+
 def _wait_for_steer(script_end: ProviderEvent) -> Script:
     """Build a script that waits for one steer, then ends.
 
@@ -1260,6 +1283,107 @@ async def test_a_steer_reaches_the_running_cli_turn(monkeypatch: pytest.MonkeyPa
     assert len(applied) == 1
     assert applied[0]["data"]["text"] == "use tabs"
     assert inbox.store.take("alice", "k1") == []
+
+
+@pytest.mark.parametrize("phase", [None, "commentary", "final"])
+@pytest.mark.parametrize("before", ["", "Let me "])
+@pytest.mark.parametrize("after", ["", "check."])
+async def test_text_before_a_steer_shows_one_time(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    before: str,
+    after: str,
+    phase: Literal["commentary", "final"] | None,
+) -> None:
+    """A tool call moves only the text after the last steer to the steps (TD-d-2).
+
+    The steer closes the reply bubble of the text before it. So that text stays there, and it comes before
+    ``steer_applied`` even when it still waits in the buffer.
+
+    Args:
+        monkeypatch: Installs the fake provider and a short poll.
+        tmp_path: The chat's folder.
+        before: The text before the steer.
+        after: The text between the steer and the tool call.
+        phase: The CLI's mark on the text.
+    """
+    monkeypatch.setattr(cli_turn, "_STEER_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(cli_turn, "_TEXT_FLUSH_SECONDS", 60)
+    events: list[dict[str, Any]] = []
+    inbox, applied = _watched_inbox(events)
+
+    async def script(_config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Write around the steer, call a tool, and answer.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The turn's events.
+        """
+        if before:
+            yield TextDelta(before, phase=phase)
+        await applied.wait()
+        if after:
+            yield TextDelta(after, phase=phase)
+        yield ToolStarted("t1", "Bash", "Run", {}, "command")
+        yield ToolFinished(call_id="t1", output="")
+        yield TextDelta("Final.", phase="final" if phase else None)
+        yield TurnCompleted(resume_id=None)
+
+    _install(monkeypatch, script, frozenset({"steer"}))
+    reply = await asyncio.wait_for(_turn(tmp_path, events, steer_inbox=inbox), 5)
+
+    parts = [{"reply": "", "steps": ""}]
+    for event in events:
+        if event["event"] == STEER_APPLIED_EVENT:
+            parts.append({"reply": "", "steps": ""})
+        elif event["event"] == "message_reset":
+            parts[-1]["reply"] = ""
+        elif event["event"] == "message_patch":
+            parts[-1]["steps" if event["data"].get("phase") == "commentary" else "reply"] += event["data"]["chunk"]
+    if phase == "final":
+        assert parts == [{"reply": before, "steps": ""}, {"reply": after + "Final.", "steps": ""}]
+        assert reply == before + after + "Final."
+    else:
+        first = {"reply": "", "steps": before} if phase else {"reply": before, "steps": ""}
+        assert parts == [first, {"reply": "Final.", "steps": after}]
+        assert reply == "Final."
+
+
+async def test_text_that_replaces_text_before_a_steer_is_kept(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Text that replaces what a steer closed belongs to the part after it (TD-d-2).
+
+    Args:
+        monkeypatch: Installs the fake provider and a short poll.
+        tmp_path: The chat's folder.
+    """
+    monkeypatch.setattr(cli_turn, "_STEER_POLL_SECONDS", 0.01)
+    events: list[dict[str, Any]] = []
+    inbox, applied = _watched_inbox(events)
+
+    async def script(_config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Replace the text from before the steer, then call a tool.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The turn's events.
+        """
+        yield TextDelta("Long draft")
+        await applied.wait()
+        yield TextDelta("New", replaces="Long draft")
+        yield ToolStarted("t1", "Bash", "Run", {}, "command")
+        yield ToolFinished(call_id="t1", output="")
+        yield TurnCompleted(resume_id=None)
+
+    _install(monkeypatch, script, frozenset({"steer"}))
+    await asyncio.wait_for(_turn(tmp_path, events, steer_inbox=inbox), 5)
+    steps = [event["data"]["chunk"] for event in events if event["data"].get("phase") == "commentary"]
+    assert steps == ["New"]
 
 
 async def test_a_steer_the_cli_refuses_stays_for_the_next_turn(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

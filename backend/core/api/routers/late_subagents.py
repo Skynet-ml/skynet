@@ -47,7 +47,8 @@ _BEAT_KEY = "helpers_beat"
 # How many turns in a row Skynet starts by itself for subagents that such turns started. The ends of the
 # subagents that a message's own turn started never count, so any number of them wakes the main agent.
 MAX_CHAINED_WAKES = 10
-# Who sent a stored user message, as :func:`author_mark` writes it.
+# Who sent a stored user message, as :func:`author_mark` writes it. A reply has it only when it stands after
+# a newer message than the one it answers. It then names who sent the answered message, or ``None``.
 AUTHOR_KEY = "author"
 # Who owns each kind of row metadata that a turn by itself can read: the author of the row's message, or
 # the author that the entry names. :func:`own_rows` leaves out a kind that is not here.
@@ -357,14 +358,15 @@ def own_rows(rows: Sequence[Any], username: str) -> list[OwnRow | None]:
     found: list[OwnRow | None] = []
     for row in rows:
         metadata = row.router_metadata or {}
-        wrote = row.role == "user" and metadata.get(AUTHOR_KEY) == mark
+        signed = metadata.get(AUTHOR_KEY) == mark
+        wrote = row.role == "user" and signed
         if metadata.get("steer"):
             # It belongs to its sender's running turn, whose place can be before the last message.
             mine = wrote
         else:
             if row.role == "user":
                 own = wrote
-            mine = own
+            mine = signed if row.role != "user" and AUTHOR_KEY in metadata else own
         if not mine:
             found.append(None)
             continue
