@@ -10,9 +10,11 @@ import os
 import socketserver
 import sqlite3
 import threading
+from types import SimpleNamespace
 from typing import Any
 from weakref import WeakKeyDictionary
 
+from fastapi._compat import v2 as fastapi_models
 from sqlalchemy import MetaData, Table, create_engine
 from sqlalchemy.engine import Engine
 from sqlalchemy.pool import StaticPool
@@ -25,8 +27,27 @@ os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
 _SERVER_POLL_SECONDS = 0.02
 
 _real_create_all = MetaData.create_all
+real_flat_models_from_model = fastapi_models.get_flat_models_from_model
 _templates: WeakKeyDictionary[MetaData, dict[tuple[Any, ...], sqlite3.Connection]] = WeakKeyDictionary()
 _lock = threading.Lock()
+
+
+def _flat_models_from_model(model: type[Any], known_models: set[Any] | None = None) -> set[Any]:
+    """Find the models that a model's fields use, without FastAPI's validator for each field.
+
+    FastAPI's own version builds about 4,700 validators for one ``create_app()`` and reads only the annotation of
+    each field. That was a quarter of the CPU time of the call.
+
+    Args:
+        model: The Pydantic model to read.
+        known_models: The models found so far. The function adds to this set.
+
+    Returns:
+        The set of models and enums.
+    """
+    known_models = known_models or set()
+    fields: list[Any] = [SimpleNamespace(field_info=info) for info in model.model_fields.values()]
+    return fastapi_models.get_flat_models_from_fields(fields, known_models=known_models)
 
 
 def _schema_key(tables: list[Table]) -> tuple[Any, ...]:
@@ -93,6 +114,7 @@ def _create_all(self: MetaData, bind: Any, tables: Any = None, checkfirst: Any =
 
 
 def install() -> None:
-    """Install the template database and the short server poll in this process."""
+    """Install the template database, the short model search and the short server poll in this process."""
     MetaData.create_all = _create_all  # type: ignore[method-assign]
+    fastapi_models.get_flat_models_from_model = _flat_models_from_model  # ty: ignore[invalid-assignment]
     socketserver.BaseServer.serve_forever.__defaults__ = (_SERVER_POLL_SECONDS,)
