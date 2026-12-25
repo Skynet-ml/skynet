@@ -58,7 +58,8 @@ def vm_stat_available(text: str) -> int | None:
         text: The output of the command.
 
     Returns:
-        The bytes that macOS can give to a new process without swap, or ``None`` when the text does not hold them.
+        The approximate available bytes, or ``None`` when the text does not hold them. The value can be too high,
+        because macOS may have to compress or write out inactive pages before it can use them again.
     """
     size = re.search(r"page size of (\d+) bytes", text)
     pages = re.findall(r"^Pages (?:free|inactive|speculative):\s+(\d+)\.", text, re.MULTILINE)
@@ -80,6 +81,19 @@ def available_memory() -> int | None:
         return None
 
 
+def _has_explicit_count() -> bool:
+    """Tell whether the environment gives xdist a worker count.
+
+    Returns:
+        Whether the value is an integer. xdist ignores each other value.
+    """
+    try:
+        int(os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS", ""))
+    except ValueError:
+        return False
+    return True
+
+
 # ``optionalhook``: the hook is unknown when a run turns xdist off with ``-p no:xdist``.
 @pytest.hookimpl(wrapper=True, optionalhook=True)
 def pytest_xdist_auto_num_workers() -> Generator[None, int, int]:
@@ -92,7 +106,8 @@ def pytest_xdist_auto_num_workers() -> Generator[None, int, int]:
         The worker count.
     """
     default = yield
-    if os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS"):
+    # One CI job owns its runner, and the load of its own setup steps must not lower the count.
+    if os.environ.get("CI") or _has_explicit_count():
         return default
     try:
         load = os.getloadavg()[0]

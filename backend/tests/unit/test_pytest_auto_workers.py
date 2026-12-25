@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import os
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
+from xdist import plugin as xdist_plugin
 
-import auto_workers
-from auto_workers import WORKER_BYTES, bounded_workers, meminfo_available, vm_stat_available
+import pytest_auto_workers
+from pytest_auto_workers import WORKER_BYTES, bounded_workers, meminfo_available, vm_stat_available
 
 _VM_STAT = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
 Pages free:                              100.
@@ -62,15 +64,42 @@ def _resolve(pytestconfig: pytest.Config) -> int:
     return pytestconfig.hook.pytest_xdist_auto_num_workers(config=config)
 
 
-def test_hook_lowers_auto_and_keeps_the_environment_value(
-    pytestconfig: pytest.Config, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("environment", "expected"),
+    [
+        ({}, 1),
+        ({"PYTEST_XDIST_AUTO_NUM_WORKERS": "7"}, 7),
+        ({"CI": "true"}, None),
+    ],
+    ids=["busy", "explicit count", "CI"],
+)
+def test_hook_lowers_only_an_automatic_local_count(
+    pytestconfig: pytest.Config, monkeypatch: pytest.MonkeyPatch, environment: dict[str, str], expected: int | None
 ) -> None:
-    """A busy machine gets one worker, but an explicit environment value wins."""
+    """A busy machine gets one worker. An explicit count and CI keep the count of xdist (``None`` here)."""
     if not pytestconfig.pluginmanager.hasplugin("xdist"):
         pytest.skip("this run turned xdist off")
+    monkeypatch.delenv("CI", raising=False)
     monkeypatch.delenv("PYTEST_XDIST_AUTO_NUM_WORKERS", raising=False)
     monkeypatch.setattr(os, "getloadavg", lambda: (1000.0, 0.0, 0.0))
-    monkeypatch.setattr(auto_workers, "available_memory", lambda: None)
+    monkeypatch.setattr(pytest_auto_workers, "available_memory", lambda: None)
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    if expected is None:
+        config: Any = SimpleNamespace(option=SimpleNamespace(numprocesses="auto"))
+        expected = xdist_plugin.pytest_xdist_auto_num_workers(config)
+    assert _resolve(pytestconfig) == expected
+
+
+@pytest.mark.filterwarnings("ignore:PYTEST_XDIST_AUTO_NUM_WORKERS is not a number")
+def test_hook_bounds_the_count_when_the_environment_value_is_not_a_number(
+    pytestconfig: pytest.Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """xdist ignores a value that is not an integer, so the bound still applies."""
+    if not pytestconfig.pluginmanager.hasplugin("xdist"):
+        pytest.skip("this run turned xdist off")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", "many")
+    monkeypatch.setattr(os, "getloadavg", lambda: (1000.0, 0.0, 0.0))
+    monkeypatch.setattr(pytest_auto_workers, "available_memory", lambda: None)
     assert _resolve(pytestconfig) == 1
-    monkeypatch.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", "7")
-    assert _resolve(pytestconfig) == 7
