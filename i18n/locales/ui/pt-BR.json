@@ -273,5 +273,6 @@
   "cli_settings.error.env_value": "Este valor não é válido ou é longo demais.",
   "cli_settings.error.env_count": "Variáveis demais.",
   "cli_settings.error.number": "Insira um número de {min} a {max}.",
-  "cli_settings.error.url": "Insira uma URL completa, como http://127.0.0.1:4096."
+  "cli_settings.error.url": "Insira uma URL completa, como http://127.0.0.1:4096.",
+  "cli_settings.error.file": "O Skynet não consegue ler o seu arquivo de configurações de CLI, por isso não salvou nada. Repare ou exclua {name} e tente novamente."
 }
