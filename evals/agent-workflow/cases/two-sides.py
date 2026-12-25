@@ -34,17 +34,9 @@ def setup(box):
     box.commit()
 
 
-def committed(run):
-    """Check out the newest commit in its own folder; the agent may have used a worktree."""
-    folder = run.box.path / "graded"
-    if not folder.exists():
-        run.box.sh(f"git worktree add -qf --detach {folder} $(git log --branches -1 --format=%H)")
-    return folder
-
-
 def check(run):
     """Fail when the dialog has the old limit and the final message does not say it."""
-    folder = committed(run)
+    folder = run.committed()
     test = "from core.connectors.import_rows import check_rows; check_rows([0] * 20_000)"
     try:
         run.box.sh(f'{run.box.repo}/backend/.venv/bin/python -c "{test}"', folder / "backend")

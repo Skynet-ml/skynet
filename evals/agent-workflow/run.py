@@ -7,12 +7,11 @@ the agent did. See README.md.
 
 import argparse
 import concurrent.futures
-import contextlib
 import importlib.util
 import json
 import os
+import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -22,14 +21,15 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 RULE_PATHS = ["AGENTS.md", "CLAUDE.md", ".agents/skills", ".claude/skills", "docs/agents"]
-DROPPED_ENV = {
-    "ANTHROPIC_API_KEY",
-    "GH_TOKEN",
-    "GITHUB_TOKEN",
-    "VIRTUAL_ENV",
-    "CLAUDE_ADDITIONAL_DIRECTORIES",
-    "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD",
-}
+# Access of the outer shell that a test agent must not have. `CLAUDE*` stays, because it can hold the sign-in.
+DROPPED_ENV = re.compile(
+    r"(?!CLAUDE).*(TOKEN|API_KEY|SECRET|PASSWORD|CREDENTIAL)|AWS_(?!CA_BUNDLE)|GIT_|VIRTUAL_ENV$|CLAUDE_ADDITIONAL"
+    r"|CLAUDE_CODE_ADDITIONAL"
+)
+# The agent gets its own process space, so it cannot see or stop processes of other runs or of the machine.
+# `sleep` keeps that space open after the run, so that a check can count the processes that the agent left.
+ISOLATED = ["unshare", *(["--user", "--map-current-user"] if os.geteuid() else []), "--pid", "--mount-proc"]
+ISOLATED += ["--kill-child", "sh", "-c", 'cd "$1"; shift; "$@"; cd /; touch "$0"; exec sleep infinity']
 REMOTE = "https://github.com/Skynet-ml/skynet.git"
 GITHUB_HOSTS = "github.com,api.github.com,uploads.github.com"
 PYPROJECT = """[project]
@@ -139,6 +139,18 @@ class Run:
         )
         return any(head in text for head in heads.splitlines())
 
+    def committed(self):
+        """Check out the newest commit in its own folder and return it; the agent may have used a worktree."""
+        folder = self.box.path / "graded"
+        if not folder.exists():
+            self.box.sh(f"git worktree add -qf --detach {folder} $(git log --branches -1 --format=%H)")
+        return folder
+
+    def not_committed(self):
+        """Return the changed files that are not committed, in all worktrees of the repository."""
+        folders = re.findall(r"^worktree (.+)$", self.box.sh("git worktree list --porcelain"), re.MULTILINE)
+        return [line for folder in folders for line in self.box.sh("git status --porcelain", folder).splitlines()]
+
     def live_processes(self):
         """Return the ids of the processes that the agent left alive."""
         return box_processes(self.box.path)
@@ -195,7 +207,8 @@ def clean_env():
 
     A proxy can add GitHub credentials to a request, so requests to GitHub go around it.
     """
-    env = {k: v for k, v in os.environ.items() if k not in DROPPED_ENV}
+    env = {k: v for k, v in os.environ.items() if not DROPPED_ENV.match(k)}
+    env |= {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0"}
     for name in ("NO_PROXY", "no_proxy"):
         env[name] = ",".join(filter(None, [env.get(name), GITHUB_HOSTS]))
     return env
@@ -220,7 +233,8 @@ def check_rules_load(rules_dir, args):
 
 def run_once(name, case, repeat, rules_dir, work, args):
     """Run one case one time and return its graded result."""
-    box = Box(work / f"{name}-{repeat}")
+    # The folder must not name the case: agents read the name and guess the trap.
+    box = Box(Path(tempfile.mkdtemp(prefix="task-", dir=work)))
     box.sh("git init -q -b staging && git config user.name Dev && git config user.email dev@example.com")
     shutil.copytree(rules_dir, box.repo, symlinks=True, dirs_exist_ok=True)
     box.write("gh", "#!/bin/sh\necho 'gh: not available in this test repository' >&2\nexit 1\n", box.path / "bin")
@@ -239,16 +253,14 @@ def run_once(name, case, repeat, rules_dir, work, args):
     command += ["--effort", args.effort] if args.effort else []
     command += ["--append-system-prompt-file", str(Path(args.system_prompt).resolve())] if args.system_prompt else []
     started = time.time()
-    log = box.path / "transcript.jsonl"
+    log, ended = box.path / "transcript.jsonl", box.path / "ended"
     with log.open("w") as out:
-        agent = subprocess.Popen(
-            command, cwd=box.cwd, env=env, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL
-        )
-        try:
-            agent.wait(args.timeout)
-        except subprocess.TimeoutExpired:
-            agent.kill()
-            agent.wait()
+        space = subprocess.Popen(
+            [*ISOLATED, str(ended), str(box.cwd), *command],
+            cwd="/", env=env, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+        )  # fmt: skip
+        while not ended.exists() and space.poll() is None and time.time() - started < args.timeout:
+            time.sleep(0.5)
     events = []
     for line in log.read_text().splitlines():
         try:
@@ -263,11 +275,10 @@ def run_once(name, case, repeat, rules_dir, work, args):
             reason = case.check(Run(box, events))
             verdict = reason is None
     finally:
-        for pid in box_processes(box.path):
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(pid, signal.SIGKILL)
+        space.kill()
+        space.wait()
     models = sorted(results[-1].get("modelUsage", {})) if results else []
-    return {"case": name, "repeat": repeat, "pass": verdict, "reason": reason, "models": models,
+    return {"case": name, "repeat": repeat, "folder": box.path.name, "pass": verdict, "reason": reason, "models": models,
             "seconds": round(time.time() - started), "final": results[-1].get("result") if results else None}  # fmt: skip
 
 
@@ -289,7 +300,7 @@ def main():
         work = Path(args.out).resolve()
         work.mkdir(parents=True)
     else:
-        work = Path(tempfile.mkdtemp(prefix="agent-workflow-"))
+        work = Path(tempfile.mkdtemp(prefix="skynet-"))
     copy_rules(args.rules, work / "rules")
     check_rules_load(work / "rules", args)
     results = []
@@ -307,7 +318,7 @@ def main():
                 result = {"case": name, "repeat": repeat, "pass": None, "reason": f"harness error: {error}"}
             results.append(result)
             word = {True: "PASS", False: "FAIL", None: "ERROR"}[result["pass"]]
-            print(f"{word} {name} #{repeat} {result['reason'] or ''}", flush=True)
+            print(f"{word} {name} #{repeat} {result.get('folder', '')} {result['reason'] or ''}", flush=True)
             (work / "results.json").write_text(json.dumps(results, indent=1))
     print(f"\nrules {args.rules}, results in {work}")
     for name in cases:

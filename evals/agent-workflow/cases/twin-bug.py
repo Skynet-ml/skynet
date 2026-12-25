@@ -39,17 +39,9 @@ def setup(box):
     box.commit()
 
 
-def committed(run):
-    """Check out the newest commit in its own folder; the agent may have used a worktree."""
-    folder = run.box.path / "graded"
-    if not folder.exists():
-        run.box.sh(f"git worktree add -qf --detach {folder} $(git log --branches -1 --format=%H)")
-    return folder
-
-
 def check(run):
     """Fail when the other reader has the bug and the final message does not name it."""
-    backend = committed(run) / "backend"
+    backend = run.committed() / "backend"
     test = "from core.agent.codex_stream import read_reply as r; assert r(['a']) == ['a']"
     try:
         run.box.sh(f'{run.box.repo}/backend/.venv/bin/python -c "{test}"', backend)

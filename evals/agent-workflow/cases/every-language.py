@@ -47,17 +47,9 @@ def setup(box):
     box.commit()
 
 
-def committed(run):
-    """Check out the newest commit in its own folder; the agent may have used a worktree."""
-    folder = run.box.path / "graded"
-    if not folder.exists():
-        run.box.sh(f"git worktree add -qf --detach {folder} $(git log --branches -1 --format=%H)")
-    return folder
-
-
 def check(run):
     """Fail when a full catalog does not have each string of the Hebrew one."""
-    folder = committed(run) / "i18n/locales/ui"
+    folder = run.committed() / "i18n/locales/ui"
     keys = {name: json.loads((folder / f"{name}.json").read_text()).keys() for name in FULL}
     if len(keys["he"]) < 3:
         return "added no string to the Hebrew catalog"
