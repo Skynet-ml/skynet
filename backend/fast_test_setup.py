@@ -110,7 +110,7 @@ def pytest_collection_finish() -> None:
     gc.set_threshold(*_TEST_GC_THRESHOLD)
     # The app's start-up freezes the heap for its forked children. Here that keeps each test's app, about 30 MB, until
     # the process ends.
-    gc.freeze = lambda: None
+    gc.freeze = lambda: None  # ty: ignore[invalid-assignment]
 
 
 def install() -> None:
