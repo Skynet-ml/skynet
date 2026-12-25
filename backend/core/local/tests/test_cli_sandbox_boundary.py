@@ -398,6 +398,18 @@ def test_a_turn_adds_to_the_logs_and_reads_none(mac: Path, cli: str, name: str) 
     profile = _profile(mac, cli)
     assert _inside(mac, profile, "/bin/cat", str(log)).returncode != 0
     assert _writable(mac, profile, [log, log.with_name("new.log")]) == {name, f"{Path(name).parent}/new.log"}
+    inner = log.parent / "day/old.log"
+    inner.parent.mkdir()
+    inner.write_text("the user's")
+    script = """
+    mv "$1" moved; cat moved
+    ln "$1" hard; cat hard
+    mv "$2" folder; cat folder/old.log
+    true
+    """
+    done = _inside(mac, profile, "/bin/sh", "-c", script, "sh", str(log), str(inner.parent))
+    assert (done.returncode, done.stdout) == (0, "")
+    assert (log.exists(), inner.exists()) == (True, True)
 
 
 def test_a_cli_can_check_that_a_closed_folder_exists(mac: Path) -> None:
@@ -502,6 +514,30 @@ def test_muse_reads_only_the_instructions_of_claude(mac: Path) -> None:
     profile = _profile(mac, "muse")
     assert _inside(mac, profile, "/bin/cat", str(mac / ".claude/CLAUDE.md")).stdout == "text"
     assert _inside(mac, profile, "/bin/cat", str(mac / ".claude/settings.json")).returncode != 0
+
+
+@pytest.mark.parametrize(
+    "linked", ["", "antigravity", "antigravity/conversations", "antigravity/conversation_summaries.db"]
+)
+def test_chats_below_a_linked_folder_stay_closed(mac: Path, linked: str) -> None:
+    """A chat file with its own folder in its name stays closed when a part of its path is a link.
+
+    Args:
+        mac: The home folder.
+        linked: What is a link, relative to the CLI's folder; empty for the folder itself.
+    """
+    link, kept = mac / ".gemini" / linked, mac / "dotfiles/kept"
+    chats = [mac / ".gemini/antigravity" / name for name in ("conversations/a.pb", "conversation_summaries.db")]
+    setup = mac / ".gemini/antigravity/setup.md"
+    for path in (*chats, setup):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("text")
+    kept.parent.mkdir()
+    link.rename(kept)
+    link.symlink_to(kept)
+    profile = _profile(mac, "antigravity")
+    assert [path.name for path in chats if not _hidden(mac, profile, path.resolve())] == []
+    assert _inside(mac, profile, "/bin/cat", str(setup)).stdout == "text"
 
 
 def test_links_and_moves_do_not_open_a_file(mac: Path) -> None:

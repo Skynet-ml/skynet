@@ -422,7 +422,7 @@ def _is_private(state: _State, name: str) -> bool:
 
     Args:
         state: What Skynet knows about the CLI.
-        name: The entry's name.
+        name: The entry's name, or its path in the CLI's folder.
 
     Returns:
         Whether it does.
@@ -447,7 +447,8 @@ def _link_targets(state: _State, folders: Sequence[Path]) -> tuple[list[Path], l
         for link in (top, *_entries(top)):
             target = Path(os.path.realpath(link))
             if link.is_symlink() and target.exists() and not home.is_relative_to(target):
-                found[_is_private(state, top.name)][target] = None
+                inner = f"{top.name}/{link.name}"
+                found[_is_private(state, top.name) or _is_private(state, inner)][target] = None
     return list(found[0]), list(found[1])
 
 
@@ -462,12 +463,13 @@ def _private_filters(state: _State, folders: Sequence[Path]) -> str:
         The filters, separated by spaces.
     """
     plain = [folder / name for folder in folders for name in state.private if "*" not in name]
-    # The folder stays out of the expression, so no character of its name needs an escape there.
+    # The folder stays out of the expression, so no character of its name needs an escape there, and a link in its path
+    # is followed.
     patterns = [
-        f'(require-all {one} (regex #"/{"[^/]*".join(map(re.escape, name.split("*")))}$"))'
+        f'(require-all {one} (regex #"/{"[^/]*".join(map(re.escape, Path(name).name.split("*")))}$"))'
         for name in state.private
         if "*" in name
-        for one in _each("subpath", folders)
+        for one in _each("subpath", [folder / Path(name).parent for folder in folders])
     ]
     return " ".join([_filters("subpath", plain), *patterns])
 
@@ -491,6 +493,8 @@ def _state_rules(state: _State, folders: Sequence[Path], extra: Sequence[Path] =
         _rule("allow", f"{_READ} process-exec", _filters("subpath", folders)),
         _rule("allow", _WRITE, _filters("subpath", writes), _filters("prefix", starts)),
         *(f"(deny file-read-data (require-all (vnode-type REGULAR-FILE) {one}))" for one in _each("subpath", logs)),
+        # Under another name, a log could be read.
+        _rule("deny", "file-write-unlink file-link", _filters("subpath", logs)),
         _rule("deny", _ALL, _private_filters(state, folders), _filters("subpath", _link_targets(state, folders)[1])),
         # A CLI that makes its folders at the start ends with an error when it cannot see that a closed one is there.
         *(
