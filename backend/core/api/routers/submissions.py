@@ -82,7 +82,7 @@ from ...models.blackbox import (
     BLACKBOX_TARGET_REPO,
     LOCAL_REPO_PROVIDER,
 )
-from ...models.common import ModelConfig, OptimizationType
+from ...models.common import ModelConfig, OptimizationType, cli_model_name
 from ...models.unified import METRIC_SIGNATURE, RUN_ENTRY
 from ...sandbox.bridge import default_provider
 from ...service_gateway.agents.folder_workspace import close_workspace
@@ -95,13 +95,14 @@ from ...storage.models import AgentConversationModel, JobModel
 from ...storage.preflights import PreflightStore, setup_seed
 from ...storage.usage import json_byte_size
 from ...worker.engine import get_worker
-from ..agent_engine import check_subscription_clis
+from ..agent_engine import check_subscription_clis, pin_default_cli_models
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..dataset_access import require_role
 from ..errors import DomainError
 from ..model_billing import enforce_local_mode_sources, normalize_model_token_sources
 from ..preflight_execution import BALANCE_FIELD, BUDGET_CHECK_KEY, WizardPreflightRequest, run_preflight
 from ..rate_limit import enforce_submission_rate
+from ..run_refusal import failure_reason, run_refused
 from ..sharing_access import ShareRole
 from ..submission_idempotency import resolve_submission_replay_keys
 from ._helpers import (
@@ -244,18 +245,12 @@ def _ensure_api_budget(
     if checked.status == "pending":
         raise DomainError("budget.pending", status=409)
     if checked.status != "succeeded":
-        # The client words each code in its own locale. An uncoded failure keeps
-        # its English text under a generic code, so the list never hides the
-        # cause; the same caller already reads that text from /wizard/preflight
-        # (SKY-646).
         failures = [
-            {"key": check.message_code, "params": check.message_params or {}}
-            if check.message_code
-            else {"key": "workflow.validation_failed", "params": {"error": check.message or check.key}}
+            failure_reason(check.message, check.message_code, check.message_params)
             for check in checked.checks
             if check.status == "failed"
         ]
-        raise DomainError("submission.validation_failed", status=409, failures=failures)
+        raise run_refused(failures, status=409)
     payload.preflight_id = checked.id
     payload.preflight_fingerprint = checked.fingerprint
 
@@ -916,7 +911,7 @@ def submit_repo_payload(
             (quota or a failed setup check).
     """
     if payload.target.kind != BLACKBOX_TARGET_REPO or payload.target.repo is None:
-        raise DomainError("submission.validation_failed", status=400)
+        raise run_refused([failure_reason("The run has no repository.")], status=400)
     repo = payload.target.repo
     # The request check accepts any existing folder; a run reads only one the user picked (SKY-1007).
     if repo.provider == LOCAL_REPO_PROVIDER and not is_picked(repo.path or "", settings.local_state_dir):
@@ -981,9 +976,8 @@ def submit_repo_payload(
         if verified is None:
             validate_blackbox_payload(payload)
     except ServiceError as exc:
-        # Log the detail server-side only; don't leak it to the client.
         logger.warning("Repo run validation failed: %s", exc)
-        raise DomainError("submission.validation_failed", status=400) from exc
+        raise run_refused([failure_reason(str(exc), exc.code, exc.params)], status=400) from exc
 
     optimization_id = str(uuid4())
     if payload.seed is None:
@@ -991,8 +985,15 @@ def submit_repo_payload(
     # Set after the setup evidence check, which fingerprints the request as sent,
     # so the stored run names the provider it runs on (SKY-606).
     payload.sandbox_provider = payload.sandbox_provider or default_provider(settings)
+    pin_default_cli_models(payload)
     optimizer_name = payload.strategy.engine or BLACKBOX_STRATEGY_AUTO
-    reflection_model = payload.reflection_model_settings.normalized_identifier()
+    main_model = payload.reflection_model_settings
+    reflection_model = (
+        main_model.normalized_identifier()
+        if main_model is not None
+        # The user's own CLI answers the optimizer's model calls.
+        else cli_model_name(str(payload.proposer.subscription_cli), payload.proposer.subscription_model)
+    )
 
     payload_dump = _persistable_payload(payload, job_store)
     enforce_job_quota(job_store, payload.username)
@@ -1018,7 +1019,7 @@ def submit_repo_payload(
             # The reflection model is the only model a black-box run
             # bills, so it doubles as the overview's primary model.
             PAYLOAD_OVERVIEW_MODEL_NAME: reflection_model,
-            PAYLOAD_OVERVIEW_MODEL_SETTINGS: strip_api_key(payload.reflection_model_settings.model_dump()),
+            PAYLOAD_OVERVIEW_MODEL_SETTINGS: strip_api_key(main_model.model_dump()) if main_model else {},
             PAYLOAD_OVERVIEW_REFLECTION_MODEL: reflection_model,
             PAYLOAD_OVERVIEW_DATASET_ROWS: len(payload.cases or []),
             PAYLOAD_OVERVIEW_SEED: payload.seed,

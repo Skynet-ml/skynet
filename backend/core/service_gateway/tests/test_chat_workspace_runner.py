@@ -157,7 +157,7 @@ def test_another_backend_process_gets_the_files_too(chat: RepoChat) -> None:
     chat.run(EDIT)
     before = _files(chat)
 
-    assert "print('new')" in _second_runner(chat).exec_command("cat repo/app.py")
+    assert "print('new')" in _second_runner(chat).exec_command("cat repo/app.py", variables=True)
 
     assert _files(chat) == before
 
@@ -230,11 +230,11 @@ def test_two_backend_processes_never_mix_their_files(chat: RepoChat) -> None:
     """Check that the older sandbox takes no more commands, and that each command sees the newest saved files."""
     second = _second_runner(chat)
     chat.run("echo one > repo/a.txt")
-    assert "one" in second.exec_command("cat repo/a.txt; echo two > repo/a.txt")
+    assert "one" in second.exec_command("cat repo/a.txt; echo two > repo/a.txt", variables=True)
 
     assert "two" in chat.run("cat repo/a.txt; echo three > repo/a.txt")
 
-    assert "three" in second.exec_command("cat repo/a.txt")
+    assert "three" in second.exec_command("cat repo/a.txt", variables=True)
     assert len(chat.boxes) == 4
 
 
@@ -594,7 +594,7 @@ def test_a_failed_save_keeps_the_idle_sandbox_and_tells_the_agent(chat: RepoChat
 
 def test_a_running_command_keeps_the_sandbox_open(chat: RepoChat) -> None:
     """Check that the close waits for the command and then for five idle minutes."""
-    chat.runner.exec_command("until [ -e go ]; do sleep 0.02; done; echo x > repo/new.txt", None, 250)
+    chat.runner.exec_command("until [ -e go ]; do sleep 0.02; done; echo x > repo/new.txt", None, 250, variables=True)
 
     chat.advance(IDLE_CLOSE_SECONDS * 2)
     assert len(chat.open_boxes) == 1
@@ -644,7 +644,7 @@ def test_a_command_whose_save_thread_cannot_start_is_saved_at_the_next_read(
     chat.run("true")
     with monkeypatch.context() as patch:
         failed = no_thread(patch, "chat-sandbox-save")
-        started = str(chat.runner.exec_command("echo x > repo/new.txt; echo done; exit 3", None, 250))
+        started = str(chat.runner.exec_command("echo x > repo/new.txt; echo done; exit 3", None, 250, variables=True))
         assert "Error" not in started
         session = re.search(r"session ID (\d+)", started)
         assert session is not None
@@ -666,7 +666,7 @@ def test_the_timer_saves_a_command_whose_save_thread_cannot_start(
     chat.run("true")
     with monkeypatch.context() as patch:
         failed = no_thread(patch, "chat-sandbox-save")
-        chat.runner.exec_command("echo x > repo/new.txt", None, 250)
+        chat.runner.exec_command("echo x > repo/new.txt", None, 250, variables=True)
         deadline = time.monotonic() + 10
         while not failed and time.monotonic() < deadline:
             time.sleep(0.01)
@@ -687,7 +687,9 @@ def test_a_read_without_a_timer_does_not_wait_for_a_busy_sandbox(
     """Check that the output of a running command comes while another step uses the sandbox."""
     with monkeypatch.context() as patch:
         patch.setattr(FakeTimer, "start", _refuse)
-        started = str(chat.runner.exec_command("echo hi; while [ ! -e go ]; do sleep 0.02; done", None, 250))
+        started = str(
+            chat.runner.exec_command("echo hi; while [ ! -e go ]; do sleep 0.02; done", None, 250, variables=True)
+        )
     session = re.search(r"session ID (\d+)", started)
     assert session is not None
     assert chat.runner._timer is None
@@ -963,7 +965,7 @@ def test_a_late_failure_of_an_old_box_does_not_hide_the_failure_of_the_new_one(
     monkeypatch.setattr(BoxHold, "end", count_end)
     with monkeypatch.context() as slow:
         slow.setattr(first, "exec", fail_late)
-        assert "session ID" in chat.runner.exec_command("true", None, 250)
+        assert "session ID" in chat.runner.exec_command("true", None, 250, variables=True)
     first.lost = True
     assert "failed in the workspace" in chat.run("true")
     chat.run("true")
@@ -988,7 +990,7 @@ def test_a_command_that_ended_with_its_box_is_not_called_unknown(
     chat: RepoChat, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Run the next command as soon as the end shows: its new sandbox must not report the ended command again."""
-    chat.runner.exec_command("until [ -e go ]; do sleep 0.02; done", None, 250)
+    chat.runner.exec_command("until [ -e go ]; do sleep 0.02; done", None, 250, variables=True)
     old = chat.boxes[-1]
     finish = CommandSession.finish
     results: list[str] = []

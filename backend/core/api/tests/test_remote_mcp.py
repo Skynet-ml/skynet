@@ -391,6 +391,26 @@ def test_blackbox_submission_uses_byok_role_connection(name: str, provider: str)
     assert spec.scorer.model.byok_provider == provider
 
 
+@pytest.mark.parametrize(
+    ("reflection", "models"),
+    [(None, []), ({"name": "openai/reflection"}, ["openai/reflection", "anthropic/judge"])],
+)
+def test_a_cli_run_bills_a_named_metric_model_only_beside_api_models(
+    monkeypatch: pytest.MonkeyPatch, reflection: dict | None, models: list[str]
+) -> None:
+    """The CLI answers a named metric model, except in a run that has API models."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    spec = _spec(
+        {
+            "objective": "optimize",
+            "reflection_model_config": reflection,
+            "proposer": {"harness": "local_cli", "subscription_cli": "claude"},
+            "scorer": {"kind": "python", "metric_code": "llm('x', model='anthropic/judge')"},
+        }
+    )
+    assert [config.name for config in request_model_configs(spec)] == models
+
+
 def test_blackbox_submission_rejects_unsafe_scorer_without_stored_model() -> None:
     """Reject ambiguous scorer declarations before billing."""
     spec = _spec(
@@ -782,6 +802,7 @@ def test_mcp_provider_routing_reaches_the_request() -> None:
         }
     )
     normalize_model_token_sources(spec)
+    assert spec.reflection_model_settings is not None
     assert spec.reflection_model_settings.provider_routing.only == ["azure"]
     assert "extra_body" not in spec.reflection_model_settings.extra
 

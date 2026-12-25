@@ -50,6 +50,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import cli_token_pricing as pricing
 from .cli_accounts import added_folders
+from .cli_probe import cli_folder_env
 
 logger = logging.getLogger(__name__)
 
@@ -2308,7 +2309,7 @@ def read_token_usage(
     elif days not in ALLOWED_DAYS:
         raise ValueError(f"days must be one of {ALLOWED_DAYS}")
     now = int(time.time() * 1000) if now_ms is None else now_ms
-    environ = os.environ if env is None else env
+    environ = {**os.environ, **cli_folder_env("CLAUDE_CONFIG_DIR", "CODEX_HOME")} if env is None else env
     user_home = Path.home() if home is None else home
     zone = _zone(time_zone)
     if span is None and days == 1:

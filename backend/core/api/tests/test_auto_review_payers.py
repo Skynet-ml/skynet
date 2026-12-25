@@ -251,6 +251,7 @@ async def _turn_reviewer(
         trust_mode="auto",  # type: ignore[arg-type]
         model_config=config,
         auto_review_send=agent_mod._auto_review_sender(config, "alice", world.engine),
+        command_variables=True,
     ):
         pass
     assert len(seen) == 1
