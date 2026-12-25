@@ -382,6 +382,26 @@ def resolve_commit(token: str | None, repository: str, branch: str | None) -> st
         raise RepoFetchError(message) from error
 
 
+def commit_readable(token: str, repository: str, commit: str) -> bool:
+    """Ask GitHub whether the token can read a commit now.
+
+    Args:
+        token: The user's GitHub token. An anonymous call would not prove the user's own access.
+        repository: ``owner/name``.
+        commit: The full commit id.
+
+    Returns:
+        False also when GitHub did not answer, so False does not prove lost access.
+    """
+    # Not ``/commits/{sha}``, which also returns the whole diff of the commit.
+    url = f"{API_URL}/repos/{repository}/git/commits/{commit}"
+    try:
+        get_json(url, provider=PROVIDER, headers=_headers(token))
+    except DomainError:
+        return False
+    return True
+
+
 def commit_summary(sha: Any, message: Any, date: Any) -> dict[str, Any] | None:
     """Shape one commit for the commit picker.
 

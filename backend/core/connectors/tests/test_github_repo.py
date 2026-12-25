@@ -41,6 +41,7 @@ from ..github_repo import (
     RepoTooLargeError,
     clone_snapshot,
     commit_diff,
+    commit_readable,
     commit_summary,
     fetch_snapshot,
     git_auth_env,
@@ -957,6 +958,31 @@ def test_list_commits_reads_the_branch_and_trims_titles(monkeypatch: pytest.Monk
     ]
     assert seen[0].url.path == "/repos/acme/app/commits"
     assert seen[0].url.params["sha"] == "dev"
+
+
+def test_commit_readable_asks_with_the_users_own_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check the small endpoint and the token, and that a refusal, an outage and no network all give False."""
+    asked: list[tuple[str, str]] = []
+    answers = iter([200, 404, 403, 500, None])
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        """Give the next status.
+
+        Returns:
+            The response.
+
+        Raises:
+            httpx.ConnectError: When there is no status.
+        """
+        asked.append((str(request.url), request.headers["authorization"]))
+        status = next(answers)
+        if status is None:
+            raise httpx.ConnectError("no network")
+        return httpx.Response(status, json={"sha": "a" * 40})
+
+    monkeypatch.setattr(transport, "CLIENT", httpx.Client(transport=httpx.MockTransport(answer)))
+    assert [commit_readable("gho_x", "acme/app", "a" * 40) for _ in range(5)] == [True, False, False, False, False]
+    assert set(asked) == {(f"https://api.github.com/repos/acme/app/git/commits/{'a' * 40}", "Bearer gho_x")}
 
 
 def test_resolve_commit_without_a_token_calls_anonymously(monkeypatch: pytest.MonkeyPatch) -> None:

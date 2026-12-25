@@ -194,6 +194,10 @@ class RepoChat:
         self.timers: list[FakeTimer] = []
         self.now = 1000.0
         self.downloads = 0
+        # The reads of one commit's details, which carry no files.
+        self.commit_reads = 0
+        # GitHub hides the repositories from the user, whose token stays valid.
+        self.access_lost = False
         # GitHub's answer when the tarball is above the size cap.
         self.too_large = False
 
@@ -234,7 +238,12 @@ class RepoChat:
 
             Returns:
                 Its bytes, and whether it was cut at the size cap.
+
+            Raises:
+                DomainError: When the user lost the repository.
             """
+            if self.access_lost:
+                raise DomainError("connectors.not_found", status=404, provider="GitHub")
             self.downloads += 1
             commit = url.rsplit("/", 1)[1] if re.search(r"/[0-9a-f]{40}$", url) else self.commit
             archive = ["git", "archive", "--format=tar.gz", f"--prefix=acme-shop-{commit}/", commit]
@@ -308,6 +317,26 @@ class RepoChat:
                 if (pull["repository"], pull["state"], f"acme:{pull['head']}", pull["base"])
                 == (repository, params["state"], params["head"], params["base"])
             ]
+
+        def get_commit(url: str, *, headers: dict[str, str], **_: Any) -> Any:
+            """Answer the details of one commit as GitHub does.
+
+            Args:
+                url: The endpoint.
+                headers: The request's headers.
+
+            Returns:
+                GitHub's answer.
+
+            Raises:
+                DomainError: When the user lost the repository.
+            """
+            repository, commit = url.removeprefix("https://api.github.com/repos/").split("/git/commits/")
+            assert headers["Authorization"] == f"Bearer {TOKEN}"
+            self.commit_reads += 1
+            if self.access_lost:
+                raise DomainError("connectors.not_found", status=404, provider="GitHub")
+            return {"sha": git(self.remotes[repository], "rev-parse", "--verify", f"{commit}^{{commit}}").strip()}
 
         def open_runner(*, storage: bool = True, environment: Any = None) -> SandboxCommandRunner:
             """Make the runner of the open chat, as another backend process does.
@@ -388,6 +417,7 @@ class RepoChat:
             monkeypatch.setattr(module, "commit_files", files_of)
         monkeypatch.setattr(github_publish, "request", request)
         monkeypatch.setattr(github_publish, "get_json", get_json)
+        monkeypatch.setattr(github_repo, "get_json", get_commit)
         self.select("dev")
 
     def _resolve(self, _token: str, repository: str, ref: str) -> str:
