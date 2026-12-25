@@ -3451,3 +3451,133 @@ def test_a_resume_with_no_budget_does_not_show_the_traffic_of_the_stop_before() 
         "final_evaluation_reason": "budget_reached",
         "ended_while_interrupted": True,
     }
+
+
+def _clone_run(store: SQLiteJobStore, source: str, clone: str, *, checkpoint: bool = True, **columns: Any) -> None:
+    """Copy a recoverable run under a new id with some columns changed.
+
+    Args:
+        store: Disposable job store.
+        source: Run to copy.
+        clone: Id of the copy.
+        checkpoint: Whether to copy the saved state too.
+        **columns: Job columns that differ from the source.
+    """
+    with Session(store.engine) as session:
+        job = session.get_one(JobModel, source)
+        values = {
+            "payload": job.payload,
+            "code_version": job.code_version,
+            "execution_budget_id": job.execution_budget_id,
+            "result": {"large": "unused"},
+        }
+        saved = session.get_one(GepaCheckpointModel, (source, -1))
+        session.add(JobModel(optimization_id=clone, **{**values, **columns}))
+        session.flush()
+        if checkpoint:
+            session.add(GepaCheckpointModel(optimization_id=clone, data=saved.data, manifest=saved.manifest))
+        session.commit()
+
+
+def test_resumable_check_rejects_on_small_columns_before_it_loads_the_payload(
+    store: SQLiteJobStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One narrow query rejects most runs; only the survivors load the payload and the state blobs.
+
+    Args:
+        store: Disposable job store.
+        monkeypatch: Pytest fixture used to bind the sandbox profile.
+    """
+    store.create_job("good")
+    _fund_checkpoint(store, "good", monkeypatch)
+    _clone_run(store, "good", "old-code", code_version="old")
+    _clone_run(store, "good", "no-code", code_version=None)
+    _clone_run(store, "good", "no-budget", execution_budget_id=None)
+    _clone_run(store, "good", "no-checkpoint", checkpoint=False)
+    _clone_run(store, "good", "other-task", payload={"target": _REPO_TARGET})
+    _clone_run(store, "good", "no-payload", payload=None)
+    # An empty string is a stored value, so only the integrity check may decide on it.
+    _clone_run(store, "good", "empty-budget", execution_budget_id="")
+    _clone_run(store, "good", "pinned", code_version="old", sandbox_image=_RECOVERY_IMAGE)
+    with Session(store.engine) as session:
+        saved = session.get_one(GepaCheckpointModel, ("good", -1))
+        in_image = checkpoint_manifest(
+            saved.data, session.get_one(JobModel, "good").payload or {}, "old", sandbox_image=_RECOVERY_IMAGE
+        )
+        session.get_one(GepaCheckpointModel, ("pinned", -1)).manifest = in_image
+        session.commit()
+    rejected = ["old-code", "no-code", "no-budget", "no-checkpoint", "missing"]
+    survivors = ["good", "other-task", "no-payload", "empty-budget", "pinned"]
+    sent: list[str] = []
+    event.listen(store.engine, "before_cursor_execute", lambda _c, _cur, sql, *_rest: sent.append(sql))
+
+    assert store.resumable_state_ids([]) == set()
+    assert sent == []
+    assert store.resumable_state_ids(rejected) == set()
+    assert len(sent) == 1
+    assert "jobs.payload" not in sent[0]
+    sent.clear()
+    assert store.resumable_state_ids(rejected + survivors) == {"good", "empty-budget", "pinned"}
+    assert len(sent) == 1 + 2 * len(survivors)
+    assert not any("jobs.result" in sql for sql in sent)
+    for identifier in rejected + survivors:
+        assert store.has_compatible_gepa_checkpoint(identifier) is (identifier in {"good", "empty-budget", "pinned"})
+
+
+def test_resumable_check_needs_every_checkpoint_to_validate(
+    store: SQLiteJobStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One damaged state blob makes the run not resumable, although another one is intact.
+
+    Args:
+        store: Disposable job store.
+        monkeypatch: Pytest fixture used to bind the sandbox profile.
+    """
+    store.create_job("run")
+    _fund_checkpoint(store, "run", monkeypatch)
+    with Session(store.engine) as session:
+        manifest = session.get_one(GepaCheckpointModel, ("run", -1)).manifest
+    assert store.resumable_state_ids(["run"]) == {"run"}
+
+    store.save_gepa_checkpoint("run", b"damaged", 1, pair_index=0, manifest=manifest)
+
+    assert store.resumable_state_ids(["run"]) == set()
+    assert store.has_compatible_gepa_checkpoint("run") is False
+
+
+def test_resumable_check_sees_a_claim_or_a_delete_after_the_batch_query(
+    store: SQLiteJobStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that changes between the batch query and its own load is not resumable.
+
+    Args:
+        store: Disposable job store.
+        monkeypatch: Pytest fixture used to bind the sandbox profile.
+    """
+    store.create_job("run")
+    _fund_checkpoint(store, "run", monkeypatch)
+    real_list = store._checkpoints.list_for_optimization
+    monkeypatch.setattr(store._checkpoints, "list_for_optimization", lambda _run: [])
+    assert store.has_compatible_gepa_checkpoint("run") is False
+    monkeypatch.setattr(store._checkpoints, "list_for_optimization", real_list)
+
+    sessions = 0
+    open_session = store._get_session
+
+    def claim_before_the_second_session() -> Session:
+        """Move the run to another worker version just before its payload load.
+
+        Returns:
+            A new session.
+        """
+        nonlocal sessions
+        sessions += 1
+        session = open_session()
+        if sessions == 2:
+            session.query(JobModel).update({"code_version": "other"})
+            session.commit()
+        return session
+
+    monkeypatch.setattr(store, "_get_session", claim_before_the_second_session)
+    assert store.has_compatible_gepa_checkpoint("run") is False
+    assert sessions == 2

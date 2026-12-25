@@ -15,7 +15,7 @@ from typing import Any, cast
 from urllib.parse import urlparse
 from uuid import uuid4
 
-from sqlalchemy import ColumnElement, Engine, TextClause, and_, case, create_engine, func, or_, text, true
+from sqlalchemy import ColumnElement, Engine, TextClause, and_, case, create_engine, exists, func, or_, text, true
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import CursorResult, make_url
@@ -2022,28 +2022,7 @@ class RemoteDBJobStore(ImageBuildStore):
         Returns:
             Whether the current worker can restore every saved state blob.
         """
-        try:
-            job = self.get_job(optimization_id)
-            if job.get("execution_budget_id") is None:
-                return False
-            checkpoints = self._checkpoints.list_for_optimization(optimization_id)
-            if not checkpoints:
-                return False
-            # A run pinned to a sandbox image resumes on any worker version: its
-            # optimizer, code included, lives in that image, not in the worker.
-            if job.get("sandbox_image") is None and job.get("code_version") != self._current_code_version:
-                return False
-            for checkpoint in checkpoints:
-                validate_checkpoint(
-                    checkpoint.data,
-                    checkpoint.manifest,
-                    job.get("payload") or {},
-                    job.get("code_version"),
-                    sandbox_image=job.get("sandbox_image"),
-                )
-            return True
-        except (KeyError, CheckpointCompatibilityError):
-            return False
+        return bool(self._compatible_checkpoint_ids([optimization_id]))
 
     def resumable_state_ids(self, optimization_ids: list[str]) -> set[str]:
         """Return only jobs with fully compatible persisted recovery evidence.
@@ -2054,7 +2033,68 @@ class RemoteDBJobStore(ImageBuildStore):
         Returns:
             The subset with a supported, intact checkpoint for this runtime.
         """
-        return {identifier for identifier in optimization_ids if self.has_compatible_gepa_checkpoint(identifier)}
+        return self._compatible_checkpoint_ids(optimization_ids)
+
+    def _compatible_checkpoint_ids(self, optimization_ids: list[str]) -> set[str]:
+        """Return the jobs whose every saved checkpoint this worker can restore.
+
+        Args:
+            optimization_ids: Candidate job ids; an unknown id is left out.
+
+        Returns:
+            The subset that passes the source, task, runtime, and integrity checks.
+        """
+        if not optimization_ids:
+            return set()
+        gates = (
+            JobModel.execution_budget_id.is_not(None),
+            # A run pinned to a sandbox image resumes on any worker version: its
+            # optimizer, code included, lives in that image, not in the worker.
+            or_(JobModel.sandbox_image.is_not(None), JobModel.code_version == self._current_code_version),
+        )
+        session = self._get_session()
+        try:
+            # The payload and the state blobs are multi-MB, so reject on the small columns first.
+            survivors = [
+                row.optimization_id
+                for row in session.query(JobModel.optimization_id).filter(
+                    JobModel.optimization_id.in_(optimization_ids),
+                    *gates,
+                    exists().where(GepaCheckpointModel.optimization_id == JobModel.optimization_id),
+                )
+            ]
+        finally:
+            session.close()
+        compatible: set[str] = set()
+        for identifier in survivors:
+            session = self._get_session()
+            try:
+                # The gates run again: another worker can claim the job after the batch query.
+                job = (
+                    session.query(JobModel.payload, JobModel.code_version, JobModel.sandbox_image)
+                    .filter(JobModel.optimization_id == identifier, *gates)
+                    .first()
+                )
+            finally:
+                session.close()
+            if job is None:
+                continue
+            checkpoints = self._checkpoints.list_for_optimization(identifier)
+            if not checkpoints:
+                continue
+            try:
+                for checkpoint in checkpoints:
+                    validate_checkpoint(
+                        checkpoint.data,
+                        checkpoint.manifest,
+                        job.payload or {},
+                        job.code_version,
+                        sandbox_image=job.sandbox_image,
+                    )
+            except (KeyError, CheckpointCompatibilityError):
+                continue
+            compatible.add(identifier)
+        return compatible
 
     def requeue_for_resume(
         self,
