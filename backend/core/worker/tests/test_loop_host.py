@@ -2239,6 +2239,7 @@ def _host(
     *,
     generation: int,
     model: _Model | None,
+    cancel: threading.Event | None = None,
 ) -> list[dict[str, Any]]:
     """Run the job on a new host and return its events.
 
@@ -2249,6 +2250,7 @@ def _host(
         tmp_path: Pytest's temporary folder.
         generation: The job's execution generation.
         model: The fake model; ``None`` for a local run with no API model.
+        cancel: The run's Stop.
 
     Returns:
         The events that the host sent.
@@ -2272,6 +2274,7 @@ def _host(
         runtime=LocalSubprocessRuntime(),
         model=model,
         run_dir=tmp_path / f"host-{generation}",
+        cancel=cancel,
     )
     seen = []
     while not events.empty():
@@ -2308,6 +2311,42 @@ def _host_payload(owner: tuple[User, str, int], tmp_path: Path, monkeypatch: pyt
         # The parent's box route: the job sees a sandbox runtime, so the engine passes its availability check.
         "_budget_gateway_descriptor": {"url": "http://127.0.0.1:9", "control_token": "control", "image": None},
     }
+
+
+def test_the_host_gives_the_stop_of_the_run_to_the_lanes_that_wait_for_a_patch(
+    owner: tuple[User, str, int], engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check that a waiting lane makes passes before Stop, and raises after it.
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Replaces the job.
+    """
+    cancel = threading.Event()
+    stops: list[LoopStoppedError] = []
+
+    def job(payload: Any, artifact: str, events: Any, loop: _LoopBinding) -> None:
+        """Make the check before and after Stop, while the loop is open.
+
+        Args:
+            payload: The job payload.
+            artifact: The id that the events name.
+            events: The event queue.
+            loop: The job's binding to the loop.
+        """
+        loop._check_stop()
+        cancel.set()
+        with pytest.raises(LoopStoppedError) as stop:
+            loop._check_stop()
+        stops.append(stop.value)
+
+    monkeypatch.setattr(loop_host, "run_service_in_subprocess", job)
+    payload = _host_payload(owner, tmp_path, monkeypatch)
+
+    assert _host(payload, owner, engine, tmp_path, generation=1, model=_Model(), cancel=cancel) == []
+    assert len(stops) == 1
 
 
 def test_a_killed_run_resumes_on_the_host_and_repeats_no_evaluation_or_model_call(
