@@ -33,3 +33,14 @@ if (process.env.JITI_ALIAS) {
 // and Node keeps every report in memory. React works the same without them.
 delete console.timeStamp;
 delete console.createTask;
+
+// It also records a stack for each new element, up to 10,000 each second, only
+// for the owner stacks of its warnings. Report that the limit is reached, as
+// React does. The tests start their .tsx files with JITI_ALIAS.
+if (process.env.JITI_ALIAS) {
+  const internals = require("react")
+    .__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+  if (internals) {
+    Object.defineProperty(internals, "recentlyCreatedOwnerStacks", { get: () => 1e4, set() {} });
+  }
+}
