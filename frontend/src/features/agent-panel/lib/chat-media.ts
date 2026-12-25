@@ -6,7 +6,9 @@
 // object URL.
 
 import { apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
+import { msg, type MessageKey } from "@/shared/lib/messages";
 import type { MediaAttachment, MediaKind } from "@/shared/ui/agent/media-attachments";
+import type { ToolMedia } from "./types";
 
 /** The upload limit for each kind; the server checks the same numbers. */
 export const MAX_MEDIA_BYTES: Record<MediaKind, number> = {
@@ -87,17 +89,33 @@ export function freeMediaUrl(url: string): void {
   URL.revokeObjectURL(url);
 }
 
+const IMAGE_PROBLEMS: Record<string, MessageKey> = {
+  too_large: "agent.tool.image.too_large",
+  storage_full: "agent.tool.image.storage_full",
+  unreadable: "agent.tool.image.unreadable",
+  not_saved: "agent.tool.image.not_saved",
+};
+
+/** The images of a tool call; one that was not stored says why. */
+export function toolCallImages(media: unknown): MediaAttachment[] {
+  const stored = Array.isArray(media) ? (media as ToolMedia[]) : [];
+  return stored.map((m, i): MediaAttachment => {
+    const file = { id: m.id ?? `problem-${i}`, name: m.name ?? "image", kind: m.kind, url: "" };
+    if (!m.id) return { ...file, problem: msg(IMAGE_PROBLEMS[m.problem ?? ""] ?? "agent.tool.image.not_saved") };
+    return { ...file, width: m.width, height: m.height };
+  });
+}
+
 /** A URL that plays the attachment: its own when live, else the stored file fetched by id. */
 export function resolveChatMediaUrl(media: MediaAttachment): Promise<string> {
   if (liveUrls.has(media.url)) return Promise.resolve(media.url);
   let pending = fetched.get(media.id);
   if (!pending) {
-    pending = fetchWithAuthRetry(apiUrl(`/agent/media/${encodeURIComponent(media.id)}`), {}).then(
-      async (res) => {
-        if (!res.ok) throw new ChatMediaError(res.status);
-        return localMediaUrl(await res.blob());
-      },
-    );
+    const path = `/agent/media/${encodeURIComponent(media.id)}`;
+    pending = fetchWithAuthRetry(apiUrl(path), {}).then(async (res) => {
+      if (!res.ok) throw new ChatMediaError(res.status);
+      return localMediaUrl(await res.blob());
+    });
     // A failed fetch is not cached, so a later render can try again.
     pending.catch(() => fetched.delete(media.id));
     fetched.set(media.id, pending);

@@ -7,8 +7,9 @@ import re
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 
 import pytest
 from sqlalchemy import delete as delete_rows
@@ -20,7 +21,7 @@ from core.service_gateway.agents import attachment_sandbox
 from core.service_gateway.agents.attachment_sandbox import CUT_TRIES
 from core.service_gateway.agents.chat_box_hold import HOLD_SECONDS, BoxHold, BoxUnpaidError, settle_lost_holds
 from core.service_gateway.agents.chat_storage_hold import PaidSnapshots
-from core.service_gateway.agents.chat_workspace import IDLE_CLOSE_SECONDS, DurableCopy
+from core.service_gateway.agents.chat_workspace import IDLE_CLOSE_SECONDS, DurableCopy, SupersededError
 from core.service_gateway.tests.chat_repo_rig import RepoChat
 from core.service_gateway.tests.chat_shell_box import box_cents, open_holds, wait_for_deletes, wallet_charges
 from core.storage.models import ChatWorkspaceModel
@@ -74,7 +75,7 @@ def _start_long(chat: RepoChat) -> int:
         Its session id.
     """
     chat.boxes[-1].hangs = "download-all"
-    text = str(chat.runner.exec_command("download-all", yield_time_ms=250))
+    text = str(chat.runner.exec_command("download-all", yield_time_ms=250, variables=True))
     found = re.search(r"session[^0-9]*(\d+)", text)
     assert found, text
     return int(found[1])
@@ -425,7 +426,7 @@ def _next_message(chat: RepoChat) -> None:
     """
     chat.runner.start_turn()
     # Not `chat.run`, which waits for the thread that calls this.
-    assert "first" in str(chat.runner.exec_command("cat repo/kept.txt"))
+    assert "first" in str(chat.runner.exec_command("cat repo/kept.txt", variables=True))
 
 
 @pytest.mark.parametrize("why", ["idle", "unmeasured", "stricter", "unpaid"])
@@ -590,6 +591,128 @@ def test_the_end_of_the_backend_waits_for_a_box_that_ends(
     paid = 0 if slow else box_cents(IDLE_CLOSE_SECONDS + 1, transferred=box.late)
     assert sum(wallet_charges(chat.engine)) == paid
     assert open_holds(chat.engine) == 0
+
+
+def _drop(chat: RepoChat, way: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """End the open box in one of the ways that leave its stop to a background thread.
+
+    Args:
+        chat: The chat.
+        way: How the box ends.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    runner, box = chat.runner, chat.boxes[-1]
+    if way == "another process has the workspace":
+        monkeypatch.setattr(runner._copy, "begin", _superseded)
+        chat.run("true")
+    elif way == "a new box replaces a broken one":
+        runner._broken = runner._env
+        chat.run("true")
+    elif way == "the network rules are refused":
+        box.cut_failures = 1
+        runner._network_failures = CUT_TRIES - 1
+        with runner._box_lock:
+            runner._close_network(cast(Any, box))
+    elif way == "a command fails":
+        runner._drop_later(partial(runner._drop_box, cast(Any, box)))
+    elif way == "the network stays on after the reserve":
+        box.cut_failures = 99
+        box.transferred = SANDBOX_NETWORK_BYTES_CAP
+        runner._on_timer()
+    else:
+        monkeypatch.setattr(attachment_sandbox, "_CUT_SECONDS", 0.1)
+        runner._stale = cast(Any, box)
+        runner._drop_box(cast(Any, box))
+
+
+def _superseded(_command: str) -> str:
+    """Refuse a command, as the storage does after another process opened the workspace.
+
+    Args:
+        _command: The command.
+
+    Raises:
+        SupersededError: Always.
+    """
+    raise SupersededError("another process has the workspace")
+
+
+@pytest.mark.parametrize("slow", [False, True])
+@pytest.mark.parametrize(
+    "way",
+    [
+        "another process has the workspace",
+        "a new box replaces a broken one",
+        "the network rules are refused",
+        "a command fails",
+        "the network stays on after the reserve",
+        "the user removed access",
+    ],
+)
+def test_the_end_of_the_backend_waits_for_a_box_that_stops_in_a_thread(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch, way: str, slow: bool
+) -> None:
+    """The process pays the last count of a box that already left the chat, and waits no longer than its limit."""
+    if way == "a new box replaces a broken one":
+        # Only a box whose files are not saved goes this way.
+        chat.runner = chat.open_runner(storage=False)
+        chat.runner.set_workspace(None)
+        chat.run("true")
+    box, stopping, go_on = chat.boxes[-1], threading.Event(), threading.Event()
+    halt = box.halt
+
+    def hang() -> None:
+        """Keep the provider's stop open until the test lets it end."""
+        stopping.set()
+        assert go_on.wait(30)
+
+    async def slow_halt() -> None:
+        """Halt the box only after the test lets it end."""
+        await asyncio.to_thread(hang)
+        await halt()
+
+    box.on_stop = hang
+    monkeypatch.setattr(box, "halt", slow_halt)
+    box.late = SANDBOX_NETWORK_BYTES_CAP // 2
+    monkeypatch.setattr(attachment_sandbox, "_RUNNERS", {"chat-1": chat.runner})
+    monkeypatch.setattr(attachment_sandbox, "_EXIT_WAIT_SECONDS", 0.2 if slow else 30)
+    leaving = threading.Thread(target=attachment_sandbox.close_all_chat_boxes)
+    try:
+        _drop(chat, way, monkeypatch)
+        assert stopping.wait(10)
+        leaving.start()
+        leaving.join(10 if slow else 0.5)
+        assert leaving.is_alive() is not slow
+    finally:
+        go_on.set()
+        leaving.join(10)
+    assert not leaving.is_alive()
+    if not slow:
+        assert box.receipt
+        assert not chat.runner._unsettled, "the last count of the box is paid"
+        assert not chat.runner._endings
+    for thread in threading.enumerate():
+        if thread.name in ("chat-sandbox-drop", "chat-box-work"):
+            thread.join(10)
+
+
+def test_the_end_of_the_backend_does_not_wait_for_a_box_that_could_not_leave(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No stop runs for a box whose settle raised, so nothing would end the wait."""
+
+    def fail() -> NoReturn:
+        """Fail the count of the box.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("no count")
+
+    monkeypatch.setattr(chat.boxes[-1], "network_use", fail)
+    with pytest.raises(RuntimeError, match="no count"):
+        chat.runner.close()
+    assert not chat.runner._endings
 
 
 def test_a_new_box_that_gets_no_files_keeps_the_count(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -2,14 +2,17 @@
 
 import type { ReactNode } from "react";
 
+import { cn } from "@/shared/lib/utils";
 import { HelpTip } from "@/shared/ui/help-tip";
 import { CaretDown } from "@/shared/ui/icons";
-import { cn } from "@/shared/lib/utils";
 
-import { cnGrid } from "./blackbox/shared";
+/** The open and closed states of a row that grows to its content's height. */
+export const cnGrid = (open: boolean) =>
+  cn(
+    "grid transition-[grid-template-rows,opacity] duration-200 ease-out",
+    open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
+  );
 
-// Optional controls fold behind a caret: closed, the panel is out of the tab
-// order as well as out of sight.
 export function Disclosure({
   id,
   label,

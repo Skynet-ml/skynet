@@ -17,8 +17,6 @@ budget view and the refusal of the proposer settings that loop drops are here.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 import shlex
 import threading
@@ -35,6 +33,7 @@ from ....models.blackbox import (
     BLACKBOX_ENGINE_GEPA,
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
     BLACKBOX_HARNESS_CUSTOM,
+    BLACKBOX_HARNESS_LOCAL_CLI,
     SUBSCRIPTION_MAX_PARALLEL_SESSIONS,
     BlackboxProposer,
 )
@@ -46,14 +45,13 @@ from .harness import (
     ENV_MODEL,
     ENV_REASONING_EFFORT,
     MCP_HARNESSES,
-    build_launch,
     harness_entry,
     harness_step_mcp_unsupported,
     harness_step_unsupported,
     reads_harness_dir,
+    step_limit_line,
 )
 from .harnesses import REGISTRY
-from .harnesses.base import ENV_CLI_MODEL, OutputParser
 from .native_engines import log_event
 from .native_runtime import NativeOptions
 from .protocol import EngineContext, EvalServer, FileTooLargeError
@@ -217,7 +215,7 @@ def unsupported_proposer_settings(
             # A harness that reads its config from its working directory would start every step with none.
             (
                 "harness",
-                proposer.harness != BLACKBOX_HARNESS_CUSTOM
+                proposer.harness not in (BLACKBOX_HARNESS_CUSTOM, BLACKBOX_HARNESS_LOCAL_CLI)
                 and (proposer.harness not in REGISTRY or not reads_harness_dir(REGISTRY[proposer.harness])),
             ),
             ("mcp", mcp_servers),
@@ -397,6 +395,9 @@ class FileProposer:
     added, is the new version, so the command needs no ``eval.sh`` or ``save.sh``. Each command is one committed
     ``command`` step, so a resume replays it. A failed command gives no version. AutoResearch's native stop rule
     then ends the run, because the round spent nothing.
+
+    In a local run whose proposer is the user's own CLI, that CLI runs on this Mac through ``ctx.run_agent``, with
+    the task text as its prompt. The setup, check and removal commands still run in boxes.
     """
 
     def __init__(self, ctx: EngineContext, options: NativeOptions, lab: str) -> None:
@@ -413,36 +414,24 @@ class FileProposer:
         self._lab = lab
         harness = options.proposer.harness
         effort = options.reasoning_effort
-        # A subscription proposer calls the vendor with the box's login copy, so it needs no model route (SKY-1217,
-        # SKY-1218). Codex runs with a route or a subscription, so the proposer's subscription decides, not the harness.
-        subscription_cli = options.proposer.subscription_cli
-        subscription = subscription_cli is not None
-        # Only the agent step's box mounts the login copy; the setup, check and removal boxes need no vendor access.
-        self._login = subscription
+        # The user's own CLI on this Mac calls its vendor itself, so it needs no model route (SKY-1217, SKY-1218).
+        self._cli = options.proposer.subscription_cli
         self._exports = [
             f"export {ENV_MODEL}={shlex.quote(str(options.model or ''))}",
             f'export {ENV_HARNESS_DIR}="$PWD/{lab}/{_HARNESS_DIR}"',
         ]
-        if subscription and options.proposer.subscription_model:
-            self._exports.append(f"export {ENV_CLI_MODEL}={shlex.quote(options.proposer.subscription_model)}")
-        # Reads the token counts of a subscription CLI call from its output (SKY-1227); ``None`` records no call.
-        self._cli_output: OutputParser | None = None
-        # The model that the subscription CLI runs, so the run's usage rows name it. With no picked model the CLI
-        # runs its own default, which Skynet does not know, so the row keeps the run's model.
-        self._model = (subscription and options.proposer.subscription_model) or str(options.model or "")
-        # Counts each call content, so two calls with the same content get two keys, and a resume, which replays
-        # the same calls in any order, gets the same keys again.
-        self._cli_seen: dict[str, int] = {}
-        self._cli_lock = threading.Lock()
         mcp_route = (options.budget_route or {}).get(MCP_RELAY_ROUTE_KEY)
         mcp_route = mcp_route if isinstance(mcp_route, dict) else {}
         relay_token = str(mcp_route.get("token") or "")
         # The account's connectors reach the harness through the box's relay, and their tokens stay in the parent
-        # (SKY-1236). A subscription login has no gateway, and a harness outside MCP_HARNESSES writes no MCP config.
+        # (SKY-1236). The user's own CLI has no gateway, and a harness outside MCP_HARNESSES writes no MCP config.
         connectors: tuple[str, ...] = ()
-        if relay_token and options.gateway.api_key and not subscription and harness in MCP_HARNESSES:
+        if relay_token and options.gateway.api_key and self._cli is None and harness in MCP_HARNESSES:
             connectors = tuple(str(name) for name in mcp_route.get("connectors") or ())
-        if harness == BLACKBOX_HARNESS_CUSTOM:
+        if self._cli is not None:
+            self._entry = ""
+            self._name = f"{self._cli} CLI on this Mac"
+        elif harness == BLACKBOX_HARNESS_CUSTOM:
             self._entry = options.proposer.run_command or ""
             self._name = "[proposer] entry command"
             if effort:
@@ -451,7 +440,7 @@ class FileProposer:
             spec = REGISTRY.get(harness)
             if spec is None:
                 raise ServiceError(f"The proposer harness '{harness}' is not a known harness.")
-            if not subscription and (options.budget_route is None or not options.gateway.api_key):
+            if options.budget_route is None or not options.gateway.api_key:
                 # The box gets ASCENT_MODEL_KEY only from the run's budget route, and a harness with no key fails
                 # each step after its box starts. A custom entry may call no model, so it still runs without one.
                 raise ServiceError(
@@ -464,13 +453,9 @@ class FileProposer:
                     str(options.model or ""),
                     options.gateway,
                     effort,
-                    subscription_cli,
                     connectors,
                     timeout_seconds=_COMMAND_TIMEOUT_SECONDS,
                 )
-                if subscription:
-                    launch = build_launch(spec, str(options.model or ""), options.gateway, effort, subscription_cli)
-                    self._cli_output = launch.parse_output
             except ValueError as error:
                 raise ServiceError(str(error)) from error
             self._name = f"{harness} proposer harness"
@@ -485,8 +470,8 @@ class FileProposer:
         )
         # The scoped route key goes in the box's environment, not in the script: the step log keeps the script.
         # The model goes there too, so the box's model proxy sees it and refuses a request for another model.
-        # A subscription box gets no key at all (SKY-1217, SKY-1218).
-        protected = options.budget_route is not None and options.gateway.api_key and not subscription
+        # With the user's own CLI no box gets a key (SKY-1217, SKY-1218).
+        protected = options.budget_route is not None and options.gateway.api_key and self._cli is None
         self._env = {ENV_API_KEY: options.gateway.api_key, ENV_MODEL: str(options.model or "")} if protected else None
         # Only the harness step gets the relay token; ``[proposer] setup`` runs the repository's own code. The box's
         # model proxy sends the token on each /v1/mcp/<name> request; the script never holds it.
@@ -550,68 +535,26 @@ class FileProposer:
             GrantDeniedError: When the grants do not resolve. Every command would fail the same way, so the run
                 stops; a resume replays the committed failure and raises it again.
         """
-        assert self._ctx.run_command is not None
         task = f"{task_lab or self._lab}/{TASK_FILE}"
-        script = "\n".join([*self._exports, f'export ASCENT_TASK="$PWD/{task}"', self._entry])
         try:
-            result, tree = self._ctx.run_command(
-                start,
-                script,
-                self._grants,
-                timeout_seconds=_COMMAND_TIMEOUT_SECONDS,
-                env=self._harness_env,
-                login=self._login,
-            )
+            if self._cli is not None:
+                assert self._ctx.run_agent is not None
+                assert self._ctx.read_file is not None
+                prompt = (self._ctx.read_file(start, task) or b"").decode()
+                prompt += step_limit_line(_COMMAND_TIMEOUT_SECONDS)
+                result, tree = self._ctx.run_agent(start, prompt, timeout_seconds=_COMMAND_TIMEOUT_SECONDS)
+            else:
+                assert self._ctx.run_command is not None
+                script = "\n".join([*self._exports, f'export ASCENT_TASK="$PWD/{task}"', self._entry])
+                result, tree = self._ctx.run_command(
+                    start, script, self._grants, timeout_seconds=_COMMAND_TIMEOUT_SECONDS, env=self._harness_env
+                )
         except (TreeRejectedError, BoxFailureError) as error:
-            # The box refuses the tree only after the CLI ran, so that call used the subscription. A box failure
-            # may come before the CLI starts, so it records no call.
-            if isinstance(error, TreeRejectedError):
-                self._record_cli_call([start, script, "tree-rejected"], CommandResult(1))
             # The step committed the failure, so a resume gets the same failed version.
             return start, f"The {self._name} left no usable version: {error}"
-        self._record_cli_call(
-            [start, script, tree, result.exit_code, result.timed_out, result.stdout, result.stderr], result
-        )
         if result.timed_out or result.exit_code != 0:
             return start, _command_failure(self._name, result)
         return tree, None
-
-    def _record_cli_call(self, identity: list[object], result: CommandResult) -> None:
-        """Record one subscription CLI call with its status and token counts, so Settings shows it (SKY-1227).
-
-        A resume replays the committed step with the same result, so the call key is the same and the recorder
-        writes no second row. A second call with the same content gets its own key from the content's count. The
-        record is best effort: an output that the parser cannot read counts the call with no tokens, and any other
-        failure only logs, so it never fails the proposer step.
-
-        Args:
-            identity: The committed step's start tree, script and outcome; the script never holds a key.
-            result: The step's result; a refused tree counts as a failed result with no output.
-        """
-        if self._cli_output is None or self._ctx.record_cli_call is None:
-            return
-        failed = result.timed_out or result.exit_code != 0
-        content = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
-        with self._cli_lock:
-            count = self._cli_seen.get(content, 0)
-            self._cli_seen[content] = count + 1
-        try:
-            # The CLI's output is untrusted: JSON with wrong types makes the parser raise.
-            _, usage = self._cli_output(result.stdout or "")
-            tokens = {
-                "prompt_tokens": int(usage.get("input_tokens", 0)),
-                "completion_tokens": int(usage.get("output_tokens", 0)),
-            }
-        except Exception:
-            logger.warning("The %s output gave no token counts.", self._name, exc_info=True)
-            tokens = {"prompt_tokens": 0, "completion_tokens": 0}
-        try:
-            self._ctx.record_cli_call(
-                hashlib.sha256(f"{content}:{count}".encode()).hexdigest(),
-                {"status": "error" if failed else "ok", "model": self._model, "usage": tokens},
-            )
-        except Exception:
-            logger.warning("The %s call was not recorded.", self._name, exc_info=True)
 
     def version(self, start: str, tree: str, parent: str, extra: tuple[str, ...] = ()) -> str | None:
         """Return the version that a session left: its last tree without the lab folder and the setup's output.
@@ -920,7 +863,7 @@ class HarnessProposer:
                 raise ServiceError(harness_step_mcp_unsupported(options.proposer.harness))
             cli = options.proposer.subscription_cli
             if cli is not None:
-                self._sessions = threading.BoundedSemaphore(SUBSCRIPTION_MAX_PARALLEL_SESSIONS[cli])
+                self._sessions = threading.BoundedSemaphore(SUBSCRIPTION_MAX_PARALLEL_SESSIONS.get(cli, 1))
             self._file = FileProposer(ctx, options, PROPOSE_LAB)
         return self._file
 

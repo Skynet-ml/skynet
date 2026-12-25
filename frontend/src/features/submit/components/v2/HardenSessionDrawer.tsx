@@ -278,7 +278,7 @@ export function HardenSessionDrawer({
           <ArrowLeft className="rtl:rotate-180" aria-hidden />
           {t("submit.v2.harden.drawer.back")}
         </Button>
-        <h3 className="min-w-0 flex-1 truncate text-sm font-semibold">{title}</h3>
+        <h3 className="min-w-0 flex-1 truncate text-sm! font-semibold!">{title}</h3>
         {toReview > 0 && (
           <Button
             variant="link"

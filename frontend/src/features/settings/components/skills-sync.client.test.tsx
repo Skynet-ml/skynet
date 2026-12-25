@@ -158,9 +158,9 @@ const click = async (label: string) => {
   await settle();
 };
 const text = () => document.body.textContent!;
-const SWITCH = msg("settings.skills.sync.label");
-const CONFIRM = msg("settings.skills.sync.turn_on");
-const checked = () => button(SWITCH)!.getAttribute("aria-checked");
+const switchLabel = () => msg("settings.skills.sync.label");
+const confirmLabel = () => msg("settings.skills.sync.turn_on");
+const checked = () => button(switchLabel())!.getAttribute("aria-checked");
 
 let switchAccount: (account: string) => void = () => {};
 /** The settings of one account, which start new for the next one. */
@@ -217,7 +217,7 @@ void test("the switch shows the list and sends nothing before the user confirms"
   withSync(OFF, async () => {
     assert.equal(checked(), "false");
     assert.match(text(), /stored on Skynet's servers/);
-    await click(SWITCH);
+    await click(switchLabel());
     assert.ok(text().includes("deploy") && text().includes(HEBREW));
     assert.equal(text().split(msg("settings.skills.sync.secret")).length, 2, "one marked skill");
     assert.equal(changes().length, 0);
@@ -226,16 +226,16 @@ void test("the switch shows the list and sends nothing before the user confirms"
     assert.equal(changes().length, 0);
     assert.equal(checked(), "false");
 
-    await click(SWITCH);
-    await click(CONFIRM);
+    await click(switchLabel());
+    await click(confirmLabel());
     // The marked skill is not approved by this answer; it waits for its own.
     assert.deepEqual(changes(), [
       { call: "PUT /local/skills-sync", body: { on: true, approved: [] } },
     ]);
     assert.equal(checked(), "true");
-    assert.ok(!button(CONFIRM), "the dialog closed");
+    assert.ok(!button(confirmLabel()), "the dialog closed");
 
-    await click(SWITCH);
+    await click(switchLabel());
     assert.deepEqual(changes().at(-1)!.body, { on: false, approved: [] });
     assert.equal(checked(), "false");
   }));
@@ -244,9 +244,9 @@ void test("a preview that fails turns nothing on", () =>
   withSync(OFF, async () => {
     const good = preview;
     preview = { status: 503, body: { detail: "down" } };
-    await click(SWITCH);
+    await click(switchLabel());
     preview = good;
-    assert.ok(!button(CONFIRM));
+    assert.ok(!button(confirmLabel()));
     assert.equal(changes().length, 0);
     assert.equal(checked(), "false");
     assert.ok(document.querySelector('[role="alert"]'));
@@ -343,11 +343,11 @@ void test("a state that cannot be read shows a retry and no usable switch", () =
     OFF,
     async () => {
       assert.ok(text().includes(msg("settings.skills.sync.load_failed")));
-      assert.ok(button(SWITCH)!.disabled);
+      assert.ok(button(switchLabel())!.disabled);
       stateStatus = 200;
       await click(msg("settings.retry"));
       assert.ok(!text().includes(msg("settings.skills.sync.load_failed")));
-      assert.ok(!button(SWITCH)!.disabled);
+      assert.ok(!button(switchLabel())!.disabled);
     },
     500,
   ));
@@ -564,7 +564,7 @@ void test("one action at a time: every button, the switch and the poll wait for 
         "Add web to this Mac",
         "Restore old",
         "Add kept to this Mac",
-        SWITCH,
+        switchLabel(),
       ];
       for (const label of labels) assert.ok(!button(label)!.disabled, label);
       let release = () => {};
@@ -577,7 +577,7 @@ void test("one action at a time: every button, the switch and the poll wait for 
       release();
       gate = null;
       await settle();
-      assert.ok(!button(SWITCH)!.disabled);
+      assert.ok(!button(switchLabel())!.disabled);
       await poll();
       assert.ok(reads() > before, "the poll runs again");
     },
@@ -588,11 +588,11 @@ void test("the dialog waits for the answer, and a sync that is off is not polled
     const before = reads();
     await poll();
     assert.equal(reads(), before);
-    await click(SWITCH);
+    await click(switchLabel());
     let release = () => {};
     gate = new Promise((done) => (release = done));
-    await click(CONFIRM);
-    assert.ok(button(CONFIRM)!.disabled);
+    await click(confirmLabel());
+    assert.ok(button(confirmLabel())!.disabled);
     assert.ok(button(msg("settings.security.macs.cancel"))!.disabled);
     release();
     gate = null;
@@ -618,7 +618,7 @@ void test("the preview shows skills that cannot be sent, also without a skill to
   withSync(OFF, async () => {
     const good = preview;
     preview = { status: 200, body: { send: [], skipped: [{ name: "big", reason: "too_large" }] } };
-    await click(SWITCH);
+    await click(switchLabel());
     preview = good;
     assert.ok(text().includes(msg("settings.skills.sync.none")));
     assert.ok(text().includes(`${iso("big")} did not sync: it is too large`));
@@ -671,9 +671,9 @@ void test("copies of an account that is not connected show no name, only how to 
     assert.ok(text().includes(msg("settings.skills.sync.copies")));
     assert.ok(text().includes(msg("settings.skills.sync.copies_hidden")));
     // On, and off again with an account that has no kept copy.
-    await click(SWITCH);
-    await click(CONFIRM);
-    await click(SWITCH);
+    await click(switchLabel());
+    await click(confirmLabel());
+    await click(switchLabel());
     assert.equal(checked(), "false");
     assert.ok(!text().includes(msg("settings.skills.sync.copies_hidden")));
   }));

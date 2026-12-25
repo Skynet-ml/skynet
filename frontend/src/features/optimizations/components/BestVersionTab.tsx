@@ -464,7 +464,7 @@ export function BestVersionTab({
         <header className="flex min-h-10 items-center gap-2 border-b border-border/50 bg-muted/30 px-3 py-1.5">
           <Trophy className="size-4 shrink-0 text-primary" aria-hidden="true" />
           <HelpTip text={tip("blackbox.versions.section")} className="min-w-0">
-            <h3 className="truncate text-sm font-semibold tracking-tight" dir="auto">
+            <h3 className="truncate text-sm! font-semibold! tracking-tight" dir="auto">
               {title}
             </h3>
           </HelpTip>
