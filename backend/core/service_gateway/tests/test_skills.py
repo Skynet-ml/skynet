@@ -492,6 +492,26 @@ def test_a_cut_message_loads_a_name_far_before_the_cut_unless_its_block_has_an_o
     assert [skill.name for skill in mentioned_skills(message, skills)] == loads
 
 
+@pytest.mark.parametrize(
+    ("kept", "rest"),
+    [
+        ("$deploy" + "." * 30 + "&", "#45;"),
+        ("`a|b` $deploy `c`" + " x" * 30 + "\n-|", "-\n"),
+        ("`\n$deploy\n" + "x " * 30, "`"),
+        ('[r]: u\n\n[r](u "$deploy' + " x" * 30, '")'),
+        ("[[r] $deploy" + " x" * 30 + "](u)\n\n[r]: v", " w"),
+        ("$run[b<!--](u)" + " x" * 30, "-->"),
+    ],
+    ids=["entity", "table", "code", "link-title", "definition", "longer-name"],
+)
+def test_a_cut_through_markdown_loads_no_skill(monkeypatch: pytest.MonkeyPatch, kept: str, rest: str) -> None:
+    """The text after the cut makes each name code, a link or a part of another name."""
+    skills = [Skill(name=name, description="", path=Path("SKILL.md"), body="x") for name in ("deploy", "run", "run[b")]
+    assert not {"deploy", "run"} & {skill.name for skill in mentioned_skills(kept + rest, skills)}
+    monkeypatch.setattr(skills_module, "_PROSE_LIMIT", len(kept))
+    assert mentioned_skills(kept + rest, skills) == []
+
+
 @pytest.mark.parametrize("message", ["&#36;deploy", "| a | b |\n| - | - |\n| `x|$deploy` |"], ids=["entity", "table"])
 def test_a_mention_that_only_the_sent_message_shows_is_found(message: str) -> None:
     """The composer shows no token for these, so the shared cases do not hold them."""
