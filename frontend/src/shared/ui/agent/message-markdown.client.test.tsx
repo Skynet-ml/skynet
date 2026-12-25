@@ -897,3 +897,19 @@ void test("a streaming reply looks the same as the same text drawn whole", async
     await unmount();
   }
 });
+
+void test("an edited document looks the same as a new drawing of it", async () => {
+  for (const [before, after] of [
+    ["1. Build\n\n1. Test\n\nThat is all.\n\nBye.", "1. Build\n\n1. Test\n\n1. Ship\n\nThat is all.\n\nBye."],
+    ["1. Build it.\n\nThat is all.\n\nBye.", "1. Build it.\n\n    Use the make target.\n\nThat is all.\n\nBye."],
+    ["- a\n\n- b\n\nEnd.\n\nBye.", "- a\n\n- b\n\n- c\n\nEnd.\n\nBye."],
+  ] as const) {
+    const { container, show, unmount } = await stream();
+    await show(before, false);
+    await show(after, false);
+    const whole = await mount(after);
+    assert.equal(container.innerHTML, whole.container.innerHTML, JSON.stringify(after));
+    await whole.unmount();
+    await unmount();
+  }
+});

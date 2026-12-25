@@ -94,10 +94,13 @@ export function markdownBlocks(
   images: PlacedImage[],
 ): (source: string, streaming: boolean, openFence: number | null) => MarkdownBlock[] {
   let settledText = "";
+  /** The settled blocks are right only for a text that starts with this. */
+  let guard = "";
   let settled: MarkdownBlock[] = [];
   let settledImages = 0;
   const forget = () => {
     settledText = "";
+    guard = "";
     settled = [];
     settledImages = 0;
   };
@@ -155,7 +158,7 @@ export function markdownBlocks(
       return parse(text);
     };
 
-    if (!source.startsWith(settledText)) forget();
+    if (!source.startsWith(guard)) forget();
     let tail = parseTail();
     if (tail.global && settledText) {
       forget();
@@ -175,6 +178,10 @@ export function markdownBlocks(
     if (cut === 0 || text.slice(cut, start).trim()) return blocks;
     // `openFenceEnd` does not count a last block of spaces only, so a fence before it still shows as open.
     if (!text.slice(start).trim()) return blocks;
+    // A fence closes itself. Any other block is closed by the first line of the next block, and
+    // an edit can turn that line into a part of the block before it.
+    const lineEnd = done === nodes.length - 1 ? cut : text.indexOf("\n", start) + 1 || text.length;
+    guard = source.slice(0, settledText.length + lineEnd);
     settledText = source.slice(0, settledText.length + cut);
     settled = blocks.slice(0, settled.length + done);
     while (images[settledImages] && images[settledImages]!.at < cut) settledImages += 1;
