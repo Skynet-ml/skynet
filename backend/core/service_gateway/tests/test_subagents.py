@@ -1989,7 +1989,7 @@ def test_a_turns_subagent_check_counts_the_spend_in_its_usage_sink(
     monkeypatch.setattr(helpers_module, "StripeBillingService", _Funds)
     monkeypatch.setattr(helpers_module, "meter_llm_run", lambda *_args, **_kwargs: 0)
     monkeypatch.setattr(router_module, "queue_conversation_embed", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(router_module, "chat_command_tools", lambda *_args: (None, None))
+    monkeypatch.setattr(router_module, "chat_command_tools", lambda *_args, **_options: (None, None))
     monkeypatch.setattr(router_module, "engine_agent_model", lambda *_args: _PARENT.name)
     monkeypatch.setattr(router_module, "route_local_byok_model", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(router_module, "route_agent_model", lambda _picked: _PARENT)

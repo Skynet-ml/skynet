@@ -202,7 +202,7 @@
     "agent.environment.setup_empty": "呢個環境冇設定指令碼可以執行。",
     "agent.follow_up.busy": "呢個對話有另一輪正在執行。",
     "agent.follow_up.message": "{repository} 嘅 pull request #{number} 有新情況。請睇吓，有需要就修正程式碼。",
-    "agent.follow_up.shared": "其他人可以喺呢個對話寫嘢，所以跟進會保持關閉。",
+    "agent.follow_up.shared": "其他人可以或者以前可以喺呢個對話寫嘢，所以跟進會保持關閉。",
     "agent.media.changed": "儲存對話嗰陣有個檔案變咗。請再試一次。",
     "agent.steer_pending_full": "待處理訊息已達上限。請將呢條訊息加入佇列。",
     "agent.status.tool_end": "工具執行完成。",

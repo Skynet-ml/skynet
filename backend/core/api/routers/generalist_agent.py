@@ -4113,7 +4113,11 @@ def create_generalist_agent_router(
                     _plain_chat_state, job_store, None if guest else conversation_id, wizard_state
                 )
             file_runner, file_tools = (
-                (None, []) if guest else await asyncio.to_thread(chat_command_tools, engine, owner, conversation_id)
+                (None, [])
+                if guest
+                else await asyncio.to_thread(
+                    chat_command_tools, engine, owner, conversation_id, variables=follow_up is None
+                )
             )
             if file_runner is None and conversation_id and not settings.local_mode and _repo_checkout(wizard_state):
                 # A setup chat's checkout (SKY-945) uses the chat's box with no attached file. The turn takes the

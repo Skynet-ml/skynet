@@ -33,6 +33,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session, defer
 
 from ...service_gateway.agents.attachment_sandbox import rewrite_paths, stop_chat_runner
+from ...service_gateway.agents.chat_pull_requests import others_could_write
 from ...service_gateway.agents.chat_storage_hold import PaidSnapshots
 from ...service_gateway.agents.chat_workspace import drop_snapshots
 from ...storage.models import (
@@ -219,6 +220,22 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             session.add(link)
         return link
 
+    def _mark_other_writer(session: Session, conversation_id: str, role: str) -> None:
+        """Record for good that another person can write in the chat, when the role gives that.
+
+        Args:
+            session: The open session; the caller commits it.
+            conversation_id: The chat.
+            role: The role that the person gets.
+        """
+        if role == ShareRole.editor.value:
+            # A direct write takes the chat's row before the grant's row, as a transfer does, so the two never deadlock.
+            session.execute(
+                update(AgentConversationModel)
+                .where(AgentConversationModel.id == conversation_id)
+                .values(had_other_writers=True)
+            )
+
     def _check_member_role(role: str) -> None:
         """Reject a role that a member grant cannot hold.
 
@@ -314,6 +331,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             owner = require_owner(session, conversation_id, current_user)
             if owner is not None and grantee == owner:
                 raise DomainError("chat.share.cannot_grant_self", status=400)
+            _mark_other_writer(session, conversation_id, req.role)
             # A member opens the chat through its link, so an invite mints one.
             _ensure_link(session, conversation_id, current_user.username)
             existing = get_grant(session, conversation_id, grantee)
@@ -368,6 +386,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             grant = get_grant(session, conversation_id, grantee)
             if grant is None:
                 raise DomainError("chat.share.member_not_found", status=404, username=grantee)
+            _mark_other_writer(session, conversation_id, req.role)
             grant.role = req.role
             session.commit()
             return _sharing_state(session, conversation_id, owner)
@@ -463,6 +482,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                 raise DomainError("chat.share.transfer_busy", status=409)
             previous_owner = row.username
             row.username = new_owner
+            row.had_other_writers = True
             # The binding, the tabs and the scratch files are the old owner's
             # environment; the new owner's next turn must not load them.
             row.repo_provider = None
@@ -639,6 +659,8 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                 title=source.title,
                 pinned=False,
                 archived_at=None,
+                had_other_writers=source.username != current_user.username or others_could_write(session, source.id),
+                had_variables=source.had_variables,
                 # The app shows the question of a last copied reply that asks one.
                 activity=ACTIVITY_QUESTION if msgs and ends_on_question(msgs[-1].role, msgs[-1].tool_calls) else None,
                 created_at=now,

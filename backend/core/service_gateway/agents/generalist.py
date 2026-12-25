@@ -6471,7 +6471,8 @@ async def _drive_generalist_agent(
                 authoring_flag.checkout,
             )
             if repo_runner is not None:
-                file_tools = file_tools or command_tools(repo_runner)
+                # Other people wrote the text of a follow-up turn, so its commands get no saved variable.
+                file_tools = file_tools or command_tools(repo_runner, variables=follow_up is None)
                 repo_prompt = chat_repo_prompt(repo_runner)
                 files_prompt = f"{files_prompt}\n\n{repo_prompt}" if files_prompt else repo_prompt
                 publish_tools = [

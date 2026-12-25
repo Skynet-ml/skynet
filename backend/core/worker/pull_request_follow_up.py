@@ -25,6 +25,7 @@ from ..connectors.github_follow_up import PullEvent, can_write, event_text, read
 from ..connectors.github_repo import NoToken, github_token, load_token
 from ..connectors.transport import no_answer
 from ..i18n import t_locale
+from ..service_gateway.agents.chat_environment import had_variables
 from ..service_gateway.agents.chat_pull_requests import (
     FollowedPull,
     approved_head,
@@ -241,11 +242,20 @@ class PullRequestFollowUpRunner:
         ready = [*checks, *(comment for comment in comments if writers[comment.source])][:MAX_TURN_EVENTS]
         if not ready:
             return None
+        # No one vouches for the text of a check, and the turn's commands could find a saved variable in the box.
+        # An error here comes before the events count as used.
+        hide_checks = bool(checks) and had_variables(self._engine, pull.username, pull.conversation_id)
         taken = take_events(self._engine, pull, visible, [event.key for event in ready], turn=True)
         events = [event for event in ready if event.key in taken]
         if not events:
             return None
-        texts = [event_text(loaded.token, pull.repository, event) for event in events]
+        texts = [
+            f"Conclusion: {event.conclusion}\n(Skynet left out the text of this check, because the chat has or had "
+            "saved environment variables.)"
+            if hide_checks and event.kind == "check"
+            else event_text(loaded.token, pull.repository, event)
+            for event in events
+        ]
         return pull, events, _message(pull, events, texts)
 
     async def _run(self, pull: FollowedPull, message: str) -> tuple[str | None, bool]:

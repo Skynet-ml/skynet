@@ -49,6 +49,7 @@ from ...service_gateway.agents.attachment_sandbox import (
     sandbox_lifetime_seconds,
     stop_chat_runner,
 )
+from ...service_gateway.agents.chat_pull_requests import others_could_write
 from ...service_gateway.agents.chat_storage_hold import PaidSnapshots
 from ...service_gateway.agents.chat_workspace import drop_snapshots
 from ...service_gateway.agents.chat_workspace_group import MAX_EXTRA_REPOSITORIES
@@ -877,6 +878,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 repo_branch=source.repo_branch,
                 environment_id=source.environment_id,
                 extra_repositories=source.extra_repositories,
+                had_other_writers=others_could_write(session, source.id),
+                had_variables=source.had_variables,
                 # The app shows the question of a last copied reply that asks one.
                 activity=ACTIVITY_QUESTION if kept and ends_on_question(kept[-1].role, kept[-1].tool_calls) else None,
                 created_at=now,

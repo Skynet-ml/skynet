@@ -148,7 +148,7 @@ void test("the list is read when a turn ends, and the switch says what it approv
   const text = document.getElementById(
     view.host.querySelector("[role=switch]")!.getAttribute("aria-describedby")!,
   );
-  assert.match(text?.textContent ?? "", /without asking.*skynet\/fix/);
+  assert.match(text?.textContent ?? "", /Without asking, it runs commands and pushes.*skynet\/fix/);
   assert.equal(text?.querySelector("bdi")?.dir, "ltr");
   view.unmount();
 });

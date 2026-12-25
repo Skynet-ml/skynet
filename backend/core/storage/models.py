@@ -1986,6 +1986,10 @@ class AgentConversationModel(Base):
     environment_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     # The repositories that the user added to ``repository``, as [{repository, repo_branch}] (SKY-1409).
     extra_repositories: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON_STORE, nullable=True)
+    # Never cleared: a message has no author, so the chat keeps what a former editor or owner wrote (SKY-1409).
+    had_other_writers: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    # Never cleared: a command of the agent can have written a saved variable to a file of the box (SKY-1409).
+    had_variables: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     activity: Mapped[str | None] = mapped_column(String(16), nullable=True)
     activity_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

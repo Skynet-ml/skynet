@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from ...service_gateway.agents.chat_pull_requests import MAX_FOLLOW_UP_TURNS
 from ...service_gateway.tests.chat_repo_rig import RepoChat
-from ...storage.models import ChatPullRequestModel, ChatShareGrantModel
+from ...storage.models import AgentConversationModel, ChatPullRequestModel, ChatShareGrantModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers.chat_pull_requests import create_chat_pull_requests_router
@@ -137,3 +137,13 @@ def test_a_chat_with_an_editor_cannot_turn_follow_up_on(chat: RepoChat) -> None:
     assert (refused.status_code, refused.json()["code"]) == (409, "agent.follow_up.shared")
     assert not _row(chat).follow_up
     assert client.put(switch, json={"follow_up": False}).status_code == 200
+
+
+def test_a_chat_that_had_an_editor_cannot_turn_follow_up_on(chat: RepoChat) -> None:
+    """The editor is gone, and their messages are still in the chat."""
+    with Session(chat.engine) as session:
+        session.get_one(AgentConversationModel, "chat-1").had_other_writers = True
+        session.commit()
+    refused = _client(chat).put(f"/agent/pull-requests/{_row(chat).id}/follow-up", json={"follow_up": True})
+    assert (refused.status_code, refused.json()["code"]) == (409, "agent.follow_up.shared")
+    assert not _row(chat).follow_up

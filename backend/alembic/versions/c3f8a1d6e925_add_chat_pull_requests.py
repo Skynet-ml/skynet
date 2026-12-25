@@ -6,6 +6,10 @@ Create Date: 2026-12-25 16:00:00.000000
 
 Adds ``chat_pull_requests`` (SKY-1409): one row for each pull request of a chat,
 with the user's choice to let the agent follow up its checks and comments.
+Adds two permanent marks to ``agent_conversations``: another person could write in
+the chat, and a sandbox of the chat could get saved variables. Nothing recorded this
+before, so each chat that has an editor now, or whose owner has saved variables now,
+gets the mark.
 """
 
 from __future__ import annotations
@@ -24,7 +28,7 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    """Create the table and its index."""
+    """Create the table and its index, and mark the chats."""
     json_store = sa.JSON().with_variant(postgresql.JSONB(astext_type=sa.Text()), "postgresql")
     op.create_table(
         "chat_pull_requests",
@@ -50,9 +54,23 @@ def upgrade() -> None:
         sa.UniqueConstraint("conversation_id", "repository", "number", name="uq_chat_pull_requests_number"),
     )
     op.create_index("ix_chat_pull_requests_due", "chat_pull_requests", ["follow_up", "next_check_at"])
+    for mark in ("had_other_writers", "had_variables"):
+        op.add_column(
+            "agent_conversations", sa.Column(mark, sa.Boolean(), nullable=False, server_default=sa.text("false"))
+        )
+    op.execute(
+        "UPDATE agent_conversations SET had_other_writers = true "
+        "WHERE id IN (SELECT conversation_id FROM chat_share_grants WHERE role = 'editor')"
+    )
+    op.execute(
+        "UPDATE agent_conversations SET had_variables = true "
+        "WHERE username IN (SELECT username FROM chat_environments WHERE variables IS NOT NULL)"
+    )
 
 
 def downgrade() -> None:
-    """Drop the table."""
+    """Drop the marks and the table."""
+    op.drop_column("agent_conversations", "had_variables")
+    op.drop_column("agent_conversations", "had_other_writers")
     op.drop_index("ix_chat_pull_requests_due", table_name="chat_pull_requests")
     op.drop_table("chat_pull_requests")

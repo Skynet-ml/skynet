@@ -170,6 +170,8 @@ class CommandRunner(Protocol):
         workdir: str | None = None,
         yield_time_ms: int | None = None,
         max_output_tokens: int | None = None,
+        *,
+        variables: bool = True,
     ) -> str:
         """Start a command and wait a short time for its output.
 
@@ -178,6 +180,7 @@ class CommandRunner(Protocol):
             workdir: The directory to run in, relative to the workspace.
             yield_time_ms: The longest wait for output.
             max_output_tokens: The token budget of the output.
+            variables: Whether the command gets the variables of the chat's environment.
 
         Returns:
             The result text for the model.
@@ -557,6 +560,8 @@ class SandboxCommandRunner(SessionTable):
         workdir: str | None = None,
         yield_time_ms: int | None = None,
         max_output_tokens: int | None = None,
+        *,
+        variables: bool = True,
     ) -> str:
         """Start a command in the chat's box and wait a short time for its output.
 
@@ -565,6 +570,7 @@ class SandboxCommandRunner(SessionTable):
             workdir: The directory to run in, relative to the workspace.
             yield_time_ms: The longest wait for output.
             max_output_tokens: The token budget of the output.
+            variables: Whether the command gets the variables of the chat's environment.
 
         Returns:
             The result text for the model.
@@ -593,11 +599,15 @@ class SandboxCommandRunner(SessionTable):
         # The braces keep every part of a command such as ``a; b`` behind the cd,
         # so nothing runs in the wrong folder when the workdir does not exist.
         command = cmd if folder == "." else f"cd -- {shlex.quote(folder)} && {{\n{cmd}\n}}"
-        problem = self._launch(env, session, cmd, command, sink, streamed)
+        problem = self._launch(env, session, cmd, command, sink, streamed, variables=variables)
         if problem == _CLOSED_FIRST and self._choice is not None:
             # An idle close, or a newer box of the chat, came first. Nothing ran yet, so a new box can take the command.
             env = self._try_ready()
-            problem = env if isinstance(env, str) else self._launch(env, session, cmd, command, sink, streamed)
+            problem = (
+                env
+                if isinstance(env, str)
+                else self._launch(env, session, cmd, command, sink, streamed, variables=variables)
+            )
         if problem:
             session.finish(1)
             session.append(problem)
@@ -704,6 +714,8 @@ class SandboxCommandRunner(SessionTable):
         command: str,
         sink: Callable[[str, str], None],
         streamed: list[bool],
+        *,
+        variables: bool = True,
     ) -> str:
         """Send a command to the box.
 
@@ -714,6 +726,7 @@ class SandboxCommandRunner(SessionTable):
             command: The shell command to run.
             sink: Takes the output.
             streamed: Not empty when the box streamed output.
+            variables: Whether the command gets the variables of the chat's environment.
 
         Returns:
             Why the command did not start, or an empty string.
@@ -738,7 +751,7 @@ class SandboxCommandRunner(SessionTable):
                         "Could not record a chat command for %s: %s", self._conversation_id, type(error).__name__
                     )
                     return "Error: the storage did not answer, so the command did not run. Try again later."
-            if self._environment is not None:
+            if self._environment is not None and variables:
                 command = self._environment.command(command)
             if copy is not None:
                 command = tag_command(command, command_id)
@@ -2101,6 +2114,8 @@ class _LocalFilesRunner(LocalCommandRunner):
         workdir: str | None = None,
         yield_time_ms: int | None = None,
         max_output_tokens: int | None = None,
+        *,
+        variables: bool = True,
     ) -> str:
         """Write the chat's new files, then start the command and wait a short time for its output.
 
@@ -2109,6 +2124,7 @@ class _LocalFilesRunner(LocalCommandRunner):
             workdir: The directory to run in, relative to the workspace.
             yield_time_ms: The longest wait for output.
             max_output_tokens: The token budget of the output.
+            variables: Not used; the Mac has no chat environment.
 
         Returns:
             The result text for the model.
@@ -2395,11 +2411,12 @@ def charge_chat_sandbox(runner: CommandRunner) -> int:
     return runner.take_charge_cents() if isinstance(runner, SandboxCommandRunner) else 0
 
 
-def command_tools(runner: CommandRunner) -> list[dspy.Tool]:
+def command_tools(runner: CommandRunner, *, variables: bool = True) -> list[dspy.Tool]:
     """Build the chat's ``exec_command`` and ``write_stdin`` tools.
 
     Args:
         runner: The chat's command runner.
+        variables: Whether the commands get the variables of the chat's environment.
 
     Returns:
         The two tools.
@@ -2421,7 +2438,9 @@ def command_tools(runner: CommandRunner) -> list[dspy.Tool]:
         Returns:
             The result text for the model.
         """
-        return await asyncio.to_thread(runner.exec_command, cmd, workdir, yield_time_ms, max_output_tokens)
+        return await asyncio.to_thread(
+            runner.exec_command, cmd, workdir, yield_time_ms, max_output_tokens, variables=variables
+        )
 
     async def write_stdin(
         session_id: int,
@@ -2476,7 +2495,7 @@ def command_tools(runner: CommandRunner) -> list[dspy.Tool]:
 
 
 def chat_command_tools(
-    engine: Any, username: str, conversation_id: str | None
+    engine: Any, username: str, conversation_id: str | None, *, variables: bool = True
 ) -> tuple[CommandRunner | None, list[dspy.Tool]]:
     """Build the file tools of a stored chat.
 
@@ -2484,6 +2503,7 @@ def chat_command_tools(
         engine: The SQLAlchemy engine of ``chat_media``, or None.
         username: The chat's owner.
         conversation_id: The stored chat, or None for a chat that is not stored.
+        variables: Whether the commands get the variables of the chat's environment.
 
     Returns:
         The chat's runner and its two tools, or ``(None, [])`` when the chat holds no files.
@@ -2499,7 +2519,7 @@ def chat_command_tools(
     if not has_files:
         return None, []
     runner = chat_runner(engine, username, conversation_id)
-    return runner, command_tools(runner)
+    return runner, command_tools(runner, variables=variables)
 
 
 __all__: Iterable[str] = (

@@ -241,7 +241,7 @@
     "agent.environment.setup_empty": "לסביבה הזו אין סקריפט התקנה להרצה.",
     "agent.follow_up.busy": "תור אחר של השיחה הזאת פועל עכשיו.",
     "agent.follow_up.message": "קרה משהו ב-pull request ‎#{number} של {repository}. יש לבדוק ולתקן את הקוד אם צריך.",
-    "agent.follow_up.shared": "אדם נוסף יכול לכתוב בשיחה הזאת, ולכן המעקב נשאר כבוי.",
+    "agent.follow_up.shared": "אדם נוסף יכול לכתוב בשיחה הזאת, או היה יכול בעבר, ולכן המעקב נשאר כבוי.",
     "agent.media.changed": "קובץ השתנה בזמן שהצ'אט נשמר. נסו שוב.",
     "agent.steer_pending_full": "מכסת ההודעות הממתינות מלאה. הוסף/י את ההודעה לתור במקום זאת.",
     "agent.status.tool_start": "הסוכן מפעיל כלי…",

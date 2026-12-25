@@ -227,7 +227,7 @@
     "agent.environment.setup_empty": "此环境没有可运行的设置脚本。",
     "agent.follow_up.busy": "此聊天的另一轮正在运行。",
     "agent.follow_up.message": "{repository} 的拉取请求 #{number} 有新情况。请查看，并在需要时修复代码。",
-    "agent.follow_up.shared": "其他人可以在此聊天中写消息，因此跟进保持关闭。",
+    "agent.follow_up.shared": "其他人可以或以前可以在此聊天中写消息，因此跟进保持关闭。",
     "agent.media.changed": "保存对话时有文件发生了更改。请重试。",
     "agent.steer_pending_full": "待处理消息已达上限。请将这条消息加入队列。",
     "agent.status.tool_end": "工具已完成。",

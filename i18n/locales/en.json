@@ -122,7 +122,7 @@
     "agent.environment.setup_empty": "This environment has no setup script to run.",
     "agent.follow_up.busy": "Another turn of this chat runs now.",
     "agent.follow_up.message": "Something happened on pull request #{number} of {repository}. Look at it and fix the code if needed.",
-    "agent.follow_up.shared": "Another person can write in this chat, so follow-up stays off.",
+    "agent.follow_up.shared": "Another person can write in this chat, or could before, so follow-up stays off.",
     "agent.media.changed": "A file changed while the chat was saving. Try again.",
     "agent.steer_pending_full": "The pending message limit is full. Queue this message instead.",
     "agent.status.tool_end": "Tool finished.",

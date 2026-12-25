@@ -89,18 +89,22 @@ def record_pull_request(engine: Any, change: PreparedChange, pull: PublishedChan
         logger.warning("Could not remember a chat's pull request: %s", type(error).__name__)
 
 
-def has_editor(session: Session, conversation_id: str) -> bool:
-    """Tell whether another person can write in the chat.
+def others_could_write(session: Session, conversation_id: str) -> bool:
+    """Tell whether another person can write in the chat, or could at any time before.
 
-    That person's messages would steer pushes that only the owner approved.
+    That person's messages stay in the chat, and would steer pushes that only the owner approved.
 
     Args:
         session: The open session.
         conversation_id: The chat.
 
     Returns:
-        True for a chat with an editor.
+        True for a chat that has or had another writer.
     """
+    if session.scalar(
+        select(AgentConversationModel.had_other_writers).where(AgentConversationModel.id == conversation_id)
+    ):
+        return True
     editor = select(ChatShareGrantModel.grantee_username).where(
         ChatShareGrantModel.conversation_id == conversation_id, ChatShareGrantModel.role == "editor"
     )
@@ -206,7 +210,7 @@ def take_check(
         if row is None or chat is None:
             return None
         reason = None
-        if has_editor(session, chat.id):
+        if others_could_write(session, chat.id):
             reason = "shared"
         elif not _holds(chat, row):
             reason = "workspace"
@@ -316,7 +320,7 @@ def approved_head(engine: Any, pull: FollowedPull) -> str | None:
         chat = session.get(AgentConversationModel, pull.conversation_id)
         if row is None or chat is None or not row.follow_up or chat.username != pull.username:
             return None
-        return None if has_editor(session, chat.id) else row.head_sha
+        return None if others_could_write(session, chat.id) else row.head_sha
 
 
 def record_push(engine: Any, pull: FollowedPull, head_sha: str) -> None:

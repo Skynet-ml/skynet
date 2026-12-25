@@ -227,7 +227,7 @@
     "agent.environment.setup_empty": "Cet environnement n’a pas de script de configuration.",
     "agent.follow_up.busy": "Un autre tour de cette discussion est en cours.",
     "agent.follow_up.message": "Il s’est passé quelque chose sur la pull request #{number} de {repository}. Regardez et corrigez le code si nécessaire.",
-    "agent.follow_up.shared": "Une autre personne peut écrire dans cette discussion, le suivi reste donc désactivé.",
+    "agent.follow_up.shared": "Une autre personne peut écrire dans cette discussion, ou le pouvait auparavant, le suivi reste donc désactivé.",
     "agent.media.changed": "Un fichier a changé pendant l'enregistrement du chat. Réessayez.",
     "agent.steer_pending_full": "La limite de messages en attente est atteinte. Ajoutez plutôt ce message à la file.",
     "agent.status.tool_end": "Outil terminé.",

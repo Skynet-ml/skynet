@@ -227,7 +227,7 @@
     "agent.environment.setup_empty": "이 환경에는 실행할 설정 스크립트가 없습니다.",
     "agent.follow_up.busy": "이 채팅의 다른 턴이 실행 중입니다.",
     "agent.follow_up.message": "{repository}의 풀 리퀘스트 #{number}에 새로운 일이 있습니다. 확인하고 필요하면 코드를 수정하세요.",
-    "agent.follow_up.shared": "다른 사람도 이 채팅에 쓸 수 있어 후속 처리가 꺼진 상태로 유지됩니다.",
+    "agent.follow_up.shared": "다른 사람이 이 채팅에 쓸 수 있거나 이전에 쓸 수 있었으므로 후속 처리가 꺼진 상태로 유지됩니다.",
     "agent.media.changed": "채팅을 저장하는 동안 파일이 변경되었습니다. 다시 시도하세요.",
     "agent.steer_pending_full": "대기 중인 메시지 한도에 도달했습니다. 이 메시지를 대기열에 추가하세요.",
     "agent.status.tool_end": "도구 실행이 완료되었습니다.",

@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ...service_gateway.agents.chat_pull_requests import has_editor, turn_on
+from ...service_gateway.agents.chat_pull_requests import others_could_write, turn_on
 from ...storage.models import AgentConversationModel, ChatPullRequestModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -137,7 +137,7 @@ def create_chat_pull_requests_router(*, job_store: Any) -> APIRouter:
                 raise DomainError("agent.conversation.not_found", status=404)
             if not body.follow_up:
                 row.follow_up, row.stopped = False, None
-            elif has_editor(session, chat.id):
+            elif others_could_write(session, chat.id):
                 raise DomainError("agent.follow_up.shared", status=409)
             else:
                 turn_on(session, row, body.model_dump(exclude={"follow_up"}, exclude_none=True))

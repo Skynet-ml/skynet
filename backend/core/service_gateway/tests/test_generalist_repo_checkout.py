@@ -86,7 +86,7 @@ class _Runner:
         """
         self.repos.append((key, fetch))
 
-    def exec_command(self, *_args: Any) -> str:
+    def exec_command(self, *_args: Any, **_options: Any) -> str:
         """Answer every command.
 
         Returns:
@@ -111,6 +111,20 @@ class _PlainRunner(SandboxCommandRunner):
         super().__init__("chat-1", lambda _skip: (set(), []))
         self.repos: list[tuple[str | None, Any]] = []
         self.choices: list[RepoChoice | None] = []
+        # Whether each command got the variables of the chat's environment.
+        self.variables: list[bool] = []
+
+    def exec_command(self, *_args: Any, variables: bool = True, **_options: Any) -> str:
+        """Record a command.
+
+        Args:
+            variables: Whether it gets the variables.
+
+        Returns:
+            A fixed output.
+        """
+        self.variables.append(variables)
+        return "ok"
 
     def set_repo(self, key: str | None, fetch: Any) -> None:
         """Record a setup checkout.
@@ -137,6 +151,7 @@ async def _drive(
     *,
     stored: bool = True,
     follow_up: FollowedPull | None = None,
+    calls: Iterable[tuple[str, dict[str, Any]]] = (),
 ) -> _ScriptedLM:
     """Run one turn that only replies.
 
@@ -145,6 +160,7 @@ async def _drive(
         state: The wizard state.
         stored: False for a turn with no stored chat of its own, as a guest's.
         follow_up: The pull request whose events started the turn.
+        calls: The tools that the model calls first.
 
     Returns:
         The LM, with its recorded requests.
@@ -162,7 +178,7 @@ async def _drive(
 
     monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
     monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(_mcp_tool))
-    lm = _ScriptedLM([("submit", {"assistant_message": "I looked. Which test counts?"})])
+    lm = _ScriptedLM([*calls, ("submit", {"assistant_message": "I looked. Which test counts?"})])
     reply = await generalist_module._drive_generalist_agent(
         mcp_url="http://unused/mcp/",
         wizard_state=WizardState(**state),
@@ -361,7 +377,8 @@ async def test_a_follow_up_turn_has_the_sandbox_and_the_one_push_only(
         seen=frozenset(),
         options={},
     )
-    lm = await _drive(monkeypatch, _PLAIN, follow_up=pull)
+    lm = await _drive(monkeypatch, _PLAIN, follow_up=pull, calls=[("exec_command", {"cmd": "env"})])
+    assert plain_runner.variables == [False]
     allowed = {"exec_command", "write_stdin", FOLLOW_UP_PUSH_TOOL, SHARE_PLAN_TOOL, TODO_WRITE_TOOL, "submit"}
     assert {"exec_command", "write_stdin", FOLLOW_UP_PUSH_TOOL} <= set(_tools(lm)) <= allowed
     assert FOLLOW_UP_PUSH_TOOL in _system(lm)

@@ -36,6 +36,8 @@ class PullEvent:
     place: str = ""
     # A GitHub Actions job whose log says more than ``text``.
     job: int | None = None
+    # How the check ended, in GitHub's own word; empty for a comment.
+    conclusion: str = ""
 
 
 @dataclass(frozen=True)
@@ -128,12 +130,14 @@ def _checks(root: str, sha: str, headers: dict[str, str]) -> tuple[list[PullEven
             output = run.get("output") or {}
             text = "\n\n".join(str(output[part]) for part in ("title", "summary", "text") if output.get(part))
             job = run["id"] if (run.get("app") or {}).get("slug") == _ACTIONS_APP else None
-            events.append(PullEvent(f"check:{run['id']}", "check", str(run.get("name") or ""), text, job=job))
+            name = str(run.get("name") or "")
+            events.append(PullEvent(f"check:{run['id']}", "check", name, text, job=job, conclusion=run["conclusion"]))
     for status in _pages(f"{root}/commits/{sha}/status", headers, "statuses"):
         running = running or status.get("state") == "pending"
         if status.get("state") in ("failure", "error"):
             text = str(status.get("description") or "")
-            events.append(PullEvent(f"status:{status['id']}", "check", str(status.get("context") or ""), text))
+            name = str(status.get("context") or "")
+            events.append(PullEvent(f"status:{status['id']}", "check", name, text, conclusion=status["state"]))
     return events, running
 
 
