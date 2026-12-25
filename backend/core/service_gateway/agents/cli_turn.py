@@ -1749,6 +1749,11 @@ def _whole_characters(event: ProviderEvent, joiner: HalfCharacterJoiner) -> Prov
     Returns:
         The event with whole characters; any other event unchanged.
     """
+    if isinstance(event, ToolStarted):
+        # The text ended at the call, so its half must not start the text after the call.
+        for phase in (None, "commentary", "final"):
+            joiner.take(("text_delta", phase, event.parent_call_id))
+        joiner.take(("reasoning_delta", None, event.parent_call_id))
     if not isinstance(event, TextDelta | ReasoningDelta):
         return event
     key = (event.type, getattr(event, "phase", None), event.parent_call_id)

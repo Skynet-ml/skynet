@@ -227,6 +227,21 @@ class ReasoningDelta:
     type: Literal["reasoning_delta"] = "reasoning_delta"
 
 
+def unsent_text(text: str, sent: str) -> str:
+    """Return the part of a full text that its deltas did not send.
+
+    Args:
+        text: The full text.
+        sent: The deltas so far, joined.
+
+    Returns:
+        The rest of the text, or an empty string when the text does not start with ``sent``.
+    """
+    # A delta can end inside an emoji, and only the UTF-16 forms of the two texts then have the same start.
+    whole, start = (part.encode("utf-16-le", "surrogatepass") for part in (text, sent))
+    return whole[len(start) :].decode("utf-16-le", "surrogatepass") if whole.startswith(start) else ""
+
+
 def mcp_name(name: str) -> tuple[str, str]:
     """Split a CLI's ``mcp__<server>__<tool>`` tool name (Claude Code's form) into its server and tool.
 

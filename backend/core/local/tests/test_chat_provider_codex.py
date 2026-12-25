@@ -160,6 +160,12 @@ _FAKE = textwrap.dedent(
             note("item/agentMessage/delta", itemId="m2", delta="Done")
             note("item/completed", item={**retry, "text": "Done"})
             done()
+        elif scenario == "cut":
+            note("item/started", item={"id": "m1", "type": "agentMessage", "text": ""})
+            for delta in ("ok \\ud83d", "\\ude00"):
+                note("item/agentMessage/delta", itemId="m1", delta=delta)
+            note("item/completed", item={"id": "m1", "type": "agentMessage", "text": "ok \\U0001f600 the rest"})
+            done()
         elif scenario == "failed":
             note("error", willRetry=False, error={"message": "stream closed", "additionalDetails": " quota "})
             done("failed")
@@ -646,6 +652,22 @@ async def test_text_reasoning_and_tool_events(tmp_path: Path, fake_codex: Path) 
         ToolFinished("t1", "no runs"),
         TurnCompleted("thr_1"),
     ]
+
+
+async def test_the_rest_of_a_text_follows_a_cut_character(tmp_path: Path, fake_codex: Path) -> None:
+    """An emoji in two deltas is still the start of the final text, so the rest is sent (SM-j-3).
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _config(tmp_path, "cut"))
+    finally:
+        await session.close()
+    texts = [event.text for event in events if isinstance(event, TextDelta)]
+    assert ascii(texts) == ascii(["ok \ud83d", "\ude00", " the rest"])
 
 
 @pytest.mark.parametrize(

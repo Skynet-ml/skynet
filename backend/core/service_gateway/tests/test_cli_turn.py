@@ -1591,6 +1591,26 @@ async def test_a_correction_of_a_cut_character_takes_back_only_the_text_that_was
     assert patches == [{"chunk": "keep ab"}, {"chunk": "cd", "replace": 2}]
 
 
+async def test_a_tool_call_drops_the_half_character_before_it(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Text before a tool call that ends on half a character puts no ``?`` before the text after it (SM-j-1).
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    _install(
+        monkeypatch,
+        _events(
+            TextDelta("ok \ud83d"),
+            ToolStarted("t1", "Bash", "ls", {"command": "ls"}, "command"),
+            ToolFinished("t1", "a.txt"),
+            TextDelta("next"),
+            TurnCompleted(resume_id="s", stop_reason="end_turn"),
+        ),
+    )
+    assert await _turn(_program(), tmp_path, []) == "next"
+
+
 async def test_a_cli_tool_call_holds_no_half_character(monkeypatch: pytest.MonkeyPatch) -> None:
     """A CLI sends half a character as an ASCII escape, and an answer with a half cannot go back to it.
 

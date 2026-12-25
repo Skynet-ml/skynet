@@ -58,6 +58,7 @@ from core.local.chat_providers.base import (
     UsageUpdated,
     UserInputRequested,
     mcp_name,
+    unsent_text,
 )
 from core.local.chat_providers.kept_clis import record_cli
 from core.local.claude_code import find_cli, search_path
@@ -977,8 +978,8 @@ class MuseChatSession:
             text: The item's full text so far.
             event: The event type to send.
         """
-        if len(text) > len(seen.text) and text.startswith(seen.text):
-            self._events.put_nowait(event(text[len(seen.text) :]))
+        if rest := unsent_text(text, seen.text):
+            self._events.put_nowait(event(rest))
             seen.text = text
 
     def _on_delta(self, params: dict[str, Any]) -> None:
