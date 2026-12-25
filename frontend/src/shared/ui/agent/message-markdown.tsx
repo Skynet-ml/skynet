@@ -48,6 +48,7 @@ import {
   prepareMath,
   remoteImageHost,
   repairStreamingMarkdown,
+  splitBlocks,
   svgDataUrl,
 } from "./markdown-source";
 import { fileIcon, fileIconId } from "@/shared/ui/file-icons";
@@ -1143,6 +1144,36 @@ const NO_PLACES: ModelToken[] = [];
 // options, and not each time something around the chat draws.
 const MarkdownBody = React.memo(ReactMarkdown);
 
+type MarkdownPartProps = Pick<
+  Options,
+  "remarkPlugins" | "rehypePlugins" | "components" | "remarkRehypeOptions"
+> & {
+  source: string;
+  /** This part ends in the fence that is still streaming. */
+  open: boolean;
+  shared: MarkdownContextValue;
+};
+
+/** One part of a message, with positions that count from its own start. */
+const MarkdownPart = React.memo(function MarkdownPart({
+  source,
+  open,
+  shared,
+  ...options
+}: MarkdownPartProps) {
+  const ctx = React.useMemo<MarkdownContextValue>(
+    () => ({ ...shared, source, openFenceEnd: open ? source.trimEnd().length : null }),
+    [shared, source, open],
+  );
+  return (
+    <MarkdownContext.Provider value={ctx}>
+      <MarkdownBody urlTransform={urlTransform} {...options}>
+        {source}
+      </MarkdownBody>
+    </MarkdownContext.Provider>
+  );
+});
+
 // A code span ends at a run of as many backticks as it starts with.
 const CODE_SPAN = /(?<!`)(`+)(?!`)(.*?[^`])\1(?!`)/gs;
 
@@ -1191,8 +1222,11 @@ export function MessageMarkdown({
       places: NO_PLACES,
     };
   }, [content, streaming, userTone, modelTags]);
-  const openFenceEnd =
-    streaming && !userTone && endsInOpenFence(source) ? source.trimEnd().length : null;
+  const blocks = React.useMemo(
+    () => (userTone ? [source] : splitBlocks(source)),
+    [source, userTone],
+  );
+  const openFence = Boolean(streaming) && !userTone && endsInOpenFence(source);
   const uiChat = React.useContext(UiActionsContext) !== null;
   const uiHost = React.useMemo<UiBlockHost>(
     () => ({
@@ -1205,14 +1239,14 @@ export function MessageMarkdown({
   );
   const ctx = React.useMemo<MarkdownContextValue>(
     () => ({
-      source,
+      source: "",
       userTone,
-      openFenceEnd,
+      openFenceEnd: null,
       uiBlocks: uiBlocks && uiChat && !userTone,
       visualizations: visualizations && !userTone,
       uiHost,
     }),
-    [source, userTone, openFenceEnd, uiBlocks, uiChat, visualizations, uiHost],
+    [userTone, uiBlocks, uiChat, visualizations, uiHost],
   );
   const skills = React.useContext(SkillsContext);
   const chatTools = React.useContext(ToolNamesContext);
@@ -1228,18 +1262,19 @@ export function MessageMarkdown({
     () => ({ images: galleryImages, open: setViewerIndex }),
     [galleryImages],
   );
-  const rehypePlugins = React.useMemo(
-    () => [
+  const [settledPlugins, tailPlugins] = React.useMemo(() => {
+    const plugins = (tail: boolean) => [
       ...REHYPE_PLUGINS,
       rehypeHexSwatches,
       rehypeGallery(galleryImages, allowLink),
       // Before the skills, so that no other step cuts a marked tag in two.
       ...(places.length > 0 ? [rehypeModelTokens(places)] : []),
       ...(userTone && skills.length > 0 ? [rehypeSkillTokens(skills.map((s) => s.name))] : []),
-      ...(toolLookup ? [rehypeToolNames(toolLookup, Boolean(streaming))] : []),
-    ],
-    [userTone, skills, places, galleryImages, allowLink, toolLookup, streaming],
-  );
+      ...(toolLookup ? [rehypeToolNames(toolLookup, tail)] : []),
+    ];
+    const settled = plugins(false);
+    return [settled, streaming && toolLookup ? plugins(true) : settled];
+  }, [userTone, skills, places, galleryImages, allowLink, toolLookup, streaming]);
   const { font, size } = useCodeAppearance();
   const codeFont = safeFontFamily(font);
   // Settings > Code: the font and size for code blocks, and the font for inline code.
@@ -1278,33 +1313,39 @@ export function MessageMarkdown({
       : base;
   }, [allowLink, headingLevelOffset]);
   return (
-    <MarkdownContext.Provider value={ctx}>
-      <ImageGalleryContext.Provider value={gallery}>
-        {/* React hoists this into the head once, however many messages render. */}
-        <style href="skynet-message-markdown" precedence="default">
-          {MARKDOWN_CSS}
-        </style>
-        <div
-          dir="auto"
-          className={cn("md-root", userTone ? "md-user" : "md-fade", className)}
-          style={codeStyle}
-          onPointerOver={skillHover.onPointerOver}
-          onPointerOut={skillHover.onPointerOut}
-          onDoubleClick={selectSnippet}
-        >
-          <MarkdownBody
-            remarkPlugins={places.length > 0 ? TAGGED_REMARK_PLUGINS : REMARK_PLUGINS}
-            rehypePlugins={rehypePlugins}
-            components={components}
-            urlTransform={urlTransform}
-            remarkRehypeOptions={footnoteIds}
-          >
-            {source}
-          </MarkdownBody>
-          {skillHover.card}
-        </div>
-        <ImageViewer images={galleryImages} index={viewerIndex} onIndex={setViewerIndex} />
-      </ImageGalleryContext.Provider>
-    </MarkdownContext.Provider>
+    <ImageGalleryContext.Provider value={gallery}>
+      {/* React hoists this into the head once, however many messages render. */}
+      <style href="skynet-message-markdown" precedence="default">
+        {MARKDOWN_CSS}
+      </style>
+      <div
+        dir="auto"
+        className={cn("md-root", userTone ? "md-user" : "md-fade", className)}
+        style={codeStyle}
+        onPointerOver={skillHover.onPointerOver}
+        onPointerOut={skillHover.onPointerOut}
+        onDoubleClick={selectSnippet}
+      >
+        {blocks.map((block, i) => {
+          const last = i === blocks.length - 1;
+          return (
+            <React.Fragment key={i}>
+              {i > 0 && "\n"}
+              <MarkdownPart
+                source={block}
+                open={last && openFence}
+                shared={ctx}
+                remarkPlugins={places.length > 0 ? TAGGED_REMARK_PLUGINS : REMARK_PLUGINS}
+                rehypePlugins={last ? tailPlugins : settledPlugins}
+                components={components}
+                remarkRehypeOptions={footnoteIds}
+              />
+            </React.Fragment>
+          );
+        })}
+        {skillHover.card}
+      </div>
+      <ImageViewer images={galleryImages} index={viewerIndex} onIndex={setViewerIndex} />
+    </ImageGalleryContext.Provider>
   );
 }

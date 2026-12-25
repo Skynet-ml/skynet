@@ -14,6 +14,7 @@ import {
   isSvgFence,
   prepareMath,
   repairStreamingMarkdown,
+  splitBlocks,
   svgDataUrl,
   HEX_COLOR,
   isHexColor,
@@ -268,4 +269,31 @@ test("guessLanguage names an untagged fence only on a strong sign", () => {
   assert.equal(guessLanguage("from os import path\nprint(path)"), "python");
   assert.equal(guessLanguage("git push origin main"), "bash");
   assert.equal(guessLanguage('git commit -m "fix the bug"'), "bash");
+});
+
+test("splits a reply only where its parts parse the same alone", () => {
+  const code = "```py\na[1]: int\n\nb = 2\n```\n";
+  assert.deepEqual(splitBlocks(`# Title\n\nOne.\n\nTwo.\n\n${code}After.`), [
+    "# Title\n\n",
+    "One.\n\n",
+    "Two.\n\n",
+    code,
+    "After.",
+  ]);
+  for (const whole of [
+    "",
+    "One line",
+    "1. a\n\n2. b",
+    "- a\n\n  more\n\n- b",
+    "- a\n\n* b",
+    "Text\n\n    indented code",
+    "See [docs][d].\n\nMore.\n\n[d]: https://example.com",
+    "Note[^1].\n\nMore.\n\n[^1]: text",
+    "![a](x.png)\n\n![b](y.png)",
+    "<pre>\n\nText\n\n</pre>",
+    "<div>\n```\nText\n\nMore",
+    "```a``` text\n\nMore\n\n```",
+    "1. a\n   ```\nout\n   ```\n\nMore",
+  ])
+    assert.deepEqual(splitBlocks(whole), [whole]);
 });

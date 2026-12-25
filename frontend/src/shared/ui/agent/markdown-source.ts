@@ -79,6 +79,54 @@ export function prepareMath(text: string): string {
     .join("");
 }
 
+// A footnote or a link definition can change a block far away from it, an image
+// takes its gallery number from the whole message, and an HTML block can take in
+// the fence or the blank lines after it.
+const WHOLE_MESSAGE = /\[\^|\]:|!\[|^ {0,3}</m;
+
+// A blank line, then a heading or plain text at the left edge: it ends every
+// open list, quote, table and paragraph. A list marker can continue a list.
+const BLOCK_CUT = /\n[ \t]*\n(?=#{1,6} |(?!\d{1,9}[.)](?:\s|$)|\*(?:\s|$))[\p{L}\p{N}*_`"'(])/gu;
+
+/**
+ * Split Markdown at places where the parts parse the same alone as together, so
+ * a streaming reply parses only its last part again. A message with syntax that
+ * reaches across blocks stays whole.
+ */
+export function splitBlocks(text: string): string[] {
+  const blocks: string[] = [];
+  let prose = "";
+  const flush = () => {
+    if (prose.trim()) blocks.push(prose);
+    prose = "";
+  };
+  for (const part of splitFences(text)) {
+    if (!part.code) {
+      if (WHOLE_MESSAGE.test(part.text)) return [text];
+      let last = 0;
+      for (const cut of part.text.matchAll(BLOCK_CUT)) {
+        const end = cut.index + cut[0].length;
+        prose += part.text.slice(last, end);
+        flush();
+        last = end;
+      }
+      prose += part.text.slice(last);
+      continue;
+    }
+    // CommonMark reads these fences in another way than splitFences does.
+    if (/^ *`{3,}[^`\n]*`/.test(part.text) || (part.text.startsWith(" ") && /\n\S/.test(part.text)))
+      return [text];
+    if (part.text.startsWith(" ")) {
+      prose += part.text;
+      continue;
+    }
+    flush();
+    blocks.push(part.text);
+  }
+  flush();
+  return blocks.length > 1 ? blocks : [text];
+}
+
 /**
  * Find the inline code spans by the CommonMark rule: a run of n backticks
  * opens a span, and the next run of exactly n backticks closes it.

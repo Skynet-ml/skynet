@@ -794,3 +794,33 @@ void test("a sent message shows no tag in the answers that a model's question ho
     container.remove();
   }
 });
+
+void test("a streaming reply draws only its last part again", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  let drawn = 0;
+  const allowLink = () => {
+    drawn += 1;
+    return true;
+  };
+  const show = (content: string, streaming: boolean) =>
+    React.act(async () =>
+      root.render(
+        <MessageMarkdown content={content} allowLink={allowLink} streaming={streaming} />,
+      ),
+    );
+  const start = "First [a](https://a.test).\n\n## Two\n\nSee [b](https://b.test).\n\n";
+  await show(`${start}La`, true);
+  const first = container.querySelector("p");
+  assert.ok(first);
+  drawn = 0;
+  await show(`${start}Last wor`, true);
+  await show(`${start}Last words.`, true);
+  assert.equal(drawn, 0);
+  await show(`${start}Last words.`, false);
+  assert.equal(container.querySelector("p"), first);
+  assert.equal(container.querySelectorAll(".md-root > p").length, 3);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
