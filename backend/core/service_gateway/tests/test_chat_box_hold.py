@@ -28,7 +28,14 @@ from core.service_gateway.agents.chat_box_hold import (
 )
 from core.service_gateway.agents.chat_workspace import IDLE_CLOSE_SECONDS, DurableCopy
 from core.service_gateway.tests.chat_repo_rig import RepoChat
-from core.service_gateway.tests.chat_shell_box import box_cents, chat_database, fund, open_holds, wallet_charges
+from core.service_gateway.tests.chat_shell_box import (
+    box_cents,
+    chat_database,
+    fund,
+    open_holds,
+    wait_for_deletes,
+    wallet_charges,
+)
 from core.storage.models import Base, BillingCustomerModel, WalletLedgerModel
 
 LIFETIME = 43_200
@@ -483,6 +490,7 @@ def test_a_cut_that_always_fails_closes_the_box_with_no_save(chat: RepoChat, mon
         assert not box.stopped
         chat.runner._on_timer()
 
+    wait_for_deletes()
     assert (box.cut, box.cut_calls, box.stopped) == (False, CUT_TRIES, True)
     fund(chat.engine, 1000)
     text = chat.run("ls repo")
@@ -502,6 +510,7 @@ def test_a_cut_and_a_save_that_both_fail_close_the_box(chat: RepoChat, monkeypat
         assert box.cut_calls == look
         fund(chat.engine, 1000)
 
+    wait_for_deletes()
     assert box.stopped
     assert open_holds(chat.engine) == 0
 
