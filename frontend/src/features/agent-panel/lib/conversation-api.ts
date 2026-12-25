@@ -255,6 +255,21 @@ export interface ListConversationsParams {
   offset?: number;
 }
 
+/** The list reads that start at the end of this task, by side and URL. */
+const nextReads = new Map<string, Promise<ConversationSummary[] | null>>();
+
+/**
+ * List the user's chats on the side picked in the header. Calls of one task
+ * for the same list share one request. A call never joins a request that was
+ * already sent: that one can miss a write the caller waits for.
+ *
+ * Args:
+ *   params: The search, filter and page.
+ *   signal: Aborts the read; a read with a signal is never shared.
+ *
+ * Returns:
+ *   The rows, or null on any failure.
+ */
 export async function listConversations(
   params?: ListConversationsParams,
   signal?: AbortSignal,
@@ -267,9 +282,19 @@ export async function listConversations(
   const qs = q.toString();
   const path = `/agent/conversations${qs ? `?${qs}` : ""}`;
   // A linked Mac lists the side picked in the header.
-  return webPicked()
-    ? readSummaries(apiUrl(path, "hosted"), "hosted", signal)
-    : readSummaries(`${apiBase()}${path}`, "local", signal);
+  const source: ApiSource = webPicked() ? "hosted" : "local";
+  const url = source === "hosted" ? apiUrl(path, "hosted") : `${apiBase()}${path}`;
+  if (signal) return readSummaries(url, source, signal);
+  const key = `${source} ${url}`;
+  let read = nextReads.get(key);
+  if (!read) {
+    read = Promise.resolve().then(() => {
+      nextReads.delete(key);
+      return readSummaries(url, source);
+    });
+    nextReads.set(key, read);
+  }
+  return read;
 }
 
 /**
