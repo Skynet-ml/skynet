@@ -424,7 +424,7 @@ def test_a_very_long_skill_name_keeps_the_limit_on_a_huge_message(monkeypatch: p
     skill = Skill(name="n" * (_PROSE_LIMIT + 1), description="", path=Path("SKILL.md"), body="x")
     sizes = []
     parse = skills_module._MARKDOWN.parse
-    monkeypatch.setattr(skills_module._MARKDOWN, "parse", lambda text: sizes.append(len(text)) or parse(text))
+    monkeypatch.setattr(skills_module._MARKDOWN, "parse", lambda text, env: sizes.append(len(text)) or parse(text, env))
     assert mentioned_skills("$n " + "a " * _PROSE_LIMIT, [skill]) == []
     assert sizes
     assert max(sizes) <= _PROSE_LIMIT
@@ -458,6 +458,7 @@ def test_a_cut_message_loads_only_skills_that_the_full_message_names(
         "~~",
     ]
     parts += ["<b>", "<b", ">", "https://a.b/", "<https://a.b/", "<!--", "-->", "<div>", "\n- ", "\n> ", "\n```\n"]
+    parts += ['"', "'", "(", '\n[r]: u\n"', "[b][r]("]
     pick = random.Random(1404)
     loaded = 0
     for _ in range(1_000):
@@ -479,6 +480,14 @@ def test_a_cut_message_loads_only_skills_that_the_full_message_names(
         ("*$deploy版* now ", "log line\n", ["deploy版"]),
         ("_$deploy版_ now ", "log line\n", []),
         ("- [ ] one\n- $deploy it\n\n", "log line\n", ["deploy"]),
+        ("See [the PR](https://a.b/1) and run $deploy\n\n", "log line\n", ["deploy"]),
+        ("See <https://a.b/1> and run $deploy\n\n", "log line\n", ["deploy"]),
+        ("(run $deploy)\n\n", "log line\n", ["deploy"]),
+        ("[Bug] login fails, run $deploy\n\n", "log line\n", []),
+        ("- [ ] run $deploy\n\n", "log line\n", []),
+        ("if a < b run $deploy\n\n", "log line\n", []),
+        ("a ` b, run $deploy\n\n", "log line\n", []),
+        ("run $_draft now\n\n", "log line\n", []),
         ("`$deploy it ", "a " * 9 + "\n", []),
         ("[$deploy][r] ", "a " * 9 + "\n", []),
     ],
@@ -487,7 +496,9 @@ def test_a_cut_message_loads_a_name_far_before_the_cut_unless_its_block_has_an_o
     start: str, rest: str, loads: list[str]
 ) -> None:
     """Plain Markdown before a huge log keeps its skill. A name in a span that the cut leaves open does not load."""
-    skills = [Skill(name=name, description="", path=Path("SKILL.md"), body="x") for name in ("deploy", "deploy版")]
+    skills = [
+        Skill(name=name, description="", path=Path("SKILL.md"), body="x") for name in ("deploy", "deploy版", "_draft")
+    ]
     message = start + rest * _PROSE_LIMIT + "`\n\n[r]: u"
     assert [skill.name for skill in mentioned_skills(message, skills)] == loads
 
@@ -499,10 +510,29 @@ def test_a_cut_message_loads_a_name_far_before_the_cut_unless_its_block_has_an_o
         ("`a|b` $deploy `c`" + " x" * 30 + "\n-|", "-\n"),
         ("`\n$deploy\n" + "x " * 30, "`"),
         ('[r]: u\n\n[r](u "$deploy' + " x" * 30, '")'),
+        ("[b][r]($deploy ) it" + " x" * 30 + "\n\n[r]: u", " v"),
+        ('[r]: u\n"$deploy' + " x" * 30, '"'),
+        ("[r]: u\n($deploy" + " x" * 30, ")"),
+        ('[r]: u\n"title\n===\n$deploy' + " x" * 30, '"'),
+        ('[r]: u\n"title\n===\n<b>$deploy' + " x" * 30, '"'),
+        ("`foo\n|$deploy" + " x" * 30 + "`|\n--| x", " y"),
         ("[[r] $deploy" + " x" * 30 + "](u)\n\n[r]: v", " w"),
         ("$run[b<!--](u)" + " x" * 30, "-->"),
     ],
-    ids=["entity", "table", "code", "link-title", "definition", "longer-name"],
+    ids=[
+        "entity",
+        "table",
+        "code",
+        "link-title",
+        "link-after-link",
+        "title-line",
+        "title-line-2",
+        "title-heading",
+        "title-html",
+        "table-after-trim",
+        "definition",
+        "longer-name",
+    ],
 )
 def test_a_cut_through_markdown_loads_no_skill(monkeypatch: pytest.MonkeyPatch, kept: str, rest: str) -> None:
     """The text after the cut makes each name code, a link or a part of another name."""

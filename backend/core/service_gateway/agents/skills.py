@@ -841,9 +841,8 @@ def _prose(text: str, longest_name: int) -> list[tuple[str, int]]:
 
     Returns:
         The pieces in order, from the first ``_PROSE_LIMIT`` characters, each with the index where a name must end
-        to count. The chat shows HTML as text, so it counts. After a cut, no name counts that follows a link or an
-        open mark in its block, which later text can change. No name counts that the text after the cut can
-        continue.
+        to count. The chat shows HTML as text, so it counts. After a cut, no name counts that follows an open mark
+        in its block, which later text can close. No name counts that the text after the cut can continue.
     """
     cut = len(text) > _PROSE_LIMIT
     if cut:
@@ -852,23 +851,32 @@ def _prose(text: str, longest_name: int) -> list[tuple[str, int]]:
         text = _OPEN_ESCAPE_RE.sub("", text[:_PROSE_LIMIT]).rstrip("-:|> \t\r\n")
         line = max(text.rfind("\n"), text.rfind("\r")) + 1
         if mark := _TABLE_MARK_RE.search(text[line:]):
-            text = text[: line + mark.start()]
+            text = text[: line + mark.start()].rstrip("-:|> \t\r\n")
     # An open mark can also take the end of an emphasis, so after a cut the `*` and `_` stay in the text.
     as_text = {"text", "text_special", *(_EMPHASIS if cut else ())}
     pieces = []
-    for block in _MARKDOWN.parse(text):
+    env = {}
+    in_title = False
+    for block in _MARKDOWN.parse(text, env):
+        # After a link definition, such a block can start its title, which can also take the blocks that follow.
+        in_title = in_title or (
+            cut and "references" in env and block.type == "inline" and block.content.startswith(('"', "'", "("))
+        )
         if block.type == "html_block":
-            pieces.append((block.content, len(block.content)))
-        in_link = in_mark = False
+            pieces.append((block.content, 0 if in_title else len(block.content)))
+        in_link = after_link = False
+        in_mark = in_title
         for kind, tokens in groupby(
             block.children or [], lambda token: "text" if token.type in as_text else token.type
         ):
             if kind in ("link_open", "link_close"):
                 in_link = kind == "link_open"
-                # The definition of a link can be a line that the cut shortens.
-                in_mark = cut
+                # The cut can shorten a line to a link definition. Without it, `[b][r](u)` links other text.
+                after_link = cut and not in_link
             elif kind in ("text", "html_inline"):
                 piece = "".join(token.content or token.markup for token in tokens)
+                in_mark = in_mark or (after_link and piece.startswith("("))
+                after_link = False
                 end = 0 if in_mark else len(piece)
                 if cut and kind == "text" and (mark := _OPEN_MARK_RE.search(piece)):
                     end = min(end, mark.start())
