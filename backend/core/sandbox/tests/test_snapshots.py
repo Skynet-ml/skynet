@@ -1306,6 +1306,24 @@ def _left_snapshot(
     return reservation, obs.OrphanRecoverySweeper(SimpleNamespace(engine=database))
 
 
+def test_the_job_charges_no_time_after_a_delete_that_reached_vercel(
+    database: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check that a job one day after the delete bills to the delete, which Vercel tells, and not to its own time."""
+    handle = VercelLikeSnapshotHandle("snap-1", 10_000_000_000)
+    handle.status, handle.updated_at = "deleted", handle.created_at
+    handle.created_at -= 86_400_000
+    reservation, job = _left_snapshot(database, monkeypatch, handle)
+    reservation.bind("snap-1")
+    reservation.runtime.service.stop_admission(reservation.runtime.budget_id, "alice", reason="job_failed")
+
+    job._reconcile_sandbox_usage(database)
+
+    operation = _operation(database)
+    assert operation.state == "settled"
+    assert operation.actual_units == _storage_units(reservation, 10_000_000_000, 86_400_000)
+
+
 @pytest.mark.parametrize(
     ("end", "deleted"),
     [

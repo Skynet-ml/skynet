@@ -2645,7 +2645,8 @@ class VercelEnvironment(SandboxEnvironment):
             client: The SDK client, or ``None`` for one from the settings.
 
         Returns:
-            The provider state after the delete, with ``deleted_at`` (epoch ms) for its price.
+            The provider state after the delete, with ``deleted_at`` (epoch ms) for its price, unless an earlier
+            delete's own time is known.
 
         Raises:
             Exception: The provider delete failed.
@@ -2654,17 +2655,19 @@ class VercelEnvironment(SandboxEnvironment):
         client = client or cls._make_client(None)
         try:
             handle = await asyncio.wait_for(client.get_snapshot(snapshot_id=snapshot_id), STOP_TIMEOUT)
-            if handle.status != "deleted":
+            was_deleted = handle.status == "deleted"
+            if not was_deleted:
                 await asyncio.wait_for(handle.delete(), STOP_TIMEOUT)
             state = {
                 name: getattr(handle, name, None)
                 for name in ("id", "status", "size_bytes", "created_at", "updated_at", "expires_at")
             }
             # Vercel moves ``updated_at`` to the delete time, but the docs do
-            # not promise it, so our own time is sent too. A retry after an
-            # earlier delete that reached Vercel uses this call's time; the
-            # expiry caps the stored time.
-            state["deleted_at"] = int(time.time() * 1000)
+            # not promise it, so our own time is sent too. When an earlier
+            # delete reached Vercel, this call can come days later, so a moved
+            # ``updated_at`` is the end. The expiry caps the stored time.
+            if not was_deleted or (state["updated_at"] or 0) <= (state["created_at"] or 0):
+                state["deleted_at"] = int(time.time() * 1000)
             return state
         finally:
             if owned:

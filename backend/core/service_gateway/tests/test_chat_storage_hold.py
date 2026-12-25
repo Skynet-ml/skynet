@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import shutil
 import threading
+import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
@@ -1168,6 +1169,102 @@ def test_a_delete_that_never_works_ends_with_the_providers_own_expiry(engine: En
     assert settle_ended_storage(engine, keeper=images) == 1
 
     assert (open_holds(engine), _storage_charges(engine)) == (0, _cents(7))
+
+
+@pytest.mark.parametrize("database", ["engine", "postgres"])
+@pytest.mark.parametrize("retry", ["the job", "the same call"])
+def test_the_time_after_a_failed_delete_costs_nothing(
+    database: str, retry: str, request: pytest.FixtureRequest
+) -> None:
+    """Check that the first end of an image stays its end, also when the retry knows only its own time."""
+    engine: Engine = request.getfixturevalue(database)
+    images = Images()
+    paid = PaidSnapshots(engine, "alice", images)
+    image = paid.take(cast(Any, None))
+    _age(engine, 3)
+    images.down = True
+    assert not paid.drop({**image, "ended": (datetime.now(UTC) - timedelta(days=2)).isoformat()})
+
+    images.down = False
+    if retry == "the job":
+        assert settle_ended_storage(engine, keeper=images) == 1
+    else:
+        assert paid.drop(image)
+
+    assert (images.kept, open_holds(engine), _storage_charges(engine)) == (set(), 0, _cents(1))
+
+
+def test_the_time_after_a_lost_settle_costs_nothing(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that a wallet that fails after a good delete does not move the end of the image."""
+    images = Images()
+    paid = PaidSnapshots(engine, "alice", images)
+    image = paid.take(cast(Any, None))
+    _age(engine, 3)
+    with monkeypatch.context() as broken:
+        broken.setattr(BudgetService, "settle", _fail)
+        assert not paid.drop({**image, "ended": (datetime.now(UTC) - timedelta(days=2)).isoformat()})
+
+    assert settle_ended_storage(engine, keeper=images) == 1
+
+    assert (open_holds(engine), _storage_charges(engine)) == (0, _cents(1))
+
+
+@pytest.mark.parametrize("database", ["engine", "postgres"])
+def test_a_page_of_images_that_never_delete_does_not_block_a_newer_one(
+    database: str, request: pytest.FixtureRequest
+) -> None:
+    """Check that the job deletes an image that it did not try before it repeats the failed deletes."""
+    engine: Engine = request.getfixturevalue(database)
+    images = Images(GB)
+    paid = PaidSnapshots(engine, "alice", images)
+    for _ in range(100):
+        paid.take(cast(Any, None))
+    _age(engine, 1)
+    images.down = True
+    assert settle_ended_storage(engine, keeper=images) == 0
+    stuck = set(images.kept)
+
+    newer = paid.take(cast(Any, None))["id"]
+    drop = images.drop
+    images.drop = lambda snapshot: snapshot["id"] not in stuck and drop(snapshot)  # type: ignore[method-assign]
+    images.down = False
+    later = datetime.now(UTC) + timedelta(hours=1)
+
+    assert settle_ended_storage(engine, later, images) == 1
+    assert newer not in images.kept
+    assert open_holds(engine) == 100
+
+
+def test_a_provider_that_does_not_answer_holds_the_job_for_one_delete(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check that a pass starts no delete after its time limit, and that the next pass goes on with another image."""
+    images = Images()
+    paid = PaidSnapshots(engine, "alice", images)
+    for _ in range(3):
+        paid.take(cast(Any, None))
+    _age(engine, 1)
+    tried: list[str] = []
+    monotonic = time.monotonic
+
+    def hang(snapshot: Mapping[str, Any]) -> bool:
+        """Fail after two minutes.
+
+        Args:
+            snapshot: The image.
+
+        Returns:
+            False.
+        """
+        tried.append(snapshot["id"])
+        return False
+
+    images.drop = hang  # type: ignore[method-assign]
+    monkeypatch.setattr(time, "monotonic", lambda: monotonic() + 120 * len(tried))
+
+    for done in range(1, 4):
+        assert settle_ended_storage(engine, keeper=images) == 0
+        assert len(set(tried)) == len(tried) == done
 
 
 @pytest.mark.parametrize(
