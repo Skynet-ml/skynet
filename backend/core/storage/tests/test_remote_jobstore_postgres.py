@@ -52,6 +52,7 @@ from core.sandbox.tests.fake_provider import InMemorySandbox
 from core.storage.models import MAX_PROGRESS_EVENT_KEY_LENGTH, PROGRESS_EVENT_KEY, BillingCustomerModel
 from core.storage.remote import RemoteDBJobStore
 from core.worker.checkpoint_compat import checkpoint_manifest
+from load_tests.lib.local_database import foreign_database_targets
 
 TEST_DB_URL = app_env("APP_TEST_DB_URL")
 BACKEND_DIR = Path(__file__).resolve().parents[3]
@@ -158,9 +159,10 @@ def own_database(db_url: str, label: str) -> Iterator[str]:
     Yields:
         The SQLAlchemy URL of the new database.
     """
+    foreign = foreign_database_targets(db_url, app_env("APP_TEST_DB_DISPOSABLE_HOST"))
+    if foreign:
+        pytest.skip(f"refusing to create a test database on a non-local server ({', '.join(foreign)})")
     url = make_url(db_url)
-    if url.host not in ("localhost", "127.0.0.1", app_env("APP_TEST_DB_DISPOSABLE_HOST")):
-        pytest.skip(f"refusing to create a test database on a non-local server (host={url.host!r})")
     # Postgres cuts names at 63 bytes, so the unique part comes first and a long base name is cut instead.
     name = f"{uuid.uuid4().hex[:8]}_{label}_{url.database}".encode()[:63].decode(errors="ignore")
     admin = create_engine(url, isolation_level="AUTOCOMMIT")
