@@ -259,12 +259,65 @@ def compute_user_storage(engine: Engine, username: str, shards: ShardMap | None 
             """Execute a single-aggregate select and coerce the result to int."""
             return int(session.execute(statement).scalar() or 0)
 
-        optimizations = scalar(
-            select(func.coalesce(func.sum(JobModel.stored_bytes), 0)).where(JobModel.username == normalized)
+        # Workspace trees belong to the account, not to one run, so they count by owner (SKY-710), on every shard.
+        trees_sum = select(func.coalesce(func.sum(TreeObjectModel.byte_size), 0)).where(
+            TreeObjectModel.username == normalized
         )
-        datasets = scalar(
-            select(func.coalesce(func.sum(DatasetModel.byte_size), 0)).where(DatasetModel.owner_username == normalized)
-        )
+        # These reads are cheap, so one statement saves their round trips. The sums that
+        # size raw rows or look up each chat stay out: PostgreSQL decides on JIT for each
+        # whole statement, so one costly sum would make it compile every other sum too.
+        cheap = {
+            "optimizations": select(func.coalesce(func.sum(JobModel.stored_bytes), 0)).where(
+                JobModel.username == normalized
+            ),
+            "datasets": select(func.coalesce(func.sum(DatasetModel.byte_size), 0)).where(
+                DatasetModel.owner_username == normalized
+            ),
+            "checkpoints": select(func.coalesce(func.sum(GepaCheckpointModel.stored_bytes), 0)).where(
+                GepaCheckpointModel.optimization_id.in_(user_job_ids)
+            ),
+            "agent_runs": select(func.coalesce(func.sum(BlackboxAgentRunModel.stored_bytes), 0)).where(
+                BlackboxAgentRunModel.optimization_id.in_(user_job_ids)
+            ),
+            "trees": trees_sum,
+            # A sent file folds into its chat's cleanup item. A file no chat sent
+            # has no item; the upload sweep removes it after a day.
+            "chat_media": select(func.coalesce(func.sum(ChatMediaModel.byte_size), 0)).where(
+                ChatMediaModel.username == normalized
+            ),
+            "account_skills": select(func.coalesce(func.sum(AccountSkillModel.byte_size), 0)).where(
+                AccountSkillModel.username == normalized
+            ),
+            "staged_uploads": select(
+                func.coalesce(func.sum(_byte_size(AgentStagedDatasetModel.rows, dialect)), 0)
+            ).where(AgentStagedDatasetModel.username == normalized),
+            # A left setup is wizard state like a staged upload, so it counts in that
+            # category; it has no cleanup item, as submit or Start new deletes it.
+            "setup_draft": select(
+                func.coalesce(
+                    func.sum(
+                        _byte_size(SetupDraftModel.draft_values, dialect) + _byte_size(SetupDraftModel.chat, dialect)
+                    ),
+                    0,
+                )
+            ).where(SetupDraftModel.username == normalized),
+            "optimization_count": select(func.count()).where(JobModel.username == normalized),
+            "dataset_count": select(func.count()).where(DatasetModel.owner_username == normalized),
+            "staged_upload_count": select(func.count()).where(AgentStagedDatasetModel.username == normalized),
+        }
+        # job_embeddings / conversation_embeddings only exist on the semantic
+        # backend; on SEARCH_BACKEND=lexical the tables are never created, so
+        # there is nothing to count and the query would hit a missing relation.
+        if settings.embeddings_enabled:
+            cheap["job_embedding_rows"] = select(func.count(JobEmbeddingModel.optimization_id)).where(
+                JobEmbeddingModel.user_id == normalized
+            )
+            cheap["conversation_embedding_rows"] = select(func.count(ConversationEmbeddingModel.conversation_id)).where(
+                ConversationEmbeddingModel.username == normalized
+            )
+        row = session.execute(select(*(statement.scalar_subquery() for statement in cheap.values()))).one()
+        sizes = {name: int(value or 0) for name, value in zip(cheap, row, strict=True)}
+
         logs = scalar(
             select(func.coalesce(func.sum(_log_entry_bytes(dialect)), 0)).where(
                 LogEntryModel.optimization_id.in_(user_job_ids)
@@ -275,26 +328,12 @@ def compute_user_storage(engine: Engine, username: str, shards: ShardMap | None 
                 ProgressEventModel.optimization_id.in_(user_job_ids)
             )
         )
-        checkpoints = scalar(
-            select(func.coalesce(func.sum(GepaCheckpointModel.stored_bytes), 0)).where(
-                GepaCheckpointModel.optimization_id.in_(user_job_ids)
-            )
-        )
-        agent_runs = scalar(
-            select(func.coalesce(func.sum(BlackboxAgentRunModel.stored_bytes), 0)).where(
-                BlackboxAgentRunModel.optimization_id.in_(user_job_ids)
-            )
-        )
         run_calls = scalar(
             select(func.coalesce(func.sum(_run_call_bytes(dialect)), 0)).where(
                 RunCallModel.optimization_id.in_(user_job_ids)
             )
         )
-        # Workspace trees belong to the account, not to one run, so they count by owner (SKY-710), on every shard.
-        trees_sum = select(func.coalesce(func.sum(TreeObjectModel.byte_size), 0)).where(
-            TreeObjectModel.username == normalized
-        )
-        trees = scalar(trees_sum)
+        trees = sizes["trees"]
         for name in shards.names():
             if name == MAIN:
                 continue
@@ -307,7 +346,7 @@ def compute_user_storage(engine: Engine, username: str, shards: ShardMap | None 
                 logger.warning(
                     "step log shard %s did not answer the storage count; it is left out", name, exc_info=True
                 )
-        agent_chats = scalar(
+        message_bytes, chat_count = session.execute(
             select(
                 func.coalesce(
                     func.sum(
@@ -315,81 +354,38 @@ def compute_user_storage(engine: Engine, username: str, shards: ShardMap | None 
                         + _byte_size(AgentMessageModel.tool_calls, dialect)
                     ),
                     0,
-                )
+                ),
+                func.count(func.distinct(AgentMessageModel.conversation_id)),
             ).where(AgentMessageModel.conversation_id.in_(user_conversation_ids))
-        )
-        # A sent file folds into its chat's cleanup item. A file no chat sent
-        # has no item; the upload sweep removes it after a day.
+        ).one()
         chat_files = scalar(
             select(func.coalesce(func.sum(_chat_file_bytes()), 0)).where(AgentConversationModel.username == normalized)
         )
-        chat_media = scalar(
-            select(func.coalesce(func.sum(ChatMediaModel.byte_size), 0)).where(ChatMediaModel.username == normalized)
-        )
-        account_skills = scalar(
-            select(func.coalesce(func.sum(AccountSkillModel.byte_size), 0)).where(
-                AccountSkillModel.username == normalized
-            )
-        )
-        staged_uploads = scalar(
-            select(func.coalesce(func.sum(_byte_size(AgentStagedDatasetModel.rows, dialect)), 0)).where(
-                AgentStagedDatasetModel.username == normalized
-            )
-        )
-        # A left setup is wizard state like a staged upload, so it counts in that
-        # category; it has no cleanup item, as submit or Start new deletes it.
-        setup_draft = scalar(
-            select(
-                func.coalesce(
-                    func.sum(
-                        _byte_size(SetupDraftModel.draft_values, dialect) + _byte_size(SetupDraftModel.chat, dialect)
-                    ),
-                    0,
-                )
-            ).where(SetupDraftModel.username == normalized)
-        )
-        counts = {
-            "optimizations": scalar(select(func.count()).where(JobModel.username == normalized)),
-            "datasets": scalar(select(func.count()).where(DatasetModel.owner_username == normalized)),
-            "agent_chats": scalar(
-                select(func.count(func.distinct(AgentMessageModel.conversation_id))).where(
-                    AgentMessageModel.conversation_id.in_(user_conversation_ids)
-                )
-            ),
-            "staged_uploads": scalar(select(func.count()).where(AgentStagedDatasetModel.username == normalized)),
-        }
-        # job_embeddings / conversation_embeddings only exist on the semantic
-        # backend; on SEARCH_BACKEND=lexical the tables are never created, so
-        # there is nothing to count and the query would hit a missing relation.
-        job_embedding_rows = (
-            scalar(select(func.count(JobEmbeddingModel.optimization_id)).where(JobEmbeddingModel.user_id == normalized))
-            if settings.embeddings_enabled
-            else 0
-        )
-        conversation_embedding_rows = (
-            scalar(
-                select(func.count(ConversationEmbeddingModel.conversation_id)).where(
-                    ConversationEmbeddingModel.username == normalized
-                )
-            )
-            if settings.embeddings_enabled
-            else 0
-        )
-        optimization_embeddings = job_embedding_rows * _JOB_EMBEDDING_ROW_BYTES
-        chat_embeddings = conversation_embedding_rows * _CONVERSATION_EMBEDDING_ROW_BYTES
 
+    optimization_embeddings = sizes.get("job_embedding_rows", 0) * _JOB_EMBEDDING_ROW_BYTES
+    chat_embeddings = sizes.get("conversation_embedding_rows", 0) * _CONVERSATION_EMBEDDING_ROW_BYTES
+    counts = {
+        "optimizations": sizes["optimization_count"],
+        "datasets": sizes["dataset_count"],
+        "agent_chats": int(chat_count),
+        "staged_uploads": sizes["staged_upload_count"],
+    }
     breakdown = {
-        "optimizations": optimizations
+        "optimizations": sizes["optimizations"]
         + logs
         + progress_events
-        + checkpoints
-        + agent_runs
+        + sizes["checkpoints"]
+        + sizes["agent_runs"]
         + run_calls
         + trees
         + optimization_embeddings,
-        "datasets": datasets,
-        "agent_chats": agent_chats + chat_embeddings + chat_media + chat_files + account_skills,
-        "staged_uploads": staged_uploads + setup_draft,
+        "datasets": sizes["datasets"],
+        "agent_chats": int(message_bytes)
+        + chat_embeddings
+        + sizes["chat_media"]
+        + chat_files
+        + sizes["account_skills"],
+        "staged_uploads": sizes["staged_uploads"] + sizes["setup_draft"],
     }
     return StorageUsage(total=sum(breakdown.values()), breakdown=breakdown, counts=counts)
 
