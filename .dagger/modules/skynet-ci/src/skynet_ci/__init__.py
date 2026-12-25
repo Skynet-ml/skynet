@@ -773,7 +773,18 @@ class SkynetCi:
     @check
     async def frontend_unit(self) -> None:
         """Run the frontend unit tests. ``usercontent_browser`` runs the three that skip here."""
-        await self._frontend().with_exec(["npm", "run", "test:unit"]).sync()
+        await (
+            self._frontend()
+            # Each test file starts its own Node process, which compiles the same
+            # packages again. Node checks each cache entry against its source.
+            .with_mounted_cache(
+                "/root/.cache/node-compile",
+                core().cache_volume("skynet-node-compile"),
+            )
+            .with_env_variable("NODE_COMPILE_CACHE", "/root/.cache/node-compile")
+            .with_exec(["npm", "run", "test:unit"])
+            .sync()
+        )
 
     @function
     @check
