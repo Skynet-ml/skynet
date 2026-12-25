@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -25,18 +25,27 @@ from core.api.routers._helpers import enforce_storage_quota
 from core.config import settings
 from core.storage import remote as remote_store
 from core.storage.models import (
+    CHAT_OWNER_PREFIX,
     EMBEDDING_DIM,
+    AccountSkillModel,
     AgentConversationModel,
     AgentMessageModel,
     AgentStagedDatasetModel,
     AgentStepModel,
     Base,
     BillingCustomerModel,
+    BlackboxAgentRunModel,
     ChatMediaModel,
+    ChatWorkspaceModel,
+    ConversationEmbeddingModel,
     DatasetModel,
+    GepaCheckpointModel,
     JobEmbeddingModel,
+    JobModel,
     LogEntryModel,
+    ProgressEventModel,
     RunCallModel,
+    SetupDraftModel,
     StoragePackModel,
     TreeObjectModel,
 )
@@ -225,6 +234,134 @@ def test_run_calls_fold_into_optimization_footprint(store: _SQLiteJobStore) -> N
 
     item = compute_user_storage_category_items(store.engine, "alice", "optimizations")[0]
     assert item.bytes == expected
+
+
+def _add_row_in_every_storage_table(engine: Engine, username: str, unit: int) -> None:
+    """Store rows in each table the storage total reads, each with its own size.
+
+    The fixed size of row number ``n`` is ``unit << n``, so a sum that is
+    missing, counted twice or put in another category changes the figure.
+
+    Args:
+        engine: The database that holds the rows.
+        username: The owner, also the prefix of each id.
+        unit: The size of the smallest row.
+    """
+    now = datetime.now(UTC)
+    job, chat = f"{username}-job", f"{username}-chat"
+    pack = {"pack_key": "p", "pack_offset": 0, "pack_length": 1}
+    with Session(engine) as session:
+        session.add(JobModel(optimization_id=job, username=username, status="success", stored_bytes=unit))
+        session.add_all(AgentConversationModel(id=f"{chat}{n}", username=username, title="t") for n in range(3))
+        session.flush()
+        session.add_all(
+            [
+                DatasetModel(
+                    id=f"{username}-ds",
+                    owner_username=username,
+                    name="d",
+                    row_count=1,
+                    column_count=1,
+                    byte_size=unit << 1,
+                    stored_bytes=1,
+                    content_hash="h",
+                ),
+                GepaCheckpointModel(optimization_id=job, data=b"", stored_bytes=unit << 2),
+                BlackboxAgentRunModel(optimization_id=job, run_id=1, phase="p", status="s", stored_bytes=unit << 3),
+                TreeObjectModel(username=username, object_id="a", byte_size=unit << 4, **pack),
+                ChatWorkspaceModel(
+                    id=f"{username}-ws", conversation_id=f"{chat}0", repository="o/r", ref="main", commit="c"
+                ),
+                TreeObjectModel(
+                    username=f"{CHAT_OWNER_PREFIX}{username}-ws", object_id="b", byte_size=unit << 5, **pack
+                ),
+                ChatMediaModel(
+                    id=f"{username}-media",
+                    username=username,
+                    filename="f",
+                    kind="image",
+                    mime_type="image/png",
+                    byte_size=unit << 6,
+                    data=b"",
+                ),
+                AccountSkillModel(
+                    id=f"{username}-skill",
+                    username=username,
+                    name="s",
+                    name_key="s",
+                    instructions="",
+                    archive=b"",
+                    digest="d",
+                    byte_size=unit << 7,
+                    file_count=1,
+                ),
+                JobEmbeddingModel(optimization_id=job, user_id=username),
+                ConversationEmbeddingModel(conversation_id=f"{chat}0", username=username),
+                LogEntryModel(optimization_id=job, level="INFO", logger="t", message="l" * (unit << 8)),
+                ProgressEventModel(optimization_id=job, metrics={"p": "p" * (unit << 9)}),
+                RunCallModel(
+                    optimization_id=job,
+                    candidate_id="c",
+                    seq=1,
+                    kind="model",
+                    started_at=now,
+                    status="ok",
+                    request="r" * (unit << 10),
+                ),
+                AgentStagedDatasetModel(
+                    id=f"{username}-staged",
+                    username=username,
+                    dataset_filename="f",
+                    rows=[{"q": "s" * (unit << 11)}],
+                    row_count=1,
+                ),
+                SetupDraftModel(
+                    username=username,
+                    conversation_id=f"{chat}0",
+                    left_at=0,
+                    draft_values={"v": "v" * (unit << 12)},
+                ),
+            ]
+        )
+        # Two messages in one chat and one in another: 2 chats, and a third with no message.
+        session.add_all(
+            AgentMessageModel(conversation_id=f"{chat}{n}", role="user", content="m" * (unit << 13)) for n in (0, 0, 1)
+        )
+        session.commit()
+
+
+@pytest.mark.parametrize("embeddings", [True, False])
+def test_storage_total_reads_every_table_in_few_statements(
+    store: _SQLiteJobStore, monkeypatch: pytest.MonkeyPatch, embeddings: bool
+) -> None:
+    """The total covers each table exactly once, for one owner, with one sweep and six reads.
+
+    Args:
+        store: SQLite-backed store.
+        monkeypatch: Pytest fixture that patches the settings.
+        embeddings: Whether the embedding tables exist and count.
+    """
+    monkeypatch.setattr(settings, "embeddings_enabled", embeddings)
+    _add_row_in_every_storage_table(store.engine, "alice", 1)
+    _add_row_in_every_storage_table(store.engine, "bob", 3)
+    if not embeddings:
+        Base.metadata.tables["job_embeddings"].drop(store.engine)
+        Base.metadata.tables["conversation_embeddings"].drop(store.engine)
+    statements: list[str] = []
+    event.listen(store.engine, "before_cursor_execute", lambda _c, _cur, sql, *_rest: statements.append(sql))
+
+    usage = compute_user_storage(store.engine, "alice")
+
+    vector = EMBEDDING_DIM * 4 if embeddings else 0
+    assert usage.breakdown == {
+        "optimizations": 1 + 4 + 8 + 16 + 256 + len(json.dumps({"p": "p" * 512})) + 1024 + 3 * vector,
+        "datasets": 2,
+        "agent_chats": 32 + 64 + 128 + 3 * 8192 + vector,
+        "staged_uploads": len(json.dumps([{"q": "s" * 2048}])) + len(json.dumps({"v": "v" * 4096})),
+    }
+    assert usage.total == sum(usage.breakdown.values())
+    assert usage.counts == {"optimizations": 1, "datasets": 1, "agent_chats": 2, "staged_uploads": 1}
+    assert [sql.split()[0] for sql in statements] == ["DELETE"] + ["SELECT"] * 6
 
 
 def _insert_dataset(store: _SQLiteJobStore, *, dataset_id: str, owner: str, name: str, byte_size: int) -> None:
