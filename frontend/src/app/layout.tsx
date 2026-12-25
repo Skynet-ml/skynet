@@ -202,14 +202,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             the shims need — and the serializers escape `<` so a value can never
             close the tag. */}
         <script id="app-locale" dangerouslySetInnerHTML={{ __html: serializeLocale(locale) }} />
-        {/* Not async: the parser waits for this script before it reads the body,
-            so the catalog is always there before hydration. */}
-        {messagesSrc ? (
-          <>
-            <script id="app-messages" src={messagesSrc} />
-            <script dangerouslySetInnerHTML={{ __html: messagesRetryScript(messagesSrc) }} />
-          </>
-        ) : (
+        {messagesSrc ? null : (
           <MessagesShim locale={locale} devCatalog={getPublishedCatalog(locale)} />
         )}
         <script
@@ -256,6 +249,16 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             <PreflightNotifications />
           </LocaleProvider>
         </DeviceClassProvider>
+        {/* Last in the body: the server HTML already holds the visible text, so the
+            page paints before the catalog arrives. Not async: the parser waits here
+            before it reads Next's start script and page data, so the catalog is
+            always there before hydration. */}
+        {messagesSrc && (
+          <>
+            <script id="app-messages" src={messagesSrc} fetchPriority="low" />
+            <script dangerouslySetInnerHTML={{ __html: messagesRetryScript(messagesSrc) }} />
+          </>
+        )}
       </body>
     </html>
   );

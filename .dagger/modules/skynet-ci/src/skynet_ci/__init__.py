@@ -883,11 +883,11 @@ class SkynetCi:
     @function
     @check
     async def frontend_build(self) -> None:
-        """Run the Next.js production build."""
+        """Run the Next.js production build and check the script order of its pages."""
         # No check reads the build output, and it takes 700 MB of engine disk.
         await (
             self._frontend()
-            .with_exec(["sh", "-c", "npm run build && rm -rf .next"])
+            .with_exec(["sh", "-c", "npm run build && node scripts/check-catalog-order.mjs && rm -rf .next"])
             .sync()
         )
 
