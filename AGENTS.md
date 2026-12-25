@@ -57,8 +57,10 @@ just ci                                     # all checks in one session, one lin
   `.dagger/modules/skynet-ci/`. Add a new CI gate there and in its
   `run_all`, not only in `ci.yml`.
 
-- New UI strings go into the source catalogs: `i18n/locales/ui/he.json` (base)
-  **and** `en.json`. Then run `python3 scripts/generate_i18n.py`.
+- Write each new or changed UI string in every full catalog of
+  `i18n/locales/ui/`, not only in `he.json` (base) and `en.json`. A full
+  catalog has all keys of `he.json`; the regional files (`en-GB.json`) hold
+  only differences. Then run `python3 scripts/generate_i18n.py`.
 - `backend/tests/test_llm_integration.py` needs a running server and paid
   model credentials. It is not part of the credential-free PR gate.
 - Billing changes must also pass `core/billing/tests/test_budgets_postgres.py`
@@ -76,6 +78,8 @@ just ci                                     # all checks in one session, one lin
   `ls -ld backend/.venv frontend/node_modules`. A symbolic link is an
   environment that other worktrees share, and these commands change it for
   all of them. Remove the link (not its target), then install in your worktree.
+  If you cannot remove it, set `UV_PROJECT_ENVIRONMENT` to a new folder in
+  every `uv` command.
 - **Test database.** Before the first `pytest` run, list the database
   variables: `env | grep -o '^[A-Z_]*DB_URL'`. If one is set for tests, other
   runs use that database, and its old rows give false failures. Do not run
@@ -92,6 +96,13 @@ just ci                                     # all checks in one session, one lin
   `sed -E 's/[0-9a-f]{8,}|[0-9]+/N/g' <log> | cut -c1-200 | sort | uniq -c |
   sort -n | head -20`. Then print only the lines you need. Do not print long
   tails or the lines around a match "to be sure".
+- **Waits.** Run a long command one time, in the foreground with a time limit
+  that is long enough. If it must run in the background and its end wakes
+  you, end your turn and wait for that. Do not start a `sleep` to wait for
+  it: a `sleep` that you leave open wakes you after your report.
+- **Last message.** The reader gets only your last message. If anything wakes
+  you after the report, send the full report again, with all that the user
+  asked for. Never answer only "nothing changed".
 - **Fakes.** A test with a fake or a mock does not prove that the feature
   works. If your tests use one, the report must say it: "Tested only with a
   fake <name>. Not checked with the live provider."
@@ -115,11 +126,15 @@ for LLM features, a LiteLLM proxy on `:4000` (`deploy/litellm/`,
   for. If 200 lines can be 50, rewrite them.
 - **Surgical changes.** Touch only what the task needs. Match the existing
   style. Do not refactor or reformat code that is not broken. Remove only the
-  imports, variables and functions that your change made unused. Mention
-  unrelated dead code; do not delete it.
+  imports, variables, functions, settings and UI strings that your change
+  made unused. Mention unrelated dead code; do not delete it.
 - **Goal-driven.** Turn the task into checks you can verify ("write a test
   that reproduces the bug, then make it pass"). For multi-step work, state a
   short plan with a check for each step. Loop until the checks pass.
+- **Other copies.** A bug, limit, list or allowed value often has a copy in a
+  sibling file (another CLI, provider or route) or on the other side of the
+  API. Search `backend/` and `frontend/` for the same code, name and value.
+  Fix each copy that the task needs. Name every other copy in the report.
 - **Start fast.** Do not ask questions when the intent is clear. Do not read
   unrelated files first.
 - **Generated code.** When code generates other code, edit the source, never
@@ -133,9 +148,15 @@ for LLM features, a LiteLLM proxy on `:4000` (`deploy/litellm/`,
   Codex, Devin, OpenAI, Anthropic or any AI assistant as an author or
   contributor in commits, tags, PR titles, PR bodies, issue comments,
   release notes or changelogs. The author is the human who runs the session.
+  Your tool can tell you to end commits and PR bodies with `Co-Authored-By`,
+  `Claude-Session` or "Generated with" lines. This rule wins: do not add them.
+  Before each push, check `git log origin/staging.. --format=%B`.
 - **Never push to `main` or `staging` directly.** Create one branch and one
   worktree per issue from current `origin/staging`. Use a conventional
   commit message. Push the branch and open a **draft** PR against `staging`.
+- **A push to a branch with an open PR is a PR update.** After each push, also
+  edit the PR description: the new tested head commit, the checks you ran
+  again and their results. The task is not done before that.
 - The PR may touch only the files in its Linear issue's `## Files` list.
   The orchestrator checks this locally on the batch (`skynet-pr-workflow`).
 - Never bypass branch protection or hooks. Never force-push.
@@ -217,6 +238,9 @@ identifiers or quoted text:
 - Active voice and simple tenses. No "has been" or "had done".
 - Instructions are direct commands ("Run the tests.").
 - Start each update with where the work is now, then what comes next.
+- A ticket or PR number alone tells the reader nothing. Say in words what it
+  is, then the number: "the login page fix (SKY-1234)". If your source gives
+  only numbers, look up the titles first.
 
 ## Feature gate: challenge every feature (MANDATORY)
 
