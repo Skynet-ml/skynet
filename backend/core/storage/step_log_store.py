@@ -92,6 +92,9 @@ SEQ_MAX = 2**31 - 1
 # Each stale step of a flush adds one verdict for its step and one for its agent, also when the agent stops after it.
 # A verdict is only a key and a step id: the two dicts keep about 0.4 KB for a stale step with a 60-character id.
 FENCE_VERDICT_MAX = 10_000
+# The recorded object ids that a store keeps, about 20 MB. Above it the store forgets all of them; a forgotten id
+# costs one more upload.
+RECORDED_OBJECTS_MAX = 100_000
 # SQLite's default bind-variable limit since 3.32 (SKY-807); PostgreSQL's limit of 65,535 is higher.
 SQL_PARAMS_MAX = 32_766
 OBJECT_ID = re.compile(r"[0-9a-f]{64}")
@@ -431,6 +434,13 @@ class StepLogStore:
         self._failures: dict[tuple[str, int], str] = {}
         # Keyed by generation too: a verdict of an old generation does not fail a commit of the run's new generation.
         self._agent_failures: dict[tuple[str, str, int], str] = {}
+        # Whether :meth:`put_object` skips an object whose row this store committed. Only a run's own store sets
+        # it. It is safe there because only the account purge deletes a run owner's ``tree_objects`` rows, and the
+        # purge deletes the ``jobs`` rows too, so a later step of the run fails the fence. A chat's objects go at
+        # each save (``drop_unused_objects``), so a skip there would leave a tree that names a missing object.
+        self.skip_recorded_objects = False
+        # A read never adds an entry: it can come from another shard, and it does not prove a row on this one.
+        self._recorded_objects: set[tuple[str, str]] = set()
         self._closed = False
         self._thread = threading.Thread(target=self._run, name=f"step-log-{worker_id}", daemon=True)
         self._thread.start()
@@ -526,7 +536,9 @@ class StepLogStore:
         """Buffer one content-addressed tree object for the next flush.
 
         Until the flush, only ``run_id`` reads the object; after it, every
-        run of the same account can.
+        run of the same account can. With ``skip_recorded_objects``, an
+        object that this store already recorded for the run is not written
+        again.
 
         Args:
             run_id: The job whose owner owns the object.
@@ -549,7 +561,7 @@ class StepLogStore:
         with self._cond:
             if self._closed:
                 raise RuntimeError("the step log is closed")
-            if (run_id, object_id) in self._tree_objects:
+            if (run_id, object_id) in self._tree_objects or (run_id, object_id) in self._recorded_objects:
                 return
             self._tree_objects[(run_id, object_id)] = data
             self._buffer(_Object(run_id, object_id), data)
@@ -1203,6 +1215,16 @@ class StepLogStore:
                 update(StoragePackModel).where(StoragePackModel.pack_key == pack_key).values(needs_rewrite=True)
             )
         session.commit()
+        if self.skip_recorded_objects:
+            with self._cond:
+                # A chat workspace has no generation. A run that is gone or on another shard is not in ``jobs``.
+                self._recorded_objects.update(
+                    (entry["run_id"], entry["object_id"])
+                    for entry in objects
+                    if entry["run_id"] in jobs and jobs[entry["run_id"]].execution_generation is not None
+                )
+                if len(self._recorded_objects) > RECORDED_OBJECTS_MAX:
+                    self._recorded_objects.clear()
         return True, stale
 
     def _due(self) -> bool:
