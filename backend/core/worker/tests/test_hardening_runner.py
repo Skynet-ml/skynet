@@ -2668,12 +2668,15 @@ def test_a_result_that_can_never_be_stored_ends_the_job_after_one_paid_pass(
 
 
 @needs_postgres
-def test_a_spend_that_is_no_number_ends_the_job_with_its_last_spend(postgres: Engine, holds: list[str]) -> None:
-    """A NaN spend is refused too, so the failed job keeps the spend it had at the claim."""
+@pytest.mark.parametrize("spend", [math.nan, math.inf])
+def test_a_spend_that_is_no_number_ends_the_job_with_its_last_spend(
+    postgres: Engine, holds: list[str], spend: float
+) -> None:
+    """A NaN or infinite spend is refused too, so the failed job keeps the spend it had at the claim."""
     budget_id = _budget(postgres)
     job = _seed(postgres, binding_id=budget_id)
 
-    def spend_nan(job: HardeningJob) -> HardeningJob:
+    def no_number(job: HardeningJob) -> HardeningJob:
         """Give a found exploit with a spend that is no number.
 
         Args:
@@ -2682,9 +2685,9 @@ def test_a_spend_that_is_no_number_ends_the_job_with_its_last_spend(postgres: En
         Returns:
             A changed copy.
         """
-        return _found(job, "w").model_copy(update={"spent_usd": math.nan})
+        return _found(job, "w").model_copy(update={"spent_usd": spend})
 
-    paid = _poll(postgres, job, holds, spend_nan)
+    paid = _poll(postgres, job, holds, no_number)
 
     row = _row(postgres, job.id)
     assert (paid, row.status, row.job["error"]) == (1, "failed", "hardening.runner_failed")

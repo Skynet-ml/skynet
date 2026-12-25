@@ -25,6 +25,8 @@ uncompressed ``byte_size``; the per-file cap still measures the compressed
 
 from __future__ import annotations
 
+from collections.abc import Generator
+from contextlib import contextmanager
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
@@ -43,6 +45,7 @@ from ...models import (
     BulkDeleteByIdsResponse,
     BulkDeleteByIdsSkipped,
 )
+from ...storage.artifacts import is_json_storable
 from ...storage.dataset_library import (
     DatasetLibraryStore,
     DatasetRecord,
@@ -284,6 +287,31 @@ def _schema_from_run_payload(payload: dict[str, Any], rows: list[dict[str, Any]]
     }
 
 
+@contextmanager
+def _refuse_unstorable(*metadata: Any) -> Generator[None]:
+    """Refuse a write whose text PostgreSQL or UTF-8 cannot hold.
+
+    The rows are compressed bytes, not database text, so a NUL in a cell is
+    stored and read back. Only half a character stops their encoding, and the
+    store encodes them before it writes.
+
+    Args:
+        *metadata: The name, source and column schema of the write.
+
+    Yields:
+        Nothing; the block encodes the rows.
+
+    Raises:
+        DomainError: 422 when a text cannot be stored.
+    """
+    if not all(is_json_storable(value) for value in metadata):
+        raise DomainError("artifacts.text_unstorable", status=422)
+    try:
+        yield
+    except UnicodeEncodeError:
+        raise DomainError("artifacts.text_unstorable", status=422) from None
+
+
 def save_rows_gated(
     job_store,
     store: DatasetLibraryStore,
@@ -316,9 +344,10 @@ def save_rows_gated(
 
     Raises:
         DomainError: 413 over the per-file cap; 409 over the unified storage
-            budget.
+            budget; 422 for text that cannot be stored.
     """
-    staged: StagedDataset = store.stage(rows, column_schema)
+    with _refuse_unstorable(name, source, column_schema):
+        staged: StagedDataset = store.stage(rows, column_schema)
     if staged.stored_bytes > settings.dataset_max_file_bytes:
         raise DomainError(
             "dataset.library.too_large",
@@ -553,10 +582,11 @@ def create_dataset_library_router(*, job_store) -> APIRouter:
 
         Raises:
             DomainError: 404 when unknown or inaccessible; 403 when the caller is
-                below the editor tier.
+                below the editor tier; 422 for text that cannot be stored.
         """
         _record, role = _require(dataset_id, current_user, ShareRole.editor)
-        updated = store.update_rows(dataset_id, rows=payload.rows, column_schema=payload.column_schema)
+        with _refuse_unstorable(payload.column_schema):
+            updated = store.update_rows(dataset_id, rows=payload.rows, column_schema=payload.column_schema)
         if updated is None:
             raise DomainError("dataset.library.not_found", status=404)
         return _summary(updated, role)
@@ -623,10 +653,11 @@ def create_dataset_library_router(*, job_store) -> APIRouter:
 
         Raises:
             DomainError: 404 when unknown/inaccessible; 403 when the caller is
-                not the owner/admin.
+                not the owner/admin; 422 for text that cannot be stored.
         """
         _record, role = _require(dataset_id, current_user, ShareRole.owner)
-        record = store.rename_dataset(dataset_id, payload.name)
+        with _refuse_unstorable(payload.name):
+            record = store.rename_dataset(dataset_id, payload.name)
         if record is None:
             raise DomainError("dataset.library.not_found", status=404)
         return _summary(record, role)
