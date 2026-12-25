@@ -1310,6 +1310,15 @@ export function MessageMarkdown({
     const live = Boolean(streaming);
     return drawBlocks(source, live, live && !userTone ? openFenceStart(source) : null);
   }, [drawBlocks, source, streaming, userTone]);
+  // As in react-markdown, a new paragraph does not change the key of a table or the footnotes after it.
+  const keys = React.useMemo(() => {
+    const counts = new Map<string, number>();
+    return blocks.map(({ name }) => {
+      const count = counts.get(name) ?? 0;
+      counts.set(name, count + 1);
+      return `${name}-${count}`;
+    });
+  }, [blocks]);
   return (
     <ImageGalleryContext.Provider value={gallery}>
       {/* React hoists this into the head once, however many messages render. */}
@@ -1325,7 +1334,7 @@ export function MessageMarkdown({
         onDoubleClick={selectSnippet}
       >
         {blocks.map((block, i) => (
-          <React.Fragment key={i}>
+          <React.Fragment key={keys[i]}>
             {i > 0 && "\n"}
             <DrawnBlock block={block} shared={shared} />
           </React.Fragment>
