@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -18,6 +18,7 @@ from sqlalchemy import Engine, create_engine, select
 from sqlalchemy.orm import Session
 from vercel.sandbox import SandboxApiError, SnapshotSource
 
+from core.api import observability as obs
 from core.billing.budget_amounts import cent_units
 from core.billing.budgets import BudgetError, BudgetService
 from core.billing.operation_pricing import UnpricedOperationError
@@ -1137,7 +1138,7 @@ async def test_deleted_snapshot_is_metered_as_sandbox_cost(database: Engine) -> 
 
 
 class VercelLikeSnapshotHandle(FakeSnapshotHandle):
-    """Act like Vercel: the delete leaves ``updated_at`` at the creation time."""
+    """Keep ``updated_at`` at the creation time, so a charge must use the time of the delete call."""
 
     def __init__(self, snapshot_id: str, size_bytes: int) -> None:
         """Make a snapshot created one day ago.
@@ -1176,7 +1177,7 @@ def _storage_units(reservation: VercelSnapshotReservation, size_bytes: int, stor
 
 
 async def test_snapshot_storage_is_priced_to_our_delete_time(database: Engine) -> None:
-    """Check that a snapshot is billed for its stored day when Vercel keeps ``updated_at`` at creation."""
+    """Check that a snapshot is billed for its stored day also when ``updated_at`` stays at creation."""
     runtime = _runtime(database)
     reservation = VercelSnapshotReservation(
         runtime, {"session_id": "session-1", "retention_ms": 3 * 86_400_000}, operation_key="op-1:snapshot"
@@ -1280,6 +1281,129 @@ async def test_missing_builder_record_is_normal_after_the_delete(
     assert _operation(database).state == "settled"
     assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
     assert any("no record" in record.getMessage() for record in caplog.records)
+
+
+def _left_snapshot(
+    database: Engine, monkeypatch: pytest.MonkeyPatch, handle: FakeSnapshotHandle
+) -> tuple[VercelSnapshotReservation, obs.OrphanRecoverySweeper]:
+    """Leave the snapshot of a server that stopped before its delete, next to the job of the next server.
+
+    Args:
+        database: The SQLite engine.
+        monkeypatch: Replaces the provider client and its settings.
+        handle: The snapshot at the provider.
+
+    Returns:
+        The hold that the stopped server made, and the job.
+    """
+    reservation = VercelSnapshotReservation(
+        _runtime(database), {"session_id": "session-1", "retention_ms": 3 * 86_400_000}, operation_key="op-1:snapshot"
+    )
+    monkeypatch.setattr(VercelEnvironment, "_make_client", lambda capture: SnapshotClient([], handle))
+    monkeypatch.setattr(settings, "vercel_token", SecretStr("test-token"))
+    monkeypatch.setattr(settings, "vercel_team_id", "team-test")
+    monkeypatch.setattr(settings, "openrouter_api_key", None)
+    return reservation, obs.OrphanRecoverySweeper(SimpleNamespace(engine=database))
+
+
+@pytest.mark.parametrize(
+    ("end", "deleted"),
+    [
+        ("resumed", True),
+        ("job_failed", True),
+        ("job_deleted", True),
+        ("user_cancelled", True),
+        ("past retention", True),
+        ("still running", False),
+        ("budget_reached", False),
+        ("user_paused", False),
+    ],
+)
+def test_the_job_deletes_a_run_snapshot_that_a_stopped_server_left(
+    database: Engine, monkeypatch: pytest.MonkeyPatch, end: str, deleted: bool
+) -> None:
+    """Check that the job ends and charges the storage of a lost run, and never takes a snapshot in use."""
+    handle = VercelLikeSnapshotHandle("snap-1", 10_000_000_000)
+    reservation, job = _left_snapshot(database, monkeypatch, handle)
+    reservation.bind("snap-1")
+    service, budget_id = reservation.runtime.service, reservation.runtime.budget_id
+    if end == "resumed":
+        service.fence_generation(budget_id, "alice", expected_generation=0)
+    elif end == "past retention":
+        with Session(database) as session:
+            session.scalars(select(ExecutionOperationModel)).one().created_at = datetime.now(UTC) - timedelta(days=4)
+            session.commit()
+    elif end != "still running":
+        service.stop_admission(budget_id, "alice", reason=end)
+
+    job._reconcile_sandbox_usage(database)
+    job._reconcile_sandbox_usage(database)
+
+    operation = _operation(database)
+    if not deleted:
+        assert (handle.status, operation.state) == ("created", "dispatched")
+        return
+    assert (handle.status, operation.state) == ("deleted", "settled")
+    one_day = _storage_units(reservation, 10_000_000_000, 86_400_000)
+    assert 0 < one_day <= operation.actual_units <= _storage_units(reservation, 10_000_000_000, 86_460_000)
+    assert service.get(budget_id, "alice").reserved_cents == 0
+
+
+@pytest.mark.parametrize("failure", ["provider down", "no such snapshot", "no identity"])
+def test_a_lost_run_snapshot_that_the_job_cannot_delete_keeps_its_hold(
+    database: Engine, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """Check that no failure ends the billing record without evidence, and that a later run tries again."""
+    handle = VercelLikeSnapshotHandle("snap-1", 10_000_000_000)
+    reservation, job = _left_snapshot(database, monkeypatch, handle)
+    if failure != "no identity":
+        reservation.bind("snap-1")
+    service, budget_id = reservation.runtime.service, reservation.runtime.budget_id
+    held = service.get(budget_id, "alice").reserved_cents
+    service.stop_admission(budget_id, "alice", reason="job_failed")
+
+    async def refuse(self: SnapshotClient, *, snapshot_id: str) -> Any:
+        """Answer the read with an error.
+
+        Args:
+            self: The client.
+            snapshot_id: Unused.
+
+        Raises:
+            SandboxApiError: Always.
+        """
+        status = 500 if failure == "provider down" else 404
+        raise SandboxApiError(cast(Any, httpx.Response(status)), "secret text")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SnapshotClient, "get_snapshot", refuse)
+        job._reconcile_sandbox_usage(database)
+    assert _operation(database).state == "dispatched"
+    assert service.get(budget_id, "alice").reserved_cents == held > 0
+
+    job._reconcile_sandbox_usage(database)
+    assert _operation(database).state == ("dispatched" if failure == "no identity" else "settled")
+
+
+async def test_a_delete_after_the_job_settled_the_snapshot_still_ends(
+    database: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check that a cancelled run whose worker still cleans up does not charge twice and does not fail."""
+    reservation, job = _left_snapshot(database, monkeypatch, VercelLikeSnapshotHandle("snap-1", 10_000_000_000))
+    reservation.bind("snap-1")
+    reservation.runtime.service.stop_admission(reservation.runtime.budget_id, "alice", reason="user_cancelled")
+    await asyncio.to_thread(job._reconcile_sandbox_usage, database)
+    charged = _operation(database).actual_units
+    client = SnapshotClient([], VercelLikeSnapshotHandle("snap-1", 10_000_000_000))
+    builder = client.boxes["builder"] = FakeBox("builder", FakeSession())
+    log: list[str] = []
+    _log_destroys(builder, log, None)
+
+    built = BuiltSnapshot(snapshot_id="snap-1", builder_name="builder", reservation=reservation)
+    await VercelEnvironment.delete_snapshot(built, client=client)
+
+    assert log
+    assert (_operation(database).state, _operation(database).actual_units) == ("settled", charged)
 
 
 def test_undeleted_snapshot_stays_pending(database: Engine) -> None:

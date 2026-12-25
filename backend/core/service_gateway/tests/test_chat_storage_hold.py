@@ -14,10 +14,12 @@ from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
 
+import httpx
 import pytest
 from sqlalchemy import create_engine, func, select, text, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
+from vercel.sandbox import SandboxApiError
 
 from core.billing.budgets import BudgetService
 from core.billing.vercel_usage import snapshot_storage_cents
@@ -76,6 +78,7 @@ class Images:
         """
         self.size = size
         self.kept: set[str] = set()
+        self.down = False
 
     def take(self, env: Any, stopped: Callable[[], None] = lambda: None) -> dict[str, Any]:
         """Keep an image.
@@ -99,8 +102,10 @@ class Images:
             snapshot: The image.
 
         Returns:
-            True, because nobody pays here.
+            Whether the image is gone; nobody pays here.
         """
+        if self.down:
+            return False
         self.kept.discard(snapshot["id"])
         return True
 
@@ -1052,6 +1057,148 @@ def test_the_job_deletes_a_useless_image_and_charges_to_its_last_use(
     with Session(engine) as session:
         named = [row.snapshot["id"] for row in session.scalars(select(ChatWorkspaceModel)) if row.snapshot]
     assert named == [good["id"]]
+
+
+@pytest.mark.parametrize("end", ["lost box", "backend stops", "no new image"])
+def test_an_expired_image_is_deleted_although_a_late_box_used_it(chat: RepoChat, end: str) -> None:
+    """Check that the provider, whose expiry starts again at each new box, keeps no image that nobody pays for."""
+    chat.run("echo x > repo/new.txt")
+    chat.advance(IDLE_CLOSE_SECONDS)
+    _age(chat.engine, 6)
+    chat.run("cat repo/new.txt")
+    assert chat.boxes[-1].image is not None
+    if end == "backend stops":
+        chat.runner.shutdown()
+    else:
+        chat.boxes[-1].lost = end == "lost box"
+        chat.snapshots.fails = end == "no new image"
+        chat.advance(IDLE_CLOSE_SECONDS)
+    _age(chat.engine, 8)
+
+    assert settle_ended_storage(chat.engine, keeper=chat.snapshots) == 1
+
+    assert (_storage_holds(chat.engine), _kept(chat)) == (0, 0)
+    assert _storage_charges(chat.engine) == _cents(7)
+    chat.runner = chat.open_runner()
+    chat.select("dev")
+    assert "x\n" in chat.run("cat repo/new.txt")
+
+
+@pytest.mark.parametrize("moment", ["before the box starts", "while the box runs"])
+def test_a_chat_that_uses_an_image_during_its_cleanup_keeps_its_files(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch, moment: str
+) -> None:
+    """Check a return that read the image's name just before the delete, and a box that started from it."""
+    chat.run("echo x > repo/new.txt")
+    chat.advance(IDLE_CLOSE_SECONDS)
+    _age(chat.engine, 8)
+    claim = WorkspaceStore.claim
+
+    def claim_then_clean(store: WorkspaceStore, *args: Any) -> Any:
+        """Run the job between the claim and the start of the box.
+
+        Args:
+            store: The chat's store.
+            *args: The choice and the box.
+
+        Returns:
+            The saved state, which names the deleted image.
+        """
+        saved = claim(store, *args)
+        assert settle_ended_storage(chat.engine, keeper=chat.snapshots) == 1
+        return saved
+
+    with monkeypatch.context() as patch:
+        if moment == "before the box starts":
+            patch.setattr(WorkspaceStore, "claim", claim_then_clean)
+        assert "x\n" in chat.run("cat repo/new.txt")
+    if moment == "while the box runs":
+        assert settle_ended_storage(chat.engine, keeper=chat.snapshots) == 1
+    wait_for_deletes()
+    assert _kept(chat) == 0
+    chat.run("echo y >> repo/new.txt")
+    chat.advance(IDLE_CLOSE_SECONDS)
+
+    assert (_storage_holds(chat.engine), _kept(chat)) == (1, 1)
+    assert _storage_charges(chat.engine) == _cents(7)
+    assert "x\ny\n" in chat.run("cat repo/new.txt")
+    assert chat.boxes[-1].image is not None
+
+
+@pytest.mark.parametrize("database", ["engine", "postgres"])
+@pytest.mark.parametrize(
+    ("named", "days", "charged"), [(True, 8, 7), (False, 8, 7), (False, 1, 1)], ids=["expired", "unnamed", "replaced"]
+)
+def test_a_failed_delete_keeps_the_charge_open_until_a_later_one_works(
+    database: str, named: bool, days: int, charged: int, request: pytest.FixtureRequest
+) -> None:
+    """Check that no failed delete ends the billing record, and that the retry charges once."""
+    engine: Engine = request.getfixturevalue(database)
+    images = Images()
+    paid = PaidSnapshots(engine, "alice", images)
+    image = paid.take(cast(Any, None))
+    if named:
+        _name_all(engine)
+    _age(engine, days)
+    images.down = True
+
+    if not named:
+        assert not paid.drop(image)
+    assert settle_ended_storage(engine, keeper=images) == 0
+    assert (images.kept, open_holds(engine), _storage_charges(engine)) == ({image["id"]}, 1, 0)
+    with Session(engine) as session:
+        assert all("ended" in (row.snapshot or {}) for row in session.scalars(select(ChatWorkspaceModel)))
+
+    images.down = False
+    assert settle_ended_storage(engine, keeper=images) == 1
+    assert settle_ended_storage(engine, keeper=images) == 0
+    assert (images.kept, open_holds(engine), _storage_charges(engine)) == (set(), 0, _cents(charged))
+
+
+def test_a_delete_that_never_works_ends_with_the_providers_own_expiry(engine: Engine) -> None:
+    """Check that such an image does not hold the user's funds, or the job's page, forever."""
+    images = Images()
+    PaidSnapshots(engine, "alice", images).take(cast(Any, None))
+    _name_all(engine)
+    images.down = True
+    _age(engine, 13)
+    assert settle_ended_storage(engine, keeper=images) == 0
+    _age(engine, 15)
+
+    assert settle_ended_storage(engine, keeper=images) == 1
+
+    assert (open_holds(engine), _storage_charges(engine)) == (0, _cents(7))
+
+
+@pytest.mark.parametrize(
+    ("error", "gone"),
+    [
+        (None, True),
+        (SandboxApiError(cast(Any, httpx.Response(404)), "not found"), True),
+        (SandboxApiError(cast(Any, httpx.Response(410)), "expired"), True),
+        (SandboxApiError(cast(Any, httpx.Response(500)), "down"), False),
+        (ConnectionError("no answer"), False),
+    ],
+)
+def test_the_provider_tells_whether_an_image_is_gone(
+    monkeypatch: pytest.MonkeyPatch, error: Exception | None, gone: bool
+) -> None:
+    """Check that only a delete that worked, or an image that does not exist, ends the storage."""
+
+    async def delete(built: BuiltSnapshot) -> None:
+        """Answer a delete.
+
+        Args:
+            built: The snapshot.
+
+        Raises:
+            Exception: The test's error.
+        """
+        if error is not None:
+            raise error
+
+    monkeypatch.setattr(VercelEnvironment, "delete_snapshot", delete)
+    assert VercelSnapshots().drop({"id": "snap-1", "builder": "box"}) is gone
 
 
 KINDS = ("repository", "no repository", "no storage", "setup")

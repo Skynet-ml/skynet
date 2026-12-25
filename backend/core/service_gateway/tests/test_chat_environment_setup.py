@@ -771,7 +771,7 @@ def test_a_copy_that_no_environment_names_is_settled(tmp_path: Path) -> None:
     rig.edit(saved_copy=None)
     _age_images(rig, 1)
 
-    assert settle_ended_storage(rig.engine) == 1
+    assert settle_ended_storage(rig.engine, keeper=rig.snapshots) == 1
     assert open_holds(rig.engine) == 0
 
 
