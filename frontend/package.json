@@ -13,7 +13,7 @@
     "start": "next start -p 3001",
     "lint": "eslint . --concurrency 2 && node scripts/check-module-scope-i18n.mjs",
     "test:unit": "node --require ./scripts/test-preload.cjs --test --experimental-strip-types \"src/**/*.test.ts\" \"../usercontent/*.test.mjs\"",
-    "typecheck": "node node_modules/typescript-native/bin/tsc --noEmit",
+    "typecheck": "node node_modules/typescript-native/bin/tsc --noEmit --types '*'",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },
