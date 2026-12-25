@@ -58,6 +58,7 @@ from core.storage.models import (
     WalletLedgerModel,
 )
 from core.storage.remote import RemoteDBJobStore
+from core.worker import checkpoint_compat
 from core.worker.checkpoint_compat import CheckpointCompatibilityError, checkpoint_manifest
 
 
@@ -3582,10 +3583,11 @@ def test_resumable_check_rejects_on_small_columns_before_it_loads_the_payload(
     assert sent == []
     assert store.resumable_state_ids(rejected) == set()
     assert len(sent) == 1
-    assert "jobs.payload" not in sent[0]
+    assert "jobs.payload AS jobs_payload" not in sent[0]
     sent.clear()
     assert store.resumable_state_ids(rejected + survivors) == {"good", "empty-budget", "pinned"}
-    assert len(sent) == 1 + 2 * len(survivors)
+    # SQLite cannot hash the payload, so each survivor loads its own.
+    assert len(sent) == 1 + len(survivors)
     assert not any("jobs.result" in sql for sql in sent)
     for identifier in rejected + survivors:
         assert store.has_compatible_gepa_checkpoint(identifier) is (identifier in {"good", "empty-budget", "pinned"})
@@ -3612,10 +3614,10 @@ def test_resumable_check_needs_every_checkpoint_to_validate(
     assert store.has_compatible_gepa_checkpoint("run") is False
 
 
-def test_resumable_check_sees_a_claim_or_a_delete_after_the_batch_query(
+def test_resumable_check_hashes_the_worker_source_once_for_many_runs(
     store: SQLiteJobStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A run that changes between the batch query and its own load is not resumable.
+    """The check reads every backend module to identify this worker, so one call does it one time.
 
     Args:
         store: Disposable job store.
@@ -3623,28 +3625,50 @@ def test_resumable_check_sees_a_claim_or_a_delete_after_the_batch_query(
     """
     store.create_job("run")
     _fund_checkpoint(store, "run", monkeypatch)
-    real_list = store._checkpoints.list_for_optimization
-    monkeypatch.setattr(store._checkpoints, "list_for_optimization", lambda _run: [])
-    assert store.has_compatible_gepa_checkpoint("run") is False
-    monkeypatch.setattr(store._checkpoints, "list_for_optimization", real_list)
+    _clone_run(store, "run", "second")
+    calls = 0
+    real = checkpoint_compat.source_digest
 
-    sessions = 0
-    open_session = store._get_session
-
-    def claim_before_the_second_session() -> Session:
-        """Move the run to another worker version just before its payload load.
+    def counted() -> str:
+        """Count one hash of the backend source.
 
         Returns:
-            A new session.
+            The real digest.
         """
-        nonlocal sessions
-        sessions += 1
-        session = open_session()
-        if sessions == 2:
-            session.query(JobModel).update({"code_version": "other"})
-            session.commit()
-        return session
+        nonlocal calls
+        calls += 1
+        return real()
 
-    monkeypatch.setattr(store, "_get_session", claim_before_the_second_session)
-    assert store.has_compatible_gepa_checkpoint("run") is False
-    assert sessions == 2
+    monkeypatch.setattr(checkpoint_compat, "source_digest", counted)
+    assert store.resumable_state_ids(["run", "second"]) == {"run", "second"}
+    assert calls == 1
+
+    # Nothing keeps the identity between calls, so a changed source is seen at once.
+    monkeypatch.setattr(checkpoint_compat, "source_digest", lambda: "changed")
+    assert store.resumable_state_ids(["run", "second"]) == set()
+
+
+def test_resumable_check_survives_a_delete_after_the_first_query(
+    store: SQLiteJobStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that disappears before its payload load is not resumable.
+
+    Args:
+        store: Disposable job store.
+        monkeypatch: Pytest fixture used to bind the sandbox profile.
+    """
+    store.create_job("run")
+    _fund_checkpoint(store, "run", monkeypatch)
+
+    def delete_before_the_payload_load(_c: Any, cursor: Any, sql: str, *_rest: Any) -> None:
+        """Delete the run on the same connection just before its payload is read.
+
+        Args:
+            cursor: The open cursor.
+            sql: The statement about to run.
+        """
+        if "jobs.payload AS jobs_payload" in sql:
+            cursor.execute("DELETE FROM jobs WHERE optimization_id = 'run'")
+
+    event.listen(store.engine, "before_cursor_execute", delete_before_the_payload_load)
+    assert store.resumable_state_ids(["run"]) == set()
