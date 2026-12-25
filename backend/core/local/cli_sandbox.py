@@ -38,9 +38,16 @@ from core.service_gateway.agents.local_command_runner import SANDBOX_EXEC
 
 # In the launcher's folder: the process id of each CLI that the launcher started, one on each line.
 PIDS_FILE = "pids"
+# In the same folder: the profile. Without it the launcher starts nothing.
+PROFILE_FILE = "profile.sb"
 _DATA_VOLUME = "/System/Volumes/Data"
 _ACP_PREFIX = "acp:"
 _READ = "file-read-data file-read-xattr"
+# A rule for ``file-write*`` does not replace an earlier rule for one exact operation, whatever the order. So a rule
+# that must win names each exact operation that another rule names.
+_WRITE = "file-write* file-write-create file-write-unlink"
+# Everything about a path, also its size and dates.
+_ALL = f"file-read* {_READ} file-read-metadata {_WRITE} process-exec"
 # Language tools in the home folder. The agent may read and run them, so it can test its change, but never write them.
 _TOOL_FOLDERS = (
     ".local/bin",
@@ -68,63 +75,53 @@ _KEYCHAIN_SERVICES = (
 )
 
 
+# The usual names of a sign-in. As prefixes they also cover the temporary and lock files of a token refresh.
+_TOKENS = ("auth.json", "auth.v2", "oauth", ".credentials", "credentials", "token", "secrets.json")
+
+
 @dataclass(frozen=True)
 class _State:
-    """Where one CLI keeps its sign-in and settings, relative to the home folder."""
+    """Where one CLI keeps its files, relative to the home folder, and what a turn may write there.
+
+    The CLI reads its folders. It writes only what is listed here, because a later chat of the user loads or runs the
+    other files outside this profile: settings, hooks, MCP servers, skills, plugins, snapshots and programs.
+    """
 
     # The variable that moves the first folder, if the CLI has one.
     variable: str | None = None
     folders: tuple[str, ...] = ()
-    # Files beside the folders; a name also covers the temporary and lock files that start with it.
+    # Files beside the folders, read only; a name also covers the files that start with it.
     files: tuple[str, ...] = ()
     # Read only: the user's shared skills.
     shared: tuple[str, ...] = (".agents",)
-    # In the first folder: what later runs outside this profile or steers the user's own chats. Never written here.
-    protected: tuple[str, ...] = ()
-    # In the first folder: the user's own chats, which can hold the metric. Never read or written here.
+    # What a turn may write in each folder. A name with ``/`` at its end is a folder; another is the start of a name.
+    writes: tuple[str, ...] = ()
+    # The user's own chats, which can hold the metric. Never read or written here.
     private: tuple[str, ...] = ()
 
 
+# The Antigravity app and its CLI keep the user's chats here, see ``cli_token_usage``.
+_ANTIGRAVITY_CHATS = ("antigravity/conversations", "antigravity-cli/conversations")
 _STATES: dict[str, _State] = {
     "claude-code": _State(
         variable="CLAUDE_CONFIG_DIR",
         folders=(".claude",),
         files=(".claude.json",),
-        protected=(
-            "settings.json",
-            "settings.local.json",
-            "CLAUDE.md",
-            "rules",
-            "skills",
-            "commands",
-            "agents",
-            "hooks",
-            "plugins",
-        ),
+        writes=(".credentials.json", "debug/", "telemetry/"),
         private=("projects", "history.jsonl", "file-history", "todos", "tasks", "plans", "paste-cache"),
     ),
     "codex-cli": _State(
         variable="CODEX_HOME",
         folders=(".codex",),
-        protected=(
-            "config.toml",
-            "AGENTS.md",
-            "AGENTS.override.md",
-            "hooks.json",
-            "skills",
-            "prompts",
-            "rules",
-            "plugins",
-            "packages",
-        ),
+        writes=("auth.json", ".credentials.json", "installation_id", "log/", "mcp-oauth-locks/"),
         private=("sessions", "archived_sessions", "history.jsonl"),
     ),
-    # The private profile that Skynet makes for agy links to ``~/.gemini``.
-    "antigravity": _State(folders=(".gemini",), protected=("settings.json", "GEMINI.md", "skills", "extensions")),
+    # agy itself works in the private profile of ``_ANTIGRAVITY_PROFILE``, which links to this folder.
+    "antigravity": _State(folders=(".gemini",), private=_ANTIGRAVITY_CHATS),
     "copilot": _State(
         variable="COPILOT_HOME",
         folders=(".copilot", "Library/Caches/copilot"),
-        protected=("config.json", "mcp-config.json", "copilot-instructions.md", "agents", "skills", "hooks"),
+        writes=("logs/",),
         private=("session-state", "history-session-state"),
     ),
     "opencode": _State(
@@ -135,43 +132,107 @@ _STATES: dict[str, _State] = {
             ".cache/opencode",
             ".opencode",
         ),
-        protected=("opencode.json", "opencode.jsonc", "AGENTS.md", "agent", "command", "plugin", "plugins", "skills"),
+        writes=("auth.json", "log/", "locks/"),
+        # The turn has its own database, see ``cli_run_options``.
+        private=("opencode.db", "opencode.db-wal", "opencode.db-shm", "storage"),
     ),
     "kiro": _State(
         folders=(".kiro", "Library/Application Support/kiro-cli", ".aws/sso/cache"),
-        protected=("settings", "steering", "agents", "hooks", "skills"),
+        writes=("data.sqlite3", "run-receipts/", "telemetry-export-drops.lock", "kiro-"),
         private=("sessions",),
     ),
     "pi": _State(
-        # The variable names ``~/.pi/agent``, so the names below also stand with that prefix.
         variable="PI_CODING_AGENT_DIR",
-        folders=(".pi",),
-        protected=(
-            "agent/settings.json",
-            "agent/AGENTS.md",
-            "agent/extensions",
-            "agent/skills",
-            "agent/prompts",
-            "settings.json",
-            "AGENTS.md",
-            "extensions",
-            "skills",
-            "prompts",
-        ),
-        private=("agent/sessions", "sessions"),
+        folders=(".pi/agent", ".pi"),
+        writes=("auth.json", "settings.json.lock"),
+        private=("sessions",),
     ),
     "muse": _State(
         variable="MUSE_HOME",
         folders=(".muse", ".config/muse"),
-        protected=("config.json", "settings.json", "AGENTS.md", "skills", "hooks"),
+        writes=("auth.json", ".auth.json", ".settings.json.lock", "logs/"),
         private=("sessions",),
     ),
     "fx": _State(
         variable="FX_HOME",
         folders=(".fx",),
-        protected=("config.json", "settings.json", "AGENTS.md", "skills", "hooks"),
+        writes=("auth.json", "google-auth.json", "logs/"),
         private=("sessions",),
     ),
+}
+# The private profile that Skynet makes for agy. The user's chats in Skynet use it too.
+_ANTIGRAVITY_PROFILE = _State(
+    writes=tuple(f"antigravity-acp/{name}" for name in ("antigravity-oauth-token", "log/", "crashes/", "media_cas/")),
+    private=tuple(
+        f"antigravity-acp/{name}"
+        for name in (
+            "conversations",
+            "implicit",
+            "brain",
+            "annotations",
+            "conversation_summaries.db",
+            "conversation_summaries.db-wal",
+            "conversation_summaries.db-shm",
+        )
+    ),
+)
+
+
+def _agent(*folders: str, variable: str | None = None) -> _State:
+    """Return the state of an ACP agent for which Skynet knows only the folders.
+
+    Args:
+        *folders: The folders.
+        variable: The variable that moves the first folder.
+
+    Returns:
+        The state: a turn writes the sign-in and logs. Chats in ``sessions`` are closed.
+    """
+    return _State(variable=variable, folders=folders, writes=(*_TOKENS, "log/", "logs/"), private=("sessions",))
+
+
+def _xdg(name: str) -> _State:
+    """Return the state of an ACP agent that spreads its files over the usual folders of ``~/.config`` and ``~/.local``.
+
+    Args:
+        name: The agent's folder name.
+
+    Returns:
+        The state.
+    """
+    return _agent(f".config/{name}", f".local/share/{name}", f".local/state/{name}")
+
+
+# The registry does not say where an agent keeps its files. Skynet never makes a folder name from an agent's id: an id
+# can match Skynet's own folder, a folder of programs or the settings of another program.
+_ACP_STATES: dict[str, _State] = {
+    "claude-acp": _STATES["claude-code"],
+    "claude-code-acp": _STATES["claude-code"],
+    "codex-acp": _STATES["codex-cli"],
+    "antigravity-acp": _STATES["antigravity"],
+    "gemini": _State(
+        folders=(".gemini",), writes=("oauth_creds.json", "google_accounts.json"), private=("tmp", *_ANTIGRAVITY_CHATS)
+    ),
+    "github-copilot-cli": _STATES["copilot"],
+    "opencode": _STATES["opencode"],
+    "kiro": _STATES["kiro"],
+    "pi-acp": _STATES["pi"],
+    "muse-code": _STATES["muse"],
+    "amp-acp": _xdg("amp"),
+    "auggie": _agent(".augment"),
+    "cline": _agent(".cline"),
+    "codebuddy-code": _agent(".codebuddy"),
+    "cursor": _agent(".cursor", ".config/cursor"),
+    "devin": _xdg("devin"),
+    "factory-droid": _agent(".factory"),
+    "goose": _xdg("goose"),
+    "grok-build": _agent(".grok", variable="GROK_HOME"),
+    "junie": _agent(".junie"),
+    "kilo": _xdg("kilo"),
+    "kimi": _agent(".kimi-code", variable="KIMI_CODE_HOME"),
+    "mistral-vibe": _agent(".vibe"),
+    "qoder": _agent(".qoder"),
+    "qwen-code": _agent(".qwen"),
 }
 
 
@@ -179,32 +240,18 @@ class CliSandboxError(Exception):
     """The profile cannot close a CLI, so its turn must not start. The message is for the user."""
 
 
-def _acp_state(provider_id: str) -> _State:
-    """Return the usual state folders of an ACP agent that the user added.
-
-    The registry does not say where an agent keeps its sign-in, so the names come from the agent's id.
+def _state(provider_id: str) -> _State:
+    """Return what Skynet knows about a CLI's files.
 
     Args:
-        provider_id: The provider, ``acp:<agent>``.
+        provider_id: The chat provider, or ``acp:<agent>``.
 
     Returns:
-        The folders; an adapter of a built-in CLI gets that CLI's folders.
+        The state; one with no folder for an agent that Skynet does not know.
     """
-    agent = provider_id.removeprefix(_ACP_PREFIX)
-    for word, built_in in (("claude", "claude-code"), ("codex", "codex-cli"), ("gemini", "antigravity")):
-        if word in agent:
-            return _STATES[built_in]
-    short = agent
-    for suffix in ("-acp", "-cli", "-agent", "-code"):
-        short = short.removesuffix(suffix)
-    names = dict.fromkeys((agent, short, agent.split("-")[0]))
-    return _State(
-        folders=tuple(
-            f"{parent}{name}"
-            for name in names
-            for parent in (".", ".config/", ".local/share/", ".local/state/", ".cache/", "Library/Application Support/")
-        )
-    )
+    if provider_id.startswith(_ACP_PREFIX):
+        return _ACP_STATES.get(provider_id.removeprefix(_ACP_PREFIX), _State())
+    return _STATES.get(provider_id, _State())
 
 
 def state_folder(provider_id: str, env: Mapping[str, str]) -> Path | None:
@@ -217,11 +264,23 @@ def state_folder(provider_id: str, env: Mapping[str, str]) -> Path | None:
     Returns:
         The folder, or ``None`` when no folder is known.
     """
-    state = _STATES.get(provider_id) or _acp_state(provider_id)
+    state = _state(provider_id)
     chosen = env.get(state.variable) if state.variable else None
     if chosen:
         return Path(chosen).expanduser()
     return Path.home() / state.folders[0] if state.folders else None
+
+
+def keeps_projects(provider_id: str) -> bool:
+    """Tell whether a CLI is Claude Code or its adapter, which keep each chat under ``projects``.
+
+    Args:
+        provider_id: The chat provider.
+
+    Returns:
+        Whether it is.
+    """
+    return _state(provider_id) is _STATES["claude-code"]
 
 
 def _names(path: Path | str) -> list[str]:
@@ -245,6 +304,19 @@ def _names(path: Path | str) -> list[str]:
     return [escaped, _DATA_VOLUME + escaped]
 
 
+def _each(kind: str, paths: Sequence[Path | str]) -> list[str]:
+    """Write one profile filter for each name of each path.
+
+    Args:
+        kind: ``literal``, ``subpath`` or ``prefix``.
+        paths: The absolute paths.
+
+    Returns:
+        The filters.
+    """
+    return [f'({kind} "{name}")' for path in paths for name in _names(path)]
+
+
 def _filters(kind: str, paths: Sequence[Path | str]) -> str:
     """Join one profile filter for each name of each path.
 
@@ -255,38 +327,65 @@ def _filters(kind: str, paths: Sequence[Path | str]) -> str:
     Returns:
         The filters, separated by spaces.
     """
-    return " ".join(f'({kind} "{name}")' for path in paths for name in _names(path))
+    return " ".join(_each(kind, paths))
 
 
-def _links(paths: Sequence[Path]) -> tuple[list[Path], list[Path]]:
-    """Find the links among a CLI's setup files, since many users keep their setup in another folder.
-
-    Args:
-        paths: The setup files and folders.
-
-    Returns:
-        The links themselves, and what they and the links directly in these folders point to.
-    """
-    links = [path for path in paths if path.is_symlink()]
-    inner: list[Path] = []
-    for path in paths:
-        try:
-            inner += [entry for entry in path.iterdir() if entry.is_symlink()] if path.is_dir() else []
-        except OSError:
-            continue
-    return links, [target for link in (*links, *inner) if (target := Path(os.path.realpath(link))).exists()]
-
-
-def _link_filters(links: Sequence[Path]) -> str:
-    """Join one profile filter for each link itself, not for what it points to.
+def _entries(folder: Path) -> list[Path]:
+    """List a folder.
 
     Args:
-        links: The links.
+        folder: The folder.
 
     Returns:
-        The filters, separated by spaces.
+        Its entries; none when it is missing or closed.
     """
-    return " ".join(f'(literal "{name}/{link.name}")' for link in links for name in _names(link.parent))
+    try:
+        return list(folder.iterdir())
+    except OSError:
+        return []
+
+
+def _link_targets(folders: Sequence[Path]) -> list[Path]:
+    """Find what the links in a CLI's folders point to, since many users keep their setup in another folder.
+
+    Args:
+        folders: The CLI's folders.
+
+    Returns:
+        The targets of the links in these folders and one level below. Never the home folder or one around it.
+    """
+    home = Path(os.path.realpath(Path.home()))
+    top = [entry for folder in folders for entry in _entries(folder)]
+    links = [entry for entry in (*top, *(inner for entry in top for inner in _entries(entry))) if entry.is_symlink()]
+    targets = dict.fromkeys(Path(os.path.realpath(link)) for link in links)
+    return [target for target in targets if target.exists() and not home.is_relative_to(target)]
+
+
+def _state_rules(state: _State, folders: Sequence[Path], extra: Sequence[Path] = ()) -> list[str]:
+    """Write the rules of a CLI's state folders.
+
+    Args:
+        state: What Skynet knows about the CLI.
+        folders: The folders.
+        extra: Folders inside them that belong to this turn.
+
+    Returns:
+        The rules.
+    """
+    writes = [folder / name for folder in folders for name in state.writes if name.endswith("/")]
+    starts = [folder / name for folder in folders for name in state.writes if not name.endswith("/")]
+    return [
+        _rule("allow", f"{_READ} process-exec", _filters("subpath", folders)),
+        _rule("allow", _WRITE, _filters("subpath", writes), _filters("prefix", starts)),
+        _rule("deny", _ALL, _filters("subpath", [folder / name for folder in folders for name in state.private])),
+        _rule("allow", f"{_READ} file-read-metadata {_WRITE}", _filters("subpath", extra)),
+        # The CLI makes the folders around its own when they are missing.
+        _rule("allow", "file-read-metadata file-write-create", _filters("literal", [path.parent for path in extra])),
+        # A link here could lead a later program of the user to another file. Without the second rule the agent could
+        # move a folder away and put its own in its place.
+        *(f"(deny file-write-create (require-all (vnode-type SYMLINK) {one}))" for one in _each("subpath", folders)),
+        _rule("deny", "file-write-unlink", _filters("literal", [*folders, *writes])),
+    ]
 
 
 def _rule(action: str, operations: str, *filters: str) -> str:
@@ -335,6 +434,21 @@ def _home_program_folders() -> list[Path]:
     return [folder for folder in folders if folder.is_relative_to(home) and folder != home]
 
 
+def _inside(paths: Sequence[Path], roots: Sequence[Path]) -> list[Path]:
+    """Return the paths that are inside one of the roots.
+
+    Args:
+        paths: The paths.
+        roots: The roots.
+
+    Returns:
+        The real paths.
+    """
+    real = [Path(os.path.realpath(root)) for root in roots]
+    found = [Path(os.path.realpath(path)) for path in paths]
+    return [path for path in found if any(path != root and path.is_relative_to(root) for root in real)]
+
+
 def turn_profile(
     provider_id: str,
     binary: Path,
@@ -344,9 +458,15 @@ def turn_profile(
     env: Mapping[str, str],
     port: int,
     transcript: str | None = None,
+    session: str | None = None,
     closed: Sequence[Path] = (),
+    caches: Sequence[Path] = (),
+    marker: str | None = None,
 ) -> str:
     """Write the ``sandbox-exec`` profile of one CLI turn. Later rules win.
+
+    So the order is the protection: first everything that the turn may use, then the denials of Skynet's own data, the
+    run and the metric, and after them only fixed folders that Skynet itself made for this CLI or this turn.
 
     Args:
         provider_id: The chat provider.
@@ -356,41 +476,55 @@ def turn_profile(
         env: The CLI's environment, which can move its state folder.
         port: The port of the turn's empty MCP server, the only service on the Mac that the CLI may reach.
         transcript: The one folder under Claude Code's ``projects`` that belongs to this turn.
+        session: The id of this turn's Claude Code session, whose environment files the CLI may write.
         closed: More folders that stay closed, such as the original repository.
+        caches: More private folders of the turn.
+        marker: The service name by which ``cli_reaper`` finds the turn's processes.
 
     Returns:
         The profile. Its parameter ``PRIVATE`` is the folder with the provider's own files for this turn.
+
+    Raises:
+        CliSandboxError: When the CLI's state folder holds the whole home folder.
     """
     home = Path(os.path.realpath(Path.home()))
-    state = _STATES.get(provider_id) or _acp_state(provider_id)
+    state = _state(provider_id)
     main = state_folder(provider_id, env)
+    if main is not None and home.is_relative_to(os.path.realpath(main)):
+        raise CliSandboxError("The CLI's settings folder holds your home folder, so Skynet cannot protect this step.")
     folders = [*([main] if main else []), *(home / name for name in state.folders[1:])]
-    files = [home / name for name in state.files]
-    # With its folder moved, Claude Code keeps ``.claude.json`` inside it.
+    # With its folder moved, the chats in the usual folder are still the user's own.
     moved = main is not None and bool(state.variable and env.get(state.variable))
-    protected = [main / name for name in state.protected] if main else []
-    private = [main / name for name in state.private] if main else []
-    links, linked = _links(protected)
-    own = _filters("subpath", [workspace, temp])
+    usual = [home / state.folders[0] / name for name in state.private] if moved else []
+    mine = [main / "projects" / transcript] if main and transcript else []
+    mine += [main / "session-env" / session] if main and session else []
     program = _install_folder(Path(os.path.realpath(binary)))
     tools = [*(home / name for name in _TOOL_FOLDERS), *_home_program_folders(), program]
     named = [Path(value).expanduser() for value in cli_settings.value_for(provider_id, "extraFolders") or []]
-    shared = _filters("subpath", [*_SHARED_ROOTS, home])
     keychain = home / "Library/Keychains"
-    skynet: list[Path] = [Path(settings.logs_dir).absolute(), home / "Library/Application Support/Skynet", *closed]
-    reopened: list[Path] = []
+    secrets = app_env(SECRETS_FILE_ENV)
+    skynet = [
+        Path(settings.logs_dir).absolute(),
+        home / "Library/Application Support/Skynet",
+        *([Path(secrets)] if secrets else []),
+        *closed,
+    ]
+    # What Skynet made in its own folder for this CLI. The names are fixed, so no id or variable can choose another.
+    account: list[Path] = []
+    profile: list[Path] = []
+    acp_tools: list[Path] = []
     if settings.local_state_dir:
         root = Path(settings.local_state_dir).absolute()
         skynet.append(root)
-        if provider_id == "antigravity":
-            reopened.append(root / "chat-providers" / "antigravity")
-        if provider_id.startswith(_ACP_PREFIX):
-            tools.append(root / "chat-providers" / "acp-tools")
-        # An added account of the CLI lives in Skynet's own folder.
-        if main is not None and main.absolute().is_relative_to(root / "cli-accounts"):
-            reopened.append(main)
-    secrets = app_env(SECRETS_FILE_ENV)
-    always = [home / name for name in _ALWAYS_DENIED if name == ".ssh"]
+        account = _inside([main], [root / "cli-accounts"]) if main else []
+        profile = [root / "chat-providers/antigravity"] if provider_id == "antigravity" else []
+        acp_tools = [root / "chat-providers/acp-tools"] if provider_id.startswith(_ACP_PREFIX) else []
+    own = [workspace, temp, *caches]
+    never = [*(home / name for name in _ALWAYS_DENIED if name == ".ssh"), *closed]
+    # A CLI looks at each folder above a file that it opens.
+    above = dict.fromkeys(
+        parent for path in (*account, *profile, *acp_tools, *own) for parent in Path(os.path.realpath(path)).parents
+    )
     services = " ".join(f'(global-name "{name}")' for name in (*_MACH_SERVICES, *_KEYCHAIN_SERVICES))
     lines = [
         "(version 1)",
@@ -402,6 +536,9 @@ def turn_profile(
         "(allow file-map-executable)",
         "(allow ipc-posix-sem ipc-posix-shm*)",
         "(allow sysctl-read)",
+        # These give the arguments and the environment of any process of the user, with the keys in it. macOS obeys
+        # this rule only together with the written ``deny process-info*`` below; ``deny default`` is not enough.
+        '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
         "(allow system-sched)",
         "(allow system-socket)",
         "(allow network-bind network-inbound (local ip))",
@@ -409,45 +546,40 @@ def turn_profile(
         "(allow network-outbound)",
         '(deny network-outbound (remote ip "localhost:*"))',
         f'(allow network-outbound (remote ip "localhost:{port}"))',
+        "(deny process-info*)",
         "(allow process-info* (target same-sandbox))",
-        "(deny file-write*)",
-        _rule("deny", _READ, shared),
+        _rule("deny", _READ, _filters("subpath", [*_SHARED_ROOTS, home])),
         _rule("allow", _READ, _filters("literal", [home / name for name in _SHELL_STARTUP])),
         # The user's git name and ignore rules; they hold no key.
         _rule("allow", _READ, _filters("literal", [home / ".gitconfig"]), _filters("subpath", [home / ".config/git"])),
-        _rule("allow", _READ, _filters("subpath", [*tools, *named, *linked, *(home / name for name in state.shared)])),
+        _rule(
+            "allow",
+            _READ,
+            _filters("subpath", [*tools, *named, *_link_targets(folders), *(home / name for name in state.shared)]),
+        ),
+        _rule("allow", _READ, "" if moved else _filters("prefix", [home / name for name in state.files])),
+        _rule("allow", "process-exec", _filters("subpath", [*_EXEC_ROOTS, *tools])),
         _rule("allow", "file-write*", " ".join(_WRITABLE_DEVICES)),
-        # Skynet closes here, so that a rule below can open only what this turn needs.
-        _rule("deny", f"{_READ} file-write*", _filters("subpath", [*skynet, *([Path(secrets)] if secrets else [])])),
-        _rule("allow", _READ, _filters("subpath", [path for path in tools if "acp-tools" in path.parts])),
-        _rule("allow", f"{_READ} file-write*", _filters("subpath", [*folders, *reopened])),
-        _rule("allow", f"{_READ} file-write*", "" if moved else _filters("prefix", files)),
         # The sign-in: a CLI that renews its token writes it back to the login keychain.
         _rule("allow", _READ, _filters("subpath", [keychain])),
         _rule("allow", _READ, _filters("literal", [home / "Library/Preferences/com.apple.security.plist"])),
         _rule("allow", "file-write*", _filters("prefix", [keychain / "login.keychain-db", keychain / ".fl"])),
-        # Without this rule the agent could move the whole state folder away, change it, and move it back.
-        _rule("deny", "file-write-unlink", _filters("literal", folders)),
-        _rule("deny", "file-write*", _filters("subpath", protected), _link_filters(links)),
-        _rule("deny", f"{_READ} file-write*", _filters("subpath", private)),
-        _rule(
-            "allow",
-            f"{_READ} file-write*",
-            _filters("subpath", [main / "projects" / transcript]) if main and transcript else "",
-        ),
-        _rule("deny", f"{_READ} file-write*", _filters("subpath", [*always, *closed])),
-        _rule("allow", f"{_READ} file-write*", own),
+        *_state_rules(state, folders, mine),
+        # From here on Skynet closes. A rule below opens only a folder that Skynet made.
+        _rule("deny", _ALL, _filters("subpath", [*skynet, *usual])),
+        _rule("allow", "file-read-metadata", _filters("literal", list(above))),
+        _rule("allow", f"{_READ} file-read-metadata process-exec", _filters("subpath", [*acp_tools])),
+        _rule("allow", "file-read-metadata", _filters("subpath", [*account, *profile])),
+        *(_state_rules(state, account, mine) if account else []),
+        *(_state_rules(_ANTIGRAVITY_PROFILE, profile) if profile else []),
+        _rule("deny", _ALL, _filters("subpath", never)),
+        _rule("allow", "file-read-metadata", _filters("literal", list(above))),
+        _rule("allow", _ALL, _filters("subpath", own)),
+        _rule("deny", _ALL, _filters("subpath", _inside(skynet, own))),
         f'(allow {_READ} (subpath (param "PRIVATE")))',
-        "(deny process-exec)",
-        _rule(
-            "allow",
-            "process-exec",
-            _filters("subpath", [*_EXEC_ROOTS, *tools, *folders, *reopened]),
-            own,
-        ),
         _rule("deny", "process-exec", _filters("literal", _NEVER_EXEC)),
-        "(deny mach-lookup)",
         f"(allow mach-lookup {services})",
+        f'(allow mach-lookup (global-name "{marker}"))' if marker else "",
         "(deny appleevent-send)",
         "(deny lsopen)",
         "(deny network-outbound (remote unix-socket))",
@@ -487,7 +619,7 @@ def write_launcher(
     """
     if not SANDBOX_EXEC.is_file():
         raise CliSandboxError("This Mac has no sandbox-exec, so Skynet cannot protect the run from the CLI.")
-    rules = folder / "profile.sb"
+    rules = folder / PROFILE_FILE
     rules.write_text(profile, encoding="utf-8")
     script = folder / "cli"
     start = f'exec {shlex.quote(str(SANDBOX_EXEC))} -D PRIVATE="$private" -f {shlex.quote(str(rules))} '
