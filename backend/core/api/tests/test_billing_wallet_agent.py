@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -89,7 +90,7 @@ async def test_mcp_tool_reads_the_agent_route(monkeypatch: pytest.MonkeyPatch) -
     built: list[mcp_mount.FastMCP] = []
     real = mcp_mount.FastMCP.from_openapi
 
-    def record(**kwargs: object) -> mcp_mount.FastMCP:
+    def record(**kwargs: Any) -> mcp_mount.FastMCP:
         """Keep the FastMCP server that the mount builds."""
         server = real(**kwargs)
         built.append(server)

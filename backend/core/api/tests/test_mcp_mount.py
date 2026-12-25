@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Header
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
@@ -143,7 +143,7 @@ async def test_tool_call_passes_the_local_mode_host_check(monkeypatch) -> None:
     built: list[FastMCP] = []
     real = FastMCP.from_openapi
 
-    def record(**kwargs: object) -> FastMCP:
+    def record(**kwargs: Any) -> FastMCP:
         server = real(**kwargs)
         built.append(server)
         return server

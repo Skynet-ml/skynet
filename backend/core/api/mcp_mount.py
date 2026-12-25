@@ -220,9 +220,10 @@ def _trim_tool_spec(
 def agent_openapi(app: FastAPI) -> dict[str, Any]:
     """Build the OpenAPI document of the paths that hold an agent-tagged route.
 
-    ``app.openapi()`` describes every route, which slows each start, and it
-    caches its result. This document stays apart from that cache, so
-    ``/openapi.json`` is still the full document.
+    ``app.openapi()`` describes every route, which slows each start. This
+    document has its own place on ``app.state``, apart from the cache of
+    ``app.openapi()``, so ``/openapi.json`` is still the full document. Both
+    MCP servers use the stored document, so call this after the last router.
 
     Args:
         app: The FastAPI app, with all routers included.
@@ -230,18 +231,21 @@ def agent_openapi(app: FastAPI) -> dict[str, Any]:
     Returns:
         The OpenAPI document to project into MCP tools.
     """
+    if hasattr(app.state, "agent_openapi"):
+        return app.state.agent_openapi
     routes = [route for route in app.routes if isinstance(route, APIRoute)]
     # FastMCP lists the tools by path, in the order the paths first appear. An
     # untagged route can be the first on a shared path, so it must stay in the
     # document, or the tool order changes. The route maps still exclude it.
     paths = {route.path_format for route in routes if AGENT_TAG in route.tags}
-    return get_openapi(
+    app.state.agent_openapi = get_openapi(
         title=app.title,
         version=app.version,
         openapi_version=app.openapi_version,
         routes=[route for route in routes if route.path_format in paths],
         separate_input_output_schemas=app.separate_input_output_schemas,
     )
+    return app.state.agent_openapi
 
 
 def mount_mcp_on_app(app: FastAPI) -> None:
