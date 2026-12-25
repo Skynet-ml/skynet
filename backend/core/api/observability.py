@@ -136,6 +136,7 @@ STAGED_DATASET_SWEEP_LOCK_KEY = 742137000004
 # A hold that leaves the ledger without settling never sends the "settled"
 # result that drops its entry, so the memory evicts on its own.
 PENDING_REASON_MEMORY_LIMIT = 1000
+_LITELLM_LOGGERS = ("LiteLLM", "LiteLLM Router", "LiteLLM Proxy")
 _request_id_ctx: ContextVar[str] = ContextVar("request_id", default="-")
 
 _jobs_pending_gauge = _make_gauge("skynet_jobs_pending", "Number of Skynet jobs waiting to be claimed")
@@ -163,6 +164,28 @@ def get_request_id() -> str:
         sentinel ``"-"`` outside of any request (e.g. on startup).
     """
     return _request_id_ctx.get()
+
+
+class _McpRequestLineFilter(logging.Filter):
+    """Drop the line that the MCP library writes for each request."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Refuse the per-request line and keep every other record.
+
+        The same logger also writes, at ``INFO``, the Python warnings that a
+        tool call raises, so a higher level would hide them.
+
+        Args:
+            record: A record of the MCP low-level server logger.
+
+        Returns:
+            ``False`` for the per-request line, ``True`` for all other records.
+        """
+        return record.msg != "Processing request of type %s"
+
+
+# One shared instance: ``addFilter`` skips a filter that the logger already has.
+_mcp_request_line_filter = _McpRequestLineFilter()
 
 
 class _ContextFilter(logging.Filter):
@@ -261,6 +284,9 @@ def configure_logging() -> None:
     * ``LOG_LEVEL`` — DEBUG/INFO/WARNING/ERROR/CRITICAL (default ``INFO``).
     * ``LOG_FORMAT`` — ``json`` or ``text`` (default ``text``).
 
+    Unless ``LOG_LEVEL`` is ``DEBUG``, the LiteLLM lines for each model call
+    and the MCP line for each request are dropped.
+
     Existing handlers (e.g. one installed by Uvicorn or pytest at import
     time) are removed so log output has a single, predictable shape. When
     ``ALERT_WEBHOOK_URL`` is set, an :class:`~core.api.alerts.AlertLogHandler`
@@ -269,6 +295,11 @@ def configure_logging() -> None:
     """
     level_name = os.environ.get("LOG_LEVEL", "INFO").upper()
     level = getattr(logging, level_name, logging.INFO)
+    if level > logging.DEBUG:
+        # LiteLLM writes its INFO lines for each model call. Only the level changes: its handlers must stay.
+        for name in _LITELLM_LOGGERS:
+            logging.getLogger(name).setLevel(max(level, logging.WARNING))
+        logging.getLogger("mcp.server.lowlevel.server").addFilter(_mcp_request_line_filter)
     log_format = os.environ.get("LOG_FORMAT", "text").lower()
 
     handler = _build_json_handler() if log_format == "json" else _build_text_handler()
