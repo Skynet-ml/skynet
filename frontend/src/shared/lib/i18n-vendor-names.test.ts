@@ -46,7 +46,7 @@ test("no backend locale message names the sandbox vendor", () => {
 
 test("the generated catalogs do not name the sandbox vendor in any value", () => {
   const generated = path.join(process.cwd(), "src", "shared", "lib", "generated");
-  for (const name of ["ui-catalog.ts", "i18n-catalog.ts", "code-catalog.ts"]) {
+  for (const name of ["ui-catalogs.json", "i18n-catalog.ts", "code-catalog.ts"]) {
     const source = fs.readFileSync(path.join(generated, name), "utf8");
     // Keys such as "submit.runtime.vercel" are runtime ids, not copy, so only
     // the quoted value after each key's colon is checked.

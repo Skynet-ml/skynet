@@ -3,7 +3,7 @@
  * UI catalog, with the backend i18n codes under `CODE_MESSAGE_PREFIX`.
  *
  * SERVER-ONLY BY CONTRACT: this module value-imports the full per-locale catalog
- * registries (`generated/ui-catalog`, `generated/code-catalog`), so importing it from a client component
+ * registries (`generated/ui-catalogs.json`, `generated/code-catalog`), so importing it from a client component
  * would pull every locale's strings into the browser bundle — defeating the
  * whole point of lazy per-locale delivery. Only the root layout imports it, to
  * build the active catalog it then injects (window shim) and pins (server slot).
@@ -12,9 +12,11 @@
  */
 
 import { I18N_MESSAGES_BY_LOCALE } from "@/shared/lib/generated/code-catalog";
-import { UI_CATALOGS } from "@/shared/lib/generated/ui-catalog";
+import uiCatalogs from "@/shared/lib/generated/ui-catalogs.json";
 import { fallbackChain, type Locale } from "@/shared/lib/locale";
 import { CODE_MESSAGE_PREFIX, type UiCatalog } from "@/shared/lib/runtime-messages";
+
+const UI_CATALOGS: Record<string, UiCatalog | undefined> = uiCatalogs;
 
 /**
  * Merge the active locale's fallback chain into a single complete catalog.
