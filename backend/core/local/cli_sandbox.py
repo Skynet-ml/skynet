@@ -402,6 +402,9 @@ def turn_profile(
         "(allow file-map-executable)",
         "(allow ipc-posix-sem ipc-posix-shm*)",
         "(allow sysctl-read)",
+        # These give the arguments and the environment of any process of the user, with the keys in it. macOS obeys
+        # this rule only together with the written ``deny process-info*`` below; ``deny default`` is not enough.
+        '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
         "(allow system-sched)",
         "(allow system-socket)",
         "(allow network-bind network-inbound (local ip))",
@@ -409,6 +412,7 @@ def turn_profile(
         "(allow network-outbound)",
         '(deny network-outbound (remote ip "localhost:*"))',
         f'(allow network-outbound (remote ip "localhost:{port}"))',
+        "(deny process-info*)",
         "(allow process-info* (target same-sandbox))",
         "(deny file-write*)",
         _rule("deny", _READ, shared),
