@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import httpx
+
 from ..config import settings
 from .keychain import SecretStore, secret_name
 
@@ -488,7 +490,12 @@ def _check_value(provider_id: str, spec: Mapping[str, Any], value: Any) -> Any:
     if kind == "flags":
         return _check_flags(provider_id, text)
     if key == "serverUrl":
-        parts = urlsplit(text)
+        try:
+            parts = urlsplit(text)
+            # ``urlsplit`` checks the port only on a read, and httpx refuses more hosts than it does.
+            _ = parts.port, httpx.URL(text)
+        except (ValueError, httpx.InvalidURL) as exc:
+            raise CliSettingsError("url", key) from exc
         # A URL can carry a password, and this field is not kept in the Keychain.
         if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password:
             raise CliSettingsError("url", key)

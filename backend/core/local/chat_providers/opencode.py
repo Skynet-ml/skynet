@@ -746,7 +746,7 @@ class OpenCodeSession:
             The JSON answer, or ``None`` for an empty answer.
 
         Raises:
-            OpenCodeError: When the server is gone, or answers with an error or with its web page.
+            OpenCodeError: When the server is gone, or answers with an error, its web page or no JSON.
         """
         if self._client is None:
             raise OpenCodeError("the OpenCode server is not running")
@@ -759,7 +759,10 @@ class OpenCodeSession:
         except httpx.HTTPError as exc:
             raise OpenCodeError(f"{method} {path} failed: {exc}") from exc
         _refuse_page(response)
-        return response.json() if response.content else None
+        try:
+            return response.json() if response.content else None
+        except ValueError as exc:
+            raise OpenCodeError(f"{method} {path} failed: the answer is not JSON") from exc
 
     async def _read_events(self, connected: asyncio.Future[None]) -> None:
         """Read the server's event stream into the queue.
