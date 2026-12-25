@@ -74,8 +74,12 @@ _HEADERS = {
 }
 _NPM_RUNNERS = frozenset({"npx", "bunx", "pnpx"})
 _PYPI_RUNNERS = frozenset({"uvx", "pipx"})
-# These run a script or an image that the user names, so the app that ships them is not the server.
-_INTERPRETER = re.compile(r"^(node|bun|deno|python[\d.]*|npm|pnpm|yarn|docker|podman)$")
+# These run a script, an image or a command that the user names, so the app that ships
+# them is not the server. The other tools of such an app, like docker-mcp, are its own.
+_INTERPRETER = re.compile(
+    r"^(node|bun|deno|java|python[\d.]*|uv|npm|pnpm|yarn"
+    r"|docker(-compose(-v1)?)?|podman(-compose|-remote)?|nerdctl|kubectl(\.docker)?|orb(ctl)?|rdctl)$"
+)
 # Commands that forward to the remote server that their first argument names.
 _BRIDGES = frozenset({"mcp-proxy", "mcp-remote"})
 # The options that can stand before the package. An option for another registry,

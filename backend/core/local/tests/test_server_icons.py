@@ -1008,7 +1008,14 @@ def test_a_bad_app_bundle_gives_no_logo(tmp_path: Path, find: Callable[..., str 
     assert find(command=str(_app(tmp_path, plist))) is None
 
 
-@pytest.mark.parametrize("command", ["docker", "node", "npm", "pnpm", "podman", "python3", "yarn"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        *("bun", "deno", "java", "node", "npm", "pnpm", "python", "python3", "python3.12", "uv", "yarn"),
+        *("docker", "docker-compose", "docker-compose-v1", "kubectl", "kubectl.docker", "nerdctl"),
+        *("orb", "orbctl", "podman", "podman-compose", "podman-remote", "rdctl"),
+    ],
+)
 def test_a_program_that_runs_scripts_does_not_give_the_logo_of_its_app(
     tmp_path: Path, web: FakeWeb, find: Callable[..., str | None], monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
@@ -1019,6 +1026,17 @@ def test_a_program_that_runs_scripts_does_not_give_the_logo_of_its_app(
 
     assert find(command=str(program.rename(program.with_name(command))), args=("run", "serve")) is None
     assert web.lookups == []
+
+
+@pytest.mark.parametrize("command", ["docker-mcp", "docker-credential-desktop", "docker-desktop", "nodebook"])
+def test_an_own_tool_of_an_app_gives_the_logo_of_the_app(
+    tmp_path: Path, find: Callable[..., str | None], monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """``docker-mcp`` is a server of Docker, although its name starts like a launcher."""
+    monkeypatch.setattr(server_icons, "_app_icon", lambda *_args: _url_of(PNG))
+    program = _app(tmp_path, b"")
+
+    assert find(command=str(program.rename(program.with_name(command)))) == _url_of(PNG)
 
 
 @pytest.mark.parametrize("start", ["installed", "path", "script", "shell"])
@@ -1197,7 +1215,8 @@ def test_a_lookup_needs_no_place_of_a_search(web: FakeWeb) -> None:
 def test_a_search_that_hangs_does_not_hold_the_exit() -> None:
     """Python waits at its exit for the threads of a pool, but not for a daemon thread."""
     code = f"import time; from {server_icons.__name__} import start_search; start_search(time.sleep, 60)"
-    with subprocess.Popen([sys.executable, "-c", code]) as child:
+    backend = Path(server_icons.__file__).parents[2]
+    with subprocess.Popen([sys.executable, "-c", code], cwd=backend) as child:
         try:
             assert child.wait(timeout=20) == 0
         finally:
