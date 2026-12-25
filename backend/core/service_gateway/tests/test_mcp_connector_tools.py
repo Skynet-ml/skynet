@@ -1021,6 +1021,9 @@ async def test_an_approved_call_that_left_never_suggests_a_repeat(
         monkeypatch.setattr(
             module.hosted_link, "mcp_proxy_url", lambda _id: f"http://127.0.0.1:{server.server_port}/mcp"
         )
+        if message is None:
+            # The client waits for the call's answer until the deadline. The handshake needs a part of it.
+            monkeypatch.setattr(module, "DEFAULT_TIMEOUT_SECONDS", 5.0)
         tool, events, registry = _asking(toolset, "linear__create_issue")
         with pytest.raises(RuntimeError, match=re.escape(text)) as raised:
             await _gated_call(tool, events, registry, approve=True, title="Bug")

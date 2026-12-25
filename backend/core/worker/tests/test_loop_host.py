@@ -2062,6 +2062,8 @@ def _host_payload(owner: tuple[User, str, int], tmp_path: Path, monkeypatch: pyt
     Returns:
         The job payload.
     """
+    # Each step waits for the end of the window.
+    monkeypatch.setattr(loop_host.settings, "step_log_flush_window_seconds", 0.02)
     monkeypatch.setattr(service, "run_strategy", _fake_strategy)
     monkeypatch.setattr(service, "RemoteScorer", _FakeRepoScorer)
     monkeypatch.setattr(_FakeRepoScorer, "calls", [])

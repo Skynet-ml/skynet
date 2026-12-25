@@ -294,8 +294,10 @@ def test_a_box_that_does_not_stop_keeps_nobody_waiting(chat: RepoChat, monkeypat
         # The provider counts the traffic only after the stop.
         assert sum(wallet_charges(chat.engine)) == box_cents(10)
         chat.runner.start_turn()
-        assert "first" in chat.run("cat repo/kept.txt")
+        # ``chat.run`` would wait for the end of the stop.
+        assert "first" in str(chat.runner.exec_command("cat repo/kept.txt", variables=True))
         assert len(chat.boxes) == 2
+        assert not box.stopped
     finally:
         ended.set()
     wait_for_deletes()

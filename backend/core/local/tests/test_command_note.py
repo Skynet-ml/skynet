@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock
 import dspy
 import pytest
 
-from core.local.chat_providers import antigravity, claude, codex, fx, muse, opencode, pi, registry
+from core.local.chat_providers import acp, antigravity, claude, codex, fx, muse, opencode, pi, registry
 from core.local.chat_providers.acp_registry import RegistryProviderFactory
 from core.local.chat_providers.base import (
     COMMAND_NOTE_REFUSED,
@@ -273,6 +273,10 @@ async def test_a_tag_beside_a_command_reaches_the_main_model_or_the_user_sees_it
     monkeypatch.setenv("FAKE_LOG", str(log))
     monkeypatch.setattr(antigravity.settings, "local_state_dir", str(tmp_path / "state"))
     monkeypatch.setattr(cli_turn, "claude_login_token", lambda settings: None)
+    # The fake agents of ACP and fx send no command list and no late model option here, so a wait gets no answer.
+    monkeypatch.setattr(acp, "_COMMANDS_SECONDS", 0.0)
+    monkeypatch.setattr(acp, "_LATE_MODEL_OPTION_SECONDS", 0.0)
+    monkeypatch.setattr(fx, "_COMMANDS_SECONDS", 0.0)
     monkeypatch.setattr(claude, "find_claude", lambda: str(script))
     claude_env = {"PATH": os.environ["PATH"], "FAKE_LOG": str(log), "CLAUDE_CONFIG_DIR": str(tmp_path / "cfg")}
     monkeypatch.setattr(claude, "claude_env", lambda: claude_env)
