@@ -133,7 +133,13 @@ def migrate_test_db(db_url: str) -> None:
 
     Args:
         db_url: SQLAlchemy URL of the live Postgres test target.
+
+    Raises:
+        RuntimeError: When the server is not local and not ``APP_TEST_DB_DISPOSABLE_HOST``.
     """
+    foreign = foreign_database_targets(db_url, app_env("APP_TEST_DB_DISPOSABLE_HOST"))
+    if foreign:
+        raise RuntimeError(f"refusing to migrate a test database on a non-local server ({', '.join(foreign)})")
     # Each xdist worker migrates the same empty database from its own module fixture, and concurrent
     # CREATE TABLE races in pg_type. A Postgres advisory lock would deadlock with CREATE INDEX CONCURRENTLY,
     # which waits for the lock holder's open transaction, so a file lock lets one worker migrate at a time.

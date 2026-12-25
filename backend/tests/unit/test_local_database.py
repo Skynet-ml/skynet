@@ -18,6 +18,7 @@ REFUSED: list[tuple[str, dict[str, str], str]] = [
     ("postgresql+psycopg2://u:secret@db.example.com/db", {}, "host='db.example.com'"),
     ("postgresql+psycopg2:///db?host=db.example.com", {}, "host='db.example.com'"),
     (f"{LOCAL}?host=db.example.com", {}, "host='db.example.com'"),
+    ("postgresql+psycopg2://db.example.com/db?host=localhost", {}, "host='db.example.com'"),
     (f"{LOCAL}?hostaddr=192.0.2.1", {}, "hostaddr='192.0.2.1'"),
     ("postgresql+psycopg2:///db?host=/tmp&hostaddr=192.0.2.1", {}, "hostaddr='192.0.2.1'"),
     ("postgresql+psycopg2://localhost,db.example.com/db", {}, "host='db.example.com'"),
@@ -48,7 +49,7 @@ def _no_libpq_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_a_target_that_is_not_local_is_refused_before_a_database_is_made(
     monkeypatch: pytest.MonkeyPatch, url: str, env: dict[str, str], reason: str
 ) -> None:
-    """``own_database`` skips with the refused part and no password, and makes no engine.
+    """``own_database`` skips and ``migrate_test_db`` fails, with the refused part and no password.
 
     Args:
         monkeypatch: Sets the environment and makes a new engine fail the test.
@@ -73,8 +74,11 @@ def test_a_target_that_is_not_local_is_refused_before_a_database_is_made(
     assert foreign_database_targets(url) == [reason]
     with pytest.raises(pytest.skip.Exception) as skipped, postgres_tests.own_database(url, "guard"):
         pass
-    assert reason in str(skipped.value)
-    assert "secret" not in str(skipped.value)
+    with pytest.raises(RuntimeError, match="refusing to migrate") as failed:
+        postgres_tests.migrate_test_db(url)
+    for message in (str(skipped.value), str(failed.value)):
+        assert reason in message
+        assert "secret" not in message
 
 
 @pytest.mark.parametrize(
@@ -111,3 +115,37 @@ def test_only_the_named_disposable_host_passes() -> None:
         "hostaddr='192.0.2.1'"
     ]
     assert foreign_database_targets("postgresql://db.example.com/db", "postgres") == ["host='db.example.com'"]
+
+
+def test_the_test_databases_accept_the_disposable_host_of_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``own_database`` and ``migrate_test_db`` pass ``APP_TEST_DB_DISPOSABLE_HOST`` to the guard.
+
+    Args:
+        monkeypatch: Names the disposable host and stops at the first engine.
+    """
+
+    class EngineReachedError(Exception):
+        """The guard let the URL pass."""
+
+    def stop(*args: Any, **kwargs: Any) -> None:
+        """Stop before a connection starts.
+
+        Args:
+            args: The arguments of ``create_engine``.
+            kwargs: The keyword arguments of ``create_engine``.
+        """
+        raise EngineReachedError
+
+    monkeypatch.setenv("APP_TEST_DB_DISPOSABLE_HOST", "postgres")
+    monkeypatch.setattr(postgres_tests, "create_engine", stop)
+    url = "postgresql+psycopg2://test:test@postgres:5432/main"
+
+    # A refusal is a skip, which would skip this test too instead of failing it.
+    with (
+        pytest.raises((EngineReachedError, pytest.skip.Exception)) as stopped,
+        postgres_tests.own_database(url, "guard"),
+    ):
+        pass
+    assert stopped.type is EngineReachedError
+    with pytest.raises(EngineReachedError):
+        postgres_tests.migrate_test_db(url)
