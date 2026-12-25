@@ -58,9 +58,12 @@ class SandboxLogRouter(logging.Handler):
             records: This job's records, oldest first.
         """
         # The live stream rereads only a few ids, so two boxes must not commit their rows out of id order.
-        with self.lock:
+        self.acquire()
+        try:
             for start in range(0, len(records), _MAX_ROWS):
                 self._append(records[start : start + _MAX_ROWS])
+        finally:
+            self.release()
 
     def _append(self, records: list[logging.LogRecord]) -> None:
         """Append ``records`` in one write, or one by one when the database refuses a value in them.

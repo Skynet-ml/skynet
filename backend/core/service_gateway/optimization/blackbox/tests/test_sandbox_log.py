@@ -9,6 +9,7 @@ import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from unittest.mock import MagicMock
 
@@ -17,7 +18,11 @@ import pytest
 from sqlalchemy.exc import DataError
 from vercel.sandbox import SandboxApiError
 
-from core.api.routers.optimizations.log_stream import LOG_STREAM_LOOKBACK_IDS
+from core.api.routers.optimizations.log_stream import (
+    LOG_STREAM_BATCH,
+    LOG_STREAM_LOOKBACK_IDS,
+    stream_job_logs,
+)
 from core.exceptions import ServiceError
 from core.service_gateway.optimization.blackbox import sandbox_log
 from core.service_gateway.optimization.blackbox.runner import EVENT_PREFIX
@@ -633,6 +638,30 @@ def test_two_boxes_of_one_job_do_not_write_at_the_same_time(monkeypatch: pytest.
         list(pool.map(feed, ("left", "right")))
     assert overlaps == [False] * 6
     assert len(store.messages("job-1")) == 12
+
+
+async def test_a_stream_that_starts_late_sends_every_row_of_interleaved_batches() -> None:
+    """Two boxes that wrote over the same seconds lose no row in the live stream.
+
+    Each write has its own block of ids, but the timestamps of the writes interleave.
+    """
+    store = SQLiteJobStore()
+    store.create_job("job-1")
+    store.update_job("job-1", status="success")
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    for box in range(2):
+        store.append_logs(
+            "job-1",
+            [
+                {"message": f"{box} {i}", "timestamp": start + timedelta(milliseconds=2 * i + box)}
+                for i in range(LOG_STREAM_BATCH)
+            ],
+        )
+
+    events = [event async for event in stream_job_logs(store, "job-1", None)]
+
+    ids = [row["id"] for event in events if event["event"] == "logs" for row in event["data"]["entries"]]
+    assert len(ids) == len(set(ids)) == 2 * LOG_STREAM_BATCH
 
 
 def test_a_forked_child_writes_no_rows(monkeypatch: pytest.MonkeyPatch) -> None:
