@@ -6,9 +6,9 @@ This audit changed no code. It is a list of candidates, not a change plan.
 ## 1. Result
 
 - The audit read 3,503 hand-written files, 1,266,833 lines. No folder is left over. Section 7 lists the files outside the audit.
-- 2,550 findings survived the defence. Together they can remove about **40,256 lines** (3.2% of the lines read).
-- 23,485 of these lines are in test files. 16,771 lines are in source files.
-- Low risk: 32,706 lines. Medium risk: 7,275 lines. High risk: 275 lines.
+- 2,531 findings survived the defence. Together they can remove about **40,363 lines** (3.2% of the lines read).
+- 23,467 of these lines are in test files. 16,896 lines are in source files.
+- Low risk: 32,600 lines. Medium risk: 7,488 lines. High risk: 275 lines.
 - The audit also found 168 real bugs (3 high, 50 medium, 115 low). Section 6 lists them.
 - Security problems are not in this file. The owner gets them on a private path.
 
@@ -21,7 +21,7 @@ For copied logic, the count is the lines saved after a merge into one shared hel
 2. One reader for each group of files. Each reader read its files in full, not a sample. A script checked the read logs: every part of every file was opened.
 3. Seven more readers looked for copies that cross folders. A script gave them exact clones and names with no reference.
 4. A second agent tried to prove that each finding is needed. It checked config, entry points, build scripts, CI, routes, string names, stored data, the desktop app and docs.
-5. A third agent tried again to refute the larger or riskier findings (20 lines or more, or medium and high risk) and the bugs.
+5. A third agent tried again to refute three groups: findings of 20 lines or more, medium and high risk findings, and small findings that delete source or tests (dead code, old support, wrappers, abstractions, impossible cases, tests that cannot fail). It also checked the bugs.
 6. A script merged the results. Each line counts one time. When two files are copies of each other, only one side counts.
 
 | Step | Count |
@@ -31,11 +31,13 @@ For copied logic, the count is the lines saved after a merge into one shared hel
 | Second agent: needed (removed from this report) | 303 |
 | Second agent: not sure (removed from this report) | 129 |
 | No second verdict (removed from this report) | 35 |
-| Third agent: finding stands | 705 |
-| Third agent: refuted or not sure (removed from this report) | 21 |
-| Third agent did not check (small and low risk) | 1,988 |
+| Third agent: finding stands | 1,362 |
+| Third agent: refuted or not sure (removed from this report) | 27 |
+| Third agent did not check (small, low-risk copies, repeated tests and comments) | 1,325 |
 | Merged as the other side of the same copy | 54 |
-| Merged because another finding covers the same lines | 36 |
+| Merged because another finding covers the same lines | 37 |
+| True, but no whole line goes away | 65 |
+| **Findings in this report** | **2,531** |
 
 ## 3. Catalog of slop
 
@@ -68,92 +70,92 @@ Repository rules changed the catalog. Backend docstrings are mandatory, so they 
 
 | Type | Findings | Lines | Low risk | Medium risk | High risk |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Same logic written again | 1,193 | 19,068 | 15,885 | 3,023 | 160 |
-| Dead code | 355 | 7,974 | 5,184 | 2,790 | 0 |
+| Same logic written again | 1,193 | 19,027 | 15,875 | 2,992 | 160 |
+| Dead code | 346 | 8,057 | 5,149 | 2,908 | 0 |
 | Repeated tests | 473 | 6,568 | 6,071 | 497 | 0 |
-| Tests that cannot fail | 126 | 2,251 | 2,114 | 137 | 0 |
-| Old support that nothing needs | 94 | 1,566 | 950 | 501 | 115 |
-| Too much abstraction | 105 | 1,329 | 1,063 | 266 | 0 |
-| Wrappers that only forward | 78 | 783 | 740 | 43 | 0 |
-| Handling for impossible cases | 84 | 423 | 405 | 18 | 0 |
+| Tests that cannot fail | 119 | 2,226 | 2,089 | 137 | 0 |
+| Old support that nothing needs | 93 | 1,568 | 895 | 558 | 115 |
+| Too much abstraction | 104 | 1,371 | 1,055 | 316 | 0 |
+| Wrappers that only forward | 78 | 805 | 747 | 58 | 0 |
+| Handling for impossible cases | 83 | 447 | 425 | 22 | 0 |
 | Comments that repeat the code | 11 | 200 | 200 | 0 | 0 |
 | Other | 31 | 94 | 94 | 0 | 0 |
-| **Total** | **2,550** | **40,256** | **32,706** | **7,275** | **275** |
+| **Total** | **2,531** | **40,363** | **32,600** | **7,488** | **275** |
 
 ### By place
 
 | Folder | Findings | Lines | Largest type |
 | --- | ---: | ---: | --- |
-| `backend/core/service_gateway/optimization` | 270 | 5,939 | Dead code |
-| `backend/core/api/tests` | 221 | 3,098 | Same logic written again |
-| `frontend/src/features/agent-panel` | 162 | 2,723 | Same logic written again |
-| `backend/core/worker/tests` | 111 | 2,058 | Same logic written again |
-| `backend/core/billing/tests` | 122 | 1,928 | Same logic written again |
-| `backend/core/storage/tests` | 71 | 1,859 | Same logic written again |
-| `frontend/src/shared/ui` | 134 | 1,783 | Same logic written again |
-| `frontend/src/features/submit` | 120 | 1,769 | Same logic written again |
-| `backend/core/sandbox/tests` | 118 | 1,538 | Same logic written again |
-| `backend/core/service_gateway/tests` | 118 | 1,530 | Same logic written again |
-| `backend/core/billing` | 98 | 1,516 | Same logic written again |
-| `backend/core/sandbox` | 16 | 1,016 | Dead code |
-| `backend/core/sandbox/providers` | 77 | 977 | Same logic written again |
-| `backend/core/worker` | 48 | 960 | Dead code |
-| `backend/core/api/routers` | 79 | 841 | Same logic written again |
-| `backend/core/local/tests` | 58 | 758 | Repeated tests |
-| `frontend/src/features/settings` | 31 | 735 | Same logic written again |
+| `backend/core/service_gateway/optimization` | 267 | 5,947 | Dead code |
+| `backend/core/api/tests` | 219 | 3,095 | Same logic written again |
+| `frontend/src/features/agent-panel` | 161 | 2,727 | Same logic written again |
+| `backend/core/worker/tests` | 111 | 2,066 | Same logic written again |
+| `backend/core/billing/tests` | 121 | 1,926 | Same logic written again |
+| `backend/core/storage/tests` | 71 | 1,858 | Same logic written again |
+| `frontend/src/features/submit` | 120 | 1,780 | Same logic written again |
+| `frontend/src/shared/ui` | 134 | 1,762 | Same logic written again |
+| `backend/core/sandbox/tests` | 118 | 1,539 | Same logic written again |
+| `backend/core/service_gateway/tests` | 117 | 1,524 | Same logic written again |
+| `backend/core/billing` | 95 | 1,508 | Same logic written again |
+| `backend/core/sandbox` | 16 | 1,026 | Dead code |
+| `backend/core/sandbox/providers` | 77 | 980 | Same logic written again |
+| `backend/core/worker` | 48 | 961 | Dead code |
+| `backend/core/api/routers` | 78 | 828 | Same logic written again |
+| `backend/core/local/tests` | 58 | 760 | Repeated tests |
 | `backend/core/models/tests` | 17 | 723 | Tests that cannot fail |
-| `backend/tests/unit` | 23 | 592 | Repeated tests |
-| `backend/core/local/chat_providers` | 43 | 583 | Same logic written again |
-| `frontend/src/features/artifacts` | 48 | 568 | Same logic written again |
+| `frontend/src/features/settings` | 30 | 719 | Same logic written again |
+| `backend/tests/unit` | 23 | 597 | Repeated tests |
+| `backend/core/local/chat_providers` | 43 | 589 | Same logic written again |
+| `frontend/src/features/artifacts` | 48 | 570 | Same logic written again |
 | `backend/core/service_gateway/agents` | 33 | 466 | Same logic written again |
-| `frontend/src/features/optimizations` | 35 | 401 | Same logic written again |
-| `frontend/src/features/trajectory` | 22 | 380 | Same logic written again |
-| `backend/core/connectors` | 17 | 360 | Same logic written again |
-| `backend/core/storage` | 30 | 318 | Same logic written again |
-| `backend/core/api` | 35 | 315 | Same logic written again |
+| `frontend/src/features/optimizations` | 35 | 417 | Same logic written again |
+| `frontend/src/features/trajectory` | 22 | 411 | Same logic written again |
+| `backend/core/connectors` | 17 | 361 | Same logic written again |
+| `backend/core/api` | 35 | 324 | Same logic written again |
+| `backend/core/storage` | 30 | 319 | Same logic written again |
 | `benchmarks/agent_bench/bench` | 22 | 269 | Same logic written again |
-| `frontend/src/app` | 12 | 256 | Dead code |
+| `frontend/src/app` | 12 | 260 | Dead code |
 | `frontend/src/features/connectors` | 19 | 250 | Same logic written again |
-| `frontend/src/features/local-runtime` | 20 | 230 | Same logic written again |
-| `backend/core/local` | 25 | 216 | Dead code |
-| `frontend/src/shared/lib` | 26 | 195 | Same logic written again |
-| `frontend/src/features/experience` | 16 | 189 | Dead code |
-| `frontend/src/features/dashboard` | 18 | 178 | Same logic written again |
-| `backend/core` | 15 | 154 | Dead code |
-| `frontend/src/features/local-usage` | 13 | 141 | Same logic written again |
+| `frontend/src/features/local-runtime` | 20 | 236 | Same logic written again |
+| `backend/core/local` | 24 | 226 | Dead code |
+| `frontend/src/features/experience` | 16 | 202 | Dead code |
+| `frontend/src/shared/lib` | 26 | 197 | Same logic written again |
+| `frontend/src/features/dashboard` | 18 | 182 | Same logic written again |
+| `backend/core` | 14 | 159 | Dead code |
+| `frontend/src/features/local-usage` | 12 | 143 | Same logic written again |
 | `frontend/src/app/chat` | 3 | 137 | Same logic written again |
 | `backend/core/notifications/tests` | 9 | 134 | Repeated tests |
 | `frontend/src/features/blog` | 5 | 131 | Dead code |
 | `frontend/src/shared/layout` | 6 | 130 | Same logic written again |
-| `frontend/src/features/sidebar` | 15 | 121 | Same logic written again |
-| `backend/core/service_gateway` | 7 | 119 | Same logic written again |
-| `frontend/src/features/billing` | 14 | 117 | Same logic written again |
-| `backend/core/connectors/tests` | 9 | 114 | Repeated tests |
+| `backend/core/service_gateway` | 7 | 125 | Same logic written again |
+| `frontend/src/features/sidebar` | 15 | 122 | Same logic written again |
+| `frontend/src/features/billing` | 14 | 116 | Same logic written again |
+| `backend/core/connectors/tests` | 9 | 115 | Repeated tests |
 | `frontend/src/shared/types` | 6 | 107 | Old support that nothing needs |
 | `frontend/src/features/docs` | 6 | 101 | Same logic written again |
 | `backend/core/models` | 8 | 96 | Dead code |
-| `backend/core/service_gateway/embedding_pipeline` | 5 | 79 | Same logic written again |
+| `backend/core/service_gateway/embedding_pipeline` | 5 | 80 | Same logic written again |
 | `backend/core/registry/tests` | 6 | 74 | Repeated tests |
-| `desktop/src/main` | 13 | 72 | Same logic written again |
+| `desktop/src/main` | 12 | 70 | Same logic written again |
 | `backend/core/tests` | 6 | 64 | Repeated tests |
-| `desktop/src/renderer` | 9 | 61 | Same logic written again |
+| `desktop/src/renderer` | 8 | 60 | Same logic written again |
 | `backend/tests` | 2 | 60 | Dead code |
 | `frontend/src/features/downloads` | 4 | 47 | Same logic written again |
 | `backend/core/notifications` | 5 | 45 | Too much abstraction |
 | `frontend/src/features/datasets` | 6 | 42 | Same logic written again |
 | `.dagger/modules/skynet-ci` | 2 | 40 | Dead code |
 | `backend/core/service_gateway/artifacts` | 2 | 37 | Repeated tests |
+| `scripts` | 5 | 34 | Same logic written again |
 | `desktop/test` | 8 | 33 | Same logic written again |
 | `frontend/src/features/legal` | 3 | 32 | Same logic written again |
-| `backend/load_tests/lib` | 3 | 32 | Dead code |
-| `scripts` | 5 | 31 | Same logic written again |
+| `backend/load_tests/lib` | 2 | 32 | Dead code |
 | `backend/core/registry` | 2 | 31 | Wrappers that only forward |
+| `backend/load_tests/scenarios` | 4 | 31 | Same logic written again |
 | `frontend/src/app/artifacts` | 1 | 30 | Same logic written again |
 | `frontend/src/app/datasets` | 1 | 30 | Same logic written again |
 | `frontend/src/features/auth` | 1 | 30 | Same logic written again |
-| `backend/load_tests/scenarios` | 4 | 29 | Same logic written again |
 | `infra/terraform/scripts` | 3 | 28 | Same logic written again |
-| `frontend/src/features/explore` | 5 | 27 | Same logic written again |
+| `frontend/src/features/explore` | 5 | 28 | Same logic written again |
 | `frontend/src` | 1 | 21 | Same logic written again |
 | `frontend` | 3 | 18 | Dead code |
 | `frontend/src/shared/providers` | 1 | 18 | Same logic written again |
@@ -162,8 +164,8 @@ Repository rules changed the catalog. Backend docstrings are mandatory, so they 
 | `.github/workflows` | 1 | 14 | Same logic written again |
 | `backend/scripts` | 1 | 14 | Same logic written again |
 | `desktop/src/preload` | 1 | 14 | Same logic written again |
+| `frontend/src/features/notifications` | 3 | 13 | Repeated tests |
 | `frontend/src/features/landing` | 1 | 13 | Same logic written again |
-| `frontend/src/features/notifications` | 3 | 12 | Repeated tests |
 | `backend/core/service_gateway/datasets` | 3 | 11 | Handling for impossible cases |
 | `frontend/src/app/desktop` | 1 | 5 | Same logic written again |
 | `desktop/scripts` | 1 | 4 | Same logic written again |
@@ -189,7 +191,6 @@ A test-only change can hide a lost check. Before you delete a repeated test, mov
 | 110 | medium | `backend/core/connectors/huggingface.py:59-338` | A second copy of the OAuth flow: TokenSet, _require_oauth, build_authorize_url, parse_state, _token_request, exchange_code, refresh_tokens and current_token. | Same PKCE, state, token and refresh flow as oauth.py, which admits the copy. Wrappers must keep hf_* codes that tests assert, the None result, and callers without an app argument. Count is an estimate. |
 | 110 | low | `benchmarks/agent_bench/bench/fixtures.py:1097-1777` | Most seeded jobs hand-write a payload that repeats their own module, optimizer, column mapping, model and dataset id. Many also pass the default text/label column_mapping. | Fourteen non-blackbox payloads copy the job's own fields. Only the blackbox scorer payload is read. Derive in _jobs, not make_job, so submitted jobs and default None payloads stay unchanged. |
 | 105 | low | `frontend/src/features/agent-panel/hooks/use-conversation-store.test.ts:33-498` | The first tests each write out the JSDOM globals, a Probe component, createRoot and often a seven-field row factory. | Nine or more tests repeat JSDOM, Probe, root and row that mountStore/listRow already provide. Two-store, web-switch, poll and pre-mount localStorage tests need options, so the saving includes that cost. Assertions stay. |
-| 100 | medium | `frontend/src/shared/ui/repo-files/diff-rows.ts:26-138` | The trajectory drawer has its own diffLines, diffWords and pairWordDiffs with two hand-written LCS tables, which repeat lcsDiff, diffLines, diffWords and diffRows here. | Drawer lines 1005-1110 repeat the same LCS and tie-break. Not identical above it: drawer pairs unequal hunks and counts words, so keep pairWordDiffs or accept a change. Lines go from TrajectoryDrawer.tsx, not here. |
 | 95 | low | `backend/core/service_gateway/optimization/blackbox/tests/test_tree_sandbox_lease.py:148-272` | The autouse lease teardown and the fake box, clock and provider repeat test_box_lease. | A diff shows the only differences are the _TICKERS cleanup and names around the block. Share one module; the autouse fixture must be imported in each file, and ticker cleanup is harmless when empty. |
 | 85 | medium | `backend/core/service_gateway/dashboard.py:1363-1542` | _search_bm25 copies _search_lexical: scope, all filters, selected columns, paging, page query and result rows. | Scope, filters, columns, paging and rows equal _search_lexical. Match clause, relevance, order and search_type differ. The BM25 wrapper, its signature and docstring stay for the fallback, and the shared helper needs its own. |
 | 85 | low | `frontend/src/features/agent-panel/hooks/use-chat-media.client.test.tsx:115-438` | Eight tests each declare the same latest/keep/Harness block and mount it by hand. Several also stub URL.revokeObjectURL by hand. | Eight tests repeat the Harness and mount block that mountDraft holds. Five map directly; three need a toast container option. afterEach already restores revokeObjectURL. Recount is about 85 lines net. |
@@ -200,6 +201,7 @@ A test-only change can hide a lost check. Before you delete a repeated test, mov
 | 75 | low | `frontend/src/features/trajectory/components/ClimbChart.tsx:980-1075` | LayerFade, WinnerBadge, RingSwatch, LegendToggle and LegendDivider are copied from TrajectoryTree. | Bodies match except the tree's LayerFade aria-hidden and the hardcoded swatch color. The shared file needs imports, exports and the badge/track constants, so net saving is lower. aria-hidden also fits the climb. |
 | 75 | medium | `frontend/src/features/trajectory/components/ClimbChart.tsx:236-402` | Resize observer, maximize scroll lock with Escape, wheel zoom, pinch and pointer-pan handlers are repeated. | Resize, scroll lock, wheel, pinch and pan code match TrajectoryTree. zoomAt, the fit effects and the pan clamp differ and stay per chart. Tree also prevents default on Escape. A shared hook with a clamp callback fits. |
 | 73 | medium | `backend/core/local/chat_providers/fx.py:817-889` | The fx session copies _send, _request, _read_stdout, _read_stderr, plus _failure and _wait_exit at 1443-1461. | Same transport as acp, jsonrpc included, plus _failure and _wait_exit at 1443-1461. Only error class, text and one parameter name differ. Count is net of base-class hooks. |
+| 73 | medium | `frontend/src/shared/ui/repo-files/diff-rows.ts:26-98` | The trajectory drawer has its own diffLines, diffWords and pairWordDiffs with two hand-written LCS tables, which repeat lcsDiff, diffLines, diffWords and diffRows here. | TrajectoryDrawer.tsx:1000-1110 repeats this LCS with the same tie-break. Keep its pairWordDiffs, which pairs unequal hunks, and adapt the word counts. The shared cap changes output for very large texts. |
 
 ### Dead code
 
@@ -219,7 +221,7 @@ A test-only change can hide a lost check. Before you delete a repeated test, mov
 | 102 | low | `backend/core/worker/vercel_dspy.py:173-274` | Five per-feature image gates: _require_outcome_support, _require_file_proposer_support, _require_command_metric_support, _require_direction_support, _require_score_direction_support. | The probe returns only 44, and gates fire below 16 to 21. No other callers exist. The five calls, imports, message constants and protocol constants also go. Remove the item 492 tests together. |
 | 101 | medium | `backend/core/service_gateway/optimization/blackbox/shinka_bundle.py:595-731` | RepoBundle.apply, open_files and write_patch apply a model's text answer to a bundle (changes_text and materialize between them stay). | write_patch's only caller is apply_bundle_patch, bypassed by install_agent_editor. changes_text and materialize must stay. Hidden-path refusal tests cover only this dead path. |
 | 90 | low | `backend/core/service_gateway/optimization/blackbox/tests/mocks.py:105-205` | FakeSandboxSession (script, produces, commands) and most of FakeSandboxRuntime are never exercised. | Only test_protected_scorer.py:94 uses the runtime, with no arguments and only by identity; open() is never called. LocalSubprocessRuntime or a small stub suffices. No other importer found. |
-| 86 | low | `frontend/src/shared/ui/code-editor.tsx:592-677` | Validation console UI, fed only by the onRun and validationResult props. | All three LazyCodeEditor call sites (BestVersionTab, CodeTab, TrajectoryDrawer) pass only value, onChange, height, readOnly. result and running never leave their initial state, so the console never renders. |
+| 86 | low | `frontend/src/shared/ui/code-editor.tsx:592-677` | Validation console UI, fed only by the onRun and validationResult props. | result and running can change only through onRun or validationResult, and no caller passes them, so hasOutput is always false. No test or dynamic use found. hasOutput and hasConsoleBody go too. |
 
 ### Repeated tests
 
@@ -290,16 +292,16 @@ A test-only change can hide a lost check. Before you delete a repeated test, mov
 | 65 | low | `frontend/src/features/agent-panel/components/Carousel.tsx:20-241` | Seven optional props (title, bodyClassName, dotTone, jumpIndices, followJumps, framed, className) and their long docs; fluid is a flag every caller turns on. | Both Carousel render sites pass only items, itemKey, renderItem, fluid and ariaLabel. Count includes prop docs, destructuring, follow-jump effect and dead branches through line 241. Keep ariaLabel and CarouselNav. |
 | 45 | medium | `backend/core/service_gateway/optimization/blackbox/service.py:234-289` | JobSpec and job_spec_from_payload copy BlackboxRunRequest field by field so that a second 'unified (wizard v2)' request can share the plumbing. | One mapper from one request type; context is never filled or read. scorer_token_source and optimizer_name must be derived inline. Six test calls use the mapper, one with dataclasses.replace on target. |
 | 32 | low | `frontend/src/features/agent-panel/hooks/use-generalist-agent.ts:848-883` | callbacksRef lists the same seven callbacks four times: in the type, the initial value, the effect body and the effect deps. | All seven readers use callbacksRef.current.&lt;name> with plain args fields. useRef(args) plus an effect that stores args has the same commit timing and no stale value. |
+| 31 | low | `frontend/src/shared/ui/role-pill.tsx:1-33` | RolePill supports input, output and ignore tones plus className, but its only caller is DatasetEditorView with role="output". | One caller, DatasetEditorView:1079, with role output and no className. Input and ignore tones have no user. An inline span with the merged classes replaces the whole file and its import. |
 | 28 | low | `backend/core/service_gateway/optimization/blackbox/tests/test_gepa_engine.py:107-148` | _InFlightScorer: condition variable, overlap limit, wait timeout and an unread calls counter, used by one test. | Only one test uses it. The caller-thread set already excludes overlap, and calls is never read. Keep a small closure that records thread ids. |
 | 28 | low | `backend/core/service_gateway/optimization/blackbox/repo_services.py:22-64` | RolePlan, record() and plan_role() exist only so plan_roles() can build a small dict. | repo_staging uses only plan_roles, which always replaces allowed_hosts. Keep RoleRelayError. Two tests in test_repo_services.py call plan_role and must switch to plan_roles or role fields. |
 | 27 | low | `backend/core/notifications/dispatch.py:172-198` | _notify repeats all nine parameters and the docstring of notify, and only notify calls it inside a try block. | Only notify calls it, and no test patches it. The body moves into the existing try block with the same behavior. The saving is the repeated signature and docstring. |
 | 24 | low | `backend/core/local/chat_providers/pi.py:1063-1086` | _is_list and _is_dict are documented functions that only call isinstance, used solely as the shape argument of _rpiv_decoded. | Only four uses, all as the shape argument in rpiv_question; no test reference. Pass list or dict and call isinstance. The Callable import then becomes unused, so edit that import line. Count includes two blank lines. |
 | 22 | low | `frontend/src/shared/ui/agent/media-attachments.tsx:78-101` | MediaIconsContext, IconSlot and SlotIcon let 'a host swap in its own set' of icons. | No Provider exists anywhere and nothing imports the exported context. All seven reads get the default. Play and Pause need weight="fill" kept, including where an icon is picked by state. |
-| 22 | low | `frontend/src/shared/ui/role-pill.tsx:4-33` | RolePill supports input, output and ignore tones plus className, but its only caller is DatasetEditorView with role="output". | Only caller is DatasetEditorView:1079 with role="output" and no className. Input and ignore tones have no user; no string or docs reference found. |
 | 22 | low | `backend/tests/mocks.py:12-58` | registry/app override parameters and two one-line MagicMock factories. | test_main_importable.py is the only importer and always passes no arguments. The overrides, None checks and two factories are unused flexibility. Keep the four patches and the module reset. |
 | 20 | low | `backend/core/service_gateway/optimization/blackbox/scorer.py:25-44` | JobScorer protocol with a usage ledger and close() for one implementation, RemoteScorer. | Protocol only annotates service.py:1206 and one test helper; run_job already takes Any. RemoteScorer is the sole implementation. Remove only the protocol; tests still exercise the close handler. |
-| 18 | low | `backend/core/worker/continuous.py:622-640` | _cycle_payload copies the request, then forwards to _repo_cycle_payload, its only callee and that function's only caller. | _repo_cycle_payload has only this caller; the outer function adds one scrub-and-copy line. Keep the name _cycle_payload when merging, because test_run_deadline_override.py:199 calls it. |
-| 18 | low | `backend/core/sandbox/tests/test_provider_e2b.py:1102-1123` | test_oversized_template wraps `UsageFactory.__call__` in a closure and rebinds it with `__get__` to set one error attribute. It also sets `FakeBox.size`. | FakeUsage.confirm raises confirm_error without reading the size, so FakeBox.size has no effect. The closure only sets one attribute; a factory argument does it. The test itself stays. |
+| 20 | medium | `frontend/src/features/local-runtime/lib/add-provider.ts:61-87` | resolveWizardNavigation is a generic clamp-and-prerequisite navigator with a tagged union for a fixed two-step wizard. | The only caller always passes two steps and prerequisite 0. An inline check in navigate() does the same. The blocked rule must stay, and its only test needs a component-level replacement. |
+| 18 | low | `backend/core/worker/continuous.py:622-640` | _cycle_payload copies the request, then forwards to _repo_cycle_payload, its only callee and that function's only caller. | The inner function has only this caller. Merge by moving the scrub-and-copy line inward. Keep the name _cycle_payload, because test_run_deadline_override.py:199 calls it. |
 
 ### Wrappers that only forward
 
@@ -313,13 +315,13 @@ A test-only change can hide a lost check. Before you delete a repeated test, mov
 | 26 | low | `backend/core/billing/daytona_usage.py:524-549` | DaytonaUsage.confirm, extend and settle only call the same operation on the reservation passed in. | No production code or Daytona test calls these three on USAGE; daytona.py calls the reservation. PoolLease uses only quote. Remove the methods from the ProviderUsage protocol too, so the contract stays true. |
 | 26 | low | `backend/core/billing/e2b_usage.py:341-366` | E2BUsage.confirm, extend and settle only forward to the reservation. | e2b.py calls confirm, extend and settle on the reservation. Only test_e2b_usage.py uses these forwards, in about 15 calls that change to reservation calls one for one. Shrink the ProviderUsage protocol too. |
 | 26 | low | `backend/core/billing/langsmith_usage.py:388-413` | LangSmithUsage.confirm, extend and settle only forward to the reservation. | No production caller; the provider docstring says it never extends. Four calls in test_langsmith_usage.py must move to the reservation. The protocol must shrink too. |
-| 18 | low | `backend/core/api/routers/dataset_library.py:401-418` | _save_gated only forwards every argument to save_rows_gated and binds job_store and store. | Pure forwarding closure that binds job_store and store. No test patches it. Four callers can call save_rows_gated directly, as connectors.py does. |
-| 18 | low | `frontend/src/features/optimizations/components/ConfigTab.tsx:1-27` | ConfigTab only forwards job, source and payload.payload to BlackboxConfigCard. | Pure forwarder with one production caller and one test. It only defaults payload to an empty object, which must move to the caller. |
-| 17 | low | `frontend/src/shared/ui/agent/fork-button.tsx:5-34` | ForkButton wraps an icon Button in its own TooltipProvider, Tooltip, Trigger and Content that show the aria-label. | Button autoTooltip brings its own provider and shows the aria-label, so the existing tests still hold. Radix defaults to side top; only the explicit dir is lost. |
-| 15 | low | `backend/core/api/agent_engine.py:22-36` | engine_agent_model returns model unchanged; job_store and username are documented as unused. | Identity function; only two callers, generalist_agent.py 959 and 5218. No dynamic use. Monkeypatch strings in about six test files must go in the same change, including test_subagents.py and test_local_mode.py. |
-| 15 | low | `backend/core/billing/protected_execution.py:49-63` | trusted_user_image only returns in_repository(image, repository). | Pure forward to in_repository, one production caller at line 217. Vercel and repo_staging call in_repository directly. One test and one SANDBOX_RUNTIME.md mention need an update. |
-| 15 | low | `frontend/src/features/submit/lib/engine-contract.ts:4-18` | `usesNativeProposer` checks a set that lists every `OptimizerChoice`. | The set lists all five OptimizerChoice values, so it is always true. Callers to update: ModelsSection, the optimizer-options.ts:64 fallback and repo-run.test.ts:172. |
-| 14 | low | `backend/core/api/openrouter_byok.py:37-50` | own_openrouter_key only returns _verified_secret(engine, username, model); the private helper has no other caller. | _verified_secret has one caller and no test or string reference. The public function can hold the body unchanged. |
+| 22 | low | `frontend/src/features/optimizations/components/ConfigTab.tsx:1-27` | ConfigTab only forwards job, source and payload.payload to BlackboxConfigCard. | Pure forwarder with one caller (OptimizationDetailView:1330) and one test. The payload default and cast must move to the caller, about 5 lines. |
+| 17 | low | `backend/core/service_gateway/optimization/blackbox/repo_workspace.py:627-643` | _release_failed only calls BoxSession(source, session).release_failed(what), and only a test calls it. | Duplicate of 1252; count once. One-line delegate with no production caller; its docstring says so. Keep the budget-error test on BoxSession directly. |
+| 17 | low | `frontend/src/shared/ui/agent/fork-button.tsx:5-34` | ForkButton wraps an icon Button in its own TooltipProvider, Tooltip, Trigger and Content that show the aria-label. | Button size icon-xs adds its own provider and aria-label tooltip. Radix default side is top. The fork tooltip test still passes. Only the explicit dir on the portal content goes. |
+| 15 | low | `backend/core/api/agent_engine.py:22-36` | engine_agent_model returns model unchanged; job_store and username are documented as unused. | Identity function with two callers (one through asyncio.to_thread). About ten monkeypatch stubs and identity assertions in several test files must change together, or setattr raises. Keep the router-refusal assertions. |
+| 15 | low | `backend/core/billing/protected_execution.py:49-63` | trusted_user_image only returns in_repository(image, repository). | Pure forward to in_repository, already imported, with one production caller at line 217. 15 lines plus two blanks. Update the test at 349 and SANDBOX_RUNTIME.md line 93. |
+| 15 | medium | `frontend/src/features/submit/lib/engine-contract.ts:4-18` | `usesNativeProposer` checks a set that lists every `OptimizerChoice`. | Always true: the set holds all five choices, resolveOptimizer is identity, and stored choices are sanitized. ModelsSection branches, optimizer-options and repo-run.test.ts:172 need edits; keep the SKY-1118 comment's reason. |
+| 14 | low | `backend/core/api/openrouter_byok.py:37-50` | own_openrouter_key only returns _verified_secret(engine, username, model); the private helper has no other caller. | _verified_secret has one caller and no test reference. The public function has the same signature and a fuller docstring, so it can hold the body. |
 
 ### Handling for impossible cases
 
@@ -328,18 +330,18 @@ A test-only change can hide a lost check. Before you delete a repeated test, mov
 | 26 | low | `backend/core/service_gateway/optimization/blackbox/native_engines.py:283-318` | ProposerFailedError, raise_if_failed and the outcome fields is_error, killed, returncode and stderr_tail. | All three production outcomes set is_error and killed False, so the raise cannot fire. Failed rounds continue by design (SKY-1170). Keep the dataclass with session_id, cost_usd and budget_exhausted; update tests. |
 | 21 | low | `backend/core/worker/tests/test_engine_lifecycle.py:538-558` | The test replaces settings with a fake whose cancel_poll_interval is 'not-a-float' to reach the ValueError fallback. | Settings types the field as float with ge=0.1 and le=10, so float(str(x)) cannot raise. Only this fake reaches the fallback. Remove it together with engine.py's except branch. |
 | 20 | low | `backend/core/api/observability.py:65-89` | Import fallbacks for python-json-logger, prometheus-fastapi-instrumentator and prometheus-client, including an old module path. | All three packages are required in pyproject and pinned in requirements.txt. No test sets the names to None; one test skips on them. The None branches at 109, 211 and 269 can go too. |
-| 15 | low | `backend/core/conftest.py:51-68` | _load_test_durations checks names, bools, overflow, infinity and negatives entry by entry, then prints a pluralized warning. | Input is a committed file written by this conftest from float durations. Keep the missing or malformed JSON fallback. One test_sharding.py test covers the per-entry checks and must go too. |
-| 12 | low | `backend/core/service_gateway/optimization/trajectory.py:128-139` | capture_proposal_prompts branches for a non-GEPA optimizer name and for a missing gepa proposer. | Only gepa_engine.py:286 calls it in production, with OPTIMIZER_NAME_GEPA, and gepa is a pinned required dependency. Only test_noop_for_non_gepa_optimizer covers a branch; update the tests if the parameter goes. |
-| 12 | low | `frontend/src/features/trajectory/lib/layout.ts:96-113` | Null check on `lowest`, then a second empty-layout return when `roots.length === 0`. | Empty candidates return at line 55 and byId holds every candidate, so the fallback always pushes a root. Lines 103-113 are unreachable. |
-| 11 | low | `backend/core/service_gateway/optimization/data.py:241-251` | _is_signature_field tries isinstance against dspy.InputField/OutputField, swallows TypeError, then checks a __dspy_field_type attribute. | Installed DSPy defines InputField and OutputField as functions, so isinstance raises TypeError, and stores the marker in json_schema_extra. Only synthetic test_data.py:189 uses the attribute marker; delete that test too. |
-| 9 | low | `backend/core/worker/repo_staging.py:2115-2123` | The _NOT_IMAGE_ERRORS tuple exists only for the two redundant early re-raise handlers. | Only the two redundant handlers at 2928 and 3050 use the tuple; no test or other module names it. It can go only together with both handlers. |
+| 17 | low | `backend/core/conftest.py:51-68` | _load_test_durations checks names, bools, overflow, infinity and negatives entry by entry, then prints a pluralized warning. | The committed file holds 561 floats, all non-negative, written by this conftest. Keep the JSON-error and dict checks and return values. The math and sys imports also go. test_invalid_duration_entries_are_skipped_once must go too. |
+| 12 | low | `backend/core/service_gateway/optimization/trajectory.py:128-139` | capture_proposal_prompts branches for a non-GEPA optimizer name and for a missing gepa proposer. | The only production caller passes the GEPA constant. gepa is pinned to a commit and upstream.py imports it unguarded, so neither branch runs. Update the no-op test in tests/unit/test_trajectory.py. |
+| 12 | low | `frontend/src/features/trajectory/lib/layout.ts:96-113` | Null check on `lowest`, then a second empty-layout return when `roots.length === 0`. | Empty candidates return early and byId holds every candidate, so the fallback always pushes a root. Lines 103-113 cannot run. Keep the lowest-id fallback for malformed payloads. |
+| 12 | low | `backend/core/i18n.py:82-115` | isinstance and .get fallbacks for missing or wrongly typed terms, messages and backend.sampleDatasets sections. | The shipped he.json holds all three sections as dicts, and no test supplies a malformed catalog. Direct indexing replaces the guards. Per-key fallbacks in term and t stay. |
+| 11 | low | `backend/core/service_gateway/optimization/data.py:241-251` | _is_signature_field tries isinstance against dspy.InputField/OutputField, swallows TypeError, then checks a __dspy_field_type attribute. | Installed DSPy defines InputField and OutputField as functions returning pydantic.Field, with the marker in json_schema_extra. Only the synthetic test at test_data.py:189 uses the attribute marker; delete it too. |
+| 10 | low | `frontend/src/features/experience/components/ExperienceLevelControl.tsx:29-81` | Private ExperienceLevelSwitch reads the context again and has its own null guard; its doc comment repeats the parent's. | The single parent already returns null without the context, so the second read and guard are unreachable. Inlining Segmented into the parent removes the wrapper, its doc comment and the guard. |
+| 9 | low | `backend/core/worker/repo_staging.py:2115-2123` | The _NOT_IMAGE_ERRORS tuple exists only for the two redundant early re-raise handlers. | Used only by the two handlers at 2928 and 3050, both redundant. Remove together with 1353 and 1354, then drop imports that become unused. |
 | 9 | medium | `backend/core/api/routers/submissions.py:980-990` | submit_repo_payload handles verified is None (validate_blackbox_payload, ServiceError) and payload.seed is None. | Unreachable in production: budget id and seed are always set earlier. test_repo_submit's test_scorer_that_does_not_load_is_a_400 exercises only this dead branch and must go or move; make_client stubs need new values. |
-| 9 | low | `backend/core/service_gateway/optimization/blackbox/tests/test_sandbox.py:57-288` | _SDK_PRESENT and _needs_sdk skip tests when the Vercel SDK is missing; also the skip branch at 255-256. | vercel-sandbox is a declared and pinned dependency, and sibling tests import it unconditionally. Count: 4 definition lines, 3 decorators, 2 skip-branch lines. Keep the production fallback and its tests. |
-| 8 | low | `backend/core/sandbox/providers/daytona.py:667-677` | _refused filters the SDK error classes for None before isinstance. | The names are None only when the SDK import failed, and _require_sdk in the constructor stops that first. _classify uses the same classes unguarded, and the tests patch all of them. |
-| 8 | low | `frontend/src/features/agent-panel/components/tool-renderers.tsx:409-421` | The clone summary reads args.count and has plural texts for n > 1. | clone_job takes only optimization_id and always raises, so `count` never arrives and n is always 1. Keep the singular running and error texts. |
-| 8 | low | `benchmarks/agent_bench/bench/fixtures.py:1042-1056` | make_job checks column_mapping, model_settings, grants and logs for None before it applies overrides. | All four defaults are None and model_name is always set before overrides apply, so every condition is constant. The assignments must stay, to give each job fresh dicts. |
-| 8 | low | `backend/core/api/observability.py:296-317` | Gauge-is-None checks in start and refresh_once, plus an AttributeError fallback that counts pending jobs without get_queue_metrics. | Gauges always exist with the required client. RemoteDBJobStore defines get_queue_metrics, and the metrics test fake defines it too. A generic except still guards refresh failures. |
-| 8 | low | `backend/core/i18n.py:82-115` | isinstance and .get fallbacks for missing or wrongly typed terms, messages and backend.sampleDatasets sections. | Catalog is generated and shipped, and CI checks it for drift. No test or caller supplies a malformed one. Four two-line isinstance guards can go; the per-key fallbacks must stay. |
+| 9 | low | `backend/core/service_gateway/optimization/blackbox/tests/test_sandbox.py:57-288` | _SDK_PRESENT and _needs_sdk skip tests when the Vercel SDK is missing; also the skip branch at 255-256. | vercel-sandbox is a declared dependency and several sibling tests import it unconditionally, so the skip never fires. Keep the production fallback and the sdk_present=False case. |
+| 8 | low | `backend/core/billing/hf_sandbox_usage.py:107-114` | _usd checks the snapshot's provider and catches missing keys. | Both callers pass a snapshot built by quote_hf_sandbox with all keys; no test reaches the error. Saves 5 code lines and 3 docstring Raises lines. |
+| 8 | low | `backend/tests/unit/test_cost_controls.py:96-103` | Test for a job store without count_users. | get_job_store returns only RemoteDBJobStore, which defines count_users at remote.py:4430. The test pins an unreachable skip. Removing the getattr fallback itself is a separate change that may affect test doubles. |
+| 8 | low | `backend/tests/unit/test_cost_controls.py:159-166` | Test for a job store without count_jobs_by_status, using the empty _NoCounterStore. | RemoteDBJobStore defines count_jobs_by_status, so production never reaches the skip. Count is 8 lines plus the _NoCounterStore class and its blanks, which go once 1372 is also removed. |
 
 ### Comments that repeat the code
 
@@ -630,7 +632,8 @@ Limits:
 - Applied migrations in `backend/alembic/versions/` were read, but the audit does not propose to remove them.
 - The parts of lines after 1,800 characters were cut.
 - The audit cannot see API users outside this repository. Check request logs before you remove a public route.
-- The third agent did not check small, low-risk findings.
+- The third agent did not check small, low-risk copies, repeated tests and comments.
+- Bug scenarios come from reading. Nobody reproduced them.
 
 ## 8. All findings
 
@@ -654,18 +657,19 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 
 - Small: `docker-compose.yml` 48-50 OT 3
 
-### `backend/core` (154 lines)
+### `backend/core` (159 lines)
 
-- `conftest.py:51-68` IC 15 L. _load_test_durations checks names, bools, overflow, infinity and negatives entry by entry, then prints a pluralized warning.
+- `conftest.py:51-68` IC 17 L. _load_test_durations checks names, bools, overflow, infinity and negatives entry by entry, then prints a pluralized warning.
 - `i18n.py:38-58` DC 21 L. 21 TERM_* entries in _TERM_KEYS, resolved lazily through module __getattr__.
+- `i18n.py:82-115` IC 12 L. isinstance and .get fallbacks for missing or wrongly typed terms, messages and backend.sampleDatasets sections.
 - `i18n_en.py:356-365` DC 10 L. wizard.optimizer_unknown and wizard.module_unknown templates that describe DSPy optimizers and modules.
 - `i18n_keys.py:536-599` DC 64 L. Generated `TermKey` enum has no Python consumer. Remove its emitter in scripts/generate_i18n.py (around line 381), then regenerate.
-- Small: `config.py` 64-65 OT 1, 265-265 DC 1, 888-890 DC 3, 1138-1139 DC 2, 1664-1667 IC 4, 1842-1845 DC 4; `i18n.py` 82-115 IC 8, 172-179 DL 7; `i18n_en.py` 64-78 DC 7, 310-313 DC 3, 336-339 DC 4
+- Small: `config.py` 64-65 OT 1, 888-890 DC 3, 1138-1139 DC 2, 1664-1667 IC 4, 1842-1845 DC 4; `i18n.py` 172-179 DL 7; `i18n_en.py` 64-78 DC 7, 310-313 DC 3, 336-339 DC 4
 
-### `backend/core/api` (315 lines)
+### `backend/core/api` (324 lines)
 
 - `agent_engine.py:22-36` NW 15 L. engine_agent_model returns model unchanged; job_store and username are documented as unused.
-- `agent_engine.py:39-75` OA 10 L. _refuse_unusable_subscription is a separate helper with one call, from check_subscription_clis.
+- `agent_engine.py:39-75` OA 13 L. _refuse_unusable_subscription is a separate helper with one call, from check_subscription_clis.
 - `auth.py:183-195` DL 13 L. _as_utc copies desktop_auth.as_utc. Copy: `desktop_auth.py:170`.
 - `dataset_access.py:97-121` DC 25 L. dataset_access.list_grants_for_user has no caller.
 - `email_verification.py:32-45` DL 14 L. _aware is another copy of the naive-to-UTC helper. Copy: `desktop_auth.py:170`.
@@ -679,40 +683,38 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `remote_mcp_repo.py:1454-1469` DL 15 L. The nested guarded() is a verbatim copy of guarded() in build_remote_mcp, docstring included. Copy: `remote_mcp.py:347`.
 - `repo_judge.py:239-248` DL 10 L. _as_utc reimplements the naive-SQLite-time-to-UTC conversion; _live_calls line 1218 writes it inline once more. Copy: `backend/core/storage/preflights.py:101`.
 - `repo_judge.py:256-265` NW 10 L. _sha256 wraps one hashlib expression and has one caller, judge_call.
-- Small: `app.py` 3-15 CR 4, 486-490 DC 5, 1021-1024 IC 1, 1580-1590 IC 5, 1721-1726 IC 5; `artifact_library_access.py` 153-162 DL 5 M; `chat_access.py` 168-177 DL 4 M; `dataset_access.py` 228-239 DL 6 M; `interview_model.py` 335-340 DL 3; `model_billing.py` 126-139 DC 2; `model_catalog.py` 605-605 NW 1, 1594-1599 IC 5; `observability.py` 211-213 IC 3, 269-271 IC 3, 296-317 IC 8; `remote_mcp_repo.py` 340-353 DL 6, 1920-1926 DL 5; `repo_judge.py` 867-879 DL 3; `suggest_model.py` 158-179 DC 4, 210-210 DC 1
+- Small: `app.py` 3-15 CR 4, 486-490 DC 5, 1021-1024 IC 2, 1580-1590 IC 7, 1721-1726 IC 4; `artifact_library_access.py` 153-162 DL 5 M; `chat_access.py` 168-177 DL 4 M; `dataset_access.py` 228-239 DL 6 M; `interview_model.py` 335-340 DL 3; `model_billing.py` 126-139 DC 6; `model_catalog.py` 605-605 NW 1, 1594-1599 IC 5; `observability.py` 211-213 IC 3, 269-271 IC 3, 296-317 IC 8; `remote_mcp_repo.py` 340-353 DL 6, 1920-1926 DL 5; `repo_judge.py` 867-879 DL 3; `suggest_model.py` 158-180 DC 4, 210-210 DC 1
 
-### `backend/core/api/routers` (841 lines)
+### `backend/core/api/routers` (828 lines)
 
 - `_helpers.py:312-321` NW 10 L. strip_api_key only forwards to scrub_model_config.
 - `agent_history.py:1689-1698` DL 10 L. _vector_literal formats a float list as a pgvector literal; dashboard.py defines a function with the same name and signature. Copy: `backend/core/service_gateway/dashboard.py:705`.
-- `analytics.py:419-434` NL 11 L. getattr fallback from scan_jobs_for_analytics to list_jobs, which the docstring says exists for in-memory and test doubles.
 - `analytics.py:674-728` DL 30 L. get_model_stats repeats the grouping, improvement, averaging and rounding loop of get_optimizer_stats with a different key. Copy: `analytics.py:581`.
-- `analytics.py:1003-1012` NW 10 L. Nested _model_key only returns s.model_name or None.
+- `analytics.py:1003-1013` NW 11 L. Nested _model_key only returns s.model_name or None.
 - `artifact_bridge.py:374-389` DL 15 L. _not_found and _unstorable are third copies of the same artifact error builders. Copy: `artifacts.py:149`.
-- `artifact_bridge.py:680-690` NW 11 L. Nested _route only forwards to model_route with job_store.engine and user.username.
+- `artifact_bridge.py:680-691` NW 12 L. Nested _route only forwards to model_route with job_store.engine and user.username.
 - `artifact_library.py:303-318` DL 14 L. _not_found and _unstorable error builders are defined again here. Copy: `artifacts.py:149`.
 - `billing.py:197-214` OA 16 L. `_custom_endpoint_reasoning` is a second pass that overwrites the `reasoning_efforts=[]` that `_custom_endpoint_models` just set.
-- `billing.py:311-330` OA 12 L. Custom rows are added to `models`, then filtered out by `own_rows` and added again with a keyed value.
+- `billing.py:311-330` OA 12 M. Custom rows are added to `models`, then filtered out by `own_rows` and added again with a keyed value.
 - `chat_media.py:549-569` DL 16 L. `copy_chat_media` repeats the whole insert-from-select row copy of `attach_media_to_chat`. Copy: `chat_media.py:492`.
 - `dataset_library.py:238-287` NL 35 L. _mapping_columns tolerates legacy list mappings, and _schema_from_run_payload maps run columns to roles.
-- `dataset_library.py:401-418` NW 18 L. _save_gated only forwards every argument to save_rows_gated and binds job_store and store.
+- `dataset_library.py:401-419` NW 11 L. _save_gated only forwards every argument to save_rows_gated and binds job_store and store.
 - `dataset_library.py:786-837` DC 52 L. Route POST /datasets/library/from-optimization/{id} has no product caller. Its request model (lines 160-167) falls with it.
 - `dataset_share.py:182-230` DL 30 M. _ensure_link and _sync_link_memberships copy the optimization sharing helpers; only the model class and id column differ. Copy: `share.py:376`.
 - `docs_agent.py:201-216` DL 15 L. _client_address parses the last X-Forwarded-For hop with the same code and the same docstring reasoning as desktop_link.py. Copy: `desktop_link.py:250`.
 - `docs_agent.py:384-394` DL 10 L. _field reads a key from a dict or an object, the same as _field in language_models.py. Copy: `backend/core/service_gateway/language_models.py:728`.
-- `experience.py:20-38` NL 17 L. normalize_experience_level, _LEGACY_EXPERIENCE_LEVELS and EXPERIENCE_LEVELS map old new/familiar values. The only production caller is _response, on read.
-- `experience.py:41-51` NL 11 L. new_account_intake_completed_at stamps the intake as done only in PR preview environments. Three call sites in accounts.py pass its result.
-- `hardening.py:78-88` NW 11 L. _require_model only calls require_known_model(model, role=role) with the same arguments.
+- `experience.py:20-38` NL 18 L. normalize_experience_level, _LEGACY_EXPERIENCE_LEVELS and EXPERIENCE_LEVELS map old new/familiar values. The only production caller is _response, on read.
+- `experience.py:41-53` NL 13 M. new_account_intake_completed_at stamps the intake as done only in PR preview environments. Three call sites in accounts.py pass its result.
+- `hardening.py:78-90` NW 13 L. _require_model only calls require_known_model(model, role=role) with the same arguments.
 - `local_cli_usage.py:130-387` DC 13 L. Thirteen `del user` statements, one at the start of nearly every route body.
 - `mcp_probe.py:1-142` DC 142 L. The whole POST /mcp/probe router has no caller: only app.py registers it (import and include_router, lines 170 and 1625). No frontend code or test uses it.
-- `optimizations/lifecycle.py:253-266` NL 14 L. _refuse_resubmission exists only to end the always-failing clone and retry routes. It repeats the same error and detail text as _require_new_budget_configuration.
+- `optimizations/lifecycle.py:253-266` NL 14 M. _refuse_resubmission exists only to end the always-failing clone and retry routes. It repeats the same error and detail text as _require_new_budget_configuration.
 - `optimizations/lifecycle.py:522-554` NL 33 M. POST /optimizations/{id}/clone always ends in 409, yet declares a 201 status and CloneJobResponse and promises to 'queue N copies'.
 - `optimizations/lifecycle.py:555-596` NL 42 M. POST /optimizations/{id}/retry can never succeed: every path raises 409, ending in _refuse_resubmission().
-- `optimizations/listing.py:313-339` NL 14 L. A hasattr check plus an eight-query per-status fallback for stores without count_jobs_by_status_visible_to.
-- `optimizations/listing.py:341-363` NL 12 L. A hasattr check plus a per-status COUNT fan-out for stores without count_jobs_by_status.
-- Small: `_helpers.py` 399-404 NL 5 M, 561-564 NL 3 M, 866-869 NL 3 M, 922-925 NL 3 M, 938-942 NL 4 M; `accounts.py` 494-501 DL 6, 548-555 DL 6; `admin.py` 270-272 IC 3; `agent_history.py` 650-656 DL 5, 1026-1032 DL 6, 1636-1638 DL 3; `analytics.py` 111-114 IC 3, 202-206 IC 5, 946-956 DC 2; `artifact_library.py` 400-407 DL 5; `artifacts.py` 140-146 OT 6, 278-283 DL 6; `billing.py` 269-328 DC 5, 885-895 DL 9; `chat_changes.py` 25-25 DC 1; `connectors.py` 761-792 DL 8 M; `continuous.py` 184-209 DC 6; `dataset_share.py` 510-513 DL 3; `execution_budgets.py` 32-34 NL 2; `execution_runtimes.py` 31-36 DC 3; `experience.py` 20-38 NL 2; `generalist_agent.py` 3479-3485 DL 6, 5482-5496 DL 9; `mcp_connections.py` 406-409 DL 3; `notifications.py` 585-588 DL 3; `optimizations/_local.py` 18-18 DC 1, 73-76 CR 2, 176-201 OA 4, 204-210 DL 6; `optimizations/deletion.py` 285-291 DL 6; `optimizations/detail.py` 62-62 DL 1; `optimizations/lifecycle.py` 89-92 NL 3 M, 691-699 NL 3; `optimizations/listing.py` 48-48 DC 1; `optimizations/schemas.py` 51-55 DC 5; `optimizations/streaming.py` 26-26 DC 1; `optimizations/sync.py` 70-93 DL 5 M; `share.py` 235-262 DL 6 M, 883-895 DL 7; `submissions.py` 276-277 IC 2, 343-345 IC 3 M, 457-473 DC 1, 980-990 IC 9 M; `telemetry.py` 338-341 IC 3; `wizard.py` 255-256 IC 2, 440-447 IC 5; `wizard_preflight.py` 190-209 DL 7 M
+- `optimizations/listing.py:313-339` NL 15 L. A hasattr check plus an eight-query per-status fallback for stores without count_jobs_by_status_visible_to.
+- Small: `_helpers.py` 399-404 NL 5 M, 561-564 NL 3 M, 866-869 NL 3 M, 922-925 NL 3 M, 938-942 NL 4 M; `accounts.py` 494-501 DL 6, 548-555 DL 6; `admin.py` 270-272 IC 3; `agent_history.py` 650-656 DL 5, 1026-1032 DL 6, 1636-1638 DL 3; `analytics.py` 111-114 IC 4, 202-206 IC 5, 419-434 NL 3, 946-956 DC 2; `artifact_library.py` 400-407 DL 5; `artifacts.py` 140-146 OT 6, 278-283 DL 6; `billing.py` 269-328 DC 5, 885-895 DL 9; `chat_changes.py` 25-25 DC 1; `connectors.py` 761-792 DL 8 M; `continuous.py` 184-209 DC 6; `dataset_share.py` 510-513 DL 3; `execution_budgets.py` 32-34 NL 2; `execution_runtimes.py` 31-79 DC 4; `generalist_agent.py` 3479-3485 DL 6, 5482-5496 DL 9; `mcp_connections.py` 406-409 DL 3; `notifications.py` 585-588 DL 3; `optimizations/_local.py` 18-18 DC 1, 73-76 CR 2, 176-201 OA 4, 204-210 DL 6; `optimizations/deletion.py` 285-291 DL 6; `optimizations/detail.py` 62-62 DL 1; `optimizations/lifecycle.py` 89-92 NL 3 M, 691-699 NL 2; `optimizations/listing.py` 48-48 DC 1, 341-363 NL 7; `optimizations/schemas.py` 51-55 DC 5 M; `optimizations/streaming.py` 26-26 DC 1; `optimizations/sync.py` 70-93 DL 5 M; `share.py` 235-262 DL 6 M, 883-895 DL 7; `submissions.py` 276-277 IC 2, 343-345 IC 3 M, 457-473 DC 1, 980-990 IC 9 M; `telemetry.py` 338-341 IC 3; `wizard.py` 255-256 IC 2, 440-447 IC 5; `wizard_preflight.py` 190-209 DL 7 M
 
-### `backend/core/api/tests` (3,098 lines)
+### `backend/core/api/tests` (3,095 lines)
 
 - `test_account_data.py:1162-1174` RT 13 L. test_a_refused_registry_delete_keeps_the_account repeats the refused-delete case through delete_account directly. Copy: `test_account_data.py:1119`.
 - `test_account_data.py:1601-1625` RT 25 L. test_delete_provisioned_oauth_account_needs_no_password deletes a provisioned OAuth account. Copy: `test_account_data.py:940`.
@@ -780,7 +782,6 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `test_docs_agent_router.py:581-590` RT 10 L. test_answer_spend_is_recorded stubs usage and price, then reads the budget counter. Copy: `test_docs_agent_router.py:437`.
 - `test_docs_agent_router.py:869-881` DL 12 L. A second local _Broken LM class raises RuntimeError on every call. Copy: `test_docs_agent_router.py:735`.
 - `test_generalist_approval_choices.py:652-666` DL 14 L. Local _Registry class that records the decision is copied verbatim between two confirm-route tests. Copy: `test_generalist_approval_choices.py:498`.
-- `test_generalist_checkout_charge.py:34-43` OA 10 L. _Store class only holds an engine attribute.
 - `test_generalist_checkout_charge.py:305-330` DL 14 L. _plain_turn rebuilds the same app, auth override, POST body and status check as _post. Copy: `test_generalist_checkout_charge.py:121`.
 - `test_generalist_persistence.py:88-109` DL 21 L. Hand-written HS256 JWT signer _sign. Copy: `test_auth.py:41`.
 - `test_generalist_persistence.py:1212-1225` RT 14 L. test_edit_finds_the_edited_turn_when_the_chat_shows_an_unsaved_turn stores three turns and edits the middle one, exactly like the basic edit test. Copy: `test_generalist_persistence.py:994`.
@@ -854,9 +855,9 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `test_telemetry_router.py:37-48` DL 11 L. Another verbatim copy of _MemStore. Copy: `test_share_router.py:30`.
 - `test_unified_submit.py:17-42` RT 26 L. test_a_retired_dspy_optimizer_is_410 and its one-use _submit helper repeat the /optimize 410 check. Copy: `test_submissions_router.py:530`.
 - `test_wizard_router.py:125-136` RT 11 L. test_a_stale_artifact_kind_is_ignored checks that a removed request key is dropped. Copy: `test_wizard_router.py:290`.
-- Small: `mocks.py` 203-205 DC 3, 418-419 NW 2; `test_account_data.py` 2804-2807 DL 3, 2938-2946 DL 8; `test_account_security.py` 49-58 DL 9; `test_accounts.py` 276-286 RT 9; `test_agent_chat_compaction.py` 1287-1301 DL 6, 1612-1624 DL 9; `test_agent_engine.py` 64-70 DC 7; `test_agent_settings_router.py` 284-288 RT 4; `test_alerts.py` 133-145 TF 4, 277-284 TF 4; `test_app_integration.py` 252-260 RT 9, 347-351 RT 5; `test_chat_environments_postgres.py` 63-74 DL 9; `test_chat_lock_order_postgres.py` 660-672 DL 8; `test_chat_sandbox_route.py` 165-183 DL 8; `test_chat_title_route.py` 383-390 DL 7; `test_code_validation_router.py` 447-448 TF 2; `test_connectors_providers.py` 1226-1229 TF 4; `test_connectors_router.py` 1479-1486 DL 5; `test_continuous.py` 854-855 TF 2, 1020-1028 TF 9, 1778-1778 TF 1, 3031-3036 DL 5; `test_datasets_router.py` 453-457 TF 5; `test_desktop_link.py` 1238-1245 RT 8, 1518-1526 DL 7; `test_experience.py` 70-74 NL 5, 161-167 NL 7; `test_generalist_approval_choices.py` 858-859 TF 2; `test_generalist_persistence.py` 2151-2158 DL 7, 2197-2204 DL 7, 3305-3314 DL 8, 3531-3535 OT 3; `test_github_create_route.py` 205-258 OA 3; `test_hardening_router.py` 658-661 RT 4; `test_local_cli_usage.py` 74-76 RT 3; `test_local_mode.py` 374-378 DL 4; `test_mac_agent_wallet.py` 102-117 RT 7, 122-132 DL 5; `test_mcp_connections.py` 612-620 RT 9; `test_mcp_proxy.py` 616-620 DL 4; `test_model_catalog.py` 38-42 RT 5; `test_models_router.py` 212-212 OT 1; `test_optimization_deletion_packs.py` 167-175 RT 9, 303-310 RT 8; `test_optimization_repository.py` 1050-1081 OA 2; `test_optimization_resume.py` 305-308 DL 3, 480-494 RT 9; `test_optimizations_router.py` 28-29 NW 2, 67-71 TF 5, 556-563 RT 8, 607-613 RT 7; `test_optimizer_catalog.py` 38-39 OT 1; `test_preflight_engine_readiness.py` 278-282 DL 5; `test_preflight_locale.py` 157-159 DL 2; `test_protected_submissions.py` 724-726 DL 2, 847-856 DL 9, 888-897 DL 9, 1162-1171 DL 9, 1264-1273 DL 9, 1277-1285 DL 8, 1600-1602 DL 2; `test_quota.py` 3-5 CR 3, 28-32 RT 5, 50-58 RT 9; `test_remote_mcp_repo.py` 1419-1435 RT 7, 2011-2022 OA 5; `test_remote_mcp_routes.py` 69-75 DL 6; `test_repo_judge.py` 971-982 RT 9, 1600-1606 DL 6, 2693-2706 DL 9; `test_router_helpers.py` 50-54 TF 5; `test_run_sync.py` 355-357 TF 3; `test_run_sync_postgres.py` 57-71 DL 9; `test_share_router.py` 612-618 RT 7; `test_steer_router.py` 21-32 OA 4; `test_suggest_model.py` 72-75 TF 4; `test_telemetry_router.py` 203-270 RT 8; `test_unified_submit.py` 43-52 RT 4
+- Small: `mocks.py` 203-205 DC 3, 418-419 NW 2; `test_account_data.py` 2804-2807 DL 3, 2938-2946 DL 8; `test_account_security.py` 49-58 DL 9; `test_accounts.py` 276-286 RT 9; `test_agent_chat_compaction.py` 1287-1301 DL 6, 1612-1624 DL 9; `test_agent_engine.py` 64-70 DC 7; `test_agent_settings_router.py` 284-288 RT 4; `test_alerts.py` 133-145 TF 4, 277-284 TF 4; `test_app_integration.py` 252-260 RT 9, 347-351 RT 5; `test_chat_environments_postgres.py` 63-74 DL 9; `test_chat_lock_order_postgres.py` 660-672 DL 8; `test_chat_sandbox_route.py` 165-183 DL 8; `test_chat_title_route.py` 383-390 DL 7; `test_connectors_providers.py` 1226-1229 TF 4; `test_connectors_router.py` 1479-1486 DL 5; `test_continuous.py` 854-855 TF 2, 1020-1028 TF 9, 3031-3036 DL 5; `test_datasets_router.py` 453-457 TF 5; `test_desktop_link.py` 1238-1245 RT 8, 1518-1526 DL 7; `test_experience.py` 70-74 NL 5, 161-167 NL 7; `test_generalist_approval_choices.py` 858-859 TF 2; `test_generalist_checkout_charge.py` 34-43 OA 9; `test_generalist_persistence.py` 2151-2158 DL 7, 2197-2204 DL 7, 3305-3314 DL 8, 3531-3535 OT 3; `test_github_create_route.py` 205-258 OA 3; `test_hardening_router.py` 658-661 RT 4; `test_local_cli_usage.py` 74-76 RT 3; `test_local_mode.py` 374-378 DL 4; `test_mac_agent_wallet.py` 102-117 RT 7, 122-132 DL 5; `test_mcp_connections.py` 612-620 RT 9; `test_mcp_proxy.py` 616-620 DL 4; `test_model_catalog.py` 38-42 RT 5; `test_models_router.py` 212-212 OT 1; `test_optimization_deletion_packs.py` 167-175 RT 9, 303-310 RT 8; `test_optimization_repository.py` 1050-1081 OA 2; `test_optimization_resume.py` 305-308 DL 3, 480-494 RT 9; `test_optimizations_router.py` 28-29 NW 2, 67-71 TF 5, 556-563 RT 8, 607-613 RT 7; `test_optimizer_catalog.py` 38-39 OT 1; `test_preflight_engine_readiness.py` 278-282 DL 5; `test_preflight_locale.py` 157-159 DL 2; `test_protected_submissions.py` 724-726 DL 2, 847-856 DL 9, 888-897 DL 9, 1162-1171 DL 9, 1264-1273 DL 9, 1277-1285 DL 8, 1600-1602 DL 2; `test_quota.py` 3-5 CR 3, 28-32 RT 5, 50-58 RT 9; `test_remote_mcp_repo.py` 1419-1435 RT 7, 2011-2022 OA 5; `test_remote_mcp_routes.py` 69-75 DL 6; `test_repo_judge.py` 971-982 RT 9, 1600-1606 DL 6, 2693-2706 DL 9; `test_router_helpers.py` 50-54 TF 5; `test_run_sync.py` 355-357 TF 3; `test_run_sync_postgres.py` 57-71 DL 9; `test_share_router.py` 612-618 RT 7; `test_steer_router.py` 21-32 OA 5; `test_suggest_model.py` 72-75 TF 4; `test_telemetry_router.py` 203-270 RT 8; `test_unified_submit.py` 43-52 RT 4
 
-### `backend/core/billing` (1,516 lines)
+### `backend/core/billing` (1,508 lines)
 
 - `__init__.py:10-73` DC 19 L. The package re-exports names that no code outside billing imports from it: FloatStatus, FundingResult, both sweeper classes, check_float, notify_low_float, fund_issuing_once, read_account_balance_cents, LedgerRow, WalletSnapshot, VaultSnapshot.
 - `daytona_usage.py:67-76` DL 10 L. _whole has the same body as _positive_int in the sibling usage modules. Copy: `hyperbrowser_usage.py:110`.
@@ -883,8 +884,9 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `langsmith_usage.py:164-186` DL 20 M. Reserve, pin and claim block, equal to the HF copy. Copy: `hf_sandbox_usage.py:216`.
 - `langsmith_usage.py:388-413` NW 26 L. LangSmithUsage.confirm, extend and settle only forward to the reservation.
 - `mcp_oauth_client.py:385-394` NW 10 L. connections_engine() only returns _db().
-- `mcp_oauth_client.py:1786-1803` DC 18 L. finish_connection composes redeem_handle and complete_connection.
+- `mcp_oauth_client.py:1786-1803` DC 10 L. finish_connection composes redeem_handle and complete_connection.
 - `metering.py:32-42` NW 11 L. _normalize_model_key only returns canonical_model_id(model).
+- `metering.py:89-124` DC 10 L. debit_at_fallback_price parameters token_sources_by_model, optimization_id and settlement_key, with their docs and forwarding.
 - `modal_usage.py:74-83` DL 10 L. _seconds(): identical round-up to whole seconds, minimum one. Copy: `blaxel_usage.py:73`.
 - `modal_usage.py:155-456` DL 70 H. ModalUsageReservation and ModalUsage copy the Hyperbrowser reservation and adapter almost line for line. Copy: `hyperbrowser_usage.py:166`.
 - `modal_usage.py:183-205` DL 19 M. Copy of the reserve, lease check, pin and claim block. Copy: `blaxel_usage.py:172`.
@@ -900,7 +902,7 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `novita_usage.py:131-154` DL 18 M. Copy of the reserve, lease check, pin and claim block. Copy: `blaxel_usage.py:172`.
 - `novita_usage.py:380-437` DL 45 M. Adapter class methods quote, reserve, confirm, extend and settle only forward to the quote function and reservation. Copy: `e2b_usage.py:309`.
 - `openrouter_quotes.py:536-583` DL 22 M. price_decision_request repeats the routing copy, endpoint selection, max_price capping, routing pinning and evidence building of price_embedding_request. Copy: `openrouter_quotes.py:430`.
-- `pricing.py:197-207` DC 11 L. model_token_costs has no production caller; only tests/test_pricing.py uses it.
+- `pricing.py:197-209` DC 13 L. model_token_costs is a tuple wrapper on model_token_prices that only tests call.
 - `prime_usage.py:249-272` DL 18 M. Copy of the reserve, lease check, pin and claim block. Copy: `blaxel_usage.py:172`.
 - `protected_execution.py:49-63` NW 15 L. trusted_user_image only returns in_repository(image, repository).
 - `responses_adapter.py:243-258` DL 12 L. responses_receipt repeats the SSE block split, data-line join, JSON parse and non-dict skip from responses_failure. Copy: `responses_adapter.py:204`.
@@ -917,8 +919,7 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `sail_usage.py:766-791` DC 26 M. SailUsage.confirm, extend and settle adapter methods, which only forward to the reservation.
 - `sbx_usage.py:142-164` DL 18 M. Copy of the reserve, lease check, pin and claim block. Copy: `blaxel_usage.py:172`.
 - `sbx_usage.py:347-372` DC 26 M. SbxUsage.confirm, extend and settle adapter methods, which only forward to the reservation.
-- `service.py:229-279` OA 11 L. _test_grant_target returns only 'staging' or None, and _is_test_account takes that single value as a target parameter.
-- `service.py:526-535` DC 10 L. platform_fee_cents_for_usage ignores its argument and always returns 0; run_cost_cents calls it twice.
+- `service.py:229-279` OA 13 L. _test_grant_target returns only 'staging' or None, and _is_test_account takes that single value as a target parameter.
 - `service.py:526-565` NW 13 L. platform_fee_cents_for_usage ignores its argument and always returns 0; run_cost_cents still partitions BYOK rows to add that zero.
 - `superserve_usage.py:81-90` DL 10 L. _seconds(): identical round-up to whole seconds, minimum one. Copy: `blaxel_usage.py:73`.
 - `superserve_usage.py:81-131` DL 20 L. _seconds and _positive_int are private copies of helpers that other provider usage modules also define. Copy: `hyperbrowser_usage.py:72`.
@@ -928,9 +929,9 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `superserve_usage.py:322-332` DL 11 L. pending(): identical body. Copy: `blaxel_usage.py:270`.
 - `superserve_usage.py:334-366` DL 12 M. fail(): copy of the release-or-pending logic. Copy: `blaxel_usage.py:282`.
 - `vercel_usage.py:533-558` DL 20 M. Copy of the reserve, lease check, pin and claim block. Copy: `blaxel_usage.py:172`.
-- Small: `budgets.py` 1705-1713 DL 8; `byok_vault.py` 84-88 DL 4, 290-300 DC 2, 293-299 DC 3, 788-796 DC 3 M, 1230-1249 DC 5 M, 1341-1344 DL 3; `e2b_usage.py` 248-252 IC 3; `hf_sandbox_usage.py` 107-114 IC 5, 216-238 DL 3 M; `hyperbrowser_usage.py` 97-105 IC 5, 226-229 DC 4; `mcp_oauth_client.py` 1774-1782 DL 4, 1865-1866 IC 2, 1911-1912 NL 1; `metering.py` 89-124 DC 9; `modal_usage.py` 212-218 OA 5; `model_dispatch.py` 1112-1112 NL 1; `model_gateway.py` 1193-1207 DL 6, 1326-1333 DC 8; `operation_pricing.py` 95-98 DC 4; `pricing.py` 197-209 DC 2, 227-235 DL 4 M; `run_usage.py` 373-485 OA 4; `runta_usage.py` 229-233 DC 5; `service.py` 1495-1505 DL 8, 2253-2261 DL 5; `usage_tags.py` 24-24 OT 1
+- Small: `budgets.py` 1705-1713 DL 8; `byok_vault.py` 84-88 DL 4, 290-300 DC 4, 788-796 DC 3 M, 1230-1249 DC 5 M, 1341-1344 DL 3; `e2b_usage.py` 248-252 IC 4 M; `hf_sandbox_usage.py` 107-114 IC 8, 216-238 DL 3 M; `hyperbrowser_usage.py` 97-105 IC 8, 226-229 DC 4; `mcp_oauth_client.py` 1774-1782 DL 4, 1865-1866 IC 2, 1911-1912 NL 1; `modal_usage.py` 212-218 OA 5; `model_dispatch.py` 1112-1112 NL 1 M; `model_gateway.py` 1193-1207 DL 6, 1326-1333 DC 8; `operation_pricing.py` 95-98 DC 4; `pricing.py` 227-235 DL 4 M; `run_usage.py` 373-485 OA 4; `runta_usage.py` 228-233 DC 6; `service.py` 1495-1505 DL 8, 2253-2261 DL 5; `usage_tags.py` 24-24 OT 1
 
-### `backend/core/billing/tests` (1,928 lines)
+### `backend/core/billing/tests` (1,926 lines)
 
 - `test_artifact_budget.py:310-321` RT 11 L. test_a_byok_call_has_no_skynet_model_fee makes one BYOK call under a 1-cent cap and checks zero spend. Copy: `test_artifact_budget.py:350`.
 - `test_blaxel_usage.py:33-88` DL 40 L. The markup fixture, funded SQLite ledger fixture, _runtime and _operation helpers are repeated in the provider usage test files. Copy: `test_modal_usage.py:37`.
@@ -1005,51 +1006,53 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `test_vercel_usage.py:67-105` DL 33 L. _at_cost_markup, database and _runtime copied. Copy: `test_blaxel_usage.py:32`.
 - `test_wizard_preflight.py:594-614` RT 17 L. test_preflight_accepts_openai_custom_endpoint copies the accept-BYOK test body and differs only in api_base. Copy: `test_wizard_preflight.py:514`.
 - `test_wizard_preflight.py:617-643` RT 27 L. test_preflight_accepts_together_bare_slash_model repeats the accepted-provider test with one more Together model. Copy: `test_wizard_preflight.py:514`.
-- Small: `test_byok_routing_modes.py` 331-337 IC 7, 647-655 DL 7; `test_byok_upstreams.py` 109-111 TF 3; `test_byok_vault.py` 127-132 RT 6, 135-142 RT 8, 381-386 RT 6, 482-485 TF 4, 977-985 RT 8; `test_e2b_usage.py` 28-66 DL 5; `test_grant_test_credit.py` 435-444 RT 7; `test_hyperbrowser_usage.py` 32-74 DL 5; `test_local_customer_id.py` 132-135 TF 4, 179-185 RT 7; `test_mcp_broker.py` 225-229 RT 2 M, 392-397 DL 5, 414-418 TF 5, 488-493 DL 5, 913-918 DL 5, 967-972 DL 5, 1028-1033 DL 5; `test_mcp_oauth_client.py` 2404-2408 DL 4; `test_model_batch.py` 231-242 DL 9; `test_model_reconciliation.py` 451-461 DL 9, 498-506 RT 9; `test_mosaic_usage.py` 114-156 DL 5; `test_novita_usage.py` 29-71 DL 5; `test_openrouter_keys.py` 129-148 RT 8; `test_pricing.py` 213-218 RT 6, 239-240 TF 1; `test_prime_usage.py` 39-77 DL 5, 242-246 RT 5; `test_protected_dispatch.py` 740-756 DL 9; `test_protected_execution.py` 155-163 TF 9; `test_protected_execution_local.py` 200-205 RT 5; `test_provider_routing.py` 248-256 OA 6, 307-309 TF 3; `test_run_usage.py` 301-318 RT 8, 347-351 TF 5, 404-408 TF 5, 411-414 RT 4, 430-434 RT 5; `test_runloop_usage.py` 39-81 DL 5, 268-274 RT 7; `test_sail_usage.py` 61-99 DL 4; `test_sbx_usage.py` 49-87 DL 4; `test_service.py` 127-132 TF 6; `test_superserve_usage.py` 39-46 DL 7; `test_wizard_preflight.py` 364-376 DL 8, 487-495 OA 6
+- Small: `test_byok_routing_modes.py` 331-337 IC 7, 647-655 DL 7; `test_byok_upstreams.py` 109-111 TF 3; `test_byok_vault.py` 127-132 RT 6, 135-142 RT 8, 381-386 RT 6, 482-485 TF 4, 977-985 RT 8; `test_e2b_usage.py` 28-66 DL 5; `test_grant_test_credit.py` 435-444 RT 7; `test_hyperbrowser_usage.py` 32-74 DL 5; `test_local_customer_id.py` 132-135 TF 4, 179-185 RT 7; `test_mcp_broker.py` 225-229 RT 2 M, 392-397 DL 5, 414-418 TF 5, 488-493 DL 5, 913-918 DL 5, 967-972 DL 5, 1028-1033 DL 5; `test_mcp_oauth_client.py` 2404-2408 DL 4; `test_model_batch.py` 231-242 DL 9; `test_model_reconciliation.py` 451-461 DL 9, 498-506 RT 9; `test_mosaic_usage.py` 114-156 DL 5; `test_novita_usage.py` 29-71 DL 5; `test_openrouter_keys.py` 129-148 RT 8; `test_pricing.py` 213-218 RT 6; `test_prime_usage.py` 39-77 DL 5, 242-246 RT 5; `test_protected_dispatch.py` 740-756 DL 9; `test_protected_execution.py` 155-163 TF 9; `test_protected_execution_local.py` 200-205 RT 5; `test_provider_routing.py` 248-256 OA 5, 307-309 TF 3; `test_run_usage.py` 301-318 RT 8, 347-351 TF 5, 404-408 TF 5, 411-414 RT 4, 430-434 RT 5; `test_runloop_usage.py` 39-81 DL 5, 268-274 RT 7; `test_sail_usage.py` 61-99 DL 4; `test_sbx_usage.py` 49-87 DL 4; `test_service.py` 127-132 TF 6; `test_superserve_usage.py` 39-46 DL 7; `test_wizard_preflight.py` 364-376 DL 8, 487-495 OA 6
 
-### `backend/core/connectors` (360 lines)
+### `backend/core/connectors` (361 lines)
 
 - `base.py:93-103` DC 11 L. split_location splits a bucket location into container and path.
 - `github.py:596-613` DL 16 L. read_repo_file decodes bytes, flags NUL or invalid UTF-8, and builds the viewer dict inline. Copy: `gitlab.py:603`.
 - `github.py:696-710` DL 11 M. _repo_files fetches the recursive HEAD tree and filters blobs itself, also rebuilding the repository URL. Copy: `github.py:360`.
-- `github_create_repo.py:37-47` NW 10 L. _name_conflict only returns existing_repository(...) is not None.
+- `github_create_repo.py:37-47` NW 11 L. _name_conflict only returns existing_repository(...) is not None.
 - `github_create_repo.py:217-250` DL 30 L. The GitHub-only create_repository_with_files repeats check, create, push and CreatedRepository. Copy: `repo_hosts.py:189`.
-- `github_publish.py:242-260` DC 19 L. The effects branch of push_version re-invokes the function through StepEffects.once.
-- `github_publish.py:415-429` DC 15 L. The _effect_name helper builds effect keys.
-- `github_publish.py:538-553` DC 16 L. The effects branch of push_candidates repeats all arguments in a recursive call.
-- `github_publish.py:716-731` DC 16 L. The effects branch of open_pull_request round-trips through asdict and PublishedChange.
+- `github_publish.py:242-260` DC 19 M. The effects branch of push_version re-invokes the function through StepEffects.once.
+- `github_publish.py:415-429` DC 15 M. The _effect_name helper builds effect keys.
+- `github_publish.py:538-553` DC 16 M. The effects branch of push_candidates repeats all arguments in a recursive call.
+- `github_publish.py:716-731` DC 16 M. The effects branch of open_pull_request round-trips through asdict and PublishedChange.
 - `gitlab.py:445-456` NW 12 L. repository_tree only forwards secret.access_token to tree_entries.
 - `huggingface.py:59-338` DL 110 M. A second copy of the OAuth flow: TokenSet, _require_oauth, build_authorize_url, parse_state, _token_request, exchange_code, refresh_tokens and current_token. Copy: `oauth.py:91`.
 - `pruning.py:129-178` DC 50 L. _index and _build_index, the background folder index. Its state (_indexes, _building, INDEX_TTL_SECONDS), the call at lines 78-80 and docstring lines 11-14 go too.
 - `pruning.py:248-276` DC 29 M. _has_importable, the breadth-first folder walk, with the list_limit lookup and PROBE_LISTINGS_PER_FOLDER.
 - Small: `github.py` 68-89 DL 8, 596-613 DL 2; `pruning.py` 68-69 DC 2; `transport.py` 250-253 DL 3
 
-### `backend/core/connectors/tests` (114 lines)
+### `backend/core/connectors/tests` (115 lines)
 
 - `test_github_repo.py:58-68` DL 10 L. The _git fixture helper, with its _GIT identity flags, is copied across connector test files. Copy: `test_github_publish.py:45`.
 - `test_github_repo.py:315-326` RT 12 L. test_a_relative_submodule_cannot_climb_past_the_host calls _host_submodule with cases the table test already covers. Copy: `test_github_repo.py:252`.
 - `test_github_repo.py:706-806` RT 45 M. The GitLab submodule sign-in test repeats the GitHub test's setup, fake lookup, try/finally and assertions. Copy: `test_github_repo.py:583`.
 - `test_github_repo.py:1237-1254` DL 14 L. Inline recording_git wrapper that records each git environment. Copy: `test_github_publish.py:765`.
-- Small: `test_dataset_mcp.py` 334-341 RT 8; `test_env_file.py` 129-133 RT 5; `test_github_create_repo.py` 298-306 OA 7; `test_github_publish.py` 428-434 DL 6; `test_github_repo.py` 339-347 DL 7
+- Small: `test_dataset_mcp.py` 334-341 RT 8; `test_env_file.py` 129-133 RT 5; `test_github_create_repo.py` 298-306 OA 8; `test_github_publish.py` 428-434 DL 6; `test_github_repo.py` 339-347 DL 7
 
-### `backend/core/local` (216 lines)
+### `backend/core/local` (226 lines)
 
 - `cli_catalog.py:158-202` DC 44 M. cli_model_arg is used only by tests. current_cli_slug also has no production caller outside it.
 - `cli_login_folders.py:1019-1028` DL 10 L. `_shell_quote` implements POSIX single-quote escaping by hand.
 - `cli_login_folders.py:1238-1271` DC 34 L. delete_login_folder and its helper _delete_folder have no production caller.
-- `cli_quota.py:1144-1161` DC 18 L. quota_age() returns the age of a served quota.
+- `cli_quota.py:1144-1163` DC 20 L. quota_age() returns the age of a served quota.
 - `cli_token_usage.py:341-350` DL 10 L. _is_number() repeats the type check that _finite() already does. Copy: `cli_token_usage.py:198`.
 - `folder_tree.py:299-311` NW 12 L. _name_kept(name) only returns `not is_private_name(name)`.
 - `local_mcp.py:1558-1567` DC 10 L. LocalMcpManager.server_view has no production caller.
 - `shell_integration.py:156-165` DL 10 L. _quote reimplements shell single-quote escaping by hand. Copy: `shell_integration.py:141`.
-- Small: `claude_code.py` 68-74 NW 7; `cli_accounts.py` 612-616 DL 4; `cli_login_folders.py` 1348-1387 OA 5; `cli_models.py` 92-124 IC 2; `cli_quota.py` 1144-1163 DC 2; `cli_token_usage.py` 725-727 IC 1, 1828-1834 DL 6; `codex_cli.py` 17-23 NW 7; `git_access.py` 54-54 DC 1, 246-251 DL 5; `keychain.py` 52-52 DC 1, 276-285 DL 8; `local_mcp.py` 267-271 DC 2, 485-498 DL 5; `skills_sync.py` 221-223 NL 3, 347-353 NL 4; `vault_key.py` 62-85 OA 5
+- `skills_sync.py:211-224` NL 14 L. _same_folder accepts a list `[device, inode]` that an 'older version' saved for the folder.
+- Small: `claude_code.py` 68-76 NW 7; `cli_accounts.py` 612-616 DL 4; `cli_login_folders.py` 1348-1387 OA 5; `cli_models.py` 92-124 IC 1; `cli_token_usage.py` 725-727 IC 1, 1828-1834 DL 6; `codex_cli.py` 17-23 NW 7; `git_access.py` 54-54 DC 1, 246-251 DL 5; `keychain.py` 52-52 DC 1, 276-285 DL 8; `local_mcp.py` 268-271 DC 2, 485-498 DL 5; `skills_sync.py` 347-352 NL 4; `vault_key.py` 62-85 OA 5 M
 
-### `backend/core/local/chat_providers` (583 lines)
+### `backend/core/local/chat_providers` (589 lines)
 
-- `acp_registry.py:703-712` NW 10 L. `Catalog.installed_any_version` only returns `bool(self.installed_versions(agent))`.
+- `acp_registry.py:703-713` NW 11 L. `Catalog.installed_any_version` only returns `bool(self.installed_versions(agent))`.
 - `acp_registry.py:1028-1037` DL 10 L. `_record` is a copy of the helper in acp.py. Copy: `acp.py:222`.
 - `antigravity.py:610-620` NW 10 L. Method permission_question only forwards to the module function user_question, which has no other caller.
-- `claude.py:3339-3351` NW 10 L. _rate_limit only type-checks rate_limit_info and forwards to _limit_notice, which has no other caller.
+- `claude.py:3339-3352` NW 10 L. _rate_limit only type-checks rate_limit_info and forwards to _limit_notice, which has no other caller.
+- `codex.py:670-681` OA 11 L. _persistence returns ACCEPT_FOR_SESSION or None for one substring test, and only elicitation_response calls it.
 - `codex.py:1028-1098` DL 71 M. CodexChatSession copies _send, _request, _read_stdout, _read_stderr, plus _failure and _wait_exit at 2037-2055, from AcpChatSession. Copy: `acp.py:1558`.
 - `codex.py:2037-2055` DL 17 L. _failure and _wait_exit are identical to the copies in the other stdio adapters. Copy: `acp.py:2332`.
 - `fx.py:176-212` DL 28 L. _option and permission_outcome repeat acp._option_id, select_option and _outcome. Copy: `acp.py:413`.
@@ -1060,9 +1063,9 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `muse.py:1267-1285` DL 17 L. _failure and _wait_exit are copied verbatim from the Codex adapter. Copy: `codex.py:2037`.
 - `pi.py:1063-1086` OA 24 L. _is_list and _is_dict are documented functions that only call isinstance, used solely as the shape argument of _rpiv_decoded.
 - `pi.py:1385-1514` DL 42 M. PiChatSession copies _send (1385), _read_stdout (1488), _read_stderr (1508), _failure and _wait_exit (2371-2389). Copy: `acp.py:1558`.
-- Small: `acp.py` 1511-1511 OT 1; `acp_registry.py` 1132-1138 DC 5; `claude.py` 227-228 NL 1, 2677-2689 DL 5, 2692-2703 DL 8, 3878-3911 DL 8 M; `codex.py` 670-679 OA 9, 2281-2290 DL 8; `fx.py` 127-133 DL 7, 285-314 DL 2, 454-457 DL 3, 1036-1046 DL 8, 1369-1377 OA 8, 1530-1547 DL 9 M, 1532-1541 DL 8; `muse.py` 1267-1285 DL 2, 1386-1401 DL 8, 1386-1402 DL 1 M, 1389-1397 DL 8; `opencode.py` 691-701 DL 9, 1405-1406 NL 2, 1689-1698 DL 2, 1690-1698 DL 8; `pi.py` 1144-1164 DL 8, 1259-1264 OA 6, 2506-2515 DL 2, 2507-2515 DL 8; `provider_choices.py` 124-131 DL 7; `registry.py` 59-67 IC 5
+- Small: `acp.py` 1511-1511 OT 1; `acp_registry.py` 1132-1138 DC 6; `claude.py` 227-228 NL 1, 2677-2689 DL 5, 2692-2703 DL 8, 3878-3911 DL 8 M; `codex.py` 2281-2290 DL 8; `fx.py` 127-133 DL 7, 285-314 DL 2, 454-457 DL 3, 1036-1046 DL 8, 1369-1378 OA 8, 1530-1547 DL 9 M, 1532-1541 DL 8; `muse.py` 1267-1285 DL 2, 1386-1401 DL 8, 1386-1402 DL 1 M, 1389-1397 DL 8; `opencode.py` 691-701 DL 9, 1405-1406 NL 2, 1689-1698 DL 2, 1690-1698 DL 8; `pi.py` 1144-1164 DL 8, 1259-1264 OA 6, 2506-2515 DL 2, 2507-2515 DL 8; `provider_choices.py` 124-131 DL 7; `registry.py` 59-67 IC 7
 
-### `backend/core/local/tests` (758 lines)
+### `backend/core/local/tests` (760 lines)
 
 - `test_chat_provider_antigravity.py:175-196` RT 18 L. test_auto_asks_for_what_agys_own_review_passes_on repeats Auto-mode disposition cases of test_flavor_dispositions. Copy: `test_chat_provider_acp.py:1100`.
 - `test_chat_provider_claude.py:2022-2036` RT 14 L. test_fork_argv is the turns=0, fork=True case of test_rollback_and_fork_argv. Copy: `test_chat_provider_claude.py:1948`.
@@ -1096,13 +1099,13 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `test_server_icons.py:207-217` DC 11 L. Sync handle_request on the fake Transport, with the httpx.BaseTransport base.
 - `test_skills_sync.py:2450-2465` DL 15 L. A hand-written os.rename wrapper that fails for .git repeats the _at_rename helper of the same file. Copy: `test_skills_sync.py:2189`.
 - `test_skills_sync.py:2551-2569` DL 12 L. The handle wrapper that appends a file to the /files answer is a near copy of the one in the refused-path test. A third variant at line 1031 edits the /sync answer. Copy: `test_skills_sync.py:1783`.
-- Small: `test_antigravity_listing.py` 222-232 DL 4; `test_app_terminal.py` 111-118 RT 8; `test_background_contract.py` 777-784 DL 7; `test_chat_provider_acp.py` 313-317 DL 5, 672-677 DL 5, 1195-1199 TF 5, 1720-1726 DL 7; `test_chat_provider_claude.py` 519-539 DL 8; `test_chat_provider_codex.py` 848-870 DL 8, 862-870 DL 8; `test_chat_provider_fx.py` 721-743 DL 8, 735-743 DL 8; `test_chat_provider_muse.py` 930-952 DL 8; `test_chat_provider_pi.py` 1164-1172 DL 8; `test_cli_account_quota.py` 293-300 TF 8; `test_cli_accounts.py` 519-525 DL 6; `test_cli_catalog.py` 68-71 TF 4; `test_cli_commands.py` 336-343 RT 8; `test_cli_login_folders.py` 448-451 DL 3; `test_cli_quota.py` 371-376 RT 6; `test_hosted_link_postgres.py` 83-92 DL 7; `test_local_mcp.py` 1132-1134 CR 3; `test_provider_usage.py` 273-281 DC 9; `test_server_icons.py` 119-127 DC 9; `test_skills_sync.py` 650-652 DC 3, 2190-2211 OA 1
+- Small: `test_antigravity_listing.py` 222-232 DL 4; `test_app_terminal.py` 111-118 RT 8; `test_background_contract.py` 777-784 DL 7; `test_chat_provider_acp.py` 313-317 DL 5, 672-677 DL 5, 1195-1199 TF 5, 1720-1726 DL 7; `test_chat_provider_claude.py` 519-539 DL 8; `test_chat_provider_codex.py` 848-870 DL 8, 862-870 DL 8; `test_chat_provider_fx.py` 721-743 DL 8, 735-743 DL 8; `test_chat_provider_muse.py` 930-952 DL 8; `test_chat_provider_pi.py` 1164-1172 DL 8; `test_cli_account_quota.py` 293-300 TF 8; `test_cli_accounts.py` 519-525 DL 6; `test_cli_catalog.py` 68-71 TF 4; `test_cli_commands.py` 336-343 RT 8; `test_cli_login_folders.py` 448-451 DL 3; `test_cli_quota.py` 371-376 RT 6; `test_hosted_link_postgres.py` 83-92 DL 7; `test_local_mcp.py` 1132-1134 CR 3; `test_provider_usage.py` 273-281 DC 9; `test_server_icons.py` 119-127 DC 9; `test_skills_sync.py` 650-652 DC 3, 2189-2198 OA 3
 
 ### `backend/core/models` (96 lines)
 
 - `__init__.py:83-208` DC 24 L. Twelve re-exports have no user: BLACKBOX_OPTIMIZERS, OptimizerFamily, WORKFLOW_MODULE_NAME, WorkflowNodeTrace, WorkflowEdge, WorkflowField, WorkflowNodePosition and five Workflow*Node classes. Each has an import line and an __all__ line.
 - `constants.py:1-12` OA 11 L. A whole module with an eight-line docstring holds one constant, HEALTH_STATUS_OK = "ok". It belongs beside HealthResponse in infra.py.
-- `submissions.py:49-64` NL 16 L. A before-validator on WorkflowDryRunRequest maps the retired execution_runtime value 'worker' to 'vercel'.
+- `submissions.py:49-64` NL 16 M. A before-validator on WorkflowDryRunRequest maps the retired execution_runtime value 'worker' to 'vercel'.
 - `workflow.py:450-476` DL 27 L. _require_acyclic runs Kahn's algorithm and raises the same cycle error that workflow_topological_order raises. Copy: `workflow.py:408`.
 - Small: `analytics.py` 147-175 DC 7 M; `blackbox.py` 1035-1043 NL 6 M; `unified.py` 44-60 DC 4; `workflow.py` 25-25 DC 1
 
@@ -1153,9 +1156,9 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `test_service_registry.py:86-116` RT 31 L. Three tests: snapshot updates after registration, two registries do not share state, and the duplicate check is per instance.
 - Small: `test_resolvers.py` 142-146 RT 5, 168-176 RT 9, 287-293 RT 7
 
-### `backend/core/sandbox` (1,016 lines)
+### `backend/core/sandbox` (1,026 lines)
 
-- `errors.py:21-53` DC 12 L. Grading and GroupRule.grading are never read in production; only GROUP_RULES[group].retryable is used, by retry.py.
+- `errors.py:21-53` DC 22 L. Grading and GroupRule.grading are never read in production; only GROUP_RULES[group].retryable is used, by retry.py.
 - `hooks.py:1-114` DC 114 M. The box lifecycle hook system has no subscriber: production never adds a hook or passes hooks= to a pool.
 - `image_registry.py:126-258` OA 132 L. ImageRegistry Protocol repeats nine method signatures and docstrings for its single implementation, EcrRegistry.
 - `image_registry.py:539-549` NW 11 L. EcrRegistry.repository_uri only returns self._uri(owner), which has the same argument, result and docstring.
@@ -1170,7 +1173,7 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `trees.py:199-230` DL 28 L. _proc_gnusparse_00, _01 and _10 repeat the body and docstring of _proc_sparse. Copy: `trees.py:188`.
 - Small: `factory.py` 36-39 OT 2; `pool.py` 12-12 OT 1; `resources.py` 17-24 OA 8 M
 
-### `backend/core/sandbox/providers` (977 lines)
+### `backend/core/sandbox/providers` (980 lines)
 
 - `apple_container.py:155-186` DL 20 M. The env loader, exec wrapper, kill script and marker script are the same shell programs as in the Docker provider. Copy: `docker.py:133`.
 - `apple_container.py:205-240` DL 18 L. _CliResult (fields and error_line) and _kill repeat the Docker provider's versions. Copy: `docker.py:171`.
@@ -1182,7 +1185,7 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `apple_container.py:1014-1055` DL 18 M. The second half of exec (spawn, pump, deadline, stop, marker checks, result) matches Docker's line for line. Copy: `docker.py:635`.
 - `blaxel.py:697-722` DL 25 L. _wait_through_cancels is an exact copy. Copy: `modal.py:878`.
 - `docker.py:838-851` NW 13 L. DockerEnvironment.remove_idle_networks only forwards to the module function remove_idle_sandbox_networks.
-- `ec2.py:324-383` OA 12 L. ssh_port, use_public_ip, root_volume_type and root_device_name are constructor options that nothing sets, with matching docs, fields and a root-device branch.
+- `ec2.py:324-383` OA 13 L. ssh_port, use_public_ip, root_volume_type and root_device_name are constructor options that nothing sets, with matching docs, fields and a root-device branch.
 - `ec2.py:1577-1597` DL 20 L. _wait_through_cancels is an exact copy of the smol version: the Modal wait without the returned flag. Copy: `modal.py:878`.
 - `gke.py:618-636` DL 18 L. _wait_ready is an exact copy of the OpenShift poll loop. Copy: `openshift.py:509`.
 - `gke.py:668-680` DL 12 L. The pod status parse (terminal phase, waiting reasons, containers ready) is a line-for-line copy of openshift's _pod_ready. Copy: `openshift.py:547`.
@@ -1216,9 +1219,9 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `superserve.py:229-244` DL 14 L. _bounded is a copy; only the provider name in the log differs. Copy: `mosaic.py:235`.
 - `superserve.py:354-379` DL 25 L. _wait_through_cancels is an exact copy. Copy: `modal.py:878`.
 - `superserve.py:399-417` DL 17 L. _keep and _forget repeat the background-task registry with a done-callback logger. Copy: `hyperbrowser.py:810`.
-- Small: `apple_container.py` 232-240 DL 8, 484-519 DL 2; `blaxel.py` 177-181 DC 5; `daytona.py` 667-677 IC 8; `docker.py` 71-72 OT 2; `ec2.py` 1085-1086 DL 1, 1577-1597 DL 1; `hyperbrowser.py` 173-176 DC 4, 654-655 IC 2, 747-772 DL 1; `kernel.py` 231-267 DC 3; `local.py` 370-389 DL 2; `mosaic.py` 133-142 DL 9, 133-142 DL 1, 322-337 DL 1, 661-684 DL 2; `novita.py` 524-529 DL 5; `openshift.py` 149-157 DL 8, 268-282 DL 1, 339-374 DL 2; `prime.py` 133-142 DL 9, 133-142 DL 1; `runloop.py` 305-320 DL 2, 697-701 DL 4; `runta.py` 710-714 DL 4, 1011-1019 DL 7 M; `sbx.py` 492-507 DL 2, 1452-1456 DL 4; `singularity.py` 99-107 DL 8, 215-243 OA 7; `smol.py` 458-478 DL 1; `superserve.py` 354-379 DL 1; `vercel.py` 2716-2719 DL 3
+- Small: `apple_container.py` 232-240 DL 8, 484-519 DL 2; `blaxel.py` 177-181 DC 5; `daytona.py` 667-677 IC 8; `docker.py` 71-72 OT 2; `ec2.py` 1085-1086 DL 1, 1577-1597 DL 1; `hyperbrowser.py` 173-176 DC 4, 654-655 IC 2, 747-772 DL 1; `kernel.py` 231-267 DC 4; `local.py` 370-389 DL 2; `mosaic.py` 133-142 DL 9, 133-142 DL 1, 322-337 DL 1, 661-684 DL 2; `novita.py` 524-529 DL 5; `openshift.py` 149-157 DL 8, 268-282 DL 1, 339-374 DL 2; `prime.py` 133-142 DL 9, 133-142 DL 1; `runloop.py` 305-320 DL 2, 697-701 DL 4; `runta.py` 710-714 DL 4, 1011-1019 DL 7 M; `sbx.py` 492-507 DL 2, 1452-1456 DL 4; `singularity.py` 99-107 DL 8, 215-243 OA 8; `smol.py` 458-478 DL 1; `superserve.py` 354-379 DL 1; `vercel.py` 2716-2719 DL 3
 
-### `backend/core/sandbox/tests` (1,538 lines)
+### `backend/core/sandbox/tests` (1,539 lines)
 
 - `test_box_lease.py:1402-1419` RT 18 L. test_a_reaper_ends_with_no_idle_box_and_the_next_release_starts_a_new_one repeats proven behavior. Copy: `test_box_lease.py:981`.
 - `test_image_build.py:148-157` DC 10 L. FakeRegistry.pull_credentials is never called.
@@ -1232,11 +1235,11 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `test_pool.py:1579-1589` DL 11 L. Fourth copy of the always-failing flaky step. Copy: `test_pool.py:533`.
 - `test_provider_apple_container.py:660-670` DL 10 L. Inline short_run wrapper and late-run timing patches. Copy: `test_provider_apple_container.py:725`.
 - `test_provider_blaxel.py:1028-1062` DL 25 M. Funded SQLite ledger and BudgetRuntime builder written again. Copy: `test_metering.py:47`.
-- `test_provider_blaxel.py:1078-1089` OA 11 L. ledger fixture only wraps the _ledger context manager.
+- `test_provider_blaxel.py:1078-1089` OA 12 L. ledger fixture only wraps the _ledger context manager.
 - `test_provider_daytona.py:532-543` RT 11 L. test_cancel_during_create_still_deletes_the_box is the one-cancel version of the second-cancel test. Copy: `test_provider_daytona.py:583`.
 - `test_provider_daytona.py:1150-1173` DL 19 L. test_real_reservation_settles_a_box_that_was_never_confirmed builds the SQLite ledger inline and defines a `reserve` recorder closure. Copy: `test_provider_daytona.py:1275`.
 - `test_provider_e2b.py:660-671` RT 11 L. test_dispatch_does_not_back_off_after_a_refused_connection repeats the refused-connection retry scenario. Copy: `test_provider_e2b.py:613`.
-- `test_provider_e2b.py:1102-1123` OA 18 L. test_oversized_template wraps `UsageFactory.__call__` in a closure and rebinds it with `__get__` to set one error attribute. It also sets `FakeBox.size`.
+- `test_provider_e2b.py:1102-1123` OA 17 L. test_oversized_template wraps `UsageFactory.__call__` in a closure and rebinds it with `__get__` to set one error attribute. It also sets `FakeBox.size`.
 - `test_provider_e2b.py:1189-1212` DL 21 L. test_budget_refusal_stops_the_renew_loop defines the `refusing` factory and starts the box inline. Copy: `test_provider_e2b.py:1219`.
 - `test_provider_ec2.py:503-514` DL 10 M. The EC2 contract class overrides two contract tests only to replace `/tmp/contract` with a relative `contract` path. Copy: `test_provider_gke.py:396`.
 - `test_provider_ec2.py:1704-1718` RT 11 L. test_an_unknown_launch_that_stop_keeps_or_drops_is_logged replays the unknown-launch keep-then-expire scenario only to check two log lines. Copy: `test_provider_ec2.py:1434`.
@@ -1289,13 +1292,13 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `test_provider_vercel.py:4568-4586` DL 12 L. Nested gated copier in the one-waiter-cancel test, with its release and started events. Copy: `test_provider_vercel.py:4439`.
 - `test_snapshots.py:855-885` DL 16 L. _orphaned_env repeats the FailingBindUsage factory and the fake snapshot call. Copy: `test_snapshots.py:690`.
 - `test_trees.py:274-283` RT 10 L. test_a_git_path_part_in_any_letter_case_is_a_bad_archive repeats three .git archives of test_a_refused_archive_stores_no_blob. Copy: `test_trees.py:226`.
-- Small: `test_box_lease.py` 1174-1192 DL 8; `test_environment.py` 245-247 TF 3, 600-603 TF 4; `test_grants.py` 263-270 RT 8; `test_local_egress_proxy.py` 119-126 RT 8, 129-136 RT 8; `test_metering.py` 200-208 RT 8; `test_provider_apple_container.py` 384-388 TF 5, 521-522 TF 2, 684-692 DL 8, 1132-1142 DL 9; `test_provider_blaxel.py` 433-439 RT 7; `test_provider_docker.py` 559-567 RT 9; `test_provider_e2b.py` 218-226 NW 8, 1089-1096 RT 8; `test_provider_gke.py` 1082-1093 DL 9; `test_provider_hf_sandbox.py` 607-612 RT 4, 776-784 RT 9, 855-863 RT 7; `test_provider_kata.py` 427-432 RT 4, 435-440 TF 6; `test_provider_kernel.py` 595-601 RT 7, 1712-1719 DL 7; `test_provider_langsmith.py` 1127-1133 DL 6; `test_provider_modal.py` 1706-1715 DL 9; `test_provider_openshift.py` 215-222 TF 8, 354-367 DL 1; `test_provider_prime.py` 491-498 RT 8; `test_provider_runloop.py` 553-560 RT 8, 731-738 RT 7, 774-774 TF 1, 903-911 RT 8, 1216-1224 RT 9, 1300-1307 RT 8; `test_provider_sail.py` 711-720 RT 9, 2025-2043 DL 2; `test_provider_sbx.py` 539-546 RT 8; `test_provider_vercel.py` 1229-1237 RT 9, 1294-1301 RT 8, 3034-3036 TF 3; `test_retry.py` 290-294 RT 5, 313-315 TF 3; `test_services.py` 295-314 RT 5, 718-726 RT 9; `test_snapshots.py` 498-515 RT 4, 1368-1377 DL 5; `test_transfer.py` 239-248 RT 9 M; `test_trees.py` 122-130 RT 9, 440-446 RT 7
+- Small: `test_box_lease.py` 1174-1192 DL 8; `test_environment.py` 245-247 TF 3, 600-603 TF 4; `test_grants.py` 263-270 RT 8; `test_local_egress_proxy.py` 119-126 RT 8, 129-136 RT 8; `test_metering.py` 200-208 RT 8; `test_provider_apple_container.py` 384-388 TF 5, 521-522 TF 2, 684-692 DL 8, 1132-1142 DL 9; `test_provider_blaxel.py` 433-439 RT 7; `test_provider_docker.py` 559-567 RT 9; `test_provider_e2b.py` 218-226 NW 9, 1089-1096 RT 8; `test_provider_gke.py` 1082-1093 DL 9; `test_provider_hf_sandbox.py` 607-612 RT 4, 776-784 RT 9, 855-863 RT 7; `test_provider_kata.py` 427-432 RT 4, 435-440 TF 6; `test_provider_kernel.py` 595-601 RT 7, 1712-1719 DL 7; `test_provider_langsmith.py` 1127-1133 DL 6; `test_provider_modal.py` 1706-1715 DL 9; `test_provider_openshift.py` 215-222 TF 8, 354-367 DL 1; `test_provider_prime.py` 491-498 RT 8; `test_provider_runloop.py` 553-560 RT 8, 731-738 RT 7, 774-774 TF 1, 903-911 RT 8, 1216-1224 RT 9, 1300-1307 RT 8; `test_provider_sail.py` 711-720 RT 9, 2025-2043 DL 2; `test_provider_sbx.py` 539-546 RT 8; `test_provider_vercel.py` 1229-1237 RT 9, 1294-1301 RT 8, 3034-3036 TF 3; `test_retry.py` 290-294 RT 5, 313-315 TF 3; `test_services.py` 295-314 RT 5, 718-726 RT 9; `test_snapshots.py` 498-515 RT 4, 1368-1377 DL 5; `test_transfer.py` 239-248 RT 9 M; `test_trees.py` 122-130 RT 9, 440-446 RT 7
 
-### `backend/core/service_gateway` (119 lines)
+### `backend/core/service_gateway` (125 lines)
 
 - `dashboard.py:1059-1115` DL 22 L. _search_semantic repeats paging, by_id lookup, summary truncation and result dict assembly from the lexical search. Copy: `dashboard.py:1308`.
 - `dashboard.py:1363-1542` DL 85 M. _search_bm25 copies _search_lexical: scope, all filters, selected columns, paging, page query and result rows. Copy: `dashboard.py:1160`.
-- Small: `__init__.py` 3-7 DC 5; `language_models.py` 270-287 DC 2; `react_compat.py` 82-84 DL 2; `safe_exec.py` 111-121 DC 2, 216-221 DC 1
+- Small: `__init__.py` 3-7 DC 5; `language_models.py` 270-287 DC 2; `react_compat.py` 82-84 DL 2; `safe_exec.py` 111-121 DC 7, 216-221 DC 2
 
 ### `backend/core/service_gateway/agents` (466 lines)
 
@@ -1321,21 +1324,21 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 
 - Small: `planner.py` 150-154 DL 4; `profiler.py` 101-106 IC 5, 309-310 IC 2
 
-### `backend/core/service_gateway/embedding_pipeline` (79 lines)
+### `backend/core/service_gateway/embedding_pipeline` (80 lines)
 
-- `core.py:295-304` NL 10 L. The non-blackbox branch calls summarize_task for DSPy dataset payloads.
+- `core.py:295-304` NL 10 M. The non-blackbox branch calls summarize_task for DSPy dataset payloads.
 - `core.py:528-554` DC 27 L. backfill_missing_embeddings has no production caller. Only the package __init__ re-export and its own tests name it.
 - `summarizer.py:228-282` DL 35 L. summarize_blackbox_task repeats summarize_task line for line: same fallback, LM build, usage sink, truncation limits and except path. Copy: `summarizer.py:172`.
-- Small: `conversations.py` 240-244 IC 4; `core.py` 339-341 DC 3
+- Small: `conversations.py` 240-244 IC 5; `core.py` 339-341 DC 3
 
-### `backend/core/service_gateway/optimization` (5,939 lines)
+### `backend/core/service_gateway/optimization` (5,947 lines)
 
 - `blackbox/classification.py:66-84` DC 19 L. json_schema builds a structured-output schema that no production importer of this module uses.
 - `blackbox/exec_shim.py:259-268` NW 10 L. _tail only calls data.decode with errors='replace'; it cuts no tail.
-- `blackbox/gepa_engine.py:602-620` OA 12 L. _unless_unseen is a generic callable wrapper with a TypeVar, but it has one caller, with list_files and an empty path.
+- `blackbox/gepa_engine.py:602-620` OA 11 L. _unless_unseen is a generic callable wrapper with a TypeVar, but it has one caller, with list_files and an empty path.
 - `blackbox/harness.py:40-78` NL 28 L. Block of `X as X` re-exports that keeps old names alive after the split into harnesses/ modules, including many private Pi, Prime, Codex and OpenCode names.
 - `blackbox/harness_bridge.py:1395-1416` DC 22 L. guard_policy is a test-only wrapper that forwards to _hashed_policy(hidden_hashes(...)). Its fold_case=True option is also used only by tests.
-- `blackbox/harness_bridge.py:2690-2706` DC 17 L. install_shim, which writes the `claude` executable, is called only from tests.
+- `blackbox/harness_bridge.py:2690-2706` DC 17 M. install_shim, which writes the `claude` executable, is called only from tests.
 - `blackbox/harness_bridge.py:2709-2738` DC 30 M. install_exec_shim has one caller: the exec_commands branch of run_session (2428-2432). No production launch sets exec_commands.
 - `blackbox/harness_capture.py:1-906` DC 906 M. The whole module (HarnessCapture, snapshot_session, restore_session and helpers) has no production caller.
 - `blackbox/harnesses/antigravity_sdk.py:166-194` DL 27 L. _gateway_url copies the gateway URL validator, with its own _URL_FORBIDDEN constant. Copy: `blackbox/harnesses/terminus.py:270`.
@@ -1355,8 +1358,8 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `blackbox/native_engines.py:181-235` DL 21 L. A second fill_unscored with its own run_failed and RUN_FAILED_STATUS, for negative infinity instead of None. Copy: `blackbox/protocol.py:76`.
 - `blackbox/native_engines.py:198-235` DL 34 M. fill_unscored repeats protocol.fill_unscored with -inf in place of None. Its infos argument is never set in production. Copy: `blackbox/protocol.py:76`.
 - `blackbox/native_engines.py:283-318` IC 26 L. ProposerFailedError, raise_if_failed and the outcome fields is_error, killed, returncode and stderr_tail.
-- `blackbox/native_engines.py:378-389` DC 12 L. unwrap_text_candidate has no production caller; only a lambda in test_native_runtime.py:290 uses it.
-- `blackbox/native_engines.py:526-541` DC 16 L. gepa_named_scores has no production caller; only test_native_engines.py:163 calls it.
+- `blackbox/native_engines.py:378-389` DC 12 L. unwrap_text_candidate(), and its TEXT_CANDIDATE_KEY constant at line 180.
+- `blackbox/native_engines.py:526-541` DC 16 L. gepa_named_scores() shapes side info for GEPA.
 - `blackbox/native_engines.py:739-753` DC 15 L. AutoResearchEngine.process_result writes the candidate, metadata and notebook to an output directory.
 - `blackbox/native_engines.py:898-920` DC 23 L. The combine directive branch and the _partner frontier search.
 - `blackbox/native_engines.py:959-1023` DC 62 L. Base AutoResearchEngine._brief writes the eval.sh lab brief, including probes and frontier files.
@@ -1364,12 +1367,11 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `blackbox/native_engines.py:1159-1172` DC 14 L. Base AutoResearchEngine._round_prompt.
 - `blackbox/native_runtime.py:74-85` DC 12 M. NativeOptions.usage_by_model, usage_lock and the history property.
 - `blackbox/protocol.py:1075-1093` DC 19 L. EvalServer.charge() counts evaluations scored outside the scorer.
-- `blackbox/repo_constraints.py:25-69` NL 10 L. Re-exports of five private openascent names (_DEFAULT_EXPLOITS, _NAMED_SECTIONS, _ROLE_KEYS, _SECTIONS, _TARGET_KEYS) in the import and __all__.
 - `blackbox/repo_scorer.py:2348-2369` DL 10 L. _for_proposer() is a module function with one caller, the public method RepoScorer.for_proposer, which only forwards to it. Copy: `blackbox/repo_scorer.py:1203`.
 - `blackbox/repo_services.py:22-64` OA 28 L. RolePlan, record() and plan_role() exist only so plan_roles() can build a small dict.
-- `blackbox/repo_services.py:88-103` DC 16 L. repo_services.host_allowed() has no production caller.
-- `blackbox/repo_workspace.py:627-641` DC 15 L. _release_failed() has no production caller; it only wraps BoxSession(source, session).release_failed(what).
-- `blackbox/runner.py:1198-1225` OA 12 L. _takes_positional(fn, count) is a generic helper with one caller, accepts_case, which always passes 2.
+- `blackbox/repo_services.py:88-105` DC 18 L. repo_services.host_allowed() has no production caller.
+- `blackbox/repo_workspace.py:627-643` NW 17 L. _release_failed only calls BoxSession(source, session).release_failed(what), and only a test calls it.
+- `blackbox/runner.py:1198-1225` OA 13 L. _takes_positional(fn, count) is a generic helper with one caller, accepts_case, which always passes 2.
 - `blackbox/sandbox.py:59-153` NL 75 M. About 30 self-aliased re-exports of sandbox_runtime names, three lines each, many private (_private_root_lock, _RELAY_ENDPOINT_ENVS, _LOCAL_KILLED_EXIT_CODE).
 - `blackbox/sandbox.py:296-324` DC 29 M. sandbox_runtime_from_settings is used only by tests.
 - `blackbox/sandbox.py:325-343` NL 19 M. _ForwardingModule swaps the module's class so attribute writes here are copied to sandbox_runtime.
@@ -1379,11 +1381,12 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `blackbox/service.py:234-289` OA 45 M. JobSpec and job_spec_from_payload copy BlackboxRunRequest field by field so that a second 'unified (wizard v2)' request can share the plumbing.
 - `blackbox/service.py:317-348` NL 22 M. LOOP_ROUTES, loop_route and has_loop_route form a migration routing table built from BLACKBOX_REPO_ENGINES itself.
 - `blackbox/service.py:401-416` DC 16 L. _shinka_embedding builds an embeddings route stored in NativeOptions.shinka_embedding.
+- `blackbox/service.py:668-688` DC 12 L. _final_run probes the scorer for score_observed and carries an observation tuple through FinalRun.observations and _case_results.
 - `blackbox/shinka_bundle.py:56-99` DC 43 L. _OPEN_FORMAT, _DIFF_FORMAT and _FULL_FORMAT answer-format prompts.
 - `blackbox/shinka_bundle.py:168-254` DC 85 L. parse_response, _clean_path, apply_file_edit and _loose_find parse FILE/OPEN/SEARCH-REPLACE model answers.
-- `blackbox/shinka_bundle.py:309-324` DC 16 L. choose_patch_type picks diff, full or cross for a bundle mutation.
+- `blackbox/shinka_bundle.py:309-324` DC 16 M. choose_patch_type picks diff, full or cross for a bundle mutation.
 - `blackbox/shinka_bundle.py:595-731` DC 101 M. RepoBundle.apply, open_files and write_patch apply a model's text answer to a bundle (changes_text and materialize between them stay).
-- `blackbox/shinka_bundle.py:861-871` NW 10 L. _run_git only forwards to repo_tree._git with swapped arguments, and RepoBundle._git forwards again to _run_git.
+- `blackbox/shinka_bundle.py:861-871` NW 11 L. _run_git only forwards to repo_tree._git with swapped arguments, and RepoBundle._git forwards again to _run_git.
 - `blackbox/shinka_runner.py:313-336` DC 24 M. EvaluatorMailbox._ask_file polls rpc/&lt;id>.json reply files for the sandbox runtime.
 - `blackbox/shinka_runner.py:675-725` NL 20 L. build_config keeps non-stepped branches: key_env routes, embedding model, novelty key, and the diff/full/cross patch mix with _UPSTREAM_PATCH_TYPE_PROBS.
 - `blackbox/shinka_runner.py:780-948` DC 167 L. usage_kind, usage_header and UsageLedger (client tagging, sync/async/embedding wrappers, counters) exist only for the retired sandbox transport.
@@ -1391,7 +1394,7 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `blackbox/shinka_runner.py:1540-1566` DC 27 L. record_tool_calls and tool_calls_for, with their lock and dict, plus the LineageReporter editor parameter.
 - `blackbox/shinka_runner.py:2364-2386` DC 23 L. _archive_artifacts packs the run folder into native_artifacts.tar.gz.b64 only when not stepped.
 - `blackbox/tests/mocks.py:105-205` DC 90 L. FakeSandboxSession (script, produces, commands) and most of FakeSandboxRuntime are never exercised.
-- `blackbox/tests/mocks.py:215-280` OA 12 L. FakeGateway has cost and delay_seconds options, with their fields and branches in answer().
+- `blackbox/tests/mocks.py:215-280` OA 13 L. FakeGateway has cost and delay_seconds options, with their fields and branches in answer().
 - `blackbox/tests/test_auto.py:404-418` DL 14 L. CrashingEngine is defined a second time with the same run() that raises RuntimeError("engine crashed"). Copy: `blackbox/tests/test_auto.py:367`.
 - `blackbox/tests/test_best_of_n.py:621-689` DL 62 L. The engine, step_log, trees and owner fixtures are copied line for line from the engine-loop tests. Copy: `backend/core/worker/tests/test_engine_loop.py:81`.
 - `blackbox/tests/test_engines.py:627-642` DL 16 L. The nested crash() scorer raises for the text "broken" and otherwise returns the vowel score. Copy: `blackbox/tests/test_engines.py:250`.
@@ -1498,9 +1501,9 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `trajectory.py:128-139` IC 12 L. capture_proposal_prompts branches for a non-GEPA optimizer name and for a missing gepa proposer.
 - `unified/tests/test_metric_model.py:57-68` TF 12 L. Tests that docstrings hold 'Args:' and 'Returns:', and that a removed parameter name is absent from a signature.
 - `workflow.py:356-376` DC 21 L. WorkflowIntrospection result class, returned by validate_workflow (also lines 450-454).
-- Small: `blackbox/harness_bridge.py` 2690-2708 DC 2 M; `blackbox/harnesses/cline.py` 78-82 DL 5; `blackbox/harnesses/code_puppy.py` 177-193 DL 9; `blackbox/harnesses/codex.py` 89-93 DL 5; `blackbox/harnesses/eve.py` 437-456 DL 1; `blackbox/harnesses/fabric.py` 223-238 DL 8 M, 296-300 DL 5; `blackbox/harnesses/goose.py` 124-126 DL 3; `blackbox/harnesses/grok_build.py` 162-184 DL 3, 201-205 DL 5; `blackbox/harnesses/hermes.py` 253-257 DL 5; `blackbox/harnesses/kimi_code.py` 244-248 DL 5; `blackbox/harnesses/mini_swe_agent.py` 246-250 DL 5; `blackbox/harnesses/openhands.py` 238-242 DL 5; `blackbox/harnesses/openhands_sdk.py` 259-287 DL 2, 359-363 DL 5; `blackbox/harnesses/qwen_code.py` 209-213 DL 5; `blackbox/harnesses/swe_agent.py` 210-214 DL 5; `blackbox/native_engines.py` 118-149 DC 1, 378-391 DC 2, 526-543 DC 2; `blackbox/registry.py` 51-71 OA 7; `blackbox/repo_services.py` 112-145 OA 3; `blackbox/repo_workspace.py` 367-367 DC 1, 627-643 NW 2, 1012-1016 DC 5, 1022-1166 DC 4; `blackbox/rule_judge.py` 325-329 DC 5; `blackbox/runner.py` 195-196 DL 1, 1603-1610 DC 8, 2110-2112 NL 3 M; `blackbox/sandbox.py` 196-197 DL 2; `blackbox/sandbox_contract.py` 19-20 DC 2; `blackbox/sandbox_scorer.py` 71-76 DC 6, 178-180 DC 3; `blackbox/service.py` 668-688 DC 6; `blackbox/shinka_runner.py` 2469-2473 NL 4 M, 2559-2564 NL 6; `blackbox/tests/test_autoresearch.py` 1491-1503 DL 9; `blackbox/tests/test_best_of_n.py` 989-1000 DL 9; `blackbox/tests/test_engines.py` 138-162 DL 9, 445-457 DL 8, 1051-1059 DL 7; `blackbox/tests/test_gepa_engine.py` 95-99 DC 4; `blackbox/tests/test_harness_aider.py` 269-271 RT 3; `blackbox/tests/test_harness_antigravity_sdk.py` 284-286 TF 3, 444-449 RT 6, 471-473 RT 3; `blackbox/tests/test_harness_cline.py` 76-78 RT 3; `blackbox/tests/test_harness_code_puppy.py` 61-63 RT 3; `blackbox/tests/test_harness_codex.py` 285-290 RT 6; `blackbox/tests/test_harness_eve.py` 579-592 DL 9; `blackbox/tests/test_harness_fabric.py` 45-58 DL 9; `blackbox/tests/test_harness_goose.py` 72-74 RT 3; `blackbox/tests/test_harness_grok_build.py` 69-71 RT 3; `blackbox/tests/test_harness_hermes.py` 27-32 DC 6, 85-85 TF 1, 92-101 DL 9; `blackbox/tests/test_harness_kimi_code.py` 166-168 RT 3; `blackbox/tests/test_harness_mini_swe_agent.py` 90-92 RT 3; `blackbox/tests/test_harness_opencode.py` 72-74 RT 3; `blackbox/tests/test_harness_opencode_v2.py` 79-81 RT 3; `blackbox/tests/test_harness_openhands.py` 125-127 RT 3; `blackbox/tests/test_harness_openhands_sdk.py` 540-545 RT 6, 606-608 RT 3; `blackbox/tests/test_harness_qwen_code.py` 82-84 RT 3; `blackbox/tests/test_harness_swe_agent.py` 77-84 DL 5, 407-409 RT 3; `blackbox/tests/test_harness_terminus.py` 506-508 RT 3, 638-640 RT 3; `blackbox/tests/test_native_engines.py` 163-171 RT 4; `blackbox/tests/test_native_runtime.py` 268-275 RT 8; `blackbox/tests/test_protocol.py` 138-143 RT 6; `blackbox/tests/test_repo_gateway.py` 620-632 DL 8; `blackbox/tests/test_repo_scorer.py` 2830-2836 DL 7, 3594-3604 OA 2, 3683-3712 DL 8, 5145-5153 RT 8; `blackbox/tests/test_repo_workspace.py` 475-484 DL 9, 2080-2086 OT 5; `blackbox/tests/test_runner.py` 429-435 RT 7, 3271-3272 TF 2; `blackbox/tests/test_sandbox.py` 57-288 IC 9; `blackbox/tests/test_scorer.py` 133-137 TF 5; `blackbox/tests/test_shinka_evolve.py` 1301-1309 DL 7; `blackbox/tests/test_shinka_runner.py` 526-531 DL 5; `blackbox/tests/test_tree_sandbox.py` 1038-1206 OA 7; `blackbox/tests/test_workspace_scorer.py` 119-119 TF 1; `budget_stop.py` 1-5 NW 5; `data.py` 37-49 IC 7, 44-49 IC 6, 69-74 IC 5, 69-74 IC 1; `llm_error.py` 26-26 NL 1; `tests/test_cost_ceiling.py` 78-86 TF 9; `training_ground/run_react.py` 303-337 DC 4; `trajectory.py` 575-583 IC 4, 575-583 IC 3; `unified/metric_model.py` 90-91 DC 2, 316-318 IC 2; `unified/tests/test_metric_model.py` 424-428 RT 5; `workflow.py` 247-329 DC 5
+- Small: `blackbox/harness_bridge.py` 2690-2708 DC 2 M; `blackbox/harnesses/cline.py` 78-82 DL 5; `blackbox/harnesses/code_puppy.py` 177-193 DL 9; `blackbox/harnesses/codex.py` 89-93 DL 5; `blackbox/harnesses/eve.py` 437-456 DL 1; `blackbox/harnesses/fabric.py` 223-238 DL 8 M, 296-300 DL 5; `blackbox/harnesses/goose.py` 124-126 DL 3; `blackbox/harnesses/grok_build.py` 162-184 DL 3, 201-205 DL 5; `blackbox/harnesses/hermes.py` 253-257 DL 5; `blackbox/harnesses/kimi_code.py` 244-248 DL 5; `blackbox/harnesses/mini_swe_agent.py` 246-250 DL 5; `blackbox/harnesses/openhands.py` 238-242 DL 5; `blackbox/harnesses/openhands_sdk.py` 259-287 DL 2, 359-363 DL 5; `blackbox/harnesses/qwen_code.py` 209-213 DL 5; `blackbox/harnesses/swe_agent.py` 210-214 DL 5; `blackbox/native_engines.py` 118-149 DC 1, 378-391 DC 2, 526-543 DC 2; `blackbox/registry.py` 24-71 OA 8; `blackbox/repo_constraints.py` 25-69 NL 9; `blackbox/repo_services.py` 112-145 OA 5; `blackbox/repo_workspace.py` 367-367 DC 1, 1012-1016 DC 5, 1022-1166 DC 8; `blackbox/rule_judge.py` 325-329 DC 5; `blackbox/runner.py` 195-196 DL 1, 1603-1610 DC 8, 2110-2112 NL 3 M; `blackbox/sandbox.py` 196-197 DL 2; `blackbox/sandbox_contract.py` 19-20 DC 2; `blackbox/sandbox_scorer.py` 71-76 DC 6, 178-180 DC 3; `blackbox/shinka_runner.py` 2469-2473 NL 4 M, 2558-2563 NL 6; `blackbox/tests/test_autoresearch.py` 1491-1503 DL 9; `blackbox/tests/test_best_of_n.py` 989-1000 DL 9; `blackbox/tests/test_engines.py` 138-162 DL 9, 445-457 DL 8, 1051-1059 DL 7; `blackbox/tests/test_gepa_engine.py` 95-99 DC 5; `blackbox/tests/test_harness_aider.py` 269-271 RT 3; `blackbox/tests/test_harness_antigravity_sdk.py` 284-286 TF 3, 444-449 RT 6, 471-473 RT 3; `blackbox/tests/test_harness_cline.py` 76-78 RT 3; `blackbox/tests/test_harness_code_puppy.py` 61-63 RT 3; `blackbox/tests/test_harness_codex.py` 285-290 RT 6; `blackbox/tests/test_harness_eve.py` 579-592 DL 9; `blackbox/tests/test_harness_fabric.py` 45-58 DL 9; `blackbox/tests/test_harness_goose.py` 72-74 RT 3; `blackbox/tests/test_harness_grok_build.py` 69-71 RT 3; `blackbox/tests/test_harness_hermes.py` 27-32 DC 6, 85-85 TF 1, 92-101 DL 9; `blackbox/tests/test_harness_kimi_code.py` 166-168 RT 3; `blackbox/tests/test_harness_mini_swe_agent.py` 90-92 RT 3; `blackbox/tests/test_harness_opencode.py` 72-74 RT 3; `blackbox/tests/test_harness_opencode_v2.py` 79-81 RT 3; `blackbox/tests/test_harness_openhands.py` 125-127 RT 3; `blackbox/tests/test_harness_openhands_sdk.py` 540-545 RT 6, 606-608 RT 3; `blackbox/tests/test_harness_qwen_code.py` 82-84 RT 3; `blackbox/tests/test_harness_swe_agent.py` 77-84 DL 5, 407-409 RT 3; `blackbox/tests/test_harness_terminus.py` 506-508 RT 3, 638-640 RT 3; `blackbox/tests/test_native_engines.py` 163-171 RT 4; `blackbox/tests/test_native_runtime.py` 268-275 RT 8; `blackbox/tests/test_protocol.py` 138-143 RT 6; `blackbox/tests/test_repo_gateway.py` 620-632 DL 8; `blackbox/tests/test_repo_scorer.py` 2830-2836 DL 7, 3594-3604 OA 2, 3683-3712 DL 8, 5145-5153 RT 8; `blackbox/tests/test_repo_workspace.py` 475-484 DL 9, 2080-2086 OT 5; `blackbox/tests/test_runner.py` 429-435 RT 7; `blackbox/tests/test_sandbox.py` 57-288 IC 9; `blackbox/tests/test_scorer.py` 133-137 TF 5; `blackbox/tests/test_shinka_evolve.py` 1301-1309 DL 7; `blackbox/tests/test_shinka_runner.py` 526-531 DL 5; `blackbox/tests/test_tree_sandbox.py` 1038-1206 OA 7; `blackbox/tests/test_workspace_scorer.py` 119-119 TF 1; `budget_stop.py` 1-5 NW 5; `data.py` 37-49 IC 7, 44-49 IC 6, 69-74 IC 5, 69-74 IC 1; `llm_error.py` 26-26 NL 1; `training_ground/run_react.py` 303-337 DC 4; `trajectory.py` 575-583 IC 4, 575-583 IC 4; `unified/metric_model.py` 90-91 DC 2, 316-318 IC 2; `unified/tests/test_metric_model.py` 424-428 RT 5; `workflow.py` 247-329 DC 6
 
-### `backend/core/service_gateway/tests` (1,530 lines)
+### `backend/core/service_gateway/tests` (1,524 lines)
 
 - `test_attachment_sandbox.py:347-356` DL 10 L. _cents prices a box's live time. Copy: `chat_shell_box.py:492`.
 - `test_attachment_sandbox.py:1168-1187` RT 17 L. test_a_failed_download_shows_no_detail_from_github fakes a 404 and checks the 'GitHub did not send' note. Copy: `test_attachment_sandbox.py:1451`.
@@ -1574,13 +1577,14 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `test_workspace_tools.py:1393-1422` RT 20 L. Blank-draft write and blank-draft edit tests copy the repository-file guard test, with identical assertions. Copy: `test_workspace_tools.py:1376`.
 - `test_workspace_tools.py:1685-1711` DL 24 L. _Spec and _FakeSession, the fake MCP listing entry and session, are also defined in test_generalist_agent.py. Copy: `test_generalist_agent.py:5022`.
 - `test_workspace_tools.py:2720-2786` DL 16 L. Two tests each define the same fake_session context manager with a full docstring. A third copy is at line 1739. Copy: `test_workspace_tools.py:1739`.
-- Small: `test_attachment_sandbox.py` 879-888 DL 8; `test_background_commands.py` 809-811 DL 2; `test_chat_box_hold.py` 361-367 DL 7, 420-434 DL 6; `test_chat_box_image.py` 484-492 DL 4; `test_chat_environment_long_steps.py` 388-396 DL 8; `test_chat_network_request.py` 274-274 TF 1; `test_chat_traffic_reserve.py` 676-682 DL 7; `test_chat_workspace_runner.py` 670-673 DL 3; `test_cli_turn.py` 626-636 DL 9; `test_cli_turn_claude_resume.py` 237-238 NL 2, 344-350 DL 3; `test_cli_turn_features.py` 253-260 DL 8, 1127-1142 DL 8, 3110-3115 DL 5; `test_context_usage_event.py` 121-127 RT 7; `test_data.py` 232-238 RT 7; `test_dataset_profiler.py` 219-227 RT 9; `test_embedding_pipeline.py` 204-268 DL 8; `test_generalist_agent.py` 676-689 DL 9, 2757-2765 DL 9, 2784-2796 DL 8, 4966-4970 TF 5, 5290-5295 DL 4, 7339-7344 RT 6; `test_generalist_tool_coverage.py` 55-55 DC 1, 107-111 RT 5; `test_language_models.py` 262-268 RT 7, 395-401 RT 7, 544-552 RT 9; `test_local_egress_proxy.py` 745-759 DL 4; `test_mcp_connector_tools.py` 1341-1343 TF 3; `test_meta_prompt.py` 81-86 TF 6; `test_metered_lm.py` 96-101 RT 6; `test_pi_bridge.py` 376-385 OA 8; `test_pi_react.py` 1859-1867 RT 9; `test_pi_react_thinking_stream.py` 101-105 RT 5; `test_repo_browser.py` 372-378 RT 4; `test_safe_exec.py` 140-143 RT 4; `test_steering.py` 99-104 DL 5; `test_steering_review3.py` 205-207 NL 3; `test_subagent_runs.py` 84-92 DL 9; `test_timing.py` 27-35 RT 9; `test_workflow_program.py` 104-108 TF 5; `test_workspace_tools.py` 309-315 NL 7, 366-373 TF 8
+- Small: `test_attachment_sandbox.py` 879-888 DL 8; `test_background_commands.py` 809-811 DL 2; `test_chat_box_hold.py` 361-367 DL 7, 420-434 DL 6; `test_chat_box_image.py` 484-492 DL 4; `test_chat_environment_long_steps.py` 388-396 DL 8; `test_chat_network_request.py` 274-274 TF 1; `test_chat_traffic_reserve.py` 676-682 DL 7; `test_chat_workspace_runner.py` 670-673 DL 3; `test_cli_turn.py` 626-636 DL 9; `test_cli_turn_claude_resume.py` 237-238 NL 2, 344-350 DL 3; `test_cli_turn_features.py` 253-260 DL 8, 1127-1142 DL 8, 3110-3115 DL 5; `test_context_usage_event.py` 121-127 RT 7; `test_data.py` 232-238 RT 7; `test_dataset_profiler.py` 219-227 RT 9; `test_embedding_pipeline.py` 204-268 DL 8; `test_generalist_agent.py` 676-689 DL 9, 2757-2765 DL 9, 2784-2796 DL 8, 4966-4970 TF 5, 5290-5295 DL 4, 7339-7344 RT 6; `test_generalist_tool_coverage.py` 55-55 DC 1, 107-111 RT 5; `test_language_models.py` 262-268 RT 7, 395-401 RT 7, 544-552 RT 9; `test_local_egress_proxy.py` 745-759 DL 4; `test_mcp_connector_tools.py` 1341-1343 TF 3; `test_metered_lm.py` 96-101 RT 6; `test_pi_bridge.py` 376-385 OA 8; `test_pi_react.py` 1859-1867 RT 9; `test_pi_react_thinking_stream.py` 101-105 RT 5; `test_repo_browser.py` 372-378 RT 4; `test_safe_exec.py` 140-143 RT 4; `test_steering.py` 99-104 DL 5; `test_steering_review3.py` 205-207 NL 3; `test_subagent_runs.py` 84-92 DL 9; `test_timing.py` 27-35 RT 9; `test_workflow_program.py` 104-108 TF 5; `test_workspace_tools.py` 309-315 NL 7, 366-373 TF 8
 
-### `backend/core/storage` (318 lines)
+### `backend/core/storage` (319 lines)
 
 - `artifacts.py:1174-1199` DL 26 L. ArtifactLibraryStore._owned_entry is a second loader for library entries. Only rename (line 1538) calls it. Copy: `artifacts.py:1220`.
 - `artifacts.py:1961-1990` DL 13 L. _lock_user_jobs and _lock_user_library are the same function: a Postgres dialect check plus the same advisory lock SQL. Only the key prefix differs. Copy: `backend/core/api/routers/app_theme.py:92`.
 - `base.py:387-397` NL 11 M. JobStore.recover_pending_jobs exists only for the old in-memory queue path. Its docstring says that the claim queue does not need it.
+- `code_state.py:345-360` OA 10 L. CodeState._put is a general row writer with key and nullable data parameters. Its one caller, write_output, always passes key="" and bytes.
 - `dataset_library.py:121-134` OA 14 L. DatasetBlobStore Protocol has one implementation, PostgresDatasetBlobStore, and every production caller builds that class explicitly.
 - `dataset_library.py:223-236` DL 14 L. _column_count repeats the column_order-or-first-row rule of dataset_columns, and returns only the length. Copy: `dataset_library.py:319`.
 - `remote.py:1723-1737` DL 14 L. delete_job repeats the full delete_jobs transaction: row delete, pack marking, shard purge, commit and counter eviction. Copy: `remote.py:1821`.
@@ -1589,9 +1593,9 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `tree_purge.py:160-169` DL 10 L. _chunks and its CHUNK_SIZE of 200 are defined again. Copy: `tree_compactor.py:160`.
 - `usage.py:435-505` DC 71 M. compute_user_storage_items ranks top items across categories for GET /usage/storage/items.
 - `workspace_store.py:144-166` DC 23 M. WorkspaceStore.set_budget has no production caller.
-- Small: `agent_run_store.py` 19-25 DL 6; `artifacts.py` 2038-2047 DL 9; `artifacts_metrics.py` 57-66 DL 9; `checkpoint_store.py` 59-154 NL 4 M; `code_state.py` 345-360 OA 9; `dataset_library.py` 187-195 DC 9; `migrate.py` 91-98 DC 8; `preflights.py` 183-184 DC 1, 187-192 DL 2; `remote.py` 1568-1578 DL 9, 1770-1773 DC 4, 2163-2163 IC 1, 2323-2323 DL 1, 3041-3050 DL 6, 3241-3242 DL 2, 4412-4421 DL 5, 4650-4652 IC 3, 4705-4707 IC 3; `tree_purge.py` 880-888 DL 6
+- Small: `agent_run_store.py` 19-25 DL 6; `artifacts.py` 2038-2047 DL 9; `artifacts_metrics.py` 57-66 DL 9; `checkpoint_store.py` 59-154 NL 4 M; `dataset_library.py` 187-195 DC 9; `migrate.py` 91-98 DC 8; `preflights.py` 183-184 DC 1, 187-192 DL 2; `remote.py` 1568-1578 DL 9, 1770-1773 DC 4, 2163-2163 IC 1, 2323-2323 DL 1, 3041-3050 DL 6, 3241-3242 DL 2, 4412-4421 DL 5, 4650-4652 IC 3, 4705-4707 IC 3; `tree_purge.py` 880-888 DL 6
 
-### `backend/core/storage/tests` (1,859 lines)
+### `backend/core/storage/tests` (1,858 lines)
 
 - `conftest.py:1-371` DC 371 L. The storage FakeJobStore and its store fixture serve only test_jobstore_contract.py. Every other storage test module that uses a store fixture defines its own.
 - `test_add_account_skills_migration.py:58-115` DL 48 L. _load, the conn schema fixture and _shape are copies of the sibling migration test; only the schema prefix and table name differ. Copy: `test_add_account_skill_deletions_migration.py:47`.
@@ -1642,7 +1646,7 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `test_tree_compactor.py:2993-3024` RT 20 M. Shard copy of the test that a newer marked pack comes before a full window of older packs. Copy: `test_tree_compactor.py:1439`.
 - `test_tree_purge.py:1209-1223` RT 15 L. Test that a DeleteObjects Errors response raises TreePurgeError with the sorted failed keys. Copy: `test_tree_purge.py:1334`.
 - `test_usage.py:258-303` RT 46 L. Five storage-items tests that cover only compute_user_storage_items.
-- Small: `test_artifacts_store.py` 1418-1418 TF 1; `test_drop_grid_pair_schema_migration.py` 171-184 RT 7; `test_drop_tagging_tables_migration.py` 118-175 DL 8; `test_migrate.py` 391-396 DL 4; `test_remote_jobstore.py` 165-167 IC 3; `test_shard_map.py` 1229-1232 DL 3, 1489-1492 DL 3, 1629-1635 DL 4; `test_step_log_store.py` 315-317 DL 2, 658-665 OT 3, 1758-1764 NW 7, 2121-2130 DL 9, 2198-2201 TF 4; `test_storage_version.py` 118-122 TF 5; `test_tree_compactor.py` 308-311 DL 3, 2510-2519 DL 6; `test_tree_purge.py` 472-473 OT 2, 534-540 DL 7, 581-587 DL 7, 595-602 RT 8, 823-829 DL 7; `test_tree_store.py` 137-145 RT 9
+- Small: `test_artifacts_store.py` 1418-1418 TF 1; `test_drop_grid_pair_schema_migration.py` 171-184 RT 7; `test_drop_tagging_tables_migration.py` 118-175 DL 8; `test_migrate.py` 391-396 DL 4; `test_remote_jobstore.py` 164-167 IC 3; `test_shard_map.py` 1229-1232 DL 3, 1489-1492 DL 3, 1629-1635 DL 4; `test_step_log_store.py` 315-317 DL 2, 658-665 OT 3, 1758-1764 NW 6, 2121-2130 DL 9, 2198-2201 TF 4; `test_storage_version.py` 118-122 TF 5; `test_tree_compactor.py` 308-311 DL 3, 2510-2519 DL 6; `test_tree_purge.py` 472-473 OT 2, 534-540 DL 7, 581-587 DL 7, 595-602 RT 8, 823-829 DL 7; `test_tree_store.py` 137-145 RT 9
 
 ### `backend/core/tests` (64 lines)
 
@@ -1652,19 +1656,18 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `test_config_local_mode.py:251-261` NL 11 L. test_old_droid_bin_env_var_is_ignored checks that a removed setting stays removed.
 - Small: `test_config.py` 43-51 NL 9; `test_sharding.py` 107-107 TF 1
 
-### `backend/core/worker` (960 lines)
+### `backend/core/worker` (961 lines)
 
 - `actors.py:235-276` NW 40 M. Workspace.start_run repeats Run.__init__'s nine parameters and docs, and only forwards them, with one Decimal conversion.
 - `actors.py:477-499` DC 23 M. Run.end_generation, with the population, champion, generation and next_generation state, is called only from tests.
 - `actors.py:790-805` DC 16 L. Agent._check_fence has no caller anywhere in backend, tests included.
 - `checkpoint_compat.py:110-122` DC 13 L. runtime_identity builds python, dependencies and gepa_revision, but its only caller reads just source_sha256.
 - `continuous.py:290-306` NL 17 M. _OLD_SWITCHES and upgrade_switches map the pre-SKY-100 models switch on every read.
-- `continuous.py:499-512` OA 10 L. held_out_fingerprint only guards on is_repo_payload and calls _repo_held_out_fingerprint, which has no other caller.
+- `continuous.py:499-512` OA 12 L. held_out_fingerprint only guards on is_repo_payload and calls _repo_held_out_fingerprint, which has no other caller.
 - `continuous.py:554-564` NW 11 L. _incumbent only forwards to job_store.get_job(id, include_payload=True) and has one caller.
 - `continuous.py:622-640` OA 18 L. _cycle_payload copies the request, then forwards to _repo_cycle_payload, its only callee and that function's only caller.
 - `continuous.py:1070-1079` NW 10 L. _workflow ignores its payload argument and always returns _BLACKBOX_WORKFLOW.
 - `engine.py:479-502` NL 14 M. _get_next_job keeps a branch that runs a hinted id directly when the store has no claim_next_job, with a long docstring about it.
-- `engine.py:1181-1195` DC 10 L. job_data is rebuilt with four kept keys, and the comment says 'attempts' is read later.
 - `engine.py:2532-2558` OA 14 L. _persist_gepa_checkpoint only forwards to _persist_one_checkpoint with pair_index=-1.
 - `engine_loop.py:1512-1530` DL 13 L. _file_ids repeats the recursive walk of _files and differs only in yielding the object id. Copy: `engine_loop.py:1492`.
 - `engine_loop.py:1647-1664` DL 16 L. _refuse_hidden uses its own recursive generator _below to test each path under a folder for a hidden hash. Copy: `engine_loop.py:1347`.
@@ -1682,9 +1685,9 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `scoped_relay.py:714-921` DC 208 M. model_forwarder, with _mcp_name, _service_path_safe, _forward_mcp and _close_gateway_stream, which only it uses.
 - `vercel_dspy.py:44-60` DC 17 L. OUTCOME, FILE_PROPOSER, COMMAND_METRIC, DIRECTION and SCORE_DIRECTION image messages. The five gate calls at 334-338 and the matching imports go too.
 - `vercel_dspy.py:173-274` DC 102 L. Five per-feature image gates: _require_outcome_support, _require_file_proposer_support, _require_command_metric_support, _require_direction_support, _require_score_direction_support.
-- Small: `checkpoint_compat.py` 320-324 NL 5; `engine.py` 321-326 IC 5, 396-399 NL 4, 447-450 NL 3, 563-564 NL 2, 1062-1062 IC 1 M, 1110-1114 DL 4, 1346-1352 NL 4 M, 2690-2731 NL 9 M; `hardening_runner.py` 983-988 IC 6; `loop_host.py` 171-173 OA 3; `repo_gate.py` 178-184 IC 4; `repo_staging.py` 504-509 DL 3, 2115-2123 IC 9, 2928-2929 IC 2, 3050-3051 IC 2, 4498-4501 DL 3; `scoped_relay.py` 362-372 DL 8; `step_recovery.py` 61-81 IC 6; `vercel_dspy.py` 173-276 IC 2
+- Small: `checkpoint_compat.py` 320-324 NL 5; `engine.py` 321-326 IC 5, 396-399 NL 4, 447-450 NL 3 M, 563-564 NL 2, 1062-1062 IC 1 M, 1110-1114 DL 4, 1181-1195 DC 9, 1346-1352 NL 4 M, 2690-2731 NL 9 M; `hardening_runner.py` 983-988 IC 6; `loop_host.py` 171-173 OA 3; `repo_gate.py` 178-184 IC 4; `repo_staging.py` 504-509 DL 3, 2115-2123 IC 9, 2928-2929 IC 2, 3050-3051 IC 2, 4498-4501 DL 3; `scoped_relay.py` 362-372 DL 8; `step_recovery.py` 61-81 IC 6; `vercel_dspy.py` 173-276 IC 2
 
-### `backend/core/worker/tests` (2,058 lines)
+### `backend/core/worker/tests` (2,066 lines)
 
 - `test_actors.py:780-797` DL 17 L. A hand-written flaky settle that fails once and then runs the real call. Copy: `test_actors.py:143`.
 - `test_actors.py:898-921` DL 22 L. A hand-written mark_dispatched that commits once and then loses its reply. Copy: `test_actors.py:143`.
@@ -1740,7 +1743,7 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `test_repo_staging.py:437-449` DL 12 L. The test patches resolve_repo_secrets, github_token and fetch_snapshot, then calls stage_repository by hand. Copy: `test_repo_staging.py:444`.
 - `test_repo_staging.py:770-794` RT 25 L. test_a_headed_proposer_mcp_server_fails_the_setup_check and its _PROPOSER_HEADED_MCP fixture, which nothing else uses. Copy: `test_repo_staging.py:715`.
 - `test_repo_staging.py:2811-2987` DL 38 L. Three nested bind_mcp_relay fakes, each with a docstring and monkeypatched onto _Gateway, plus a _ConnectorGateway method Copy: `test_repo_staging.py:2895`.
-- `test_repo_staging.py:3643-3654` NL 12 L. _STALE_ILLEGAL_EDIT and test_an_old_judge_rejection_no_longer_blocks_publishing
+- `test_repo_staging.py:3643-3656` NL 14 L. _STALE_ILLEGAL_EDIT and test_an_old_judge_rejection_no_longer_blocks_publishing
 - `test_repo_staging.py:4924-4938` DL 12 L. Nested fake_open pull-request recorder in _publish_hardened Copy: `test_repo_staging.py:3864`.
 - `test_repo_staging.py:6289-6303` DL 12 L. Third nested fake_open pull-request recorder Copy: `test_repo_staging.py:4924`.
 - `test_repo_staging.py:6401-6570` DL 18 L. Stage, build result, add_run_record, finally cleanup block repeated in each record test Copy: `test_repo_staging.py:5882`.
@@ -1748,6 +1751,7 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `test_repo_staging.py:8112-8200` DL 15 L. open_box wrappers that change one session attribute only for the `:metric` check box are written twice, with a third variant at 8514. Copy: `test_repo_staging.py:8186`.
 - `test_repo_staging.py:8225-8384` DL 35 L. Three tests each define an open_box wrapper plus a nested run override that intercepts `ascent check` and delegates everything else. Copy: `test_repo_staging.py:8290`.
 - `test_repo_staging.py:9371-9437` DL 12 L. The Linux skip, _base_executable lookup and `-I -S -c` subprocess call for _PATH_SCRIPT are repeated in each path-script test. Copy: `test_repo_staging.py:10490`.
+- `test_repo_staging.py:10300-10309` TF 10 L. test_the_probe_reads_the_vendor_pam_and_sudo_folders asserts that source lines and constants contain given literals.
 - `test_sandbox_image_wire.py:39-58` CR 18 L. A twenty-line changelog of what each older image protocol did sits inside a test that only pins 44.
 - `test_sandbox_protocol.py:22-94` DC 73 L. REQUEST_SHAPES keeps shape hashes and change notes for protocols 4 to 43.
 - `test_scoped_relay.py:82-99` RT 18 L. test_the_evaluator_waits_for_the_repository_setup checks only model_forwarder's evaluator timeout.
@@ -1762,21 +1766,22 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `test_vercel_dspy.py:187-421` NL 235 L. Tests that call the dead gates directly with protocols 12 to 20, plus five 'current image runs' tests that assert a gate message is absent.
 - `test_vercel_dspy.py:844-866` DL 22 L. Local Runtime class that only returns the fake session. Copy: `test_vercel_dspy.py:170`.
 - `test_vercel_dspy.py:1022-1051` RT 14 L. Deadline tests for elapsed 181 and elapsed 180 have identical bodies and assertions.
+- `test_worker_state.py:275-284` TF 10 L. test_cancel_job_sets_event_for_processing_job has no assertion.
 - `test_worker_state.py:326-350` RT 25 L. queue_size parametrized over 1, 3, 5; active_jobs count; active_jobs decrement on mark done. Copy: `test_worker_state.py:77`.
 - `test_worker_state.py:353-388` TF 36 L. test_get_next_job_remove_and_add_are_atomic starts its observer only after _get_next_job returned.
 - `test_worker_state.py:391-425` RT 35 L. test_cancel_job_cannot_miss_job_being_dequeued and test_get_next_job_queue_state_is_consistent_throughout Copy: `test_worker_state.py:285`.
-- Small: `test_budget_probe.py` 176-180 DL 4; `test_engine_lifecycle.py` 442-448 RT 7, 476-483 RT 8; `test_engine_loop.py` 800-805 RT 5, 2124-2129 OA 4; `test_engine_process_job.py` 588-595 TF 8; `test_isolated_runner.py` 76-82 DL 6; `test_local_folder.py` 917-920 DL 3; `test_loop_host.py` 2748-2750 DL 3; `test_repo_gate.py` 443-450 RT 7, 631-640 RT 4, 1078-1090 RT 8; `test_repo_staging.py` 1686-1696 DL 9, 1934-1942 DL 8, 2151-2156 DL 5, 2757-2762 DL 5, 6260-6263 DL 4, 6649-6656 OA 4, 7817-7828 DL 9, 10300-10307 TF 8, 11298-11308 DL 9; `test_run_deadline_override.py` 170-172 NL 3, 187-191 RT 5; `test_sandbox_image_wire.py` 65-67 TF 3; `test_scoped_relay.py` 219-226 RT 8; `test_step_recovery.py` 1566-1570 DL 5, 2426-2431 DL 5; `test_subprocess_runner.py` 83-89 RT 7; `test_vercel_dspy.py` 566-574 DL 7; `test_worker_state.py` 244-251 RT 8, 275-282 TF 8, 293-300 RT 8
+- Small: `test_budget_probe.py` 176-180 DL 4; `test_engine_lifecycle.py` 442-448 RT 7, 476-483 RT 8; `test_engine_loop.py` 800-805 RT 5, 2124-2129 OA 6; `test_engine_process_job.py` 588-595 TF 8; `test_isolated_runner.py` 76-82 DL 6; `test_local_folder.py` 917-920 DL 3; `test_loop_host.py` 2748-2750 DL 3; `test_repo_gate.py` 443-450 RT 7, 631-640 RT 4, 1078-1090 RT 8; `test_repo_staging.py` 1686-1696 DL 9, 1934-1942 DL 8, 2151-2156 DL 5, 2757-2762 DL 5, 6260-6263 DL 4, 6649-6656 OA 4, 7817-7828 DL 9, 11298-11308 DL 9; `test_run_deadline_override.py` 170-172 NL 3, 187-191 RT 5; `test_sandbox_image_wire.py` 65-67 TF 3; `test_scoped_relay.py` 219-226 RT 8; `test_step_recovery.py` 1566-1570 DL 5, 2426-2431 DL 5; `test_subprocess_runner.py` 83-89 RT 7; `test_vercel_dspy.py` 566-574 DL 7; `test_worker_state.py` 244-251 RT 8, 293-300 RT 8
 
 ### `backend/load_tests/lib` (32 lines)
 
-- `db.py:77-94` DC 18 L. list_jobs_by_username
+- `db.py:77-96` DC 20 L. list_jobs_by_username
 - `metrics.py:95-106` DC 12 L. ScenarioMetrics.add_extra
-- Small: `db.py` 77-96 DC 2
 
-### `backend/load_tests/scenarios` (29 lines)
+### `backend/load_tests/scenarios` (31 lines)
 
 - `failure_injection.py:126-167` DL 14 L. _submit repeats the POST /run call, the transport-error handling, the 201 check and the optimization_id parse. Copy: `full_lifecycle.py:46`.
-- Small: `full_lifecycle.py` 200-206 DL 4; `mixed_realistic.py` 524-534 DL 3; `submission_burst.py` 204-211 OA 8
+- `submission_burst.py:204-213` OA 10 L. _iter_default_usernames is a one-use function that returns one generator expression, which its caller turns into a list.
+- Small: `full_lifecycle.py` 200-206 DL 4; `mixed_realistic.py` 524-534 DL 3
 
 ### `backend/scripts` (14 lines)
 
@@ -1787,7 +1792,7 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `locustfile.py:81-118` DC 38 L. Both locust write tasks post to /run with an old DSPy payload.
 - `mocks.py:12-58` OA 22 L. registry/app override parameters and two one-line MagicMock factories.
 
-### `backend/tests/unit` (592 lines)
+### `backend/tests/unit` (597 lines)
 
 - `test_config.py:84-177` TF 84 L. One test per Settings field repeats its default literal (threads, poll interval, dirs, host, port, pool).
 - `test_config.py:337-387` RT 51 L. One env-override test per field: port, CORS origins, admin usernames, max jobs, quota JSON.
@@ -1797,7 +1802,7 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `test_config.py:646-686` RT 27 L. Port and poll-interval coercion tests, plus the valid quota JSON test. Copy: `test_config.py:324`.
 - `test_config.py:881-907` NL 26 L. Tests that the RAILWAY_* names are ignored and that the fields default to empty.
 - `test_cost_controls.py:167-193` NL 27 L. _HistoricalSubscriberStore and its test check that admission never calls has_pro_plan.
-- `test_exceptions.py:70-88` TF 12 L. AppError tests for isinstance Exception, str(), and raise/catch.
+- `test_exceptions.py:70-88` TF 13 L. AppError tests for isinstance Exception, str(), and raise/catch.
 - `test_exceptions.py:90-161` RT 56 L. Individual ServiceError and ValidationError tests for status, code, message, details, subclass and raise/catch.
 - `test_load_test_capacity_gate.py:841-924` RT 34 L. The loop-start and replay-start failure tests for the chaos gate are almost the same code.
 - `test_load_test_capacity_gate.py:1933-2006` RT 30 L. The one-kill-kind-missing and no-lost-cut chaos gate tests share the same fake run, patches and config.
@@ -1805,7 +1810,7 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `test_load_test_capacity_gate.py:2232-2243` DL 11 L. _postgres_pass writes out a full shard report dict by hand. Copy: `test_load_test_capacity_gate.py:2758`.
 - `test_load_test_capacity_gate.py:2655-2678` DL 18 L. Nested fail and reset_then_fail_cleanup helpers are written again. Copy: `test_load_test_capacity_gate.py:2488`.
 - `test_main_importable.py:21-30` RT 10 L. Three smoke tests: import does not raise, run_server is callable, app is not None.
-- Small: `test_cost_controls.py` 96-103 IC 7, 159-166 IC 7; `test_main_importable.py` 71-77 RT 7; `test_provider_registry_parity.py` 45-47 TF 3; `test_rate_limit.py` 49-68 DC 8; `test_trajectory.py` 291-299 TF 9, 328-332 TF 5
+- Small: `test_cost_controls.py` 96-103 IC 8, 159-166 IC 8; `test_main_importable.py` 71-77 RT 7; `test_provider_registry_parity.py` 45-49 TF 5; `test_rate_limit.py` 49-68 DC 8; `test_trajectory.py` 291-299 TF 9, 328-332 TF 5
 
 ### `benchmarks/agent_bench/bench` (269 lines)
 
@@ -1822,22 +1827,22 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 
 - Small: `bundle-resources.mjs` 309-313 DL 4
 
-### `desktop/src/main` (72 lines)
+### `desktop/src/main` (70 lines)
 
 - `secrets.ts:73-89` DL 12 M. loadOrCreateSecrets writes a temp file, fsyncs, renames and fsyncs the folder by hand. writeStackSecrets repeats most of it at lines 130-139. Copy: `postgres.ts:299`.
 - `step-timing.ts:6-22` DL 14 L. TimelineStep and Timeline are declared again with the same fields, and STARTUP_STEPS is re-exported. Copy: `desktop/src/shared/timeline.ts:6`.
-- Small: `agent-browser.ts` 675-677 NW 3, 997-1000 NW 4; `agent-computer.ts` 240-255 DL 9; `app-url.ts` 24-26 DC 3, 25-56 DC 4, 54-56 DC 3; `container-runtime.ts` 45-52 DL 8; `folders.ts` 169-175 DL 4 M; `index.ts` 394-411 DL 2; `ports.ts` 27-36 DC 2; `supervisor.ts` 40-46 DC 4
+- Small: `agent-browser.ts` 675-677 NW 3, 997-1000 NW 4; `agent-computer.ts` 240-255 DL 9; `app-url.ts` 24-26 DC 3, 54-56 DC 3; `container-runtime.ts` 45-52 DL 8; `folders.ts` 169-175 DL 4 M; `index.ts` 394-411 DL 2; `ports.ts` 27-36 DC 2; `supervisor.ts` 40-46 DC 6
 
 ### `desktop/src/preload` (14 lines)
 
 - `index.ts:61-142` DL 14 L. The same subscribe and unsubscribe block (handler, ipcRenderer.on, return removeListener) is written for updates:status, updates:progress, browser:changed and computer:changed. Copy: `index.ts:17`.
 
-### `desktop/src/renderer` (61 lines)
+### `desktop/src/renderer` (60 lines)
 
 - `onboarding.css:884-910` DL 20 M. The wordmark svg, variant and letter rules repeat those in about.css. Copy: `about.css:91`.
 - `onboarding.css:1291-1301` DL 11 L. The keyframes vt-fade-out and vt-fade-in repeat tl-fade-out and tl-fade-in exactly. Copy: `onboarding.css:1240`.
 - `onboarding.ts:5-28` DL 14 L. The Kind union and the State shape repeat OnboardingKind, SignInPhase and OnboardingState from the main process. Copy: `desktop/src/main/supervisor.ts:14`.
-- Small: `onboarding.css` 331-333 DC 3, 428-431 DC 4; `onboarding.ts` 619-630 DL 3, 736-743 OA 1, 832-832 DC 1; `wordmark.ts` 91-117 DL 4
+- Small: `onboarding.css` 331-333 DC 3, 428-431 DC 4; `onboarding.ts` 619-630 DL 3, 832-832 DC 1; `wordmark.ts` 91-117 DL 4
 
 ### `desktop/test` (33 lines)
 
@@ -1852,16 +1857,16 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 
 - `sentry.edge.config.ts:3-26` DL 21 L. Edge and server Sentry configs are byte-identical except for one word in the first comment. Copy: `sentry.server.config.ts:3`.
 
-### `frontend/src/app` (256 lines)
+### `frontend/src/app` (260 lines)
 
-- `globals.css:56-74` DC 19 L. accordion-down and accordion-up keyframes in their own @theme inline block.
+- `globals.css:56-75` DC 20 L. accordion-down and accordion-up keyframes in their own @theme inline block.
 - `globals.css:76-123` DC 48 L. Keyframes cascadeDown, cascadeDownHyper and cascadeRightHyper.
 - `globals.css:125-175` DC 51 L. Nine @custom-variant blocks: data-open, data-closed, data-checked, data-unchecked, data-selected, data-disabled, data-active, data-horizontal, data-vertical.
-- `globals.css:817-827` DC 11 L. .scrollbar-thin webkit scrollbar variant.
-- `globals.css:1302-1311` DC 10 L. Keyframes cardEntrance.
+- `globals.css:817-828` DC 12 L. .scrollbar-thin webkit scrollbar variant.
+- `globals.css:1302-1312` DC 11 L. Keyframes cardEntrance.
 - `globals.css:1479-1514` DC 36 L. "3D PERSPECTIVE EFFECTS" section: .card-3d, .parallax-container, .parallax-slow, .parallax-fast.
 - `globals.css:1756-1812` DC 57 L. .table-stack responsive card reflow for tables, with its comment.
-- Small: `globals.css` 732-747 DL 9, 1026-1029 DC 4, 1546-1549 DC 4, 1660-1664 CR 5; `layout.tsx` 133-135 DL 2
+- Small: `globals.css` 732-747 DL 9, 1026-1030 DC 5, 1546-1549 DC 4, 1660-1664 CR 5; `layout.tsx` 133-135 DL 2
 
 ### `frontend/src/app/api` (1 lines)
 
@@ -1894,10 +1899,10 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `[callbackId]/client.json/route.test.ts:13-29` DL 11 L. Self-spawning jiti block copied across route tests. Copy: `client.json/route.test.ts:14`.
 - Small: `web/client.json/route.ts` 13-28 DL 6 M
 
-### `frontend/src/features/agent-panel` (2,723 lines)
+### `frontend/src/features/agent-panel` (2,727 lines)
 
 - `components/Carousel.tsx:20-241` OA 65 L. Seven optional props (title, bodyClassName, dotTone, jumpIndices, followJumps, framed, className) and their long docs; fluid is a flag every caller turns on.
-- `components/Carousel.tsx:147-241` DC 18 L. Render branches for title, framed padding, non-fluid fixed height and coloured dot tones.
+- `components/Carousel.tsx:147-242` DC 25 L. Render branches for title, framed padding, non-fluid fixed height and coloured dot tones.
 - `components/ChatHeader.tsx:249-284` DL 18 L. TitleField repeats RenameField: draft state, ended ref, focus and select effect, Enter/Escape/blur handling, max length and label. Copy: `components/ConversationDrawer.tsx:379`.
 - `components/HooksCard.tsx:35-102` DL 18 L. Focus move and restore effect, Escape handler, motion.section shell and title row with a close button. Copy: `components/HotkeysCard.tsx:39`.
 - `components/HotkeysCard.tsx:39-77` DL 18 L. Third copy of the slash-card focus effect, with the same animated section and header as HooksCard. Copy: `components/SessionStatsCard.tsx:48`.
@@ -1988,9 +1993,9 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `lib/tool-meta.ts:120-568` DC 76 L. Every TOOL_META entry carries a `description` thunk (often 2-4 lines), resolved by resolveMeta into ToolMeta.description.
 - `lib/tool-results.test.ts:324-334` TF 11 L. Two tests (300-310 and 324-334) prove that retired error keys in a stored workspace save show no error card.
 - `lib/tool-results.test.ts:748-757` RT 10 L. Test 'open_repo's reasons arrive as errors' loops repoTree/numberedFile over {error: reason} strings. Copy: `lib/tool-results.test.ts:690`.
-- Small: `components/ApprovalShell.tsx` 14-54 OA 8; `components/Carousel.tsx` 121-128 DC 8; `components/ChatContextUsage.tsx` 90-96 DL 6; `components/ComputerUse.tsx` 98-130 DC 5; `components/ConversationDrawer.tsx` 532-540 DC 9; `components/DatasetUploadCard.tsx` 37-38 NW 2; `components/EntryRow.tsx` 140-150 DC 2; `components/GeneralistPanel.tsx` 418-429 IC 1, 433-454 DC 6, 1086-1090 NL 5, 2712-2739 DL 5; `components/MinimizedPill.tsx` 7-59 DC 6; `components/NativeToolBody.tsx` 183-189 DL 7; `components/PresenceStrip.tsx` 7-27 DC 2; `components/ProposedPlanCard.tsx` 31-38 DL 7; `components/SearchResultsCard.tsx` 137-144 DL 7; `components/SubmitSummaryCard.tsx` 30-39 NL 4; `components/ToolCallRow.tsx` 509-531 DL 8; `components/TurnCheckCard.tsx` 69-76 DL 8; `components/WizardWriteCard.tsx` 73-75 DL 3; `components/approval-choices.client.test.tsx` 459-459 TF 1, 567-572 RT 6; `components/cli-turn-parts.client.test.tsx` 75-84 DL 9; `components/code-run-row.client.test.tsx` 67-76 DL 9; `components/result-card-atoms.tsx` 21-24 OT 2, 71-74 NW 4; `components/schedules.client.test.tsx` 573-576 RT 4; `components/setup-card.client.test.tsx` 15-49 DL 4; `components/todo-progress-panel.client.test.tsx` 14-46 DL 4; `components/tool-renderers.tsx` 326-333 NL 6, 409-421 IC 8, 481-488 NL 4, 519-522 IC 3; `components/tool-result-cards.test.tsx` 286-296 DL 6; `components/workspace-changes-card.client.test.tsx` 239-247 DL 7; `hooks/use-chat-media.tsx` 503-527 DL 8; `hooks/use-conversation-store.ts` 472-473 NW 2; `hooks/use-generalist-agent.test.ts` 2138-2165 DL 7, 4018-4027 RT 9; `hooks/use-generalist-agent.ts` 331-334 DC 4, 1131-1137 NW 7, 1983-1987 DL 3, 2295-2302 OT 4, 2646-2654 OT 6; `hooks/use-wizard-state.tsx` 27-32 DC 6; `index.ts` 2-25 DC 4; `lib/approval-events.test.ts` 80-83 TF 3; `lib/ask-user.ts` 38-39 DC 2; `lib/background-end.ts` 53-61 DL 3; `lib/chat-media.ts` 116-127 DL 8; `lib/conversation-api.ts` 331-337 DL 4, 405-426 DL 6; `lib/edit-turn.ts` 51-53 IC 2; `lib/feature-flag.ts` 1-2 NW 2; `lib/model-changes.test.ts` 43-45 RT 3; `lib/screen-agent.ts` 137-139 DL 2; `lib/settings-actions.ts` 34-44 DL 9; `lib/stored-model-tags.ts` 31-34 DL 3; `lib/stream-events.test.ts` 136-139 RT 4, 198-203 RT 6; `lib/stream-events.ts` 362-365 DC 4; `lib/stream.test.ts` 298-324 DL 7; `lib/subagent-calls.ts` 4-6 NL 3; `lib/tool-meta.test.ts` 79-91 RT 9; `lib/tool-meta.ts` 555-560 CR 3, 605-626 DL 3, 729-740 DC 3; `lib/turn-edits.ts` 28-30 DL 3; `lib/types.ts` 79-82 NL 4; `lib/wallet-view.test.ts` 7-35 TF 4
+- Small: `components/ApprovalShell.tsx` 14-54 OA 8; `components/Carousel.tsx` 121-129 DC 9; `components/ChatContextUsage.tsx` 90-96 DL 6; `components/ComputerUse.tsx` 96-210 DC 7; `components/ConversationDrawer.tsx` 532-540 DC 9 M; `components/DatasetUploadCard.tsx` 37-38 NW 2; `components/EntryRow.tsx` 140-150 DC 2; `components/GeneralistPanel.tsx` 418-429 IC 1, 433-454 DC 6, 1086-1090 NL 5, 2712-2739 DL 5; `components/MinimizedPill.tsx` 5-59 DC 8; `components/NativeToolBody.tsx` 183-189 DL 7; `components/PresenceStrip.tsx` 7-27 DC 2; `components/ProposedPlanCard.tsx` 31-38 DL 7; `components/SearchResultsCard.tsx` 137-144 DL 7; `components/SubmitSummaryCard.tsx` 30-39 NL 3; `components/ToolCallRow.tsx` 509-531 DL 8; `components/TurnCheckCard.tsx` 69-76 DL 8; `components/WizardWriteCard.tsx` 73-75 DL 3; `components/approval-choices.client.test.tsx` 459-459 TF 1, 567-572 RT 6; `components/cli-turn-parts.client.test.tsx` 75-84 DL 9; `components/code-run-row.client.test.tsx` 67-76 DL 9; `components/result-card-atoms.tsx` 21-24 OT 2, 71-75 NW 5; `components/schedules.client.test.tsx` 573-576 RT 4; `components/setup-card.client.test.tsx` 15-49 DL 4; `components/todo-progress-panel.client.test.tsx` 14-46 DL 4; `components/tool-renderers.tsx` 326-333 NL 6, 480-488 NL 5, 519-522 IC 3; `components/tool-result-cards.test.tsx` 286-296 DL 6; `components/workspace-changes-card.client.test.tsx` 239-247 DL 7; `hooks/use-chat-media.tsx` 503-527 DL 8; `hooks/use-conversation-store.ts` 472-473 NW 2; `hooks/use-generalist-agent.test.ts` 2138-2165 DL 7, 4018-4027 RT 9; `hooks/use-generalist-agent.ts` 331-334 DC 4, 1131-1137 NW 7, 1983-1987 DL 3, 2295-2302 OT 4, 2646-2654 OT 6; `hooks/use-wizard-state.tsx` 27-32 DC 6; `index.ts` 2-25 DC 4; `lib/approval-events.test.ts` 80-83 TF 3; `lib/ask-user.ts` 38-39 DC 2; `lib/background-end.ts` 53-61 DL 3; `lib/chat-media.ts` 116-127 DL 8; `lib/conversation-api.ts` 331-337 DL 4, 405-426 DL 6; `lib/edit-turn.ts` 51-53 IC 2; `lib/feature-flag.ts` 1-2 NW 2; `lib/model-changes.test.ts` 43-45 RT 3; `lib/screen-agent.ts` 137-139 DL 2; `lib/settings-actions.ts` 34-44 DL 9; `lib/stored-model-tags.ts` 31-34 DL 3; `lib/stream-events.test.ts` 136-139 RT 4, 198-203 RT 6; `lib/stream-events.ts` 362-365 DC 4; `lib/stream.test.ts` 298-324 DL 7; `lib/subagent-calls.ts` 4-6 NL 2; `lib/tool-meta.test.ts` 79-91 RT 9; `lib/tool-meta.ts` 555-560 CR 3, 605-626 DL 3, 729-740 DC 3; `lib/turn-edits.ts` 28-30 DL 3; `lib/types.ts` 79-82 NL 4; `lib/wallet-view.test.ts` 7-35 TF 4
 
-### `frontend/src/features/artifacts` (568 lines)
+### `frontend/src/features/artifacts` (570 lines)
 
 - `components/JobsTab.tsx:483-500` DL 15 L. useNow(ticking) is a private one-second clock hook; the subagents tab has its own useNow(running). Copy: `tabs/subagents-tab.tsx:271`.
 - `components/artifact-pane.render.test.ts:6-26` DL 16 L. The jiti spawn wrapper is copied in full; only the test file name differs. The same jiti spawn path appears in about 150 test files. Copy: `components/jobs-tab.render.test.ts:7`.
@@ -2003,7 +2008,7 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `components/jobs-tab.client.test.tsx:24-68` DL 25 M. The jsdom global setup (window, observers, matchMedia stub, ResizeObserver stub, animation frame) repeats the setup of the artifact pane test. Copy: `components/artifact-pane.test.tsx:16`.
 - `components/library-and-share.render.test.ts:1-26` DL 18 L. Boilerplate file that spawns jiti to run one .tsx test. Copy: `kit/schema.test.ts:138`.
 - `hooks/use-artifact-jobs.ts:84-114` OA 12 L. taskItems merges jobs and runs into one list, and filterTasks then splits them by kind again.
-- `hooks/use-artifact-jobs.ts:101-114` OA 14 L. filterTasks splits a list that JobsTab has just mixed with taskItems(jobs, runs).
+- `hooks/use-artifact-jobs.ts:101-114` OA 13 L. filterTasks splits a list that JobsTab has just mixed with taskItems(jobs, runs).
 - `kit/ComponentView.tsx:124-146` DL 18 L. askForDataset repeats the ArtifactFrame function: the same owner filter, question, choices and bind call. The only difference is an onBound callback. Copy: `components/ArtifactFrame.tsx:60`.
 - `kit/ComponentView.tsx:623-665` DL 12 L. The failed-rows and gone-rows notices write out the same alert markup that RowNotice already draws. Copy: `kit/ComponentView.tsx:699`.
 - `kit/LabelControls.tsx:305-331` DL 12 L. Two identical Button blocks for Dismiss and Retry in the save-error branch. Copy: `kit/LabelControls.tsx:319`.
@@ -2012,18 +2017,18 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `lib/bridge-host.ts:453-466` DL 13 L. paramsOf, cents and estimateOf are written again, with the same code, in ComponentView.tsx. Copy: `kit/ComponentView.tsx:148`.
 - `tabs/browser-tab.render.test.ts:1-26` DL 19 L. Boilerplate that spawns jiti for one client test file. Only the test name and the path differ. Copy: `tabs/subagents-tab.render.test.ts:1`.
 - `tabs/registry.ts:18-45` DL 13 L. The TabKind union and the TAB_KINDS array list the same twelve strings by hand. Copy: `tabs/registry.ts:32`.
-- `tabs/registry.ts:379-394` OA 15 L. selectTab builds a new state, but its one caller only reads whether the selection was accepted.
+- `tabs/registry.ts:379-394` OA 16 L. selectTab builds a new state, but its one caller only reads whether the selection was accepted.
 - `tabs/subagents-tab.client.test.tsx:19-76` DL 42 M. The jsdom harness (CSS hook, timers, globals, observer stubs, matchMedia, navigator) is copied into each client test. Copy: `tabs/browser-tab.client.test.tsx:19`.
 - `tabs/subagents-tab.client.test.tsx:27-76` DL 16 M. Timer redirect to the mock clock, matchMedia stub and globals repeat. Differences: IntersectionObserver, cancelAnimationFrame and navigator here; jobs-tab installs fetch in the block. Copy: `components/jobs-tab.client.test.tsx:24`.
 - `tabs/subagents-tab.render.test.ts:1-26` DL 19 L. The same jiti spawn boilerplate, copied for the subagents client test. Copy: `frontend/src/shared/ui/xterm-view.render.test.ts:11`.
 - `tabs/terminal-tab.render.test.ts:1-26` DL 18 L. Same copied jiti spawnSync runner, already drifted: it adds a timeout and omits the NODE_TEST_CONTEXT reset. Copy: `frontend/src/features/billing/components/embedded-checkout.render.test.ts:1`.
-- Small: `components/ArtifactFrame.tsx` 34-38 DL 4, 382-388 DL 4; `components/HardeningVerdictBar.tsx` 126-126 DC 1; `components/JobsTab.tsx` 384-416 IC 5 M; `components/LibraryList.tsx` 23-25 NW 3; `components/PaneHost.tsx` 112-120 DL 7, 313-320 DL 6, 760-798 DL 4 M; `components/artifact-pane.test.tsx` 1049-1092 OT 2; `hooks/use-artifact-jobs.ts` 38-41 NW 4; `hooks/use-artifacts.ts` 490-549 OA 6; `kit/component-view.test.tsx` 1533-1541 RT 9; `lib/bridge-host.test.ts` 1328-1332 RT 5; `lib/bridge-host.ts` 144-154 DL 7, 385-389 DL 3; `lib/bridge-protocol.ts` 449-459 OA 6; `tabs/browser-state.ts` 114-120 NW 7; `tabs/browser-tab.client.test.tsx` 289-296 DL 7; `tabs/browser-tab.tsx` 467-474 OA 2; `tabs/subagents-tab.tsx` 40-44 NW 4, 133-163 DL 6, 233-236 DL 2, 482-491 DL 8
+- Small: `components/ArtifactFrame.tsx` 34-38 DL 4, 382-388 DL 4; `components/HardeningVerdictBar.tsx` 126-126 DC 1; `components/JobsTab.tsx` 384-416 IC 5 M; `components/LibraryList.tsx` 23-25 NW 3; `components/PaneHost.tsx` 112-120 DL 7, 313-320 DL 6, 760-798 DL 4 M; `components/artifact-pane.test.tsx` 1049-1092 OT 2; `hooks/use-artifact-jobs.ts` 38-41 NW 4; `hooks/use-artifacts.ts` 490-549 OA 6; `kit/component-view.test.tsx` 1533-1541 RT 9; `lib/bridge-host.test.ts` 1328-1332 RT 5; `lib/bridge-host.ts` 144-154 DL 7, 385-389 DL 3; `lib/bridge-protocol.ts` 442-459 OA 6; `tabs/browser-state.ts` 114-120 NW 7; `tabs/browser-tab.client.test.tsx` 289-296 DL 7; `tabs/browser-tab.tsx` 467-474 OA 4; `tabs/subagents-tab.tsx` 40-44 NW 4, 133-163 DL 6, 233-236 DL 2, 482-491 DL 8
 
 ### `frontend/src/features/auth` (30 lines)
 
 - `components/LoginView.tsx:501-771` DL 30 L. The animated error paragraph (AnimatePresence, motion.p, role=alert) is written four times. Copy: `components/LoginView.tsx:576`.
 
-### `frontend/src/features/billing` (117 lines)
+### `frontend/src/features/billing` (116 lines)
 
 - `components/UsageTab.tsx:31-45` DL 14 L. timeZone() and localDay() re-implement existing helpers. Copy: `frontend/src/shared/lib/schedule-rule.ts:294`.
 - `components/embedded-checkout.client.test.tsx:79-108` DL 14 L. The title and Escape test hand-writes container, root, render and cleanup. Copy: `components/embedded-checkout.client.test.tsx:111`.
@@ -2031,7 +2036,7 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `components/wallet-tab-local-buy.client.test.tsx:316-330` RT 13 L. The 404 test repeats the 503 test at line 300 line for line. Copy: `components/wallet-tab-local-buy.client.test.tsx:300`.
 - `lib/wallet.ts:46-65` DC 20 M. PricingTerms and DEFAULT_PRICING_TERMS (usageMarkup, byokFeeFraction), plus WalletBalance.pricing.
 - `providers/byok-provider.tsx:159-189` DL 14 L. The mount effect repeats the fetch, stale-generation check, setKeys, setOpenrouterOAuthAvailable and setFailed logic of reload. Copy: `providers/byok-provider.tsx:137`.
-- Small: `lib/hosted-balance.ts` 23-25 OA 3; `lib/wallet.test.ts` 32-35 TF 4, 54-57 RT 4, 54-58 RT 1; `lib/wallet.ts` 21-22 DL 2, 122-125 DC 4, 122-126 DC 1; `providers/byok-provider.tsx` 80-84 OA 5
+- Small: `lib/hosted-balance.ts` 23-25 OA 3; `lib/wallet.test.ts` 32-35 TF 4, 54-57 RT 4, 54-58 RT 1; `lib/wallet.ts` 21-22 DL 2, 122-125 DC 4, 122-126 DC 1; `providers/byok-provider.tsx` 80-84 OA 4
 
 ### `frontend/src/features/blog` (131 lines)
 
@@ -2053,7 +2058,7 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `hooks/use-connectors.ts:165-190` DL 15 L. useMcpConnections repeats the state, nonce, refetch and cancellable load effect of useConnectors line for line. Copy: `hooks/use-connectors.ts:47`.
 - Small: `components/ConnectorImportDialog.tsx` 103-109 DL 7; `components/LocalMcpServers.tsx` 48-56 DL 9; `components/McpConnectionsList.tsx` 228-239 OA 5; `components/SavedSecretsSection.tsx` 169-177 DL 5; `components/local-mcp-servers.client.test.tsx` 71-74 OT 4, 480-485 DL 5; `components/mcp-connections-list.client.test.tsx` 482-488 DL 6, 2375-2377 DL 2; `components/providers.tsx` 68-69 NW 2; `components/saved-secrets-section.client.test.tsx` 67-74 DL 7; `hooks/use-connectors.ts` 80-88 DL 5
 
-### `frontend/src/features/dashboard` (178 lines)
+### `frontend/src/features/dashboard` (182 lines)
 
 - `components/AnalyticsCharts.tsx:327-346` DL 14 L. DailyLines repeats the grid, XAxis and YAxis configuration of StackedTimeline; only the Y label differs. Copy: `components/AnalyticsCharts.tsx:227`.
 - `components/AnalyticsEmpty.tsx:14-73` DC 22 L. The loading-error variant, its onRetry prop and the action config type that only it uses.
@@ -2061,7 +2066,7 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `components/JobsTab.tsx:302-424` DL 55 L. Eight ColumnHeader blocks repeat the same currentSort, sortDir, onSort, filters, onFilter, openFilter, width, onResize and collapse props. Copy: `components/AnalyticsTables.tsx:87`.
 - `components/UsageCharts.tsx:29-42` DL 10 L. accessLabel maps mine/owner/editor/viewer to the same messages as inline maps in AnalyticsFilterChips and DashboardView. Copy: `components/AnalyticsFilterChips.tsx:65`.
 - `lib/status-badges.render.test.ts:1-24` DL 15 L. Third copy of the jiti spawn launcher, already drifted: no timeout and no NODE_TEST_CONTEXT reset. Copy: `frontend/src/features/docs/components/docs-markdown.render.test.ts:1`.
-- Small: `components/AdminDashboard.tsx` 16-16 DC 1; `components/AnalyticsTables.tsx` 27-30 DL 4; `components/BulkActionBar.tsx` 25-157 OA 4; `components/DashboardView.tsx` 460-487 DL 6; `components/UsageCharts.tsx` 3-186 DC 8; `constants.ts` 12-12 NW 1; `hooks/use-dashboard-analytics.ts` 27-137 DC 2; `hooks/use-queue-status.ts` 19-25 DL 3; `lib/admin-dashboard.ts` 45-52 DL 7; `lib/jobs-columns.test.ts` 16-19 TF 4; `lib/status-badges.tsx` 44-46 IC 2; `lib/transform-chart-data.ts` 55-134 DC 2
+- Small: `components/AdminDashboard.tsx` 16-16 DC 1; `components/AnalyticsTables.tsx` 27-30 DL 4; `components/BulkActionBar.tsx` 25-157 OA 5; `components/DashboardView.tsx` 460-487 DL 6; `components/UsageCharts.tsx` 3-186 DC 9; `constants.ts` 1-13 NW 3; `hooks/use-dashboard-analytics.ts` 27-137 DC 2; `hooks/use-queue-status.ts` 19-25 DL 3; `lib/admin-dashboard.ts` 45-52 DL 7; `lib/jobs-columns.test.ts` 16-19 TF 4; `lib/status-badges.tsx` 44-46 IC 2; `lib/transform-chart-data.ts` 55-134 DC 2
 
 ### `frontend/src/features/datasets` (42 lines)
 
@@ -2083,20 +2088,21 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `lib/download-platforms.test.ts:7-17` RT 11 L. Test restates the one-line URL template for both architectures.
 - Small: `components/downloads-page.test.tsx` 165-169 TF 2
 
-### `frontend/src/features/experience` (189 lines)
+### `frontend/src/features/experience` (202 lines)
 
+- `components/ExperienceLevelControl.tsx:29-81` IC 10 L. Private ExperienceLevelSwitch reads the context again and has its own null guard; its doc comment repeats the parent's.
 - `components/IntakeHost.tsx:80-101` DL 14 L. PRIVACY_OPTIONS repeats the policy to label and description key map that Settings already holds. Copy: `frontend/src/features/settings/components/PrivacyTab.tsx:77`.
-- `components/SpotlightMask.tsx:126-138` DC 13 L. Transition dim overlay shows only when isTransitioning is true. Neither caller passes isTransitioning, padding or borderRadius.
+- `components/SpotlightMask.tsx:14-138` DC 16 L. Transition dim overlay shows only when isTransitioning is true. Neither caller passes isTransitioning, padding or borderRadius.
 - `lib/intake-interview.test.ts:68-81` DC 14 L. Test pins profileSoFar's interviewer vocabulary, such as `no_training`.
 - `lib/intake.ts:25-92` DC 24 L. byok_provider, level_chosen and spending_limit_cents (plus DEFAULT_SPENDING_LIMIT_CENTS and its comment) are never set to a real value by the setup.
 - `lib/intake.ts:109-324` CR 12 L. Four three-line section banners: interview agenda, interviewer's profile, resumable draft, language switch.
 - `lib/intake.ts:153-284` DC 44 L. Draft fields turns, options and fixed, with perPhase, parseTurns and parseOptions, are stored and parsed but never read by any component.
 - `lib/intake.ts:164-189` DC 26 L. profileSoFar builds the interviewer's profile; its only production output is IntakeResume.profile, from which only `language` is read back.
-- Small: `components/ExperienceLevelControl.tsx` 29-36 IC 3; `components/GuidedChoiceLine.tsx` 5-41 OA 7; `lib/abstraction.ts` 76-81 IC 2; `lib/cli-connect.test.ts` 26-29 RT 4; `lib/intake-interview.test.ts` 6-15 DL 9; `lib/intake.ts` 315-316 NL 2; `lib/setup-tour.test.ts` 162-166 RT 5; `lib/setup-tour.ts` 211-217 NW 4; `providers/experience-provider.tsx` 24-113 DC 6
+- Small: `components/GuidedChoiceLine.tsx` 5-41 OA 7; `lib/abstraction.ts` 76-83 IC 5; `lib/cli-connect.test.ts` 26-29 RT 4; `lib/intake-interview.test.ts` 6-15 DL 9; `lib/intake.ts` 315-316 NL 2; `lib/setup-tour.test.ts` 162-166 RT 5; `lib/setup-tour.ts` 211-217 NW 4; `providers/experience-provider.tsx` 24-113 DC 6
 
-### `frontend/src/features/explore` (27 lines)
+### `frontend/src/features/explore` (28 lines)
 
-- Small: `hooks/use-popular-queries.ts` 7-10 OT 2; `hooks/use-public-dashboard.ts` 47-73 IC 5; `hooks/use-semantic-search.ts` 207-241 DC 7; `lib/date-range.ts` 15-20 DL 5; `lib/format.ts` 20-28 DL 8
+- Small: `hooks/use-popular-queries.ts` 7-10 OT 2; `hooks/use-public-dashboard.ts` 47-73 IC 5; `hooks/use-semantic-search.ts` 207-241 DC 8; `lib/date-range.ts` 15-20 DL 5; `lib/format.ts` 20-28 DL 8
 
 ### `frontend/src/features/landing` (13 lines)
 
@@ -2108,7 +2114,7 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `legal-dialog.render.test.ts:8-26` DL 14 L. Same jiti spawn wrapper for the legal dialog client test. Copy: `frontend/src/features/local-runtime/components/cli-accounts.render.test.ts:9`.
 - Small: `legal-config.ts` 13-13 DC 1
 
-### `frontend/src/features/local-runtime` (230 lines)
+### `frontend/src/features/local-runtime` (236 lines)
 
 - `components/local-runtime.render.test.ts:7-24` DL 13 L. Same jiti spawn wrapper, without the timeout and the NODE_TEST_CONTEXT reset that its siblings have. Copy: `components/cli-accounts.render.test.ts:9`.
 - `components/local-runtime.test.tsx:29-41` TF 13 L. The "proposer subscription menu" test renders no menu. It only reads two keys from he.json and en.json and checks that they exist and differ.
@@ -2116,47 +2122,47 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `components/provider-setup.render.test.ts:7-25` DL 14 L. Same jiti spawn wrapper, without the hang timeout that its sibling has. Copy: `components/cli-accounts.render.test.ts:9`.
 - `hooks/use-cli-accounts.client.test.tsx:12-59` DL 40 M. Same setup as cli-accounts. Difference on purpose: a fast getComputedStyle stub, which must stay. Copy: `components/cli-accounts.client.test.tsx:13`.
 - `hooks/use-cli-accounts.render.test.ts:7-27` DL 15 L. The spawnSync jiti wrapper with JITI_JSX, JITI_ALIAS and a status assert is a copy. Only the test path and title differ. Copy: `components/cli-accounts.render.test.ts:9`.
-- `lib/add-provider.ts:61-86` OA 16 L. resolveWizardNavigation is a generic clamp-and-prerequisite navigator with a tagged union for a fixed two-step wizard.
+- `lib/add-provider.ts:61-87` OA 20 M. resolveWizardNavigation is a generic clamp-and-prerequisite navigator with a tagged union for a fixed two-step wizard.
 - `lib/local-models.test.ts:190-202` RT 13 L. The Antigravity-only subscriptionProposer test repeats the pick and drop checks. Copy: `lib/local-models.test.ts:218`.
-- Small: `components/ProviderSetup.tsx` 144-190 OA 4; `components/cli-accounts.client.test.tsx` 389-408 DL 4; `components/provider-setup.client.test.tsx` 269-274 DL 4; `hooks/use-cli-accounts.client.test.tsx` 12-59 DL 8, 708-714 RT 7; `hooks/use-local-models.ts` 413-413 DC 1, 575-580 DC 6; `lib/add-provider.test.ts` 37-40 TF 4; `lib/add-provider.ts` 48-51 OA 2; `lib/local-models.test.ts` 89-97 RT 9, 385-390 TF 6, 415-423 TF 9
+- `lib/local-models.test.ts:415-424` TF 10 L. The test reads en.json and asserts that two removed label keys are undefined and one label has a fixed text.
+- Small: `components/ProviderSetup.tsx` 144-280 OA 4; `components/cli-accounts.client.test.tsx` 389-408 DL 4; `components/provider-setup.client.test.tsx` 269-274 DL 4; `hooks/use-cli-accounts.client.test.tsx` 12-59 DL 8, 708-714 RT 7; `hooks/use-local-models.ts` 413-413 DC 1, 574-580 DC 7; `lib/add-provider.test.ts` 37-40 TF 4; `lib/add-provider.ts` 48-51 OA 2; `lib/local-models.test.ts` 89-97 RT 9, 385-390 TF 6
 
-### `frontend/src/features/local-usage` (141 lines)
+### `frontend/src/features/local-usage` (143 lines)
 
 - `components/LocalCliUsagePanel.tsx:366-443` DL 35 M. useCliAccess keeps local busy, ownSignOutFailed, shown and liveShown state beside the shared logout store. Copy: `components/LocalCliUsagePanel.tsx:1101`.
-- `components/LocalCliUsagePanel.tsx:412-423` OA 12 L. The `connect` = false branch shows a terminal reconnect command.
+- `components/LocalCliUsagePanel.tsx:412-423` OA 12 M. The `connect` = false branch shows a terminal reconnect command.
 - `components/cli-terminal.test.tsx:766-775` RT 10 L. "fails a sign-in whose time runs out, then goes on to the next CLI" repeats an earlier test. Copy: `components/cli-terminal.test.tsx:750`.
 - `components/local-usage.test.tsx:818-847` RT 29 L. "drops a report of another period when the new period fails" is a weaker form of the next test. Copy: `components/local-usage.test.tsx:849`.
 - `components/local-usage.test.tsx:1024-1065` DL 18 M. The useLocalCliUsage test sets up jsdom globals by hand instead of using the file's inDom helper. Copy: `components/local-usage.test.tsx:726`.
-- `lib/usage-chart.ts:135-144` DC 10 L. areaPath and hoverIndex have no reference.
-- Small: `hooks/use-cli-token-usage.ts` 28-35 DL 7; `hooks/use-local-cli-usage.ts` 113-120 DL 5, 405-405 OT 1; `lib/cli-usage.test.ts` 39-43 TF 5; `lib/cli-usage.ts` 15-16 DC 2; `lib/token-usage.ts` 268-273 DC 6, 268-274 DC 1
+- `lib/usage-chart.ts:134-144` DC 11 L. areaPath and hoverIndex have no reference.
+- Small: `hooks/use-cli-token-usage.ts` 28-35 DL 7; `hooks/use-local-cli-usage.ts` 113-120 DL 5, 405-405 OT 1; `lib/cli-usage.test.ts` 39-44 TF 6; `lib/cli-usage.ts` 15-16 DC 2; `lib/token-usage.ts` 268-274 DC 7
 
-### `frontend/src/features/notifications` (12 lines)
+### `frontend/src/features/notifications` (13 lines)
 
-- Small: `hooks/use-inbox.ts` 256-260 DL 4; `lib/catalog.test.ts` 158-160 TF 3, 176-180 RT 5
+- Small: `hooks/use-inbox.ts` 256-260 DL 4; `lib/catalog.test.ts` 158-161 TF 4, 176-180 RT 5
 
-### `frontend/src/features/optimizations` (401 lines)
+### `frontend/src/features/optimizations` (417 lines)
 
 - `components/BestVersionTab.render.test.ts:1-24` DL 16 L. The jiti child-process launcher (path, env, alias, status assert) is copied in full; only the test name and target file differ. Copy: `components/BlackboxConfig.render.test.ts:1`.
 - `components/BlackboxConfig.test.tsx:58-279` DL 20 L. The React.useState patch that starts SummaryTabs on another tab is written four times (lines 58, 99, 214, 256); only the tab id differs. Copy: `components/BlackboxConfig.test.tsx:99`.
 - `components/ConfigCarousel.tsx:16-31` DL 16 L. SlideHeroCard renders the same SummaryRow with a bdi value as SlideMiniCard. Its required index prop is never read. Copy: `components/ConfigCarousel.tsx:33`.
-- `components/ConfigTab.tsx:1-27` NW 18 L. ConfigTab only forwards job, source and payload.payload to BlackboxConfigCard.
+- `components/ConfigTab.tsx:1-27` NW 22 L. ConfigTab only forwards job, source and payload.payload to BlackboxConfigCard.
 - `components/ContinuousTab.render.test.ts:1-26` DL 18 L. Same jiti launcher boilerplate. Copy: `components/ConfigSummary.render.test.ts:1`.
 - `components/LogsTab.tsx:377-487` DL 50 L. Seven ColumnHeader elements repeat the same sort, filter and resize props; only the column key, label and collapse value differ. Copy: `components/LogsTab.tsx:393`.
 - `components/LogsTab.tsx:517-623` DL 44 L. The style block that sets width and maxWidth from logResize.widths[col] is written seven times, once for each column cell. Copy: `components/LogsTab.tsx:517`.
 - `components/OptimizationDetailView.tsx:233-242` DL 10 L. parseTimestampMs, with its naive-ISO-as-UTC rule and comment, is written again here and in the dashboard's LiveElapsed. Copy: `frontend/src/features/dashboard/components/LiveElapsed.tsx:18`.
 - `components/OptimizationDetailView.tsx:1189-1201` NL 13 L. tabs and phoneTabs counts are recorded beside tabIds in the same object.
 - `components/OverviewTab.render.test.ts:14-33` DL 15 L. Another copy of the spawn-jiti test wrapper. Copy: `components/RunLifecycleNotice.render.test.ts:14`.
-- `components/OverviewTab.test.tsx:192-202` TF 10 L. Tests that deleted files RunResultCard.tsx and HeldOutNotice.tsx do not exist and that the view source lacks those names.
+- `components/OverviewTab.test.tsx:192-202` TF 11 L. Tests that deleted files RunResultCard.tsx and HeldOutNotice.tsx do not exist and that the view source lacks those names.
 - `components/RunLifecycleNotice.render.test.ts:1-31` DL 22 L. Spawn-jiti wrapper copied per .tsx test; only the test path and name change. Copy: `components/UsageTab.render.test.ts:1`.
 - `components/ScheduledRunSetup.render.test.ts:1-24` DL 16 L. Another copy of the spawn-jiti test wrapper, without the CSS stub. Copy: `components/RunLifecycleNotice.render.test.ts:14`.
 - `components/UsageTab.tsx:55-106` DC 26 L. Label maps and groupLabel branches for model, stage and candidate groupings; the tab hardcodes activeGrouping = "role" (line 424).
-- `components/UsageTab.tsx:331-353` DC 12 L. Skeleton branches for notModelAt and grouping === "model"; the shape is always remembered with notModelAt -1 and grouping "role".
+- `components/UsageTab.tsx:331-353` DC 22 L. Skeleton branches for notModelAt and grouping === "model"; the shape is always remembered with notModelAt -1 and grouping "role".
 - `lib/blackbox-versions.ts:116-127` DL 10 L. The synthetic-key constant with single-key unwrapping, and a hand-written empty CandidateVersion literal. Copy: `frontend/src/features/trajectory/lib/types.ts:123`.
-- Small: `components/BestVersionTab.tsx` 326-334 DL 7; `components/ConfigCarousel.tsx` 100-105 DC 6; `components/ConfigSummary.client.test.tsx` 143-175 OA 2; `components/OverviewTab.test.tsx` 53-58 TF 6; `components/OverviewTab.tsx` 124-161 OT 3; `components/PipelineStages.tsx` 49-53 DL 5; `components/RepoVersionBrowser.tsx` 218-226 DL 7; `components/ScheduledRunSetup.tsx` 29-163 OA 6; `components/UsageTab.test.tsx` 48-54 RT 7; `components/__fixtures__/overview.ts` 41-78 OA 6; `components/ui-primitives.tsx` 12-29 DC 5; `lib/blackbox-versions.ts` 18-19 DC 2; `lib/continuous.ts` 113-124 OA 8; `lib/detail-tabs.ts` 10-10 DC 1; `lib/run-kind-hint.test.ts` 31-35 NL 5; `lib/run-kind-hint.ts` 79-80 NL 2, 117-120 NW 4; `lib/run-usage.ts` 33-33 DC 1; `lib/stage-order.ts` 15-16 NL 2 M
+- Small: `components/BestVersionTab.tsx` 326-334 DL 7; `components/ConfigCarousel.tsx` 100-106 DC 7; `components/ConfigSummary.client.test.tsx` 143-175 OA 2; `components/OverviewTab.test.tsx` 53-58 TF 6; `components/OverviewTab.tsx` 124-161 OT 3; `components/PipelineStages.tsx` 49-53 DL 5; `components/RepoVersionBrowser.tsx` 218-226 DL 7; `components/ScheduledRunSetup.tsx` 29-163 OA 6; `components/UsageTab.test.tsx` 48-54 RT 7; `components/__fixtures__/overview.ts` 41-78 OA 6; `components/ui-primitives.tsx` 12-29 DC 5; `lib/blackbox-versions.ts` 18-19 DC 2; `lib/continuous.ts` 113-124 OA 8; `lib/detail-tabs.ts` 10-10 DC 1; `lib/run-kind-hint.test.ts` 31-35 NL 5; `lib/run-kind-hint.ts` 79-80 NL 2, 117-120 NW 4; `lib/run-usage.ts` 33-33 DC 1; `lib/stage-order.ts` 15-16 NL 2 M
 
-### `frontend/src/features/settings` (735 lines)
+### `frontend/src/features/settings` (719 lines)
 
-- `components/AdminMetricsCard.test.tsx:65-80` TF 16 L. Compact-versus-full test compares counts of the text-muted-foreground class and an exact class string.
 - `components/AdminMetricsCard.tsx:75-151` DC 30 L. The non-compact variant of AdminMetricsView: the full TableIntro branch, the full header branch, the section class switch and the compact prop.
 - `components/chat-tab.client.test.tsx:9-59` DL 47 L. Same DOM setup as theme-provider, plus localStorage and KeyboardEvent. The file keeps its own mutable env object. Copy: `frontend/src/shared/providers/theme-provider.client.test.tsx:8`.
 - `components/chat-tab.render.test.ts:1-26` DL 21 L. jiti spawner boilerplate; only the test name and target path differ from its siblings. Copy: `components/mods-tab.render.test.ts:1`.
@@ -2179,7 +2185,7 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `hooks/use-user-prefs.tsx:76-87` DC 12 L. resetAll in the prefs context, with its interface field and memo entries.
 - Small: `components/NotificationsTab.tsx` 461-467 DL 5, 592-603 DL 8; `components/PrivacyTab.tsx` 74-77 NW 4; `components/SettingsModal.tsx` 1001-1003 OT 3; `components/SetupBillingSetting.tsx` 13-19 OA 4; `components/chat-tab.client.test.tsx` 9-59 DL 4; `components/code-mode-setting.client.test.tsx` 8-61 DL 4; `lib/prefs.test.ts` 59-65 TF 7; `lib/prefs.ts` 66-70 DL 2, 105-111 DC 7
 
-### `frontend/src/features/sidebar` (121 lines)
+### `frontend/src/features/sidebar` (122 lines)
 
 - `components/Sidebar.tsx:764-841` OA 10 L. AnimatePresence mode="wait" initial={false} around one motion.div with the constant key "runs".
 - `components/sidebar-chats.client.test.tsx:144-153` TF 10 L. Test asserts that the Chats view holds no New chat button and no new-chat nav row.
@@ -2187,9 +2193,9 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `hooks/use-chats-on-expand.render.test.ts:1-27` DL 18 L. Same jiti spawn wrapper again, with only the file name and a timeout changed. Copy: `frontend/src/features/settings/hooks/use-settings-modal.render.test.ts:1`.
 - `lib/chat-groups.ts:59-81` DL 18 L. applyGroupOrder is the same fresh-then-ranked ordering as applyChatOrder, keyed by `key` instead of `id`. Copy: `lib/chat-order.ts:17`.
 - `lib/row-motion.ts:1-16` DL 14 L. ROW_EASE, ROW_MOTION and rowTransition repeat the dashboard table's definitions exactly. Copy: `frontend/src/features/dashboard/components/JobsTab.tsx:167`.
-- Small: `components/Sidebar.tsx` 256-289 DC 4, 603-1179 DL 9, 618-627 DL 4, 1199-1203 DC 2; `components/WorkspaceGroupHeader.tsx` 270-274 DC 4; `components/sidebar-chats.client.test.tsx` 628-813 DL 6, 669-676 DL 5; `lib/group-jobs.ts` 15-16 DC 1; `lib/run-view.ts` 88-92 DL 4
+- Small: `components/Sidebar.tsx` 256-289 DC 4, 603-1179 DL 9, 618-627 DL 4, 1200-1202 DC 2; `components/WorkspaceGroupHeader.tsx` 270-274 DC 5; `components/sidebar-chats.client.test.tsx` 628-813 DL 6, 669-676 DL 5; `lib/group-jobs.ts` 15-16 DC 1; `lib/run-view.ts` 88-92 DL 4
 
-### `frontend/src/features/submit` (1,769 lines)
+### `frontend/src/features/submit` (1,780 lines)
 
 - `agentic-ide/ReviewPane.client.test.tsx:13-81` DL 64 L. Page-error console, JSDOM, globals, wide ResizeObserver, scroll and Range stubs are identical to file-links. Copy: `agentic-ide/file-links.client.test.tsx:13`.
 - `agentic-ide/ReviewPane.client.test.tsx:977-1017` DL 33 L. The unread-file tab test copies the failed-read test above: same repo stub, mount, first failure and retry asserts. Copy: `agentic-ide/ReviewPane.client.test.tsx:936`.
@@ -2209,7 +2215,8 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `components/SlideToStart.tsx:18-83` DL 57 L. SPRING, SPARKS, rejumpSpark, STREAKS, Bolt and Streak are copies of the effort slider's definitions. Copy: `frontend/src/shared/ui/agent/effort-slider.tsx:20`.
 - `components/TotalBudgetCard.render.test.ts:1-23` DL 17 L. A copied jiti spawn wrapper. Copy: `components/v2/BudgetSection.render.test.ts:1`.
 - `components/blackbox/ShinkaSettingsPanel.render.test.ts:1-24` DL 18 L. A copied jiti spawn wrapper. Copy: `components/v2/BudgetSection.render.test.ts:1`.
-- `components/blackbox/shared.tsx:65-93` DC 10 L. Field's trailing prop and its separate label-row layout.
+- `components/blackbox/shared.tsx:16-50` DC 12 L. StepCard's description, tip and tutorial props, and the branches that render them.
+- `components/blackbox/shared.tsx:61-95` DC 10 L. Field's trailing prop and its separate label-row layout.
 - `components/steps/SplitSection.tsx:107-175` DL 43 L. The train, val and test field blocks are three copies of the same label, NumberInput and example count. Copy: `components/steps/SplitSection.tsx:126`.
 - `components/v2/BudgetSection.render.test.ts:1-24` DL 18 L. A copied jiti spawn wrapper. Copy: `components/v2/EdgeCaseView.render.test.ts:1`.
 - `components/v2/HardenTree.render.test.ts:1-29` DL 22 L. Copy-pasted jiti spawn wrapper, plus one stylesheet alias. Copy: `components/v2/InputsColumnsCard.render.test.ts:1`.
@@ -2233,14 +2240,14 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `hooks/use-chat-draft.render.test.ts:1-26` DL 18 L. Boilerplate that spawns jiti for one `.client.test.tsx` file. Copy: `hooks/use-inputs-data.render.test.ts:1`.
 - `lib/clone-payload.test.ts:19-59` RT 32 L. Separate tests for a metric model equal to reflection, replaced by the code, unnamed by the code, and named by the code. Copy: `lib/clone-payload.test.ts:69`.
 - `lib/edge-case-schema.ts:20-97` DL 55 L. Declares the whole edge-case node type family (ScoreCompareNode, DiffNode, TableNode, ChartNode, StepsNode and more). Copy: `frontend/src/shared/types/hardening.ts:66`.
-- `lib/engine-contract.ts:4-18` NW 15 L. `usesNativeProposer` checks a set that lists every `OptimizerChoice`.
+- `lib/engine-contract.ts:4-18` NW 15 M. `usesNativeProposer` checks a set that lists every `OptimizerChoice`.
 - `lib/execution-budget-session.test.ts:52-68` RT 17 L. Test for a storage failure in `persist`.
 - `lib/execution-budget-session.ts:49-74` DC 26 L. `readBudgetDraft` sanitizes a stored or older budget draft field by field.
-- `lib/execution-budget-session.ts:180-193` DC 14 L. `submissionKey()` plus the `submissionIdempotencyKey`/`submissionFingerprint` draft fields (lines 14-15, 69).
+- `lib/execution-budget-session.ts:179-193` DC 15 L. `submissionKey()` plus the `submissionIdempotencyKey`/`submissionFingerprint` draft fields (lines 14-15, 69).
 - `lib/execution-budget-session.ts:211-222` NL 12 M. `save()`/`persist` machinery with a `persistenceUnavailable` flag and its error handling.
 - `lib/optimizer-options.test.ts:49-59` RT 11 L. 'Auto leads' test checks the first id and a length of 5 with no catalog. Copy: `lib/optimizer-options.test.ts:146`.
 - `lib/optimizer-options.test.ts:109-123` RT 15 L. Test asserts fallback flags usesFeedback, nativeProposer and supportsIterationLimit on the option views.
-- `lib/optimizer-options.ts:24-64` DC 11 L. View fields checking, needsReflectionModel, usesFeedback, supportsIterationLimit and nativeProposer are computed but no component reads them.
+- `lib/optimizer-options.ts:24-64` DC 13 L. View fields checking, needsReflectionModel, usesFeedback, supportsIterationLimit and nativeProposer are computed but no component reads them.
 - `lib/optimizer-sources.test.ts:33-48` TF 16 L. Tests restate the OPTIMIZER_SOURCES table: the same literal URLs, known keys and missing entries.
 - `lib/repo-run.test.ts:274-285` RT 12 L. Three tests change the metric code while metricModel is null and assert that scorer.model is undefined.
 - `lib/repo-run.test.ts:794-803` RT 10 L. The SKY-993 test for a chosen folder checks only setupWorthKeeping.
@@ -2258,16 +2265,16 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `lib/wizard-v2.test.ts:132-142` RT 11 L. The 'reopened setup' test repeats the changed-default assertion after a JSON round trip of plain data.
 - `lib/wizard-v2.test.ts:389-408` RT 20 L. The new-file path test checks only workspacePathIssue.
 - `lib/wizard-v2.ts:722-767` DC 46 L. workspacePathIssue is test-only. Its constants at lines 722-739 have no other user.
-- Small: `agentic-ide/ReviewPane.client.test.tsx` 190-194 DL 5, 605-609 DL 4; `agentic-ide/draft-changes.ts` 7-13 DC 7; `agentic-ide/review/parts.tsx` 494-509 OA 2; `agentic-ide/review/pycharm-match.ts` 103-103 IC 1, 430-432 OT 3; `agentic-ide/review/pycharm-typo.ts` 331-334 OA 4, 552-555 DC 4; `agentic-ide/review/review-pane.client.test.tsx` 12-76 DL 6; `agentic-ide/split.test.ts` 22-26 OA 5; `components/ModelConfigModal.tsx` 44-49 DC 6; `components/ModelPicker.tsx` 51-56 DC 5; `components/SplitRecommendationCard.tsx` 55-62 DC 8; `components/SubmitNav.tsx` 20-71 OA 4; `components/SubmitSplash.tsx` 1-9 NW 8; `components/blackbox/shared.tsx` 18-50 DC 9; `components/steps/SplitSection.tsx` 86-99 DL 9; `components/v2/MetricStep.tsx` 149-152 NW 4; `components/v2/OptimizerSourceLinks.test.tsx` 39-41 NW 3; `components/v2/RepoPicker.test.tsx` 348-358 DL 9; `components/v2/RepoTargetCard.client.test.tsx` 678-741 OA 2; `components/v2/RepoTargetCard.test.tsx` 70-77 RT 8; `components/v2/RepoTargetCard.tsx` 1027-1033 IC 5; `components/v2/RunOverview.tsx` 63-77 DC 4; `components/v2/UnifiedWizard.tsx` 251-251 DC 1; `components/v2/repo-source.test.ts` 18-24 TF 7; `constants.ts` 50-54 DC 5; `hooks/use-execution-budget.tsx` 70-71 DC 2; `hooks/use-hardening.ts` 64-90 DL 6 M; `hooks/use-unified-wizard.tsx` 976-977 DC 2, 1699-1699 DC 1; `lib/budget-limit.test.ts` 242-246 RT 5; `lib/clone-payload.test.ts` 347-354 TF 8; `lib/clone-payload.ts` 183-225 DL 4; `lib/engine-contract.test.ts` 30-34 TF 5, 42-44 TF 3; `lib/inputs-mode.test.ts` 286-291 RT 6; `lib/optimizer-sources.test.ts` 7-15 DL 8; `lib/repo-run.test.ts` 406-408 TF 3, 576-582 RT 7; `lib/run-floor.ts` 28-62 IC 4, 36-63 DC 7, 611-613 DC 3; `lib/session-state.test.ts` 358-364 RT 7, 420-435 RT 1; `lib/session-state.ts` 124-153 DC 1; `lib/setup-draft-sync.ts` 299-309 DC 3; `lib/step-issue.ts` 19-20 DL 2; `lib/wizard-telemetry.ts` 12-18 DL 5; `lib/wizard-v2.test.ts` 97-103 RT 7; `lib/wizard-v2.ts` 160-160 DC 1, 339-345 NW 7, 846-846 DC 1
+- Small: `agentic-ide/ReviewPane.client.test.tsx` 190-194 DL 5, 605-609 DL 4; `agentic-ide/draft-changes.ts` 7-13 DC 7; `agentic-ide/review/parts.tsx` 494-509 OA 3; `agentic-ide/review/pycharm-match.ts` 103-103 IC 1, 430-432 OT 3; `agentic-ide/review/pycharm-typo.ts` 331-334 OA 4, 552-555 DC 4; `agentic-ide/review/review-pane.client.test.tsx` 12-76 DL 6; `agentic-ide/split.test.ts` 22-27 OA 6; `components/ModelConfigModal.tsx` 44-49 DC 6; `components/ModelPicker.tsx` 51-56 DC 6; `components/SplitRecommendationCard.tsx` 55-62 DC 8; `components/SubmitNav.tsx` 20-71 OA 5; `components/SubmitSplash.tsx` 1-9 NW 8; `components/steps/SplitSection.tsx` 86-99 DL 9; `components/v2/MetricStep.tsx` 149-152 NW 4; `components/v2/OptimizerSourceLinks.test.tsx` 39-41 NW 3; `components/v2/RepoPicker.test.tsx` 348-358 DL 9; `components/v2/RepoTargetCard.client.test.tsx` 678-741 OA 2; `components/v2/RepoTargetCard.test.tsx` 70-77 RT 8; `components/v2/RepoTargetCard.tsx` 1026-1032 IC 5; `components/v2/RunOverview.tsx` 63-77 DC 4; `components/v2/UnifiedWizard.tsx` 251-251 DC 1; `components/v2/repo-source.test.ts` 18-24 TF 7; `constants.ts` 50-54 DC 5; `hooks/use-execution-budget.tsx` 70-71 DC 2; `hooks/use-hardening.ts` 64-90 DL 6 M; `hooks/use-unified-wizard.tsx` 976-977 DC 2, 1699-1699 DC 1; `lib/budget-limit.test.ts` 242-246 RT 5; `lib/clone-payload.test.ts` 347-354 TF 8; `lib/clone-payload.ts` 183-225 DL 4; `lib/engine-contract.test.ts` 30-34 TF 5, 42-44 TF 3; `lib/inputs-mode.test.ts` 286-291 RT 6; `lib/optimizer-sources.test.ts` 7-15 DL 8; `lib/repo-run.test.ts` 406-408 TF 3, 576-582 RT 7; `lib/run-floor.ts` 28-62 IC 5, 36-63 DC 7, 611-613 DC 3; `lib/session-state.test.ts` 358-364 RT 7, 420-435 RT 1; `lib/session-state.ts` 124-153 DC 1; `lib/setup-draft-sync.ts` 299-316 DC 3; `lib/step-issue.ts` 19-20 DL 2; `lib/wizard-telemetry.ts` 12-18 DL 5; `lib/wizard-v2.test.ts` 97-103 RT 7; `lib/wizard-v2.ts` 160-160 DC 1 M, 339-345 NW 7, 846-846 DC 1
 
-### `frontend/src/features/trajectory` (380 lines)
+### `frontend/src/features/trajectory` (411 lines)
 
 - `components/CaseResult.render.test.ts:1-31` DL 24 L. The jiti child-process launcher (path, stub, spawnSync, aliases, status assert) is boilerplate copied across *.render.test.ts files. Copy: `frontend/src/shared/ui/settings-row.render.test.ts:19`.
 - `components/ClimbChart.tsx:41-58` DL 13 L. The node, winner, edge, halo and grid palette constants are copied. Copy: `components/TrajectoryTree.tsx:31`.
 - `components/ClimbChart.tsx:236-402` DL 75 M. Resize observer, maximize scroll lock with Escape, wheel zoom, pinch and pointer-pan handlers are repeated. Copy: `components/TrajectoryTree.tsx:298`.
 - `components/ClimbChart.tsx:980-1075` DL 75 L. LayerFade, WinnerBadge, RingSwatch, LegendToggle and LegendDivider are copied from TrajectoryTree. Copy: `components/TrajectoryTree.tsx:1012`.
 - `components/ClimbPanel.tsx:151-171` DL 17 L. The newest-item highlight effect with its timer, count ref and live-region message is repeated. Copy: `components/TrajectoryPanel.tsx:121`.
-- `components/TrajectoryDrawer.tsx:1240-1290` DC 14 L. PromptDiff `label` and `labelInfo` props and the branches that render them.
+- `components/TrajectoryDrawer.tsx:1240-1290` DC 45 L. PromptDiff `label` and `labelInfo` props and the branches that render them.
 - `components/TrajectoryDrawer.tsx:1695-1717` DC 23 L. SectionLabel, including its `large` option for a tool-descriptions label.
 - `components/climb-chart.client.test.tsx:14-61` DL 34 L. The jsdom globals, matchMedia and ResizeObserver stubs, message catalog and CSS load hook are set up by hand. Copy: `components/candidate-implementation.client.test.tsx:14`.
 - `components/climb-chart.render.test.ts:1-27` DL 20 L. A jiti spawn wrapper that differs from its siblings only by test name and file path. Copy: `components/candidate-implementation.render.test.ts:1`.
@@ -2285,7 +2292,7 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `update-button.client.test.tsx:11-40` DL 26 L. Same setup as shell-nav-controls. Differences: a 127.0.0.1 URL, MouseEvent and DOMRect. Copy: `shell-nav-controls.client.test.tsx:11`.
 - `update-button.tsx:97-130` DL 30 L. ProgressRing is a line-for-line copy of the ProgressRing in CliUpdate. Copy: `frontend/src/features/local-usage/components/CliUpdate.tsx:23`.
 
-### `frontend/src/shared/lib` (195 lines)
+### `frontend/src/shared/lib` (197 lines)
 
 - `auth.ts:119-196` DL 14 M. verifyBackendPasskey, resolveLocalAccount and provisionBackendAccount each repeat the same internal POST: secret header, JSON body, null on !ok, null on throw. Copy: `auth.ts:143`.
 - `auth.ts:402-456` DL 11 L. The same BackendAccount to Auth.js user mapping (id, name, email, groups, role, firstLogin) is written three times, in the email-code, passkey and local providers. Copy: `auth.ts:425`.
@@ -2296,7 +2303,7 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `i18n-vendor-names.test.ts:47-58` RT 12 L. Regex-parses the generated TypeScript catalogs to look for the vendor name again.
 - `mcp-clients.ts:656-674` DL 18 L. The 17-language 'Add the server' label for Gemini CLI is a verbatim copy of the Claude Code label. Copy: `mcp-clients.ts:130`.
 - `model-catalog.test.ts:142-151` RT 10 L. 'every tab ignores alphabetical and provider order' re-checks smartest, best_value and fastest sorting.
-- Small: `auth.ts` 252-255 NL 1; `chat-export.ts` 134-141 DL 6; `formatters.ts` 18-33 IC 4, 80-80 DL 1, 85-85 NW 1, 134-136 NW 3; `locale.ts` 163-171 NW 9; `messages.ts` 42-44 NW 3 M; `narration.test.ts` 83-90 RT 8; `oauth-finish.test.ts` 20-23 RT 4; `schedule-rule.ts` 383-385 DL 3; `setup-draft.test.ts` 1-8 TF 8; `site-config.test.ts` 41-45 RT 5; `sse.ts` 8-10 NL 3; `telemetry/events.ts` 17-28 DC 5; `terms.ts` 5-8 OT 3; `thinking-segments.test.ts` 138-144 RT 7
+- Small: `auth.ts` 252-255 NL 3; `chat-export.ts` 134-141 DL 6; `formatters.ts` 18-33 IC 4, 80-80 DL 1, 85-85 NW 1, 134-136 NW 3; `locale.ts` 163-171 NW 9; `messages.ts` 42-44 NW 3 M; `narration.test.ts` 83-90 RT 8; `oauth-finish.test.ts` 20-23 RT 4; `schedule-rule.ts` 383-385 DL 3; `setup-draft.test.ts` 1-8 TF 8; `site-config.test.ts` 41-45 RT 5; `sse.ts` 8-10 NL 3; `telemetry/events.ts` 17-28 DC 5; `terms.ts` 5-8 OT 3; `thinking-segments.test.ts` 138-144 RT 7
 
 ### `frontend/src/shared/providers` (18 lines)
 
@@ -2307,7 +2314,7 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `api.ts:57-135` NL 78 L. Workflow graph wire types (WorkflowSpec plus 11 helper interfaces) for DSPy workflow runs.
 - Small: `api.ts` 40-43 DC 4, 273-281 DC 9; `unified-run.ts` 25-28 OA 3, 38-41 NW 4, 57-65 DC 9
 
-### `frontend/src/shared/ui` (1,783 lines)
+### `frontend/src/shared/ui` (1,762 lines)
 
 - `agent/agent-thread.render.test.ts:1-24` DL 16 L. Copy-pasted jiti spawn harness for one .tsx test file. Copy: `agent/chat-error-banner.render.test.ts:1`.
 - `agent/chat-notices.render.test.ts:1-24` DL 16 L. Copy-pasted jiti spawn harness; only the title and file name differ. Copy: `agent/agent-thread.render.test.ts:1`.
@@ -2326,10 +2333,10 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `agent/media-attachments.tsx:78-101` OA 22 L. MediaIconsContext, IconSlot and SlotIcon let 'a host swap in its own set' of icons.
 - `agent/message-markdown.client.test.tsx:18-77` DL 28 M. Large jsdom global setup: window, DOM classes, animation frames, matchMedia, ResizeObserver, customElements. Copy: `agent/message-time-view.test.tsx:12`.
 - `agent/message-markdown.client.test.tsx:289-300` RT 12 L. Client test that a streaming mermaid fence shows as code. Copy: `agent/message-markdown.test.tsx:437`.
-- `agent/message-markdown.client.test.tsx:363-796` DL 30 L. About nine tests repeat createElement, append, createRoot, act(render), unmount and remove, plus hand-written wait loops. Copy: `agent/message-markdown.client.test.tsx:136`.
+- `agent/message-markdown.client.test.tsx:363-796` DL 28 L. About nine tests repeat createElement, append, createRoot, act(render), unmount and remove, plus hand-written wait loops. Copy: `agent/message-markdown.client.test.tsx:136`.
 - `agent/message-markdown.render.test.ts:1-26` DL 14 L. Hand-written jiti spawn harness: frontend path, spawnSync, JITI_JSX and JITI_ALIAS env, status assert. Copy: `agent/message-time-view.render.test.ts:9`.
-- `agent/message-markdown.tsx:622-652` DL 14 M. rehypeHexSwatches has its own tree walk and its own split loop around matches. Copy: `agent/message-markdown.tsx:708`.
-- `agent/original-file.client.test.tsx:66-164` DL 20 L. Three XLSX tests repeat building a book, stubbing and restoring fetch, mounting, flushing and reading srcdoc. Copy: `agent/original-file.client.test.tsx:121`.
+- `agent/message-markdown.tsx:622-652` DL 10 M. rehypeHexSwatches has its own tree walk and its own split loop around matches. Copy: `agent/message-markdown.tsx:708`.
+- `agent/original-file.client.test.tsx:66-164` DL 16 L. Three XLSX tests repeat building a book, stubbing and restoring fetch, mounting, flushing and reading srcdoc. Copy: `agent/original-file.client.test.tsx:121`.
 - `agent/original-file.render.test.ts:1-28` DL 18 L. Same jiti spawn harness, with NODE_TEST_CONTEXT unset. Copy: `agent/message-time-view.render.test.ts:9`.
 - `agent/owner-queue-wiring.test.ts:57-191` DL 16 L. Four tests repeat the long injected context for the docs `ask` callback: refs, limits, helpers and no-op setters. Copy: `agent/owner-queue-wiring.test.ts:99`.
 - `agent/question-choices.tsx:119-156` DL 18 L. QuestionChoices writes the card classes, number badge classes and label/description markup inline. The CARD and BADGE constants and the AskQuestions row repeat them. Copy: `agent/question-choices.tsx:200`.
@@ -2348,7 +2355,7 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `agent/use-dictation.test.tsx:943-957` DL 11 L. The recording strip test mounts Composer inside LocaleProvider and UserPrefsProvider by hand and finds the record button by hand. Copy: `agent/use-dictation.test.tsx:569`.
 - `agent/user-message-rail.client.test.tsx:217-261` DL 16 L. Two tests build the box, turns, container and root by hand, then tear them down by hand. Copy: `agent/user-message-rail.client.test.tsx:136`.
 - `agent/user-message-rail.render.test.ts:1-26` DL 16 L. Same spawn-jiti wrapper again, with only the test file name and one env key changed. Copy: `agent/ui-block-view.render.test.ts:1`.
-- `agent/usercontent.ts:63-76` OA 13 M. UsercontentCsp has a network switch and two domain lists, but the only value in the app is CHART_CSP with everything off.
+- `agent/usercontent.ts:63-76` OA 14 M. UsercontentCsp has a network switch and two domain lists, but the only value in the app is CHART_CSP with everything off.
 - `code-editor.tsx:231-264` DC 34 L. streamingLineFadeExtension plugin and the streaming prop.
 - `code-editor.tsx:266-297` DC 32 L. flashLinesExtension, its decoration and the flashLines prop.
 - `code-editor.tsx:299-315` DC 17 L. ValidationResult type and dedupeIssues helper support only the unused validation console.
@@ -2360,32 +2367,32 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `evolution-morph.tsx:89-108` DL 18 L. Local useReducedMotion hook built on useSyncExternalStore with the same media query and false server snapshot. Copy: `frontend/src/features/landing/components/landing-bits.tsx:43`.
 - `export-table-menu.tsx:106-119` DC 14 L. The iconOnly=false branch with a labelled outline button.
 - `icons.tsx:55-581` DC 46 L. 23 icon exports have no use outside this file: BookmarkSimple, FileC, FileCpp, FileCss, FileDoc, FileHtml, FileImage, FileLock, FilePdf, FilePy, FileRs, FileSql, FileSvg, FileTs, FileTsx, FileTxt, FileZip, FileXls, ShieldSlash, SkipBack, SpeakerSlash, Storefront, WarningOctagon.
-- `inline-error-row.tsx:15-70` DC 24 L. InlineErrorRow props onDismiss, hideIcon and dismissLabel, and the dismiss button.
-- `inline-warning-row.tsx:10-68` DL 40 L. InlineWarningRow repeats the InlineErrorRow props, layout, icon slot and dismiss button; only tone tokens, icon and role differ. Its hideIcon and dismissLabel are also never passed. Copy: `inline-error-row.tsx:10`.
+- `inline-error-row.tsx:15-70` DC 25 L. InlineErrorRow props onDismiss, hideIcon and dismissLabel, and the dismiss button.
+- `inline-warning-row.tsx:10-68` DL 35 L. InlineWarningRow repeats the InlineErrorRow props, layout, icon slot and dismiss button; only tone tokens, icon and role differ. Its hideIcon and dismissLabel are also never passed. Copy: `inline-error-row.tsx:10`.
 - `loading.render.test.ts:1-26` DL 18 L. Same jiti spawn boilerplate. Copy: `language-switcher.render.test.ts:1`.
 - `model-chip.render.test.ts:1-25` DL 17 L. Boilerplate that spawns jiti for one .tsx test file. Copy: `local-share-notice.render.test.ts:1`.
-- `model-chip.tsx:29-269` DC 65 L. ModelChip props onClone, onRemove, defaultFlag and tooltip, with their fallback-name logic, clone button and remove button.
+- `model-chip.tsx:29-269` DC 66 L. ModelChip props onClone, onRemove, defaultFlag and tooltip, with their fallback-name logic, clone button and remove button.
 - `morph-phrase.tsx:16-124` DC 10 L. The settle-after-10-seconds mode (MORPH_FOR_MS, endless flag, settle timer) and the flipClassName prop.
 - `motion.tsx:102-151` DC 18 L. TiltCard onClick prop with keyboard handler, button role, tabIndex and cursor logic.
 - `primitives/card.tsx:4-38` DC 24 L. Card tracks the mouse with a ref and two handlers to set --spotlight-x and --spotlight-y, and has an empty class string.
 - `primitives/sliding-highlight.render.test.ts:7-26` DL 16 L. Jiti spawn wrapper, copied almost word for word in 50 or more *.render.test.ts files. Copy: `repo-files/repo-files.render.test.ts:6`.
-- `repo-files/diff-rows.ts:26-138` DL 100 M. The trajectory drawer has its own diffLines, diffWords and pairWordDiffs with two hand-written LCS tables, which repeat lcsDiff, diffLines, diffWords and diffRows here. Copy: `frontend/src/features/trajectory/components/TrajectoryDrawer.tsx:1005`.
+- `repo-files/diff-rows.ts:26-98` DL 73 M. The trajectory drawer has its own diffLines, diffWords and pairWordDiffs with two hand-written LCS tables, which repeat lcsDiff, diffLines, diffWords and diffRows here. Copy: `frontend/src/features/trajectory/components/TrajectoryDrawer.tsx:1005`.
 - `retry-action-audit.test.ts:79-97` TF 19 L. Test reads AnalyticsEmpty.tsx as text and checks that 'iconOnly: true' is within 240 characters of a message key, through a one-item case table.
-- `role-pill.tsx:4-33` OA 22 L. RolePill supports input, output and ignore tones plus className, but its only caller is DatasetEditorView with role="output".
+- `role-pill.tsx:1-33` OA 31 L. RolePill supports input, output and ignore tones plus className, but its only caller is DatasetEditorView with role="output".
 - `score-chart.render.test.ts:7-25` DL 15 L. The same jiti spawn wrapper again. Copy: `settings-row.render.test.ts:7`.
-- `selection-bar.tsx:19-43` DL 22 L. SelectionAction is defined again in BulkActionBar with the same props, tooltip and classes, plus a destructive flag. Copy: `frontend/src/features/dashboard/components/BulkActionBar.tsx:41`.
+- `selection-bar.tsx:19-43` DL 23 L. SelectionAction is defined again in BulkActionBar with the same props, tooltip and classes, plus a destructive flag. Copy: `frontend/src/features/dashboard/components/BulkActionBar.tsx:41`.
 - `share-dialog.render.test.ts:1-27` DL 19 L. Same jiti spawn wrapper, with a 60 s timeout and NODE_TEST_CONTEXT unset. Copy: `xterm-view.render.test.ts:1`.
 - `share-dialog.tsx:433-512` DL 14 L. The own-member row and the other-member row repeat the same SettingsRow, key, icon and truncated username label. Copy: `share-dialog.tsx:456`.
-- `sidebar-row-status.ts:38-49` NW 12 L. optimizationRowStatus(active) is a one-line ternary, active ? "working" : null, with an eight-line doc comment.
+- `sidebar-row-status.ts:38-50` NW 13 L. optimizationRowStatus(active) is a one-line ternary, active ? "working" : null, with an eight-line doc comment.
 - `still-icons.render.test.ts:1-25` DL 18 L. Whole file is the jiti spawn boilerplate; only the test title and target file differ from its siblings. Copy: `wizard-stepper.render.test.ts:1`.
-- Small: `agent/agent-bubble.tsx` 266-269 DC 1; `agent/chat-error-banner.test.tsx` 52-58 RT 7; `agent/chat-transcript.client.test.tsx` 276-278 TF 3; `agent/collapse-rules.test.ts` 43-47 RT 5; `agent/composer-model-menu.client.test.tsx` 249-254 DL 5; `agent/composer-slash.client.test.tsx` 1657-1662 DL 3; `agent/composer.tsx` 167-169 DC 3, 898-898 OT 1; `agent/context-usage.ts` 183-186 OA 4, 200-203 DC 3; `agent/denied-count.ts` 39-47 DL 6; `agent/effort-slider.tsx` 161-161 OA 1, 392-396 DC 5; `agent/file-actions.tsx` 220-227 DL 6; `agent/file-mentions.test.ts` 35-41 TF 7; `agent/file-preview-body.tsx` 66-74 DC 4, 204-208 DL 5; `agent/index.ts` 2-5 DC 4; `agent/markdown-visualization.tsx` 58-67 DL 9, 297-303 DL 5; `agent/media-attachments.tsx` 1233-1237 DL 4, 1654-1682 DC 5; `agent/message-markdown.test.tsx` 379-379 TF 1; `agent/message-markdown.tsx` 157-163 NL 7, 197-200 DL 2; `agent/message-time.ts` 45-53 DC 5; `agent/owner-queue-wiring.test.ts` 342-363 OA 2; `agent/question-choices.tsx` 19-27 OA 3; `agent/rich-markdown/editor.tsx` 65-65 DC 1, 103-120 DL 4; `agent/rich-markdown/markdown.ts` 837-846 OA 6; `agent/slash-commands.ts` 201-203 DL 2; `agent/steer-queue-review2.test.ts` 118-126 RT 9; `agent/steer-queue.ts` 362-381 DC 4, 368-377 DL 5; `agent/tagged-content.test.ts` 5-16 DL 9 M; `agent/thinking-section.tsx` 39-134 OA 3; `agent/turn-activity.tsx` 676-677 NL 2; `agent/ui-block-view.client.test.tsx` 384-391 RT 8; `agent/ui-block-view.test.tsx` 505-513 RT 8; `agent/ui-block.ts` 429-437 DL 8, 1085-1089 NW 5; `agent/use-dictation.test.tsx` 831-853 RT 8; `agent/usercontent.test.ts` 48-52 TF 5; `animated-wordmark.tsx` 182-186 IC 5; `app-date-picker.tsx` 34-39 DL 5, 201-205 IC 4; `empty-state.tsx` 140-144 DC 5; `evolution-poses.test.ts` 9-14 TF 6; `excel-filter.tsx` 238-246 OA 2, 446-451 DL 4; `export-table-menu.tsx` 26-26 DC 1; `local-share-notice.test.tsx` 145-166 TF 3; `motion.tsx` 10-25 OA 8; `primitives/badge.tsx` 19-31 DC 7; `primitives/button.tsx` 38-40 DC 3; `primitives/dialog.tsx` 122-147 DC 8; `primitives/table.tsx` 141-148 DC 2; `retry-action-audit.test.ts` 11-14 DC 2; `retry-icon-button.tsx` 16-24 DC 2; `settings-rows-skeleton.tsx` 13-37 DL 4; `share-dialog.tsx` 78-89 DC 2, 241-241 NW 1, 275-285 DL 7; `sidebar-row-status.test.ts` 24-27 TF 4
+- Small: `agent/agent-bubble.tsx` 266-269 DC 4; `agent/chat-error-banner.test.tsx` 52-58 RT 7; `agent/chat-transcript.client.test.tsx` 276-278 TF 3; `agent/collapse-rules.test.ts` 43-47 RT 5; `agent/composer-model-menu.client.test.tsx` 249-254 DL 5; `agent/composer-slash.client.test.tsx` 1657-1662 DL 3; `agent/composer.tsx` 167-169 DC 3, 898-898 OT 1; `agent/context-usage.ts` 182-186 OA 5, 200-203 DC 4; `agent/denied-count.ts` 39-47 DL 6; `agent/effort-slider.tsx` 161-161 OA 1, 392-396 DC 5; `agent/file-actions.tsx` 220-227 DL 6; `agent/file-mentions.test.ts` 35-41 TF 7; `agent/file-preview-body.tsx` 66-74 DC 4, 204-208 DL 5; `agent/index.ts` 2-5 DC 4; `agent/markdown-visualization.tsx` 58-67 DL 9, 297-303 DL 5; `agent/media-attachments.tsx` 1233-1237 DL 4, 1654-1682 DC 5; `agent/message-markdown.test.tsx` 379-379 TF 1; `agent/message-markdown.tsx` 157-163 NL 7, 197-200 DL 2; `agent/message-time.ts` 45-53 DC 5; `agent/owner-queue-wiring.test.ts` 342-363 OA 2; `agent/question-choices.tsx` 25-27 OA 3; `agent/rich-markdown/editor.tsx` 65-65 DC 1, 103-120 DL 4; `agent/rich-markdown/markdown.ts` 837-846 OA 6; `agent/slash-commands.ts` 201-203 DL 2; `agent/steer-queue-review2.test.ts` 118-126 RT 9; `agent/steer-queue.ts` 362-381 DC 4 M, 368-377 DL 5; `agent/tagged-content.test.ts` 5-16 DL 9 M; `agent/thinking-section.tsx` 39-134 OA 3; `agent/turn-activity.tsx` 676-677 NL 2; `agent/ui-block-view.client.test.tsx` 384-391 RT 8; `agent/ui-block-view.test.tsx` 505-513 RT 8; `agent/ui-block.ts` 429-437 DL 8, 1085-1088 NW 3; `agent/use-dictation.test.tsx` 831-853 RT 8; `agent/usercontent.test.ts` 48-52 TF 5; `animated-wordmark.tsx` 181-185 IC 5; `app-date-picker.tsx` 34-39 DL 5, 200-206 IC 4; `empty-state.tsx` 140-144 DC 5; `evolution-poses.test.ts` 9-14 TF 6; `excel-filter.tsx` 238-246 OA 3, 446-451 DL 4; `export-table-menu.tsx` 26-26 DC 1; `local-share-notice.test.tsx` 145-166 TF 3; `motion.tsx` 10-25 OA 8; `primitives/badge.tsx` 19-31 DC 6; `primitives/button.tsx` 38-40 DC 3; `primitives/dialog.tsx` 122-147 DC 9; `primitives/table.tsx` 141-151 DC 2; `retry-action-audit.test.ts` 11-14 DC 2; `retry-icon-button.tsx` 16-31 DC 2; `settings-rows-skeleton.tsx` 13-37 DL 4; `share-dialog.tsx` 78-89 DC 3, 241-242 NW 2, 275-285 DL 7; `sidebar-row-status.test.ts` 24-28 TF 5
 
 ### `infra/terraform/scripts` (28 lines)
 
 - `tests/test-image-key.sh:694-804` DL 13 L. About 18 rejection cases repeat the same write-Dockerfile heredoc plus empty image_key assertion.
 - Small: `tests/test-image-key.sh` 774-779 RT 6; `tests/test-lane-failures.sh` 434-468 DL 9
 
-### `scripts` (31 lines)
+### `scripts` (34 lines)
 
 - `i18n_sync.py:77-93` DL 16 L. FULL_LANGUAGE_LOCALES lists exactly the same 15 locale tags as the keys of LOCALE_META. Copy: `i18n_sync.py:97`.
-- Small: `generate_i18n.py` 319-322 NL 3, 344-345 DC 2, 470-472 DL 3, 638-660 DL 7
+- Small: `generate_i18n.py` 293-345 DC 4, 318-322 NL 4, 470-472 DL 3, 638-660 DL 7
