@@ -1738,10 +1738,10 @@ class VercelEnvironment(SandboxEnvironment):
                 logger.warning("Sandbox %s lookup failed: %s", self.name, type(lookup_error).__name__)
         # The snapshot already stopped the session, so do not stop or destroy
         # the builder here. Other pods look the snapshot up by its source
-        # sandbox name. Vercel docs do not say if the builder record stays
-        # after a snapshot of a persistent=False box; that is unverified. An
-        # orphaned snapshot's delete removes the builder only after its hold
-        # settles, and keeps it so the reconciler can still read its session.
+        # sandbox name. The builder record of a persistent=False box stays,
+        # stopped, after its snapshot. An orphaned snapshot's delete removes
+        # the builder only after its hold settles, and keeps it so the
+        # reconciler can still read its session.
         if box is not None and not (self._snapshotted or self._snapshot_orphaned):
             try:
                 await asyncio.wait_for(box.stop(), STOP_TIMEOUT)
@@ -2637,6 +2637,43 @@ class VercelEnvironment(SandboxEnvironment):
         return True
 
     @classmethod
+    async def end_snapshot(cls, snapshot_id: str, *, client: Any | None = None) -> dict[str, Any]:
+        """Delete a snapshot, and leave its hold and its builder box alone.
+
+        Args:
+            snapshot_id: The Vercel snapshot id.
+            client: The SDK client, or ``None`` for one from the settings.
+
+        Returns:
+            The provider state after the delete, with ``deleted_at`` (epoch ms) for its price, unless an earlier
+            delete's own time is known.
+
+        Raises:
+            Exception: The provider delete failed.
+        """
+        owned = client is None
+        client = client or cls._make_client(None)
+        try:
+            handle = await asyncio.wait_for(client.get_snapshot(snapshot_id=snapshot_id), STOP_TIMEOUT)
+            was_deleted = handle.status == "deleted"
+            if not was_deleted:
+                await asyncio.wait_for(handle.delete(), STOP_TIMEOUT)
+            state = {
+                name: getattr(handle, name, None)
+                for name in ("id", "status", "size_bytes", "created_at", "updated_at", "expires_at")
+            }
+            # Vercel moves ``updated_at`` to the delete time, but the docs do
+            # not promise it, so our own time is sent too. When an earlier
+            # delete reached Vercel, this call can come days later, so a moved
+            # ``updated_at`` is the end. The expiry caps the stored time.
+            if not was_deleted or (state["updated_at"] or 0) <= (state["created_at"] or 0):
+                state["deleted_at"] = int(time.time() * 1000)
+            return state
+        finally:
+            if owned:
+                await _close_client(client)
+
+    @classmethod
     async def delete_snapshot(cls, built: BuiltSnapshot, *, client: Any | None = None) -> None:
         """Delete a run snapshot, settle its storage, then remove the builder box.
 
@@ -2654,25 +2691,13 @@ class VercelEnvironment(SandboxEnvironment):
         client = client or cls._make_client(None)
         try:
             try:
-                handle = await asyncio.wait_for(client.get_snapshot(snapshot_id=built.snapshot_id), STOP_TIMEOUT)
-                if handle.status != "deleted":
-                    await asyncio.wait_for(handle.delete(), STOP_TIMEOUT)
-                # Vercel keeps ``updated_at`` at the creation time on a delete,
-                # so the storage ends at our own delete time. A retry after an
-                # earlier delete that reached Vercel uses this call's time too;
-                # the expiry caps the stored time.
-                deleted_at = int(time.time() * 1000)
+                state = await cls.end_snapshot(built.snapshot_id, client=client)
             except BaseException:
                 if built.reservation is not None:
                     with contextlib.suppress(Exception):
                         await asyncio.to_thread(built.reservation.pending)
                 raise
             if built.reservation is not None:
-                state = {
-                    name: getattr(handle, name, None)
-                    for name in ("id", "status", "size_bytes", "created_at", "updated_at", "expires_at")
-                }
-                state["deleted_at"] = deleted_at
                 await asyncio.to_thread(built.reservation.settle, state)
             if not await cls._settle_builder(built):
                 return

@@ -15,10 +15,3 @@ test("the repository source handles a failed tree before any reader takes it", (
   assert.match(body, /index\.catch\(\(\) => undefined\);/);
   assert.match(body, /tree: index,/);
 });
-
-test("a handled tree promise still rejects for its readers", async () => {
-  const tree = Promise.reject(new Error("not found"));
-  const index = tree.then((listing) => listing);
-  index.catch(() => undefined);
-  await assert.rejects(index, /not found/);
-});

@@ -201,7 +201,9 @@ export function Summary({
   items.push([msg("usage_tab.summary.calls"), formatCount(total.calls)]);
   items.push([
     msg("usage_tab.summary.tokens"),
-    formatCount(total.inputTokens + total.outputTokens),
+    total.callsWithoutUsage > 0
+      ? msg("localUsage.valueUnknown")
+      : formatCount(total.inputTokens + total.outputTokens),
   ]);
   return (
     <dl className={SUMMARY_GRID_CLASS}>
@@ -234,6 +236,8 @@ interface UsageShape {
   noLimit?: boolean;
   /** A settled subscription run showed its API-rate column. */
   apiRate?: boolean;
+  /** The table showed the column of the cost on the owner's own keys. */
+  ownKey?: boolean;
   /** The run was active, so the tab showed its summary strip. */
   running?: boolean;
   /** The table showed the Cached input and Cache savings columns. */
@@ -301,6 +305,11 @@ export function UsageTabSkeleton({
                     {bone}
                   </TableHead>
                 )}
+                {s.ownKey && (
+                  <TableHead className="text-end" collapse="sm">
+                    {bone}
+                  </TableHead>
+                )}
                 <TableHead className="text-end">{bone}</TableHead>
                 <TableHead className="text-end" collapse="md">
                   {bone}
@@ -359,6 +368,11 @@ export function UsageTabSkeleton({
                     </TableCell>
                     {money && <TableCell className="text-end">{bone}</TableCell>}
                     {money && s.apiRate && (
+                      <TableCell className="text-end" collapse="sm">
+                        {bone}
+                      </TableCell>
+                    )}
+                    {s.ownKey && (
                       <TableCell className="text-end" collapse="sm">
                         {bone}
                       </TableCell>
@@ -444,6 +458,10 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
       : null;
   // Display only: a settled subscription run's tokens priced at API rates, never billed.
   const showApiRate = money && costNoteKey === "usage_tab.subscription_api_rates_note_local";
+  // Only the run's owner gets this cost; for another reader the field is absent.
+  const showOwnKey =
+    total.ownKeyCalls > 0 && rows.some((row) => row.own_key_cost_cents !== undefined);
+  const noteKey = showOwnKey ? "usage_tab.own_key.note" : costNoteKey;
   useEffect(() => {
     if (!usage) return;
     rememberLayout(layoutKey, {
@@ -454,6 +472,7 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
       budgeted,
       noLimit,
       apiRate: showApiRate,
+      ownKey: showOwnKey,
       running,
       cache: showCache,
     } satisfies UsageShape);
@@ -467,6 +486,7 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
     budgeted,
     noLimit,
     showApiRate,
+    showOwnKey,
     running,
     showCache,
   ]);
@@ -489,6 +509,14 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
     g.apiRateCents == null ? empty : formatCentsUsd(g.apiRateCents, locale);
   const empty = <span className="text-muted-foreground/50">{msg("common.empty")}</span>;
   const activity = (g: UsageGroup, value: string) => (g.nonModel ? empty : value);
+  const unknown = msg("localUsage.valueUnknown");
+  // A sum that leaves out some calls would read as the whole, so it reads "Unknown".
+  const tokens = (g: UsageGroup, value: string) =>
+    activity(g, g.callsWithoutUsage > 0 ? unknown : value);
+  const ownKeyCost = (g: UsageGroup) => {
+    if (g.ownKeyCalls === 0) return empty;
+    return g.ownKeyCents == null ? unknown : formatCentsUsd(g.ownKeyCents, locale);
+  };
   const cached = (g: UsageGroup) => formatCachedInput(g, locale);
   const savings = (g: UsageGroup) =>
     g.cacheSavingsCents == null ? empty : formatCentsUsd(g.cacheSavingsCents, locale);
@@ -505,9 +533,9 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
           />
         )}
         <div
-          className={cn("flex items-center gap-3", costNoteKey ? "justify-between" : "justify-end")}
+          className={cn("flex items-center gap-3", noteKey ? "justify-between" : "justify-end")}
         >
-          {costNoteKey && <p className="text-xs text-muted-foreground">{msg(costNoteKey)}</p>}
+          {noteKey && <p className="text-xs text-muted-foreground">{msg(noteKey)}</p>}
           <ExportTableMenu
             iconOnly
             disabled={groups.length === 0}
@@ -517,6 +545,7 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
                 "name",
                 ...(money ? ["charged_usd"] : []),
                 ...(showApiRate ? ["api_rate_usd_estimate"] : []),
+                ...(showOwnKey ? ["own_key_cost_usd"] : []),
                 "calls",
                 "input_tokens",
                 ...(showCache ? ["cached_input_tokens"] : []),
@@ -528,10 +557,12 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
                 name: groupLabel(g, activeGrouping),
                 charged_usd: g.chargedCents / 100,
                 api_rate_usd_estimate: g.apiRateCents == null ? "" : g.apiRateCents / 100,
+                own_key_cost_usd:
+                  g.ownKeyCalls === 0 || g.ownKeyCents == null ? "" : g.ownKeyCents / 100,
                 calls: g.calls,
-                input_tokens: g.inputTokens,
-                cached_input_tokens: g.cachedInputTokens,
-                output_tokens: g.outputTokens,
+                input_tokens: g.callsWithoutUsage > 0 ? "" : g.inputTokens,
+                cached_input_tokens: g.callsWithoutUsage > 0 ? "" : g.cachedInputTokens,
+                output_tokens: g.callsWithoutUsage > 0 ? "" : g.outputTokens,
                 cache_savings_usd: g.cacheSavingsCents == null ? "" : g.cacheSavingsCents / 100,
                 avg_response_ms: g.avgLatencyMs == null ? "" : Math.round(g.avgLatencyMs),
               })),
@@ -566,6 +597,13 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
                       <TableHead className="text-end" collapse="sm">
                         <HelpTip text={tip("usage_tab.api_rate")}>
                           {msg("usage_tab.api_rate")}
+                        </HelpTip>
+                      </TableHead>
+                    )}
+                    {showOwnKey && (
+                      <TableHead className="text-end" collapse="sm">
+                        <HelpTip text={tip("usage_tab.own_key.cost")}>
+                          {msg("usage_tab.own_key.cost")}
                         </HelpTip>
                       </TableHead>
                     )}
@@ -620,7 +658,7 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
                             {roleTip ? <HelpTip text={roleTip}>{label}</HelpTip> : label}
                           </span>
                           <TableInline at="md">
-                            {activity(g, formatCount(g.inputTokens + g.outputTokens))}
+                            {tokens(g, formatCount(g.inputTokens + g.outputTokens))}
                           </TableInline>
                         </TableCell>
                         {money && (
@@ -633,19 +671,24 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
                             {apiRate(g)}
                           </TableCell>
                         )}
+                        {showOwnKey && (
+                          <TableCell className="text-end tabular-nums" dir="ltr" collapse="sm">
+                            {ownKeyCost(g)}
+                          </TableCell>
+                        )}
                         <TableCell className="text-end tabular-nums">
                           {activity(g, formatCount(g.calls))}
                         </TableCell>
                         <TableCell className="text-end tabular-nums" collapse="md">
-                          {activity(g, formatCount(g.inputTokens))}
+                          {tokens(g, formatCount(g.inputTokens))}
                         </TableCell>
                         {showCache && (
                           <TableCell className="text-end tabular-nums" collapse="md">
-                            {activity(g, cached(g))}
+                            {tokens(g, cached(g))}
                           </TableCell>
                         )}
                         <TableCell className="text-end tabular-nums" collapse="md">
-                          {activity(g, formatCount(g.outputTokens))}
+                          {tokens(g, formatCount(g.outputTokens))}
                         </TableCell>
                         {showSavings && (
                           <TableCell className="text-end tabular-nums" dir="ltr" collapse="lg">
@@ -677,19 +720,24 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
                         {apiRate(total)}
                       </TableCell>
                     )}
+                    {showOwnKey && (
+                      <TableCell className="text-end tabular-nums" dir="ltr" collapse="sm">
+                        {ownKeyCost(total)}
+                      </TableCell>
+                    )}
                     <TableCell className="text-end tabular-nums">
                       {formatCount(total.calls)}
                     </TableCell>
                     <TableCell className="text-end tabular-nums" collapse="md">
-                      {formatCount(total.inputTokens)}
+                      {tokens(total, formatCount(total.inputTokens))}
                     </TableCell>
                     {showCache && (
                       <TableCell className="text-end tabular-nums" collapse="md">
-                        {cached(total)}
+                        {tokens(total, cached(total))}
                       </TableCell>
                     )}
                     <TableCell className="text-end tabular-nums" collapse="md">
-                      {formatCount(total.outputTokens)}
+                      {tokens(total, formatCount(total.outputTokens))}
                     </TableCell>
                     {showSavings && (
                       <TableCell className="text-end tabular-nums" dir="ltr" collapse="lg">

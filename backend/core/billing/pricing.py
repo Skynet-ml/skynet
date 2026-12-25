@@ -2,8 +2,8 @@
 
 A run's cost in cents is the provider cost of its tokens times the configured
 usage markup (``settings.usage_markup``, env ``USAGE_MARKUP``), converted to
-cents at :data:`CENT_USD_VALUE`. The markup applies to
-every platform-paid metered charge. BYOK model calls carry no Skynet charge.
+cents at :data:`CENT_USD_VALUE`. Sandbox usage has its own markup
+(``settings.sandbox_markup``). BYOK model calls carry no Skynet charge.
 
 Provider cost comes, in order of preference, from:
 
@@ -48,12 +48,21 @@ _warned_unpriced: set[str] = set()
 
 
 def usage_markup() -> float:
-    """Return the multiplier applied to platform-paid provider cost.
+    """Return the multiplier applied to the provider cost of managed model calls.
 
     Returns:
-        ``settings.usage_markup`` (``1.15`` unless ``USAGE_MARKUP`` overrides it).
+        ``settings.usage_markup`` (``1.055`` unless ``USAGE_MARKUP`` overrides it).
     """
     return settings.usage_markup
+
+
+def sandbox_markup() -> float:
+    """Return the multiplier applied to the vendor cost of sandbox usage.
+
+    Returns:
+        ``settings.sandbox_markup`` (``1.0`` unless ``SANDBOX_MARKUP`` overrides it).
+    """
+    return settings.sandbox_markup
 
 
 @dataclass(frozen=True)

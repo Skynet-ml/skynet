@@ -81,6 +81,21 @@ def test_the_apps_own_search_finds_only_a_fake(tmp_path: Path, monkeypatch: pyte
     assert real_cli_guard.blocked == []
 
 
+def test_the_apps_own_search_starts_no_login_shell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A search for a program that PATH does not have, as each turn of a fake provider makes, reads no profile.
+
+    Args:
+        tmp_path: Holds a shell that leaves a mark.
+        monkeypatch: Replaces the user's shell.
+    """
+    shell = tmp_path / "shell"
+    shell.write_text(f"#!/bin/sh\ntouch {tmp_path}/started\n", encoding="utf-8")
+    shell.chmod(0o755)
+    monkeypatch.setenv("SHELL", str(shell))
+    assert claude_code.find_cli("no-such-cli") is None
+    assert not (tmp_path / "started").exists()
+
+
 def test_a_folder_with_a_real_cli_keeps_its_other_programs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A shell in a test finds ``git`` in Homebrew's folder, and no ``agy``.
 

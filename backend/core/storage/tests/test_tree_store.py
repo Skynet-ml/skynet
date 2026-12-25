@@ -2,20 +2,26 @@
 
 from __future__ import annotations
 
+import io
+import tarfile
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sqlalchemy import create_engine, event, func, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from core.sandbox.trees import tar_to_tree, tree_to_tar
 from core.storage import step_log_store
 from core.storage.models import Base, JobModel, TreeObjectModel
 from core.storage.object_store import LocalObjectStore
 from core.storage.step_log_store import ObjectTooLargeError, StepLogStore
+from core.storage.tree_compactor import TreeCompactor
 from core.storage.tree_store import TreeEntry, TreeStore, decode_tree, encode_blob, encode_tree, object_id_of
 from core.storage.usage import compute_user_storage
+from core.worker.step_recovery import open_step_log
 
 
 @pytest.fixture
@@ -278,6 +284,242 @@ def test_a_capped_blob_read_refuses_a_larger_blob_before_it_loads(step_log, monk
     assert trees.get_blob("job-ada", empty, max_bytes=0) == b""
     assert trees.get_blob("job-bob", blob, max_bytes=0) is None
     assert trees.get_blob("job-ada", "f" * 64, max_bytes=0) is None
+
+
+@pytest.fixture
+def cached_log(engine: Engine, tmp_path: Path) -> Iterator[StepLogStore]:
+    """Yield a step log with a read cache, over the same object folder as ``step_log``.
+
+    Args:
+        engine: The test engine.
+        tmp_path: Pytest's temporary folder.
+
+    Yields:
+        The step log; it closes after the test.
+    """
+    store = StepLogStore(
+        engine, LocalObjectStore(tmp_path / "objects"), "w2", flush_window_seconds=60.0, object_cache_bytes=10_000
+    )
+    yield store
+    store.close()
+
+
+@pytest.fixture
+def trips(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Return a list that gets each SQL statement and each object store read of the test.
+
+    Args:
+        engine: The test engine.
+        monkeypatch: Pytest's patcher.
+
+    Returns:
+        The live list; a test clears it.
+    """
+    seen: list[str] = []
+    get = LocalObjectStore.get
+
+    def read(store: LocalObjectStore, key: str, offset: int = 0, length: int | None = None) -> bytes:
+        """Record a pack read.
+
+        Args:
+            store: The object store.
+            key: The pack key.
+            offset: The first byte.
+            length: The bytes to read; ``None`` reads to the end.
+
+        Returns:
+            The bytes of the range.
+        """
+        seen.append(f"GET {key}")
+        return get(store, key, offset, length)
+
+    def executed(connection: Any, cursor: Any, statement: str, *_: Any) -> None:
+        """Record a SQL statement.
+
+        Args:
+            connection: The connection.
+            cursor: The driver's cursor.
+            statement: The SQL text.
+            *_: The parameters and the execution context.
+        """
+        seen.append(statement)
+
+    monkeypatch.setattr(LocalObjectStore, "get", read)
+    event.listen(engine, "before_cursor_execute", executed)
+    return seen
+
+
+def _is_a_full_read(trips: list[str]) -> bool:
+    """Return whether the trips are those of one read past the cache: the owner check first, and one pack read last.
+
+    Args:
+        trips: The recorded trips.
+
+    Returns:
+        Whether they are.
+    """
+    packs = [trip for trip in trips if trip.startswith("GET ")]
+    return "jobs.username" in trips[0] and packs == trips[-1:]
+
+
+def test_the_read_cache_answers_a_repeated_read_with_no_trip(step_log, cached_log, trips) -> None:
+    """An object that the store wrote needs no trip; one that another store wrote needs them only once."""
+    own = TreeStore(cached_log).put_blob("job-ada", b"own")
+    other = TreeStore(step_log).put_blob("job-ada", b"other")
+    cached_log.flush()
+    step_log.flush()
+    trees = TreeStore(cached_log)
+    trips.clear()
+
+    assert trees.get_blob("job-ada", own) == b"own"
+    assert trips == []
+    assert trees.get_blob("job-ada", other) == b"other"
+    assert _is_a_full_read(trips)
+    trips.clear()
+    assert trees.get_blob("job-ada", other) == b"other"
+    assert trips == []
+
+
+def test_a_store_with_no_cache_option_reads_the_pack_each_time(step_log, trips) -> None:
+    """The cache is off by default, so a chat's store keeps no objects."""
+    trees = TreeStore(step_log)
+    blob = trees.put_blob("job-ada", b"x")
+    step_log.flush()
+
+    for _ in range(2):
+        trips.clear()
+        assert trees.get_blob("job-ada", blob) == b"x"
+        assert _is_a_full_read(trips)
+    assert step_log._object_cache == {}
+
+
+def test_the_step_log_of_a_run_has_the_read_cache(engine, tmp_path, trips) -> None:
+    """The store that a run's process opens keeps the run's objects."""
+    log = open_step_log(engine, LocalObjectStore(tmp_path / "objects"), "w3")
+    try:
+        trees = TreeStore(log)
+        blob = trees.put_blob("job-ada", b"x")
+        log.flush()
+        trips.clear()
+        assert trees.get_blob("job-ada", blob) == b"x"
+        assert trips == []
+    finally:
+        log.close()
+
+
+def test_a_cached_object_is_not_visible_to_another_account(cached_log, trips) -> None:
+    """A hit is only for the run that has the entry: each other run passes its own owner check."""
+    trees = TreeStore(cached_log)
+    blob = trees.put_blob("job-ada", b"x")
+    cached_log.flush()
+    assert trees.get_blob("job-ada", blob) == b"x"
+
+    assert trees.get_blob("job-bob", blob) is None
+    assert trees.get_blob("job-gone", blob) is None
+    trips.clear()
+    assert trees.get_blob("job-ada-2", blob) == b"x"
+    assert _is_a_full_read(trips)
+
+
+def test_the_read_cache_does_not_keep_a_miss(step_log, cached_log) -> None:
+    """An object that another run of the account stores after a miss is found."""
+    blob = object_id_of(encode_blob(b"later"))
+    assert TreeStore(cached_log).get_blob("job-ada", blob) is None
+
+    TreeStore(step_log).put_blob("job-ada-2", b"later")
+    step_log.flush()
+
+    assert TreeStore(cached_log).get_blob("job-ada", blob) == b"later"
+
+
+def test_a_capped_read_refuses_a_cached_object(cached_log, trips) -> None:
+    """The byte cap of a read also holds for a hit, with the file's length in the error."""
+    trees = TreeStore(cached_log)
+    blob = trees.put_blob("job-ada", b"\0" * 1000)
+    cached_log.flush()
+    trips.clear()
+
+    with pytest.raises(ObjectTooLargeError) as refused:
+        trees.get_blob("job-ada", blob, max_bytes=999)
+    assert refused.value.size == 1000
+    assert trees.get_blob("job-ada", blob, max_bytes=1000) == b"\0" * 1000
+    assert trips == []
+
+
+def test_a_full_read_cache_keeps_its_first_objects_and_stays_in_its_cap(cached_log, trips, monkeypatch) -> None:
+    """A full cache evicts nothing, the cap counts the overhead of an entry, and a large object stays out."""
+    monkeypatch.setattr(step_log_store, "OBJECT_CACHE_ENTRY_MAX", 5000)
+    trees = TreeStore(cached_log)
+    large = trees.put_blob("job-ada", b"\1" * 5000)
+    blobs = [trees.put_blob("job-ada", bytes([number]) * 2000) for number in range(10)]
+    tiny = [trees.put_blob("job-ada", b"%d" % number) for number in range(100)]
+    cached_log.flush()
+
+    cached = cached_log._object_cache
+    assert ("job-ada", large) not in cached
+    assert [("job-ada", blob) in cached for blob in blobs] == [True] * 4 + [False] * 6
+    assert 0 < sum(("job-ada", blob) in cached for blob in tiny) < 100
+    used = sum(len(data) + step_log_store.OBJECT_CACHE_ENTRY_OVERHEAD for data in cached.values())
+    assert used == cached_log._object_cache_bytes <= 10_000
+    kept = dict(cached)
+    assert trees.get_blob("job-ada", blobs[9]) == bytes([9]) * 2000
+    assert cached == kept
+    trips.clear()
+    assert trees.get_blob("job-ada", blobs[0]) == bytes([0]) * 2000
+    assert trips == []
+
+
+def test_objects_stay_readable_after_the_compactor_moved_them_and_deleted_their_pack(
+    engine, step_log, cached_log, tmp_path
+) -> None:
+    """The cache holds bytes and no pack location, so a moved object that it does not hold also reads right."""
+    objects = LocalObjectStore(tmp_path / "objects")
+    trees = TreeStore(cached_log)
+    writer = TreeStore(step_log)
+    blobs = []
+    for data in (b"one", b"two"):
+        blobs.append(writer.put_blob("job-ada", data))
+        step_log.flush()
+    old = objects.list("packs/")
+    assert trees.get_blob("job-ada", blobs[0]) == b"one"
+
+    compactor = TreeCompactor(engine, objects, objects.delete, min_age_seconds=0, grace_seconds=0)
+    # A grace time of 0 fails a merge that takes any time, and the delete below needs it.
+    TreeCompactor(engine, objects, objects.delete, min_age_seconds=0).merge()
+    compactor.remove_retired()
+    assert len(old) == 2
+    assert objects.list("packs/") == []
+
+    assert [trees.get_blob("job-ada", blob) for blob in blobs] == [b"one", b"two"]
+
+
+def test_a_cached_tree_gives_the_same_tar_with_modes_links_and_binary_files(cached_log, trips) -> None:
+    """A tree with a binary file, an executable and a link comes out of the cache as it went in."""
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w") as tar:
+        for name, content, mode in (("d/raw.bin", bytes(range(256)), 0o644), ("d/run.sh", b"#!/bin/sh\n", 0o755)):
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(content), mode
+            tar.addfile(info, io.BytesIO(content))
+        link = tarfile.TarInfo("d/link")
+        link.type, link.linkname = tarfile.SYMTYPE, "run.sh"
+        tar.addfile(link)
+    trees = TreeStore(cached_log)
+    tree = tar_to_tree(trees, "job-ada", data.getvalue())
+    before = tree_to_tar(trees, "job-ada", tree)
+    cached_log.flush()
+    trips.clear()
+
+    after = tree_to_tar(trees, "job-ada", tree)
+    assert trips == []
+    with tarfile.open(fileobj=io.BytesIO(before)) as first, tarfile.open(fileobj=io.BytesIO(after)) as second:
+        read = [
+            [(m.name, m.type, m.mode, m.linkname, file.read() if (file := tar.extractfile(m)) else None) for m in tar]
+            for tar in (first, second)
+        ]
+    assert read[0] == read[1]
+    assert ("d/raw.bin", bytes(range(256))) in {(row[0].removeprefix("./"), row[4]) for row in read[1]}
+    assert tar_to_tree(trees, "job-ada", after) == tree
 
 
 def test_a_blob_read_as_a_tree_or_a_changed_object_is_refused(step_log) -> None:

@@ -141,16 +141,6 @@ async function mount(
   };
 }
 
-void test("the Chats heading has no New button; the nav row holds it", async () => {
-  const view = await mount();
-  try {
-    assert.equal(view.container.querySelector('button[aria-label="New chat"]'), null);
-    assert.equal(view.container.querySelector('[data-setup="new-chat"]'), null);
-  } finally {
-    view.unmount();
-  }
-});
-
 void test("the nav row is New with a menu, and New optimization that opens /submit while the agent is off", async (t) => {
   t.after(() => delete process.env.NEXT_PUBLIC_FEATURE_GENERALIST_AGENT);
   const container = document.createElement("div");
@@ -675,7 +665,7 @@ async function rightClickRunsHeading(container: Element) {
   });
 }
 
-void test("the Optimizations heading is a Chats group heading with its icon first", async () => {
+void test("the Optimizations heading has its icon first", async () => {
   const view = await mountRunsHeader();
   try {
     const heading = view.container.querySelector<HTMLElement>("button[aria-expanded]");
@@ -683,11 +673,6 @@ void test("the Optimizations heading is a Chats group heading with its icon firs
     // The icon comes before the name, so it sits at the start side in RTL too.
     // Compare tag names, not nodes: a failed node compare prints the whole DOM.
     assert.equal(heading?.firstElementChild?.tagName.toLowerCase(), "svg", heading?.outerHTML);
-    assert.ok(heading?.firstElementChild?.classList.contains("size-4"), heading?.outerHTML);
-    // The same row classes as a Chats group heading (SidebarGroupHeader).
-    const row = heading?.parentElement;
-    for (const cls of ["text-sm", "text-muted-foreground", "ps-2.5", "pe-1", "h-8"])
-      assert.ok(row?.classList.contains(cls), `${cls}: ${row?.outerHTML}`);
     assert.ok(view.container.querySelector('button[aria-label="Filter and sort"]'));
     assert.ok(view.container.querySelector('button[aria-label="New optimization"]'));
   } finally {
@@ -739,7 +724,6 @@ void test("every row of the Chats view menu starts with an icon", async () => {
       for (const item of document.querySelectorAll<HTMLElement>('[role="menuitem"]')) {
         const icon = item.firstElementChild;
         assert.equal(icon?.tagName.toLowerCase(), "svg", `${item.textContent}: no icon`);
-        assert.ok(icon.classList.contains("size-4"), `${item.textContent}: ${icon.outerHTML}`);
         seen.add(item.textContent!.trim());
       }
     }

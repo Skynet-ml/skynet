@@ -67,6 +67,7 @@ from ..sharing_access import (
     MEMBER_ROLES,
     ShareRole,
 )
+from ._chat_window import WITHOUT_TRAINING
 from ._helpers import enforce_storage_quota
 from .agent_history import (
     ACTIVITY_QUESTION,
@@ -77,6 +78,7 @@ from .agent_history import (
     _forked_tool_calls,
     _media_ids,
     _named_tools,
+    _public_stats,
     _row_to_summary,
     conversation_detail,
     ends_on_question,
@@ -112,7 +114,7 @@ def _shared_fork_metadata(meta: Any, held: dict[str, str], named: list[str]) -> 
 
 
 def _drop_unnamed_connectors(session: Session, conversation_id: str) -> None:
-    """Remove the connector tools that a chat's text does not name in full from its stored turns.
+    """Remove the old owner's account and costs, and the connector tools that the text does not name in full.
 
     Args:
         session: Open DB session; the caller commits.
@@ -146,7 +148,14 @@ def _drop_unnamed_connectors(session: Session, conversation_id: str) -> None:
         if isinstance(meta, dict) and meta.get("cli_tools"):
             meta = {**meta, "cli_tools": kept(meta["cli_tools"])}
         if isinstance(meta, dict):
-            m.router_metadata = {key: value for key, value in meta.items() if key != "tools_user"}
+            meta = {key: value for key, value in meta.items() if key not in ("tools_user", "side_cents")}
+            stats = meta.get("stats")
+            if isinstance(stats, dict):
+                meta["stats"] = _public_stats(stats)
+            compaction = meta.get("compaction")
+            if isinstance(compaction, dict) and "cents" in compaction:
+                meta["compaction"] = {**compaction, "cents": None}
+            m.router_metadata = meta
 
 
 class ChatSharingMember(BaseModel):
@@ -737,6 +746,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             source, _role = _shared_row(session, token, current_user)
             msgs = session.scalars(
                 select(AgentMessageModel)
+                .options(*WITHOUT_TRAINING)
                 .where(AgentMessageModel.conversation_id == source.id)
                 .order_by(AgentMessageModel.created_at.asc(), AgentMessageModel.id.asc())
             ).all()

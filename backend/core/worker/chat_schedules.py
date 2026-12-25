@@ -26,8 +26,8 @@ from typing import Any, Literal, cast
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import ColumnElement, and_, delete, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select, true
+from sqlalchemy.orm import Session, aliased
 
 from ..config import settings
 from ..service_gateway.agents.background_calls import as_utc
@@ -1023,6 +1023,41 @@ def recent_runs(session: Session, schedule_id: str, limit: int) -> list[Schedule
             .limit(limit)
         )
     )
+
+
+def recent_runs_by_schedule(session: Session, schedule_ids: list[str], limit: int) -> dict[str, list[ScheduleRunModel]]:
+    """List the last runs of many schedules in one read, with the rules of :func:`recent_runs`.
+
+    Args:
+        session: The open session.
+        schedule_ids: The schedules.
+        limit: The most rows for each schedule.
+
+    Returns:
+        The records of each schedule by its id, the newest first; an empty list for one with no run.
+    """
+    # Nothing to join for one schedule, so the plain read is faster.
+    if len(schedule_ids) < 2:
+        return {schedule_id: recent_runs(session, schedule_id, limit) for schedule_id in schedule_ids}
+    last = (
+        select(ScheduleRunModel.id)
+        .where(ScheduleRunModel.schedule_id == ChatScheduleModel.id, ScheduleRunModel.trigger != TRIGGER_RERUN)
+        .order_by(ScheduleRunModel.created_at.desc(), ScheduleRunModel.id.desc())
+        .limit(limit)
+        .correlate(ChatScheduleModel)
+    )
+    run = aliased(ScheduleRunModel)
+    # SQLite has no LATERAL, and PostgreSQL would run the IN form again for each pair of a schedule and a run.
+    if session.get_bind().dialect.name == "sqlite":
+        joined = select(run).select_from(ChatScheduleModel).join(run, run.id.in_(last))
+    else:
+        each = last.lateral()
+        joined = select(run).select_from(ChatScheduleModel).join(each, true()).join(run, run.id == each.c.id)
+    query = joined.where(ChatScheduleModel.id.in_(schedule_ids)).order_by(run.created_at.desc(), run.id.desc())
+    found: dict[str, list[ScheduleRunModel]] = {schedule_id: [] for schedule_id in schedule_ids}
+    for record in session.scalars(query):
+        found[record.schedule_id].append(record)
+    return found
 
 
 def _free_claim(session: Session, row: ChatScheduleModel, now: datetime, again_at: datetime | None = None) -> None:

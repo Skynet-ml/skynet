@@ -10,9 +10,12 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi import APIRouter, FastAPI
+from fastapi.testclient import TestClient
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session
 
+from core.api.auth import AuthenticatedUser, get_authenticated_user
 from core.api.routers.optimizations import usage as usage_route
 from core.api.routers.optimizations.usage import run_usage
 from core.billing import pricing
@@ -21,6 +24,7 @@ from core.billing.budget_amounts import cent_units
 from core.billing.openrouter_prices import TokenPrices
 from core.billing.pricing import ModelUsage, known_token_prices, usage_cost_usd
 from core.billing.run_usage import (
+    BILLING_OWN_KEY,
     BILLING_SKYNET,
     BILLING_SUBSCRIPTION,
     ROLE_OTHER,
@@ -45,6 +49,7 @@ from core.storage.models import (
     ExecutionBudgetModel,
     ExecutionOperationModel,
     ExecutionUsageEvidenceModel,
+    OptimizationShareGrantModel,
 )
 from core.storage.shard_map import ShardMap
 from core.worker.actors import LEASE_COST_KIND, RUN_AGENT_ID
@@ -139,21 +144,49 @@ def test_batched_calls_count_without_a_response_time() -> None:
     assert (row.calls, row.latency_calls, row.latency_ms_total) == (2, 1, 400)
 
 
-def test_byok_model_calls_are_not_tracked() -> None:
-    """Leave BYOK model calls out of the rows, and keep a BYOK run's sandbox charge (SKY-1362)."""
+def _own_key_call(cost: float | str | None, **usage: Any) -> dict[str, Any]:
+    """Build own-key evidence whose provider reported ``cost`` in USD, or no cost for ``None``."""
+    call = _call()
+    return {**call, "usage": {**call["usage"], **({} if cost is None else {"cost": cost}), **usage}}
+
+
+def test_own_key_calls_show_tokens_and_the_reported_cost_without_a_charge() -> None:
+    """Show what the owner's provider reported, and keep it out of every Skynet amount (SKY-1443)."""
+    cached = {"prompt_tokens_details": {"cached_tokens": 40}}
     rows = aggregate(
         [
-            _op(policy=_BYOK, cents="0", evidence={**_call(), "usage": {"cost": "0.10", "prompt_tokens": 3}}),
+            _op(policy=_BYOK, cents="0", evidence=_own_key_call(0.10, **cached)),
+            _op(policy=_BYOK, cents="0", evidence=_own_key_call(0.05)),
             _op(role="runtime", cost_kind="sandbox", policy={"kind": "sandbox"}, cents="2", evidence={}),
         ],
         proposer=False,
     )
-    (row,) = rows
-    assert (row.role, row.billing, row.charged_units, row.calls) == (ROLE_SANDBOX, BILLING_SKYNET, cent_units("2"), 0)
+    model, sandbox = serialize(with_rounding(rows, 2))
+    assert (model["role"], model["billing"], model["calls"]) == (ROLE_TASK, BILLING_OWN_KEY, 2)
+    assert (model["input_tokens"], model["output_tokens"], model["cached_input_tokens"]) == (200, 40, 40)
+    assert (model["latency_ms_total"], model["latency_calls"], model["calls_without_usage"]) == (800, 2, 0)
+    assert model["own_key_cost_cents"] == pytest.approx(15)
+    assert (model["charged_cents"], model["api_rate_cents"], model["cache_savings_cents"]) == (0, None, None)
+    assert (sandbox["billing"], sandbox["charged_cents"], sandbox["own_key_cost_cents"]) == (BILLING_SKYNET, 2, None)
+
+
+@pytest.mark.parametrize("cost", [None, "not a number"])
+def test_one_own_key_call_without_a_cost_makes_the_cost_unknown(cost: str | None) -> None:
+    """Never show the cost of a part of the calls as the whole cost."""
+    records = [_op(policy=_BYOK, cents="0", evidence=_own_key_call(value)) for value in (0.10, cost)]
+    (row,) = serialize(aggregate(records, proposer=False))
+    assert (row["calls"], row["input_tokens"], row["own_key_cost_cents"]) == (2, 200, None)
+
+
+def test_an_own_key_call_without_usage_is_marked() -> None:
+    """Count the calls whose tokens are unknown, so the tab does not show their 0 as a fact."""
+    records = [_op(policy=_BYOK, cents="0", evidence=evidence) for evidence in (_call(), {**_call(), "usage": None})]
+    (row,) = serialize(aggregate(records, proposer=False))
+    assert (row["calls"], row["calls_without_usage"], row["own_key_cost_cents"]) == (2, 1, None)
 
 
 def test_historical_byok_fee_stays_a_skynet_charge_and_not_rounding() -> None:
-    """Show the fee an older BYOK call charged as a Skynet charge, with no usage and no rounding row (SKY-1362)."""
+    """Show the fee an older BYOK call charged in its own Skynet row, next to the call's own-key usage."""
     historical = {"kind": "byok_model", "byok_fee_fraction": "0.28"}
     rows = aggregate(
         [
@@ -163,13 +196,11 @@ def test_historical_byok_fee_stays_a_skynet_charge_and_not_rounding() -> None:
         proposer=False,
     )
     rounded = with_rounding(rows, 152)
-    assert [(row.role, row.model, row.billing, row.charged_units) for row in rounded] == [
-        (ROLE_TASK, "openai/gpt-4o-mini", BILLING_SKYNET, cent_units("150")),
-        (ROLE_SANDBOX, None, BILLING_SKYNET, cent_units("2")),
+    assert [(row.role, row.model, row.billing, row.charged_units, row.calls) for row in rounded] == [
+        (ROLE_TASK, "openai/gpt-4o-mini", BILLING_SKYNET, cent_units("150"), 0),
+        (ROLE_TASK, "openai/gpt-4o-mini", BILLING_OWN_KEY, 0, 1),
+        (ROLE_SANDBOX, None, BILLING_SKYNET, cent_units("2"), 0),
     ]
-    fee = rounded[0]
-    assert (fee.calls, fee.input_tokens, fee.output_tokens, fee.latency_calls) == (0, 0, 0, 0)
-    assert (fee.api_rate_cents, fee.cache_savings_cents, fee.cached_input_tokens) == (None, None, None)
 
 
 def test_subscription_calls_show_their_api_rate_without_a_charge() -> None:
@@ -527,34 +558,25 @@ def test_usage_route_falls_back_to_the_result_when_the_run_has_no_budget() -> No
     assert usage["settling"] is False
 
 
-def test_usage_route_shows_no_model_usage_for_a_budgetless_byok_run() -> None:
-    """Keep only a budgetless BYOK run's stamped Skynet fee, not its model usage (SKY-1362)."""
+@pytest.mark.parametrize("fee_cents", [7, 0])
+def test_usage_route_keeps_the_fee_of_a_budgetless_byok_run_apart_from_its_usage(fee_cents: int) -> None:
+    """Show a budgetless BYOK run's own-key tokens, and its stamped Skynet fee in a row of its own."""
+    details = {"billing": {"outcome": "billed", "cents": fee_cents}} if fee_cents else {}
     job = {
         "status": "success",
         "execution_budget_id": None,
         "payload_overview": {"model_name": "openrouter/openai/gpt-4.1-nano", "token_source": "byok"},
-        "result": {**_LEGACY_RESULT, "details": {"billing": {"outcome": "billed", "cents": 7}}},
+        "result": {**_LEGACY_RESULT, "details": details},
     }
     usage = run_usage(object(), job)
-    assert [(row["role"], row["model"], row["billing"]) for row in usage["rows"]] == [
-        (ROLE_OTHER, None, BILLING_SKYNET)
-    ]
-    (row,) = usage["rows"]
-    assert row["charged_cents"] == pytest.approx(7)
-    assert (row["calls"], row["input_tokens"], row["output_tokens"]) == (0, 0, 0)
-    assert usage["settling"] is False
+    own = [row for row in usage["rows"] if row["billing"] == BILLING_OWN_KEY]
+    assert sum(row["input_tokens"] + row["output_tokens"] for row in own) == 21175
+    assert {(row["charged_cents"], row["own_key_cost_cents"]) for row in own} == {(0, None)}
+    charged = [row for row in usage["rows"] if row["billing"] != BILLING_OWN_KEY]
+    assert [(row["role"], row["model"], row["charged_cents"], row["calls"]) for row in charged] == (
+        [(ROLE_OTHER, None, fee_cents, 0)] if fee_cents else []
+    )
     assert usage["own_key"] is True
-
-
-def test_usage_route_shows_nothing_for_an_unbilled_budgetless_byok_run() -> None:
-    """Show no rows for a budgetless BYOK run that drew no Skynet fee."""
-    job = {
-        "status": "success",
-        "execution_budget_id": None,
-        "payload_overview": {"token_source": "byok"},
-        "result": {**_LEGACY_RESULT, "details": {}},
-    }
-    assert run_usage(object(), job)["rows"] == []
 
 
 @pytest.mark.parametrize(
@@ -634,7 +656,14 @@ def test_engine_loop_run_flags_the_owners_key_only_after_a_model_step(
 ) -> None:
     """Read an engine loop run's own-key flag from a committed call to its BYOK model."""
     store = _local_store(monkeypatch, engine, _loop_records(), *steps)
-    assert run_usage(store, _LOCAL_JOB)["own_key"] is own_key
+    usage = run_usage(store, _LOCAL_JOB)
+    assert usage["own_key"] is own_key
+    # The loop records no usage for these calls, so they show as calls with unknown tokens and cost.
+    rows = [row for row in usage["rows"] if row["billing"] == BILLING_OWN_KEY]
+    assert [
+        (row["model"], row["calls"], row["calls_without_usage"], row["own_key_cost_cents"], row["charged_cents"])
+        for row in rows
+    ] == ([("openai/gpt-4o-mini", 1, 1, None, 0)] if own_key else [])
 
 
 def test_engine_loop_model_step_on_a_managed_model_is_no_own_key_call(
@@ -656,6 +685,37 @@ def test_budgeted_run_flags_the_owners_key_after_a_gateway_byok_call(
         records.append(_op(policy=_BYOK, cents="0", evidence=_call()))
     store = _local_store(monkeypatch, engine, records)
     assert run_usage(store, _LOCAL_JOB)["own_key"] is own_key
+
+
+def test_only_the_run_owner_gets_the_own_key_cost(monkeypatch: pytest.MonkeyPatch, engine: Engine) -> None:
+    """Leave the own-key cost out for a viewer and an admin, and keep the rest of each row the same (SKY-1443)."""
+    records = [
+        _op(policy=_BYOK, cents="0", evidence=_own_key_call(0.42)),
+        _op(policy=_MANAGED, cents="3", evidence=_call()),
+    ]
+    store = _local_store(monkeypatch, engine, records)
+    job = {**_LOCAL_JOB, "payload_overview": {**_LOCAL_JOB["payload_overview"], "username": "alice"}}
+    store.get_job = lambda _run_id: job
+    with Session(engine) as session, session.begin():
+        session.add(
+            OptimizationShareGrantModel(
+                optimization_id="run-1", grantee_username="bob", role="viewer", created_by="alice"
+            )
+        )
+    router = APIRouter()
+    usage_route.register_usage_routes(router, job_store=store)
+    app = FastAPI()
+    app.include_router(router)
+    usage = {}
+    for name, role in (("alice", "user"), ("bob", "user"), ("root", "admin")):
+        user = AuthenticatedUser(username=name, role=role, groups=())
+        app.dependency_overrides[get_authenticated_user] = lambda user=user: user
+        usage[name] = TestClient(app).get("/optimizations/run-1/usage").json()
+
+    assert [row["own_key_cost_cents"] for row in usage["alice"]["rows"] if row["billing"] == BILLING_OWN_KEY] == [42]
+    for row in usage["alice"]["rows"]:
+        del row["own_key_cost_cents"]
+    assert usage["bob"] == usage["root"] == usage["alice"]
 
 
 @pytest.fixture

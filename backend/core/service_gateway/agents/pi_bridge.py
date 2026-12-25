@@ -105,8 +105,7 @@ _PI_MAX_OUTPUT_TOKENS = 64_000
 STREAMED_CONTENT_TOOLS = frozenset({"create_artifact", "rewrite_artifact"})
 _STREAMED_ARG = "content"
 TOOL_ARGS_PATCH_EVENT = "tool_args_patch"
-# The extractor parses its whole buffer on each feed, so feeding every delta of a
-# large artifact costs O(n^2) on the event loop. One feed per interval bounds it.
+# One feed per interval bounds the events that a large artifact sends.
 ARGS_PATCH_INTERVAL = 0.1
 
 
@@ -709,7 +708,7 @@ class PiEventTranslator:
         self._reply_tool = reply_tool
         self._extractor = _NativeSubmitArgExtractor(reply_arg)
         self._skip = pending_skip
-        self._streamed = ""
+        self._streamed = False
         self._text_reply = ""
         self._reply_index: int | None = None
         self._tool_index: dict[int, int] = {}
@@ -743,7 +742,7 @@ class PiEventTranslator:
     def retract(self) -> None:
         """Take back the reply streamed so far, if any."""
         if self._streamed:
-            self._streamed = ""
+            self._streamed = False
             self._emit({"event": "message_reset", "data": {}})
 
     def _patch(self, delta: str | None) -> None:
@@ -753,7 +752,7 @@ class PiEventTranslator:
             delta: New reply text, or ``None``.
         """
         if delta:
-            self._streamed += delta
+            self._streamed = True
             self._emit({"event": "message_patch", "data": {"chunk": delta}})
 
     def feed(self, event: dict[str, Any]) -> None:

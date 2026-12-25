@@ -76,7 +76,7 @@ test("the local usage note says nothing was billed only for a CLI subscription r
   const subscription = [row(), row({ calls: 3 })];
   const credits = [row(), row({ calls: 0, charged_cents: 5 })];
   assert.equal(usageCostNoteKey(true, subscription, done), "usage_tab.subscription_note_local");
-  // A mixed run: the owner's key paid for some calls, which leave no usage rows (SKY-1362).
+  // A mixed run: the owner's key paid for some calls, so the subscription did not cover the run.
   assert.equal(usageCostNoteKey(true, subscription, { final: true, ownKey: true }), null);
   assert.equal(usageCostNoteKey(true, credits, done), null);
   assert.equal(usageCostNoteKey(true, [row({ calls: 0 })], done), null);

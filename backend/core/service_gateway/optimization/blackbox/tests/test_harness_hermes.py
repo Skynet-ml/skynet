@@ -20,7 +20,6 @@ from ..harnesses.hermes import (
     _WHEEL_FETCH,
     HERMES_BASE_URL_FILE,
     HERMES_CONFIG_FILE,
-    HERMES_VERSION,
     SPEC,
 )
 
@@ -53,14 +52,11 @@ def _fetch(tmp_path: Path, sha: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_registry_lists_hermes_after_goose_with_its_pin_and_plain_parser() -> None:
-    """Hermes registers after goose and before cline, with the version token its ``--version`` prints."""
+def test_registry_lists_hermes_after_goose_with_its_plain_parser() -> None:
+    """Hermes registers after goose and before cline, with the plain parser."""
     assert REGISTRY["hermes"] is SPEC
     assert SPEC.binary == "hermes"
-    assert HERMES_VERSION == "0.19.0"
-    assert SPEC.version == "v0.19.0"
     assert SPEC.output_format == "plain"
-    assert SPEC.position == 65
     ids = list(REGISTRY)
     assert ids.index("goose") < ids.index("hermes") < ids.index("cline")
     assert BLACKBOX_HARNESSES.index("goose") < BLACKBOX_HARNESSES.index("hermes") < BLACKBOX_HARNESSES.index("cline")

@@ -28,6 +28,7 @@ import { getServerRuntimeEnv, serializeRuntimeEnv } from "@/shared/lib/runtime-e
 import { dirForLocale, type Locale } from "@/shared/lib/locale";
 import { serializeLocale, setServerLocale } from "@/shared/lib/runtime-locale";
 import { getPublishedCatalog, setServerMessages } from "@/shared/lib/runtime-messages";
+import { messagesRetryScript, messagesScript } from "@/shared/lib/messages-script.server";
 import { getSiteUrl } from "@/shared/lib/site-config";
 import { resolveActiveCatalog, resolveRequestLocale } from "./request-locale";
 import { COLOR_THEME_INIT_SCRIPT } from "@/shared/lib/color-theme";
@@ -146,6 +147,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   if (locale === "he") preload("/fonts/heebo-hebrew-wght-normal.woff2", fontPreload);
   preload("/fonts/onest-latin-wght-normal.woff2", fontPreload);
   preload("/fonts/geist-latin-wght-normal.woff2", fontPreload);
+  const messagesSrc = process.env.NODE_ENV === "development" ? null : messagesScript(locale).src;
   const runtimeEnv = getServerRuntimeEnv();
   // First-paint guess for the phone shell; the client re-derives it from the
   // viewport after mount (see DeviceClassProvider).
@@ -201,12 +203,16 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             the shims need — and the serializers escape `<` so a value can never
             close the tag. */}
         <script id="app-locale" dangerouslySetInnerHTML={{ __html: serializeLocale(locale) }} />
-        {/* The catalog shim is a client component so the ~300KB payload is not
-            serialized a second time into the RSC Flight data (see MessagesShim). */}
-        <MessagesShim
-          locale={locale}
-          devCatalog={process.env.NODE_ENV === "development" ? getPublishedCatalog(locale) : undefined}
-        />
+        {/* Not async: the parser waits for this script before it reads the body,
+            so the catalog is always there before hydration. */}
+        {messagesSrc ? (
+          <>
+            <script id="app-messages" src={messagesSrc} />
+            <script dangerouslySetInnerHTML={{ __html: messagesRetryScript(messagesSrc) }} />
+          </>
+        ) : (
+          <MessagesShim locale={locale} devCatalog={getPublishedCatalog(locale)} />
+        )}
         <script
           id="app-runtime-env"
           dangerouslySetInnerHTML={{ __html: serializeRuntimeEnv(runtimeEnv) }}

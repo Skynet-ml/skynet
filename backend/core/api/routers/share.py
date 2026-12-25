@@ -85,10 +85,7 @@ from ..sharing_access import (
     list_grants,
     resolve_share_access,
 )
-from ._helpers import (
-    get_job_no_payload,
-    job_owner,
-)
+from ._helpers import job_owner
 
 logger = logging.getLogger(__name__)
 
@@ -305,14 +302,58 @@ def create_share_router(*, job_store) -> APIRouter:
     """
     router = APIRouter()
 
-    def _require_manage(session: Session, optimization_id: str, user: AuthenticatedUser) -> str | None:
-        """Ensure ``user`` may manage sharing for ``optimization_id``.
+    def _read_overview(session: Session, optimization_id: str) -> dict[str, Any]:
+        """Read only the job overview, not the multi-MB ``result`` and ``payload``.
+
+        Args:
+            session: Open DB session.
+            optimization_id: Optimization to read.
+
+        Returns:
+            The parsed overview.
+
+        Raises:
+            DomainError: 404 when the optimization is unknown.
+        """
+        row = session.execute(
+            select(JobModel.payload_overview).where(JobModel.optimization_id == optimization_id)
+        ).first()
+        if row is None:
+            raise DomainError("optimization.not_found", status=404, optimization_id=optimization_id)
+        return parse_overview({"payload_overview": row.payload_overview or {}})
+
+    def _load_managed_overview(
+        session: Session, optimization_id: str, user: AuthenticatedUser
+    ) -> tuple[str | None, dict[str, Any]]:
+        """Load the job overview after checking that ``user`` may manage its sharing.
 
         Management is **owner-only**: only the job owner (its creator) or an
         admin may invite people, change roles, transfer ownership, and set
         general access. Editors and viewers — like strangers — 404 here
         (existence is never leaked, so non-managers can't even confirm the
         optimization exists).
+
+        Args:
+            session: Open DB session.
+            optimization_id: Optimization being managed.
+            user: Authenticated caller.
+
+        Returns:
+            The job owner username (lowercased, ``None`` when the job carries
+            no owner) and the parsed job overview.
+
+        Raises:
+            DomainError: 404 when the optimization is unknown or the caller is
+                not the owner/admin (owner existence is not leaked).
+        """
+        overview = _read_overview(session, optimization_id)
+        owner = job_owner({"payload_overview": overview})
+        if (owner is not None and owner == user.username) or is_admin(user):
+            return owner, overview
+        raise DomainError("optimization.not_found", status=404, optimization_id=optimization_id)
+
+    def _require_manage(session: Session, optimization_id: str, user: AuthenticatedUser) -> str | None:
+        """Ensure ``user`` may manage sharing for ``optimization_id``.
 
         Args:
             session: Open DB session.
@@ -327,22 +368,20 @@ def create_share_router(*, job_store) -> APIRouter:
             DomainError: 404 when the optimization is unknown or the caller is
                 not the owner/admin (owner existence is not leaked).
         """
-        try:
-            job_data = get_job_no_payload(job_store, optimization_id)
-        except KeyError:
-            raise DomainError("optimization.not_found", status=404, optimization_id=optimization_id) from None
-        owner = job_owner(job_data)
-        if (owner is not None and owner == user.username) or is_admin(user):
-            return owner
-        raise DomainError("optimization.not_found", status=404, optimization_id=optimization_id)
+        owner, _ = _load_managed_overview(session, optimization_id, user)
+        return owner
 
-    def _sharing_state(session: Session, optimization_id: str, owner: str | None) -> SharingState:
+    def _sharing_state(
+        session: Session, optimization_id: str, owner: str | None, *, overview: dict[str, Any] | None = None
+    ) -> SharingState:
         """Assemble the current :class:`SharingState` for an optimization.
 
         Args:
             session: Open DB session.
             optimization_id: Optimization to describe.
             owner: The job owner username (shown to managers).
+            overview: Parsed job overview when the caller already read it.
+                Routes that write must omit it, so the state shows the new row.
 
         Returns:
             The populated :class:`SharingState`.
@@ -362,7 +401,8 @@ def create_share_router(*, job_store) -> APIRouter:
         ]
         # Existence already validated by _require_manage; read the overview for
         # the current explore-corpus visibility flag.
-        overview = parse_overview(get_job_no_payload(job_store, optimization_id))
+        if overview is None:
+            overview = _read_overview(session, optimization_id)
         return SharingState(
             general_access=general_access,
             general_role=general_role,
@@ -468,8 +508,8 @@ def create_share_router(*, job_store) -> APIRouter:
                 403 when the caller may not manage sharing.
         """
         with Session(job_store.engine) as session:
-            owner = _require_manage(session, optimization_id, current_user)
-            return _sharing_state(session, optimization_id, owner)
+            owner, overview = _load_managed_overview(session, optimization_id, current_user)
+            return _sharing_state(session, optimization_id, owner, overview=overview)
 
     @router.put(
         "/optimizations/{optimization_id}/sharing",
@@ -548,11 +588,13 @@ def create_share_router(*, job_store) -> APIRouter:
         """
         with Session(job_store.engine) as session:
             owner = _require_manage(session, optimization_id, current_user)
-            overview = parse_overview(get_job_no_payload(job_store, optimization_id))
-            overview[PAYLOAD_OVERVIEW_IS_PRIVATE] = req.is_private
-            job_store.set_payload_overview(optimization_id, overview)
-            set_embedding_privacy(job_store, optimization_id, req.is_private)
-            invalidate_public_dashboard_cache()
+            overview = _read_overview(session, optimization_id)
+        # The store writes use their own connection, so this route holds none meanwhile.
+        overview[PAYLOAD_OVERVIEW_IS_PRIVATE] = req.is_private
+        job_store.set_payload_overview(optimization_id, overview)
+        set_embedding_privacy(job_store, optimization_id, req.is_private)
+        invalidate_public_dashboard_cache()
+        with Session(job_store.engine) as session:
             return _sharing_state(session, optimization_id, owner)
 
     @router.post(

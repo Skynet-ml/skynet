@@ -276,6 +276,7 @@ class ReconciliationSnapshot:
     operation: OperationSnapshot
     price_snapshot: dict[str, Any]
     evidence: tuple[dict[str, Any], ...]
+    created_at: datetime
 
 
 def _fingerprint(value: Any) -> str:
@@ -874,6 +875,8 @@ class BudgetService:
                 self._operation_snapshot(session, operation, budget, wallet),
                 json.loads(json.dumps(operation.price_snapshot)),
                 tuple(json.loads(json.dumps(document)) for document in evidence),
+                # SQLite returns naive datetimes; every stored time is UTC.
+                operation.created_at if operation.created_at.tzinfo else operation.created_at.replace(tzinfo=UTC),
             )
 
     def unsettled_operations(

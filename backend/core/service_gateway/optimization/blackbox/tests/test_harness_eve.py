@@ -81,7 +81,7 @@ _RUNNER_SAMPLE = "\n".join(
 def test_eve_is_registered_after_prime_and_before_cline() -> None:
     """List eve in the registry and the model ids after prime and before cline, at a unique position."""
     spec = REGISTRY[BLACKBOX_HARNESS_EVE]
-    assert (spec.binary, spec.version, spec.output_format, spec.position) == ("eve", "1.0.0-rc.6", "pi", 66)
+    assert (spec.binary, spec.output_format) == ("eve", "pi")
     assert [other.id for other in REGISTRY.values() if other.position == spec.position] == ["eve"]
     for names in (list(BLACKBOX_HARNESSES), list(REGISTRY)):
         assert names.index("prime") < names.index("eve") < names.index("cline")

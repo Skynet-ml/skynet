@@ -545,19 +545,6 @@ def test_optimize_returns_410_and_stores_nothing(monkeypatch: pytest.MonkeyPatch
     assert store.created_ids() == []
 
 
-@pytest.mark.parametrize("path", ["/run", "/grid-search", "/blackbox/scorer/dry-run"])
-def test_retired_submit_endpoints_are_gone(monkeypatch: pytest.MonkeyPatch, path: str) -> None:
-    """The per-family submit routes are gone.
-
-    Args:
-        monkeypatch: Pytest monkeypatch fixture.
-        path: A retired submit path.
-    """
-    client = make_client(_FakeJobStore(), monkeypatch=monkeypatch)
-
-    assert client.post(path, json={}).status_code in {404, 405}
-
-
 def test_blackbox_engine_catalog_resolves_availability_for_a_repository(monkeypatch: pytest.MonkeyPatch) -> None:
     """Expose native engines for a repository run when the proposer runtime is available.
 

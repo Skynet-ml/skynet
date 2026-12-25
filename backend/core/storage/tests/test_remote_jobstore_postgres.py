@@ -51,6 +51,7 @@ from core.sandbox.pool import BoxOutcome, BoxWork, DurableTrials, SandboxPool, T
 from core.sandbox.tests.fake_provider import InMemorySandbox
 from core.storage.models import MAX_PROGRESS_EVENT_KEY_LENGTH, PROGRESS_EVENT_KEY, BillingCustomerModel
 from core.storage.remote import RemoteDBJobStore
+from core.storage.tests.test_remote_jobstore import check_orphan_sweep_payload_shapes
 from core.worker.checkpoint_compat import checkpoint_manifest
 from load_tests.lib.local_database import foreign_database_targets
 
@@ -501,6 +502,60 @@ def test_record_progress_for_generation_replayed_keyed_event_adds_no_row(store: 
         store.delete_jobs([optimization_id])
 
 
+def test_concurrent_progress_events_keep_each_others_metrics(store: RemoteDBJobStore, running_job: str) -> None:
+    """Two writers of one run merge into the latest metrics and lose no key."""
+    barrier = threading.Barrier(2)
+
+    def publish(writer: str) -> None:
+        """Publish 25 events, each with its own metric key.
+
+        Args:
+            writer: Prefix of the writer's keys.
+        """
+        barrier.wait(timeout=10)
+        for index in range(25):
+            assert store.record_progress_for_generation(
+                running_job, "tick", {f"{writer}{index}": index}, source_optimization_id=running_job, generation=1
+            )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(publish, ("a", "b")))
+
+    expected = {f"{writer}{index}": index for writer in ("a", "b") for index in range(25)}
+    assert store.get_job(running_job)["latest_metrics"] == expected
+
+
+def test_progress_event_that_waited_for_the_lock_sees_the_new_generation(
+    store: RemoteDBJobStore, running_job: str
+) -> None:
+    """An event that waits while another worker takes the run is refused and stores nothing."""
+    with ThreadPoolExecutor(max_workers=1) as pool, store.engine.connect() as owner:
+        owner.execute(text("UPDATE jobs SET execution_generation = 2 WHERE optimization_id = :id"), {"id": running_job})
+        owner_pid = owner.execute(text("SELECT pg_backend_pid()")).scalar()
+        published = pool.submit(
+            store.record_progress_for_generation,
+            running_job,
+            "tick",
+            {"score": 1},
+            source_optimization_id=running_job,
+            generation=1,
+        )
+        deadline = time.monotonic() + 10
+        waiting = 0
+        with store.engine.connect() as watcher:
+            while not waiting and time.monotonic() < deadline:
+                waiting = watcher.execute(
+                    text("SELECT count(*) FROM pg_stat_activity WHERE :pid = ANY(pg_blocking_pids(pid))"),
+                    {"pid": owner_pid},
+                ).scalar()
+        owner.commit()
+        assert waiting == 1
+        assert published.result(timeout=10) is False
+
+    assert store.get_progress_count(running_job) == 0
+    assert store.get_job(running_job)["latest_metrics"] == {}
+
+
 def test_over_long_progress_event_key_counts_as_no_key(store: RemoteDBJobStore) -> None:
     """An over-long key adds a row each time; the index predicate and the code agree on the limit."""
     optimization_id = f"progress-key-long-{uuid.uuid4().hex[:8]}"
@@ -606,6 +661,43 @@ def test_claim_orders_by_user_in_flight_then_age(store: RemoteDBJobStore) -> Non
         store.delete_jobs(ids)
 
 
+@pytest.mark.parametrize(
+    ("payload", "username"),
+    [
+        ({"username": "alice", "dataset": [1]}, "alice"),
+        ({"username": ' \u05d0lice "q" '}, ' \u05d0lice "q" '),
+        ({"username": ""}, ""),
+        ({"username": None}, None),
+        ({"username": 7}, 7),
+        ({}, None),
+        (["username"], None),
+        ("username", None),
+        (None, None),
+    ],
+)
+def test_payload_username_comes_without_the_payload(store: RemoteDBJobStore, payload: Any, username: Any) -> None:
+    """PostgreSQL returns the exact owner value of the payload, and the payload stays in the database.
+
+    Args:
+        store: Live PostgreSQL job store.
+        payload: The stored payload.
+        username: The value a full read finds under ``username``.
+    """
+    identifier = f"narrow-{uuid.uuid4().hex[:20]}"
+    store.create_job(identifier)
+    try:
+        store.update_job(identifier, payload=payload, result={"large": "x"})
+
+        job, found = store.get_job_and_payload_username(identifier)
+        assert (found, job["payload"], job["result"]) == (username, None, {"large": "x"})
+        job, found = store.get_job_and_payload_username(identifier, include_result=False)
+        assert (found, job["payload"], job["result"]) == (username, None, None)
+    finally:
+        store.delete_job(identifier)
+    with pytest.raises(KeyError):
+        store.get_job_and_payload_username(identifier)
+
+
 def test_list_rows_read_the_repository_target_from_jsonb(store: RemoteDBJobStore) -> None:
     """The sidebar list reads ``payload.target.repo`` with JSONB path operators on Postgres.
 
@@ -651,6 +743,20 @@ def test_list_rows_read_the_repository_target_from_jsonb(store: RemoteDBJobStore
             assert rows[ids[name]]["repo"] is None, name
     finally:
         store.delete_jobs(list(ids.values()))
+
+
+def test_recover_orphaned_jobs_finds_judge_sessions_without_the_payload() -> None:
+    """The sweep on JSONB skips only the judge sessions and loads no payload.
+
+    The sweep ends every orphan that it finds, so this test uses its own database.
+    """
+    with own_database(TEST_DB_URL or "", "orphan_sweep") as url:
+        migrate_test_db(url)
+        own_store = _open_store(url)
+        try:
+            check_orphan_sweep_payload_shapes(own_store)
+        finally:
+            own_store.engine.dispose()
 
 
 @pytest.fixture
@@ -1028,3 +1134,72 @@ def test_progress_with_text_that_postgres_refuses_is_stored(
     [stored] = store.get_progress_events(running_job)
     assert stored["metrics"]["feedback"] == _CLEAN_TEXT
     assert store.get_job(running_job)["latest_metrics"]["feedback"] == _CLEAN_TEXT
+
+
+def test_resumable_check_leaves_the_payload_and_the_state_in_the_database(
+    store: RemoteDBJobStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PostgreSQL hashes the payload and the state, and a payload loads one time for each content.
+
+    Args:
+        store: Live PostgreSQL job store.
+        monkeypatch: Pytest fixture that isolates the memo of configuration hashes.
+    """
+    monkeypatch.setattr(remote_mod, "_CONFIGURATION_HASHES", {})
+    identifier = f"resumable-{uuid.uuid4().hex[:20]}"
+    payload: dict[str, Any] = {
+        "username": "alice",
+        "strategy": {"mode": "single", "engine": "gepa"},
+        # Unicode, key order and number forms that JSONB may store in another way.
+        "dataset": [{"z": "\u05e9\u05dc\u05d5\u05dd \U0001f600 \\n", "a": 1.50, "n": None, "big": 1e20, "small": 1e-7}],
+    }
+    state = GEPAState({"predict": "seed"}, ValsetEvaluation({0: "answer"}, {0: 0.5}))
+    data = pickle.dumps(state.__dict__)
+    store.create_job(identifier)
+    try:
+        store.update_job(identifier, payload=payload, execution_budget_id="b")
+        job = store.get_job(identifier)
+        manifest = checkpoint_manifest(data, job["payload"] or {}, job["code_version"])
+        store.save_gepa_checkpoint(identifier, data, 1, manifest=manifest)
+        sent: list[str] = []
+
+        def record(_c: Any, _cur: Any, sql: str, *_rest: Any) -> None:
+            """Record one statement.
+
+            Args:
+                sql: The statement about to run.
+            """
+            sent.append(sql)
+
+        event.listen(store.engine, "before_cursor_execute", record)
+        try:
+            assert store.resumable_state_ids([identifier]) == {identifier}
+            assert len(sent) == 2
+            sent.clear()
+            assert store.resumable_state_ids([identifier]) == {identifier}
+            assert len(sent) == 1
+            assert "jobs.payload AS jobs_payload" not in sent[0]
+            assert "gepa_checkpoints.data AS" not in sent[0]
+        finally:
+            event.remove(store.engine, "before_cursor_execute", record)
+
+        # A new funding generation is not part of the task; a new task is.
+        store.update_job(identifier, payload={**payload, "execution_budget_generation": 1})
+        assert store.has_compatible_gepa_checkpoint(identifier) is True
+        store.update_job(identifier, payload={**payload, "dataset": []})
+        assert store.has_compatible_gepa_checkpoint(identifier) is False
+        store.update_job(identifier, payload=payload)
+        assert store.has_compatible_gepa_checkpoint(identifier) is True
+
+        store.save_gepa_checkpoint(identifier, b"damaged", 1, manifest=manifest)
+        assert store.has_compatible_gepa_checkpoint(identifier) is False
+        store.save_gepa_checkpoint(identifier, data, 1, manifest=manifest)
+        assert store.has_compatible_gepa_checkpoint(identifier) is True
+
+        monkeypatch.setattr(remote_mod, "_CONFIGURATION_HASHES_MAX", 1)
+        remote_mod._CONFIGURATION_HASHES.clear()
+        remote_mod._CONFIGURATION_HASHES["other"] = "x"
+        assert store.has_compatible_gepa_checkpoint(identifier) is True
+        assert "other" not in remote_mod._CONFIGURATION_HASHES
+    finally:
+        store.delete_job(identifier)

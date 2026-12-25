@@ -7,6 +7,10 @@ its failure modes (syntax errors, timeouts, wrong return shapes).
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+
 import pytest
 
 from core.exceptions import ServiceError
@@ -75,6 +79,15 @@ class TestValidateSignatureCode:
         # a `while True` in module-level scope hangs the validator forever.
         with pytest.raises(ServiceError, match="timeout"):
             validate_signature_code("while True: pass", timeout_seconds=2.0)
+
+
+def test_the_child_does_not_import_the_billing_and_storage_stack() -> None:
+    """Each check starts an interpreter that imports ``safe_exec``, so a heavy import makes each check slow."""
+    heavy = "{'core.billing', 'core.storage', 'litellm', 'fastapi'}"
+    code = f"import sys; import core.service_gateway.safe_exec; print(sorted({heavy} & set(sys.modules)))"
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, sys.path))}
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, env=env)
+    assert done.stdout.strip() == "[]"
 
 
 class TestBoundedCachePut:

@@ -558,7 +558,7 @@ def create_artifact_library_router(*, job_store: Any) -> APIRouter:
                 caller's; 413 when the code is above the content limit.
         """
         try:
-            record, _content = library.get(user.username, entry_id)
+            record = library.entry(user.username, entry_id)
         except ArtifactNotFoundError:
             raise _not_found() from None
         if body.dataset_id is not None:
@@ -767,7 +767,7 @@ def create_artifact_library_router(*, job_store: Any) -> APIRouter:
         columns: list[str] = []
         if record.library_entry_id is not None:
             try:
-                columns = library.get(user.username, record.library_entry_id)[0].columns
+                columns = library.entry(user.username, record.library_entry_id).columns
             except ArtifactNotFoundError:
                 columns = []
         return _setup(record, columns)

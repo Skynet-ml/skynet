@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { defineConfig, globalIgnores } from "eslint/config";
 import i18next from "eslint-plugin-i18next";
 import react from "eslint-plugin-react";
@@ -11,7 +12,20 @@ const canonicalTermLiteralSelectors = [
 
 const hebrewLiteralSelectors = ["Literal[value=/[א-ת]/u]", "TemplateElement[value.raw=/[א-ת]/u]"];
 
+// `npm run lint` keeps the result of each unchanged file (scripts/lint.mjs), so
+// every rule here must read one file at a time. A rule that needs type
+// information goes in .oxlintrc.json: a change in one file can change its result
+// in another file.
 export default defineConfig([
+  {
+    // ESLint puts settings in its cache key, but not the version of each plugin.
+    // The installed lockfile makes every package change drop the cache.
+    settings: {
+      lintCacheKey: ["node_modules/.package-lock.json", "eslint.config.mjs"].map((file) =>
+        readFileSync(new URL(file, import.meta.url), "utf8"),
+      ),
+    },
+  },
   {
     files: ["src/**/*.{ts,tsx}"],
     plugins: {
@@ -19,10 +33,6 @@ export default defineConfig([
     },
     languageOptions: {
       parser: tseslint.parser,
-      parserOptions: {
-        projectService: true,
-        tsconfigRootDir: import.meta.dirname,
-      },
     },
     rules: {
       "@typescript-eslint/array-type": ["error", { default: "array-simple" }],
@@ -35,7 +45,6 @@ export default defineConfig([
           prefer: "type-imports",
         },
       ],
-      "@typescript-eslint/no-floating-promises": "error",
       "@typescript-eslint/no-inferrable-types": "error",
       "no-restricted-imports": [
         "error",

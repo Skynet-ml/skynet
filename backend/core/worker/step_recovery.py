@@ -36,6 +36,10 @@ from ..storage.models import AgentStepModel, JobModel
 from ..storage.remote import WAITING_PHASE
 from ..storage.step_log_store import StepLogStore
 
+# The read cache of one run's step log. Each run has its own process, so a worker uses this for each run it
+# holds: 128 MB at the default of four.
+OBJECT_CACHE_BYTES = 32 * 1024 * 1024
+
 
 def open_step_log(engine: Engine, objects: ObjectStore, worker_id: str) -> StepLogStore:
     """Open this worker's step log and apply the packs that its last crash left behind.
@@ -48,13 +52,14 @@ def open_step_log(engine: Engine, objects: ObjectStore, worker_id: str) -> StepL
     Returns:
         The open step log.
     """
-    store = StepLogStore(engine, objects, worker_id)
+    store = StepLogStore(engine, objects, worker_id, object_cache_bytes=OBJECT_CACHE_BYTES)
     try:
         store.recover()
     except Exception:
         # The caller gets no store to close, so its flusher thread and shard engines would stay open.
         store.close()
         raise
+    store.skip_recorded_objects = True
     return store
 
 

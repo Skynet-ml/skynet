@@ -61,16 +61,16 @@ O Skynet tem duas cobranças além do custo do provedor.
 
 | Cobrança                              | Padrão atual                              | Aplica-se a                                                  |
 | ------------------------------------- | ----------------------------------------- | ------------------------------------------------------------ |
-| Taxa de recarga                       | 12,5% do valor, mais US$ 0,35             | Cada recarga                                                 |
-| Acréscimo sobre o uso                 | Custo do provedor × 1,15 (custo mais 15%) | Chamadas de modelo com as chaves do Skynet e computação da sandbox |
+| Taxa de recarga                       | 5,4% do valor, mais US$ 0,30              | Cada recarga                                                 |
+| Acréscimo sobre o uso                 | Custo do provedor × 1,055 (custo mais 5,5%) | Chamadas de modelo com as chaves do Skynet                         |
 
 ### Taxa de recarga
 
-O Skynet arredonda a parte percentual para cima, até o próximo centavo, e depois soma US$ 0,35. Por exemplo, uma recarga de US$ 20 tem uma taxa de US$ 2,85. A tela de recarga mostra a taxa antes de você pagar.
+O Skynet arredonda a parte percentual para cima, até o próximo centavo, e depois soma US$ 0,30. Por exemplo, uma recarga de US$ 20 tem uma taxa de US$ 1,38. A tela de recarga mostra a taxa antes de você pagar.
 
 ### Acréscimo sobre o uso
 
-O Skynet multiplica o custo do provedor pelo acréscimo sobre o uso. O acréscimo se aplica às chamadas de modelo que o Skynet paga e à computação da sandbox. As reservas, o valor necessário para começar e os preços dos modelos no app já incluem o acréscimo.
+O Skynet multiplica o custo do provedor pelo acréscimo sobre o uso. O acréscimo se aplica às chamadas de modelo que o Skynet paga. A computação da sandbox é cobrada pelo custo do provedor, sem acréscimo. As reservas, o valor necessário para começar e os preços dos modelos no app já incluem o acréscimo.
 
 O Skynet encontra o custo do provedor de uma chamada de modelo nesta ordem:
 
@@ -104,7 +104,7 @@ O código do seu repositório e o seu avaliador rodam em uma sandbox. O Skynet m
 
 1. Antes de uma sandbox iniciar, o Skynet reserva um valor do limite da execução.
 2. Quando a sandbox termina, o Skynet cobra o uso final que o provedor da sandbox informa.
-3. O acréscimo sobre o uso se aplica à computação da sandbox.
+3. O Skynet não adiciona nenhum acréscimo à computação da sandbox.
 
 A computação da sandbox faz parte do limite de gastos da execução, mesmo quando as chamadas de modelo usam a sua própria chave. O uso da sandbox nas verificações de configuração é pago pelo seu saldo, a menos que a configuração conte no limite.
 

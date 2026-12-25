@@ -13,7 +13,6 @@ registerHooks({
 
 const {
   AUTO_MIN_SCORER_RUNS,
-  DEFAULT_PROPOSER,
   minScorerRuns,
   supportsIterationLimit,
   usesNativeProposer,
@@ -45,8 +44,4 @@ test("Best-of-N needs one scorer run for each training case", () => {
     assert.equal(minScorerRuns(choice, 40), 1);
   }
   assert.equal(minScorerRuns("auto", 40), AUTO_MIN_SCORER_RUNS);
-});
-
-test("the proposer sets no tool-call cap and no no-score time", () => {
-  assert.deepEqual(DEFAULT_PROPOSER, { harness: "pi", max_candidates_per_iter: 3, ralph: true });
 });

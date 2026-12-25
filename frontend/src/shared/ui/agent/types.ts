@@ -170,14 +170,39 @@ export interface ChatCompaction {
   createdAt: string;
 }
 
+/** Who paid for a turn: Skynet credits, the user's own provider key, or a CLI's account. */
+export interface TurnAccount {
+  kind: "managed" | "own_key" | "cli";
+  /** The key's provider, or the CLI's provider id. */
+  provider?: string | null;
+  /** The user's name for the key. */
+  label?: string | null;
+  /** The user's name for the CLI account. */
+  name?: string | null;
+  email?: string | null;
+  plan?: string | null;
+}
+
 /** Token usage, cost and timing of one agent turn, as the backend measured it. */
 export interface TurnStats {
   inputTokens: number | null;
+  /** The part of `inputTokens` read from the prompt cache. */
+  cachedInputTokens?: number | null;
   outputTokens: number | null;
+  /** The part of `outputTokens` the model spent on reasoning. */
+  reasoningTokens?: number | null;
   /** Output tokens of the reply alone, without side calls such as thinking labels. */
   replyOutputTokens?: number | null;
   /** Billed cost in US cents. */
   cents: number | null;
+  /** What providers reported for calls on the user's own keys, in dollars. Skynet does not charge it. */
+  ownKeyUsd?: number | null;
+  /** A call reported no cost, so the known cost is only a part. Unset on a turn from before this field. */
+  costPartial?: boolean;
+  /** Null when the turn's payer is not known. */
+  account?: TurnAccount | null;
+  /** The reader is not the payer, so the backend left out the account and the cost. */
+  private?: boolean;
   /** The part of `cents` that the turn's chat compaction took. */
   compactionCents?: number | null;
   durationMs: number | null;

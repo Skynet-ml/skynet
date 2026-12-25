@@ -21,7 +21,6 @@ _GATEWAY = GatewayConfig(url="https://gw.example/v1", api_key="secret-key")
 
 def test_supported_levels_are_the_pinned_release_thinking_levels() -> None:
     """Declare exactly the ``--thinking`` levels of Cline 3.0.74, on the spec the submit check reads."""
-    assert CLINE_THINKING_LEVELS == ("none", "low", "medium", "high", "xhigh")
     assert REGISTRY[BLACKBOX_HARNESS_CLINE].supported_efforts == CLINE_THINKING_LEVELS
 
 

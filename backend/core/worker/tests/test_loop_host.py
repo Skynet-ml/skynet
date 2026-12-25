@@ -12,9 +12,12 @@ import io
 import json
 import logging
 import queue
+import sys
 import tarfile
 import threading
+import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -93,6 +96,7 @@ from core.worker.loop_host import (
     LOOP_HOST_KEY,
     LeaseModelClient,
     _LoopBinding,
+    _PatchCache,
     cli_call_recorder,
     host_loop_job,
     run_loop_job,
@@ -770,6 +774,230 @@ def test_tree_patch_is_empty_for_the_same_tree(trees: TreeStore) -> None:
     seed = _seed(trees).tree_id
 
     assert tree_patch(trees, RUN_ID, seed, seed) == ""
+
+
+def test_the_cases_of_one_version_share_one_patch(
+    owner: tuple[User, str, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each version is compared with the base once, and each case gets the same text as a direct comparison.
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store over the step log.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Counts the comparisons.
+    """
+    built: list[str] = []
+
+    def counted(store: TreeStore, run_id: str, base_tree: str, candidate_tree: str) -> str:
+        """Count one comparison and make it.
+
+        Args:
+            store: The tree store.
+            run_id: The run.
+            base_tree: The base tree.
+            candidate_tree: The version's tree.
+
+        Returns:
+            The patch.
+        """
+        built.append(candidate_tree)
+        return tree_patch(store, run_id, base_tree, candidate_tree)
+
+    monkeypatch.setattr(loop_host, "tree_patch", counted)
+    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    seed = _seed(trees)
+    binding = _LoopBinding(loop, trees, RUN_ID, seed)
+    ctx = binding.context()
+    assert ctx.put_files is not None
+    first = ctx.put_files({"src/app.py": b"x = 2\n"}, seed.tree_id)
+    second = ctx.put_files({"src/app.py": b"x = 3\n"}, seed.tree_id)
+    patches: list[Any] = []
+    scorer = binding.scorer(lambda candidate, case: (patches.append(candidate) or 0.5, {}))
+
+    for case in range(5):
+        scorer(first, {"n": case})
+        scorer({"program": second}, {"n": case})
+
+    assert built == [first, second]
+    direct = [tree_patch(trees, RUN_ID, seed.tree_id, tree) for tree in (first, second)]
+    assert direct[0] != direct[1]
+    assert patches == direct * 5
+
+
+class _Build:
+    """A patch build that waits until the test lets it go on, and can fail."""
+
+    def __init__(self, *errors: BaseException | None) -> None:
+        """Set the outcome of the first builds.
+
+        Args:
+            *errors: What each build raises; ``None``, and each later build, gives a patch.
+        """
+        self.errors = list(errors)
+        self.calls: list[str] = []
+        self.started = threading.Event()
+        self.go = threading.Event()
+
+    def __call__(self, tree_id: str) -> str:
+        """Build one patch.
+
+        Args:
+            tree_id: The version's tree.
+
+        Returns:
+            The patch.
+        """
+        self.calls.append(tree_id)
+        self.started.set()
+        assert self.go.wait(10)
+        error = self.errors.pop(0) if self.errors else None
+        if error is not None:
+            raise error
+        return f"patch of {tree_id}"
+
+
+def _no_stop() -> None:
+    """Report no stop."""
+
+
+def _wait_for_waiters(cache: _PatchCache, tree_id: str, count: int) -> None:
+    """Wait until lanes wait for the build of a tree.
+
+    Args:
+        cache: The cache.
+        tree_id: The tree that one lane builds.
+        count: The number of the other lanes.
+    """
+    end = time.monotonic() + 10
+    while len(cache._building[tree_id]._waiters) < count:
+        assert time.monotonic() < end
+        time.sleep(0.005)
+
+
+def test_lanes_that_ask_for_one_patch_at_the_same_time_build_it_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Three lanes wait for the first one and get its patch.
+
+    Args:
+        monkeypatch: Makes the waits long, so that the waiting lanes can be counted.
+    """
+    monkeypatch.setattr(loop_host, "_PATCH_WAIT_SECONDS", 10)
+    build = _Build()
+    cache = _PatchCache(build, _no_stop)
+    with ThreadPoolExecutor(4) as pool:
+        lanes = [pool.submit(cache.get, "a") for _ in range(4)]
+        assert build.started.wait(10)
+        _wait_for_waiters(cache, "a", 3)
+        build.go.set()
+
+        assert [lane.result(10) for lane in lanes] == ["patch of a"] * 4
+    assert build.calls == ["a"]
+
+
+@pytest.mark.parametrize("error", [LookupError("no tree"), KeyboardInterrupt()], ids=["failed", "cancelled"])
+def test_a_waiting_lane_builds_for_itself_after_the_first_lane_failed(
+    error: BaseException, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first lane gets its own error; the second lane gets a patch and not that error.
+
+    Args:
+        error: What ends the first build.
+        monkeypatch: Makes the waits long, so that the waiting lane can be counted.
+    """
+    monkeypatch.setattr(loop_host, "_PATCH_WAIT_SECONDS", 10)
+    build = _Build(error)
+    cache = _PatchCache(build, _no_stop)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(cache.get, "a")
+        assert build.started.wait(10)
+        second = pool.submit(cache.get, "a")
+        _wait_for_waiters(cache, "a", 1)
+        build.go.set()
+
+        assert first.exception(10) is error
+        assert second.result(10) == "patch of a"
+    assert cache.get("a") == "patch of a"
+    assert build.calls == ["a", "a"]
+
+
+def test_the_kept_patches_stay_under_the_size_limit() -> None:
+    """The least recently used patch goes first, and a patch over the whole limit is given but not kept."""
+    built: list[str] = []
+
+    def build(tree_id: str) -> str:
+        """Build a patch of 1000 characters, or a too large one for ``huge``.
+
+        Args:
+            tree_id: The version's tree.
+
+        Returns:
+            The patch.
+        """
+        built.append(tree_id)
+        return tree_id[0] * (5000 if tree_id == "huge" else 1000)
+
+    cache = _PatchCache(build, _no_stop, max_bytes=2500)
+    for tree_id in ("a", "b", "a", "c"):
+        cache.get(tree_id)
+    assert list(cache._kept) == ["a", "c"]
+    assert cache._bytes == sum(sys.getsizeof(patch) for patch, _ in cache._kept.values()) <= 2500
+
+    assert cache.get("huge") == "h" * 5000
+    assert list(cache._kept) == ["a", "c"]
+    cache.get("b")
+    assert built == ["a", "b", "c", "huge", "b"]
+
+
+@pytest.mark.parametrize("source", ["stop", "loop"])
+def test_a_lane_that_waits_for_a_patch_reacts_to_a_stop(
+    source: str,
+    owner: tuple[User, str, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The waiting lane ends while the other lane's build still runs.
+
+    Args:
+        source: The run's Stop, or a closed loop.
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store over the step log.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Replaces the build.
+    """
+    build = _Build()
+    monkeypatch.setattr(loop_host, "tree_patch", lambda _trees, _run, _base, tree_id: build(tree_id))
+    cancel = threading.Event()
+    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    seed = _seed(trees)
+    binding = _LoopBinding(loop, trees, RUN_ID, seed, cancel=cancel)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(binding._patch, seed.tree_id)
+        assert build.started.wait(10)
+        second = pool.submit(binding._patch, seed.tree_id)
+        try:
+            _wait_for_waiters(binding._patches, seed.tree_id, 1)
+            if source == "stop":
+                cancel.set()
+            else:
+                loop.close()
+
+            assert isinstance(second.exception(10), LoopStoppedError)
+            assert not first.done()
+        finally:
+            build.go.set()
+        assert first.result(10) == f"patch of {seed.tree_id}"
 
 
 _CATALOG = {
@@ -2011,6 +2239,7 @@ def _host(
     *,
     generation: int,
     model: _Model | None,
+    cancel: threading.Event | None = None,
 ) -> list[dict[str, Any]]:
     """Run the job on a new host and return its events.
 
@@ -2021,6 +2250,7 @@ def _host(
         tmp_path: Pytest's temporary folder.
         generation: The job's execution generation.
         model: The fake model; ``None`` for a local run with no API model.
+        cancel: The run's Stop.
 
     Returns:
         The events that the host sent.
@@ -2044,6 +2274,7 @@ def _host(
         runtime=LocalSubprocessRuntime(),
         model=model,
         run_dir=tmp_path / f"host-{generation}",
+        cancel=cancel,
     )
     seen = []
     while not events.empty():
@@ -2080,6 +2311,42 @@ def _host_payload(owner: tuple[User, str, int], tmp_path: Path, monkeypatch: pyt
         # The parent's box route: the job sees a sandbox runtime, so the engine passes its availability check.
         "_budget_gateway_descriptor": {"url": "http://127.0.0.1:9", "control_token": "control", "image": None},
     }
+
+
+def test_the_host_gives_the_stop_of_the_run_to_the_lanes_that_wait_for_a_patch(
+    owner: tuple[User, str, int], engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check that a waiting lane makes passes before Stop, and raises after it.
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Replaces the job.
+    """
+    cancel = threading.Event()
+    stops: list[LoopStoppedError] = []
+
+    def job(payload: Any, artifact: str, events: Any, loop: _LoopBinding) -> None:
+        """Make the check before and after Stop, while the loop is open.
+
+        Args:
+            payload: The job payload.
+            artifact: The id that the events name.
+            events: The event queue.
+            loop: The job's binding to the loop.
+        """
+        loop._check_stop()
+        cancel.set()
+        with pytest.raises(LoopStoppedError) as stop:
+            loop._check_stop()
+        stops.append(stop.value)
+
+    monkeypatch.setattr(loop_host, "run_service_in_subprocess", job)
+    payload = _host_payload(owner, tmp_path, monkeypatch)
+
+    assert _host(payload, owner, engine, tmp_path, generation=1, model=_Model(), cancel=cancel) == []
+    assert len(stops) == 1
 
 
 def test_a_killed_run_resumes_on_the_host_and_repeats_no_evaluation_or_model_call(

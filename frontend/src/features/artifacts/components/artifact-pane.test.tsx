@@ -2222,7 +2222,7 @@ const DATASETS = [
   { id: dataset(0x52), name: "Beta" },
 ];
 const respondDatasets = (url: string) =>
-  url.endsWith("/datasets/library")
+  url.endsWith("/datasets/library?include_usage=false")
     ? Promise.resolve(Response.json({ datasets: DATASETS }))
     : RESPOND(url);
 const tab = (kind: "setup" | "data", ref: string | null) => ({
@@ -2439,7 +2439,7 @@ void it("a Data tab's close button label takes the dataset name when it loads", 
   const D4 = "4d4d4d4d9b1d4e6f8a2b3c4d5e6f7a84";
   let answer: (res: Response) => void = () => {};
   respond = (url) =>
-    url.endsWith("/datasets/library")
+    url.endsWith("/datasets/library?include_usage=false")
       ? new Promise<Response>((r) => {
           answer = r;
         })
@@ -2505,7 +2505,7 @@ void it("a deleted dataset's tab shows a short id, and its label reads the libra
   const D5 = "5e5e5e5e9b1d4e6f8a2b3c4d5e6f7a85";
   let reads = 0;
   respond = (url) => {
-    if (url.endsWith("/datasets/library")) reads += 1;
+    if (url.endsWith("/datasets/library?include_usage=false")) reads += 1;
     return respondDatasets(url);
   };
   let view: Awaited<ReturnType<typeof mount>> | null = null;
@@ -2531,7 +2531,7 @@ void it("a dataset asked during a read gets its own read, not a missing mark", a
   const D7 = "6b6b6b6b9b1d4e6f8a2b3c4d5e6f7a87";
   const answers: Array<(res: Response) => void> = [];
   respond = (url) =>
-    url.endsWith("/datasets/library")
+    url.endsWith("/datasets/library?include_usage=false")
       ? new Promise<Response>((r) => answers.push(r))
       : RESPOND(url);
   const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
