@@ -549,6 +549,23 @@ def test_a_dependency_error_names_each_wrong_service(profiles: bool) -> None:
         parse_compose(text)
 
 
+def test_the_cycle_error_leaves_out_a_free_service_that_the_cycle_needs() -> None:
+    """A dependency that can start is not a part of the cycle, also when it comes first."""
+    text = "services:\n  web: {command: x, depends_on: [db, worker]}\n"
+    text += "  worker: {command: x, depends_on: [db, web]}\n  db: {command: x}\n"
+    with pytest.raises(ComposeError, match=r"depends_on cycle: web, worker\.$"):
+        parse_compose(text)
+
+
+def test_a_long_name_does_not_hide_the_other_names_of_a_list() -> None:
+    """Each name of a list has its own limit, so the next name stays in the text."""
+    long_name = "a" * 600
+    text = f"services:\n  ? {long_name}\n  : {{command: x, depends_on: [web]}}\n"
+    text += f"  web: {{command: x, depends_on: [{long_name}]}}\n"
+    with pytest.raises(ComposeError, match=r"depends_on cycle: a+\.\.\., web\.$"):
+        parse_compose(text)
+
+
 def test_a_very_long_cycle_does_not_fill_the_error_text() -> None:
     """The list of names keeps a limit when many services form the cycle."""
     ring = "".join(f"  s{index}: {{command: x, depends_on: [s{(index + 1) % 300}]}}\n" for index in range(300))

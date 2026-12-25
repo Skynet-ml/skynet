@@ -90,6 +90,7 @@ from ..service_gateway.optimization.blackbox.sandbox_broker import login_cli
 from ..service_gateway.optimization.blackbox.service import has_loop_route, validate_blackbox_payload
 from ..service_gateway.optimization.trajectory import GEPA_STATE_FILENAME
 from ..storage import JobStore
+from ..storage.artifacts import make_storable
 from ..storage.models import JobModel
 from ..telemetry import record_server_event
 from ..telemetry.run_outcome import completed_properties, failed_properties
@@ -1458,7 +1459,8 @@ class BackgroundWorker:
                 logger.exception("Optimization %s failed: %s", optimization_id, error_message)
             else:
                 final_status = "failed"
-                error_message = str(exc)
+                # PostgreSQL refuses a NUL or a lone surrogate, and then the run keeps no final status.
+                error_message = make_storable(str(exc))
                 logger.exception("Optimization %s failed: %s", optimization_id, error_message)
             _username = overview.get(PAYLOAD_OVERVIEW_USERNAME, "") if isinstance(overview, dict) else ""
             if is_cancelled:
