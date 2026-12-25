@@ -33,6 +33,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import partial
 from typing import Any
 
 from fastapi import FastAPI
@@ -52,6 +53,8 @@ from ..constants import (
     PAYLOAD_OVERVIEW_TOKEN_SOURCE,
 )
 from ..notifications import notify_job_completed
+from ..sandbox import sync_bridge
+from ..sandbox.providers.vercel import VercelEnvironment
 from ..service_gateway.agents.chat_box_hold import settle_lost_holds
 from ..service_gateway.agents.chat_environment_setup import drop_old_copies
 from ..service_gateway.agents.chat_storage_hold import settle_ended_storage
@@ -558,9 +561,9 @@ class OrphanRecoverySweeper:
             logger.warning("Old saved chat environments were not deleted: %s", type(error).__name__)
         try:
             reader = VercelSessionUsageClient(settings.vercel_token.get_secret_value(), str(settings.vercel_team_id))
-            page = VercelUsageReconciler(BudgetService(engine=engine), reader).sweep(
-                limit=4, after_id=self._vercel_reconciliation_cursor
-            )
+            page = VercelUsageReconciler(
+                BudgetService(engine=engine), reader, partial(sync_bridge.run, VercelEnvironment.end_snapshot)
+            ).sweep(limit=4, after_id=self._vercel_reconciliation_cursor)
             self._vercel_reconciliation_cursor = page.next_cursor
             self._log_pending_reasons("Vercel", page.results)
             settled = sum(result.state == "settled" for result in page.results)
