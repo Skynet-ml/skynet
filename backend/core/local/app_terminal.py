@@ -247,7 +247,8 @@ def ensure(
         if draft_owner is not None and draft in _DRAFTS and _DRAFTS[draft].owner != draft_owner:
             raise PermissionError("Another user owns the draft.")
         found = _TERMINALS.get(chat_id)
-        if found is not None and found.status == "running":
+        # ``status`` changes a moment after the shell's end, so a new shell must not wait for it.
+        if found is not None and found.status == "running" and (found.proc is None or found.proc.poll() is None):
             return found
         # The Terminal tab replaces an ended shell by itself, and the agent must still be able to stop it.
         if found is not None and found.opened_by == "agent" and not found.user_typed:

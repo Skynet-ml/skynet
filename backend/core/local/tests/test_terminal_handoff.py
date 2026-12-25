@@ -387,6 +387,16 @@ def test_a_shell_that_the_user_typed_in_starts_again_as_the_users(client: TestCl
     assert app_terminal.ensure("chat-route").opened_by == "user"
 
 
+def test_an_ended_shell_is_replaced_before_its_status_changes(client: TestClient) -> None:
+    """The thread that reads the shell records its end late, and a new shell starts anyway."""
+    first = app_terminal.ensure("chat-route")
+    # The thread needs this lock to record the end.
+    with first.write_lock:
+        app_terminal.end("chat-route")
+        assert first.status == "running"
+        assert app_terminal.ensure("chat-route") is not first
+
+
 def test_each_tab_has_its_own_shell(client: TestClient) -> None:
     """Tab 1 gets a second shell; closing it leaves tab 0, the agent's shell, running."""
     first = client.post("/local/terminal/chat-route").json()
