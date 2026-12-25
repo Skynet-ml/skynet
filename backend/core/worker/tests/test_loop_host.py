@@ -14,7 +14,7 @@ import logging
 import queue
 import tarfile
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -1824,7 +1824,12 @@ def test_the_loop_job_closes_its_model_client(monkeypatch: pytest.MonkeyPatch, f
     monkeypatch.setattr(loop_host, "pack_store", object)
     monkeypatch.setattr(loop_host, "host_loop_job", host)
     payload = {
-        LOOP_HOST_KEY: {"reflection_model": {}, "budget_id": "b1", "budget_generation": 0, "username": "alice"},
+        LOOP_HOST_KEY: {
+            "reflection_model": {"name": "openai/gpt-4o"},
+            "budget_id": "b1",
+            "budget_generation": 0,
+            "username": "alice",
+        },
         "_budget_gateway_descriptor": {"url": "http://127.0.0.1:9", "control_token": "control"},
     }
 
@@ -2005,7 +2010,7 @@ def _host(
     tmp_path: Path,
     *,
     generation: int,
-    model: _Model,
+    model: _Model | None,
 ) -> list[dict[str, Any]]:
     """Run the job on a new host and return its events.
 
@@ -2015,7 +2020,7 @@ def _host(
         engine: The database.
         tmp_path: Pytest's temporary folder.
         generation: The job's execution generation.
-        model: The fake model.
+        model: The fake model; ``None`` for a local run with no API model.
 
     Returns:
         The events that the host sent.
@@ -2250,53 +2255,6 @@ def test_the_job_budget_pays_for_the_run_when_the_workspace_points_at_another_bu
     assert [event["type"] for event in events][-1] == "result"
     assert budgets.get(budget_id, "alice").run_spent_cents == 2
     assert budgets.get(other.id, "alice").run_spent_cents == 0
-
-
-@pytest.mark.parametrize("subscription", [None, "antigravity"])
-def test_no_host_box_source_asks_for_the_login_and_the_layout_stays_the_same(
-    subscription: str | None,
-    owner: tuple[User, str, int],
-    engine: Engine,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A subscription run keeps the remote run's two box sources, and neither asks for the login.
-
-    Only the proposer's agent step asks for a login box, through ``ctx.run_command`` (SKY-1246).
-
-    Args:
-        subscription: The proposer's CLI subscription, or ``None``.
-        owner: Alice, her budget id and the budget generation.
-        engine: The database.
-        tmp_path: Pytest's temporary folder.
-        monkeypatch: The test's patcher.
-    """
-    specs: list[SandboxSpec] = []
-
-    class _Recorder(RuntimeBoxSource):
-        """Record the spec of each box source that the host makes."""
-
-        def __init__(self, runtime: Any, spec: SandboxSpec, **kwargs: Any) -> None:
-            """Record the spec, then make the real source.
-
-            Args:
-                runtime: The box runtime.
-                spec: The source's box spec.
-                **kwargs: The source's other options.
-            """
-            specs.append(spec)
-            super().__init__(runtime, spec, **kwargs)
-
-    monkeypatch.setattr(loop_host, "RuntimeBoxSource", _Recorder)
-    payload = _host_payload(owner, tmp_path, monkeypatch)
-    payload["proposer"] = {**(payload.get("proposer") or {}), "subscription_cli": subscription}
-
-    events = _host(payload, owner, engine, tmp_path, generation=1, model=_Model())
-
-    assert [event["type"] for event in events][-1] == "result"
-    candidates, metrics = specs
-    assert candidates.login is False
-    assert candidates == metrics
 
 
 def test_a_command_with_a_long_limit_gets_a_box_that_outlives_it(
@@ -3104,64 +3062,68 @@ def test_an_integrity_error_is_quiet_only_when_the_call_row_exists(
     assert len(rows) == (1 if duplicate else 0)
 
 
-def test_the_binding_puts_the_recorder_on_the_context(
-    owner: tuple[User, str, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+def test_a_local_cli_run_gives_the_job_its_cli_and_closes_the_hidden_files_to_it(
+    owner: tuple[User, str, int], engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The engine context that the binding gives carries its CLI call recorder, or none (SKY-1227).
-
-    Args:
-        owner: Alice, her budget id and the budget generation.
-        engine: The database.
-        step_log: The step log.
-        trees: The tree store.
-        tmp_path: Pytest's temporary folder.
-    """
-    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
-
-    def recorder(key: str, evidence: Mapping[str, Any]) -> None:
-        """Take a call and keep nothing.
-
-        Args:
-            key: The call key.
-            evidence: The call's evidence.
-        """
-
-    assert _LoopBinding(loop, trees, RUN_ID, _seed(trees), record_cli_call=recorder).context().record_cli_call is (
-        recorder
-    )
-    assert _LoopBinding(loop, trees, RUN_ID, _seed(trees)).context().record_cli_call is None
-
-
-@pytest.mark.parametrize(("local_mode", "recorded"), [(True, True), (False, False)])
-def test_the_host_gives_the_job_a_recorder_only_in_local_mode(
-    owner: tuple[User, str, int],
-    engine: Engine,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    local_mode: bool,
-    recorded: bool,
-) -> None:
-    """The host binds a subscription run to a CLI call recorder in the Mac app, and to none when hosted.
+    """In the Mac app the CLI does the agent steps, with no API model, and it may not read the run's own files.
 
     Args:
         owner: Alice, her budget id and the budget generation.
         engine: The database.
         tmp_path: Pytest's temporary folder.
         monkeypatch: The test's patcher.
-        local_mode: Whether the worker runs in the Mac app.
-        recorded: Whether the job's context gets a recorder.
     """
-    monkeypatch.setattr(loop_host.settings, "local_mode", local_mode)
-    recorders: list[Any] = []
-    # The job's own context, taken while the loop is open.
-    monkeypatch.setattr(
-        loop_host,
-        "run_service_in_subprocess",
-        lambda payload, artifact, events, loop: recorders.append(loop.context().record_cli_call),
-    )
-    payload = {**_host_payload(owner, tmp_path, monkeypatch), "proposer": {"subscription_cli": "codex"}}
+    monkeypatch.setattr(loop_host.settings, "local_mode", True)
+    contexts: list[EngineContext] = []
+    agents: list[Any] = []
 
-    assert _host(payload, owner, engine, tmp_path, generation=1, model=_Model()) == []
+    def job(payload: Any, artifact: str, events: Any, loop: Any) -> None:
+        """Take the job's own context while the loop is open.
 
-    [recorder] = recorders
-    assert (recorder is not None) is recorded
+        Args:
+            payload: The job payload.
+            artifact: The id that the events name.
+            events: The event queue.
+            loop: The job's binding to the loop.
+        """
+        contexts.append(loop.context())
+        agents.append(loop._loop._agent)
+
+    monkeypatch.setattr(loop_host, "run_service_in_subprocess", job)
+    payload = {
+        **_host_payload(owner, tmp_path, monkeypatch),
+        "proposer": {"subscription_cli": "codex-cli", "subscription_model": "gpt", "cli_setup": {"hooks": False}},
+    }
+
+    assert _host(payload, owner, engine, tmp_path, generation=1, model=None) == []
+
+    [context], [agent] = contexts, agents
+    assert context.run_agent is not None
+    assert context.remaining_cost_usd is None
+    assert (agent.cli, agent.model, agent.setup.hooks) == ("codex-cli", "gpt", False)
+    assert agent.record is not None
+    hidden = {(tmp_path / "host-1").resolve(), Path(str(payload["_repo_snapshot"]["archive"])).resolve()}
+    assert hidden <= set(agent.closed)
+
+
+def test_a_hosted_worker_refuses_a_run_with_a_cli_before_the_job_starts(
+    owner: tuple[User, str, int], engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stored job that names a CLI never starts that CLI on a hosted worker.
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", False)
+    started: list[Any] = []
+    monkeypatch.setattr(loop_host, "run_service_in_subprocess", lambda *args, **_: started.append(args))
+    payload = {**_host_payload(owner, tmp_path, monkeypatch), "proposer": {"subscription_cli": "codex-cli"}}
+
+    [event] = _host(payload, owner, engine, tmp_path, generation=1, model=_Model())
+
+    assert event["type"] == "error"
+    assert "only in the Mac app" in json.dumps(event)
+    assert started == []

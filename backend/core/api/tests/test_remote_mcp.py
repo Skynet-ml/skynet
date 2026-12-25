@@ -802,6 +802,7 @@ def test_mcp_provider_routing_reaches_the_request() -> None:
         }
     )
     normalize_model_token_sources(spec)
+    assert spec.reflection_model_settings is not None
     assert spec.reflection_model_settings.provider_routing.only == ["azure"]
     assert "extra_body" not in spec.reflection_model_settings.extra
 

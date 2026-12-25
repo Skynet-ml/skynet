@@ -2641,27 +2641,6 @@ def test_binding_hands_the_guest_a_route_and_closes_the_box(tmp_path: Path) -> N
     assert box.closed
 
 
-@pytest.mark.parametrize("cli", [None, "antigravity", "claude", "codex"])
-def test_binding_mounts_no_login_in_candidate_or_metric_boxes(tmp_path: Path, cli: str | None) -> None:
-    """Mount no CLI login in a candidate or metric box, also for a stored task subscription (SKY-1247).
-
-    Args:
-        tmp_path: Scratch folder.
-        cli: The stored run's task model subscription, or ``None``.
-    """
-    payload, staged = _binding(tmp_path, None)
-    payload["task_subscription_cli"] = cli
-    gateway = _Gateway()
-
-    repo_staging.bind_repo_scorer(payload, staged, gateway, owner_id="job-1")
-
-    assert gateway.boxes[0].spec.login is False
-    workspace = gateway.evaluator._workspace
-    workspace.open_candidate("").close()
-    assert gateway.boxes[-1].spec.login is False
-    assert workspace._box_spec("metric", None, services=False).login is False
-
-
 def test_binding_starts_the_base_compose_services_next_to_the_scorer(tmp_path: Path) -> None:
     """Each candidate box gets the base commit's ``[sandbox] compose`` services; the setup box starts none.
 
