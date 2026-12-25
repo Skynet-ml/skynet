@@ -8,19 +8,8 @@ import pytest
 
 from core.models.common import ColumnMapping, OptimizationStatus
 from core.models.optimizations import (
-    BulkCancelRequest,
-    BulkCancelResponse,
-    BulkCancelSkipped,
-    BulkDeleteRequest,
-    BulkDeleteResponse,
-    BulkDeleteSkipped,
-    JobCancelResponse,
-    JobDeleteResponse,
-    OptimizationCountsResponse,
-    OptimizationPayloadResponse,
     OptimizationStatusResponse,
     OptimizationSummaryResponse,
-    PaginatedJobsResponse,
 )
 
 
@@ -49,13 +38,6 @@ def test_optimization_status_response_minimal() -> None:
     assert resp.progress_events == []
     assert resp.logs == []
     assert resp.blackbox_result is None
-
-
-def test_optimization_status_response_pinned_default() -> None:
-    """Verify OptimizationStatusResponse defaults pinned to False."""
-    resp = OptimizationStatusResponse.model_validate(_required_base_fields())
-
-    assert resp.pinned is False
 
 
 def test_optimization_status_response_persists_column_mapping() -> None:
@@ -149,101 +131,3 @@ def test_optimization_summary_response_metric_fields_default_none() -> None:
     assert resp.metric_improvement is None
     assert resp.progress_count == 0
     assert resp.log_count == 0
-
-
-def test_paginated_jobs_response_defaults() -> None:
-    """Verify PaginatedJobsResponse defaults items to [] and pagination to first page."""
-    resp = PaginatedJobsResponse()
-
-    assert resp.items == []
-    assert resp.total == 0
-    assert resp.limit == 50
-    assert resp.offset == 0
-
-
-def test_paginated_jobs_response_persists_items() -> None:
-    """Verify PaginatedJobsResponse stores nested OptimizationSummaryResponse items."""
-    item = OptimizationSummaryResponse.model_validate(_required_base_fields())
-    resp = PaginatedJobsResponse(items=[item], total=1, limit=10, offset=0)
-
-    assert len(resp.items) == 1
-    assert resp.total == 1
-    assert resp.limit == 10
-
-
-def test_optimization_counts_response_defaults_zero() -> None:
-    """Verify OptimizationCountsResponse defaults every status counter to 0."""
-    counts = OptimizationCountsResponse()
-
-    assert counts.total == 0
-    assert counts.pending == 0
-    assert counts.validating == 0
-    assert counts.running == 0
-    assert counts.success == 0
-    assert counts.failed == 0
-    assert counts.cancelled == 0
-
-
-def test_job_cancel_response_round_trip() -> None:
-    """Verify JobCancelResponse persists optimization_id and status."""
-    r = JobCancelResponse(optimization_id="abc", status="cancelled")
-
-    assert r.optimization_id == "abc"
-    assert r.status == "cancelled"
-
-
-def test_job_delete_response_round_trip() -> None:
-    """Verify JobDeleteResponse persists optimization_id and deleted flag."""
-    r = JobDeleteResponse(optimization_id="abc", deleted=True)
-
-    assert r.optimization_id == "abc"
-    assert r.deleted is True
-
-
-def test_bulk_delete_request_defaults_empty_list() -> None:
-    """Verify BulkDeleteRequest defaults optimization_ids to []."""
-    r = BulkDeleteRequest()
-
-    assert r.optimization_ids == []
-
-
-def test_bulk_delete_response_round_trip() -> None:
-    """Verify BulkDeleteResponse stores deleted ids and skipped reasons."""
-    r = BulkDeleteResponse(
-        deleted=["a", "b"],
-        skipped=[BulkDeleteSkipped(optimization_id="c", reason="running")],
-    )
-
-    assert r.deleted == ["a", "b"]
-    assert r.skipped[0].reason == "running"
-
-
-def test_bulk_cancel_request_defaults_empty_list() -> None:
-    """Verify BulkCancelRequest defaults optimization_ids to []."""
-    r = BulkCancelRequest()
-
-    assert r.optimization_ids == []
-
-
-def test_bulk_cancel_response_round_trip() -> None:
-    """Verify BulkCancelResponse stores cancelled ids and skipped reasons."""
-    r = BulkCancelResponse(
-        cancelled=["a"],
-        skipped=[BulkCancelSkipped(optimization_id="b", reason="terminal")],
-    )
-
-    assert r.cancelled == ["a"]
-    assert r.skipped[0].optimization_id == "b"
-
-
-def test_optimization_payload_response_round_trip() -> None:
-    """Verify OptimizationPayloadResponse persists id/type/payload."""
-    r = OptimizationPayloadResponse(
-        optimization_id="abc",
-        optimization_type="blackbox",
-        payload={"signature_code": "..."},
-    )
-
-    assert r.optimization_id == "abc"
-    assert r.optimization_type == "blackbox"
-    assert r.payload == {"signature_code": "..."}

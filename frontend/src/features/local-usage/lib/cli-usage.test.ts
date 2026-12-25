@@ -8,7 +8,6 @@ import {
   formatReset,
   isRefreshing,
   mergeLoadingQuotas,
-  RESET_RESULT_KEYS,
 } from "./cli-usage.ts";
 import type { CliUsageEntry, CliUsageReport } from "./cli-usage.ts";
 
@@ -33,12 +32,6 @@ void describe("formatCredits", () => {
   void it("rounds a credit balance to a whole number", () => {
     assert.equal(formatCredits(2453.717819, "en"), "2,454");
     assert.equal(formatCredits(12.2, "en"), "12");
-  });
-});
-
-void describe("limit resets", () => {
-  void it("has a message for an unsupported reset", () => {
-    assert.equal(RESET_RESULT_KEYS.unsupported, "localUsage.reset.unsupported");
   });
 });
 

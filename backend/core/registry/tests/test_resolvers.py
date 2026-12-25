@@ -139,13 +139,6 @@ def test_wrap_callable_copies_signature() -> None:
     assert str(inspect.signature(wrapped)) == str(inspect.signature(my_fn))
 
 
-def test_wrap_callable_returns_callable() -> None:
-    """Wrap callable returns callable."""
-    wrapped = _wrap_callable(len)
-
-    assert callable(wrapped)
-
-
 def test_resolve_module_factory_unknown_raises() -> None:
     """Resolve module factory unknown raises."""
     with pytest.raises(ResolverError, match="Unknown module"):

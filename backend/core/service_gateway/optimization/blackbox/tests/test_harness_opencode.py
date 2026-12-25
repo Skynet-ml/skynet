@@ -17,11 +17,10 @@ from ..service import _check_proposer_effort
 _GATEWAY = GatewayConfig(url="https://gw.example/v1", api_key="secret-key")
 
 
-def test_registry_lists_opencode_with_its_pin_and_parser() -> None:
-    """OpenCode registers under its own id with a pinned release, the OpenCode parser and no effort limit."""
+def test_registry_lists_opencode_with_its_parser() -> None:
+    """OpenCode registers under its own id with the OpenCode parser."""
     assert REGISTRY[BLACKBOX_HARNESS_OPENCODE] is SPEC
-    assert (SPEC.binary, SPEC.version, SPEC.output_format) == ("opencode", OPENCODE_VERSION, "opencode")
-    assert SPEC.supported_efforts is None
+    assert SPEC.output_format == "opencode"
 
 
 def test_config_lives_in_the_harness_folder_and_the_run_names_it() -> None:

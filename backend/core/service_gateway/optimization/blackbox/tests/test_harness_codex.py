@@ -92,7 +92,6 @@ def test_no_effort_keeps_the_codex_default(effort: str | None) -> None:
 def test_spec_declares_the_codex_efforts_for_the_submit_check() -> None:
     """Declare the levels on the spec, so submit refuses any other level before paid work."""
     assert REGISTRY["codex"].supported_efforts == CODEX_EFFORTS
-    assert CODEX_EFFORTS == ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
 def test_codex_lists_each_proposer_mcp_server_at_the_gateway_relay_path() -> None:

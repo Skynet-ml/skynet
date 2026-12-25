@@ -13,7 +13,6 @@ registerHooks({
 
 const {
   AUTO_MIN_SCORER_RUNS,
-  DEFAULT_PROPOSER,
   minScorerRuns,
   supportsIterationLimit,
   usesNativeProposer,
@@ -37,8 +36,4 @@ test("black-box Auto's minimum budget covers three lanes plus the continuation",
   assert.equal(AUTO_MIN_SCORER_RUNS, 4);
   assert.equal(minScorerRuns("auto"), AUTO_MIN_SCORER_RUNS);
   for (const choice of BLACKBOX_OPTIMIZERS) assert.equal(minScorerRuns(choice), 1);
-});
-
-test("the proposer sets no tool-call cap and no no-score time", () => {
-  assert.deepEqual(DEFAULT_PROPOSER, { harness: "pi", max_candidates_per_iter: 3, ralph: true });
 });

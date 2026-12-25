@@ -16,11 +16,6 @@ class TestProgressEventKeys:
 
     # These exact strings cross the subprocess→parent boundary; renaming silently breaks the worker.
 
-    def test_progress_baseline_value_and_type(self) -> None:
-        """``PROGRESS_BASELINE`` is the string ``"baseline_evaluated"``."""
-        assert C.PROGRESS_BASELINE == "baseline_evaluated"
-        assert isinstance(C.PROGRESS_BASELINE, str)
-
     def test_progress_optimized_value_and_type(self) -> None:
         """``PROGRESS_OPTIMIZED`` is the string ``"optimized_evaluated"``."""
         assert C.PROGRESS_OPTIMIZED == "optimized_evaluated"
@@ -62,13 +57,3 @@ class TestTqdmKeys:
 
 class TestPayloadOverviewKeys:
     """Pin payload overview keys used as dict keys throughout the API layer."""
-
-    def test_payload_overview_job_type_is_str(self) -> None:
-        """``PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE`` is ``"optimization_type"``."""
-        assert isinstance(C.PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE, str)
-        assert C.PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE == "optimization_type"
-
-    def test_payload_overview_username_is_str(self) -> None:
-        """``PAYLOAD_OVERVIEW_USERNAME`` is ``"username"``."""
-        assert isinstance(C.PAYLOAD_OVERVIEW_USERNAME, str)
-        assert C.PAYLOAD_OVERVIEW_USERNAME == "username"

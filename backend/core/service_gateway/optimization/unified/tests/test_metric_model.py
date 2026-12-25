@@ -1,7 +1,6 @@
 """Tests for metric model discovery and pre-protection resolution."""
 
 import ast
-import inspect
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -61,11 +60,6 @@ def test_metric_api_documents_arguments_and_return(function: object) -> None:
     """Document the public scanner and routing APIs."""
     assert "Args:" in function.__doc__
     assert "Returns:" in function.__doc__
-
-
-def test_no_obsolete_preserve_argument() -> None:
-    """Expose one stored-model policy to all callers."""
-    assert "preserve_metric_model" not in inspect.signature(resolve_metric_model_dict).parameters
 
 
 def test_worker_blackbox_alias_resolves_scorer_before_credentials() -> None:

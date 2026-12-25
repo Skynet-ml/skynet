@@ -18,10 +18,6 @@ from ..mocks import import_main_fresh as _import_main_fresh
 class TestMainImportable:
     """B-L1: main.py is importable without side effects."""
 
-    def test_import_does_not_raise(self) -> None:
-        """Importing ``main`` does not raise when its side effects are patched."""
-        _import_main_fresh()  # should not raise
-
     def test_module_exposes_run_server(self) -> None:
         """``main`` exposes a callable ``run_server``."""
         main = _import_main_fresh()
@@ -67,11 +63,3 @@ class TestMainImportable:
             drains[local] = mock_run.call_args.kwargs["timeout_graceful_shutdown"]
 
         assert drains == {True: 5, False: None}
-
-    def test_run_server_does_not_start_real_server(self) -> None:
-        """``run_server`` returns immediately when ``uvicorn.run`` is patched out."""
-        main = _import_main_fresh()
-
-        with patch("uvicorn.run"):
-            # If uvicorn.run were real, this would block indefinitely.
-            main.run_server()

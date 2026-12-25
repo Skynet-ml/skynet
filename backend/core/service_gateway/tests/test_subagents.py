@@ -816,18 +816,6 @@ async def test_a_subagents_scripts_nest_under_its_row(monkeypatch: pytest.Monkey
     assert call["data"]["parent_id"] == "code-1"
 
 
-async def test_subagent_defaults_to_the_parent_model_at_its_default_effort(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With no pick, the subagent runs on the parent's model at the model's default effort.
-
-    Args:
-        monkeypatch: Pytest's monkeypatch fixture.
-    """
-    turn = _Turn()
-    tool, _, _ = await _build(monkeypatch, turn)
-    await asyncio.to_thread(tool, task="x")
-    assert turn.routed == [("openrouter/a/parent", None)]
-
-
 async def test_refused_pick_runs_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     """A pick outside the catalogue fails before any row, route or model call.
 

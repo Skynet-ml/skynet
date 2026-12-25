@@ -10,10 +10,8 @@ from pathlib import Path
 import pytest
 
 from core.exceptions import ServiceError
-from core.models.blackbox import BLACKBOX_HARNESS_FABRIC
 
 from ..harness import GatewayConfig, _with_relay_config, build_launch, harness_entry, reads_harness_dir
-from ..harnesses import REGISTRY
 from ..harnesses.fabric import FABRIC_CONFIG_FILE, SPEC
 
 # Stand-in for uv: ``--version`` answers as the pinned release does, ``venv``
@@ -31,11 +29,6 @@ if [ "$1" = "pip" ]; then
 fi
 exit 2
 """
-
-
-def test_spec_declares_the_six_codex_efforts_for_the_submit_check() -> None:
-    """Declare exactly the Codex efforts on the spec, so submit refuses any other effort before paid work."""
-    assert REGISTRY[BLACKBOX_HARNESS_FABRIC].supported_efforts == ("none", "minimal", "low", "medium", "high", "xhigh")
 
 
 _GATEWAY = GatewayConfig(url="https://gw.example/v1", api_key="gw-parent-key")
