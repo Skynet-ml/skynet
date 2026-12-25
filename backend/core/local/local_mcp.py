@@ -937,12 +937,12 @@ class LocalMcpManager:
         return server
 
     @staticmethod
-    def _validate(body: Mapping[str, Any], stored_url: str | None = None) -> tuple[ServerConfig, str | None, bool]:
+    def _validate(body: Mapping[str, Any], stored: ServerConfig | None = None) -> tuple[ServerConfig, str | None, bool]:
         """Validate a server body and split out the client secret.
 
         Args:
             body: The request body.
-            stored_url: The URL that the server has now. It stays valid, so the
+            stored: The server as it is now. What it has stays valid, so the
                 user can still turn off a server whose stored URL cannot be used.
 
         Returns:
@@ -960,14 +960,15 @@ class LocalMcpManager:
         if not isinstance(data.get("name"), str) or not NAME_PATTERN.match(data["name"]):
             raise McpOAuthError("mcp_connection.invalid_name", 422)
         url = data.get("url")
-        if url is not None and url != stored_url:
+        if url is not None and (stored is None or url != stored.url):
             parts = urlsplit(url) if is_web_address(url) else None
             if parts is None or parts.scheme not in ("http", "https") or "@" in parts.netloc:
                 raise McpOAuthError("mcp_connection.invalid_url", 422)
         try:
             config = ServerConfig.model_validate(data)
-            # Half a character passes the model, but then no answer can hold the list.
-            config.model_dump_json()
+            # Half a character passes the model, but then no answer can hold the list, and no Keychain the secret.
+            kept = {name for name in data if stored and getattr(config, name, None) == getattr(stored, name, None)}
+            json.dumps([config.model_dump(exclude=kept), client_secret], ensure_ascii=False).encode()
         except ValueError as error:
             raise McpOAuthError("mcp_connection.invalid_request", 422) from error
         if client_secret is not None and not (
@@ -1068,7 +1069,9 @@ class LocalMcpManager:
             stored = self._first_values(config)
         try:
             values = json.loads(stored or "{}")
-        except ValueError:
+        except (ValueError, RecursionError):
+            values = None
+        if not isinstance(values, dict):
             # No values: the import then saves them again.
             return {}
         return {name: values[name] for name in config.secret_names if name in values}
@@ -1324,10 +1327,11 @@ class LocalMcpManager:
             values: The variables or headers of the server of the CLI.
 
         Returns:
-            Whether they are the same.
+            Whether they are the same. Values that cannot be read are never the same.
         """
         return (
-            all(getattr(listed, field) == getattr(config, field) for field in _ACCOUNT_FIELDS)
+            sorted(values) == sorted(listed.secret_names)
+            and all(getattr(listed, field) == getattr(config, field) for field in _ACCOUNT_FIELDS)
             and self._imported_values(listed) == values
         )
 
@@ -1457,7 +1461,7 @@ class LocalMcpManager:
             if from_cli and old.source is None:
                 return self._view(old)
             merged = {**old.model_dump(exclude_none=True), **dict(changes), "name": name}
-            config, client_secret, has_secret = self._validate(merged, old.url)
+            config, client_secret, has_secret = self._validate(merged, old)
             if from_cli and place_mark(old.url, old.command, old.args) != place_mark(
                 config.url, config.command, config.args
             ):
