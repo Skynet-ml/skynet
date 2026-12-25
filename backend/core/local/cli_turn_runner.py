@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import secrets
 import shutil
 import socket
@@ -73,6 +74,8 @@ _CLOSE_SECONDS = 15.0
 # must be dead after the first two steps.
 _HURRY_SECONDS = 0.4
 _SWEEP_SECONDS = 1.0
+# ``_CS_DARWIN_USER_TEMP_DIR`` and ``_CS_DARWIN_USER_CACHE_DIR``; Python has no names for them.
+_USER_DIRS = (65537, 65538)
 # These and the ``acp:`` agents take the word ``default`` for the CLI's own default model; the others an empty id.
 _DEFAULT_WORD = frozenset({"pi", "muse", "fx", "antigravity"})
 # These cannot start a turn with no model id, so Skynet asks the CLI which model is its default.
@@ -579,6 +582,31 @@ async def _end(provider: ChatProvider, turn: asyncio.Task[None], processes: _Pro
 
 
 @contextlib.contextmanager
+def _cache_folders(name: str) -> Generator[list[Path]]:
+    """Make the turn's own folders for the temporary and cache files that macOS tools keep per user.
+
+    ``git``, ``clang`` and others ignore ``TMPDIR`` for some files and use the folders of ``confstr(3)``, which all
+    programs of the user share. ``DIRHELPER_USER_DIR_SUFFIX`` moves them into a folder with that name. macOS makes a
+    missing one so that nobody can delete it, so Skynet makes it first. ``xcrun`` ignores the variable: it prints that
+    it has no cache and goes on.
+
+    Args:
+        name: The folders' name.
+
+    Yields:
+        The folders.
+    """
+    folders = [Path(os.path.realpath(os.confstr(number) or tempfile.gettempdir()), name) for number in _USER_DIRS]
+    try:
+        for folder in folders:
+            folder.mkdir(mode=0o700)
+        yield folders
+    finally:
+        for folder in folders:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+@contextlib.contextmanager
 def _transcript(cli: str, env: Mapping[str, str], workdir: Path) -> Generator[tuple[str | None, list[Path]]]:
     """Name the folder that Claude Code makes for the turn's folder, and delete it after the turn.
 
@@ -664,12 +692,18 @@ async def _run(request: _Request, root: Path, outcome: _Outcome) -> str:
     # Claude Code runs the files of ``session-env/<session>``, so the turn gets the folder of its own session only.
     session = str(uuid.uuid4()) if cli == "claude-code" else None
     args = (*options.args, *(["--session-id", session] if session else []))
-    with cli_accounts.using(cli, account.id):
+    with cli_accounts.using(cli, account.id), _cache_folders(f"{root.name}-mac") as caches:
         env = {
             **await asyncio.to_thread(_account_env, factory, account.id),
             **options.env,
             # Claude Code uses a shared folder in ``/tmp`` without its own variable.
             **dict.fromkeys(("TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR"), str(temp)),
+            # The user's own caches stay closed: a later program of the user could run what is in them.
+            "XDG_CACHE_HOME": str(temp / "cache"),
+            "npm_config_cache": str(temp / "cache/npm"),
+            "PIP_CACHE_DIR": str(temp / "cache/pip"),
+            "GOCACHE": str(temp / "cache/go"),
+            "DIRHELPER_USER_DIR_SUFFIX": caches[0].name,
         }
         whole = _whole_env(cli, env)
         async with _empty_mcp() as (mcp, port):
@@ -685,6 +719,7 @@ async def _run(request: _Request, root: Path, outcome: _Outcome) -> str:
                     transcript=transcript,
                     session=session,
                     closed=request.closed,
+                    caches=caches,
                     marker=marker,
                 )
                 launcher = cli_sandbox.write_launcher(
@@ -703,7 +738,7 @@ async def _run(request: _Request, root: Path, outcome: _Outcome) -> str:
                     tools=request.tools,
                 )
                 try:
-                    guard = cli_reaper.Guard(marker, [root, *leftovers])
+                    guard = cli_reaper.Guard(marker, [root, *caches, *leftovers])
                 except OSError as exc:
                     raise cli_sandbox.CliSandboxError("Skynet cannot guard the processes of the CLI.") from exc
                 clean = False
