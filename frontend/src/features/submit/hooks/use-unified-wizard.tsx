@@ -292,8 +292,6 @@ export interface WizardV2Shell extends WizardV2Context {
   /** The user's choice; it stays Web when the link drops, so a Web run never starts on the Mac. */
   runOn: ApiSource;
   setRunOn: (source: ApiSource) => void;
-  /** Where the run starts: the web only when the Mac is linked and the user chose it. */
-  runSource: ApiSource;
   /** Why this setup cannot run on the web; null when it can, or when it runs on the Mac. */
   hostedBlock: MessageKey | null;
   /** Load the hosted optimizer catalog again after a failed load. */

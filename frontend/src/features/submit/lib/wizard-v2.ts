@@ -23,6 +23,7 @@ import {
 } from "@/shared/types/unified-run";
 import type { TokenSourceMode } from "@/features/billing";
 import type { RepoHost, SandboxProviderCatalog } from "@/shared/lib/api";
+import type { ApiSource } from "@/shared/lib/api-route";
 import { isSecretHost, MAX_SECRET_HOSTS, parseSecretHosts } from "@/shared/lib/secret-hosts";
 import { cliReflects, type MetricCli } from "./run-cli";
 import type { RunFloor } from "./run-floor";
@@ -891,6 +892,8 @@ export interface WizardV2Context {
    * the user's own plan pays, so Skynet charges nothing and checks no balance.
    */
   localRun: boolean;
+  /** Where the run starts: the web only when the Mac is linked and the user chose it. */
+  runSource: ApiSource;
   /** The user's own CLI answers every model call, so the run has nothing to limit in money. */
   noApiModels: boolean;
   /** Guided users get the plainer `<key>.guided` copy where it exists. */
