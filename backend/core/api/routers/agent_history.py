@@ -32,7 +32,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session, load_only
+from sqlalchemy.orm import Session
 
 from ...config import settings
 from ...constants import WAKE_MARK
@@ -100,6 +100,9 @@ logger = logging.getLogger(__name__)
 
 _WORDS = re.compile(r"\w+")
 _HYPHENATED = re.compile(r"\w+(?:-\w+)+")
+# SQL trims only the space by default. These are all the characters that str.strip() removes;
+# U+3000 is the last one, and a test checks that.
+_WHITESPACE = "".join(char for char in map(chr, range(0x3001)) if char.isspace())
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 MAX_LIST = 100
@@ -1802,9 +1805,9 @@ def _fetch_previews(session: Session, conversation_ids: list[str]) -> dict[str, 
     """Look up the first user-message text for each conversation, batched.
 
     The list view shows a short preview next to the title so users can tell
-    threads apart before clicking. We pull the *first* user turn per
-    conversation in a single query rather than per-row to keep page latency
-    flat as the list grows.
+    threads apart before clicking. The database trims and cuts the text, and
+    stops at the first message that is not blank, so a poll of the list never
+    loads the full messages.
 
     Args:
         session: Active SQLAlchemy session.
@@ -1816,26 +1819,24 @@ def _fetch_previews(session: Session, conversation_ids: list[str]) -> dict[str, 
     """
     if not conversation_ids:
         return {}
-    rows = (
-        session.query(AgentMessageModel)
-        .options(load_only(AgentMessageModel.conversation_id, AgentMessageModel.content))
-        .filter(
-            AgentMessageModel.conversation_id.in_(conversation_ids),
+    trimmed = func.rtrim(func.ltrim(AgentMessageModel.content, _WHITESPACE), _WHITESPACE)
+    # One LIMIT 1 lookup per chat uses the (conversation_id, created_at) index.
+    # A window function would read the text of every message.
+    preview = (
+        select(func.substr(trimmed, 1, 200))
+        .where(
+            AgentMessageModel.conversation_id == AgentConversationModel.id,
             AgentMessageModel.role == "user",
+            trimmed != "",
         )
-        .order_by(AgentMessageModel.conversation_id, AgentMessageModel.created_at.asc())
-        .all()
+        .order_by(AgentMessageModel.created_at.asc(), AgentMessageModel.id.asc())
+        .limit(1)
+        .scalar_subquery()
     )
-    out: dict[str, str] = {}
-    for row in rows:
-        cid = cast(str, row.conversation_id)
-        if cid in out:
-            continue
-        content = (cast(str, row.content) or "").strip()
-        if not content:
-            continue
-        out[cid] = content[:200]
-    return out
+    rows = session.execute(
+        select(AgentConversationModel.id, preview).where(AgentConversationModel.id.in_(conversation_ids))
+    )
+    return {cid: text_start for cid, text_start in rows if text_start is not None}
 
 
 def _start_marks(session: Session, rows: Sequence[AgentConversationModel], reader: str) -> dict[str, str]:
