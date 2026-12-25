@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import time
 from pathlib import Path
 
@@ -63,7 +64,9 @@ def _runs(pid: int) -> bool:
     Returns:
         ``False`` when it ended, also when no parent collected it yet.
     """
-    state = os.popen(f"ps -o stat= -p {pid}").read().strip()
+    state = subprocess.run(
+        ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False
+    ).stdout.strip()
     return bool(state) and not state.startswith("Z")
 
 
