@@ -126,6 +126,14 @@ class ArtifactRecord:
     network_enabled: bool = False
 
 
+@dataclass(frozen=True)
+class ArtifactBindingRecord:
+    """The dataset and the budget an artifact binds to, with no content."""
+
+    dataset_id: str | None
+    budget_id: str | None
+
+
 # The most artifacts one workspace list returns.
 WORKSPACE_LIST_LIMIT = 200
 
@@ -680,6 +688,28 @@ class ArtifactStore:
             row = self._owned(session, username, artifact_id)
             return _to_record(row, self._content(session, row.id, row.latest_version))
 
+    def bindings_after_setup(self, username: str, artifact_id: str) -> ArtifactBindingRecord:
+        """Read what an artifact binds to, once it is not waiting for its setup stage.
+
+        The bridge reads this on every call, so it leaves out the content.
+
+        Args:
+            username: The owner.
+            artifact_id: The artifact.
+
+        Returns:
+            The dataset and the budget.
+
+        Raises:
+            ArtifactNotFoundError: When it does not exist for this owner, or (as
+                :class:`ArtifactSetupPendingError`) when its setup stage is not confirmed.
+        """
+        with Session(self._engine) as session:
+            row = self._owned(session, username, artifact_id)
+            if row.setup_state == SETUP_PENDING:
+                raise ArtifactSetupPendingError
+            return ArtifactBindingRecord(dataset_id=row.dataset_id, budget_id=row.budget_id)
+
     def require_setup_done(self, username: str, artifact_id: str) -> None:
         """Check that the artifact exists for this owner and is not waiting for its setup stage.
 
@@ -691,9 +721,7 @@ class ArtifactStore:
             ArtifactNotFoundError: When it does not exist for this owner, or (as
                 :class:`ArtifactSetupPendingError`) when its setup stage is not confirmed.
         """
-        with Session(self._engine) as session:
-            if self._owned(session, username, artifact_id).setup_state == SETUP_PENDING:
-                raise ArtifactSetupPendingError
+        self.bindings_after_setup(username, artifact_id)
 
     def list_summaries(self, username: str, *, limit: int = WORKSPACE_LIST_LIMIT) -> list[ArtifactSummaryRecord]:
         """List the owner's artifacts from every chat, newest change first, with no content.

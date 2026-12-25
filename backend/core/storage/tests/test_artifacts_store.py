@@ -34,6 +34,8 @@ from ..artifacts import (
     MAX_SHARES_PER_HOUR,
     MAX_STORAGE_ARTIFACT_BYTES,
     MAX_STORAGE_VALUE_BYTES,
+    SETUP_PENDING,
+    ArtifactBindingRecord,
     ArtifactChatNotFoundError,
     ArtifactContentTooLargeError,
     ArtifactEditMatchError,
@@ -555,6 +557,39 @@ def test_set_budget_never_lowers_the_kept_cap(engine: Engine) -> None:
     record = store.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="<p>")
     store.set_budget(_OWNER, record.id, "budget-1", 1000)
     assert store.set_budget(_OWNER, record.id, "budget-1", 500).budget_cap_cents == 1000
+
+
+def test_bindings_are_for_the_owner_only(engine: Engine) -> None:
+    """The owner reads the bindings; another account, a missing id and an unstorable id get not found."""
+    store = ArtifactStore(engine)
+    artifact_id = _artifact(engine)
+    assert store.bindings_after_setup(_OWNER, artifact_id) == ArtifactBindingRecord(None, None)
+    store.bind_dataset(_OWNER, artifact_id, "ds-1")
+    store.set_budget(_OWNER, artifact_id, "budget-1", 500)
+    assert store.bindings_after_setup(_OWNER, artifact_id) == ArtifactBindingRecord("ds-1", "budget-1")
+    for username, wanted in ((_OTHER, artifact_id), (_OWNER, "missing"), (_OWNER, "bad\x00id")):
+        with pytest.raises(ArtifactNotFoundError):
+            store.bindings_after_setup(username, wanted)
+
+
+@pytest.mark.parametrize(("state", "ready"), [(None, True), ("confirmed", True), (SETUP_PENDING, False)])
+def test_bindings_wait_for_the_setup_stage(engine: Engine, state: str | None, ready: bool) -> None:
+    """Only a pending setup stage refuses the owner; another account never learns that it is pending."""
+    store = ArtifactStore(engine)
+    artifact_id = _artifact(engine)
+    with Session(engine) as session:
+        session.execute(update(ArtifactModel).where(ArtifactModel.id == artifact_id).values(setup_state=state))
+        session.commit()
+    if ready:
+        assert store.bindings_after_setup(_OWNER, artifact_id) == ArtifactBindingRecord(None, None)
+        store.require_setup_done(_OWNER, artifact_id)
+    else:
+        for read in (store.bindings_after_setup, store.require_setup_done):
+            with pytest.raises(ArtifactSetupPendingError):
+                read(_OWNER, artifact_id)
+    with pytest.raises(ArtifactNotFoundError) as foreign:
+        store.bindings_after_setup(_OTHER, artifact_id)
+    assert not isinstance(foreign.value, ArtifactSetupPendingError)
 
 
 def test_mark_label_write_keeps_the_first_time(engine: Engine) -> None:
