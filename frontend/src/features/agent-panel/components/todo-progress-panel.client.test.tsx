@@ -46,7 +46,8 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
   buildActiveCatalog("en");
 
 const { createRoot } = await import("react-dom/client");
-const { TodoProgressPanel, listTurn, planState } = await import("./TodoProgressPanel");
+const { TodoProgressPanel } = await import("./TodoProgressPanel");
+const { listTurn, planState } = await import("../lib/todo-view");
 const { CliTurnParts, hasCliTurnParts } = await import("./CliTurnParts");
 
 after(() => dom.window.close());
@@ -278,6 +279,8 @@ for (const [typed, shown, code] of asTyped) {
     for (const el of [step, view.container.querySelector("h4")!]) {
       assert.equal(el.textContent, shown);
       assert.deepEqual([...el.querySelectorAll("code")].map((c) => c.textContent), code);
+      // A path keeps its order in a Hebrew step.
+      assert.equal(el.querySelectorAll("code[dir=ltr]").length, code.length);
       assert.equal(el.querySelectorAll(":not(code)").length, 0, "only code spans are elements");
     }
     await view.unmount();

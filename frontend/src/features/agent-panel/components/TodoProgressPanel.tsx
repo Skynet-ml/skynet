@@ -8,9 +8,9 @@ import { Spinner } from "@/shared/ui/spinner";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { InlineMarkdown } from "@/shared/ui/agent/message-markdown";
-import type { AgentMessage, TodoList, TodoStep } from "@/shared/ui/agent/types";
+import type { AgentMessage, TodoStep } from "@/shared/ui/agent/types";
 
-import { todoAllDone, todoRowState, todoTitle, todoWindow } from "../lib/todo-view";
+import { planState, todoRowState, todoTitle, todoWindow } from "../lib/todo-view";
 
 const STATUS_KEYS = {
   pending: "agent.cli.todo_status.pending",
@@ -18,75 +18,6 @@ const STATUS_KEYS = {
   stopped: "agent.cli.todo_status.stopped",
   completed: "agent.cli.todo_status.completed",
 } as const;
-
-/** The chat's latest to-do list: each update replaces the last, live or saved. An empty list clears it. */
-function latestTodosAt(messages: readonly AgentMessage[]): { todos: TodoList; at: number } | null {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const todos = messages[i]?.todos;
-    if (todos) return todos.steps.length > 0 ? { todos, at: i } : null;
-  }
-  return null;
-}
-
-/**
- * The turn of the latest to-do list: the user's message before the list, up to
- * the user's next message. Empty when the chat shows no list.
- */
-export function listTurn(messages: readonly AgentMessage[]): readonly AgentMessage[] {
-  const found = latestTodosAt(messages);
-  if (!found) return [];
-  const asks = (m: AgentMessage) => m.role === "user" && !m.hidden;
-  const next = messages.findIndex((m, i) => i > found.at && asks(m));
-  const start = messages.slice(0, found.at).findLastIndex(asks);
-  return messages.slice(Math.max(0, start), next < 0 ? undefined : next);
-}
-
-/** What the plan shows now, or null when it is hidden. */
-export interface PlanState {
-  todos: TodoList;
-  /** The list is from a turn before the user's latest message. */
-  stale: boolean;
-  /** The agent works on the list now: the running step spins. */
-  working: boolean;
-}
-
-/**
- * When Claude's plan under the latest message shows. While the agent works,
- * it shows the latest list; a list from before the user's latest message
- * shows with a note, unless every step is done. When the turn ends the plan
- * goes, unless the turn was cut short with steps still open, or `tasks` of it
- * still run in the background. A finished turn's lone running last step then
- * shows as done.
- */
-export function planState(
-  messages: readonly AgentMessage[],
-  streaming: boolean,
-  tasks = 0,
-): PlanState | null {
-  const found = latestTodosAt(messages);
-  if (!found) return null;
-  let lastUser = -1;
-  messages.forEach((m, i) => {
-    // The app writes the hidden rows, such as the start of a background work's reply.
-    if (m.role === "user" && !m.hidden) lastUser = i;
-  });
-  const thisTurn = found.at > lastUser;
-  const steps = found.todos.steps;
-  // Claude's app checks off a lone running last step when a turn ends
-  // normally, so a finished turn's list with only that step open counts as done.
-  const cutShort = found.todos.cutShort === true;
-  const lastOpen =
-    !cutShort && steps.at(-1)?.status === "in_progress" && todoAllDone(steps.slice(0, -1));
-  const allDone = todoAllDone(steps) || ((!streaming || !thisTurn) && lastOpen);
-  if (!streaming) {
-    const stays = thisTurn && (tasks > 0 || (cutShort && !allDone));
-    if (!stays) return null;
-    const shown = lastOpen ? steps.map((s): TodoStep => ({ ...s, status: "completed" })) : steps;
-    return { todos: { ...found.todos, steps: shown }, stale: false, working: false };
-  }
-  if (!thisTurn && allDone) return null;
-  return { todos: found.todos, stale: !thisTurn, working: true };
-}
 
 /**
  * Claude's plan for the turn, docked under the latest message and above the

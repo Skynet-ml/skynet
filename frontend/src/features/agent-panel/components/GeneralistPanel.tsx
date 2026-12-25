@@ -186,6 +186,7 @@ import { adoptPaneTabs } from "../lib/pane-tabs-api";
 import { railItemsOf } from "../lib/rail-items";
 import { sessionStats } from "../lib/session-stats";
 import { stableSubagentLister, subagentChildren } from "../lib/subagent-calls";
+import { listTurn } from "../lib/todo-view";
 import { noticeRecovered, noticesBeforeCalls } from "../lib/notice-order";
 import { CHAT_DELETED } from "../lib/pending-tool-calls";
 import { advanceInput, carriesPicks, shownInput, userInputAnswers, withCustomAnswer, withLatePicks } from "../lib/user-input";
@@ -292,7 +293,7 @@ import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { ApprovalCard } from "./ApprovalCard";
 import { ComputerAccessCards, ComputerUseBar, useChatComputer } from "./ComputerUse";
 import { ScheduleStrip } from "./ScheduleStrip";
-import { listTurn, TodoProgressPanel } from "./TodoProgressPanel";
+import { TodoProgressPanel } from "./TodoProgressPanel";
 import {
   CliTurnParts,
   hasCliTurnParts,

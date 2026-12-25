@@ -123,6 +123,7 @@ import type {
   WizardState,
 } from "../lib/types";
 import { addTranscriptChunk, listSubagents, transcriptOf } from "../lib/subagent-calls";
+import { cutTodos } from "../lib/todo-view";
 
 /** Where a stream event came from, relative to what the panel is showing. */
 export interface SessionEventContext {
@@ -1264,7 +1265,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         if (!steerQueue.applied(ids)) return;
         if (!text.trim()) return;
         const message: AgentMessage = {
-          role: "user", content: text, createdAt: Date.now(),
+          role: "user", content: text, steer: true, createdAt: Date.now(),
           ...(modelParts?.length ? { modelParts } : {}),
           ...(message_id !== undefined ? { id: message_id } : {}),
         };
@@ -1289,8 +1290,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           const kept = last && last.role === "assistant" && !last.content &&
             !last.toolCalls?.length && !last.thinkingSegments?.length && !last.plan && !last.startSteps
             ? prev.slice(0, -1) : prev;
+          // The bubble that goes can hold the turn's to-do list.
+          const todos = kept === prev ? undefined : last?.todos;
           return [...kept, message,
-            { role: "assistant", content: "", toolCalls: [] }];
+            { role: "assistant", content: "", toolCalls: [], ...(todos ? { todos } : {}) }];
         });
       };
       steerQueue.openTurn({
@@ -1752,7 +1755,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                   }
                   reply = last.content || reply;
                   // Nothing came after the steer: no hollow bubble.
-                  if (!reply && !last.toolCalls?.length && !last.thinkingSegments?.length) {
+                  if (!reply && !last.toolCalls?.length && !last.thinkingSegments?.length && !last.todos) {
                     return prev.slice(0, -1);
                   }
                 }
@@ -1797,9 +1800,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               noteTurnRefusal(turnLists, code, params);
               // The text for this code names the account, and the first account has no name.
               const unnamed = code === I18N_KEY.AGENT_CLI_ACCOUNT_SIGNED_OUT && !params?.name;
-              patchLast((last) =>
-                last.todos ? { ...last, todos: { ...last.todos, cutShort: true } } : last,
-              );
+              patchMessages(key, cutTodos);
               // The server can still hold the stream open for the title.
               settled = true;
               onTurnEnd?.(code ?? "");
@@ -1854,7 +1855,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               patchMessages(key, (prev) => {
                 const last = prev[prev.length - 1];
                 if (!last || last.role !== "assistant") return prev;
-                if (!last.content && !last.toolCalls?.length && !last.thinkingSegments?.length) {
+                if (!last.content && !last.toolCalls?.length && !last.thinkingSegments?.length && !last.todos) {
                   // Nothing rendered yet — drop the empty assistant placeholder.
                   return prev.slice(0, -1);
                 }
@@ -2350,20 +2351,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     const inputs = endInputs(sessionsRef.current.get(key)?.inputs ?? [], true);
     patchSession(key, { status: "idle", statusLabel: "", compacting: null, pendingApprovals: [], inputs });
     patchThinking(key, (segments) => closeThinking(segments, Date.now()));
+    patchMessages(key, cutTodos);
     patchMessages(key, (prev) => {
       const last = prev[prev.length - 1];
-      if (!last || last.role !== "assistant" || !(last.toolCalls?.length || last.todos)) {
-        return prev;
-      }
+      if (!last || last.role !== "assistant" || !last.toolCalls?.length) return prev;
       const next = prev.slice();
-      const todos = last.todos ? { todos: { ...last.todos, cutShort: true } } : {};
-      if (!last.toolCalls?.length) {
-        next[next.length - 1] = { ...last, ...todos };
-        return next;
-      }
       next[next.length - 1] = {
         ...last,
-        ...todos,
         toolCalls: endToolCalls(last.toolCalls, "stopped", Date.now()),
         ...(last.thinkingSegments
           ? { thinkingSegments: shiftPastDropped(last.toolCalls, last.thinkingSegments) }
