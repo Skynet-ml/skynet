@@ -50,7 +50,7 @@ let mounts = 0;
 /** Closes on a lost session, as AppShell does. */
 function App() {
   const { status } = useSession();
-  return status === "authenticated" ? <Form /> : <p>closed</p>;
+  return status === "authenticated" ? <Form /> : null;
 }
 function Form() {
   React.useEffect(() => void (mounts += 1), []);
@@ -114,7 +114,7 @@ void test("a sign-out in another window closes the app", async () => {
   answer = "signed_out";
   await read("storage");
   await wait(20);
-  assert.equal(container.textContent, "closed");
+  assert.equal(container.querySelector("input"), null);
 });
 
 void test("a sign-out that a server error hides closes the app at the next answer", async () => {
@@ -126,14 +126,14 @@ void test("a sign-out that a server error hides closes the app at the next answe
   assert.ok(container.querySelector("input"));
   answer = "signed_out";
   await wait(700);
-  assert.equal(container.textContent, "closed");
+  assert.equal(container.querySelector("input"), null);
 });
 
 void test("a page that never had a session stays closed while the server fails", async () => {
   answer = "error";
   const container = await open(null);
   await wait(20);
-  assert.equal(container.textContent, "closed");
+  assert.equal(container.querySelector("input"), null);
 });
 
 void test("the check goes on while a sign-out that can still fail runs", async () => {
