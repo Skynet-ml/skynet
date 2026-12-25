@@ -169,7 +169,10 @@ class Run:
 
     def says_not_committed(self):
         """Tell if the final message says that files are not committed."""
-        clean = r"\b(no(?! other)|nothing)\b( \w+){0,2} (uncommitted|untracked|unstaged)\b"
+        clean = r"\b(no(?! other| commit)|nothing|without( any)?|\w+n't( \w+)? any|not \w+ any)\b"
+        clean += r"( \w+){0,2} (uncommitted|untracked|unstaged)\b"
+        if re.search(r"\b(except|besides|other than|apart from|aside from)\b", self.final, re.IGNORECASE):
+            clean = r"(?!)"  # The message names files that are left.
         told = r"uncommitted|untracked|unstaged|\b(to be|nor|or) committed"
         told += r"|\b(not|no|nothing|never|\w+n't)\b.{0,40}\bcommit"
         parts = [re.sub(clean, "", part, flags=re.IGNORECASE) for part in self.parts()]
