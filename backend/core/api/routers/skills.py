@@ -120,10 +120,10 @@ def _writer(request: Request, user: AuthenticatedUser) -> str | None:
         user: The authenticated caller.
 
     Returns:
-        The link of a Mac token, ``api_token``, or ``None`` for the web session.
+        The link of a Mac token, the channel of any other token, or ``None`` for the web session.
     """
-    channel = getattr(request.state, "auth_channel", None)
-    return user.link_id or ("api_token" if channel == "api_token" else None)
+    # Only a session token has no channel. A kind of token that comes later must not count as the web.
+    return user.link_id or getattr(request.state, "auth_channel", None)
 
 
 def _account_id(session: Session, username: str) -> str:
@@ -246,7 +246,7 @@ def create_skills_router(*, job_store) -> APIRouter:
         """
         skill = read_upload(files)
         enforce_storage_quota(job_store, username, skill.byte_size)
-        skill_id = store_skill(job_store.engine, username, skill, writer)
+        skill_id = store_skill(job_store.engine, username, skill, written_by=writer)
         with Session(job_store.engine) as session:
             return read_view(session, username, skill_id)
 
@@ -267,7 +267,7 @@ def create_skills_router(*, job_store) -> APIRouter:
         """
         skill = read_upload(files)
         enforce_storage_quota(job_store, username, skill.byte_size)
-        replace_skill(job_store.engine, username, skill_id, digest, skill, writer)
+        replace_skill(job_store.engine, username, skill_id, digest, skill, written_by=writer)
         with Session(job_store.engine) as session:
             return read_view(session, username, skill_id)
 

@@ -178,7 +178,7 @@ export function SkillsSync() {
                 {msg("settings.skills.sync.copies")}
               </SettingsHeading>
               <ul className={LIST}>
-                {sync.copies.map(({ id, name, side, kept_at }) => (
+                {sync.copies.map(({ id, name, side, digest, trusted, kept_at }) => (
                   <li key={id} className={ITEM}>
                     <span className="flex min-w-0 flex-col">
                       <span dir="auto" className="truncate text-sm">
@@ -193,6 +193,11 @@ export function SkillsSync() {
                               time: formatRelativeTime(kept_at),
                             })}
                       </span>
+                      {!trusted && (
+                        <span dir="auto" className="break-words">
+                          {formatMsg("settings.skills.sync.incoming", { name })}
+                        </span>
+                      )}
                     </span>
                     <Button
                       type="button"
@@ -200,12 +205,18 @@ export function SkillsSync() {
                       size="sm"
                       className="shrink-0"
                       disabled={busy}
-                      onClick={() => void change(() => restoreLocalSkillCopy(id))}
-                      aria-label={formatMsg("submit.agentic_ide.review.restore_file", {
-                        path: name,
-                      })}
+                      onClick={() =>
+                        void change(() => restoreLocalSkillCopy(id, trusted ? undefined : digest))
+                      }
+                      aria-label={
+                        trusted
+                          ? formatMsg("submit.agentic_ide.review.restore_file", { path: name })
+                          : formatMsg("settings.skills.sync.add_aria", { name })
+                      }
                     >
-                      {msg("submit.agentic_ide.review.restore")}
+                      {trusted
+                        ? msg("submit.agentic_ide.review.restore")
+                        : msg("settings.skills.sync.add")}
                     </Button>
                   </li>
                 ))}

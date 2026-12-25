@@ -1225,7 +1225,15 @@ export type LocalSkillsSync =
       /** Versions that wait for the user: a possible secret on this Mac, or another device's change. */
       waiting: Array<{ name: string; digest: string; side: SkillsSyncSide }>;
       skipped: Array<{ name: string; reason: string }>;
-      copies: Array<{ id: string; name: string; side: SkillsSyncSide; kept_at: string }>;
+      /** A copy that is not `trusted` came from another device and needs an approval of its digest. */
+      copies: Array<{
+        id: string;
+        name: string;
+        side: SkillsSyncSide;
+        digest: string;
+        trusted: boolean;
+        kept_at: string;
+      }>;
     };
 
 /** Read the state of the skills sync. */
@@ -1251,11 +1259,11 @@ export function updateLocalSkillsSync(
   });
 }
 
-/** Put a kept copy of a skill back. */
-export function restoreLocalSkillCopy(id: string) {
+/** Put a kept copy of a skill back; `approved` is the digest that the user agreed to add to this Mac. */
+export function restoreLocalSkillCopy(id: string, approved?: string) {
   return request<LocalSkillsSync>(
     `/local/skills-sync/copies/${encodeURIComponent(id)}/restore`,
-    { method: "POST" },
+    { method: "POST", body: JSON.stringify({ approved }) },
   );
 }
 

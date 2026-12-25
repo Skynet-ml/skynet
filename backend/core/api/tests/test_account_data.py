@@ -620,8 +620,8 @@ def test_export_and_delete_include_the_account_skills(harness: SimpleNamespace) 
         harness: The test client and its engine.
     """
     upload = read_upload([("ברכה/SKILL.md", "Say שלום.".encode()), ("ברכה/logo.bin", b"\xff\x00")])
-    store_skill(harness.engine, _EMAIL, upload)
-    store_skill(harness.engine, _OTHER, upload)
+    store_skill(harness.engine, _EMAIL, upload, written_by=None)
+    store_skill(harness.engine, _OTHER, upload, written_by=None)
 
     (skill,) = harness.client.get("/account/export").json()["skills"]
     assert harness.client.post("/account/delete").status_code == 200
@@ -640,7 +640,7 @@ def test_export_and_delete_include_the_deleted_skills(harness: SimpleNamespace) 
     """
     upload = read_upload([("greet/SKILL.md", b"Hi.")])
     for owner in (_EMAIL, _OTHER):
-        delete_skill(harness.engine, owner, store_skill(harness.engine, owner, upload))
+        delete_skill(harness.engine, owner, store_skill(harness.engine, owner, upload, written_by=None))
 
     (deletion,) = harness.client.get("/account/export").json()["skill_deletions"]
     assert harness.client.post("/account/delete").status_code == 200

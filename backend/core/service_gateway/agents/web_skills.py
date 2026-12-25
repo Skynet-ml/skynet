@@ -348,7 +348,7 @@ def _check_room(session: Session, username: str, skill: UploadedSkill, replaced_
         raise DomainError("agent.skill.account_full", status=409, limit=ACCOUNT_BYTES_MAX // (1024 * 1024))
 
 
-def store_skill(engine: Any, username: str, skill: UploadedSkill, written_by: str | None = None) -> str:
+def store_skill(engine: Any, username: str, skill: UploadedSkill, *, written_by: str | None) -> str:
     """Add a skill to an account.
 
     Args:
@@ -415,7 +415,7 @@ def _check_version(session: Session, username: str, skill_id: str, digest: str) 
 
 
 def replace_skill(
-    engine: Any, username: str, skill_id: str, digest: str, skill: UploadedSkill, written_by: str | None = None
+    engine: Any, username: str, skill_id: str, digest: str, skill: UploadedSkill, *, written_by: str | None
 ) -> None:
     """Give a skill new files. It keeps its id, its name and its on or off state.
 

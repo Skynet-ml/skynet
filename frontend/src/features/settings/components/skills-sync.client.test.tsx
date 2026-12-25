@@ -242,7 +242,16 @@ void test("errors, skipped skills and kept copies are shown, and a copy comes ba
         { name: "two", reason: "web_off" },
         { name: "three", reason: "other" },
       ],
-      copies: [{ id: "c1", name: "old", side: "web", kept_at: new Date().toISOString() }],
+      copies: [
+        {
+          id: "c1",
+          name: "old",
+          side: "web",
+          digest: "d1",
+          trusted: true,
+          kept_at: new Date().toISOString(),
+        },
+      ],
     }),
     async () => {
       assert.match(text(), /Last sync: /);
@@ -252,7 +261,36 @@ void test("errors, skipped skills and kept copies are shown, and a copy comes ba
       assert.match(text(), /three did not sync/);
       assert.match(text(), /From the web, /);
       await click("Restore old");
-      assert.equal(changes().at(-1)!.call, "POST /local/skills-sync/copies/c1/restore");
+      assert.ok(!/Another device changed/.test(text()));
+      assert.deepEqual(changes().at(-1), {
+        call: "POST /local/skills-sync/copies/c1/restore",
+        body: {},
+      });
+    },
+  ));
+
+void test("a kept version of another device shows the warning and sends its exact digest", () =>
+  withSync(
+    running({
+      copies: [
+        {
+          id: "c2",
+          name: "deploy",
+          side: "web",
+          digest: "d2",
+          trusted: false,
+          kept_at: new Date().toISOString(),
+        },
+      ],
+    }),
+    async () => {
+      assert.match(text(), /Another device changed deploy/);
+      assert.ok(!button("Restore deploy"));
+      await click("Add deploy to this Mac");
+      assert.deepEqual(changes().at(-1), {
+        call: "POST /local/skills-sync/copies/c2/restore",
+        body: { approved: "d2" },
+      });
     },
   ));
 

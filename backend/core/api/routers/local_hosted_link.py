@@ -64,6 +64,11 @@ class SkillsSyncUpdate(BaseModel):
     approved: list[ApprovedSkill] = Field(default_factory=list, max_length=1000)
 
 
+# Request body of POST /local/skills-sync/copies/{copy_id}/restore. ``approved`` is the digest of the shown version.
+class SkillCopyRestore(BaseModel):
+    approved: str | None = Field(default=None, max_length=64)
+
+
 def _mac_name() -> str:
     """Return the name of this Mac that people know from System Settings.
 
@@ -312,18 +317,21 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
         return skills_sync.status(engine, user.username)
 
     @router.post("/local/skills-sync/copies/{copy_id}/restore", include_in_schema=False, dependencies=_LOCAL_ONLY)
-    def restore_skill_copy(copy_id: str, user: AuthenticatedUserDep, tasks: BackgroundTasks) -> dict[str, Any]:
+    def restore_skill_copy(
+        copy_id: str, user: AuthenticatedUserDep, tasks: BackgroundTasks, body: SkillCopyRestore | None = None
+    ) -> dict[str, Any]:
         """Put a kept copy of a skill back, then sync it.
 
         Args:
             copy_id: The copy's id.
             user: The signed-in local user.
             tasks: Background tasks; the sync runs after the answer.
+            body: The approval of the files, for a copy that came from another device.
 
         Returns:
             The new state.
         """
-        skills_sync.restore(engine, user.username, copy_id)
+        skills_sync.restore(engine, user.username, copy_id, body.approved if body else None)
         tasks.add_task(skills_sync.sync_skills, engine, user.username)
         return skills_sync.status(engine, user.username)
 

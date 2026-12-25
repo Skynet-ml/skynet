@@ -11,9 +11,11 @@ so the other side's change or deletion goes to it. When both sides changed,
 the later action wins. The sync keeps a copy before it replaces or deletes a
 version that the user did not replace himself, and the user can restore it.
 
-A version that another Mac's token wrote waits until the user approves these
-exact files on this Mac, because a stolen token could plant a script here. A
-version of the web session, or of this Mac's own token, comes in directly.
+A version that a Mac's token wrote waits until the user approves these exact
+files on this Mac, because a stolen token could plant a script here. That is
+also true for this Mac's own token, unless the state holds the record that this
+Mac sent these exact files. A version of the web session comes in directly. A
+kept copy of a version that waited needs the same approval before a restore.
 
 The on or off switch of the web chat covers only the web chat. A skill that is
 off there does not come to a Mac that does not hold it. A Mac that holds it
@@ -131,14 +133,14 @@ class LocalSkill:
 
 @dataclass(frozen=True)
 class HostedSkill:
-    """One skill of the account, as the hosted list names it. ``trusted`` files need no approval on this Mac."""
+    """One skill of the account, as the hosted list names it. ``writer`` is the token that sent it."""
 
     id: str
     name: str
     digest: str
     updated_at: float
     enabled: bool
-    trusted: bool
+    writer: Any
 
 
 @dataclass(frozen=True)
@@ -223,6 +225,9 @@ def _load(engine: Engine, username: str) -> dict[str, Any] | None:
     try:
         state = json.loads((_base() / "state.json").read_text(encoding="utf-8"))
         if state["root"] != str(skills_root()) or not isinstance(state["pairs"], dict) or not state.keys() >= _FIELDS:
+            return None
+        # A state file of an older version has no record, so no version counts as sent by this Mac.
+        if not isinstance(state.setdefault("sent", {}), dict):
             return None
         stamp = state["link"]
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
@@ -464,8 +469,7 @@ def _read_account(engine: Engine, username: str) -> _Account:
                 str(row["digest"]),
                 _epoch(row["updated_at"]),
                 enabled=row.get("enabled") is not False,
-                # A server that does not name the writer, or names one that this version does not know, is not trusted.
-                trusted=row.get("written_by") in ("web", "this_mac"),
+                writer=row.get("written_by"),
             )
             for row in answer["skills"]
         ]
@@ -552,6 +556,7 @@ class _Run:
         self.username = username
         self.key = state["key"]
         self.approved: dict[str, str] = state["approved"]
+        self.sent: dict[str, str] = state["sent"]
         self.account = account
         self.root = skills_root()
         self.waiting: list[dict[str, str]] = []
@@ -565,25 +570,51 @@ class _Run:
         """
         return _state(self.engine, self.username, self.key)
 
-    def pair(self, key: str, skill_id: str, digest: str) -> None:
+    def trusts(self, key: str, hosted: HostedSkill, pair: Mapping[str, Any] | None) -> bool:
+        """Say if the files of a hosted skill may be on this Mac without a new approval.
+
+        Args:
+            key: The skill's name key.
+            hosted: The skill.
+            pair: The state at the last sync.
+
+        Returns:
+            True for the web session, and for files that the user approved or that this Mac held or sent.
+            A writer that is missing or unknown gives False.
+        """
+        return (
+            hosted.writer == "web"
+            or hosted.digest == self.approved.get(key)
+            or (pair is not None and hosted.digest == pair["digest"])
+            or (hosted.writer == "this_mac" and hosted.digest == self.sent.get(key))
+        )
+
+    def pair(self, key: str, skill_id: str, digest: str, *, sent: bool = False) -> None:
         """Record that both sides hold the same files.
 
         Args:
             key: The skill's name key.
             skill_id: The hosted id.
             digest: The digest of the files.
+            sent: True when this Mac just sent these files, and the server confirmed it.
         """
         with self.state() as state:
+            if sent:
+                state["sent"][key] = digest
+            elif state["sent"].get(key) != digest:
+                # An older version of this Mac must not come back with a stolen token.
+                state["sent"].pop(key, None)
             state["pairs"][key] = {"id": skill_id, "digest": digest, "seen": time.time() + self.account.offset}
 
     def forget(self, key: str) -> None:
-        """Drop a pair.
+        """Drop a pair, and the record of what this Mac sent.
 
         Args:
             key: The skill's name key.
         """
         with self.state() as state:
             state["pairs"].pop(key, None)
+            state["sent"].pop(key, None)
 
     def call(self, method: str, path: str, files: Sequence[tuple[str, bytes]] | None = None) -> Any:
         """Call a skill route, only while the sync is on.
@@ -635,14 +666,23 @@ class _Run:
             raise _MovedError
         return files
 
-    def keep_hosted(self, hosted: HostedSkill) -> None:
+    def keep_hosted(self, key: str, hosted: HostedSkill, pair: Mapping[str, Any] | None) -> None:
         """Keep a copy of a version of the account.
 
         Args:
+            key: The skill's name key.
             hosted: The skill.
+            pair: The state at the last sync.
         """
         files = self.download(hosted)
-        _keep(self.account.account, hosted.name, hosted.digest, "web", lambda folder: _write_files(folder, files))
+        _keep(
+            self.account.account,
+            hosted.name,
+            hosted.digest,
+            "web",
+            lambda folder: _write_files(folder, files),
+            trusted=self.trusts(key, hosted, pair),
+        )
 
     def push(self, key: str, local: LocalSkill, hosted: HostedSkill | None, pair: Mapping[str, Any] | None) -> None:
         """Send a skill of the Mac to the account.
@@ -664,9 +704,9 @@ class _Run:
             answer = self.call("POST", f"?account={self.account.account}", upload)
         else:
             if pair is None or pair["digest"] != hosted.digest:
-                self.keep_hosted(hosted)
+                self.keep_hosted(key, hosted, pair)
             answer = self.call("PUT", f"/{hosted.id}?digest={hosted.digest}", upload)
-        self.pair(key, str(answer["id"]), local.digest)
+        self.pair(key, str(answer["id"]), local.digest, sent=True)
 
     def pull(self, key: str, local: LocalSkill | None, hosted: HostedSkill, pair: Mapping[str, Any] | None) -> None:
         """Bring a skill of the account to the Mac, or let it wait for the user's approval.
@@ -677,7 +717,7 @@ class _Run:
             hosted: The skill.
             pair: The state at the last sync.
         """
-        if not hosted.trusted and self.approved.get(key) != hosted.digest:
+        if not self.trusts(key, hosted, pair):
             self.waiting.append({"name": hosted.name, "digest": hosted.digest, "side": "web"})
             return
         files = self.download(hosted)
@@ -702,14 +742,15 @@ class _Run:
             _remove(self.root, local)
         self.forget(key)
 
-    def delete_web(self, key: str, hosted: HostedSkill) -> None:
+    def delete_web(self, key: str, hosted: HostedSkill, pair: Mapping[str, Any] | None) -> None:
         """Delete a skill of the account that left the Mac.
 
         Args:
             key: The skill's name key.
             hosted: The skill.
+            pair: The state at the last sync.
         """
-        self.keep_hosted(hosted)
+        self.keep_hosted(key, hosted, pair)
         self.call("DELETE", f"/{hosted.id}?digest={hosted.digest}")
         self.forget(key)
 
@@ -739,7 +780,7 @@ class _Run:
             elif action == "delete_mac" and local:
                 self.delete_mac(key, local)
             elif action == "delete_web" and hosted:
-                self.delete_web(key, hosted)
+                self.delete_web(key, hosted, pair)
         except _MovedError:
             logger.info("Skill sync: a skill changed during the run")
         except (_RefusedError, OSError) as exc:
@@ -873,7 +914,7 @@ def _copies(account: str) -> list[dict[str, Any]]:
         account: The account's tag.
 
     Returns:
-        ``id``, ``name``, ``side``, ``digest`` and ``kept_at`` of each copy.
+        ``id``, ``name``, ``side``, ``digest``, ``trusted`` and ``kept_at`` of each copy.
     """
     found = []
     for path in _copies_folder(account).glob("*/copy.json"):
@@ -884,7 +925,7 @@ def _copies(account: str) -> list[dict[str, Any]]:
     return sorted(found, key=lambda copy: str(copy.get("kept_at")), reverse=True)
 
 
-def _keep(account: str, name: str, digest: str, side: Side, write: Callable[[Path], object]) -> None:
+def _keep(account: str, name: str, digest: str, side: Side, write: Callable[[Path], object], *, trusted: bool) -> None:
     """Keep a copy of a version that the sync replaces or deletes.
 
     Args:
@@ -893,6 +934,7 @@ def _keep(account: str, name: str, digest: str, side: Side, write: Callable[[Pat
         digest: The digest of its files.
         side: Where the version was.
         write: Writes the files into a folder that does not exist yet.
+        trusted: False for files that the user must approve before they come to this Mac.
     """
     if any(copy.get("name") == name and copy.get("digest") == digest for copy in _copies(account)):
         return
@@ -902,7 +944,14 @@ def _keep(account: str, name: str, digest: str, side: Side, write: Callable[[Pat
     try:
         write(work / "files")
         _write_json(
-            work / "copy.json", {"name": name, "digest": digest, "side": side, "kept_at": datetime.now(UTC).isoformat()}
+            work / "copy.json",
+            {
+                "name": name,
+                "digest": digest,
+                "side": side,
+                "trusted": trusted,
+                "kept_at": datetime.now(UTC).isoformat(),
+            },
         )
         work.rename(folder / uuid4().hex)
     finally:
@@ -923,6 +972,7 @@ def _keep_local(account: str, root: Path, local: LocalSkill) -> None:
         local.digest,
         "mac",
         lambda folder: shutil.copytree(root / local.name, folder, symlinks=True),
+        trusted=True,
     )
     # The copy must be the version that the run read, or it would hide a newer change.
     _check_unchanged(root, local)
@@ -1115,6 +1165,7 @@ def turn_on(engine: Engine, username: str, approved: Mapping[str, str]) -> None:
                 "root": str(skills_root()),
                 "pairs": {},
                 "approved": agreed,
+                "sent": {},
                 "error": None,
                 "synced_at": None,
                 "waiting": [],
@@ -1144,21 +1195,27 @@ def status(engine: Engine, username: str) -> dict[str, Any]:
         return {"on": False}
     fields = {name: state[name] for name in ("synced_at", "error", "waiting", "skipped")}
     copies = [
-        {name: copy.get(name) for name in ("id", "name", "side", "kept_at")} for copy in _copies(state["account"])
+        {
+            **{name: copy.get(name) for name in ("id", "name", "side", "digest", "kept_at")},
+            "trusted": copy.get("trusted") is True,
+        }
+        for copy in _copies(state["account"])
     ]
     return {"on": True, "syncing": _run_lock.locked(), "copies": copies, **fields}
 
 
-def restore(engine: Engine, username: str, copy_id: str) -> None:
+def restore(engine: Engine, username: str, copy_id: str, approved: str | None = None) -> None:
     """Put a kept copy back into the skills folder. The version that it replaces becomes a copy.
 
     Args:
         engine: The local database.
         username: The local user.
         copy_id: The copy's id.
+        approved: The digest of the files that the user agreed to add to this Mac. Only a copy of a version that
+            came from another device needs it.
 
     Raises:
-        DomainError: 404 without the copy, 409 when the folder cannot be replaced.
+        DomainError: 404 without the copy, 409 without the approval or when the folder cannot be replaced.
     """
     state = _load(engine, username)
     copy = next((copy for copy in _copies(state["account"]) if copy["id"] == copy_id), None) if state else None
@@ -1169,7 +1226,8 @@ def restore(engine: Engine, username: str, copy_id: str) -> None:
     with _run_lock:
         try:
             files = _read(_walk(_copies_folder(state["account"]) / copy_id / "files")[0])
-            _checked(copy["name"], files)
+            if copy.get("trusted") is not True and approved != _checked(copy["name"], files).digest:
+                raise _MovedError
             local = (local_skills() or {}).get(key)
             if local is not None:
                 if local.refusal is not None:

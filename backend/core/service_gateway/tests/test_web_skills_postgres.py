@@ -58,7 +58,8 @@ def _upload(engine: Engine, name: str) -> str:
         ``stored``, or the code of the refusal.
     """
     try:
-        web_skills.store_skill(engine, "alice", web_skills.read_upload([(f"{name}/SKILL.md", b"Body.")]))
+        upload = web_skills.read_upload([(f"{name}/SKILL.md", b"Body.")])
+        web_skills.store_skill(engine, "alice", upload, written_by=None)
     except DomainError as error:
         return error.code
     return "stored"

@@ -11,11 +11,13 @@ import json
 import logging
 import os
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 from uuid import NAMESPACE_URL, uuid5
 
 import httpx
@@ -65,6 +67,18 @@ def _set_time(path: Path, age: float) -> None:
     """
     moment = time.time() - age
     os.utime(path, (moment, moment))
+
+
+def _link_id(config: str) -> str:
+    """Name the link of a fake Mac.
+
+    Args:
+        config: Its configuration folder.
+
+    Returns:
+        The id.
+    """
+    return str(uuid5(NAMESPACE_URL, config))
 
 
 class Web:
@@ -117,7 +131,7 @@ class Web:
         self.calls.append((request.method, request.url.path))
         self.before(request.method, request.url.path)
         # Each fake Mac has its own configuration folder, so the folder can name its link.
-        self.link = str(uuid5(NAMESPACE_URL, os.environ["CLAUDE_CONFIG_DIR"]))
+        self.link = _link_id(os.environ["CLAUDE_CONFIG_DIR"])
         try:
             answer = self.client.request(
                 request.method,
@@ -160,7 +174,15 @@ class Web:
             ).one()
             return row.id, row.digest
 
-    def put(self, name: str, body: str, *, age: float = 0.0, extra: dict[str, bytes] | None = None) -> None:
+    def put(
+        self,
+        name: str,
+        body: str,
+        *,
+        age: float = 0.0,
+        extra: dict[str, bytes] | None = None,
+        writer: str | None = None,
+    ) -> None:
         """Add a skill or replace its files.
 
         Args:
@@ -168,13 +190,14 @@ class Web:
             body: The instructions.
             age: How many seconds ago the change was.
             extra: More files.
+            writer: The token that sends it; ``None`` is the web session.
         """
         files = [(f"{name}/SKILL.md", _text(body)), *((f"{name}/{k}", v) for k, v in (extra or {}).items())]
         skill = web_skills.read_upload(files)
         if name in self.skills():
-            web_skills.replace_skill(self.engine, self.user, *self._id(name), skill)
+            web_skills.replace_skill(self.engine, self.user, *self._id(name), skill, written_by=writer)
         else:
-            web_skills.store_skill(self.engine, self.user, skill)
+            web_skills.store_skill(self.engine, self.user, skill, written_by=writer)
         with Session(self.engine) as session, session.begin():
             session.execute(
                 update(AccountSkillModel)
@@ -211,6 +234,7 @@ class Mac:
             monkeypatch: Pytest's monkeypatch fixture.
         """
         self.config = folder / "claude"
+        self.link = _link_id(str(self.config))
         self.root = self.config / "skills"
         self.root.mkdir(parents=True)
         self.state_dir = folder / "state"
@@ -306,17 +330,27 @@ class Mac:
         """
         return skills_sync.status(self.engine, _USER)
 
+    @contextmanager
+    def edit_state(self) -> Generator[dict[str, Any]]:
+        """Change the state file.
+
+        Yields:
+            The state.
+        """
+        path = self.state_dir / "skills-sync" / "state.json"
+        state = json.loads(path.read_text())
+        yield state
+        path.write_text(json.dumps(state))
+
     def age_pairs(self, seconds: float) -> None:
         """Move the last sync into the past.
 
         Args:
             seconds: How long ago it was.
         """
-        path = self.state_dir / "skills-sync" / "state.json"
-        state = json.loads(path.read_text())
-        for pair in state["pairs"].values():
-            pair["seen"] -= seconds
-        path.write_text(json.dumps(state))
+        with self.edit_state() as state:
+            for pair in state["pairs"].values():
+                pair["seen"] -= seconds
 
 
 @pytest.fixture
@@ -536,7 +570,7 @@ def test_a_wrong_mac_clock_does_not_choose_the_winner(
 def test_a_file_time_in_the_future_counts_as_now() -> None:
     """A file from the future does not win against a change that comes later."""
     local = skills_sync.LocalSkill("greet", digest="m", edited=9e9)
-    hosted = skills_sync.HostedSkill("1", "greet", "w", 2_000.0, enabled=True, trusted=True)
+    hosted = skills_sync.HostedSkill("1", "greet", "w", 2_000.0, enabled=True, writer="web")
     assert skills_sync.decide(local, hosted, None, offset=0, now=1_000.0) == "pull"
 
 
@@ -587,8 +621,8 @@ def test_a_skill_of_another_mac_waits_for_an_approval(
     _same(other, web, greet="two")
 
 
-def test_a_skill_of_the_web_or_of_this_mac_does_not_wait(mac: Mac, web: Web) -> None:
-    """Only the version of another Mac waits, also when this Mac lost its folder of pairs."""
+def test_a_skill_of_the_web_does_not_wait(mac: Mac, web: Web) -> None:
+    """A version of the web session comes in directly, also over a skill that this Mac sent."""
     web.put("greet", "one")
     mac.write("mine", "one")
     assert mac.on()["waiting"] == []
@@ -597,13 +631,107 @@ def test_a_skill_of_the_web_or_of_this_mac_does_not_wait(mac: Mac, web: Web) -> 
     web.put("mine", "two")
     assert mac.sync()["waiting"] == []
     _same(mac, web, greet="one", mine="two")
-    mac.write("mine", "three")
+
+
+def test_a_stolen_token_of_this_mac_cannot_put_a_skill_on_it(mac: Mac, web: Web) -> None:
+    """The token of this Mac is no proof that this Mac sent the version, so a changed or a new skill waits."""
+    mac.write("mine", "one")
+    mac.on()
+    web.put("mine", "planted", writer=mac.link)
+    web.put("new", "planted", writer=mac.link)
+    status = mac.sync()
+    assert [(row["name"], row["side"]) for row in status["waiting"]] == [("mine", "web"), ("new", "web")]
+    assert set(mac.skills()) == {"mine"}
+    assert mac.skills()["mine"]["SKILL.md"] == _text("one")
+    assert mac.approve_all(status)["waiting"] == []
+    _same(mac, web, mine="planted", new="planted")
+
+
+@pytest.mark.parametrize("lost", ["nothing", "old state file", "other version", "sync off and on"])
+def test_only_the_exact_version_that_this_mac_sent_comes_back_directly(mac: Mac, web: Web, lost: str) -> None:
+    """The record of what this Mac sent is in the state file. Without it the version waits."""
+    mac.write("mine", "one")
+    mac.on()
+    with mac.edit_state() as state:
+        # A stop between the two renames leaves no pair.
+        state["pairs"].clear()
+        if lost == "old state file":
+            del state["sent"]
+    if lost == "other version":
+        web.put("mine", "planted", writer=mac.link)
+    if lost == "sync off and on":
+        skills_sync.turn_off()
+    mac.remove("mine")
+    waiting = [row["name"] for row in mac.on()["waiting"]]
+    assert waiting == ([] if lost == "nothing" else ["mine"])
+    assert set(mac.skills()) == ({"mine"} if lost == "nothing" else set())
+
+
+def test_a_stop_between_the_upload_and_its_record_asks(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A record exists only after the server has the version, and a missing record is no approval."""
+    mac.write("mine", "one")
+    with monkeypatch.context() as patch:
+        patch.setattr(skills_sync._Run, "pair", MagicMock(side_effect=skills_sync._StoppedError))
+        mac.on()
+    assert set(web.skills()) == {"mine"}
+    mac.remove("mine")
+    assert [row["name"] for row in mac.sync()["waiting"]] == ["mine"]
+    assert mac.skills() == {}
+
+
+@pytest.mark.parametrize("deleted", [True, False])
+def test_a_kept_version_of_another_device_comes_back_only_after_an_approval(mac: Mac, web: Web, deleted: bool) -> None:
+    """A copy is no way around the approval, whether the Mac replaced or deleted the other version."""
+    mac.write("greet", "base")
+    mac.on()
+    mac.age_pairs(5 * _HOUR)
+    web.put("greet", "planted", age=2 * _HOUR, writer="another-link")
+    if deleted:
+        mac.remove("greet", age=_HOUR)
+    else:
+        mac.write("greet", "mine", age=_HOUR)
+    [copy] = mac.sync()["copies"]
+    before = mac.skills()
+    assert (copy["side"], copy["trusted"]) == ("web", False)
+    web.calls.clear()
+    for approved in (None, "", "0" * 64):
+        with pytest.raises(DomainError) as refused:
+            skills_sync.restore(mac.engine, _USER, copy["id"], approved)
+        assert refused.value.status_code == 409
     mac.sync()
-    mac.use()
-    skills_sync.turn_off()
-    skills_sync.shutil.rmtree(mac.root / "mine")
-    assert mac.on()["waiting"] == []
-    _same(mac, web, greet="one", mine="three")
+    assert mac.skills() == before
+    assert {method for method, _path in web.calls} == {"GET"}
+
+    skills_sync.restore(mac.engine, _USER, copy["id"], copy["digest"])
+    assert mac.sync()["waiting"] == []
+    _same(mac, web, greet="planted")
+    web.calls.clear()
+    assert mac.sync()["waiting"] == []
+    assert web.calls == [("GET", "/agent/skills/sync")]
+    if not deleted:
+        # The version that the restore replaced was the user's own.
+        [own] = [copy for copy in mac.status()["copies"] if copy["trusted"]]
+        skills_sync.restore(mac.engine, _USER, own["id"])
+        mac.sync()
+        _same(mac, web, greet="mine")
+
+
+def test_a_copy_without_a_record_of_trust_needs_an_approval(mac: Mac, web: Web) -> None:
+    """A copy of an older version of the app does not say where it came from."""
+    mac.write("greet", "hi")
+    mac.on()
+    web.delete("greet")
+    assert mac.sync()["copies"][0]["trusted"] is True
+    [path] = (mac.state_dir / "skills-sync" / "copies").glob("*/*/copy.json")
+    record = json.loads(path.read_text())
+    del record["trusted"]
+    path.write_text(json.dumps(record))
+    [copy] = mac.status()["copies"]
+    assert copy["trusted"] is False
+    with pytest.raises(DomainError):
+        skills_sync.restore(mac.engine, _USER, copy["id"])
+    skills_sync.restore(mac.engine, _USER, copy["id"], copy["digest"])
+    assert set(mac.skills()) == {"greet"}
 
 
 @pytest.mark.parametrize("value", [None, "future", 1])
@@ -716,7 +844,10 @@ def test_off_keeps_everything_and_stops(mac: Mac, web: Web) -> None:
     assert web.calls == []
     assert set(mac.skills()) == {"same"}
     assert set(web.skills()) == {"same", "gone", "web"}
-    mac.on()
+    # The record of what this Mac sent ended with the switch, so its own old version waits.
+    status = mac.on()
+    assert [row["name"] for row in status["waiting"]] == ["gone"]
+    mac.approve_all(status)
     _same(mac, web, same="s", gone="g", web="w")
 
 
@@ -1189,8 +1320,19 @@ def test_local_routes(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> No
     mac.sync()
     [copy] = client.get("/local/skills-sync").json()["copies"]
     assert client.post("/local/skills-sync/copies/nope/restore").status_code == 404
-    assert client.post(f"/local/skills-sync/copies/{copy['id']}/restore").status_code == 200
+    restore = f"/local/skills-sync/copies/{copy['id']}/restore"
+    assert client.post(restore).status_code == 200
     _same(mac, web, greet="hi")
+    mac.age_pairs(5 * _HOUR)
+    web.put("greet", "planted", age=2 * _HOUR, writer="another-link")
+    mac.write("greet", "mine", age=_HOUR)
+    [copy] = [copy for copy in mac.sync()["copies"] if not copy["trusted"]]
+    restore = f"/local/skills-sync/copies/{copy['id']}/restore"
+    assert client.post(restore).status_code == 409
+    assert client.post(restore, json={"approved": "0" * 64}).status_code == 409
+    _same(mac, web, greet="mine")
+    assert client.post(restore, json={"approved": copy["digest"]}).status_code == 200
+    _same(mac, web, greet="planted")
     assert client.put("/local/skills-sync", json={"on": False}).json() == {"on": False}
     monkeypatch.setattr(settings, "local_mode", False)
     assert client.get("/local/skills-sync").status_code == 404
