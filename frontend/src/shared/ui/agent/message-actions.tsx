@@ -1,9 +1,26 @@
 "use client";
 
 import * as React from "react";
-import { ArrowCounterClockwise, Info } from "@/shared/ui/icons";
+import {
+  ArrowCounterClockwise,
+  ArrowDown,
+  ArrowUp,
+  Brain,
+  Clock,
+  Coins,
+  Cpu,
+  Crown,
+  Envelope,
+  FlowArrow,
+  Gauge,
+  Info,
+  Repeat,
+  Timer,
+} from "@/shared/ui/icons";
+import type { Icon } from "@/shared/ui/icons";
 
 import { Button } from "@/shared/ui/primitives/button";
+import { InfoRows, type InfoRow } from "@/shared/ui/info-rows";
 import { CopyGlyph, useCopyToClipboard } from "@/shared/ui/copy-button";
 import { ForkButton } from "./fork-button";
 import {
@@ -12,7 +29,9 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/shared/ui/primitives/tooltip";
-import { formatMsg, msg } from "@/shared/lib/messages";
+import { HOST_CLI_PROVIDERS } from "@/shared/lib/cli-providers";
+import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
+import { modelLabName } from "@/shared/lib/model-provider";
 import { cn } from "@/shared/lib/utils";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import {
@@ -20,8 +39,8 @@ import {
   minuteClockNow,
   subscribeMinuteClock,
 } from "./message-time";
-import { outputTokensPerSecond } from "./turn-stats";
-import type { TurnStats } from "./types";
+import { outputTokensPerSecond, turnCostUsd } from "./turn-stats";
+import type { TurnAccount, TurnStats } from "./types";
 
 interface MessageActionsProps {
   text: string;
@@ -42,21 +61,96 @@ function formatSeconds(ms: number, locale: string): string {
   return `${seconds}${msg("shared.agent.seconds_short")}`;
 }
 
-function formatCost(cents: number, locale: string): string {
-  const usd = new Intl.NumberFormat(locale, { style: "currency", currency: "USD" });
-  // Cost is billed in whole cents, so a cheap turn can price to zero.
-  return cents > 0 ? usd.format(cents / 100) : `< ${usd.format(0.01)}`;
+function formatCost(usd: number, locale: string): string {
+  const money = new Intl.NumberFormat(locale, { style: "currency", currency: "USD" });
+  // Skynet bills in whole cents, so a cheap turn can price to zero.
+  return usd >= 0.01 ? money.format(usd) : `< ${money.format(0.01)}`;
 }
 
-function InfoRow({ label, value }: { label: string; value: string }) {
-  return (
-    <>
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd dir="ltr" className="whitespace-nowrap text-end font-mono tabular-nums">
-        {value}
-      </dd>
-    </>
-  );
+/** The CLI provider id a model id starts with, or null for a model that no CLI runs. */
+function cliOfModel(model: string | null | undefined): string | null {
+  const provider = model?.split("/")[0] ?? "";
+  return provider in HOST_CLI_PROVIDERS || provider.startsWith("acp:") ? provider : null;
+}
+
+function accountText(account: TurnAccount | null | undefined): string | null {
+  if (!account) return null;
+  if (account.kind === "managed") return msg("agent.model_menu.group_credits");
+  if (account.kind === "cli") return account.email || account.name || null;
+  const slug = account.provider;
+  // modelLabName names model labs: OpenRouter is no lab, and a custom endpoint has only the user's name.
+  const provider =
+    slug === "openrouter"
+      ? "OpenRouter"
+      : slug && slug !== "custom"
+        ? modelLabName(slug)
+        : msg("billing.mode.byok");
+  return account.label && account.label !== provider ? `${provider} · ${account.label}` : provider;
+}
+
+/**
+ * The facts of one reply. Every kind of model gives the same rows in the same order. A value that
+ * nobody reported reads "Unknown". Two rows depend on the kind: "Routed to" is for Auto, and "Plan"
+ * is for a CLI account.
+ */
+function responseRows(
+  model: string | null | undefined,
+  servedModel: string | null | undefined,
+  stats: TurnStats | null | undefined,
+): InfoRow[] {
+  const locale = getActiveIntlLocale();
+  const row = (
+    icon: Icon,
+    label: MessageKey,
+    value: string | null | undefined,
+    dir: "ltr" | "auto" = "ltr",
+  ): InfoRow =>
+    // "Unknown" is a word of the page's language, so it takes no direction of its own.
+    value
+      ? { icon, label: msg(label), value, dir }
+      : { icon, label: msg(label), value: msg("localUsage.valueUnknown") };
+  const count = (value: number | null | undefined) =>
+    value == null ? null : new Intl.NumberFormat(locale).format(value);
+  const seconds = (ms: number | null | undefined) => (ms == null ? null : formatSeconds(ms, locale));
+
+  // Turns routed by OpenRouter's Auto Router (the composer's Auto tiers)
+  // report the router's own id; read it back as "Auto" and name the pick.
+  const isAutoRouted = !!model && model.startsWith("openrouter/openrouter/auto");
+  const perSecond = outputTokensPerSecond(stats);
+  const cost = turnCostUsd(stats);
+  const account = stats?.account;
+  const isCli = account ? account.kind === "cli" : cliOfModel(model) !== null;
+  return [
+    isAutoRouted
+      ? row(Cpu, "shared.agent.info.model", msg("agent.model_menu.auto"), "auto")
+      : row(Cpu, "shared.agent.info.model", model),
+    ...(isAutoRouted ? [row(FlowArrow, "shared.agent.info.routed_to", servedModel)] : []),
+    // A reader who is not the payer gets no payer and no cost, and no hint that they exist.
+    ...(stats?.private
+      ? []
+      : [
+          row(Envelope, "localUsage.account", accountText(account), "auto"),
+          ...(isCli ? [row(Crown, "localUsage.plan", account?.plan, "auto")] : []),
+        ]),
+    row(ArrowDown, "shared.agent.info.input_tokens", count(stats?.inputTokens)),
+    row(Repeat, "usage_tab.cache.cached", count(stats?.cachedInputTokens)),
+    row(ArrowUp, "shared.agent.info.output_tokens", count(stats?.outputTokens)),
+    row(Brain, "shared.agent.info.reasoning_tokens", count(stats?.reasoningTokens)),
+    row(
+      Gauge,
+      "shared.agent.info.speed",
+      perSecond == null
+        ? null
+        : formatMsg("shared.agent.info.tokens_per_second", {
+            value: new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(perSecond),
+          }),
+    ),
+    row(Timer, "shared.agent.info.first_token", seconds(stats?.ttftMs)),
+    row(Clock, "shared.agent.info.total_time", seconds(stats?.durationMs)),
+    ...(stats?.private
+      ? []
+      : [row(Coins, "shared.agent.info.cost", cost == null ? null : formatCost(cost, locale))]),
+  ];
 }
 
 export function MessageActions({
@@ -71,57 +165,8 @@ export function MessageActions({
 }: MessageActionsProps) {
   const { copied, copy } = useCopyToClipboard();
 
-  // Turns routed by OpenRouter's Auto Router (the composer's Auto tiers)
-  // report the router's own id; read it back as "Auto" and name the pick.
-  const isAutoRouted = !!model && model.startsWith("openrouter/openrouter/auto");
-  const locale = getActiveIntlLocale();
-  const count = new Intl.NumberFormat(locale);
-  const rows: Array<{ label: string; value: string }> = [];
-  if (model) {
-    rows.push({
-      label: msg("shared.agent.info.model"),
-      value: isAutoRouted ? msg("agent.model_menu.auto") : model,
-    });
-  }
-  if (isAutoRouted && servedModel) {
-    rows.push({ label: msg("shared.agent.info.routed_to"), value: servedModel });
-  }
-  if (stats?.inputTokens != null) {
-    rows.push({
-      label: msg("shared.agent.info.input_tokens"),
-      value: count.format(stats.inputTokens),
-    });
-  }
-  if (stats?.outputTokens != null) {
-    rows.push({
-      label: msg("shared.agent.info.output_tokens"),
-      value: count.format(stats.outputTokens),
-    });
-  }
-  const perSecond = outputTokensPerSecond(stats);
-  if (perSecond != null) {
-    rows.push({
-      label: msg("shared.agent.info.speed"),
-      value: formatMsg("shared.agent.info.tokens_per_second", {
-        value: new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(perSecond),
-      }),
-    });
-  }
-  if (stats?.ttftMs != null) {
-    rows.push({
-      label: msg("shared.agent.info.first_token"),
-      value: formatSeconds(stats.ttftMs, locale),
-    });
-  }
-  if (stats?.durationMs != null) {
-    rows.push({
-      label: msg("shared.agent.info.total_time"),
-      value: formatSeconds(stats.durationMs, locale),
-    });
-  }
-  if (stats?.cents != null) {
-    rows.push({ label: msg("shared.agent.info.cost"), value: formatCost(stats.cents, locale) });
-  }
+  // An older message can hold neither, and a card of "Unknown" alone says nothing.
+  const rows = model || stats ? responseRows(model, servedModel, stats) : [];
 
   // An aria-label only, so the retry audit's visible-text rule does not apply.
   const regenerateLabel = msg("shared.agent.regenerate");
@@ -189,11 +234,7 @@ export function MessageActions({
               dir={getActiveDir()}
               className="max-w-(--radix-tooltip-content-available-width) text-start text-pretty"
             >
-              <dl className="grid grid-cols-[auto_auto] gap-x-4 gap-y-1">
-                {rows.map((row) => (
-                  <InfoRow key={row.label} label={row.label} value={row.value} />
-                ))}
-              </dl>
+              <InfoRows rows={rows} />
             </TooltipContent>
           </Tooltip>
         )}

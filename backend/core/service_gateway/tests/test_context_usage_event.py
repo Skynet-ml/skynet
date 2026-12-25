@@ -287,20 +287,16 @@ def test_the_cost_is_the_provider_reported_cost_not_litellms_estimate(monkeypatc
     assert unknown[0]["cost_usd"] is None
 
 
-def test_a_byok_turn_and_an_unknown_cost_send_no_cost() -> None:
-    """A BYOK turn sends ``None`` even with a reported cost; a call with no cost makes the total ``None``, not 0.0."""
-    priced = [_call(1_000, system="s" * 1_000, chat="u" * 1_000, cost=0.02)]
-    byok = _usage(priced, byok=True)
-    assert byok is not None
-    assert byok[0]["cost_usd"] is None
+def test_a_known_cost_is_sent_and_an_unknown_cost_is_none() -> None:
+    """The providers' reported cost is sent; one call with no cost makes the total ``None``, not a part or 0.0."""
+    priced = _call(1_000, system="s" * 1_000, chat="u" * 1_000, cost=0.02)
+    known = _usage([priced])
+    assert known is not None
+    assert known[0]["cost_usd"] == pytest.approx(0.02)
 
-    unknown = _usage([_call(1_000, system="s" * 1_000, chat="u" * 1_000)])
+    unknown = _usage([priced, _call(1_000, system="s" * 1_000, chat="u" * 1_000)])
     assert unknown is not None
     assert unknown[0]["cost_usd"] is None
-
-    managed = _usage(priced)
-    assert managed is not None
-    assert managed[0]["cost_usd"] == pytest.approx(0.02)
 
 
 def _cli_config(model: str, fast_mode: bool = False) -> SessionConfig:
@@ -1440,8 +1436,44 @@ async def test_a_codex_or_antigravity_usage_gives_one_total_with_no_rows(tmp_pat
                 "output_tokens": 200,
                 "reasoning_tokens": None,
                 "cost_usd": None,
+                "turn_tokens": {
+                    "input_tokens": 2_700,
+                    # The first call did not report its cached part, so a sum would be only a part.
+                    "cached_input_tokens": None,
+                    "output_tokens": 300,
+                    "reasoning_tokens": None,
+                },
             },
         }
+    ]
+
+
+def test_the_turn_tokens_of_a_total_snapshot_are_not_added_twice() -> None:
+    """A CLI that reports the whole turn's total replaces the calls before it."""
+    call = UsageUpdated(1_000, input_tokens=900, cached_input_tokens=100, output_tokens=100, reasoning_tokens=40)
+    assert cli_turn._turn_tokens([call, dataclasses.replace(call, input_tokens=950)]) == {
+        "input_tokens": 1_850,
+        "cached_input_tokens": 200,
+        "output_tokens": 200,
+        "reasoning_tokens": 80,
+    }
+    total = dataclasses.replace(call, input_tokens=1_850, turn_total=True)
+    assert cli_turn._turn_tokens([call, total])["input_tokens"] == 1_850
+    assert set(cli_turn._turn_tokens([]).values()) == {None}
+
+
+def test_the_turn_tokens_cover_every_prompt_of_the_turn() -> None:
+    """A second prompt adds to the first one's tokens; a kind that one prompt left out stays unknown."""
+    out: list[dict[str, Any]] = []
+    result = cli_turn._TurnResult(out.append)
+    known = UsageUpdated(1_000, input_tokens=900, cached_input_tokens=0, output_tokens=100, reasoning_tokens=5)
+    result.send(cli_turn._final_usage(known, None, [known]))
+    result.add("one", TurnCompleted(resume_id=None, stop_reason="end_turn"))
+    second = dataclasses.replace(known, reasoning_tokens=None)
+    result.send(cli_turn._final_usage(second, None, [second]))
+    assert [event["data"]["turn_tokens"] for event in out] == [
+        {"input_tokens": 900, "cached_input_tokens": 0, "output_tokens": 100, "reasoning_tokens": 5},
+        {"input_tokens": 1_800, "cached_input_tokens": 0, "output_tokens": 200, "reasoning_tokens": None},
     ]
 
 

@@ -1489,7 +1489,7 @@ def wrapper_engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Engine:
 
 
 async def _drain(source: AsyncIterator[dict[str, Any]], engine: Engine) -> list[dict[str, Any]]:
-    """Run a turn through ``_wrap_with_persistence`` to natural completion.
+    """Run a turn of the chat's owner through ``_wrap_with_persistence`` to natural completion.
 
     Args:
         source: Upstream event stream to wrap.
@@ -1504,6 +1504,7 @@ async def _drain(source: AsyncIterator[dict[str, Any]], engine: Engine) -> list[
         conversation_id=_CONV_ID,
         title="hi",
         wizard_state_before={},
+        turn_end=TurnEnd(owner="alice@example.com"),
     )
     return [event async for event in wrapped]
 

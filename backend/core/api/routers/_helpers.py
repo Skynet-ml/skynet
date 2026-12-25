@@ -12,7 +12,7 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import AsyncIterable, AsyncIterator
+from collections.abc import AsyncIterable, AsyncIterator, Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -37,7 +37,7 @@ from ...models import (
     OptimizationSummaryResponse,
 )
 from ...models.results import result_scores
-from ...service_gateway.language_models import usage_by_model_from_history
+from ...service_gateway.language_models import reported_usage, usage_by_model_from_history
 from ...service_gateway.optimization.blackbox.repo_constraints import MINIMIZE
 from ...storage.models import ContinuousCycleModel, ContinuousPlanModel
 from ...worker.repo_staging import is_repo_payload
@@ -104,6 +104,7 @@ async def stream_with_llm_metering(
     usage_sink: list,
     token_source: str = TOKEN_SOURCE_MANAGED,
     cli_turn: bool = False,
+    account: Callable[[], dict[str, Any] | None] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Mirror SSE events and meter the turn's LLM usage when the stream ends.
 
@@ -126,6 +127,8 @@ async def stream_with_llm_metering(
         cli_turn: Whether the turn's own model calls run on a host CLI, so
             ``usage_sink`` holds only its subagents. The shown cost then adds
             the CLI's own estimate; the debit never does.
+        account: Reads who pays for the turn, for the message details. It runs in a
+            worker thread when the turn ends.
 
     Yields:
         The upstream events; a ``done`` event gains a ``stats`` block with the
@@ -143,6 +146,7 @@ async def stream_with_llm_metering(
     answer_open = False
     done_stats: dict[str, Any] | None = None
     cli_cost_usd: float | None = None
+    cli_tokens: dict[str, int | None] = {}
     try:
         async for event in source:
             name = event.get("event")
@@ -161,21 +165,21 @@ async def stream_with_llm_metering(
             elif name == "context_usage" and isinstance(data, dict) and not nested:
                 cost = data.get("cost_usd")
                 cli_cost_usd = cost if isinstance(cost, (int, float)) else cli_cost_usd
+                cli_tokens = data.get("turn_tokens") or cli_tokens
             elif name == "done" and isinstance(event.get("data"), dict):
                 done_stats = _turn_stats(usage_sink, token_source, started, first_token_at)
-                if cli_cost_usd is not None and (cli_turn or done_stats["cents"] is None):
-                    done_stats["cents"] = (done_stats["cents"] or 0) + cli_cost_usd * 100
+                _add_own_calls(done_stats, token_source, cli_cost_usd, cli_tokens, cli_turn=cli_turn)
                 done_stats["final_answer_at"] = final_answer_at
+                if account is not None:
+                    done_stats["account"] = await asyncio.to_thread(account)
                 event = {**event, "data": {**event["data"], "stats": done_stats}}
             yield event
         if done_stats is not None:
             final = _turn_stats(usage_sink, token_source, started, first_token_at)
-            if cli_cost_usd is not None and (cli_turn or final["cents"] is None):
-                final["cents"] = (final["cents"] or 0) + cli_cost_usd * 100
-            usage = ("input_tokens", "output_tokens", "cents")
-            if any(final[key] != done_stats[key] for key in usage):
+            _add_own_calls(final, token_source, cli_cost_usd, cli_tokens, cli_turn=cli_turn)
+            if any(final[key] != done_stats[key] for key in _USAGE_KEYS):
                 # Timings stay as of ``done``: the reply was over by then.
-                yield {"event": "turn_stats", "data": {"stats": {**done_stats, **{k: final[k] for k in usage}}}}
+                yield {"event": "turn_stats", "data": {"stats": {**done_stats, **{k: final[k] for k in _USAGE_KEYS}}}}
     finally:
         engine = getattr(job_store, "engine", None)
         if engine is not None and usage_sink:
@@ -191,6 +195,45 @@ async def stream_with_llm_metering(
                     )
                 except Exception:
                     logger.exception("LLM turn metering failed for %s", username)
+
+
+# The stats that a model call made after ``done`` can change.
+_TOKEN_KEYS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_tokens")
+_USAGE_KEYS = (*_TOKEN_KEYS, "cents", "own_key_usd", "cost_partial")
+
+
+def _add_own_calls(
+    stats: dict[str, Any],
+    token_source: str,
+    cost_usd: float | None,
+    tokens: dict[str, int | None],
+    *,
+    cli_turn: bool,
+) -> None:
+    """Add the turn's own model calls to stats that hold only the calls of ``usage_sink``.
+
+    Args:
+        stats: The stats to change.
+        token_source: The turn's billing source.
+        cost_usd: The cost the turn reported for its own calls, or ``None``.
+        tokens: The token totals of a CLI's own calls; empty when the CLI reported none.
+        cli_turn: Whether a host CLI made the turn's own calls.
+    """
+    # An own-key turn's cost is in ``own_key_usd``: ``cents`` holds no money that Skynet did not charge for it.
+    if cost_usd is not None and (cli_turn or (stats["cents"] is None and token_source != TOKEN_SOURCE_BYOK)):
+        stats["cents"] = (stats["cents"] or 0) + cost_usd * 100
+    if not cli_turn:
+        return
+    stats["cost_partial"] = stats["cost_partial"] or cost_usd is None
+    subagents = stats["input_tokens"] is not None
+    stats["reply_output_tokens"] = tokens.get("output_tokens")
+    for key in _TOKEN_KEYS:
+        own = tokens.get(key)
+        # The subagents' tokens alone would look like the whole turn.
+        if own is None or (subagents and stats[key] is None):
+            stats[key] = None
+        else:
+            stats[key] = own + (stats[key] or 0)
 
 
 def _lms_by_source(usage_sink: list, token_source: str) -> dict[str, list]:
@@ -229,6 +272,9 @@ def _turn_stats(
 
     Returns:
         Token counts (``None`` when untracked), cents and millisecond timings.
+        ``own_key_usd`` is what providers reported for calls on the user's own
+        keys, which Skynet does not charge. ``cost_partial`` tells that such a
+        call reported no cost, so the known cost is only a part.
         ``reply_output_tokens`` leaves out LMs marked ``side_call`` (such as
         thinking labels), which run beside the reply and would inflate its speed.
     """
@@ -238,9 +284,16 @@ def _turn_stats(
     output_tokens = sum(pair[1] for pair in breakdown.values()) if breakdown else None
     reply_lms = [lm for lm in usage_sink if not getattr(lm, "side_call", False)]
     reply_breakdown = usage_by_model_from_history(*reply_lms) if reply_lms else None
+    reported = reported_usage(*usage_sink)
+    own_key_lms = _lms_by_source(usage_sink, token_source).get(TOKEN_SOURCE_BYOK, [])
+    own_key_usd = reported_usage(*own_key_lms).cost_usd
     return {
         "input_tokens": input_tokens,
+        "cached_input_tokens": reported.cached_input_tokens,
         "output_tokens": output_tokens,
+        "reasoning_tokens": reported.reasoning_tokens,
+        "own_key_usd": own_key_usd,
+        "cost_partial": own_key_usd is None and usage_by_model_from_history(*own_key_lms) is not None,
         "reply_output_tokens": sum(pair[1] for pair in reply_breakdown.values()) if reply_breakdown else None,
         "cents": (
             sum(estimate_run_cents(lms, billing) for billing, lms in _lms_by_source(usage_sink, token_source).items())

@@ -6449,7 +6449,6 @@ def turn_context_usage(
     skill_text: str,
     window: int | None,
     max_output: int | None,
-    byok: bool = False,
     by_tokens: bool = True,
     too_slow: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
@@ -6477,8 +6476,6 @@ def turn_context_usage(
             prompt.
         window: The model's context window, or ``None`` when unknown.
         max_output: The model's output limit, or ``None`` when unknown.
-        byok: Whether the turn runs on the user's own key. Skynet does not
-            track its cost, so ``cost_usd`` is ``None``.
         by_tokens: Whether a tokenizer counts the parts. Off, their text
             length does, and the next turn measures again by tokens.
         too_slow: Whether a count by tokens ran out of time. The next turns
@@ -6488,7 +6485,7 @@ def turn_context_usage(
     Returns:
         The event data and the new state, or ``None`` when no call reported usage.
         ``cost_usd`` is the sum of the provider-reported costs, or ``None``
-        when the turn is BYOK or a call reported no cost.
+        when a call reported no cost.
     """
     measured = [call for call in calls if _usage_field(call.get("usage"), "prompt_tokens") > 0]
     if not measured:
@@ -6542,7 +6539,7 @@ def turn_context_usage(
     total = _usage_field(last["usage"], "prompt_tokens")
     costs = [call["cost"] for call in measured if isinstance(call.get("cost"), int | float)]
     # A part sum would show a cost lower than the bill, so one unknown cost makes the total unknown.
-    known = not byok and len(costs) == len(measured)
+    known = len(costs) == len(measured)
     threshold = compact_threshold(window, max_output)
     data = {
         "used_tokens": total,
@@ -6639,7 +6636,6 @@ async def _drive_generalist_agent(
     hand_over: Callable[[str, Iterable[str]], None] | None = None,
     asks_user: Callable[[], bool] = lambda: False,
     away: bool = False,
-    byok: bool = False,
     code_mode: bool = False,
     command_sandbox: bool | None = False,
     code_journal: CallJournal | None = None,
@@ -6709,8 +6705,6 @@ async def _drive_generalist_agent(
         hand_over: Sends the reply while the given subagent calls still work.
         asks_user: Tells whether a subagent waits for the user.
         away: Whether nobody watches the turn, so nothing waits for an approval or an answer.
-        byok: Whether ``lm`` runs on the user's own key; its ``context_usage``
-            then sends no cost.
         code_mode: Whether the model may call its tools from a script. A
             host CLI turns on its own code mode instead, where Skynet knows
             how; its subagents on other models follow the value.
@@ -7738,7 +7732,6 @@ async def _drive_generalist_agent(
                             skill_text=(listing_text or "") + (picked_text or ""),
                             window=context_window,
                             max_output=max_output_tokens,
-                            byok=byok,
                         )
                     except Exception:
                         logger.exception("Could not report the turn's context usage")
@@ -8271,7 +8264,6 @@ async def run_generalist_agent(
             model_tags=model_tags,
             model_parts=model_parts,
             subagent_lm=subagent_lm,
-            byok=byok,
             code_mode=code_mode,
             command_sandbox=command_sandbox,
             code_journal=code_journal,
