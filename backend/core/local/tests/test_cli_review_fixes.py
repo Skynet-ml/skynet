@@ -19,6 +19,7 @@ from core.config import settings
 from core.local import cli_settings
 from core.local.chat_providers import opencode, registry
 from core.local.chat_providers.base import ChatMode, McpEndpoint, SessionConfig, TurnCompleted
+from core.local.chat_providers.elicitation import elicitation_input
 
 _ROUTE = "/local/host-cli/providers"
 
@@ -232,3 +233,32 @@ def test_a_refused_removal_keeps_the_provider(client: TestClient) -> None:
     assert client.delete(f"{_ROUTE}/opencode").status_code == 409
     rows = client.get(_ROUTE).json()["providers"]
     assert next(row["label"] for row in rows if row["id"] == "opencode") == "Work"
+
+
+@pytest.mark.parametrize(
+    ("required", "answers", "result"),
+    [
+        ([], {"note": [], "count": []}, {"action": "accept", "content": {}}),
+        ([], {"note": [" "], "count": [""]}, {"action": "accept", "content": {}}),
+        ([], {}, {"action": "cancel"}),
+        ([], {"$action": ["decline"]}, {"action": "decline"}),
+        (["note"], {"note": [], "count": []}, {"action": "cancel"}),
+        ([], {"note": ["a"], "count": ["3"]}, {"action": "accept", "content": {"note": "a", "count": 3}}),
+        ([], {"note": ["a"], "count": []}, {"action": "accept", "content": {"note": "a"}}),
+        ([], {"note": ["a"], "count": ["three"]}, {"action": "cancel"}),
+    ],
+)
+def test_an_mcp_form_answer_is_what_the_user_sent(
+    required: list[str], answers: dict[str, list[str]], result: dict[str, Any]
+) -> None:
+    """A submit of blank optional fields accepts; a number that does not read is not dropped.
+
+    Args:
+        required: The form's required fields.
+        answers: What the card sent.
+        result: What the MCP server gets.
+    """
+    fields = {"note": {"type": "string"}, "count": {"type": "integer"}}
+    form = elicitation_input({"message": "Why", "requestedSchema": {"properties": fields, "required": required}})
+    assert form is not None
+    assert form.respond(answers) == result
