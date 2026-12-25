@@ -16,7 +16,7 @@ import type { BlackboxScorer, BlackboxTarget, CatalogModel, ModelConfig } from "
 import type { CreateHardeningJobRequest, HardeningJob, HardeningStatus } from "@/shared/types/hardening";
 import { WIZARD_HARDENING_KEY, keepSessionValue, readSessionValue } from "../lib/session-state";
 import { hardeningCli, hardeningScorer } from "../lib/repo-run";
-import type { MetricCli } from "../lib/run-cli";
+import { withoutCliFields, type MetricCli } from "../lib/run-cli";
 import { METRIC_FILE, isLocalRepo, repoIssue, type RepoDraft } from "../lib/wizard-v2";
 import { useWizardV2 } from "./use-unified-wizard";
 
@@ -282,9 +282,17 @@ export function useHardening(active: boolean): HardeningState {
   const [loaded, setLoaded] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const draft = React.useRef<string | null>(null);
-  const { state, ensureBudget, patchWorkspace } = useWizardV2();
+  const { state, ensureBudget, patchWorkspace, runSource } = useWizardV2();
   const repo = state.task.repo;
-  const { workspace, optimizer } = state;
+  const { workspace } = state;
+  // The user's CLIs are on this Mac, so the hardening of a hosted run uses none.
+  const optimizer = React.useMemo(
+    () =>
+      runSource === "hosted"
+        ? { ...state.optimizer, proposer: withoutCliFields(state.optimizer.proposer) }
+        : state.optimizer,
+    [state.optimizer, runSource],
+  );
   const metricCode = workspace.metricCode;
   const scorer = React.useMemo(() => hardeningScorer({ workspace, optimizer }), [workspace, optimizer]);
   const cli = React.useMemo(() => hardeningCli({ workspace, optimizer }), [workspace, optimizer]);

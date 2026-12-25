@@ -287,12 +287,14 @@ if (!process.env.JITI_ALIAS) {
       repo: unknown,
       ws: unknown = workspace,
       opt: unknown = optimizer,
+      runSource = "local",
     ): Promise<{ sent: Sent[]; budgets: number; order: string[]; hasScorer: boolean }> {
       const sent: Sent[] = [];
       const order: string[] = [];
       let budgets = 0;
       (globalThis as { __hardeningWizard?: unknown }).__hardeningWizard = {
         state: { task: { repo }, workspace: ws, optimizer: opt },
+        runSource,
         ensureBudget: async () => {
           budgets += 1;
           order.push("budget");
@@ -324,6 +326,24 @@ if (!process.env.JITI_ALIAS) {
         globalThis.fetch = realFetch;
       }
     }
+
+    void it("a hosted run hardens without the user's CLI", async () => {
+      const before = process.env.APP_LOCAL_MODE;
+      process.env.APP_LOCAL_MODE = "1";
+      try {
+        const repo = { ...emptyRepoDraft(), repository: "acme/widgets" };
+        const onCli = { ...optimizer, proposer: { subscription_cli: "codex" } };
+        const model = async (runSource: string) => {
+          const { sent } = await startWith(repo, workspace, onCli, runSource);
+          return sent.find((request) => request.method === "POST")!.body.metric_model;
+        };
+        assert.deepEqual(await model("local"), { source: "cli", cli: "codex", model: null });
+        assert.equal(await model("hosted"), undefined);
+      } finally {
+        if (before === undefined) delete process.env.APP_LOCAL_MODE;
+        else process.env.APP_LOCAL_MODE = before;
+      }
+    });
 
     void it("opens the budget, then sends the wizard's repository target and budget id", async () => {
       const { sent, budgets, order } = await startWith({ ...emptyRepoDraft(), repository: " acme/widgets " });

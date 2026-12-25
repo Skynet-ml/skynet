@@ -292,8 +292,6 @@ export interface WizardV2Shell extends WizardV2Context {
   /** The user's choice; it stays Web when the link drops, so a Web run never starts on the Mac. */
   runOn: ApiSource;
   setRunOn: (source: ApiSource) => void;
-  /** Where the run starts: the web only when the Mac is linked and the user chose it. */
-  runSource: ApiSource;
   /** Why this setup cannot run on the web; null when it can, or when it runs on the Mac. */
   hostedBlock: MessageKey | null;
   /** Load the hosted optimizer catalog again after a failed load. */
@@ -687,7 +685,6 @@ export function WizardV2Provider({
   const pricing = usePricingTerms();
   const budget = useExecutionBudget();
   const budgetSession = budget.session;
-  const ensureBudget = useCallback(() => budgetSession.ensure(), [budgetSession]);
 
   const patchTask = useCallback(
     (patch: Partial<TaskSlice>) => dispatch({ type: "patch", slice: "task", patch }),
@@ -827,7 +824,7 @@ export function WizardV2Provider({
   const metricCallsModel = scorerCallsModel(state.workspace.metricCode);
   const submittedModels = runModels(
     runOptimizer(runState.optimizer),
-    metricCallsModel && !metricOnCli(state.workspace, runProposer),
+    metricCallsModel && !metricOnCli(state.workspace, runState.optimizer),
     state.workspace.metricCode,
     runMetricModel(state.workspace, runProposer),
   );
@@ -837,6 +834,10 @@ export function WizardV2Provider({
     localRun &&
     cliReflects(runProposer, state.optimizer.choice) &&
     submittedModels.length === 0;
+  const ensureBudget = useCallback(
+    () => budgetSession.ensure(noApiModels),
+    [budgetSession, noApiModels],
+  );
 
   const stepIssue = useCallback(
     (step: WizardStepId) =>

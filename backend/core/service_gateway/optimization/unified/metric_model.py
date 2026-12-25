@@ -353,7 +353,8 @@ def cli_metric_model(payload: Mapping[str, Any]) -> tuple[str, str | None] | Non
 
     The request can name it in ``metric_model``. Without that, a run whose
     proposer is a CLI uses the same CLI on its default model, unless the scorer
-    has an API model or the metric names one with ``llm(model=...)``.
+    has an API model, or the metric names one with ``llm(model=...)`` and the
+    run has API models that can answer it.
 
     Args:
         payload: The raw black-box payload.
@@ -371,7 +372,9 @@ def cli_metric_model(payload: Mapping[str, Any]) -> tuple[str, str | None] | Non
     scorer = payload.get("scorer") or {}
     if not cli or isinstance(scorer.get("model"), Mapping):
         return None
-    return None if scan_metric_llm(str(scorer.get("metric_code") or "")).names else (str(cli), None)
+    if isinstance(payload.get("reflection_model_config"), Mapping):
+        return None if scan_metric_llm(str(scorer.get("metric_code") or "")).names else (str(cli), None)
+    return str(cli), None
 
 
 def resolve_blackbox_metric_model_dict(payload: dict[str, Any]) -> str | None:
@@ -395,10 +398,6 @@ def resolve_blackbox_metric_model_dict(payload: dict[str, Any]) -> str | None:
             return "contract.metric_model_empty"
         if scan.non_literal or len(scan.names) > 1 or (scan.omitted and scan.names):
             return "contract.metric_model_declaration"
-        by_cli = (payload.get("proposer") or {}).get("harness") == BLACKBOX_HARNESS_LOCAL_CLI
-        if by_cli and scan.names and not scorer.get("model") and cli_metric_model(payload) is None:
-            # The run has no API model whose key and route the named model could use.
-            return "contract.metric_model_needs_api"
         return None
     models = {
         "reflection_model": reflection,

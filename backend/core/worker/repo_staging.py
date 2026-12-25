@@ -3785,7 +3785,7 @@ def _cli_model_gateway(scorer_spec: dict[str, Any], gateway: Any, cli: str, mode
     """Open the model route that the user's own CLI answers, for a local run's boxes.
 
     Args:
-        scorer_spec: The payload's scorer, read for its time limit.
+        scorer_spec: The payload's scorer, read for its time limit and the model that its metric names.
         gateway: The run's model gateway, which holds the route in this process.
         cli: The CLI's chat provider id.
         model: The CLI's model id, or ``None`` for its default model.
@@ -3807,7 +3807,8 @@ def _cli_model_gateway(scorer_spec: dict[str, Any], gateway: Any, cli: str, mode
         url=route["url"],
         model=route["model"],
         api_key=route["token"],
-        billing_model=route["model"],
+        # The box accepts llm(model=...) only for this name; the CLI still answers with its own model.
+        billing_model=next(iter(scan_metric_llm(str(scorer_spec.get("metric_code") or "")).names), route["model"]),
         # The box's own limit ends a slow case first, with an error that names the metric.
         timeout_seconds=max(turn_seconds, float(scorer_spec["timeout_seconds"])),
         protected=True,

@@ -21,7 +21,7 @@ function toRow(value: Partial<RunCliRow> | null): RunCliRow | null {
     id: value.id,
     label: value.label || value.id,
     available: value.available === true,
-    signed_in: value.signed_in === true,
+    signed_in: value.signed_in ?? null,
     models: value.models ?? [],
     efforts: value.efforts ?? [],
     setup: value.setup ?? {},

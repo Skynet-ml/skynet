@@ -427,7 +427,7 @@ export function hardeningScorer(state: Pick<WizardV2State, "workspace" | "optimi
   const scorer = repoRunScorer(state.workspace, state.optimizer.proposer);
   // A CLI run sends only a reflection model that the user picked.
   const reflection = runOptimizer(state.optimizer).reflectionModel;
-  if (metricOnCli(state.workspace, state.optimizer.proposer)) return scorer;
+  if (metricOnCli(state.workspace, state.optimizer)) return scorer;
   if (!scorer || scorer.model || !hasModel(reflection)) return scorer;
   const code = state.workspace.metricCode;
   const scan = scanMetricModel(code);
@@ -456,15 +456,14 @@ export function hardeningScorer(state: Pick<WizardV2State, "workspace" | "optimi
  *   state: The wizard state, with `metric.py` and the run's proposer.
  *
  * Returns:
- *   The CLI, or null on a run without one or when the metric names an API model.
+ *   The CLI, or null on a run without one or when an API model answers the metric.
  */
 export function hardeningCli(state: Pick<WizardV2State, "workspace" | "optimizer">): MetricCli | null {
   const { workspace, optimizer } = state;
   const cli = optimizer.proposer.subscription_cli;
   if (!isLocalMode() || !cli) return null;
   if (workspace.metricCli) return workspace.metricCli;
-  const named = scanMetricDeclarations(workspace.metricCode).names.length > 0;
-  return named || hardeningScorer(state)?.model ? null : { cli, model: null };
+  return hardeningScorer(state)?.model ? null : { cli, model: null };
 }
 
 /** The leading `provider/` segment of a model name, or null for a bare name. */

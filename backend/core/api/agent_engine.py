@@ -75,7 +75,9 @@ def pin_default_cli_models(payload: BlackboxRunRequest) -> None:
     if not settings.local_mode:
         return
     proposer = payload.proposer
-    metric = cli_metric_model(payload.model_dump(include={"metric_model", "proposer", "scorer"}))
+    metric = cli_metric_model(
+        payload.model_dump(include={"metric_model", "proposer", "scorer", "reflection_model_settings"}, by_alias=True)
+    )
     try:
         if proposer.subscription_cli and proposer.subscription_model is None:
             proposer.subscription_model = default_model(proposer.subscription_cli)

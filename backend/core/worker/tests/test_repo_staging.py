@@ -11708,3 +11708,38 @@ def test_apple_container_checks_the_user_of_platform_variants_only(
 
     with pytest.raises(repo_staging.BoxImageError, match=refusal) if refusal else contextlib.nullcontext():
         repo_staging._check_image_user(None, user_image, "run", "alice")
+
+
+@pytest.mark.parametrize("call", ["llm('x', model='openai/judge')", "llm('x')"])
+def test_a_metric_that_names_a_model_gets_its_answer_from_the_cli(call: str) -> None:
+    """The box accepts the model that the metric names, and the request asks the CLI's own route.
+
+    Args:
+        call: The metric's model call.
+    """
+    routes = SimpleNamespace(
+        register_cli_route=lambda route: {"url": "http://parent.test", "token": "t", "model": route.model}
+    )
+    scorer = {"metric_code": f"from openascent import llm\n{call}", "timeout_seconds": 60}
+    gateway = repo_staging._cli_model_gateway(scorer, routes, "claude", None)
+    client = runner._gateway_client(gateway.runner_payload())
+    sent: list[dict[str, Any]] = []
+
+    def answer(data: bytes) -> dict[str, Any]:
+        """Record the request and answer it.
+
+        Args:
+            data: The JSON request body.
+
+        Returns:
+            One chat completion.
+        """
+        sent.append(json.loads(data))
+        return {"choices": [{"message": {"content": "yes"}}]}
+
+    client._post = answer
+
+    assert eval(call, {"llm": client}) == "yes"
+    assert [body["model"] for body in sent] == [gateway.model]
+    with pytest.raises(runner.ScorerError, match="must match the model"):
+        client("x", model="openai/other")

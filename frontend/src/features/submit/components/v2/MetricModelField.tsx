@@ -6,7 +6,7 @@ import { useModelCatalog } from "../../hooks/use-submit-wizard-data";
 import { useRunClis } from "../../hooks/use-run-clis";
 import { useWizardV2Shell } from "../../hooks/use-unified-wizard";
 import { emptyModelConfig } from "../../constants";
-import { metricModelIsOpen } from "../../lib/run-cli";
+import { metricModelIsOpen, metricOnCli } from "../../lib/run-cli";
 import { scorerCallsModel } from "../../lib/scorer-dependencies";
 import { ModelConfigModal } from "../ModelConfigModal";
 import { Field } from "../blackbox/shared";
@@ -43,7 +43,12 @@ export function MetricModelField() {
   const open = metricModelIsOpen(metricCode);
   const apiModel = open && !metricCli ? metricModel : null;
   const row = metricCli && clis.rows.find((each) => each.id === runCliId(metricCli.cli));
-  const usesCli = !!metricCli || (open && !apiModel);
+  const usesCli = metricOnCli(state.workspace, state.optimizer);
+  // The first option without the user's pick, also while another option is picked.
+  const cliByDefault = metricOnCli(
+    { metricCode, metricCli: null, metricModel: open ? null : metricModel },
+    state.optimizer,
+  );
 
   return (
     <div className="space-y-2 px-4 pb-5 sm:px-6">
@@ -54,7 +59,7 @@ export function MetricModelField() {
             value={metricCli?.cli ?? (apiModel ? BYOK : DEFAULT)}
             clis={clis}
             before={[
-              open
+              cliByDefault
                 ? { value: DEFAULT, label: msg("submit.v2.run_cli.metric.same"), icon: Cpu }
                 : {
                     value: DEFAULT,
