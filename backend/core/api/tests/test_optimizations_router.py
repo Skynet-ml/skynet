@@ -78,6 +78,16 @@ def test_list_jobs_invalid_optimization_type_returns_422(opt_client: TestClient)
     assert resp.status_code == 422
 
 
+def test_list_jobs_blackbox_type_filter_returns_the_run(opt_client: TestClient, store: _ExtendedFakeJobStore) -> None:
+    """The ``blackbox`` type filter is accepted and keeps the run."""
+    store.seed_job("j1", payload_overview={"optimization_type": "blackbox"})
+
+    resp = opt_client.get("/optimizations?optimization_type=blackbox")
+
+    assert resp.status_code == 200
+    assert [item["optimization_id"] for item in resp.json()["items"]] == ["j1"]
+
+
 def test_list_jobs_valid_status_filter_returns_matching_jobs(
     opt_client: TestClient, store: _ExtendedFakeJobStore
 ) -> None:

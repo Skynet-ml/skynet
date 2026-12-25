@@ -319,7 +319,7 @@ class _BaseFakeJobStore:
         if username:
             rows = [r for r in rows if r.get("payload_overview", {}).get("username") == username]
         if optimization_type:
-            rows = [r for r in rows if r.get("payload_overview", {}).get("job_type") == optimization_type]
+            rows = [r for r in rows if r.get("payload_overview", {}).get("optimization_type") == optimization_type]
         limit = kwargs.get("limit", len(rows))
         offset = kwargs.get("offset", 0)
         return rows[offset : offset + limit]
