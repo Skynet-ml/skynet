@@ -1331,6 +1331,42 @@ def test_an_unmeasured_chat_near_the_limit_counts_the_fixed_system_and_tool_esti
     assert entry["tokens_before"] == messages + compaction.UNMEASURED_OVERHEAD_TOKENS
 
 
+def test_the_next_turn_gets_the_saved_to_do_list_and_its_counts(
+    compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The replayed history has no list, so the agent gets the last one, and how long it was untouched.
+
+    Args:
+        compaction_env: The router with a funded caller.
+        monkeypatch: Replaces the agent.
+    """
+    received: list[tuple[Any, Any]] = []
+    todos = {"explanation": "I fix it.", "steps": [{"step": "Read", "status": "in_progress"}, {"step": "Fix"}]}
+
+    async def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record the list that the agent gets, then report a list and its counts.
+
+        Args:
+            **kwargs: The agent's arguments.
+
+        Yields:
+            ``todo_update``, ``context_state`` and ``done``.
+        """
+        received.append((kwargs["todos"], kwargs["todo_counts"]))
+        yield {"event": "todo_update", "data": {**todos, "status": "active"}}
+        yield {"event": "context_state", "data": {"model": "m", "todo": {"write": 3, "reminder": 4}}}
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    client = compaction_env["client"]
+    first = dict(_events(client.post("/optimizations/generalist-agent", json=_turn([]), headers=_auth()).text))
+    short = [{"role": "user", "content": "next"}, {"role": "assistant", "content": "ok"}]
+    cid = first["conversation_meta"]["conversation_id"]
+    client.post("/optimizations/generalist-agent", json=_turn(short, cid), headers=_auth())
+
+    assert received == [(None, None), (todos, {"write": 3, "reminder": 4})]
+
+
 def test_the_context_state_is_stored_not_sent_and_the_next_turn_compacts_from_it(
     compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

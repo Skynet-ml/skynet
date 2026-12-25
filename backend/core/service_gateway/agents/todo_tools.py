@@ -156,9 +156,15 @@ class TodoState:
         """Write the steps as numbered lines.
 
         Returns:
-            One ``1. [status] content`` line for each step.
+            One ``1. [status] content`` line for each step, at most ``_MAX_STEPS`` of them.
         """
-        return "\n".join(f"{n}. [{step['status']}] {step['content']}" for n, step in enumerate(self.steps, 1))
+        # A list that a CLI saved has no limits of its own, so a long one starts at its first open step.
+        opened = next((i for i, step in enumerate(self.steps) if step["status"] != "completed"), 0)
+        first = max(0, min(opened, len(self.steps) - _MAX_STEPS))
+        return "\n".join(
+            f"{n}. [{step['status']}] {step['content'][:_MAX_STEP_CHARS]}"
+            for n, step in enumerate(self.steps[first : first + _MAX_STEPS], first + 1)
+        )
 
     def apply(
         self,
@@ -201,7 +207,7 @@ class TodoState:
         if not self.steps:
             return "Nothing changed. There is no list yet; send todos.", True
         numbers = [*(done or []), *([start] if start is not None else [])]
-        if any(number != int(number) or not 1 <= number <= len(self.steps) for number in numbers):
+        if any(not 1 <= number <= len(self.steps) or number != int(number) for number in numbers):
             return f"Nothing changed. Step numbers are whole numbers from 1 to {len(self.steps)}.", True
         new = [dict(step) for step in self.steps]
         for number in done or []:

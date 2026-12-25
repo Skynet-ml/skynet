@@ -665,3 +665,19 @@ void it("lists shell commands and optimizations with subagents, running first, a
   assert.equal(row("run-0").querySelector("[data-elapsed]"), null, "an ended run has no end time");
   assert.equal(row("run-0").querySelector("[data-state-label]")!.getAttribute("data-state-label"), "done");
 });
+
+void it("only the tasks that a turn started count as its running tasks", () => {
+  const live = (id: string) => call(id, { status: "running", endedAt: undefined }, { kind: "subagent" });
+  const shell = (id: string, state: "running" | "done") => ({ id, state, startedAt: T0 }) as never;
+  const said = (...toolCalls: AgentToolCall[]): AgentMessage => ({ role: "assistant", content: "", toolCalls });
+  const old = said(live("sa-old"), call("sh-old"));
+  const now = said(live("sa-new"), call("sa-done", {}, { kind: "subagent" }), call("sh-new"), call("sh-done"));
+  const source = {
+    items: listSubagents([old, now]),
+    shells: [shell("sh-old", "running"), shell("sh-new", "running"), shell("sh-done", "done")],
+  };
+  assert.equal(source.items.length, 3);
+  assert.equal(tab.runningTasks(source, [now]), 2);
+  assert.equal(tab.runningTasks(source, [old, now]), 4);
+  assert.equal(tab.runningTasks(source, []), 0);
+});

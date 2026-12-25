@@ -792,6 +792,14 @@ _ENTRIES: dict[str, Callable[[dict[str, str]], list[dict[str, Any]]]] = {
             "router_metadata": {"compaction": {"summary": "SECRET", **by}, **_marked("alice")},
         }
     ],
+    "todos": lambda by: [
+        {"role": "user", "content": "q", "router_metadata": by},
+        {
+            "role": "assistant",
+            "content": "a",
+            "router_metadata": {"todos": {"explanation": "", "steps": [{"step": "SECRET", "status": "pending"}]}},
+        },
+    ],
 }
 # The columns of a stored message, with the kinds above that they hold. The others hold no text of a person.
 _COLUMNS = {
@@ -839,6 +847,7 @@ def _reads(engine: Any) -> str:
     """Return all that a turn which Skynet starts for Alice gets from the chat."""
     return (
         f"{agent_mod._stored_history(engine, 'c', 'alice')} {agent_mod._chat_helpers(engine, 'c', 'alice', away=True)}"
+        f" {agent_mod._last_todos(engine, 'c', 'alice')}"
     )
 
 

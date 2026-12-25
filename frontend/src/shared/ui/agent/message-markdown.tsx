@@ -1146,50 +1146,31 @@ const NO_PLACES: ModelToken[] = [];
 // options, and not each time something around the chat draws.
 const MarkdownBody = React.memo(ReactMarkdown);
 
-/** Turns off every Markdown block and raw HTML, so "1. Read" or "# Title" stays as typed. */
-function remarkInlineOnly(this: { data: () => object }) {
-  const data = this.data() as { micromarkExtensions?: object[] };
-  (data.micromarkExtensions ??= []).push({
-    disable: {
-      null: [
-        "blockQuote",
-        "codeFenced",
-        "codeIndented",
-        "definition",
-        "headingAtx",
-        "htmlFlow",
-        "htmlText",
-        "labelStartImage",
-        "list",
-        "setextUnderline",
-        "thematicBreak",
-      ],
-    },
-  });
-}
+// A code span ends at a run of as many backticks as it starts with.
+const CODE_SPAN = /(?<!`)(`+)(?!`)(.*?[^`])\1(?!`)/gs;
 
-const INLINE_PLUGINS = [remarkInlineOnly];
-const INLINE_ELEMENTS = ["code", "em", "p", "strong"];
-const INLINE_COMPONENTS: Components = {
-  p: ({ children }) => <>{children}</>,
-  code: ({ children }) => (
-    <code dir="ltr" className="rounded bg-muted px-1 py-px font-mono text-[0.92em]">
-      {children}
-    </code>
-  ),
-};
-
-/** One line of text with its inline code, bold and italic. Links show as text. */
+/** One line of text as typed, with its backtick code as code. Nothing else is Markdown. */
 export function InlineMarkdown({ content }: { content: string }) {
+  const parts: React.ReactNode[] = [];
+  let end = 0;
+  for (const span of content.matchAll(CODE_SPAN)) {
+    parts.push(
+      content.slice(end, span.index),
+      <code
+        key={span.index}
+        dir="ltr"
+        className="rounded bg-muted px-1 py-px font-mono text-[0.92em]"
+      >
+        {span[2]}
+      </code>,
+    );
+    end = span.index + span[0].length;
+  }
   return (
-    <MarkdownBody
-      remarkPlugins={INLINE_PLUGINS}
-      allowedElements={INLINE_ELEMENTS}
-      unwrapDisallowed
-      components={INLINE_COMPONENTS}
-    >
-      {content}
-    </MarkdownBody>
+    <>
+      {parts}
+      {content.slice(end)}
+    </>
   );
 }
 

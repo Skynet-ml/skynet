@@ -6519,6 +6519,30 @@ def test_chat_replay_drops_turn_checks() -> None:
     assert names == ["submit"]
 
 
+@pytest.mark.parametrize("tool", ["TodoWrite", "share_plan"])
+def test_chat_replay_drops_list_calls(tool: str) -> None:
+    """An old list call never replays: the app gives the model its open list, and ``share_plan`` is gone.
+
+    Args:
+        tool: The tool of the stored call.
+    """
+    history = _history_from_chat(
+        [
+            {"role": "user", "content": "hi"},
+            {
+                "role": "assistant",
+                "content": "Done.",
+                "tools": [
+                    {"tool": tool, "status": "done", "result": "ok"},
+                    {"tool": "read_file", "status": "done", "result": "ok"},
+                ],
+            },
+        ]
+    )
+    names = [call.name for event in history.messages for call in getattr(event.get("tool_calls"), "tool_calls", [])]
+    assert names == ["read_file", "submit"]
+
+
 @pytest.mark.asyncio
 async def test_workspace_edit_puts_the_changed_ascent_toml_into_the_draft() -> None:
     """An edit starts from the draft's ascent.toml and puts the changed file into the turn's patch (SKY-184)."""

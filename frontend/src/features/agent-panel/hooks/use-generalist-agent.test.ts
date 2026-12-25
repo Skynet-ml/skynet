@@ -357,6 +357,30 @@ test("a turn that only updates the to-do list says that no reply came, as its ca
   assert.equal(await reply("Bash"), "");
 });
 
+for (const end of ["stop", "stop with a call", "error", "done"] as const) {
+  test(`a to-do list is cut short only when its turn does not finish: ${end}`, async () => {
+    const { agent, calls, act, unmount } = await mount();
+    try {
+      await act(() => agent().send("go"));
+      const h = calls[0]!.handlers;
+      await act(() => h.onConversationMeta!({ conversation_id: "c1", title: "go" }));
+      if (end !== "stop") {
+        await act(() => h.onToolStart!({ id: "t1", tool: "exec_command", arguments: {} }));
+      }
+      const steps = [{ step: "Read", status: "in_progress" }];
+      await act(() => h.onTodoUpdate!({ explanation: "", steps }));
+      if (end === "error") await act(() => h.onError!("socket closed"));
+      else if (end === "done") await act(() => h.onDone!(done));
+      else await act(() => agent().stop());
+      const todos = agent().messages.at(-1)?.todos;
+      assert.deepEqual(todos?.steps, steps);
+      assert.equal(todos?.cutShort ?? false, end !== "done");
+    } finally {
+      await unmount();
+    }
+  });
+}
+
 test("live command output grows on the running call, and tool_end replaces it with the result (SKY-1006)", async () => {
   const { agent, calls, act, unmount } = await mount();
   try {

@@ -280,7 +280,7 @@ import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { ApprovalCard } from "./ApprovalCard";
 import { ComputerAccessCards, ComputerUseBar, useChatComputer } from "./ComputerUse";
 import { ScheduleStrip } from "./ScheduleStrip";
-import { TodoProgressPanel } from "./TodoProgressPanel";
+import { listTurn, TodoProgressPanel } from "./TodoProgressPanel";
 import {
   CliTurnParts,
   hasCliTurnParts,
@@ -2894,7 +2894,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           agent.pendingInputs.length > 0 ||
           agent.compacting !== null
         }
-        tasks={runningTasks({ items: subagentItems, shells: shellItems })}
+        tasks={runningTasks(
+          { items: subagentItems, shells: shellItems },
+          listTurn(agent.messages),
+        )}
         onOpenTasks={() => openSubagents(null)}
         className={CHAT_COLUMN}
       />

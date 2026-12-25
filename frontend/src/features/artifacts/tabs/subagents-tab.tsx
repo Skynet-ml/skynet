@@ -533,9 +533,13 @@ function useChatRuns(ctx: Pick<TabContext, "chatKey" | "background">): { runs: r
   return hosted ? { runs: hostedRuns, source: "hosted" } : { runs: ctx.background?.runs ?? [], source: "local" };
 }
 
-/** The chat's subagents and commands that run now, without its optimization runs. */
-export function runningTasks(source: Pick<SubagentsSource, "items" | "shells">): number {
-  return runningCount(backgroundRows(source, []));
+/** The subagents and commands that `turn` started and that run now, without optimization runs. */
+export function runningTasks(
+  source: Pick<SubagentsSource, "items" | "shells">,
+  turn: readonly AgentMessage[],
+): number {
+  const started = new Set(turn.flatMap((m) => (m.toolCalls ?? []).map((c) => c.id)));
+  return runningCount(backgroundRows(source, []).filter((row) => started.has(row.id)));
 }
 
 /**

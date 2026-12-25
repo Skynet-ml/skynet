@@ -595,6 +595,13 @@ test("user_input_request keeps valid questions and drops empty requests", () => 
   ]);
 });
 
+test("a to-do list that the CLI removed clears the list", () => {
+  const steps = [{ step: "Read", status: "pending" }];
+  assert.deepEqual(dispatch([["todo_update", { explanation: "", steps, status: "superseded" }]]), [
+    ["todoUpdate", { explanation: "", steps: [] }],
+  ]);
+});
+
 test("todo_update, context_usage, notices, suggestions and goals parse", () => {
   const calls = dispatch([
     [

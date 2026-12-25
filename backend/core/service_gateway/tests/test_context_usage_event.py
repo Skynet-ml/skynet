@@ -1562,6 +1562,7 @@ async def test_a_stopped_pi_turn_still_emits_its_last_context_measure(monkeypatc
             lm=_ScriptedLM([""]),
             reply_language="English",
             context_window=100_000,
+            todo_counts={"write": 2, "reminder": 5},
         )
     )
     await asyncio.wait_for(called.wait(), timeout=5)
@@ -1574,6 +1575,8 @@ async def test_a_stopped_pi_turn_still_emits_its_last_context_measure(monkeypatc
     assert events[-2]["data"]["used_tokens"] == 1_200
     assert events[-2]["data"]["context_window"] == 100_000
     assert turn_context.state == events[-1]["data"]
+    # The next turn counts on from here to the to-do list's next reminder.
+    assert events[-1]["data"]["todo"] == {"write": 2, "reminder": 5}
 
 
 async def test_a_stop_during_an_approval_poll_timeout_ends_the_turn(monkeypatch: pytest.MonkeyPatch) -> None:
