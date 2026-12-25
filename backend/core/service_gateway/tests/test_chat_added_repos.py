@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from core.connectors.github_repo import RepoFetchError
 from core.service_gateway.agents import chat_repo
+from core.service_gateway.agents.chat_environment import RepositoryConfig
 from core.service_gateway.agents.chat_repo_publish import ChangeRefusedError
 from core.service_gateway.agents.chat_workspace import IDLE_CLOSE_SECONDS, RepoChoice, SaveError
 from core.service_gateway.agents.repo_browser import RepoCheckoutError
@@ -188,7 +189,7 @@ def test_the_turn_reads_the_added_repositories_of_the_chat(chat: RepoChat, monke
         _LIB: "ok",
         "added-repos/acme__closed/repo": "refused",
     }
-    prompt = chat_repo.chat_repo_prompt(runner)
+    prompt = chat_repo.chat_repo_prompt(RepositoryConfig(), runner)
     assert f"- {_LIB}/ holds acme/lib, branch next" in prompt
     assert "acme/closed, its default branch" in prompt
 

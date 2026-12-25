@@ -804,6 +804,7 @@ def test_delete_drops_only_the_account_sandbox_images(
                     variables="sealed",
                     allowed_hosts=[],
                     saved_copy={"id": f"copy-{name}"},
+                    repository_config={"instructions": True, "skills": False, "hooks": True, "mcp_servers": False},
                 )
             )
         session.commit()
@@ -817,6 +818,12 @@ def test_delete_drops_only_the_account_sandbox_images(
         assert session.scalars(select(ChatEnvironmentModel.id)).all() == ["env-theirs"]
     (environment,) = exported["chat_environments"]
     assert (environment["setup_script"], environment["has_variables"]) == ("make", True)
+    assert environment["repository_config"] == {
+        "instructions": True,
+        "skills": False,
+        "hooks": True,
+        "mcp_servers": False,
+    }
     assert "sealed" not in str(environment)
 
 

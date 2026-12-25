@@ -9,6 +9,7 @@ import {
   saveChatEnvironment,
   type ChatEnvironment,
   type ChatEnvironmentBody,
+  type ChatRepositoryConfig,
 } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
@@ -21,6 +22,7 @@ import { Label } from "@/shared/ui/primitives/label";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { Textarea } from "@/shared/ui/primitives/textarea";
 import { Segmented } from "@/shared/ui/segmented";
+import { SETTINGS_DESCRIPTION_CLASS, SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { Spinner } from "@/shared/ui/spinner";
 
 const SETUP_POLL_MS = 3_000;
@@ -44,6 +46,37 @@ const LEVEL_TEXT = {
 const LEVELS = ["none", "limited", "full"] as const;
 /** What the form of a new environment shows; the server has the same default. */
 const DEFAULT_LEVEL: ChatEnvironmentBody["network_level"] = "limited";
+
+/** The server's defaults: files that the agent reads are on, code from the repository is off. */
+const DEFAULT_REPOSITORY_CONFIG: ChatRepositoryConfig = {
+  instructions: true,
+  skills: true,
+  hooks: false,
+  mcp_servers: false,
+};
+
+const REPOSITORY_SWITCHES = [
+  {
+    key: "instructions",
+    label: "agent.workspace.environment.repository.instructions",
+    hint: "agent.workspace.environment.repository.instructions_hint",
+  },
+  {
+    key: "skills",
+    label: "agent.workspace.environment.repository.skills",
+    hint: "agent.workspace.environment.repository.skills_hint",
+  },
+  {
+    key: "hooks",
+    label: "agent.workspace.environment.repository.hooks",
+    hint: "agent.workspace.environment.repository.hooks_hint",
+  },
+  {
+    key: "mcp_servers",
+    label: "agent.workspace.environment.repository.mcp_servers",
+    hint: "agent.workspace.environment.repository.mcp_servers_hint",
+  },
+] as const;
 
 /** The form's fields; the hosts are one on each line. */
 interface Draft {
@@ -72,7 +105,7 @@ function draftOf(environment: ChatEnvironment | null): Draft {
   };
 }
 
-function bodyOf(draft: Draft): ChatEnvironmentBody {
+function bodyOf(draft: Draft, repositoryConfig: ChatRepositoryConfig): ChatEnvironmentBody {
   return {
     name: draft.name.trim(),
     setup_script: draft.script,
@@ -82,6 +115,7 @@ function bodyOf(draft: Draft): ChatEnvironmentBody {
     allowed_hosts: draft.hosts.split(/[\s,]+/).filter(Boolean),
     image: draft.image.trim() || null,
     dockerfile: draft.dockerfile.trim() ? draft.dockerfile : null,
+    repository_config: repositoryConfig,
   };
 }
 
@@ -105,6 +139,9 @@ export function ChatEnvironmentDialog({
 }: ChatEnvironmentDialogProps) {
   const [saved, setSaved] = React.useState(environment);
   const [draft, setDraft] = React.useState(() => draftOf(environment));
+  const [repositoryConfig, setRepositoryConfig] = React.useState(
+    environment?.repository_config ?? DEFAULT_REPOSITORY_CONFIG,
+  );
   const [busy, setBusy] = React.useState<"save" | "setup" | "archive" | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [archiving, setArchiving] = React.useState(false);
@@ -142,7 +179,7 @@ export function ChatEnvironmentDialog({
     }
   };
   const store = async () => {
-    const next = await saveChatEnvironment(savedId, bodyOf(draft));
+    const next = await saveChatEnvironment(savedId, bodyOf(draft, repositoryConfig));
     setSaved(next);
     onSaved(next);
     return next;
@@ -337,6 +374,37 @@ export function ChatEnvironmentDialog({
                   )}
                 </div>
               )}
+            </div>
+            <div
+              role="group"
+              aria-labelledby={`${fieldId}-repository`}
+              aria-describedby={`${fieldId}-repository-hint`}
+              className="flex flex-col gap-1.5"
+            >
+              <SettingsHeading id={`${fieldId}-repository`}>
+                {msg("agent.workspace.environment.repository.heading")}
+              </SettingsHeading>
+              <p id={`${fieldId}-repository-hint`} className={SETTINGS_DESCRIPTION_CLASS}>
+                {msg("agent.workspace.environment.repository.hint")}
+              </p>
+              <div>
+                {REPOSITORY_SWITCHES.map((item) => (
+                  <SettingsRow
+                    key={item.key}
+                    label={msg(item.label)}
+                    description={<span id={`${fieldId}-${item.key}-hint`}>{msg(item.hint)}</span>}
+                  >
+                    <Switch
+                      checked={repositoryConfig[item.key]}
+                      onCheckedChange={(on) =>
+                        setRepositoryConfig((now) => ({ ...now, [item.key]: on }))
+                      }
+                      aria-label={msg(item.label)}
+                      aria-describedby={`${fieldId}-${item.key}-hint`}
+                    />
+                  </SettingsRow>
+                ))}
+              </div>
             </div>
             {error && (
               <p role="alert" dir="auto" className="text-sm text-destructive wrap-anywhere">

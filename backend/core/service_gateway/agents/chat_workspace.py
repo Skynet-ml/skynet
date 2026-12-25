@@ -159,6 +159,8 @@ class RepoChoice:
     gaps: Callable[[str, bytes], list[str]] | None = None
     # Why no copy can open now, for the agent.
     problem: str = ""
+    # Reads one file of ``commit`` in the backend, up to a size: the answer of ``connectors.github.file_at``.
+    read: Callable[[str, int], dict[str, Any]] | None = None
 
 
 # The choice of a chat that works without a repository: its workspace starts empty and has no commit.

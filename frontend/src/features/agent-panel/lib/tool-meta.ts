@@ -461,6 +461,21 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     severity: "warning",
     icon: Globe,
   },
+  // The MCP servers of the repository's .mcp.json run in the chat's sandbox.
+  repository_mcp_tools: {
+    title: () => msg("agent.tool.repository_mcp_tools.title"),
+    description: () => msg("agent.tool.repository_mcp_tools.description"),
+    confirmLabel: () => msg("agent.tool.repository_mcp_tools.confirm"),
+    severity: "warning",
+    icon: Plug,
+  },
+  repository_mcp_call: {
+    title: () => msg("agent.tool.repository_mcp_call.title"),
+    description: () => msg("agent.tool.repository_mcp_call.description"),
+    confirmLabel: () => msg("agent.tool.repository_mcp_call.confirm"),
+    severity: "warning",
+    icon: Plug,
+  },
   // FolderAccessCard draws this one; each folder asks on its own, so it has no chat rule.
   use_folder: {
     title: () => msg("agent.tool.use_folder.title"),

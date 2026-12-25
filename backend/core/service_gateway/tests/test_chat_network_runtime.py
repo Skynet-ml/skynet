@@ -292,6 +292,53 @@ def test_a_command_that_may_use_no_secret_keeps_the_level(tmp_path: Path) -> Non
     runner.close()
 
 
+def test_a_program_of_the_repository_gets_no_secret(tmp_path: Path) -> None:
+    """A hook or server runs with the hosts of the level only, and the next command has the headers again (SKY-1438)."""
+    rig = level_rig(tmp_path, "limited", False)
+    runner = secret_runner(rig, lambda: (SECRET,))
+    run(runner, "true")
+    box = rig.boxes[0]
+    before = cast(NetworkPolicy, box.network_policy)
+    launch, seen = runner._launch, []
+
+    def record(*args: Any, **options: Any) -> Any:
+        """Keep the rules that the box has when a program starts.
+
+        Args:
+            args: The arguments.
+            options: The options.
+
+        Returns:
+            The result of the start.
+        """
+        result = launch(*args, **options)
+        seen.append(box.network_policy)
+        return result
+
+    runner._launch = record
+    assert runner.run_program("a hook", "printf done", 20) == "done"
+    run(runner, "true")
+
+    assert seen == [replace(before, inject_headers={}), before]
+    runner.close()
+
+
+def test_a_background_command_gets_the_secrets_back_after_a_program(tmp_path: Path) -> None:
+    """The watch of the box restores the headers when no program that may use no secret runs."""
+    rig = level_rig(tmp_path, "limited", False)
+    runner = secret_runner(rig, lambda: (SECRET,))
+    run(runner, "true")
+    before = rig.boxes[0].network_policy
+    runner.exec_command("sleep 8", yield_time_ms=250)
+    runner.run_program("a hook", "true", 20)
+    assert not cast(NetworkPolicy, rig.boxes[0].network_policy).inject_headers
+
+    runner._look()
+
+    assert rig.boxes[0].network_policy == before
+    runner.close()
+
+
 @pytest.mark.parametrize(
     "parts", [["Bearer tok-1234567890"], list("Bearer tok-1234567890"), ["x Bea", "rer tok-1", "234567890 y"]]
 )

@@ -456,7 +456,8 @@ def file_at(token: str | None, full_name: str, ref: str, path: str, max_bytes: i
     Returns:
         ``{"content": bytes | None, "size": int | None, "missing": bool,
         "too_large": bool}``; ``missing`` covers a path that is absent or is
-        not a regular file (a folder, symlink or submodule) at ``ref``.
+        not a regular file (a folder, symlink or submodule) at ``ref``. Only
+        the second case also has ``"not_a_file": True``.
 
     Raises:
         DomainError: When GitHub refuses the read for any reason other than
@@ -475,7 +476,8 @@ def file_at(token: str | None, full_name: str, ref: str, path: str, max_bytes: i
             raise
         body = None
     if not isinstance(body, dict) or body.get("type") != "file":
-        return {"content": None, "size": None, "missing": True, "too_large": False}
+        missing = {"content": None, "size": None, "missing": True, "too_large": False}
+        return missing if body is None else {**missing, "not_a_file": True}
     size = body.get("size") if isinstance(body.get("size"), int) else None
     if size is not None and size > max_bytes:
         return {"content": None, "size": size, "missing": False, "too_large": True}

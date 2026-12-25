@@ -12,7 +12,7 @@ import base64
 import hashlib
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid5
@@ -76,6 +76,34 @@ def read_variables(text: str) -> dict[str, str]:
             )
             raise VariablesError(line, name)
     return values
+
+
+@dataclass(frozen=True)
+class RepositoryConfig:
+    """Which agent configuration a web chat uses from its repository.
+
+    Hooks and MCP servers are programs of the repository, so they start off.
+    Only the owner's settings request changes a value.
+    """
+
+    instructions: bool = True
+    skills: bool = True
+    hooks: bool = False
+    mcp_servers: bool = False
+
+
+def stored_config(value: Any) -> RepositoryConfig:
+    """Read the switches of an environment.
+
+    Args:
+        value: The stored value; ``None`` in an environment that never got one.
+
+    Returns:
+        The switches, with the default for each one that is not stored.
+    """
+    given = value if isinstance(value, dict) else {}
+    names = [item.name for item in fields(RepositoryConfig)]
+    return RepositoryConfig(**{name: given[name] for name in names if isinstance(given.get(name), bool)})
 
 
 @dataclass(frozen=True)
@@ -237,6 +265,45 @@ def new_default(username: str) -> ChatEnvironmentModel:
     )
 
 
+def _row_of_chat(session: Session, username: str, conversation_id: str) -> ChatEnvironmentModel:
+    """Find the environment that a chat uses.
+
+    Args:
+        session: An open session.
+        username: The chat's owner.
+        conversation_id: The chat.
+
+    Returns:
+        The chat's environment, or the owner's default when the chat names
+        none or one of another user.
+    """
+    environment_id = session.scalar(
+        select(AgentConversationModel.environment_id).where(
+            AgentConversationModel.id == conversation_id, AgentConversationModel.username == username
+        )
+    )
+    return (
+        owned_environment(session, username, environment_id)
+        or owned_environment(session, username, None)
+        or new_default(username)
+    )
+
+
+def repository_config_of_chat(engine: Engine, username: str, conversation_id: str) -> RepositoryConfig:
+    """Read the switches of a chat as they are now, also for a sandbox that is already open.
+
+    Args:
+        engine: The engine that holds the chat.
+        username: The chat's owner.
+        conversation_id: The chat.
+
+    Returns:
+        The switches of the chat's environment.
+    """
+    with Session(engine) as session:
+        return stored_config(_row_of_chat(session, username, conversation_id).repository_config)
+
+
 def environment_of_chat(engine: Engine, username: str, conversation_id: str) -> ChatEnvironment:
     """Load the environment that a chat's next sandbox starts with.
 
@@ -253,17 +320,7 @@ def environment_of_chat(engine: Engine, username: str, conversation_id: str) -> 
         none or one of another user.
     """
     with Session(engine) as session:
-        environment_id = session.scalar(
-            select(AgentConversationModel.environment_id).where(
-                AgentConversationModel.id == conversation_id, AgentConversationModel.username == username
-            )
-        )
-        row = (
-            owned_environment(session, username, environment_id)
-            or owned_environment(session, username, None)
-            or new_default(username)
-        )
-        environment = loaded_environment(row)
+        environment = loaded_environment(_row_of_chat(session, username, conversation_id))
         if environment.variables:
             session.execute(
                 update(AgentConversationModel)

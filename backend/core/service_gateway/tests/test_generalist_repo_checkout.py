@@ -17,9 +17,17 @@ from core.connectors.github_repo import RepoFetchError
 from core.service_gateway.agents import chat_repo, pi_react, repo_browser, workspace_tools
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.attachment_sandbox import REPO_CHECKOUT_PROMPT, SandboxCommandRunner, command_tools
+from core.service_gateway.agents.chat_environment import RepositoryConfig
 from core.service_gateway.agents.chat_network_request import ALLOW_HOST_PROMPT, ALLOW_HOST_TOOL
 from core.service_gateway.agents.chat_pull_requests import FollowedPull
-from core.service_gateway.agents.chat_repo import CHAT_REPO_PROMPT, PULL_REQUEST_PROMPT, PULL_REQUEST_TOOL
+from core.service_gateway.agents.chat_repo import (
+    CHAT_REPO_PROMPT,
+    PULL_REQUEST_PROMPT,
+    PULL_REQUEST_TOOL,
+    REPOSITORY_MCP_CALL,
+    REPOSITORY_MCP_TOOLS,
+    chat_repo_prompt,
+)
 from core.service_gateway.agents.chat_repo_publish import FOLLOW_UP_PUSH_TOOL
 from core.service_gateway.agents.chat_workspace import RepoChoice
 from core.service_gateway.agents.feedback import FeedbackTarget
@@ -395,8 +403,9 @@ def plain_runner(monkeypatch: pytest.MonkeyPatch) -> _PlainRunner:
     monkeypatch.setattr(settings, "local_mode", False)
     monkeypatch.setattr(chat_repo, "chat_runner", lambda *_args: runner)
     monkeypatch.setattr(chat_repo, "held_chat_runner", lambda _cid: runner)
-    # These turns have no database.
+    # These turns have no database; test_repo_programs.py reads the switches from a real one.
     monkeypatch.setattr(chat_repo, "_added_repos", lambda *_args: [])
+    monkeypatch.setattr(generalist_module, "repository_config_of_chat", lambda *_args: RepositoryConfig())
 
     @asynccontextmanager
     async def no_github_tools(_binary: str, _token: str | None) -> AsyncGenerator[list[Any]]:
@@ -464,6 +473,78 @@ async def test_a_plain_web_chat_can_edit_its_repository(
     assert generalist_module._CHAT_REPO_CHANGES_SENTENCE in system
     assert generalist_module._NO_CHANGES_SENTENCE not in system
     assert REPO_CHECKOUT_PROMPT not in system
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "config",
+    [
+        RepositoryConfig(),
+        RepositoryConfig(instructions=False, skills=False),
+        RepositoryConfig(hooks=True),
+        RepositoryConfig(mcp_servers=True),
+    ],
+    ids=["defaults", "no texts", "hooks", "servers"],
+)
+async def test_the_users_switches_decide_the_tools_and_the_notes(
+    monkeypatch: pytest.MonkeyPatch, plain_runner: _PlainRunner, config: RepositoryConfig
+) -> None:
+    """Check that a turn gets the MCP tools and the hooks only when the stored switch is on."""
+    asked: list[tuple[Any, ...]] = []
+    wrapped: list[Any] = []
+    make_tools = generalist_module.command_tools
+
+    def command_tools(runner: Any, around: Any = None, *, variables: bool = True) -> list[dspy.Tool]:
+        """Record what the commands run inside.
+
+        Args:
+            runner: The runner.
+            around: The hooks, or None.
+            variables: Whether the commands get the variables.
+
+        Returns:
+            The tools.
+        """
+        wrapped.append(around)
+        return make_tools(runner, around, variables=variables)
+
+    monkeypatch.setattr(generalist_module, "command_tools", command_tools)
+    monkeypatch.setattr(generalist_module, "repository_config_of_chat", lambda *args: asked.append(args) or config)
+    lm = await _drive(monkeypatch, _PLAIN)
+    assert asked == [(None, "alice", "chat-1")]
+    assert ({REPOSITORY_MCP_TOOLS, REPOSITORY_MCP_CALL} <= set(_tools(lm))) is config.mcp_servers
+    assert (wrapped[-1] is not None) is config.hooks
+    assert _tools(lm).count("exec_command") == 1
+    assert chat_repo_prompt(config) in _system(lm)
+    assert (CHAT_REPO_PROMPT in _system(lm)) is (config == RepositoryConfig())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("skills", [True, False])
+async def test_the_skills_switch_decides_the_listed_repository_skills(
+    monkeypatch: pytest.MonkeyPatch, plain_runner: _PlainRunner, skills: bool
+) -> None:
+    """Check that the turn reads the repository's skills only when the switch is on; account skills always stay."""
+    choice = RepoChoice("acme/shop", "dev", "ok")
+    listed: list[Any] = []
+    monkeypatch.setattr(plain_runner, "selected_repo", lambda: choice)
+    monkeypatch.setattr(generalist_module, "repository_config_of_chat", lambda *_args: RepositoryConfig(skills=skills))
+    monkeypatch.setattr(generalist_module, "chat_skills", lambda *args: listed.append(args[3]) or [])
+    await _drive(monkeypatch, _PLAIN)
+    assert listed == [choice if skills else None]
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_turn_with_hooks_gets_no_variable(
+    monkeypatch: pytest.MonkeyPatch, plain_runner: _PlainRunner
+) -> None:
+    """Check that the hooks do not give the commands of a follow-up turn the saved variables back."""
+    monkeypatch.setattr(generalist_module, "repository_config_of_chat", lambda *_args: RepositoryConfig(hooks=True))
+    monkeypatch.setattr(
+        generalist_module.RepositoryPrograms, "around_command", lambda _self, _cmd, _workdir, run: run()
+    )
+    await _drive(monkeypatch, _PLAIN, follow_up=_PULL, calls=[("exec_command", {"cmd": "env"})])
+    assert plain_runner.variables == [False]
 
 
 @pytest.mark.asyncio
@@ -661,7 +742,13 @@ _EDIT = ("exec_command", {"cmd": "echo fixed >> repo/app.py"})
 )
 @pytest.mark.parametrize(
     "call",
-    [_EDIT, ("write_stdin", {"session_id": 1, "chars": "y"}), (PULL_REQUEST_TOOL, {"title": "Fix", "body": ""})],
+    [
+        _EDIT,
+        ("write_stdin", {"session_id": 1, "chars": "y"}),
+        (PULL_REQUEST_TOOL, {"title": "Fix", "body": ""}),
+        (REPOSITORY_MCP_TOOLS, {}),
+        (REPOSITORY_MCP_CALL, {"server": "good", "tool": "echo"}),
+    ],
     ids=lambda call: call[0],
 )
 async def test_nothing_works_in_the_old_repository_after_a_change_of_repository(
@@ -673,6 +760,8 @@ async def test_nothing_works_in_the_old_repository_after_a_change_of_repository(
 ) -> None:
     """The turn's sandbox still holds the first repository, so its commands and pull request wait for the next turn."""
     chat = RepoChat(tmp_path, monkeypatch)
+    config = RepositoryConfig(mcp_servers=True)
+    monkeypatch.setattr(generalist_module, "repository_config_of_chat", lambda *_args: config)
     events = await _switch(monkeypatch, chat, [("set_environment", target), call])
     ended = _ended(events, call[0])
     assert ended["status"] == "error"

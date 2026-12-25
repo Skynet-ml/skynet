@@ -842,6 +842,42 @@ class SandboxCommandRunner(SessionTable):
             )
         )
 
+    def run_program(self, name: str, command: str, seconds: float) -> str:
+        """Run a program that Skynet starts around a command, without the chat's environment variables.
+
+        Args:
+            name: What the program is, for the record of a lost sandbox.
+            command: The shell command.
+            seconds: The longest wait.
+
+        Returns:
+            Its output, which is not complete when the time ran out or the user stopped it.
+
+        Raises:
+            WorkspaceError: When it did not start, with the text for the agent.
+        """
+        session = self.open()
+        session.cmd = name
+        output = _CommandOutput(session, self._environment.secret_values if self._environment is not None else tuple)
+        try:
+            problem = _CLOSED_FIRST
+            # A box that closes first gets one new try, as for a command.
+            for _ in range(2):
+                if problem == _CLOSED_FIRST:
+                    env = self._try_ready()
+                    if isinstance(env, str):
+                        problem = env
+                    else:
+                        problem = self._launch(env, session, name, command, output, variables=False)
+            if problem:
+                session.finish(1)
+                raise WorkspaceError(problem)
+            if not session.wait_end(seconds) and not self.stop_and_wait(session, LOST_TIME_LIMIT):
+                return ""
+            return session.read(0)[0]
+        finally:
+            self.drop(session)
+
     def _try_ready(self) -> SandboxEnvironment | str:
         """Open the box, or say why no command can run.
 
@@ -968,9 +1004,7 @@ class SandboxCommandRunner(SessionTable):
                 return _CLOSED_FIRST
             if self._spent is env:
                 return _SPENT_REFUSAL
-            self._no_secrets = not variables or any(
-                call.running and not call.variables for call in self._calls.values()
-            )
+            self._no_secrets = not variables or self._secretless_runs()
             if problem := self._follow_network(env):
                 return problem
             copy = self._copy
@@ -1745,6 +1779,8 @@ class SandboxCommandRunner(SessionTable):
                 if self._env in (self._refused, self._spent):
                     wait = _COVER_RETRY_SECONDS
             if stop is None:
+                # A background command gets the network secrets back after a hook or server ended.
+                self._no_secrets = self._secretless_runs()
                 if self._follow_network(self._env):
                     wait = _COVER_RETRY_SECONDS
                 if self._env is None:
@@ -1904,6 +1940,14 @@ class SandboxCommandRunner(SessionTable):
         # A command whose kill is not confirmed can still change the files, so no image of its box is kept.
         ended = all(call.saving for call in list(self._calls.values()))
         return self._end_box(env, copy if copy is not None and not lost and ended else None)
+
+    def _secretless_runs(self) -> bool:
+        """Tell whether a program that may use no saved value can still run; the caller holds ``_box_lock``.
+
+        Returns:
+            True until its session ended, also when the box did not confirm its stop.
+        """
+        return any(not call.variables and not call.session.done for call in self._calls.values())
 
     def _follow_network(self, env: SandboxEnvironment) -> str:
         """Give the open box the network settings that its environment has now; the caller holds ``_box_lock``.
@@ -3038,11 +3082,17 @@ def charge_chat_sandbox(runner: CommandRunner) -> int:
     return runner.take_charge_cents() if isinstance(runner, SandboxCommandRunner) else 0
 
 
-def command_tools(runner: CommandRunner, *, variables: bool = True) -> list[dspy.Tool]:
+def command_tools(
+    runner: CommandRunner,
+    around: Callable[[str, str | None, Callable[[], str]], str] | None = None,
+    *,
+    variables: bool = True,
+) -> list[dspy.Tool]:
     """Build the chat's ``exec_command``, ``write_stdin`` and ``stop_command`` tools.
 
     Args:
         runner: The chat's command runner.
+        around: Runs each command, given its text, its folder and the call that starts it; None starts it directly.
         variables: Whether the commands get the variables of the chat's environment.
 
     Returns:
@@ -3065,9 +3115,8 @@ def command_tools(runner: CommandRunner, *, variables: bool = True) -> list[dspy
         Returns:
             The result text for the model.
         """
-        return await run_command_call(
-            lambda: runner.exec_command(cmd, workdir, yield_time_ms, max_output_tokens, variables=variables)
-        )
+        run = partial(runner.exec_command, cmd, workdir, yield_time_ms, max_output_tokens, variables=variables)
+        return await run_command_call(run if around is None else partial(around, cmd, workdir, run))
 
     async def write_stdin(
         session_id: int,

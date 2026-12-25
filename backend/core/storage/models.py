@@ -2124,6 +2124,8 @@ class ChatEnvironmentModel(Base):
     ``.env`` text. ``saved_copy`` names the provider's image of the file
     system after the setup script ran, with the key of the inputs that made
     it. ``setup`` is the state and the output of the last setup.
+    ``repository_config`` says which agent configuration a chat uses from its
+    repository; NULL means the defaults.
     """
 
     __tablename__ = "chat_environments"
@@ -2141,6 +2143,7 @@ class ChatEnvironmentModel(Base):
     dockerfile: Mapped[str | None] = mapped_column(Text, nullable=True)
     saved_copy: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
     setup: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
+    repository_config: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)

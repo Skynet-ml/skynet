@@ -90,6 +90,8 @@ def _shape(connection: Connection) -> dict[str, Any]:
         "table": sorted(
             (column["name"], str(column["type"]), column["nullable"])
             for column in inspector.get_columns("chat_environments")
+            # A later revision (d4a9c1e6b7f2) adds this column.
+            if column["name"] != "repository_config"
         ),
         "indexes": sorted(
             (index["name"], tuple(index["column_names"])) for index in inspector.get_indexes("chat_environments")

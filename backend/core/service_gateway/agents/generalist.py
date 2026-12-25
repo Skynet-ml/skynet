@@ -134,6 +134,7 @@ from .browser_tools import (
     read_control,
 )
 from .browser_tools import READ_TOOLS as BROWSER_READ_TOOLS
+from .chat_environment import repository_config_of_chat
 from .chat_network_request import (
     ALLOW_HOST_PROMPT,
     ALLOW_HOST_TOOL,
@@ -149,6 +150,8 @@ from .chat_repo import (
     FOLLOW_UP_PROMPT,
     PULL_REQUEST_PROMPT,
     PULL_REQUEST_TOOL,
+    REPOSITORY_MCP_CALL,
+    REPOSITORY_MCP_TOOLS,
     chat_repo_prompt,
     choose_chat_repo,
 )
@@ -208,6 +211,7 @@ from .model_text import mark_model_text
 from .pi_bridge import PI_CONTEXT_WINDOW, turn_stopped
 from .pi_react import run_react_turn_on_pi
 from .repo_browser import checkout_commit, checkout_fetcher
+from .repo_programs import RepositoryPrograms, repository_mcp_tools
 from .schedule_tools import (
     CREATE_SCHEDULE_TOOL,
     DELETE_SCHEDULE_TOOL,
@@ -514,6 +518,8 @@ _ASK_FILE_TOOLS: frozenset[str] = frozenset(
         SET_SECRET_HOSTS_TOOL,
         TERMINAL_RUN_TOOL,
         TERMINAL_WRITE_TOOL,
+        REPOSITORY_MCP_TOOLS,
+        REPOSITORY_MCP_CALL,
     }
 )
 # Auto-accept edits still asks for these: each runs a command on the Mac or changes a saved secret.
@@ -526,6 +532,8 @@ _COMMAND_TOOLS: frozenset[str] = frozenset(
         SET_SECRET_HOSTS_TOOL,
         TERMINAL_RUN_TOOL,
         TERMINAL_WRITE_TOOL,
+        REPOSITORY_MCP_TOOLS,
+        REPOSITORY_MCP_CALL,
     }
 )
 # A managed web turn in Auto runs these only after the auto-review allows them. Every other turn (BYOK, CLI
@@ -557,6 +565,9 @@ _NO_CHAT_RULE_TOOLS: frozenset[str] = frozenset(
         "restart_job_optimizations",
         "change_setting",
         "launch_optimization",
+        # One name covers every tool of every server, so a rule would allow more than the user saw.
+        REPOSITORY_MCP_TOOLS,
+        REPOSITORY_MCP_CALL,
         # Each save reads a different secret, so each one asks on its own.
         SAVE_SECRET_FROM_COMMAND_TOOL,
         # The user decides on one script; the next one can do something else.
@@ -917,7 +928,9 @@ async def _decline_away(_pending: dict[str, Any]) -> tuple[bool, str]:
 
 
 # The tools that work in the sandbox's copy of the chat's repository.
-_CHECKOUT_TOOLS = frozenset({EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL, PULL_REQUEST_TOOL})
+_CHECKOUT_TOOLS = frozenset(
+    {EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL, PULL_REQUEST_TOOL, REPOSITORY_MCP_TOOLS, REPOSITORY_MCP_CALL}
+)
 _OTHER_CHECKOUT = (
     "The chat's repository or branch changed in this turn, and the sandbox still holds the first one, so this did "
     "not run. Commands and pull requests work in the new repository from the user's next message. Tell the user."
@@ -6874,10 +6887,30 @@ async def _drive_generalist_agent(
                 feedback_target.conversation_id,
                 authoring_flag.checkout,
             )
+            # The repository whose skills the turn lists; none when the chat's environment turns them off.
+            skills_repo = None
             if repo_runner is not None:
+                config = await asyncio.to_thread(
+                    repository_config_of_chat,
+                    feedback_target.engine,
+                    feedback_target.username,
+                    feedback_target.conversation_id,
+                )
+                if config.skills:
+                    skills_repo = repo_runner.selected_repo()
                 # Other people wrote the text of a follow-up turn, so its commands get no saved variable.
-                file_tools = file_tools or command_tools(repo_runner, variables=follow_up is None)
-                repo_prompt = chat_repo_prompt(repo_runner)
+                variables = follow_up is None
+                file_tools = file_tools or command_tools(repo_runner, variables=variables)
+                if config.hooks or config.mcp_servers:
+                    programs = RepositoryPrograms(
+                        feedback_target.engine, feedback_target.username, feedback_target.conversation_id, repo_runner
+                    )
+                    if config.hooks:
+                        # The router's tools use this same cached runner, without the hooks.
+                        file_tools = command_tools(repo_runner, programs.around_command, variables=variables)
+                    if config.mcp_servers:
+                        file_tools = [*file_tools, *repository_mcp_tools(programs)]
+                repo_prompt = chat_repo_prompt(config, repo_runner)
                 files_prompt = f"{files_prompt}\n\n{repo_prompt}" if files_prompt else repo_prompt
                 publish_tools = [
                     follow_up_push_tool(feedback_target.engine, follow_up)
@@ -6904,7 +6937,7 @@ async def _drive_generalist_agent(
                     feedback_target.engine,
                     feedback_target.username,
                     github_token,
-                    repo_runner.selected_repo() if isinstance(repo_runner, SandboxCommandRunner) else None,
+                    skills_repo,
                 )
                 load_skill = chat_skill_loader(
                     feedback_target.engine, feedback_target.username, feedback_target.conversation_id
