@@ -13,6 +13,7 @@ import os
 import signal
 import sys
 import time
+from collections.abc import Iterator
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -29,6 +30,21 @@ from ..app import _SCALAR_PUBLIC_PATHS, create_app
 from ..mcp_mount import AGENT_TAG
 
 
+def _set_worker_state(w: MagicMock, *, threads_alive: bool = True, stale_seconds: float | None = 0.0) -> None:
+    """Set every worker answer that /health and /queue read.
+
+    Args:
+        w: The worker mock to change.
+        threads_alive: Value returned by ``threads_alive``.
+        stale_seconds: Value returned by ``seconds_since_last_activity``.
+    """
+    w.threads_alive.return_value = threads_alive
+    w.seconds_since_last_activity.return_value = stale_seconds
+    w.queue_size.return_value = 2
+    w.active_jobs.return_value = 1
+    w.thread_count.return_value = 2
+
+
 def _make_mock_worker(*, threads_alive: bool = True, stale_seconds: float | None = 0.0):
     """Build a ``MagicMock`` worker pre-configured for /health and /queue.
 
@@ -40,11 +56,7 @@ def _make_mock_worker(*, threads_alive: bool = True, stale_seconds: float | None
         A ``MagicMock`` with the worker interface stubbed out.
     """
     w = MagicMock()
-    w.threads_alive.return_value = threads_alive
-    w.seconds_since_last_activity.return_value = stale_seconds
-    w.queue_size.return_value = 2
-    w.active_jobs.return_value = 1
-    w.thread_count.return_value = 2
+    _set_worker_state(w, threads_alive=threads_alive, stale_seconds=stale_seconds)
     return w
 
 
@@ -83,6 +95,7 @@ def mock_job_store():
     return _make_mock_job_store()
 
 
+# test_cors_preflight.py imports this fixture: it changes the CORS setting, which the app reads when it is built.
 @pytest.fixture
 def app_client(mock_worker, mock_job_store):
     """Build a ``TestClient`` around the real app with patched dependencies.
@@ -106,16 +119,55 @@ def app_client(mock_worker, mock_job_store):
             yield client, mock_worker, mock_job_store
 
 
-def test_lifespan_calls_recover_orphaned_jobs(mock_worker, mock_job_store):
-    """Lifespan startup invokes the orphan-recovery hook on the job store."""
-    registry = ServiceRegistry()
+def _start_app(stack: contextlib.ExitStack, job_store: MagicMock, get_worker: MagicMock) -> TestClient:
+    """Start the real app for the tests of this module that only send requests.
+
+    Args:
+        stack: Stops the app when it closes.
+        job_store: Job store mock injected via ``get_job_store``.
+        get_worker: Replacement for ``get_worker``.
+
+    Returns:
+        A client whose app runs until ``stack`` closes.
+    """
+    # The stop blocks commands for the whole process, and it comes after the last per-test reset in conftest.
+    stack.callback(allow_commands)
     with (
-        patch("core.api.app.get_job_store", return_value=mock_job_store),
-        patch("core.api.app.get_worker", return_value=mock_worker),
+        patch("core.api.app.get_job_store", return_value=job_store),
+        patch("core.api.app.get_worker", get_worker),
+        # A module fixture starts before the per-test offline guards, so the catalog probe would use the network.
+        patch("core.api.app.prewarm_catalog"),
     ):
-        application = create_app(registry=registry)
-        with TestClient(application, raise_server_exceptions=False):
-            mock_job_store.recover_orphaned_jobs.assert_called_once()
+        application = create_app(registry=ServiceRegistry())
+        return stack.enter_context(TestClient(application, raise_server_exceptions=False))
+
+
+@pytest.fixture(scope="module")
+def _shared_app() -> Iterator[tuple[TestClient, MagicMock]]:
+    """Run one app with a worker mock for all request-only tests, because each start takes seconds.
+
+    Yields:
+        The client and the worker mock. Tests use ``shared_client``, which resets the mock.
+    """
+    worker = _make_mock_worker()
+    with contextlib.ExitStack() as stack:
+        yield _start_app(stack, _make_mock_job_store(), MagicMock(return_value=worker)), worker
+
+
+@pytest.fixture
+def shared_client(_shared_app: tuple[TestClient, MagicMock]) -> tuple[TestClient, MagicMock]:
+    """Give a test the shared app with a healthy worker, whatever an earlier test set on the mock.
+
+    Args:
+        _shared_app: The running app and its worker mock.
+
+    Returns:
+        A 2-tuple of ``(client, worker)`` so individual tests can adjust the
+        worker mock before issuing requests.
+    """
+    client, worker = _shared_app
+    _set_worker_state(worker)
+    return client, worker
 
 
 def test_the_mac_app_clears_its_crash_records_after_the_sweep(mock_worker, mock_job_store, monkeypatch, tmp_path):
@@ -135,18 +187,6 @@ def test_the_mac_app_clears_its_crash_records_after_the_sweep(mock_worker, mock_
         monkeypatch.setattr(app_settings, "local_mode", True)
         with TestClient(application, raise_server_exceptions=False):
             assert order == ["sweep", mock_job_store.engine]
-
-
-def test_lifespan_calls_get_worker(mock_worker, mock_job_store):
-    """Lifespan startup obtains the worker exactly once via ``get_worker``."""
-    registry = ServiceRegistry()
-    with (
-        patch("core.api.app.get_job_store", return_value=mock_job_store),
-        patch("core.api.app.get_worker", return_value=mock_worker) as gw_mock,
-    ):
-        application = create_app(registry=registry)
-        with TestClient(application, raise_server_exceptions=False):
-            gw_mock.assert_called_once()
 
 
 def test_lifespan_drains_judge_scores_before_it_stops_the_worker(mock_worker, mock_job_store):
@@ -234,8 +274,8 @@ def test_lifespan_shutdown_ends_the_agents_commands_and_keeps_the_workspace(
             os.kill(child, signal.SIGKILL)
 
 
-def test_lifespan_requeues_pending_jobs(mock_worker):
-    """Pending jobs surfaced by the store are forwarded to the worker."""
+def test_lifespan_recovers_jobs_and_gets_one_worker(mock_worker):
+    """Startup recovers orphans once, and gets one worker that receives the store's pending jobs."""
     pending = ["job-aaa", "job-bbb"]
     mock_js = _make_mock_job_store(pending_ids=pending)
     registry = ServiceRegistry()
@@ -245,13 +285,15 @@ def test_lifespan_requeues_pending_jobs(mock_worker):
     ):
         application = create_app(registry=registry)
         with TestClient(application, raise_server_exceptions=False):
+            mock_js.recover_orphaned_jobs.assert_called_once()
+            gw_mock.assert_called_once()
             _, kwargs = gw_mock.call_args
             assert kwargs.get("pending_optimization_ids") == pending
 
 
-def test_health_live_worker_returns_200(app_client):
+def test_health_live_worker_returns_200(shared_client):
     """A live, recently-active worker yields a 200 from ``/health``."""
-    client, mock_worker, _ = app_client
+    client, mock_worker = shared_client
     mock_worker.threads_alive.return_value = True
     mock_worker.seconds_since_last_activity.return_value = 0.0
 
@@ -260,9 +302,9 @@ def test_health_live_worker_returns_200(app_client):
     assert resp.status_code == 200
 
 
-def test_health_live_worker_returns_expected_shape(app_client):
+def test_health_live_worker_returns_expected_shape(shared_client):
     """``/health`` returns the standard status and registered-assets payload."""
-    client, mock_worker, _ = app_client
+    client, mock_worker = shared_client
     mock_worker.threads_alive.return_value = True
     mock_worker.seconds_since_last_activity.return_value = 0.0
 
@@ -272,9 +314,9 @@ def test_health_live_worker_returns_expected_shape(app_client):
     assert "registered_assets" in body
 
 
-def test_health_reports_deployed_commit(app_client, monkeypatch):
+def test_health_reports_deployed_commit(shared_client, monkeypatch):
     """``/health`` names the deployed commit, so the uptime monitor can spot a stale deploy."""
-    client, mock_worker, _ = app_client
+    client, mock_worker = shared_client
     mock_worker.threads_alive.return_value = True
     mock_worker.seconds_since_last_activity.return_value = 0.0
 
@@ -285,9 +327,9 @@ def test_health_reports_deployed_commit(app_client, monkeypatch):
     assert client.get("/health").json()["commit"] is None
 
 
-def test_coded_error_type_uri_uses_owned_api_domain(app_client):
+def test_coded_error_type_uri_uses_owned_api_domain(shared_client):
     """A coded problem response points its ``type`` URI at the owned API domain, never skynet.app."""
-    client, _, _ = app_client
+    client, _ = shared_client
 
     async def _raise_coded_error() -> None:
         """Raise a coded ``AppError`` so the real handler renders it.
@@ -297,16 +339,21 @@ def test_coded_error_type_uri_uses_owned_api_domain(app_client):
         """
         raise AppError("Not found", status_code=404, error_code="NOT_FOUND", code="optimization.not_found")
 
-    client.app.add_api_route("/__problem_type_probe", _raise_coded_error)
-
-    body = client.get("/__problem_type_probe").json()
+    routes = client.app.router.routes
+    routes_before = list(routes)
+    # Other tests read the schema and the routes of the same app.
+    client.app.add_api_route("/__problem_type_probe", _raise_coded_error, include_in_schema=False)
+    try:
+        body = client.get("/__problem_type_probe").json()
+    finally:
+        routes[:] = routes_before
 
     assert body["type"] == "https://api.skynetml.com/errors/optimization.not_found"
 
 
-def test_health_stale_worker_returns_503(app_client):
+def test_health_stale_worker_returns_503(shared_client):
     """An idle worker past the staleness threshold returns 503."""
-    client, mock_worker, _ = app_client
+    client, mock_worker = shared_client
     mock_worker.threads_alive.return_value = True
     # 601 s > default threshold of 600 s
     mock_worker.seconds_since_last_activity.return_value = 601.0
@@ -316,44 +363,28 @@ def test_health_stale_worker_returns_503(app_client):
     assert resp.status_code == 503
 
 
-def test_health_dead_worker_returns_503(app_client):
-    """A worker reporting ``threads_alive=False`` returns 503."""
-    client, mock_worker, _ = app_client
+@pytest.mark.parametrize("stale_seconds", [0.0, None])
+def test_health_dead_worker_returns_503(shared_client, stale_seconds):
+    """A worker reporting ``threads_alive=False`` returns 503, also when it never had any activity."""
+    client, mock_worker = shared_client
     mock_worker.threads_alive.return_value = False
+    mock_worker.seconds_since_last_activity.return_value = stale_seconds
 
     resp = client.get("/health")
 
     assert resp.status_code == 503
 
 
-def test_health_no_worker_returns_503():
-    """An app started without a worker reports unhealthy."""
-    registry = ServiceRegistry()
-    mock_js = _make_mock_job_store()
-    null_worker = MagicMock()
-    null_worker.threads_alive.return_value = False
-    null_worker.seconds_since_last_activity.return_value = None
-
-    with (
-        patch("core.api.app.get_job_store", return_value=mock_js),
-        patch("core.api.app.get_worker", return_value=null_worker),
-    ):
-        application = create_app(registry=registry)
-        with TestClient(application, raise_server_exceptions=False) as client:
-            resp = client.get("/health")
-    assert resp.status_code == 503
-
-
-def test_queue_with_worker_returns_200(app_client):
+def test_queue_with_worker_returns_200(shared_client):
     """``/queue`` reports 200 whenever a worker is wired in."""
-    client, _, _ = app_client
+    client, _ = shared_client
     resp = client.get("/queue")
     assert resp.status_code == 200
 
 
-def test_queue_with_worker_returns_correct_shape(app_client):
+def test_queue_with_worker_returns_correct_shape(shared_client):
     """``/queue`` propagates the worker's queue and thread counters."""
-    client, mock_worker, _ = app_client
+    client, mock_worker = shared_client
     mock_worker.queue_size.return_value = 3
     mock_worker.active_jobs.return_value = 1
     mock_worker.thread_count.return_value = 2
@@ -367,8 +398,8 @@ def test_queue_with_worker_returns_correct_shape(app_client):
     assert body["workers_alive"] is True
 
 
-def test_queue_without_worker_returns_zeros():
-    """Without a worker, ``/queue`` returns zeroed counters and 200."""
+def test_app_without_worker_reports_zero_queue_and_unhealthy():
+    """Without a worker, ``/queue`` returns zeroed counters and 200, and ``/health`` returns 503."""
     registry = ServiceRegistry()
     mock_js = _make_mock_job_store()
 
@@ -379,42 +410,44 @@ def test_queue_without_worker_returns_zeros():
         application = create_app(registry=registry)
         with TestClient(application, raise_server_exceptions=False) as client:
             resp = client.get("/queue")
+            health = client.get("/health")
 
+    assert health.status_code == 503
     assert resp.status_code == 200
     body = resp.json()
     assert body["pending_jobs"] == 0
     assert body["workers_alive"] is False
 
 
-def test_cache_headers_health_no_cache(app_client):
+def test_cache_headers_health_no_cache(shared_client):
     """``/health`` responses must declare ``no-cache``."""
-    client, _, _ = app_client
+    client, _ = shared_client
     resp = client.get("/health")
     cc = resp.headers.get("cache-control", "")
     assert "no-cache" in cc
 
 
-def test_cache_headers_queue_private(app_client):
+def test_cache_headers_queue_private(shared_client):
     """``/queue`` declares a short private cache window."""
-    client, _, _ = app_client
+    client, _ = shared_client
     resp = client.get("/queue")
     cc = resp.headers.get("cache-control", "")
     assert "private" in cc
     assert "max-age=5" in cc
 
 
-def test_cache_headers_models_public(app_client):
+def test_cache_headers_models_public(shared_client):
     """``/models`` declares the long public cache window."""
-    client, _, _ = app_client
+    client, _ = shared_client
     resp = client.get("/models")
     cc = resp.headers.get("cache-control", "")
     assert "public" in cc
     assert "max-age=300" in cc
 
 
-def test_cache_headers_health_differs_from_models(app_client):
+def test_cache_headers_health_differs_from_models(shared_client):
     """Per-route cache policies are not collapsed into a single value."""
-    client, mock_worker, _ = app_client
+    client, mock_worker = shared_client
     mock_worker.threads_alive.return_value = True
     mock_worker.seconds_since_last_activity.return_value = 0.0
 
@@ -455,41 +488,41 @@ def test_sigterm_handler_calls_worker_stop() -> None:
             mock_w.stop.assert_called()
 
 
-def test_openapi_public_returns_200(app_client):
+def test_openapi_public_returns_200(shared_client):
     """The public OpenAPI spec endpoint serves a 200."""
-    client, _, _ = app_client
+    client, _ = shared_client
     resp = client.get("/openapi.public.json")
     assert resp.status_code == 200
 
 
-def test_openapi_public_returns_valid_json(app_client):
+def test_openapi_public_returns_valid_json(shared_client):
     """The public OpenAPI spec endpoint returns a JSON document with paths."""
-    client, _, _ = app_client
+    client, _ = shared_client
     resp = client.get("/openapi.public.json")
     body = resp.json()
     assert isinstance(body, dict)
     assert "paths" in body
 
 
-def test_openapi_public_only_exposes_allowlisted_paths(app_client):
+def test_openapi_public_only_exposes_allowlisted_paths(shared_client):
     """Every path in the public spec is on the public allowlist."""
-    client, _, _ = app_client
+    client, _ = shared_client
     paths = client.get("/openapi.public.json").json().get("paths", {})
     leaked = set(paths.keys()) - _SCALAR_PUBLIC_PATHS
     assert not leaked, f"Non-public paths leaked into public spec: {sorted(leaked)}"
 
 
-def test_openapi_public_allowlist_names_live_routes(app_client) -> None:
+def test_openapi_public_allowlist_names_live_routes(shared_client) -> None:
     """Every allowlisted path is a live route, so the public reference never silently drops one."""
-    client, _, _ = app_client
+    client, _ = shared_client
     paths = client.get("/openapi.json").json().get("paths", {})
     missing = _SCALAR_PUBLIC_PATHS - set(paths)
     assert not missing, f"Public allowlist names routes that do not exist: {sorted(missing)}"
 
 
-def test_openapi_public_removes_empty_tag_groups(app_client) -> None:
+def test_openapi_public_removes_empty_tag_groups(shared_client) -> None:
     """Tags with no remaining operations are pruned from the public spec."""
-    client, _, _ = app_client
+    client, _ = shared_client
     body = client.get("/openapi.public.json").json()
     paths = body.get("paths", {})
     tags_in_paths: set[str] = set()
@@ -506,26 +539,26 @@ def test_openapi_public_removes_empty_tag_groups(app_client) -> None:
         assert tag_name in tags_in_paths, f"Tag {tag_name!r} is still in spec['tags'] but has no operations"
 
 
-def test_openapi_public_retains_public_paths(app_client):
+def test_openapi_public_retains_public_paths(shared_client):
     """Public-facing paths remain in the public spec after filtering."""
-    client, _, _ = app_client
+    client, _ = shared_client
     paths = client.get("/openapi.public.json").json().get("paths", {})
     assert "/health" in paths
     assert "/queue" in paths
 
 
-def test_openapi_public_declares_bearer_security(app_client) -> None:
+def test_openapi_public_declares_bearer_security(shared_client) -> None:
     """The public spec declares a bearer security scheme and a global requirement."""
-    client, _, _ = app_client
+    client, _ = shared_client
     body = client.get("/openapi.public.json").json()
     schemes = body.get("components", {}).get("securitySchemes", {})
     assert any(s.get("type") == "http" and s.get("scheme") == "bearer" for s in schemes.values())
     assert body.get("security")
 
 
-def test_openapi_public_strips_internal_agent_tag(app_client) -> None:
+def test_openapi_public_strips_internal_agent_tag(shared_client) -> None:
     """The internal ``agent`` MCP marker never leaks into the public spec."""
-    client, _, _ = app_client
+    client, _ = shared_client
     body = client.get("/openapi.public.json").json()
     assert all(t.get("name") != "agent" for t in body.get("tags", []))
     for methods in body.get("paths", {}).values():
@@ -536,26 +569,40 @@ def test_openapi_public_strips_internal_agent_tag(app_client) -> None:
                 assert "agent" not in op.get("tags", [])
 
 
+@pytest.fixture(scope="module")
+def _shared_api_only_app() -> Iterator[tuple[TestClient, MagicMock]]:
+    """Run one API-only app (``WORKER_ENABLED=0``) for the tests that only send requests to it.
+
+    Yields:
+        The client and the job store mock. Tests use ``worker_disabled_client``, which resets the mock.
+    """
+    job_store = _make_mock_job_store()
+    no_worker = MagicMock(side_effect=AssertionError("An API-only pod must not build a worker."))
+    with contextlib.ExitStack() as stack:
+        with patch.object(app_settings, "worker_enabled", False):
+            client = _start_app(stack, job_store, no_worker)
+        yield client, job_store
+
+
 @pytest.fixture
-def worker_disabled_client(mock_job_store, monkeypatch):
-    """Build a ``TestClient`` for an API-only pod (``WORKER_ENABLED=0``).
+def worker_disabled_client(_shared_api_only_app, monkeypatch):
+    """Give a test the API-only app with an empty queue, whatever an earlier test set on the store.
 
     The in-process worker is never constructed, so ``/health`` and ``/queue``
     must answer from the store alone.
 
-    Yields:
+    Args:
+        _shared_api_only_app: The running app and its job store mock.
+        monkeypatch: Turns the worker off for the requests, which read the setting again.
+
+    Returns:
         A 2-tuple of ``(client, job_store)``.
     """
+    client, job_store = _shared_api_only_app
     monkeypatch.setattr(app_settings, "worker_enabled", False)
-    mock_job_store.get_queue_metrics.return_value = (0, 0.0)
-    mock_job_store.count_jobs_by_status.return_value = {}
-    registry = ServiceRegistry()
-    with (
-        patch("core.api.app.get_job_store", return_value=mock_job_store),
-    ):
-        application = create_app(registry=registry)
-        with TestClient(application, raise_server_exceptions=False) as client:
-            yield client, mock_job_store
+    job_store.get_queue_metrics.return_value = (0, 0.0)
+    job_store.count_jobs_by_status.return_value = {}
+    return client, job_store
 
 
 def test_health_worker_disabled_returns_200(worker_disabled_client):
@@ -586,9 +633,9 @@ def test_queue_worker_disabled_flags_stalled_queue(worker_disabled_client):
     assert body["workers_alive"] is False
 
 
-def test_the_agent_tools_do_not_include_the_call_approval_route(app_client):
+def test_the_agent_tools_do_not_include_the_call_approval_route(shared_client):
     """The agent's MCP tools come from the routes tagged ``agent``; the approval route has no such tag."""
-    client, _, _ = app_client
+    client, _ = shared_client
     path = "/desktop/v1/connectors/{connection_id}/approvals"
 
     [operation] = client.app.openapi()["paths"][path].values()
