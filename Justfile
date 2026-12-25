@@ -108,6 +108,42 @@ lint-frontend:
 
 lint: lint-backend lint-frontend
 
+# The static part of the pre-push gate in AGENTS.md: no tests, no build. Exits non-zero if a check fails.
+# Run ruff, ty, typecheck, ESLint and the i18n check at the same time
+check:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    # Job control gives each check its own process group, so an interrupt also stops its child processes.
+    set -m
+    logs=$(mktemp -d "${TMPDIR:-/tmp}/skynet-check.XXXXXX") || exit 1
+    echo "Full logs: $logs"
+    names=() pids=()
+    trap 'for pid in "${pids[@]}"; do kill -- "-$pid"; done 2>/dev/null; echo "FAIL interrupted"; exit 130' INT TERM HUP
+    check() {
+        names+=("$1")
+        { bash -c "$2"; code=$?; echo "$SECONDS" >"$logs/$1.seconds"; exit "$code"; } >"$logs/$1.log" 2>&1 </dev/null &
+        pids+=("$!")
+    }
+    check i18n 'python3 scripts/generate_i18n.py --check'
+    check ruff 'cd backend && {{_dev}}ruff check .'
+    check ty 'cd backend && {{_dev}}ty check'
+    check typecheck 'cd frontend && npm run typecheck'
+    check lint-frontend 'cd frontend && npm run lint'
+    failed=0
+    for i in "${!pids[@]}"; do
+        name=${names[$i]}
+        # A killed check also gives a non-zero code here, so only a finished, clean check passes.
+        if wait "${pids[$i]}"; then result=PASS; else result=FAIL; fi
+        echo "$result $name $(cat "$logs/$name.seconds" 2>/dev/null || echo '?')s"
+        [ "$result" = PASS ] && continue
+        failed=$((failed + 1))
+        echo "--- last 80 lines of $logs/$name.log"
+        tail -n 80 "$logs/$name.log"
+        echo "---"
+    done
+    echo "${#pids[@]} checks, $failed failed, ${SECONDS}s"
+    [ "$failed" -eq 0 ]
+
 # Prints one line per check with its time and a few lines of causes for each failed command. Exits non-zero if a check fails.
 # Run every CI check in Docker, in one Dagger session
 ci:

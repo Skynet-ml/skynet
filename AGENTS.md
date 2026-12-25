@@ -20,6 +20,9 @@ Put personal, machine-specific rules in `CLAUDE.local.md` (Claude Code) or
 
 ## Verification (MANDATORY before every push)
 
+`just check` runs ruff, ty, typecheck, frontend lint and the i18n check at the
+same time. Tests and the build stay separate commands.
+
 ```bash
 # Backend: tests for the touched areas, and lint.
 cd backend && .venv/bin/python -m pytest <touched areas> -q   # or: uv run --extra dev pytest <paths> -q
