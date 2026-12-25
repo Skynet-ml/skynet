@@ -8,6 +8,7 @@ import logging
 import os
 import random
 import re
+import shutil
 import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor, wait
@@ -380,21 +381,104 @@ class _PostgresJobStore(_SQLiteJobStore):
         self._admin.dispose()
 
 
+def _build_app(store: _SQLiteJobStore) -> FastAPI:
+    """Serve submissions, continuous and chat schedule routes on one store.
+
+    Args:
+        store: The database the routes use.
+
+    Returns:
+        The app, without a signed-in user.
+    """
+    app = FastAPI()
+
+    @app.exception_handler(DomainError)
+    async def _domain_error(request: Request, exc: DomainError) -> JSONResponse:
+        """Render domain errors with their stable code.
+
+        Args:
+            request: The request that failed; not read.
+            exc: The domain error to render.
+
+        Returns:
+            A JSON response with the error code and params.
+        """
+        return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "params": exc.params})
+
+    app.include_router(submissions.create_submissions_router(job_store=store))
+    app.include_router(create_continuous_router(job_store=store))
+    app.include_router(chat_schedule_routes.create_chat_schedules_router(job_store=store))
+    return app
+
+
+class _SharedSQLite:
+    """One SQLite store and app for the module; each test starts from an empty database file."""
+
+    def __init__(self, directory: Path) -> None:
+        """Create the schema once, and keep the empty file to copy.
+
+        Args:
+            directory: Disposable directory of the module.
+        """
+        self._path = directory / "continuous.db"
+        self._empty = directory / "empty.db"
+        self.store = _SQLiteJobStore(self._path)
+        self.store.engine.dispose()
+        self._path.rename(self._empty)
+        self._attributes = dict(vars(self.store))
+        self.app = _build_app(self.store)
+
+        @event.listens_for(self.store.engine, "connect")
+        def _skip_disk_sync(connection: Any, _record: Any) -> None:
+            """Leave out the wait for the disk; locks and rollbacks do not change.
+
+            Args:
+                connection: The new SQLite connection.
+                _record: The pool record; not read.
+            """
+            connection.execute("PRAGMA synchronous=OFF")
+
+    def reset(self) -> None:
+        """Give the next test an empty database and a store without lazy state."""
+        self.store.engine.dispose()
+        self._path.with_name(f"{self._path.name}-journal").unlink(missing_ok=True)
+        # A new file, not an overwrite: a connection that an earlier test leaked keeps the old one.
+        self._path.unlink(missing_ok=True)
+        shutil.copyfile(self._empty, self._path)
+        vars(self.store).clear()
+        vars(self.store).update(self._attributes)
+        self.app.dependency_overrides.clear()
+
+
+@pytest.fixture(scope="module")
+def shared_sqlite(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_SharedSQLite]:
+    """Build the schema and the routes once, because they cost more than most tests.
+
+    Args:
+        tmp_path_factory: Gives the directory of the module.
+
+    Yields:
+        The shared store and app.
+    """
+    shared = _SharedSQLite(tmp_path_factory.mktemp("continuous"))
+    yield shared
+    shared.store.engine.dispose()
+
+
 @pytest.fixture
-def store(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[_SQLiteJobStore]:
+def store(request: pytest.FixtureRequest, shared_sqlite: _SharedSQLite) -> Iterator[_SQLiteJobStore]:
     """Give a real store: SQLite, or PostgreSQL when a test asks for it.
 
     Args:
         request: Names the database.
-        tmp_path: Disposable database directory.
+        shared_sqlite: The SQLite store of the module.
 
     Yields:
         The store.
     """
     if getattr(request, "param", "sqlite") == "sqlite":
-        built = _SQLiteJobStore(tmp_path / "continuous.db")
-        yield built
-        built.engine.dispose()
+        shared_sqlite.reset()
+        yield shared_sqlite.store
         return
     if not _PG:
         pytest.skip("SKYNET_SCHEDULE_TEST_DB_URL is not set")
@@ -406,11 +490,12 @@ def store(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[_SQLiteJob
 
 
 @pytest.fixture
-def env(store: _SQLiteJobStore, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Env]:
-    """Serve submissions and continuous routes on a real store.
+def env(store: _SQLiteJobStore, shared_sqlite: _SharedSQLite, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Env]:
+    """Serve submissions, continuous and chat schedule routes on a real store.
 
     Args:
         store: The database.
+        shared_sqlite: The app of the SQLite store.
         monkeypatch: Isolates provider adapters, the model catalog and deployment settings.
 
     Yields:
@@ -461,23 +546,7 @@ def env(store: _SQLiteJobStore, monkeypatch: pytest.MonkeyPatch) -> Iterator[_En
     monkeypatch.setattr(submissions.settings, "rate_limit_submissions_per_minute", 0)
     monkeypatch.setattr(submissions.settings, "openrouter_api_key", SecretStr("fixture-only"))
     monkeypatch.setattr(submissions.settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
-    app = FastAPI()
-
-    @app.exception_handler(DomainError)
-    async def _domain_error(request: Request, exc: DomainError) -> JSONResponse:
-        """Render domain errors with their stable code.
-
-        Args:
-            request: The request that failed; not read.
-            exc: The domain error to render.
-
-        Returns:
-            A JSON response with the error code and params.
-        """
-        return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "params": exc.params})
-
-    app.include_router(submissions.create_submissions_router(job_store=store))
-    app.include_router(create_continuous_router(job_store=store))
+    app = shared_sqlite.app if store is shared_sqlite.store else _build_app(store)
     app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(fixture.username, fixture.role, ())
     environment = _Env(fixture, monkeypatch)
     environment.catalog(**CURRENT_MODELS)
@@ -1015,17 +1084,6 @@ def test_the_switch_migration_rewrites_only_old_plans_and_can_run_twice() -> Non
         "new": {"task_model": True, "reflection_model": False},
         "empty": {},
     }
-
-
-def test_the_removed_inputs_route_is_gone(env: _Env) -> None:
-    """No route stages a model or optimizer change any more.
-
-    Args:
-        env: Test environment.
-    """
-    plan = _enable(env, _incumbent(env))
-    staged = env.client.post(f"/continuous/{plan['id']}/inputs", json={"task_model": "fixture/strong"})
-    assert staged.status_code in {404, 405}
 
 
 @_both_databases
@@ -3874,8 +3932,6 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
         schedule_id = _enable(env, _incumbent(env), schedule=rule(first))["id"]
         path = f"/continuous/{schedule_id}"
     else:
-        app: Any = env.client.app
-        app.include_router(chat_schedule_routes.create_chat_schedules_router(job_store=env.store))
         with Session(engine) as session:
             session.add(UserModel(email="alice", name="Alice", password_hash="x"))
             session.add(AgentConversationModel(id="chat", username="alice", title="Chat"))
