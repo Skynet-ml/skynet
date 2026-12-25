@@ -1746,6 +1746,7 @@ async def test_setup_agent_reads_the_repository_and_writes_the_metric_itself(mon
         lm=lm,
         reply_language="English",
         github_token=lambda: "gh-token",
+        command_variables=True,
     )
 
     assert reply == "I wrote the scorer. Which test counts as the main one?"
@@ -2701,6 +2702,7 @@ async def test_a_setup_turn_runs_the_folder_shell_in_ask_mode_with_no_card(
         reply_language="English",
         feedback_target=FeedbackTarget(cast(Any, None), "alice", "chat-1", None),
         file_tools=[dspy.Tool(attachment_shell, name="exec_command", desc="x", args={}, arg_types={}, arg_desc={})],
+        command_variables=True,
     )
 
     assert reply == "x is 2 now. Run the check?"
@@ -2756,6 +2758,7 @@ async def test_a_folder_copy_that_cannot_open_keeps_the_attachment_shell(
         file_tools=[
             dspy.Tool(attachment_shell, name="exec_command", desc="attachments", args={}, arg_types={}, arg_desc={})
         ],
+        command_variables=True,
     )
 
     assert reply == "I read the file. Which test counts?"

@@ -715,7 +715,7 @@ class SandboxCommandRunner(SessionTable):
         sink: Callable[[str, str], None],
         streamed: list[bool],
         *,
-        variables: bool = True,
+        variables: bool,
     ) -> str:
         """Send a command to the box.
 

@@ -6205,7 +6205,7 @@ async def _drive_generalist_agent(
     model_tags: list[dict[str, str]] | None = None,
     custom_instructions: str = "",
     follow_up: FollowedPull | None = None,
-    command_variables: bool = True,
+    command_variables: bool,
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 

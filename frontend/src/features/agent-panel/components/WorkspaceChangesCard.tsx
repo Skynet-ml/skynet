@@ -84,42 +84,61 @@ const linesOf = (comment: LineComment, prefix: string, changes: ChatChanges | nu
     .flatMap(numbered)
     .flatMap(({ newNo, text }) => (newNo === undefined ? [] : [{ no: newNo, text }]));
 
-/** Put a draft comment on its line in a newer answer, or mark it when that line is not certain. */
+/** Take back a mark that came only from a diff that did not show the line. */
+const settled = (comment: LineComment): LineComment =>
+  comment.unsure ? { ...comment, changed: false, unsure: false } : comment;
+
+/** Put a draft that the old answer shows on its line in a newer answer, or mark it when that line is not certain. */
 function placeDraft(
   comment: LineComment,
   prefix: string,
   before: ChatChanges | null,
   now: ChatChanges,
 ): LineComment {
-  // The same diff means the same file, also when a line's text is there twice.
-  const same =
-    JSON.stringify(hunksOf(comment, prefix, before)) ===
-    JSON.stringify(hunksOf(comment, prefix, now));
-  if (same) return comment;
-  return placeLineComment(comment, linesOf(comment, prefix, now), linesOf(comment, prefix, before));
+  const draft = settled(comment);
+  const old = linesOf(comment, prefix, before);
+  const lines = linesOf(comment, prefix, now);
+  const isSame = (no: number) =>
+    old.find((line) => line.no === no)?.text === lines.find((line) => line.no === no)?.text;
+  // With the same line above it, the line did not move, also when its text is there twice.
+  if (isSame(comment.line) && isSame(comment.line - 1)) return draft;
+  const placed = placeLineComment(draft, lines, old);
+  const isGone = !lines.some((line) => quoteLine(line.text) === comment.quote);
+  return isGone && !draft.changed ? { ...placed, unsure: true } : placed;
 }
 
 /**
  * Check a draft that the old answer for a branch does not show, so that answer cannot tell where its line went.
- * The draft stays. It gets the mark when the new answer shows that the file changed: another text on its line,
- * or, with its line not shown, an equal line that the last view did not have.
+ * The draft stays. It gets the mark when the new answer shows another text on its line. With its line not
+ * shown, it gets the mark when a turn changed the file's hunks, or when an equal line came or went.
  */
 function checkDraft(
   comment: LineComment,
   prefix: string,
-  last: ChatChanges | null,
-  now: ChatChanges,
+  {
+    known,
+    last,
+    now,
+    turned,
+  }: Record<"known" | "last", ChatChanges | null> & {
+    now: ChatChanges;
+    turned: boolean;
+  },
 ): LineComment {
-  const lines = linesOf(comment, prefix, now);
-  const equal = (line: { text: string }) => quoteLine(line.text) === comment.quote;
-  const own = lines.find((line) => line.no === comment.line);
-  const known = new Set(
-    linesOf(comment, prefix, last)
-      .filter(equal)
-      .map((line) => line.no),
-  );
-  const changed = own ? !equal(own) : lines.some((line) => equal(line) && !known.has(line.no));
-  return changed ? { ...comment, changed } : comment;
+  const equalIn = (changes: ChatChanges | null) =>
+    linesOf(comment, prefix, changes)
+      .filter((line) => quoteLine(line.text) === comment.quote)
+      .map((line) => line.no);
+  const hunks = (changes: ChatChanges | null) => JSON.stringify(hunksOf(comment, prefix, changes));
+  const equal = equalIn(now);
+  if (equal.includes(comment.line)) return settled(comment);
+  const seen = equalIn(last);
+  const changed =
+    linesOf(comment, prefix, now).some((line) => line.no === comment.line) ||
+    (turned
+      ? hunks(known ?? last) !== hunks(now)
+      : equal.some((no) => !seen.includes(no)) || (equalIn(known).length > 0 && !equal.length));
+  return changed && !comment.changed ? { ...comment, changed, unsure: true } : comment;
 }
 
 /** The comments on the lines of the diff, and what the user does with them. */
@@ -379,13 +398,14 @@ function WorkspaceChangesCard({
         if (turned || known) {
           const prefix = pathPrefix(own, changes);
           const isShown = (comment: LineComment) =>
-            linesOf(comment, prefix, known ?? null).some(
+            linesOf(comment, prefix, known ?? last).some(
               ({ no, text }) => no === comment.line && quoteLine(text) === comment.quote,
             );
+          // Only an answer that shows the draft's line can tell where the line went.
           const place = (comment: LineComment) =>
-            turned || isShown(comment)
+            isShown(comment)
               ? placeDraft(comment, prefix, known ?? last, changes)
-              : checkDraft(comment, prefix, last, changes);
+              : checkDraft(comment, prefix, { known: known ?? null, last, now: changes, turned });
           placeComments?.((comment) => (made.current.has(comment.path) ? place(comment) : comment));
         }
         uncertain.current = working.current;

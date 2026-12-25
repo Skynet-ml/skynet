@@ -159,6 +159,7 @@ async def _drive(
     stored: bool = True,
     follow_up: FollowedPull | None = None,
     calls: Iterable[tuple[str, dict[str, Any]]] = (),
+    command_variables: bool = True,
     **options: Any,
 ) -> _ScriptedLM:
     """Run one turn that only replies.
@@ -169,6 +170,7 @@ async def _drive(
         stored: False for a turn with no stored chat of its own, as a guest's.
         follow_up: The pull request whose events started the turn.
         calls: The tools that the model calls first.
+        command_variables: Whether the turn's commands get the saved variables.
         **options: Other arguments of the turn.
 
     Returns:
@@ -201,6 +203,7 @@ async def _drive(
         feedback_target=FeedbackTarget(cast(Any, None), "alice", "chat-1", None) if stored else None,
         github_token=lambda: "gh-token",
         follow_up=follow_up,
+        command_variables=command_variables,
         **options,
     )
     assert reply == "I looked. Which test counts?"
@@ -406,6 +409,37 @@ async def test_the_commands_of_a_turn_get_variables_only_when_the_turn_allows_it
     monkeypatch.setattr(generalist_module, "chat_runner", lambda *_args: setup_runner)
     await _drive(monkeypatch, state, calls=[("exec_command", {"cmd": "env"})], command_variables=variables)
     assert plain_runner.variables + setup_runner.variables == [variables]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("variables", [True, False])
+async def test_a_turn_passes_on_whether_its_commands_get_variables(
+    monkeypatch: pytest.MonkeyPatch, variables: bool
+) -> None:
+    """The router decides it, so a lost value would give the variables to a turn that reads another person's text."""
+    given: list[bool] = []
+
+    async def drive(*, command_variables: bool, **_options: Any) -> str:
+        """Keep the value that arrives.
+
+        Args:
+            command_variables: The value.
+            **_options: The other arguments of the turn.
+
+        Returns:
+            The reply.
+        """
+        given.append(command_variables)
+        return "ok"
+
+    monkeypatch.setattr(generalist_module, "_drive_generalist_agent", drive)
+    monkeypatch.setattr(generalist_module, "_build_generalist_lm", object)
+    monkeypatch.setattr(generalist_module, "served_model_from", lambda _lm: None)
+    async for _event in generalist_module.run_generalist_agent(
+        wizard_state=WizardState(), chat_history=[], user_message="go", command_variables=variables
+    ):
+        pass
+    assert given == [variables]
 
 
 @pytest.mark.asyncio
@@ -615,6 +649,7 @@ async def _switch(
         change_environment=lambda raw: {"workspace": raw},
         # A chat with attached files has the shell also with no repository.
         file_tools=command_tools(chat.runner),
+        command_variables=True,
     )
     return events
 

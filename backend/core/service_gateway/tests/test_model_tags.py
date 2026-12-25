@@ -927,6 +927,7 @@ async def _tagged_turn(
         subagent_lm=lambda config: None,
         model_tags=[{"value": "codex-cli/gpt", "label": "GPT"}] if tagged else [],
         custom_instructions=custom_instructions,
+        command_variables=True,
     )
     return seen
 

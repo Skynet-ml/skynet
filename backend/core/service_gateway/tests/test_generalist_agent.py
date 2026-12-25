@@ -1033,6 +1033,7 @@ async def test_screen_turn_prompt_carries_the_complete_rule(
         emit=lambda event: None,
         lm=lm,
         reply_language="English",
+        command_variables=True,
     )
 
     system = _flat(lm.requests[0]["messages"][0]["content"])
@@ -2724,6 +2725,7 @@ async def test_a_screen_chat_gates_its_setup_tools_by_the_trust_mode(monkeypatch
         emit=lambda _event: None,
         lm=lm,
         reply_language="English",
+        command_variables=True,
     )
 
     assert "update_wizard_state" in rules
@@ -2779,6 +2781,7 @@ async def test_a_cli_turn_the_user_cancelled_ends_with_no_error(
         lm=_ScriptedLM([]),
         reply_language="English",
         cli_model="claude-code/sonnet",
+        command_variables=True,
     )
 
     assert reply == ""
@@ -2853,6 +2856,7 @@ async def test_a_cli_turn_offers_the_subagent_tool_and_the_clis_own_subagents_do
         cli_model="claude-code/sonnet",
         subagents=SubagentRouting(catalog, route=route),
         subagent_lm=lambda config: None,
+        command_variables=True,
     )
 
     assert SUBAGENT_TOOL in seen["tools"]
@@ -2920,6 +2924,7 @@ async def test_the_users_instructions_reach_the_chat_and_no_setup_screen(
         reply_language="English",
         cli_model="claude-code/sonnet",
         custom_instructions=text,
+        command_variables=True,
     )
 
     assert len(prompts) == 2
@@ -3017,6 +3022,7 @@ async def test_a_subagent_that_skynet_starts_gets_the_users_instructions_once(
         custom_instructions="Always answer in haiku.",
         subagents=SubagentRouting(catalog, route=route),
         subagent_lm=lambda config: None,
+        command_variables=True,
     )
 
     # The helper id follows the report, so that the agent can continue the subagent.
@@ -3082,6 +3088,7 @@ async def test_a_cli_that_loads_the_users_skills_gets_no_second_listing(
         lm=None,
         reply_language="English",
         cli_model=cli_model,
+        command_variables=True,
     )
 
     assert ("tidy-desk" in seen["parent"]) is listed
@@ -3235,6 +3242,7 @@ async def test_a_wake_turn_declines_at_once_all_that_waits_for_the_user(
             cli_settings=cli_turn_module.CliTurnSettings(wake=True),
             subagents=SubagentRouting(catalog, route=cast(Any, None), hold=cast(Any, None)),
             subagent_lm=lambda config: None,
+            command_variables=True,
         ),
         20,
     )
@@ -3344,6 +3352,7 @@ async def _run_cli_subagent(
         cli_model="claude-code/sonnet",
         subagents=SubagentRouting(catalog, route=route, hold=hold),
         subagent_lm=lambda config: None,
+        command_variables=True,
     )
 
 
@@ -3567,6 +3576,7 @@ async def test_a_cli_slash_command_leaves_the_job_notices_for_the_next_turn(
         lm=_ScriptedLM([]),
         reply_language="English",
         cli_model="claude-code/sonnet",
+        command_variables=True,
     )
 
     assert bool(taken) is takes_notices
@@ -3656,6 +3666,7 @@ async def test_every_agent_path_gets_the_same_skynet_tools(
         cli_model="claude-code/sonnet" if path == "cli" else None,
         byok=path == "byok",
         feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
+        command_variables=True,
     )
 
     assert set(skynet) <= seen["tools"]
@@ -4611,6 +4622,7 @@ async def test_turn_replays_history_natively_and_streams_the_submit(monkeypatch:
         emit=events.append,
         lm=lm,
         reply_language="Hebrew",
+        command_variables=True,
     )
 
     assert reply == "הנה המודלים"
@@ -4708,6 +4720,7 @@ async def test_attached_images_reach_the_model_in_the_new_user_message(monkeypat
         lm=lm,
         reply_language="English",
         images=[png],
+        command_variables=True,
     )
 
     assert reply == "ok"
@@ -4742,6 +4755,7 @@ async def test_turn_that_never_answers_raises_instead_of_an_empty_reply(monkeypa
             emit=lambda event: None,
             lm=lm,
             reply_language="English",
+            command_variables=True,
         )
     assert lm.requests
 
@@ -4782,6 +4796,7 @@ async def test_turn_answers_from_the_docs_tool(monkeypatch: pytest.MonkeyPatch, 
         emit=events.append,
         lm=lm,
         reply_language="English",
+        command_variables=True,
     )
 
     assert reply == "See [Limits](/docs/limits)."
@@ -4827,6 +4842,7 @@ async def test_stored_chat_turn_offers_send_feedback_and_stores_one_report(monke
         lm=lm,
         reply_language="English",
         feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
+        command_variables=True,
     )
 
     assert reply == "I sent your feedback."
@@ -4884,6 +4900,7 @@ async def test_a_mac_chat_on_a_picked_folder_asks_then_runs_a_host_command(
             lm=lm,
             reply_language="English",
             feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
+            command_variables=True,
         )
     )
     for _ in range(500):
@@ -4953,6 +4970,7 @@ async def test_a_mac_chat_with_no_folder_gets_the_folder_tools_and_a_shell_only_
         reply_language="English",
         feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
         file_tools=[_make_fake_tool("exec_command")] if attached else None,
+        command_variables=True,
     )
 
     assert reply == "Pick a folder."
@@ -5014,6 +5032,7 @@ async def test_a_mac_chat_on_a_picked_folder_can_move_to_a_new_folder_by_path(
         reply_language="English",
         feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
         change_environment=lambda raw: {"workspace": raw},
+        command_variables=True,
     )
 
     allowed = set(events[0]["data"]["allowed_tools"])
@@ -5087,6 +5106,7 @@ async def test_use_folder_asks_in_ask_mode_then_records_and_binds_the_folder(
             reply_language="English",
             feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
             change_environment=change,
+            command_variables=True,
         )
     )
     for _ in range(500):
@@ -5212,6 +5232,7 @@ async def _linked_turn(
         lm=_ScriptedLM(script),
         reply_language="English",
         feedback_target=target,
+        command_variables=True,
     )
 
 
@@ -5385,6 +5406,7 @@ async def test_chat_without_a_screen_asks_with_choices(monkeypatch: pytest.Monke
         emit=events.append,
         lm=lm,
         reply_language="English",
+        command_variables=True,
     )
 
     assert reply == "What next?"
@@ -6656,6 +6678,7 @@ async def _artifact_turn(
         lm=lm,
         reply_language="English",
         feedback_target=target,
+        command_variables=True,
     )
     engine.dispose()
     return lm, seen, events

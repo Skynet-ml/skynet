@@ -37,6 +37,8 @@ export interface LineComment {
   quote?: string;
   /** The file changed, and the comment's line is not certain now. */
   changed?: boolean;
+  /** The mark comes from a diff that does not show the line's text, so a better diff can take it back. */
+  unsure?: boolean;
 }
 
 const BLOCK_RE =

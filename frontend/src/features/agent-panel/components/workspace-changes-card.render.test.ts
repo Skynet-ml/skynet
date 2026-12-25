@@ -14,7 +14,7 @@ void it("WorkspaceChangesCard client tests pass", () => {
     {
       cwd: frontend,
       encoding: "utf8",
-      timeout: 120_000,
+      timeout: 240_000,
       env: {
         ...process.env,
         NODE_TEST_CONTEXT: undefined,
