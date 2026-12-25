@@ -99,7 +99,7 @@ export function ImportCard({
         }}
         className="w-full max-w-[30rem] rounded-xl border border-border bg-background p-6 shadow-[var(--shadow-float)]"
       >
-        <h2 id={titleId} className="text-base font-semibold">
+        <h2 id={titleId} className="text-base! font-semibold!">
           {msg("agent.browser.card_title")}
         </h2>
         <p className="mt-1.5 text-sm text-muted-foreground">{msg("agent.browser.card_body")}</p>

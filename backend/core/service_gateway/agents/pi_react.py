@@ -62,6 +62,7 @@ from dspy.adapters.types.tool import ToolCalls
 from dspy.utils.exceptions import format_error_for_lm
 
 from ...billing.model_dispatch import mark_lm_prompt_cache
+from ...storage.artifacts import make_well_formed
 from .agent_program import SUBMIT_TOOL, AgentProgram, AppendOnlyChatAdapter
 from .approval_choices import approval_comments
 from .browser_tools import CONCURRENT_BROWSER_TOOLS
@@ -1323,7 +1324,7 @@ class ReactOnPi:
             logger.warning("Forced submit returned no submit call")
             return
         try:
-            args = json.loads(submit["arguments"] or "{}")
+            args = make_well_formed(json.loads(submit["arguments"] or "{}"))
         except ValueError:
             logger.warning("Forced submit arguments are not JSON")
             return

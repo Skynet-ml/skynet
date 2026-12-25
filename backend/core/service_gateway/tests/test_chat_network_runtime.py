@@ -56,7 +56,7 @@ def start_long(rig: Rig, runner: SandboxCommandRunner) -> int:
         Its session id.
     """
     rig.boxes[-1].hangs = "long-command"
-    text = str(runner.exec_command("true long-command", yield_time_ms=250))
+    text = str(runner.exec_command("true long-command", yield_time_ms=250, variables=True))
     found = re.search(r"session[^0-9]*(\d+)", text)
     assert found, text
     return int(found[1])
@@ -656,7 +656,7 @@ def test_a_background_command_gets_the_secrets_back_after_a_program(tmp_path: Pa
     runner = secret_runner(rig, lambda: (SECRET,))
     run(runner, "true")
     before = rig.boxes[0].network_policy
-    runner.exec_command("sleep 8", yield_time_ms=250)
+    runner.exec_command("sleep 8", yield_time_ms=250, variables=True)
     runner.run_program("a hook", "true", 20)
     assert not cast(NetworkPolicy, rig.boxes[0].network_policy).inject_headers
 

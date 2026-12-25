@@ -8,10 +8,11 @@ import {
   HOST_CLI_PROVIDERS,
 } from "@/features/local-runtime";
 import { formatReset } from "@/features/local-usage";
-import { CheckCircle, Info, Play, Target, Warning, WarningCircle } from "@/shared/ui/icons";
+import { CaretRight, CheckCircle, Info, Play, Target, Warning, WarningCircle } from "@/shared/ui/icons";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
+import { Reveal } from "@/shared/ui/agent/reveal";
 import { Button } from "@/shared/ui/primitives/button";
 import type { AccountLimit, AgentMessage, ProviderNotice } from "@/shared/ui/agent/types";
 
@@ -144,7 +145,11 @@ export function CliTurnParts({
 }) {
   const commentary = commentaryOf(message);
   // A notice with a later call shows before that call; the rest show here.
-  const notices = trailingNotices(message);
+  const trailing = trailingNotices(message);
+  // Several start-up warnings of one CLI (old settings, MCP servers that failed) fold into one row.
+  const foldable = trailing.filter(isPlainWarning);
+  const folded = foldable.length > 1 ? foldable : [];
+  const notices = folded.length ? trailing.filter((n) => !isPlainWarning(n)) : trailing;
   if (!hasCliTurnParts(message)) return null;
   return (
     <div className="flex w-full min-w-0 flex-col gap-2">
@@ -157,6 +162,7 @@ export function CliTurnParts({
           {commentary}
         </p>
       )}
+      {folded.length > 0 && <WarningsRow notices={folded} />}
       {notices.map((n, i) =>
         n.limit ? (
           <AccountLimitRow key={i} limit={n.limit} accounts={accounts} onContinueWith={onContinueWith} />
@@ -278,6 +284,45 @@ function AccountLimitRow({
   );
 }
 
+/** A warning that only informs: no retry, no limit, nothing to act on in the chat. */
+function isPlainWarning(notice: ProviderNotice): boolean {
+  return (
+    notice.level === "warning" && !notice.limit && (notice.kind === "other" || notice.kind === "deprecation")
+  );
+}
+
+/** Several plain warnings as one closed row; a click shows each one. */
+function WarningsRow({ notices }: { notices: readonly ProviderNotice[] }) {
+  const [open, setOpen] = React.useState(false);
+  return (
+    <div className="min-w-0">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        className="flex max-w-full cursor-pointer items-center gap-2 rounded-sm text-[0.8125rem] font-medium text-amber-700 outline-none focus-visible:ring-2 focus-visible:ring-ring dark:text-amber-300"
+      >
+        <Warning className="size-3.5 shrink-0" aria-hidden="true" />
+        <span>{formatMsg("agent.cli.notice_warnings", { count: notices.length })}</span>
+        <CaretRight
+          className={cn(
+            "size-3 shrink-0 transition-transform duration-150",
+            open ? "rotate-90" : "rtl:-scale-x-100",
+          )}
+          aria-hidden="true"
+        />
+      </button>
+      <Reveal open={open}>
+        <div className="flex min-w-0 flex-col gap-2 pt-2">
+          {notices.map((n, i) => (
+            <NoticeRow key={i} notice={n} />
+          ))}
+        </div>
+      </Reveal>
+    </div>
+  );
+}
+
 const NOTICE_ICON = { info: Info, warning: Warning, error: WarningCircle } as const;
 
 /**
@@ -303,7 +348,7 @@ export function NoticeRow({ notice, recovered = false }: { notice: ProviderNotic
       )}
     >
       <Icon className="mt-[0.2rem] size-3.5 shrink-0" aria-hidden="true" />
-      <span className="min-w-0">
+      <span className="min-w-0 [overflow-wrap:anywhere]">
         {recovered && <span className="me-1.5 font-medium">{msg("agent.cli.notice_recovered")}</span>}
         <span dir="auto" className={cn(notice.level !== "info" && !recovered && "font-medium")}>
           {notice.kind === "code" ? msg("agent.code_run.unavailable") : notice.message}

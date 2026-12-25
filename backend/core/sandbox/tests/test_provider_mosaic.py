@@ -95,6 +95,7 @@ class BoxState:
     params: dict[str, Any]
     state: str = "running"
     files: dict[str, str] = field(default_factory=dict)
+    writers: dict[str, str | None] = field(default_factory=dict)
     dirs: set[str] = field(default_factory=lambda: {"/", "/tmp"})
 
 
@@ -350,13 +351,14 @@ class FakeAsyncSandbox:
         CLOUD.users.append(user)
         return FakeProcess(f"proc-{next(CLOUD.ids)}", CLOUD.run(self._box, command))
 
-    async def _write(self, path: str, content: str, *, create_parents: bool = False) -> None:
+    async def _write(self, path: str, content: str, *, create_parents: bool = False, user: str | None = None) -> None:
         """Write a file whose parent directory exists.
 
         Args:
             path: The absolute path.
             content: The text.
             create_parents: Must be true; the provider always sets it.
+            user: The writer; ``None`` is the box user.
 
         Raises:
             FakeMosaicError: The parent directory does not exist.
@@ -365,6 +367,7 @@ class FakeAsyncSandbox:
         if str(PurePosixPath(path).parent) not in self._box.dirs:
             raise FakeMosaicError("no parent directory", status=400)
         self._box.files[path] = content
+        self._box.writers[path] = user
 
     async def _read_bytes(self, path: str) -> bytes:
         """Return the file bytes.
@@ -723,6 +726,19 @@ async def test_upload_makes_the_parent_directories_once(fake_sdk: FakeCloud) -> 
         assert await env.download_file("/w/b/y.txt") == "y"
         assert await env.download_file("/top.txt") == "t"
     assert sum(call.startswith("exec:") and "mkdir" in call for call in fake_sdk.calls) == 1
+
+
+async def test_only_a_root_mailbox_file_is_written_as_root(fake_sdk: FakeCloud) -> None:
+    """Write into the root model mailbox as root, so the box user cannot change a file that root runs.
+
+    Args:
+        fake_sdk: The fake Mosaic account.
+    """
+    mailbox, plain = "/tmp/.app-root-model-1/proxy.py", "/tmp/.app-root-model-1/../a.txt"
+    async with MosaicEnvironment(_spec()) as env:
+        await env.upload_files({mailbox: "x", plain: "y"})
+        box = next(iter(fake_sdk.boxes.values()))
+        assert box.writers == {mailbox: "root", plain: None}
 
 
 async def test_a_read_error_other_than_not_found_is_raised(monkeypatch: pytest.MonkeyPatch) -> None:

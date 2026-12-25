@@ -20,7 +20,9 @@ type, which the viewer draws, and every other file is stored as opaque bytes.
 from __future__ import annotations
 
 import io
+import logging
 import re
+import struct
 import unicodedata
 import zipfile
 from dataclasses import dataclass
@@ -33,9 +35,12 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import delete, insert, literal, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, defer
 
 from ...config import settings
+from ...local.chat_providers.base import MAX_TOOL_IMAGE_BYTES, ToolImage
+from ...service_gateway.agents.tool_images import image_size
 from ...storage.models import AgentConversationModel, ChatMediaModel
 from ...storage.usage import sweep_unsent_chat_media
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -43,6 +48,8 @@ from ..chat_access import may_continue
 from ..errors import DomainError
 from ..rate_limit import RateLimiter, shared_redis_client
 from ._helpers import enforce_storage_quota
+
+logger = logging.getLogger(__name__)
 
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 
@@ -329,6 +336,75 @@ def _editable_chat_media(engine: Any, username: str, media_id: str) -> ChatMedia
             return None
         session.expunge(row)
         return row
+
+
+def store_tool_image(job_store, username: str, conversation_id: str | None, image: ToolImage) -> dict[str, Any]:
+    """Store an image that a tool made or returned with the chat's other files.
+
+    The limit is the one for tools, not the smaller one for images that a model reads.
+
+    Args:
+        job_store: The job store that holds the engine and the quota.
+        username: The owner of the file.
+        conversation_id: The chat, or ``None`` for a chat that is not stored; its image is swept as an unsent one.
+        image: The image.
+
+    Returns:
+        ``id``, ``name``, ``kind`` and the size of the stored file; or ``kind`` and ``problem``, which is
+        ``too_large``, ``unreadable``, ``storage_full`` or ``not_saved``.
+    """
+    if image.problem or len(image.data) > MAX_TOOL_IMAGE_BYTES:
+        return {"kind": "image", "problem": image.problem or "too_large"}
+    sniffed = sniff_media(image.data[:_SNIFF_BYTES])
+    if sniffed is None or sniffed.kind != "image":
+        return {"kind": "image", "problem": "unreadable"}
+    media_id = str(uuid4())
+    name = f"image.{sniffed.mime_type.removeprefix('image/').replace('jpeg', 'jpg')}"
+    try:
+        enforce_storage_quota(job_store, username, len(image.data))
+        with Session(job_store.engine) as session:
+            session.add(
+                ChatMediaModel(
+                    id=media_id,
+                    username=username,
+                    conversation_id=conversation_id,
+                    filename=name,
+                    kind="image",
+                    mime_type=sniffed.mime_type,
+                    byte_size=len(image.data),
+                    data=image.data,
+                    created_at=datetime.now(UTC),
+                )
+            )
+            session.commit()
+    except DomainError:
+        return {"kind": "image", "problem": "storage_full"}
+    except SQLAlchemyError:
+        logger.exception("Failed to store an image of a tool")
+        return {"kind": "image", "problem": "not_saved"}
+    try:
+        size = image_size(image.data)
+    except struct.error:
+        size = None
+    entry = {"id": media_id, "name": name, "kind": "image"}
+    return entry | ({"width": size[0], "height": size[1]} if size else {})
+
+
+def tool_media_ids(tool_calls: Any) -> list[str]:
+    """Return the ids of the images that a turn's tool calls name.
+
+    Args:
+        tool_calls: The stored calls of the turn.
+
+    Returns:
+        The ids.
+    """
+    return [
+        item["id"]
+        for call in (tool_calls if isinstance(tool_calls, list) else [])
+        for item in ((call.get("payload") or {}).get("media") or [])
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
+    ]
 
 
 def load_owned_media(engine: Any, username: str, media_ids: list[str], *, sweep: bool = True) -> list[ChatMediaModel]:

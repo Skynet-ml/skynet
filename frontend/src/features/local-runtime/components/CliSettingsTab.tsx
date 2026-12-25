@@ -1,0 +1,339 @@
+"use client";
+
+/* Settings → CLI providers on the Mac app: everything about one CLI, picked at the top. */
+
+import * as React from "react";
+import { toast } from "react-toastify";
+import {
+  loadLoginFolders,
+  loadUpdates,
+  readSetups,
+  readUpdates,
+  subscribeSetups,
+  subscribeUpdates,
+  useCliSignOut,
+  useCliUpdate,
+} from "@/features/local-usage";
+import { useSettingsModal } from "@/features/settings";
+import { msg } from "@/shared/lib/messages";
+import { userErrorMessage } from "@/shared/lib/user-error";
+import { Disclosure } from "@/shared/ui/disclosure";
+import { SignIn, SignOut, Trash } from "@/shared/ui/icons";
+import { InlineErrorRow } from "@/shared/ui/inline-error-row";
+import { Button } from "@/shared/ui/primitives/button";
+import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { useCliSettings } from "../hooks/use-cli-settings";
+import { useHostCliProviders } from "../hooks/use-host-cli-providers";
+import {
+  PROVIDERS_CHANGED_EVENT,
+  PROVIDER_STATE_LABELS,
+  groupProviders,
+  providerName,
+  providerState,
+  type HostCliProvider,
+} from "../lib/add-provider";
+import { CliAccountsSection } from "./CliAccounts";
+import { CliPicker } from "./CliPicker";
+import { FieldRow, SettingsLoadError, SharedRows, SignInFields } from "./CliSettingsFields";
+import {
+  AddProviderDialog,
+  announceChange,
+  DocsLink,
+  Mark,
+  ProviderSignIn,
+  TERMINAL_CLIS,
+} from "./ProviderSetup";
+
+type Setups = ReturnType<typeof readSetups>;
+type ProviderList = ReturnType<typeof useHostCliProviders>;
+
+/** The rarely used fields, which show under Advanced with the program path and the variables. */
+const ADVANCED = new Set(["configFolder", "launchFlags"]);
+
+// The picked CLI outlives the tab, so a visit to another tab keeps it.
+let lastPicked: string | null = null;
+
+/** What stops the CLI from use, for its item in the dropdown. */
+function stateText(provider: HostCliProvider, setups: Setups): string | undefined {
+  const state = providerState(provider);
+  if (state !== "ready") return msg(PROVIDER_STATE_LABELS[state]);
+  const cli = TERMINAL_CLIS[provider.id];
+  return cli && setups[cli].folder === "signed_out"
+    ? msg("local_providers.wizard.step.sign_in")
+    : undefined;
+}
+
+export function CliSettingsTab() {
+  const { targetFocus, clearFocus } = useSettingsModal();
+  const [picked, setPicked] = React.useState(targetFocus ?? lastPicked);
+  React.useEffect(() => {
+    if (!targetFocus) return;
+    setPicked(targetFocus);
+    clearFocus();
+  }, [targetFocus, clearFocus]);
+  const list = useHostCliProviders();
+  const { providers, error, reload } = list;
+  const setups = React.useSyncExternalStore(subscribeSetups, readSetups, readSetups);
+  const [adding, setAdding] = React.useState(false);
+  // The agent that the Add dialog added, until the list with it loads.
+  const [added, setAdded] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    void loadLoginFolders();
+    void loadUpdates();
+    window.addEventListener(PROVIDERS_CHANGED_EVENT, reload);
+    return () => window.removeEventListener(PROVIDERS_CHANGED_EVENT, reload);
+  }, [reload]);
+  const known = Object.values(TERMINAL_CLIS).every((cli) => setups[cli].folder !== null);
+  const rows = React.useMemo(() => {
+    if (!providers) return null;
+    const { firstClass, found, available } = groupProviders(providers);
+    return [...firstClass, ...found, ...available];
+  }, [providers]);
+  React.useEffect(() => {
+    if (!added || !rows?.some((row) => row.id === added)) return;
+    setAdded(null);
+    setPicked(added);
+  }, [rows, added]);
+  // The first signed-in CLI is only the start: a sign-in or sign-out must not change what shows.
+  const start = known
+    ? (rows?.find((row) => {
+        const cli = TERMINAL_CLIS[row.id];
+        return cli !== undefined && setups[cli].folder === "signed_in";
+      }) ?? rows?.[0])
+    : undefined;
+  React.useEffect(() => {
+    if (!picked && start) setPicked(start.id);
+    if (picked) lastPicked = picked;
+  }, [picked, start]);
+  const provider = rows?.find((row) => row.id === picked) ?? start;
+
+  return (
+    <div className="flex flex-col gap-4" data-setup="cli-subscriptions">
+      {error && !rows && (
+        <InlineErrorRow
+          message={msg("local_providers.load_failed")}
+          action={
+            <Button variant="ghost" size="xs" onClick={reload}>
+              {msg("local_providers.retry")}
+            </Button>
+          }
+        />
+      )}
+      {!error && !(rows && provider) && (
+        <RowsSkeleton rows={3} rowClassName="py-3" icon={16} end={64} />
+      )}
+      {rows && provider && (
+        <CliDetails
+          key={provider.id}
+          provider={provider}
+          setups={setups}
+          list={list}
+          onRemoved={() => setPicked(null)}
+          picker={
+            <CliPicker
+              value={provider.id}
+              options={rows.map((row) => ({
+                id: row.id,
+                name: providerName(row),
+                logo: <Mark provider={row} size={20} />,
+                state: stateText(row, setups),
+              }))}
+              onChange={setPicked}
+              onAdd={() => setAdding(true)}
+            />
+          }
+        />
+      )}
+      <AddProviderDialog open={adding} onOpenChange={setAdding} onAdded={setAdded} />
+    </div>
+  );
+}
+
+/** An icon action whose tooltip and accessible name say what it does. */
+function IconAction({
+  icon: Icon,
+  label,
+  disabled,
+  onClick,
+}: {
+  icon: typeof SignOut;
+  label: string;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <TooltipButton tooltip={label} side="top">
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        className="text-muted-foreground hover:text-foreground"
+        aria-label={label}
+        disabled={disabled}
+        onClick={onClick}
+      >
+        <Icon className="size-4 group-hover/btn:scale-110" aria-hidden />
+      </Button>
+    </TooltipButton>
+  );
+}
+
+function CliDetails({
+  provider,
+  setups,
+  list,
+  picker,
+  onRemoved,
+}: {
+  provider: HostCliProvider;
+  setups: Setups;
+  list: ProviderList;
+  picker: React.ReactNode;
+  onRemoved: () => void;
+}) {
+  const name = providerName(provider);
+  const cli = TERMINAL_CLIS[provider.id] ?? null;
+  const missing = providerState(provider) === "install";
+  const signedIn = cli !== null && setups[cli].folder === "signed_in";
+  // Skynet cannot read the sign-in of the other CLIs, so their sign-in opens on a click, or after an install.
+  const [signingIn, setSigningIn] = React.useState(missing);
+  const [busy, setBusy] = React.useState(false);
+  const row = React.useRef<HTMLDivElement>(null);
+  const update = useCliUpdate(provider.id, name, row);
+  const updates = React.useSyncExternalStore(subscribeUpdates, readUpdates, readUpdates);
+  const version = updates.updates.find((each) => each.id === provider.id)?.current;
+  const signOut = useCliSignOut(cli);
+
+  const change = async (request: () => Promise<void>) => {
+    setBusy(true);
+    try {
+      await request();
+      announceChange();
+    } catch (error) {
+      toast.error(userErrorMessage(error, msg("local_providers.wizard.save_failed")));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // A sign-in or an install that runs shows its own state, also while the check of the CLI runs again.
+  const unchecked = cli !== null && !missing && setups[cli].step === "idle" ? setups[cli].folder : undefined;
+  let signIn: React.ReactNode = null;
+  if (cli && unchecked === null) {
+    signIn = <RowsSkeleton rows={1} rowClassName="py-3" icon={16} end={64} />;
+  } else if (cli && unchecked === "error") {
+    signIn = (
+      <InlineErrorRow
+        message={msg("localUsage.setup.error.check", { cli: name })}
+        action={
+          <Button variant="ghost" size="xs" onClick={() => void loadLoginFolders(true, [cli])}>
+            {msg("local_providers.retry")}
+          </Button>
+        }
+      />
+    );
+  } else if (missing || (cli ? !signedIn : signingIn)) {
+    signIn = <ProviderSignIn id={provider.id} onReady={() => setSigningIn(false)} />;
+  } else if (provider.id === "antigravity") {
+    signIn = <SignInFields provider={provider} />;
+  }
+
+  return (
+    <>
+      <div className="flex flex-col gap-2">
+        <div ref={row}>{picker}</div>
+        <div className="flex min-h-8 items-center gap-1">
+          {version && (
+            <span className="min-w-0 truncate text-xs text-muted-foreground">
+              {msg("localUsage.cliVersion")} <bdi className="tabular-nums">{version}</bdi>
+            </span>
+          )}
+          <div className="ms-auto flex shrink-0 items-center gap-1">
+            {provider.install_url && <DocsLink href={provider.install_url} name={name} />}
+            {update.button}
+            {!cli && !missing && !signingIn && (
+              <IconAction
+                icon={SignIn}
+                label={msg("local_providers.wizard.step.sign_in")}
+                onClick={() => setSigningIn(true)}
+              />
+            )}
+            {signedIn && (
+              <IconAction
+                icon={SignOut}
+                label={msg("localUsage.signOut")}
+                disabled={signOut.pending}
+                onClick={() => void signOut.signOut()}
+              />
+            )}
+            {provider.kind === "acp" && (
+              <IconAction
+                icon={Trash}
+                label={msg("local_providers.remove_named", { name })}
+                disabled={busy}
+                onClick={() =>
+                  void change(async () => {
+                    await list.remove(provider.id);
+                    onRemoved();
+                  })
+                }
+              />
+            )}
+          </div>
+        </div>
+        {update.note}
+        <p aria-live="polite" className="text-xs text-muted-foreground empty:hidden">
+          {signOut.failure}
+        </p>
+      </div>
+      {signIn && (
+        <div className="animate-in fade-in duration-150 motion-reduce:animate-none">{signIn}</div>
+      )}
+      <CliAccountsSection providerId={provider.id} />
+      <CliSettingsRows provider={provider} />
+    </>
+  );
+}
+
+/** The CLI's own settings, with the rarely used ones under Advanced. */
+function CliSettingsRows({ provider }: { provider: HostCliProvider }) {
+  const id = React.useId();
+  const { settings, failed, reload, save } = useCliSettings(provider.id);
+  const [open, setOpen] = React.useState(false);
+  // An agent names its own sign-in methods, and the Sign-in method dropdown shows them.
+  const fields = settings?.fields.filter((field) => field.group === "settings") ?? [];
+  const main = fields.filter((field) => !ADVANCED.has(field.key));
+  return (
+    <>
+      {main.length > 0 && (
+        <div className="flex flex-col">
+          {main.map((field) => (
+            <FieldRow key={field.key} field={field} save={save} />
+          ))}
+        </div>
+      )}
+      {failed && !settings && <SettingsLoadError onRetry={reload} />}
+      {!failed && !settings && <RowsSkeleton rows={1} rowClassName="py-3" icon={16} end={64} />}
+      {settings && (
+        // Wider by the focus ring, which the closed state's clipping would cut; the rows still line up.
+        <div className="-mx-1 [&>div>button]:mx-1">
+          <Disclosure
+            id={id}
+            label={msg("cli_settings.advanced")}
+            open={open}
+            onOpenChange={setOpen}
+          >
+            <div className="flex flex-col px-1 pb-1">
+              <SharedRows settings={settings} save={save} />
+              {fields
+                .filter((field) => ADVANCED.has(field.key))
+                .map((field) => (
+                  <FieldRow key={field.key} field={field} save={save} />
+                ))}
+            </div>
+          </Disclosure>
+        </div>
+      )}
+    </>
+  );
+}

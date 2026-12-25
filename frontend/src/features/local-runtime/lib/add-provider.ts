@@ -21,7 +21,7 @@ export interface HostCliProvider {
   binary: string | null;
   /** Whether the CLI is on this Mac (an agent: whether Skynet installed it). */
   installed: boolean;
-  /** Whether the composer lists it. */
+  /** Whether the composer lists it: false only for an agent the user removed. */
   enabled: boolean;
   /** Whether the user saved a choice for it. */
   added: boolean;
@@ -31,6 +31,8 @@ export interface HostCliProvider {
   install_command: string | null;
   install_url: string | null;
   description: string | null;
+  /** Whether it sells its own plan or model use; the setup screens leave out the others. */
+  own_plan: boolean;
 }
 
 /** One row of `GET /local/host-cli/providers/registry`. */
@@ -88,25 +90,23 @@ export function resolveWizardNavigation(
 /** The CLIs T3 always shows first, in its order: Claude, Codex, Antigravity. */
 export const FIRST_CLASS_PROVIDERS = ["claude-code", "codex-cli", "antigravity"] as const;
 
-export type ProviderState = "install" | "disabled" | "ready";
+export type ProviderState = "install" | "ready";
 
 /**
  * A provider's setup state, as T3's getOnboardingProviderState reads it:
- * a missing CLI needs an install, one the user turned off is off, and the
- * rest are ready. Skynet reads no sign-in state, so there is no signIn state.
+ * a missing CLI needs an install, and the rest are ready. Skynet reads no
+ * sign-in state, so there is no signIn state.
  */
 export function providerState(provider: HostCliProvider): ProviderState {
-  if (!provider.installed && provider.kind === "cli") return "install";
-  return provider.enabled ? "ready" : "disabled";
+  return !provider.installed && provider.kind === "cli" ? "install" : "ready";
 }
 
 export const PROVIDER_STATE_LABELS: Record<ProviderState, MessageKey> = {
   install: "local_providers.state.install",
-  disabled: "local_providers.state.disabled",
   ready: "local_providers.state.ready",
 };
 
-const STATE_ORDER: Record<ProviderState, number> = { ready: 0, disabled: 1, install: 2 };
+const STATE_ORDER: Record<ProviderState, number> = { ready: 0, install: 1 };
 
 /** The name the list shows: the user's label, else the provider's own name. */
 export function providerName(provider: HostCliProvider): string {
@@ -126,7 +126,10 @@ export function groupProviders(providers: readonly HostCliProvider[]): {
 } {
   const firstClass = FIRST_CLASS_PROVIDERS.flatMap((id) => providers.filter((p) => p.id === id));
   const rest = providers.filter(
-    (p) => !(FIRST_CLASS_PROVIDERS as readonly string[]).includes(p.id),
+    // An agent the user added stays, so the user can still remove it.
+    (p) =>
+      !(FIRST_CLASS_PROVIDERS as readonly string[]).includes(p.id) &&
+      (p.own_plan || p.kind === "acp"),
   );
   // The backend lists a registry agent only when the user added it or Skynet
   // installed it in some version, so every one it returns counts as found.
@@ -142,7 +145,14 @@ export function groupProviders(providers: readonly HostCliProvider[]): {
 }
 
 /** The CLIs the Provider step lists, in this order. Every other provider is found by search. */
-export const TOP_PROVIDERS = ["claude-code", "codex-cli", "antigravity", "muse", "pi", "opencode"] as const;
+export const TOP_PROVIDERS = [
+  "claude-code",
+  "codex-cli",
+  "antigravity",
+  "muse",
+  "opencode",
+  "copilot",
+] as const;
 
 /** The CLIs the Provider step offers: the top CLIs that the backend lists, in their order. */
 export function providerOptions(providers: readonly HostCliProvider[]): HostCliProvider[] {
@@ -162,6 +172,7 @@ export function searchOnlyProviders(
     .filter(
       (p) =>
         p.kind === "cli" &&
+        p.own_plan &&
         !(TOP_PROVIDERS as readonly string[]).includes(p.id) &&
         (!needle || p.name.toLowerCase().includes(needle) || p.id.includes(needle)),
     )
@@ -189,5 +200,7 @@ export function agentProvider(agent: RegistryAgent): HostCliProvider {
     install_command: null,
     install_url: agent.install_url,
     description: agent.description,
+    // The registry search returns only agents with their own plan.
+    own_plan: true,
   };
 }

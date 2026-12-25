@@ -1023,12 +1023,12 @@ async def test_the_tools_that_the_model_gets_run_the_programs(tmp_path: Path, mo
     chat, programs = _open(tmp_path, monkeypatch, files, hooks=True, mcp_servers=True)
     tools = {
         t.name: cast(Any, t.func)
-        for t in [*command_tools(chat.runner, programs.around_command), *repository_mcp_tools(programs)]
+        for t in [*command_tools(chat.runner, programs.around_command, variables=True), *repository_mcp_tools(programs)]
     }
     assert "stopped this call" in await tools["exec_command"](cmd="echo hi")
     assert "good" in await tools["repository_mcp_tools"]()
     assert 'echo {"n": 1}' in await tools["repository_mcp_call"](server="good", tool="echo", arguments={"n": 1})
-    plain = {t.name: cast(Any, t.func) for t in command_tools(chat.runner)}
+    plain = {t.name: cast(Any, t.func) for t in command_tools(chat.runner, variables=True)}
     assert "hi" in await asyncio.wait_for(plain["exec_command"](cmd="echo hi"), 60)
 
 

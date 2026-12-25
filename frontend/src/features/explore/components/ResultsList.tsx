@@ -91,7 +91,7 @@ function ResultRow({
       }`}
     >
       <div className="flex items-baseline justify-between gap-4">
-        <h3 className="min-w-0 flex-1 text-start text-[15.5px] font-medium leading-snug tracking-tight text-foreground/90 transition-colors group-hover:text-foreground">
+        <h3 className="min-w-0 flex-1 text-start text-[15.5px]! font-medium! leading-snug! tracking-tight text-foreground/90 transition-colors group-hover:text-foreground">
           <Highlighted text={title} tokens={tokens} />
         </h3>
       </div>
