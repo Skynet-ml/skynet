@@ -229,11 +229,11 @@ void test("leaves a remote image that the link check rejects out of the viewer",
     "![a](data:image/png;base64,iVBORw0KGgo=) ![b](https://a.b/i.png)",
     () => false,
   );
-  const zoom = container.querySelector<HTMLButtonElement>('button[aria-label^="Zoom"]');
+  const zoom = container.querySelector<HTMLButtonElement>('button[aria-label="Open a"]');
   assert.ok(zoom, container.innerHTML);
   await React.act(async () => zoom.click());
   assert.ok(document.querySelector('[role="dialog"]'), document.body.innerHTML);
-  assert.ok(button(document, "Next image") === null, "the viewer offers the rejected image");
+  assert.ok(button(document, "Next") === null, "the viewer offers the rejected image");
   await unmount();
 });
 

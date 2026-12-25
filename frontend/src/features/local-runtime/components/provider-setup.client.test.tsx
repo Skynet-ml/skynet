@@ -299,8 +299,14 @@ void test("the arrow keys move the provider choice and its one Tab stop", async 
     ),
   );
   const radios = () => [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+  // The logo tile has a <title> of its own, which a screen reader does not read.
+  const name = (r: HTMLElement) => {
+    const copy = r.cloneNode(true) as HTMLElement;
+    for (const hidden of copy.querySelectorAll('[aria-hidden="true"]')) hidden.remove();
+    return copy.textContent;
+  };
   const state = () =>
-    radios().map((r) => `${r.textContent}:${r.getAttribute("aria-checked")}:${r.tabIndex}`);
+    radios().map((r) => `${name(r)}:${r.getAttribute("aria-checked")}:${r.tabIndex}`);
   const press = async (key: string) => {
     await act(async () => {
       document.activeElement!.dispatchEvent(

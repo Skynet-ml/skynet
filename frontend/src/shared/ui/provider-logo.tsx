@@ -112,7 +112,8 @@ export function ProviderLogo({ slug, size = 28 }: { slug: string; size?: number 
 
   if (bundled) {
     return (
-      <span dir="ltr" className="inline-flex shrink-0">
+      // The name stands beside the tile, so a screen reader must not read it twice.
+      <span dir="ltr" aria-hidden="true" className="inline-flex shrink-0">
         {asTile(bundled, size)}
       </span>
     );
