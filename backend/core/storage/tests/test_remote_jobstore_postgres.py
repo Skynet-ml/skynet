@@ -1028,3 +1028,40 @@ def test_progress_with_text_that_postgres_refuses_is_stored(
     [stored] = store.get_progress_events(running_job)
     assert stored["metrics"]["feedback"] == _CLEAN_TEXT
     assert store.get_job(running_job)["latest_metrics"]["feedback"] == _CLEAN_TEXT
+
+
+@pytest.mark.parametrize(
+    ("payload", "username"),
+    [
+        ({"username": "alice", "dataset": [1]}, "alice"),
+        ({"username": ' \u05d0lice "q" '}, ' \u05d0lice "q" '),
+        ({"username": ""}, ""),
+        ({"username": None}, None),
+        ({"username": 7}, 7),
+        ({}, None),
+        (["username"], None),
+        ("username", None),
+        (None, None),
+    ],
+)
+def test_payload_username_comes_without_the_payload(store: RemoteDBJobStore, payload: Any, username: Any) -> None:
+    """PostgreSQL returns the exact owner value of the payload, and the payload stays in the database.
+
+    Args:
+        store: Live PostgreSQL job store.
+        payload: The stored payload.
+        username: The value a full read finds under ``username``.
+    """
+    identifier = f"narrow-{uuid.uuid4().hex[:20]}"
+    store.create_job(identifier)
+    try:
+        store.update_job(identifier, payload=payload, result={"large": "x"})
+
+        job, found = store.get_job_and_payload_username(identifier)
+        assert (found, job["payload"], job["result"]) == (username, None, {"large": "x"})
+        job, found = store.get_job_and_payload_username(identifier, include_result=False)
+        assert (found, job["payload"], job["result"]) == (username, None, None)
+    finally:
+        store.delete_job(identifier)
+    with pytest.raises(KeyError):
+        store.get_job_and_payload_username(identifier)

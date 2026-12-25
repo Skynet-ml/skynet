@@ -404,6 +404,24 @@ def load_job_with_role(
             job_data = get_job_no_payload(job_store, optimization_id)
     except KeyError:
         raise DomainError("optimization.not_found", status=404, optimization_id=optimization_id) from None
+    return job_data, _effective_role(job_store, optimization_id, user, job_data)
+
+
+def _effective_role(job_store, optimization_id: str, user: AuthenticatedUser, job_data: dict[str, Any]) -> ShareRole:
+    """Resolve the caller's effective role on a job row that is already loaded.
+
+    Args:
+        job_store: Job-store whose engine backs the grant table.
+        optimization_id: Optimization the row belongs to.
+        user: Authenticated caller.
+        job_data: The job row.
+
+    Returns:
+        :attr:`ShareRole.owner` for the creator/admin or the member grant's tier.
+
+    Raises:
+        DomainError: 404 when the caller has no access.
+    """
     overview = parse_overview(job_data)
     optimization_type = (
         overview.get(PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE)
@@ -413,14 +431,14 @@ def load_job_with_role(
     if optimization_type not in _USER_FACING_OPTIMIZATION_TYPES:
         raise DomainError("optimization.not_found", status=404, optimization_id=optimization_id)
     if is_admin(user):
-        return job_data, ShareRole.owner
+        return ShareRole.owner
     owner = job_owner(job_data)
     username = user.username.strip().lower()
     if owner is not None and owner == username:
-        return job_data, ShareRole.owner
+        return ShareRole.owner
     role = _grant_role(job_store, optimization_id, username)
     if role is not None:
-        return job_data, role
+        return role
     raise DomainError("optimization.not_found", status=404, optimization_id=optimization_id)
 
 
@@ -447,6 +465,38 @@ def load_job_for_user(
         DomainError: 404 when the id is unknown or the caller has no access.
     """
     job_data, _role = load_job_with_role(job_store, optimization_id, user)
+    return job_data
+
+
+def load_job_without_payload(
+    job_store, optimization_id: str, user: AuthenticatedUser, *, include_result: bool = True
+) -> dict[str, Any]:
+    """Load a job row like :func:`load_job_for_user`, but leave the payload in the database.
+
+    The access decision is the same for every row: the payload's ``username``
+    comes along on its own, so :func:`job_owner` sees the values it always saw.
+
+    Args:
+        job_store: Job-store the row is read from; one without the narrow read
+            falls back to the full row.
+        optimization_id: Optimization id to load.
+        user: Authenticated caller.
+        include_result: When ``False``, the result stays in the database too.
+
+    Returns:
+        The raw job-row mapping, with ``payload`` as ``None`` after a narrow read.
+
+    Raises:
+        DomainError: 404 when the id is unknown or the caller has no access.
+    """
+    read = getattr(job_store, "get_job_and_payload_username", None)
+    if not callable(read):
+        return load_job_for_user(job_store, optimization_id, user)
+    try:
+        job_data, payload_username = read(optimization_id, include_result=include_result)
+    except KeyError:
+        raise DomainError("optimization.not_found", status=404, optimization_id=optimization_id) from None
+    _effective_role(job_store, optimization_id, user, {**job_data, "payload": {"username": payload_username}})
     return job_data
 
 

@@ -14,14 +14,24 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import event
+from sqlalchemy import event, null
+from sqlalchemy.orm import Session
 
 from ...config import settings
 from ...constants import OPTIMIZATION_TYPE_BLACKBOX, WORKER_RESTART_CAUSE
+from ...storage.models import JobModel, OptimizationShareGrantModel
 from ...storage.tests import test_remote_jobstore
 from ...storage.tests.test_remote_jobstore import SQLiteJobStore, _fund_checkpoint, _fund_without_checkpoint
 from ..auth import AuthenticatedUser
-from ..routers._helpers import is_pausable, is_resumable, pausable_id_flags, resumable_id_flags
+from ..errors import DomainError
+from ..routers._helpers import (
+    is_pausable,
+    is_resumable,
+    load_job_for_user,
+    load_job_without_payload,
+    pausable_id_flags,
+    resumable_id_flags,
+)
 from ..routers.optimizations import create_optimizations_router
 from ..routers.optimizations_meta import create_optimizations_meta_router
 from .conftest import bypass_auth
@@ -634,37 +644,100 @@ def test_the_summary_keeps_resumable_without_the_payload(
     _fund_checkpoint(store, "run", monkeypatch)
     store.update_job("run", status="failed")
     assert is_resumable(store, dict(store.get_job("run"))) is resumable
-    include_payload: list[bool] = []
-    get_job = store.get_job
-    monkeypatch.setattr(
-        store,
-        "get_job",
-        lambda oid, **kwargs: include_payload.append(kwargs.get("include_payload", True)) or get_job(oid, **kwargs),
-    )
+    statements: list[str] = []
+    event.listen(store.engine, "before_cursor_execute", lambda _c, _cur, sql, *_: statements.append(sql))
 
     response = _reader(store, "resume-owner").get("/optimizations/run/summary")
 
     assert response.status_code == 200, response.text
     assert response.json()["resumable"] is resumable
-    # The first read is the route's own; the checkpoint check may read the full row later.
-    assert include_payload[0] is False
+    # The first read is the route's own; the checkpoint check may read the payload later.
+    first = next(sql for sql in statements if "FROM jobs" in sql)
+    assert "jobs.payload AS jobs_payload" not in first
 
 
-@pytest.mark.parametrize("route", ["summary", "logs"])
-def test_the_summary_and_logs_never_select_the_payload(route: str) -> None:
-    """Both routes leave the payload in the database, and a stranger still gets 404.
+@pytest.mark.parametrize("route", ["summary", "logs", "agent-runs/1"])
+def test_the_narrow_routes_never_select_the_payload(monkeypatch: pytest.MonkeyPatch, route: str) -> None:
+    """The routes leave the payload in the database, and a stranger still gets 404.
 
     Args:
+        monkeypatch: Fixture that gives the store one agent run.
         route: The route under test.
     """
     store = SQLiteJobStore()
     store.create_job("run", username="alice")
     store.set_payload_overview("run", {"optimization_type": OPTIMIZATION_TYPE_BLACKBOX, "username": "alice"})
     store.update_job("run", status="success", payload={**_REPO_PAYLOAD, "username": "alice"})
+    agent_run = {"run_id": 1, "phase": "proposer", "status": "running", "transcript": "text"}
+    monkeypatch.setattr(store, "get_agent_run", lambda _oid, _run: agent_run)
     statements: list[str] = []
     event.listen(store.engine, "before_cursor_execute", lambda _c, _cur, sql, *_: statements.append(sql))
 
     assert _reader(store, "alice").get(f"/optimizations/run/{route}").status_code == 200
     assert _reader(store, "mallory").get(f"/optimizations/run/{route}").status_code == 404
+    assert _reader(store, "alice").get(f"/optimizations/unknown/{route}").status_code == 404
     assert any("FROM jobs" in sql for sql in statements)
-    assert not any("jobs.payload AS" in sql for sql in statements)
+    assert not any("jobs.payload AS jobs_payload" in sql for sql in statements)
+    if route != "summary":
+        assert not any("jobs.result AS jobs_result" in sql for sql in statements)
+
+
+@pytest.mark.parametrize(
+    ("payload", "overview"),
+    [
+        ({"username": "alice"}, {"username": "alice"}),
+        ({"username": "alice"}, {"username": "bob"}),
+        ({"username": "alice"}, {}),
+        ({"username": "alice"}, None),
+        ({"username": " Alice "}, {"username": "bob"}),
+        ({}, {"username": "bob"}),
+        ({"username": None}, {"username": "bob"}),
+        ({"username": ""}, {"username": "bob"}),
+        ({"username": "  "}, {"username": "bob"}),
+        ({"username": 7}, {"username": "bob"}),
+        ({"username": ["alice"]}, {"username": "bob"}),
+        ({"nested": {"username": "alice"}}, {"username": "bob"}),
+        (["username", "alice"], {"username": "bob"}),
+        ("alice", {"username": "bob"}),
+        (None, {"username": "bob"}),
+        (null(), {"username": "bob"}),
+        ({}, {}),
+        ({"username": None}, {"username": None}),
+        ({"username": "alice"}, {"username": "alice", "optimization_type": "other"}),
+    ],
+)
+def test_the_narrow_read_decides_access_like_the_full_read(payload: Any, overview: Any) -> None:
+    """Every caller gets the same answer with and without the payload, whatever an old row holds.
+
+    Args:
+        payload: The stored payload.
+        overview: The stored overview.
+    """
+    store = SQLiteJobStore()
+    with Session(store.engine) as session:
+        session.add(JobModel(optimization_id="run", status="failed", payload=payload, payload_overview=overview))
+        session.add(
+            OptimizationShareGrantModel(
+                optimization_id="run", grantee_username="carol", role="viewer", created_by="alice"
+            )
+        )
+        session.commit()
+
+    def answer(load: Any, username: str) -> Any:
+        """Return the loaded id, or the refusal.
+
+        Args:
+            load: The loader under test.
+            username: The caller.
+
+        Returns:
+            The run id for a caller with access, else the status and code of the error.
+        """
+        user = AuthenticatedUser(username=username, role="user", groups=())
+        try:
+            return load(store, "run", user)["optimization_id"]
+        except DomainError as exc:
+            return exc.status_code, exc.code
+
+    for username in ("alice", "bob", "carol", "mallory", "none", "null", "7"):
+        assert answer(load_job_without_payload, username) == answer(load_job_for_user, username), username

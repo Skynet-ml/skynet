@@ -49,8 +49,8 @@ from .._helpers import (
     build_summary,
     is_pausable,
     is_resumable,
-    load_job_for_user,
     load_job_with_role,
+    load_job_without_payload,
 )
 from ..agent_history import ConversationDetail, conversation_detail
 from ..agent_settings import mask_secrets
@@ -337,7 +337,7 @@ def register_detail_routes(router: APIRouter, *, job_store) -> None:
         """
 
         # The summary never reads the multi-MB payload, and ``is_resumable`` reads the target it needs.
-        job_data, _ = load_job_with_role(job_store, optimization_id, current_user, include_payload=False)
+        job_data = load_job_without_payload(job_store, optimization_id, current_user)
 
         job_data["progress_count"] = job_store.get_progress_count(optimization_id)
         job_data["log_count"] = job_store.get_log_count(optimization_id)
@@ -375,7 +375,8 @@ def register_detail_routes(router: APIRouter, *, job_store) -> None:
             DomainError: 404 when the optimization or the run is unknown or
                 inaccessible to the caller.
         """
-        load_job_for_user(job_store, optimization_id, current_user)
+        # The run view polls this route, and only the access check reads the job row.
+        load_job_without_payload(job_store, optimization_id, current_user, include_result=False)
         get_run = getattr(job_store, "get_agent_run", None)
         run = None if get_run is None else get_run(optimization_id, run_id)
         if run is None:
