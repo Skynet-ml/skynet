@@ -336,7 +336,8 @@ def register_detail_routes(router: APIRouter, *, job_store) -> None:
                 to the caller.
         """
 
-        job_data = load_job_for_user(job_store, optimization_id, current_user)
+        # The summary never reads the multi-MB payload, and ``is_resumable`` reads the target it needs.
+        job_data, _ = load_job_with_role(job_store, optimization_id, current_user, include_payload=False)
 
         job_data["progress_count"] = job_store.get_progress_count(optimization_id)
         job_data["log_count"] = job_store.get_log_count(optimization_id)

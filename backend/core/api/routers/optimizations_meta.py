@@ -38,7 +38,7 @@ from ..response_limits import (
     truncate_text,
 )
 from ..sharing_access import ShareRole
-from ._helpers import load_job_for_user, require_role_at_least, strip_api_key
+from ._helpers import load_job_for_user, load_job_with_role, require_role_at_least, strip_api_key
 
 logger = logging.getLogger(__name__)
 
@@ -163,7 +163,8 @@ def create_optimizations_meta_router(*, job_store) -> APIRouter:
         """
 
         if not is_admin(current_user):
-            load_job_for_user(job_store, optimization_id, current_user)
+            # Only the access check matters here, so the multi-MB payload stays in the database.
+            load_job_with_role(job_store, optimization_id, current_user, include_payload=False)
         elif not job_store.job_exists(optimization_id):
             logger.warning("Optimization logs requested for unknown optimization_id=%s", optimization_id)
             raise DomainError(
