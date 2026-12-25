@@ -15,10 +15,20 @@ import type { UserInputQuestion, UserInputRequestPayload } from "./types";
 
 /**
  * The question has an answer. A multi-select question with nothing checked
- * answers "none of these", as in T3 Code.
+ * answers "none of these", as in T3 Code. An optional one can stay empty, and
+ * only the card's buttons answer a `confirm` one.
  */
 export function inputAnswered(question: UserInputQuestion, answer: AskAnswer | undefined): boolean {
-  return question.multiSelect || answerValues(question, answer).length > 0;
+  if (question.confirm) return false;
+  return question.multiSelect || question.optional === true || answerValues(question, answer).length > 0;
+}
+
+/** The answer id of an MCP form's own buttons, as `ACTION` in the backend's `elicitation.py`. */
+const ACTION_ID = "$action";
+
+/** The answers for a press on an MCP form's own button: one entry more than the questions, with the action. */
+export function inputAction(questions: readonly UserInputQuestion[], action: "accept" | "decline"): AskAnswer[] {
+  return [...questions.map(() => ({ picks: [], other: "" })), { picks: [action], other: "" }];
 }
 
 /** Every question has an answer, so the request can go. */
@@ -75,6 +85,8 @@ export function userInputAnswers(
   questions: readonly UserInputQuestion[],
   answers: readonly AskAnswer[],
 ): Record<string, Message[]> {
+  const action = answers[questions.length];
+  if (action) return { [ACTION_ID]: action.picks };
   return Object.fromEntries(
     questions.map((q, i) => {
       const { other = "", otherParts } = answers[i] ?? {};
@@ -95,7 +107,8 @@ function quoted(question: UserInputQuestion, choose: string): Written {
 
 /**
  * The chat message that carries answers the CLI can no longer take: each
- * question as a quote, then its answer.
+ * question as a quote, then its answer. The answers to an MCP server's form
+ * are only for that server, so they drop out.
  *
  * Args:
  *   questions: The request's questions.
@@ -110,6 +123,7 @@ export function lateAnswerMessage(
   none = "",
 ): Message {
   const parts = questions.flatMap((q) => {
+    if (q.skippable) return [];
     const answer = joinWritten(
       (answers[q.id] ?? []).map((value) =>
         typeof value === "string" && q.options.some((option) => option.label === value) ? byModel(value) : value,

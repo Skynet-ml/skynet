@@ -51,6 +51,8 @@ from ..billing.signals import TRAFFIC_UNMEASURED, TRAFFIC_USED, BudgetReached
 from ..billing.vercel_usage import PACKAGE_REGISTRY_HOSTS
 from ..config import Settings
 from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
+from ..models.blackbox import SUBSCRIPTION_MAX_PARALLEL_SESSIONS
+from ..models.common import cli_model_name
 from ..models.hardening import (
     HardeningExploit,
     HardeningJob,
@@ -75,20 +77,31 @@ from ..service_gateway.optimization.blackbox.repo_scorer import RepoScorer
 from ..service_gateway.optimization.blackbox.repo_tree import apply_patch
 from ..service_gateway.optimization.blackbox.repo_workspace import RepoWorkspace
 from ..service_gateway.optimization.blackbox.sandbox_contract import SandboxSpec
+from ..service_gateway.optimization.blackbox.sandbox_scorer import ScorerGateway
+from ..service_gateway.optimization.unified.metric_model import cli_metric_model, scan_metric_llm
 from ..storage.artifacts import make_storable
 from .hardening_job import HardeningWorkspace, run_hardening_job
 from .hardening_sessions import (
     BRIEF_ANSWER_TOKENS,
     brief_prompt,
+    cli_step_request,
     noise_prompt,
     parse_message,
     read_briefs,
+    read_cli_step,
     read_noise_decision,
     run_sessions,
     session_prompt,
     spread,
 )
-from .repo_staging import _judge_limits, _reply_text, _repo_model_gateway, _role_hosts, hidden_repo_paths
+from .repo_staging import (
+    _cli_model_gateway,
+    _judge_limits,
+    _reply_text,
+    _repo_model_gateway,
+    _role_hosts,
+    hidden_repo_paths,
+)
 
 T = TypeVar("T")
 
@@ -426,6 +439,8 @@ class RepoHardeningRunner(HardeningRunner):
         intent: str = "",
         metric_uses_model: bool = False,
         on_live: Callable[[list[HardeningSession]], object] = lambda _sessions: None,
+        cli_gateway: ScorerGateway | None = None,
+        max_parallel: int | None = None,
     ) -> None:
         """Create the runner.
 
@@ -437,11 +452,13 @@ class RepoHardeningRunner(HardeningRunner):
             open_scorer: Opens and prepares a scorer box on one archive and
                 the fixes packed into it; a ``lane`` keyword gives an attacker
                 session its own box.
-            managed_key: The platform's OpenRouter key.
+            managed_key: The platform's OpenRouter key; empty when the user's CLI answers every call.
             pi_binary: The ``pi`` executable of the attacker sessions.
             intent: What the repository says its metric rewards.
             metric_uses_model: Whether the metric calls a model, for the noise check.
             on_live: Receives the attacker sessions while they run.
+            cli_gateway: The route that the user's own CLI answers, for a local job.
+            max_parallel: The most attacker sessions at the same time; all of them when None.
         """
         self.workspace = workspace
         self.job = job
@@ -459,6 +476,8 @@ class RepoHardeningRunner(HardeningRunner):
         self._intent = intent
         self._metric_uses_model = metric_uses_model
         self._on_live = on_live
+        self._cli_gateway = cli_gateway
+        self._max_parallel = max_parallel
         self._scratch = Path(tempfile.mkdtemp(prefix="hardening-"))
 
     def preflight(self, *, view: HardeningView) -> list[str]:
@@ -533,13 +552,17 @@ class RepoHardeningRunner(HardeningRunner):
             Returns:
                 The parsed message; empty when the provider refused or failed.
             """
+            on_cli = self._on_cli(model)
             body: dict[str, Any] = {"model": route["model"], "messages": messages, "max_tokens": max_tokens}
-            if tools:
+            if on_cli:
+                body.update(cli_step_request(messages, tools))
+            elif tools:
                 body["tools"] = tools
                 body["parallel_tool_calls"] = False
             response = self.gateway.dispatch_guest(route["token"], "/v1/chat/completions", body, {})
             if 200 <= response.status < 300:
-                return parse_message(response.body)
+                output = parse_message(response.body)
+                return read_cli_step(output) if on_cli else output
             logger.warning("Hardening job %s: an attacker step got HTTP %s.", self.job.id, response.status)
             return {"text": "", "tool_calls": []}
 
@@ -618,6 +641,7 @@ class RepoHardeningRunner(HardeningRunner):
                 pi_binary=self._pi_binary,
                 should_stop=should_stop,
                 on_live=self._on_live,
+                max_parallel=self._max_parallel,
             )
         finally:
             for lane in lanes:
@@ -828,6 +852,17 @@ class RepoHardeningRunner(HardeningRunner):
         logger.warning("Hardening job %s: the %s call got HTTP %s.", self.job.id, role, response.status)
         return None, self.meter.spent_usd - before
 
+    def _on_cli(self, model: str) -> bool:
+        """Return whether the user's own CLI answers one model's calls.
+
+        Args:
+            model: The job's model name.
+
+        Returns:
+            True when the name is the CLI route's own name.
+        """
+        return self._cli_gateway is not None and model == self._cli_gateway.model
+
     def _route(self, model: str, role: str) -> dict[str, str]:
         """Register a parent-only route for one model, once.
 
@@ -838,6 +873,8 @@ class RepoHardeningRunner(HardeningRunner):
         Returns:
             The route.
         """
+        if self._cli_gateway is not None and self._on_cli(model):
+            return {"token": str(self._cli_gateway.api_key), "model": model}
         key = f"{role}:{model}"
         if key not in self._routes:
             self._routes[key] = self.gateway.register(
@@ -938,6 +975,33 @@ def _trusted_constraints(trusted_root: Path, *, require_version: bool) -> RepoCo
         return read_constraints(archive, require_version=require_version, legacy_forms=not require_version)
 
 
+def _job_cli(job: HardeningJob, settings: Settings) -> tuple[str, str | None] | None:
+    """Return the user's CLI that answers a local job's metric.
+
+    Args:
+        job: The job.
+        settings: The deployment settings.
+
+    Returns:
+        The CLI's chat provider id and model id, or None when the metric uses an API model.
+    """
+    # A job stored before the field existed has none.
+    return cli_metric_model({"metric_model": getattr(job, "metric_model", None)}) if settings.local_mode else None
+
+
+def _needs_managed_key(job: HardeningJob, cli: tuple[str, str | None] | None) -> bool:
+    """Return whether an API model answers any call of the job.
+
+    Args:
+        job: The job.
+        cli: The user's CLI, from :func:`_job_cli`.
+
+    Returns:
+        False only when the CLI answers the metric, the attackers and the judge.
+    """
+    return cli is None or {job.attacker_model, job.judge_model} != {cli_model_name(*cli)}
+
+
 @contextmanager
 def open_hardening_runner(
     workspace: HardeningWorkspace,
@@ -986,10 +1050,13 @@ def open_hardening_runner(
         or scorer_spec.get("command_metric")
     ):
         raise ValueError("A hardening job needs a Python metric.")
-    if settings.openrouter_api_key is None:
+    metric_cli = _job_cli(job, settings)
+    if settings.openrouter_api_key is None and _needs_managed_key(job, metric_cli):
         raise ValueError("Managed model routing is not configured.")
-    managed_key = settings.openrouter_api_key.get_secret_value()
-    if payload_uses_token_source({"scorer": scorer_spec}, TOKEN_SOURCE_BYOK, default_token_source=TOKEN_SOURCE_MANAGED):
+    managed_key = settings.openrouter_api_key.get_secret_value() if settings.openrouter_api_key is not None else ""
+    if metric_cli is None and payload_uses_token_source(
+        {"scorer": scorer_spec}, TOKEN_SOURCE_BYOK, default_token_source=TOKEN_SOURCE_MANAGED
+    ):
         if vault is None:
             raise ValueError("A BYOK scorer model needs the provider-key vault.")
         # The job row never keeps a key (the router strips it), so the saved
@@ -1016,8 +1083,18 @@ def open_hardening_runner(
         setup_command = (target.get("setup_command") or "").strip() or None
         hosts = PACKAGE_REGISTRY_HOSTS if setup_command else ()
         descriptor = bind_protected_sandbox(gateway, settings, owner_id=operation_key(job.id), parent_hosts=hosts)
-        protected = gateway.protect_payload({"scorer": dict(scorer_spec)}, managed_key=managed_key, allow_batch=False)
-        model_gateway = _repo_model_gateway(protected["scorer"])
+        score_timeout = float(scorer_spec.get("timeout_seconds") or SCORE_TIMEOUT_SECONDS)
+        if metric_cli is None:
+            protected = gateway.protect_payload(
+                {"scorer": dict(scorer_spec)}, managed_key=managed_key, allow_batch=False
+            )
+            model_gateway = _repo_model_gateway(protected["scorer"])
+            metric_uses_model = model_gateway is not None
+        else:
+            model_gateway = _cli_model_gateway(
+                {**scorer_spec, "timeout_seconds": score_timeout}, gateway, *metric_cli, repo=target.get("repo") or {}
+            )
+            metric_uses_model = scan_metric_llm(str(scorer_spec["metric_code"])).uses_llm
         editable = tuple(target.get("repo", {}).get("editable_paths") or ())
         # Staging reads the constraints from the base commit. A drafted fix may
         # touch any path, so it must not change what runs next to the scorer:
@@ -1079,7 +1156,7 @@ def open_hardening_runner(
                     metric_setup=constraints.metric.setup if constraints is not None else None,
                 ),
                 str(scorer_spec["metric_code"]),
-                timeout_seconds=float(scorer_spec.get("timeout_seconds") or SCORE_TIMEOUT_SECONDS),
+                timeout_seconds=score_timeout,
                 gateway=model_gateway,
                 hidden_paths=hidden,
                 run_entry=constraints.run_entry if constraints is not None else None,
@@ -1104,8 +1181,11 @@ def open_hardening_runner(
             managed_key=managed_key,
             pi_binary=settings.pi_binary,
             intent=(constraints.intent or "") if constraints is not None else "",
-            metric_uses_model=model_gateway is not None,
+            metric_uses_model=metric_uses_model,
             on_live=on_live,
+            cli_gateway=model_gateway if metric_cli is not None else None,
+            # A metric that waits for a CLI slot uses up its own time limit, as in ``bind_repo_scorer``.
+            max_parallel=SUBSCRIPTION_MAX_PARALLEL_SESSIONS.get(metric_cli[0], 1) if metric_cli is not None else None,
         )
         yield runner
     finally:
@@ -1496,8 +1576,11 @@ def _start_failure(
         or job.scorer.get("command_metric")
     ):
         return "hardening.no_python_metric"
-    if settings.openrouter_api_key is None:
+    metric_cli = _job_cli(job, settings)
+    if settings.openrouter_api_key is None and _needs_managed_key(job, metric_cli):
         return "hardening.no_managed_models"
+    if metric_cli is not None:
+        return None
     scorer = {"scorer": copy.deepcopy(job.scorer)}
     if payload_uses_token_source(scorer, TOKEN_SOURCE_BYOK, default_token_source=TOKEN_SOURCE_MANAGED):
         try:

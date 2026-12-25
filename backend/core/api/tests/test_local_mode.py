@@ -19,11 +19,13 @@ from sqlalchemy.pool import StaticPool
 from ...billing.service import GRANT_CENTS, grant_cents
 from ...config import settings
 from ...connectors.github_repo import RepoFetchError
+from ...exceptions import ServiceError
 from ...local import cli_accounts, git_access
 from ...local.chat_providers import registry
 from ...local.cli_commands import CliHook
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...models.blackbox import BlackboxProposer
+from ...models.common import ModelConfig
 from ...registry.core import ServiceRegistry
 from ...storage.models import (
     AgentEnginePreferenceModel,
@@ -32,7 +34,7 @@ from ...storage.models import (
     UserIdentityModel,
     UserModel,
 )
-from .. import agent_engine
+from .. import agent_engine, model_billing
 from ..app import create_app
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -522,7 +524,15 @@ def test_failed_setup_gate_returns_its_reasons(monkeypatch: pytest.MonkeyPatch) 
             message_code="repo_gate.unenforced_local",
             message_params={"key": "proposer.network"},
         ),
-        WizardPreflightCheck(key="setup", status="failed", message="Traceback: raw internal text"),
+        WizardPreflightCheck(
+            key="setup",
+            status="failed",
+            message=(
+                "Traceback (most recent call last):\n"
+                '  File "/Users/someone/work/run.py", line 3, in main\n'
+                "ValueError: No rows in /Users/someone/work/cases.csv with token=abc123"
+            ),
+        ),
         WizardPreflightCheck(key="usage", status="succeeded"),
     ]
     monkeypatch.setattr(
@@ -539,8 +549,14 @@ def test_failed_setup_gate_returns_its_reasons(monkeypatch: pytest.MonkeyPatch) 
     assert body["params"]["failures"] == [
         {"key": "repo_gate.missing_secret", "params": {"service": "jira", "secret": "JIRA_TOKEN"}},
         {"key": "repo_gate.unenforced_local", "params": {"key": "proposer.network"}},
-        {"key": "workflow.validation_failed", "params": {"error": "Traceback: raw internal text"}},
+        {
+            "key": "workflow.validation_failed",
+            "params": {"error": "ValueError: No rows in cases.csv with token=[REDACTED]"},
+        },
     ]
+    # A client that reads only the English detail sees the same causes, and no name of a removed setting.
+    assert body["detail"].startswith("The service jira in ascent.toml needs the secret JIRA_TOKEN")
+    assert body["detail"].endswith("The setup check failed: ValueError: No rows in cases.csv with token=[REDACTED]")
     assert store.created_ids() == []
 
 
@@ -563,6 +579,62 @@ def test_uncoded_setup_failure_is_not_dropped(monkeypatch: pytest.MonkeyPatch) -
     assert resp.status_code == 409, resp.text
     assert resp.json()["params"]["failures"] == [
         {"key": "workflow.validation_failed", "params": {"error": "Auto needs at least 6 scorer runs."}}
+    ]
+    assert store.created_ids() == []
+
+
+def test_a_model_with_two_payment_sources_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The refusal names the model that the user must fix (SKY-1442).
+
+    Args:
+        monkeypatch: Stands in the run's model list.
+    """
+    configs = [
+        ModelConfig(name="openai/gpt-5", token_source="managed"),
+        ModelConfig(name="openai/gpt-5", token_source="byok"),
+    ]
+    monkeypatch.setattr(model_billing, "request_model_configs", lambda payload: configs)
+
+    payload: Any = SimpleNamespace(token_source="managed")
+
+    with pytest.raises(DomainError) as refused:
+        model_billing.normalize_model_token_sources(payload)
+
+    assert refused.value.detail == (
+        "The setup check failed: The model openai/gpt-5 has two payment sources. Use one source for each model."
+    )
+
+
+def test_an_invalid_run_names_its_cause(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The run rules' own refusal reaches the user, without the private path in it (SKY-1442).
+
+    Args:
+        monkeypatch: Pytest fixture used to set local mode and the refusal.
+    """
+    client, store = _local_submit_client(monkeypatch, local_mode=True)
+
+    def refuse(_payload: object) -> None:
+        """Refuse the run as the run rules do.
+
+        Args:
+            _payload: The run request.
+
+        Raises:
+            ServiceError: Always.
+        """
+        raise ServiceError("Auto needs at least 6 scorer runs. See /Users/someone/work/ascent.toml")
+
+    monkeypatch.setattr(_sub_mod, "_protected_submission", lambda *args, **kwargs: None)
+    monkeypatch.setattr(_sub_mod, "validate_blackbox_payload", refuse)
+
+    resp = client.post("/blackbox/run", json=_run_payload(**_LOCAL_RUN))
+
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["params"]["failures"] == [
+        {
+            "key": "workflow.validation_failed",
+            "params": {"error": "Auto needs at least 6 scorer runs. See ascent.toml"},
+        }
     ]
     assert store.created_ids() == []
 
@@ -747,8 +819,13 @@ def test_hosted_wizard_check_refuses_local_only_work(monkeypatch: pytest.MonkeyP
 
     assert response.status_code == 422
     runtime_fields = {"execution_runtime", "proposer_runtime"}
-    code = "local.not_available" if runtime_fields & payload.keys() else "submission.validation_failed"
-    assert response.json()["detail"] == DomainError(code).detail
+    if runtime_fields & payload.keys():
+        assert response.json()["detail"] == DomainError("local.not_available").detail
+    else:
+        assert response.json()["detail"] == (
+            "The setup check failed: The payment source 'subscription' does not exist anymore. "
+            "Use credit or your own key."
+        )
 
 
 def test_local_wizard_check_passes_the_raw_gate(monkeypatch: pytest.MonkeyPatch) -> None:

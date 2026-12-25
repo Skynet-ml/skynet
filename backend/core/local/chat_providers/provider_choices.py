@@ -1,9 +1,10 @@
-"""Keep the user's provider choices for the Mac app's composer: which CLIs show, and their labels.
+"""Keep the user's provider choices for the Mac app's composer: added and removed agents, and labels.
 
 Ported in part from T3 Code (MIT, T3 Tools Inc.): T3 keeps one ``providerInstances`` entry per
 provider with ``enabled`` and ``displayName``, shows a built-in CLI only where its binary is
 found, and lists an ACP registry agent only after the user adds it through Add provider. Skynet
-keeps one entry per provider (no second instance of the same CLI) in
+keeps one entry per provider (no second instance of the same CLI), and only a removed registry
+agent is hidden: a CLI has no off switch. The entries are in
 ``<local_state_dir>/chat-providers/providers.json``. The file holds no secrets.
 """
 
@@ -53,12 +54,43 @@ INSTALL_URLS = {
 }
 
 
+# The registry agents that sell their own plan or model use (checked 2026-12-25). The setup
+# screens offer only these: a harness on the user's other plans or API keys adds nothing there.
+OWN_PLAN_AGENT_IDS = frozenset(
+    {
+        "amp-acp",
+        "auggie",
+        "bob",
+        "cline",
+        "codebuddy-code",
+        "cortex-code",
+        "devin",
+        "factory-droid",
+        "gitlab-duo",
+        "glm-acp-agent",
+        "grok-build",
+        "junie",
+        "kilo",
+        "kimchi",
+        "kimi-code",
+        "minimax-code",
+        "mistral-vibe",
+        "nova",
+        "poolside",
+        "qoder",
+        "qwen-code",
+        "stakpak",
+    }
+)
+_NO_PLAN_CLIS = frozenset({"pi", "fx"})
+
+
 @dataclass(frozen=True)
 class ProviderChoice:
     """One provider's saved choice.
 
     Attributes:
-        enabled: Whether the composer shows the provider.
+        enabled: Whether the composer shows the provider: false only once the user removed it.
         label: The user's name for it, or ``None`` for the provider's own name.
         removed: Whether the user removed a registry agent. The mark keeps an installed agent
             out of the composer, which would list it again without a choice.
@@ -105,7 +137,7 @@ def load(path: Path | None) -> dict[str, ProviderChoice]:
             continue
         label = entry.get("label")
         found[str(provider_id)] = ProviderChoice(
-            enabled=entry.get("enabled") is not False,
+            enabled=entry.get("removed") is not True,
             label=label if isinstance(label, str) and label.strip() else None,
             removed=entry.get("removed") is True,
         )
@@ -187,7 +219,7 @@ def remove_choice(path: Path, provider_id: str) -> dict[str, ProviderChoice]:
 def shows(choice: ProviderChoice | None, *, registry_agent: bool, installed: bool) -> bool:
     """Tell whether the composer lists a provider, by T3's rule.
 
-    A built-in CLI shows by default (its rows still need its binary); the user can turn it off.
+    A built-in CLI always shows (its rows still need its binary).
     A registry agent shows once the user adds it, or when Skynet already installed it on an
     earlier turn, so a saved pick keeps working.
 
@@ -200,8 +232,22 @@ def shows(choice: ProviderChoice | None, *, registry_agent: bool, installed: boo
         Whether the provider shows.
     """
     if choice is not None:
-        return choice.enabled
+        return not choice.removed
     return not registry_agent or installed
+
+
+def own_plan(provider_id: str) -> bool:
+    """Tell whether a provider sells its own plan or model use.
+
+    Args:
+        provider_id: The provider id, such as ``muse`` or ``acp:factory-droid``.
+
+    Returns:
+        Whether it does; a CLI that only uses the user's other plans or API keys does not.
+    """
+    if provider_id.startswith("acp:"):
+        return provider_id.removeprefix("acp:") in OWN_PLAN_AGENT_IDS
+    return provider_id not in _NO_PLAN_CLIS
 
 
 def matches(agent: dict[str, Any], query: str) -> bool:

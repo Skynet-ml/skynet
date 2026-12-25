@@ -492,6 +492,25 @@ async def test_sudo_runs_the_command_as_root(container_state: Path) -> None:
     assert "--user" not in commands[1]
 
 
+async def test_only_a_root_mailbox_file_is_written_as_root(
+    container_state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Write into a folder that root made as root, and refuse a link that the box user put at its name."""
+    monkeypatch.setattr(apple_provider, "_ROOT_MODEL_PREFIX", f"{tmp_path}/.app-root-model-")
+    folder, link, elsewhere = (tmp_path / name for name in (".app-root-model-1", ".app-root-model-2", "elsewhere"))
+    folder.mkdir()
+    elsewhere.mkdir()
+    link.symlink_to(elsewhere)
+    async with AppleContainerEnvironment(_spec()) as env:
+        await env.upload_files({f"{folder}/proxy.py": "x", f"{folder}/../a.txt": "y"})
+        with pytest.raises(SandboxInfraError):
+            await env.upload_files({f"{link}/proxy.py": "z"})
+    writes = [call for call in _calls(container_state) if "skynet-write" in call]
+    assert [call[2:4] == ["--user", "root"] for call in writes] == [True, False, True]
+    assert (folder / "proxy.py").read_text() == "x"
+    assert not (elsewhere / "proxy.py").exists()
+
+
 async def test_exec_timeout_kills_the_command_and_reports_timed_out(container_state: Path) -> None:
     """Kill the command at its limit and return ``timed_out=True``."""
     async with AppleContainerEnvironment(_spec()) as env:

@@ -64,7 +64,7 @@ def result_images(value: object) -> tuple[Image, ...]:
     return value.images if isinstance(value, ToolImageResult) else ()
 
 
-def _image_size(raw: bytes) -> tuple[int, int] | None:
+def image_size(raw: bytes) -> tuple[int, int] | None:
     """Read the width and height from a PNG or JPEG header.
 
     Args:
@@ -106,7 +106,7 @@ def model_image(mime: str, data: str) -> Image | None:
     if mime not in _MIMES:
         return None
     try:
-        size = _image_size(base64.b64decode(data, validate=True))
+        size = image_size(base64.b64decode(data, validate=True))
     except (binascii.Error, ValueError, struct.error):
         return None
     if size is None or max(size) > MAX_IMAGE_SIDE or min(size) < 1:
