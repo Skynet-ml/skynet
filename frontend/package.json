@@ -13,7 +13,7 @@
     "start": "next start -p 3001",
     "lint": "node scripts/lint.mjs",
     "test:unit": "node --require ./scripts/test-preload.cjs --test --experimental-strip-types \"src/**/*.test.ts\" \"../usercontent/*.test.mjs\"",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node node_modules/typescript-native/bin/tsc --noEmit --types '*'",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },
@@ -119,6 +119,7 @@
     "tailwindcss": "^4.0.0",
     "tw-animate-css": "^1.4.0",
     "typescript": "^5.7.0",
-    "typescript-eslint": "^8.60.0"
+    "typescript-eslint": "^8.60.0",
+    "typescript-native": "npm:typescript@^7.1.2"
   }
 }

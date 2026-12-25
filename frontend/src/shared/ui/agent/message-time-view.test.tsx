@@ -91,7 +91,7 @@ void it("keeps the tooltip closed when a focus is not from the keyboard", async 
   const matches = Element.prototype.matches;
   Element.prototype.matches = function (this: Element, selector: string) {
     return selector === ":focus-visible" ? false : matches.call(this, selector);
-  };
+  } as typeof matches;
   await React.act(async () =>
     root.render(
       <TooltipProvider>
