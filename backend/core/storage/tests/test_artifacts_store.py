@@ -67,6 +67,7 @@ from ..models import (
     ArtifactConnectorGrantModel,
     ArtifactJobModel,
     ArtifactLibraryEntryModel,
+    ArtifactLibraryShareGrantModel,
     ArtifactLibraryVersionModel,
     ArtifactModel,
     ArtifactShareModel,
@@ -1387,6 +1388,60 @@ def test_library_save_with_a_name_renames_the_existing_entry(engine: Engine) -> 
     named = library.save(_OWNER, artifact.id, columns=[], title="Named", entry_id=first.id)
     assert (first.title, renamed.id, renamed.title, kept.title) == ("Labeler", first.id, "Renamed", "Renamed")
     assert (named.id, named.title, named.latest_version) == (first.id, "Named", 4)
+
+
+def test_library_list_reads_every_manifest_in_one_query_without_the_code(engine: Engine) -> None:
+    """The list keeps the order, roles and authors, and an entry with no version stays in it."""
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    own = artifacts.create(_OWNER, conversation_id="chat-owner", kind="react", title="Own", content="v1")
+    foreign = artifacts.create(_OTHER, conversation_id="chat-other", kind="react", title="Foreign", content="v1")
+    library.save(_OWNER, own.id, columns=["old"])
+    saved = library.save(_OWNER, own.id, columns=["text"])
+    shared = library.save(_OTHER, foreign.id, columns=["label"])
+    now = datetime.now(UTC)
+    with Session(engine) as session:
+        session.add(
+            ArtifactLibraryShareGrantModel(
+                entry_id=shared.id, grantee_username=_OWNER, role="viewer", created_by=_OTHER
+            )
+        )
+        session.add(
+            ArtifactLibraryEntryModel(
+                id="empty", username=_OWNER, kind="html", title="Empty", updated_at=now + timedelta(hours=1)
+            )
+        )
+        for entry_id, minutes in ((saved.id, 2), (shared.id, 1)):
+            session.execute(
+                update(ArtifactLibraryEntryModel)
+                .where(ArtifactLibraryEntryModel.id == entry_id)
+                .values(updated_at=now + timedelta(minutes=minutes))
+            )
+        session.commit()
+    statements: list[str] = []
+
+    def on_execute(_conn: object, _cursor: object, statement: str, *_rest: object) -> None:
+        """Record one statement.
+
+        Args:
+            _conn: The connection.
+            _cursor: The cursor.
+            statement: The SQL text.
+            *_rest: The parameters and the context.
+        """
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", on_execute)
+    entries = library.list_entries(_OWNER)
+    event.remove(engine, "before_cursor_execute", on_execute)
+    assert [(entry.id, entry.latest_version, entry.columns, entry.role, entry.shared_by) for entry in entries] == [
+        ("empty", 0, [], "owner", None),
+        (saved.id, 2, ["text"], "owner", None),
+        (shared.id, 1, ["label"], "viewer", _OTHER),
+    ]
+    assert [entry.author for entry in entries] == [None, saved.author, shared.author]
+    assert len(statements) == 2
+    assert not any("artifact_library_versions.content" in statement for statement in statements)
 
 
 def test_library_open_starts_with_empty_storage_and_no_budget(engine: Engine) -> None:

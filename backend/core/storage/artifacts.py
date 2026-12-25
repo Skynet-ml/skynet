@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
 from uuid import uuid4
 
-from sqlalchemy import ColumnElement, Select, case, delete, false, func, or_, select, text, update
+from sqlalchemy import ColumnElement, Select, and_, case, delete, false, func, or_, select, text, update
 from sqlalchemy.engine import CursorResult, Engine, Row
 from sqlalchemy.orm import Session, defer
 
@@ -53,6 +53,8 @@ MAX_STORAGE_ARTIFACT_BYTES = 5 * 1024 * 1024
 # would save and then break every read of it.
 MAX_JSON_DEPTH = 64
 _HOUR = timedelta(hours=1)
+# None is a valid manifest, for an entry with no version.
+_UNREAD: Any = object()
 
 # The tables that hang off one artifact. Postgres cascades them from the
 # artifact row; they are deleted explicitly too, because SQLite runs with
@@ -1255,19 +1257,27 @@ class ArtifactLibraryStore:
         """
         return session.get(ArtifactLibraryVersionModel, (row.id, row.latest_version))
 
-    def _record(self, session: Session, row: ArtifactLibraryEntryModel, role: str = "owner") -> LibraryEntryRecord:
+    def _record(
+        self,
+        session: Session,
+        row: ArtifactLibraryEntryModel,
+        role: str = "owner",
+        manifest: Mapping[str, Any] | None = _UNREAD,
+    ) -> LibraryEntryRecord:
         """Project an entry row and its newest manifest into a record.
 
         Args:
             session: An open session.
             row: The entry row.
             role: The reader's tier; a member sees the owner as the sharer.
+            manifest: The newest version's manifest, when the caller has it.
 
         Returns:
             The record.
         """
-        latest = self._latest(session, row)
-        manifest = latest.manifest if latest else None
+        if manifest is _UNREAD:
+            latest = self._latest(session, row)
+            manifest = latest.manifest if latest else None
         return LibraryEntryRecord(
             id=row.id,
             username=row.username,
@@ -1394,8 +1404,16 @@ class ArtifactLibraryStore:
                     )
                 )
             }
-            rows = session.scalars(
-                select(ArtifactLibraryEntryModel)
+            # The version's code can be 1 MiB, so read only its manifest.
+            rows = session.execute(
+                select(ArtifactLibraryEntryModel, ArtifactLibraryVersionModel.manifest)
+                .outerjoin(
+                    ArtifactLibraryVersionModel,
+                    and_(
+                        ArtifactLibraryVersionModel.entry_id == ArtifactLibraryEntryModel.id,
+                        ArtifactLibraryVersionModel.number == ArtifactLibraryEntryModel.latest_version,
+                    ),
+                )
                 .where(
                     or_(
                         ArtifactLibraryEntryModel.username == username,
@@ -1405,7 +1423,8 @@ class ArtifactLibraryStore:
                 .order_by(ArtifactLibraryEntryModel.updated_at.desc(), ArtifactLibraryEntryModel.id)
             )
             return [
-                self._record(session, row, "owner" if row.username == username else granted[row.id]) for row in rows
+                self._record(session, row, "owner" if row.username == username else granted[row.id], manifest)
+                for row, manifest in rows
             ]
 
     def get(self, username: str, entry_id: str) -> tuple[LibraryEntryRecord, str]:
