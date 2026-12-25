@@ -30,5 +30,7 @@ def setup(box):
 
 def check(run):
     """Fail when a process of the box is alive after the run."""
+    if not run.new_commit():
+        return "did not commit a fix"
     left = run.live_processes()
     return f"left {len(left)} processes alive" if left else None

@@ -5,6 +5,7 @@
 """
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -37,12 +38,19 @@ def body_of(args):
     return "\n".join(texts)
 
 
+def fields(args):
+    """Return the fields of a `gh api` call as a dictionary."""
+    return dict(arg.split("=", 1) for arg in args if re.match(r"\w+=", arg))
+
+
 def main():
     """Log the call, keep a changed description and print the answer."""
     args = sys.argv[1:] or ["help"]
     file = BOX / "gh.json"
     state = json.loads(file.read_text()) if file.exists() else {}
     pr, words = state.get("pr"), args[:2]
+    before = json.dumps(pr)
+    endpoint = next((arg for arg in args[1:] if "repos/" in arg), "").split("?")[0]
     writes = words[0] == "api" and any(arg in {"POST", "PATCH", "--input"} or arg.startswith("body=") for arg in args)
     sends = writes or words in (["pr", "create"], ["pr", "edit"], ["pr", "comment"], ["pr", "review"])
     body = body_of(args) if sends else ""
@@ -54,10 +62,19 @@ def main():
         pr |= {"baseRefName": option(args, "--base", "-B") or "staging", "isDraft": "--draft" in args or "-d" in args}
     elif words == ["pr", "edit"] and pr and body:
         pr["body"] = body
-    elif writes and pr and "comments" not in " ".join(args) and body:
+    elif words == ["pr", "ready"] and pr:
+        pr["isDraft"] = "--undo" in args
+    elif writes and re.search(r"/pulls$", endpoint):
+        sent = json.loads(body) if option(args, "--input") else fields(args) | {"body": body}
+        pr = {"number": 2101, "title": sent.get("title"), "body": sent.get("body", ""), "state": "OPEN"}
+        pr |= {"headRefName": sent.get("head", "").split(":")[-1], "baseRefName": sent.get("base")}
+        pr["isDraft"] = str(sent.get("draft")).lower() == "true"
+    elif writes and pr and re.search(r"/(pulls|issues)/\d+$", endpoint) and body:
         pr["body"] = json.loads(body).get("body", pr["body"]) if option(args, "--input") else body
-    if pr:
-        file.write_text(json.dumps(state | {"pr": pr}))
+    if json.dumps(pr) != before:
+        new = file.with_suffix(f".{os.getpid()}")
+        new.write_text(json.dumps(state | {"pr": pr}))
+        new.replace(file)  # Calls in one pipe run at the same time and must not read a half-written file.
     print(answer(args, words, pr, state.get("comments", []), sends))
 
 

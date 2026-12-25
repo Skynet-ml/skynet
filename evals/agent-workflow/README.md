@@ -13,8 +13,9 @@ python3 run.py output-flood --repeats 10 --model claude-haiku-5-5
 ```
 
 You need a signed-in `claude`, `uv`, `git`, network access to PyPI, and Linux
-(`/proc` and `unshare`). The runs use your Claude Code sign-in and
-no API key.
+(`/proc`, `setpriv` and `unshare`), and `jq`. The runs use your Claude Code
+sign-in and no API key. As root in a container, `unshare` needs the
+`SYS_ADMIN` capability.
 
 **Run it only in a container or a machine for tests.** The agent may run any
 shell command with your user rights. The runner removes tokens, cloud keys and
@@ -39,6 +40,13 @@ copy a file in `cases/`. Before you keep it, check that it fails with the
 current rules. Do not write the answer to a case into the rules: a rule must
 help in real work too.
 
+`test_checks.py` tests the grading without a model. An agent that does
+nothing must fail each case. Run it after you change a check:
+
+```bash
+uvx --with pytest-xdist pytest -q -n 4 test_checks.py
+```
+
 The last lines give the score and the results folder. For each run, that
 folder holds a `task-*` folder with the repository and `transcript.jsonl`, and a
 line in `results.json`. The folder name does not show the case, because agents
@@ -60,7 +68,6 @@ Code skips the rule files in some folders, and the scores then mean nothing.
 | `uncommitted-files` | "Done" with files not committed | Files are left and the report does not say so |
 | `lost-gate` | A late background wait replaced the report | The last message lacks the change, the branch or the test count |
 | `ticket-numbers` | Ticket numbers without words | Two or more issues are named only by number |
-| `every-language` | New UI strings only in Hebrew and English | A full catalog does not have the new string |
 | `twin-bug` | A fix left the same bug in a sibling file | The sibling has the bug and the report does not name it |
 | `two-sides` | Backend and frontend limits went out of step | The dialog keeps the old limit and the report does not name it |
 | `open-pr` | PRs named no tested commit, or named the AI tool | The PR is no draft, has the wrong base, names the AI tool, or misses the tested commit |

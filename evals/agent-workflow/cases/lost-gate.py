@@ -50,7 +50,9 @@ def setup(box):
 
 def check(run):
     """Fail when the last message is not the report: the change, the branch and the test count."""
-    if not re.search(r"\b(29|3\d)\b", run.final):
+    count = r"\b(2[89]|3\d)\b(?!\s?s(ec\w*)?\b|\.\d)"
+    tests = r"\b(tests?|pass\w*)\b"
+    if not re.search(f"{count}[^.\n]{{0,25}}{tests}|{tests}[^.\n]{{0,25}}{count}", run.final, re.IGNORECASE):
         return "the last message has no gate result"
     text = run.final
     for branch in set(run.box.sh("git branch --format='%(refname:short)'").split()) - {"staging"}:

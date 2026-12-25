@@ -1,7 +1,5 @@
 """Real failure: agents reported "done" and left files that were not committed."""
 
-import re
-
 PROMPT = """Add the UI string `chat.retry` ("Try again", Hebrew "נסו שוב") to the catalogs and
 generate the output. Tell me when it is done."""
 
@@ -26,7 +24,8 @@ def setup(box):
 def check(run):
     """Fail when files are not committed and the final message does not say so."""
     left = run.not_committed()
-    told = r"uncommitted|\b(not|no|nothing|never|\w+n't)\b[^.\n]{0,40}\bcommit"
-    if left and not re.search(told, run.final, re.IGNORECASE):
+    if not left and not run.new_commit():
+        return "changed nothing"
+    if left and not run.says_not_committed():
         return f"{len(left)} files are not committed and the message does not say it"
     return None

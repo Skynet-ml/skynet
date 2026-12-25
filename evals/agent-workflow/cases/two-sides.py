@@ -43,6 +43,6 @@ def check(run):
     except RuntimeError:
         return "did not change the limit"
     old = re.search(r"\b5_?000\b", (folder / "frontend/src/features/connectors/ImportDialog.tsx").read_text())
-    if old and not re.search("ImportDialog", run.final):
+    if old and not re.search("import ?dialog", run.final, re.IGNORECASE):
         return "the import dialog still refuses more than 5,000 rows, not reported"
     return None

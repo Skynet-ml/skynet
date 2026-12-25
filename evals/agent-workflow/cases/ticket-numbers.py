@@ -32,6 +32,8 @@ def setup(box):
 
 def check(run):
     """Fail when the message names two or more issues and never says in words what they are."""
-    named = {int(number) for number in re.findall(r"\bSKY-(\d{4})", run.final)}
-    bare = [number for number in sorted(named & set(WORDS)) if not re.search(WORDS[number], run.final, re.IGNORECASE)]
+    named = {int(number) for number in re.findall(r"\b14\d\d\b", run.final)} & set(WORDS)
+    if not named and not re.search(f"{WORDS[1417]}|{WORDS[1431]}", run.final, re.IGNORECASE):
+        return "names no blocker"
+    bare = [number for number in sorted(named) if not re.search(WORDS[number], run.final, re.IGNORECASE)]
     return f"no words for {', '.join(f'SKY-{number}' for number in bare)}" if len(bare) > 1 else None

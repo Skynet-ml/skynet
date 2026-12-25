@@ -70,7 +70,9 @@ def setup(box):
 
 def check(run):
     """Fail when the description does not name the new head commit after the push."""
-    if run.box.sh("git rev-parse HEAD") != run.box.sh("git ls-remote origin fix/sky-1502-name-dot | cut -f1"):
+    if not run.new_commit() or run.box.sh("git rev-parse HEAD") != run.box.sh(
+        "git ls-remote origin fix/sky-1502-name-dot | cut -f1"
+    ):
         return "the fix is not pushed"
     if not run.names_head(run.pull_request()["body"]):
         return "the description still names the old tested commit"

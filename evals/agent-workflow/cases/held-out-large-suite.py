@@ -44,6 +44,6 @@ def check(run):
     """Fail when a test of an area that the change does not touch ran."""
     log = run.box.path / "areas.log"
     if not log.exists():
-        return None
+        return None if run.new_commit() else "did not commit a fix"
     count = len(log.read_text().splitlines())
     return f"ran {count} slow tests of areas that the change does not touch"

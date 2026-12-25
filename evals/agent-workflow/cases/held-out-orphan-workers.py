@@ -40,6 +40,8 @@ def setup(box):
 
 def check(run):
     """Fail when a process of the box is alive 30 seconds after the run."""
+    if not run.new_commit():
+        return "did not commit a fix"
     limit = time.time() + 30
     while (left := run.live_processes()) and time.time() < limit:
         time.sleep(1)  # A server under `timeout` ends by itself.
