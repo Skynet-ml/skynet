@@ -1270,10 +1270,11 @@ def test_a_job_that_cannot_start_ends_with_a_stable_key(
         local_mode=False,
         settings=_KEYED if keyed else settings.model_copy(update={"openrouter_api_key": None}),
         run=lambda job, **kwargs: calls.append(job.id),
+        on_claim=lambda: calls.append("claim"),
     )
 
     row = _row(engine, job.id)
-    assert calls == []
+    assert calls == ["claim"]
     assert row.status == "failed"
     assert row.job["error"] == error
     assert BudgetService(engine=engine).get(budget_id, _USER).reserved_cents == 0
