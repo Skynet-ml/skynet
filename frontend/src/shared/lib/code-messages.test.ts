@@ -10,7 +10,14 @@ const src = path.join(process.cwd(), "src");
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (!specifier.startsWith("@/")) return nextResolve(specifier, context);
-    return nextResolve(`file://${path.join(src, specifier.slice(2))}.ts`, context);
+    const file = path.join(src, specifier.slice(2));
+    return nextResolve(`file://${file.endsWith(".json") ? file : `${file}.ts`}`, context);
+  },
+  // The app's bundler imports JSON without the import attribute that Node needs.
+  load(url, context, nextLoad) {
+    if (!url.endsWith(".json")) return nextLoad(url, context);
+    const source = `export default ${fs.readFileSync(new URL(url), "utf8")}`;
+    return { format: "module", source, shortCircuit: true };
   },
 });
 
@@ -18,7 +25,9 @@ const page: { __APP_MESSAGES__?: Record<string, string> } = {};
 (globalThis as { window?: unknown }).window = page;
 
 const { I18N_MESSAGES_BY_LOCALE } = await import("./generated/code-catalog.ts");
-const { UI_CATALOGS } = await import("./generated/ui-catalog.ts");
+const UI_CATALOGS = JSON.parse(
+  fs.readFileSync(path.join(src, "shared/lib/generated/ui-catalogs.json"), "utf8"),
+) as Record<string, Record<string, string>>;
 const { buildActiveCatalog } = await import("./messages.server.ts");
 const { formatTemplate, tI18n } = await import("./i18n.ts");
 const { fallbackChain, LOCALE_REGISTRY } = await import("./locale.ts");
@@ -54,7 +63,7 @@ test("no client module imports a value from the every-language catalogs", () => 
   const importers = (fs.readdirSync(src, { recursive: true }) as string[])
     .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file))
     .filter((file) =>
-      /(?:import|export) (?!type\b)[^;]*?from "[^"]*generated\/(?:code|ui)-catalog"/.test(
+      /(?:import|export) (?!type\b)[^;]*?from "[^"]*generated\/(?:code-catalog|ui-catalogs\.json)"/.test(
         fs.readFileSync(path.join(src, file), "utf8"),
       ),
     );
