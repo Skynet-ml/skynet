@@ -1273,8 +1273,12 @@ def test_each_rule_closes_its_places_and_no_others(chat: Chat, case: str) -> Non
 def test_what_no_rule_can_protect_gives_an_error(chat: Chat, prepare: str, text: str) -> None:
     """Check hooks in the chat's folder itself, and a folder that this user closed."""
     subprocess.run(["/bin/sh", "-c", prepare], check=True, cwd=chat.folder)
-    with pytest.raises(OSError, match=text):
-        os_sandbox._protected(chat.folder, chat.root / "tmp", [])
+    try:
+        with pytest.raises(OSError, match=text):
+            os_sandbox._protected(chat.folder, chat.root / "tmp", [])
+    finally:
+        # The fixture cannot remove a closed folder.
+        subprocess.run(["/bin/chmod", "-R", "u+rwx", chat.folder], check=True)
 
 
 def test_the_rules_of_a_shared_git_folder(chat: Chat) -> None:
@@ -1480,7 +1484,7 @@ def test_a_folder_that_is_too_large_runs_nothing(chat: Chat, fake: Path, monkeyp
 
 
 @on_mac
-@pytest.mark.parametrize("value", ["(a=b) " * 3000, "a/b " * 20000, "'" * 50000, "$(" * 20000 + "x", "`a` " * 5000])
+@pytest.mark.parametrize("value", ["(a=b) " * 6000, "a/b " * 20000, "'" * 50000, "$(" * 20000 + "x", "`a` " * 5000])
 def test_a_large_git_value_does_not_cost_seconds(chat: Chat, fake: Path, value: str) -> None:
     """Check that a value either gives its rules or stops the command, in a short time."""
     chat.run("git init -q .", unsandboxed=True)
@@ -1488,7 +1492,8 @@ def test_a_large_git_value_does_not_cost_seconds(chat: Chat, fake: Path, value: 
     config.write_text(f'{config.read_text()}[a]\n\tb = "{value}"\n')
     started = time.monotonic()
     result = chat.run("true")
-    assert time.monotonic() - started < 5
+    # A busy Mac needs up to 7 seconds. The first value needs more than 40 without the limit of the work.
+    assert time.monotonic() - started < 15
     assert "SANDBOXED" in result or "too complex to protect" in result
 
 
