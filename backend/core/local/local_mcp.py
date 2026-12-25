@@ -963,9 +963,8 @@ class LocalMcpManager:
         try:
             config = ServerConfig.model_validate(data)
             # Half a character passes the model, but then no answer can hold the list.
-            config.model_dump_json(
-                exclude={name for name in data if stored and getattr(config, name, None) == getattr(stored, name, None)}
-            )
+            kept = {name for name in data if stored and getattr(config, name, None) == getattr(stored, name, None)}
+            json.dumps(config.model_dump(exclude=kept), ensure_ascii=False).encode()
         except ValueError as error:
             raise McpOAuthError("mcp_connection.invalid_request", 422) from error
         if client_secret is not None and not (
@@ -1327,7 +1326,7 @@ class LocalMcpManager:
             Whether they are the same. Values that cannot be read are never the same.
         """
         return (
-            bool(values) == bool(listed.secret_names)
+            sorted(values) == sorted(listed.secret_names)
             and all(getattr(listed, field) == getattr(config, field) for field in _ACCOUNT_FIELDS)
             and self._imported_values(listed) == values
         )

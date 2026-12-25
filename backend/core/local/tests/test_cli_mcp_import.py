@@ -1851,6 +1851,36 @@ def test_a_stored_entry_with_half_a_character_can_be_turned_off(home: Path, secu
             manager.update_server("notes", change)
 
 
+@pytest.mark.parametrize("change", [{"headers": {"\ud800": "x"}}, {"tool_approvals": {"\ud800": "auto"}}])
+def test_half_a_character_in_a_name_is_refused(home: Path, security: FakeSecurity, change: dict[str, Any]) -> None:
+    """The list could not be sent with it, so neither a new server nor a change brings it in."""
+    manager = _manager(home, security)
+    server = {"name": "notes", "type": "http", "url": URL}
+    with pytest.raises(McpOAuthError) as refused:
+        manager.add_server({**server, **change})
+    assert refused.value.code == "mcp_connection.invalid_request"
+    manager.add_server(server)
+    with pytest.raises(McpOAuthError):
+        manager.update_server("notes", change)
+
+    data = json.loads(manager.store.path.read_text(encoding="utf-8"))
+    data["servers"][0] |= change
+    manager.store.path.write_text(json.dumps(data), encoding="utf-8")
+    assert manager.update_server("notes", {"enabled": False})["enabled"] is False
+
+
+def test_a_new_name_with_part_of_the_keys_is_another_account(home: Path, security: FakeSecurity) -> None:
+    """A stored table that lost a key does not show that the account is the same."""
+    _servers(home, CLAUDE, {"one": {**REMOTE, "headers": {"A": "fake-a", "B": "fake-b"}}})
+    manager = _manager(home, security)
+    _listed(manager)
+    [account] = security.items
+    security.items[account] = '{"A": "fake-a"}'
+
+    _servers(home, CLAUDE, {"uno": {**REMOTE, "headers": {"A": "fake-a"}}})
+    assert _listed(manager)["uno"]["enabled"] is False
+
+
 @pytest.mark.parametrize("bad", [*BAD_URLS, "https://", 5])
 def test_a_change_to_a_bad_url_is_refused(home: Path, security: FakeSecurity, bad: Any) -> None:
     """Only the stored address is free of the check, not the new one."""
