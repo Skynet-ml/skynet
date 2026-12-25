@@ -39,7 +39,7 @@ import threading
 import time
 import unicodedata
 from collections.abc import Callable, Generator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -77,13 +77,15 @@ _FULL_CODES = frozenset({"agent.skill.limit", "agent.skill.account_full", "user.
 _MOVED_CODES = frozenset({"agent.skill.changed", "agent.skill.not_found", "agent.skill.name_taken"})
 
 _SECRET_FILE = re.compile(
-    r"(?i)^(?:\.env(?!\.(?:example|sample|template)$)(?:\..+)?|\.netrc|\.npmrc|id_(?:rsa|dsa|ecdsa|ed25519)"
+    r"(?i)^(?:\.env(?!\.(?:example|sample|template)$)(?:\..+)?|\.envrc|\.netrc|\.npmrc|\.pypirc|id_(?:rsa|dsa|ecdsa|ed25519)"
     r"|credentials(?:\.json)?|.+\.(?:pem|key|p12|pfx|keychain-db))$"
 )
 _SECRET_TEXT = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY"
     r"|\b(?:skyd|skyl|skym|github_pat|sk|rk|pk|ghp|gho|ghs|ghu|glpat|xox[abeprs]|AIza|hf)[-_]?[A-Za-z0-9_-]{16,}"
     r"|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
+    r"|\bnpm_[A-Za-z0-9]{36}\b|\bSG\.[\w-]{16,}\.[\w-]{16,}"
+    r"|hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_-]{8,}"
     r"|\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
     r"|(?i:bearer)\s+(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{16,}"
     r"|://[^\s/:@]+:[^\s/@<>{}$]{3,}@"
@@ -91,6 +93,15 @@ _SECRET_TEXT = re.compile(
     r"|(?i:passw(?:or)?d|passphrase|secret|token|api[_-]?key|access[_-]?key)[\"']?\s*[:=]\s*"
     r"(?:\"[^\s\"<>{}$]{8,}\"|'[^\s'<>{}$]{8,}'|(?=[^\s\"'<>{}$()\[\]]*\d)[^\s\"'<>{}$()\[\]]{8,})"
 )
+
+# A review shows at most this many characters of one file.
+_SHOWN_MAX = 262_144
+# Words and emojis use these four. A run of them, or one after nothing visible, can hide a message.
+_JOINERS = "\u200c\u200d\ufe0e\ufe0f"
+_SPECIAL = re.compile(rf"[{_JOINERS}]+|[^\n\t -~]")
+_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp"})
+# Characters without a shape that Unicode puts in the categories of marks and letters.
+_BLANK = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\uffa0\ufe00-\ufe0f\U000e0000-\U000e0fff]")
 
 # Who wrote a hosted version, in the words of the server. The web session's versions need no approval.
 _WRITERS = frozenset({"web", "this_mac", "mac", "api_token"})
@@ -198,6 +209,20 @@ def _write_json(path: Path, value: Any) -> None:
     with os.fdopen(handle, "w", encoding="utf-8") as file:
         json.dump(value, file)
     Path(tmp).replace(path)
+
+
+def _last_account() -> str | None:
+    """Tell whose kept copies this Mac holds, also while the sync is off.
+
+    Returns:
+        The tag of the account of the last sync, or ``None`` when no sync was on.
+    """
+    if not settings.local_state_dir:
+        return None
+    try:
+        return _account_tag(json.loads((_base() / "state.json").read_text(encoding="utf-8"))["account"])
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None
 
 
 def _link_stamp(engine: Engine, username: str) -> str | None:
@@ -500,7 +525,6 @@ def decide(
     offset: float,
     now: float,
     deleted_at: float | None = None,
-    folder_changed_at: float = 0.0,
 ) -> Action:
     """Choose what one sync does with one skill.
 
@@ -515,7 +539,6 @@ def decide(
         offset: The server's time minus the Mac's time.
         now: The Mac's time.
         deleted_at: When the paired skill left the account, if the account still knows.
-        folder_changed_at: The Mac's time of the last add or removal in the skills folder.
 
     Returns:
         The action.
@@ -527,10 +550,8 @@ def decide(
         assert hosted is not None
         if pair is None:
             return "pull"
-        if hosted.digest == pair["digest"]:
-            return "delete_web"
-        removed_at = max(seen, min(folder_changed_at, now) + offset)
-        return "pull" if hosted.updated_at >= removed_at else "delete_web"
+        # The Mac does not know when the folder was deleted, so an edit in the account always stays.
+        return "delete_web" if hosted.digest == pair["digest"] else "pull"
     # A removed file changes only its folder, which a visit in the Finder can change too.
     edited = max(local.edited, local.touched) if pair else local.edited
     edited_at = max(seen, min(edited, now) + offset)
@@ -716,6 +737,8 @@ class _Run:
             pair: The state at the last sync.
         """
         files = self.download(hosted)
+        if _same_copies(self.account.account, hosted.name, hosted.digest):
+            return
         _keep(
             self.account.account,
             hosted.name,
@@ -764,15 +787,24 @@ class _Run:
             self.waiting.append({**row, "id": hosted.id, "source": _source(hosted)})
             return
         files = self.download(hosted)
+        keep = False
         if local is not None:
-            if pair is None or pair["digest"] != local.digest:
+            keep = pair is None or pair["digest"] != local.digest or _holds_git(self.root / local.name)
+            if keep:
                 _keep_local(self.account.account, self.root, local)
             # Without the pair, a stop between the two renames reads as "new on the web", not as a deletion.
             # The approval stays until the files are in place, so the next run can try again.
             with self.state() as state:
                 state["pairs"].pop(key, None)
-        with self.state():
-            _place(self.root, hosted.name, files, local)
+        try:
+            with self.state():
+                _place(self.account.account, self.root, hosted.name, files, local, keep=keep)
+        except (_MovedError, _RefusedError, OSError):
+            # The folder is still there, so the next run must know that only the account changed.
+            if local is not None and pair is not None and os.path.lexists(self.root / local.name):
+                with self.state() as state:
+                    state["pairs"][key] = pair
+            raise
         self.pair(key, hosted.id, hosted.digest)
 
     def delete_mac(self, key: str, local: LocalSkill) -> None:
@@ -784,7 +816,7 @@ class _Run:
         """
         _keep_local(self.account.account, self.root, local)
         with self.state():
-            _remove(self.root, local)
+            _remove(self.account.account, self.root, local)
         self.forget(key)
 
     def delete_web(self, key: str, hosted: HostedSkill, pair: Mapping[str, Any] | None) -> None:
@@ -869,13 +901,15 @@ def _stage(root: Path) -> Generator[Path]:
 
     Yields:
         The work folder, which is removed after the block. Its name starts with a dot, so no agent loads it.
+        It stays when its ``old`` folder still holds a skill, and :func:`_clear_stages` saves that skill later.
     """
     root.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=_STAGE_PREFIX, dir=root))
     try:
         yield stage
     finally:
-        shutil.rmtree(stage, ignore_errors=True)
+        if not (stage / "old").exists():
+            shutil.rmtree(stage, ignore_errors=True)
 
 
 def _check_unchanged(root: Path, local: LocalSkill) -> None:
@@ -893,22 +927,92 @@ def _check_unchanged(root: Path, local: LocalSkill) -> None:
         raise _MovedError
 
 
-def _place(root: Path, name: str, files: Sequence[tuple[str, bytes]], old: LocalSkill | None) -> None:
+def _holds_git(folder: Path) -> bool:
+    """Say if a skill holds a Git history below its top level, which no replacement can take over.
+
+    Args:
+        folder: The skill's folder.
+
+    Returns:
+        True with such a history.
+    """
+    return any(path.parent != folder for path in folder.rglob(".git"))
+
+
+def _executable(files: Sequence[tuple[str, str, os.stat_result]]) -> frozenset[str]:
+    """Name the files that the user can run.
+
+    Args:
+        files: The answer of :func:`_walk`.
+
+    Returns:
+        The relative paths.
+    """
+    return frozenset(name for name, _path, info in files if info.st_mode & stat.S_IXUSR)
+
+
+def _take(account: str, root: Path, local: LocalSkill, stage: Path, *, keep: bool) -> Path:
+    """Move a skill out of the skills folder, or leave it there when the user just changed it.
+
+    Args:
+        account: The account's tag.
+        root: The skills folder.
+        local: The skill that the run read.
+        stage: The work folder.
+        keep: True when the skill needs a copy.
+
+    Returns:
+        The skill's new place.
+
+    Raises:
+        _MovedError: When the user changed the skill, also between the check and the move.
+    """
+    _check_unchanged(root, local)
+    old = stage / "old"
+    old.mkdir()
+    taken = (root / local.name).rename(old / local.name)
+    try:
+        # No other program finds the folder here, so this check has no gap.
+        if keep:
+            _keep_local(account, old, local)
+        else:
+            _check_unchanged(old, local)
+    except BaseException:
+        taken.rename(root / local.name)
+        old.rmdir()
+        raise
+    finally:
+        _seen_folders.pop(str(taken), None)
+    return taken
+
+
+def _place(
+    account: str,
+    root: Path,
+    name: str,
+    files: Sequence[tuple[str, bytes]],
+    old: LocalSkill | None,
+    *,
+    keep: bool,
+    executable: frozenset[str] = frozenset(),
+) -> None:
     """Put a skill into the skills folder.
 
     Args:
+        account: The account's tag.
         root: The skills folder.
         name: The skill's checked name.
         files: The checked files.
-        old: The version that it replaces, of which a copy exists, or ``None``.
+        old: The version that it replaces, or ``None``.
+        keep: True when the replaced version needs a copy.
+        executable: The files that the user can run, next to those of the replaced version.
 
     Raises:
         _MovedError: When the user changed or added the folder in the meantime.
     """
     folder = root / (old.name if old else name)
-    executable: frozenset[str] = frozenset()
     if old:
-        executable = frozenset(path for path, _file, info in _walk(folder)[0] if info.st_mode & stat.S_IXUSR)
+        executable |= _executable(_walk(folder)[0])
     with _stage(root) as stage:
         _write_files(stage / "new", files, executable)
         if old is None:
@@ -916,28 +1020,30 @@ def _place(root: Path, name: str, files: Sequence[tuple[str, bytes]], old: Local
                 raise _MovedError
             (stage / "new").rename(folder)
             return
-        _check_unchanged(root, old)
-        folder.rename(stage / "old")
+        taken = _take(account, root, old, stage, keep=keep)
         try:
             (stage / "new").rename(folder)
         except OSError:
-            (stage / "old").rename(folder)
+            taken.rename(folder)
+            (stage / "old").rmdir()
             raise
         # The history of a skill that is a Git repository stays with it.
-        if (stage / "old" / ".git").exists():
-            (stage / "old" / ".git").rename(folder / ".git")
+        if (taken / ".git").exists():
+            (taken / ".git").rename(folder / ".git")
+        (stage / "old").rename(stage / "gone")
 
 
-def _remove(root: Path, local: LocalSkill) -> None:
-    """Delete a skill from the skills folder. A copy of it exists.
+def _remove(account: str, root: Path, local: LocalSkill) -> None:
+    """Delete a skill from the skills folder, and keep a copy of it.
 
     Args:
+        account: The account's tag.
         root: The skills folder.
         local: The skill that the run read.
     """
     with _stage(root) as stage:
-        _check_unchanged(root, local)
-        (root / local.name).rename(stage / "old")
+        _take(account, root, local, stage, keep=True)
+        (stage / "old").rename(stage / "gone")
 
 
 def _copies_folder(account: str) -> Path:
@@ -991,8 +1097,6 @@ def _keep(
         trusted: False for files that the user must approve before they come to this Mac.
         source: Who wrote the version.
     """
-    if any(copy.get("name") == name and copy.get("digest") == digest for copy in _copies(account)):
-        return
     folder = _copies_folder(account)
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     work = Path(tempfile.mkdtemp(dir=folder, prefix=".new-"))
@@ -1014,6 +1118,41 @@ def _keep(
         shutil.rmtree(work, ignore_errors=True)
 
 
+def _same_copies(account: str, name: str, digest: str) -> list[Path]:
+    """Find the kept copies of the same files.
+
+    Args:
+        account: The account's tag.
+        name: The skill's name.
+        digest: The digest of its files.
+
+    Returns:
+        The folders of the files. The digest does not cover file modes and a Git history.
+    """
+    return [
+        _copies_folder(account) / copy["id"] / "files"
+        for copy in _copies(account)
+        if copy.get("name") == name and copy.get("digest") == digest
+    ]
+
+
+def _tree(folder: Path) -> set[tuple[str, int, int, int]]:
+    """Describe everything in a folder, with the file modes and the Git history.
+
+    Args:
+        folder: The folder.
+
+    Returns:
+        The path, the mode, the size and the time of each entry. The time of a folder does not count.
+    """
+    found = set()
+    for path in folder.rglob("*"):
+        info = path.lstat()
+        size, changed = (0, 0) if stat.S_ISDIR(info.st_mode) else (info.st_size, info.st_mtime_ns)
+        found.add((str(path.relative_to(folder)), info.st_mode, size, changed))
+    return found
+
+
 def _keep_local(account: str, root: Path, local: LocalSkill) -> None:
     """Keep a copy of a skill of the Mac, with its file modes and its Git history.
 
@@ -1022,33 +1161,50 @@ def _keep_local(account: str, root: Path, local: LocalSkill) -> None:
         root: The skills folder.
         local: The skill.
     """
-    _keep(
-        account,
-        local.name,
-        local.digest,
-        "mac",
-        lambda folder: shutil.copytree(root / local.name, folder, symlinks=True),
-        trusted=True,
-        source="this_mac",
-    )
+    source = root / local.name
+    same = _same_copies(account, local.name, local.digest)
+    if not same or _tree(source) not in [_tree(files) for files in same]:
+        _keep(
+            account,
+            local.name,
+            local.digest,
+            "mac",
+            lambda folder: shutil.copytree(source, folder, symlinks=True),
+            trusted=True,
+            source="this_mac",
+        )
     # The copy must be the version that the run read, or it would hide a newer change.
     _check_unchanged(root, local)
 
 
 def _turn_off() -> None:
-    """Turn the sync off. The skills of both sides and the kept copies stay."""
+    """Turn the sync off. The skills of both sides and the kept copies stay, and the user can still restore one."""
     with _state_lock:
-        (_base() / "state.json").unlink(missing_ok=True)
+        account = _last_account()
+        if account is None:
+            (_base() / "state.json").unlink(missing_ok=True)
+        else:
+            _write_json(_base() / "state.json", {"account": account})
 
 
-def _clear_stages(root: Path) -> None:
+def _clear_stages(root: Path, account: str) -> None:
     """Remove the work folders of a run that did not end, for example after a crash.
 
     Args:
         root: The skills folder.
+        account: The account's tag. A skill that such a run took out of the skills folder becomes a kept copy.
     """
-    for folder in root.glob(f"{_STAGE_PREFIX}*"):
-        shutil.rmtree(folder, ignore_errors=True)
+    for stage in root.glob(f"{_STAGE_PREFIX}*"):
+        try:
+            for folder in (stage / "old").glob("[!.]*"):
+                skill = _local_skill(folder)
+                if skill is None or skill.refusal is not None:
+                    raise _MovedError
+                _keep_local(account, stage / "old", skill)
+        except (_MovedError, OSError):
+            logger.warning("Skill sync: a work folder still holds a skill")
+            continue
+        shutil.rmtree(stage, ignore_errors=True)
 
 
 def _sync(engine: Engine, username: str, state: Mapping[str, Any]) -> _Run | None:
@@ -1079,9 +1235,7 @@ def _sync(engine: Engine, username: str, state: Mapping[str, Any]) -> _Run | Non
         if pairs or os.path.lexists(run.root):
             raise _RefusedError("folder")
         local = {}
-    # Read before the work folders below change it.
-    folder_changed_at = run.root.stat().st_mtime if local or pairs else 0.0
-    _clear_stages(run.root)
+    _clear_stages(run.root, account.account)
     steps = []
     for key in sorted({*local, *account.skills, *pairs}):
         mine, theirs, pair = local.get(key), account.skills.get(key), pairs.get(key)
@@ -1099,7 +1253,6 @@ def _sync(engine: Engine, username: str, state: Mapping[str, Any]) -> _Run | Non
             offset=account.offset,
             now=time.time(),
             deleted_at=account.deletions.get(pair["id"]) if pair else None,
-            folder_changed_at=folder_changed_at,
         )
         if theirs is not None and not theirs.enabled:
             if mine is not None:
@@ -1181,13 +1334,13 @@ def preview(engine: Engine, username: str) -> dict[str, Any]:
     now = time.time()
     return {
         "send": [
-            {"name": skill.name, "digest": skill.digest, "secret": skill.secret}
+            {"name": _visible(skill.name), "digest": skill.digest, "secret": skill.secret}
             for key, skill in local.items()
             if skill.refusal is None
             and decide(skill, account.skills.get(key), None, offset=account.offset, now=now) == "push"
         ],
         "skipped": [
-            {"name": skill.name, "reason": skill.refusal}
+            {"name": _visible(skill.name), "reason": skill.refusal}
             for skill in local.values()
             if skill.refusal not in {None, "other"}
         ],
@@ -1210,11 +1363,10 @@ def turn_on(engine: Engine, username: str, approved: Sequence[Mapping[str, str]]
         state = _load(engine, username)
         if state is not None:
             for row in approved:
-                if any(
-                    all(row[name] == waiting[name] for name in ("name", "digest", "side"))
-                    for waiting in state["waiting"]
-                ):
-                    state["agreed"][row["side"]][_name_key(row["name"])] = row["digest"]
+                for waiting in state["waiting"]:
+                    shown = (_visible(waiting["name"]), waiting["digest"], waiting["side"])
+                    if (row["name"], row["digest"], row["side"]) == shown:
+                        state["agreed"][waiting["side"]][_name_key(waiting["name"])] = waiting["digest"]
             _write_json(_base() / "state.json", state)
             return
     if approved:
@@ -1267,27 +1419,65 @@ def status(engine: Engine, username: str) -> dict[str, Any]:
         username: The local user.
 
     Returns:
-        The switch, the last sync, the skills that wait or cannot sync, and the kept copies. A version that needs
-        an approval has its ``source`` and, in ``replaces``, the answer of :func:`_held_digest` at this moment.
+        The switch and the kept copies, and while the sync is on the last sync and the skills that wait or cannot
+        sync. A version that needs an approval has its ``source`` and, in ``replaces``, the answer of
+        :func:`_held_digest` at this moment. Each name is in the form of :func:`_visible`.
     """
     state = _load(engine, username)
-    if state is None:
-        return {"on": False}
-    fields = {name: state[name] for name in ("synced_at", "error", "waiting", "skipped")}
+    account = state["account"] if state else _last_account()
+    fields = {name: state[name] for name in ("synced_at", "error", "waiting", "skipped")} if state else {}
     copies = [
         {
             **{name: copy.get(name) for name in ("id", "name", "side", "digest", "kept_at")},
             "trusted": copy.get("trusted") is True,
             "source": copy.get("source", "unknown"),
         }
-        for copy in _copies(state["account"])
+        for copy in (_copies(account) if account else [])
     ]
-    foreign = [row for row in fields["waiting"] if row["side"] == "web"] + [row for row in copies if not row["trusted"]]
+    waiting, skipped = fields.get("waiting", []), fields.get("skipped", [])
+    foreign = [row for row in waiting if row["side"] == "web"] + [row for row in copies if not row["trusted"]]
     # Only these rows need the folder, and most states have none.
     local = (local_skills() or {}) if foreign else {}
     for row in foreign:
         row["replaces"] = _held_digest(local, row["name"])
+    for row in (*waiting, *skipped, *copies):
+        row["name"] = _visible(str(row["name"]))
+    if state is None:
+        return {"on": False, "copies": copies}
     return {"on": True, "syncing": _run_lock.locked(), "copies": copies, **fields}
+
+
+def _hides(char: str) -> bool:
+    """Say if a character has no shape of its own, or changes the order of others.
+
+    Args:
+        char: One character.
+
+    Returns:
+        True for a character that the user cannot see.
+    """
+    return unicodedata.category(char) in _HIDDEN_CATEGORIES or _BLANK.match(char) is not None
+
+
+def _show(match: re.Match[str]) -> str:
+    """Show one match of ``_SPECIAL``.
+
+    Args:
+        match: A character outside of plain ASCII, or a run of joiners.
+
+    Returns:
+        The match when the user can see it or its effect, or each character as ``\\u{...}``.
+    """
+    found, before, after = match[0], match.string[: match.start()][-1:], match.string[match.end() :][:1]
+    if found[0] in _JOINERS:
+        plain = len(found) == 1 and before != "" and not before.isspace() and not _hides(before)
+        # An emoji such as the heart on fire needs both, between two pictures.
+        emoji = found == "\ufe0f\u200d" and all(char and unicodedata.category(char) == "So" for char in (before, after))
+        if plain or emoji:
+            return found
+    elif not _hides(found):
+        return found
+    return "".join(f"\\u{{{ord(char):x}}}" for char in found)
 
 
 def _visible(text: str) -> str:
@@ -1297,30 +1487,29 @@ def _visible(text: str) -> str:
         text: A file's text or path.
 
     Returns:
-        The text, with each such character as ``\\u{...}``. The two joiners stay, because words and emojis use them.
+        The text, with each such character as ``\\u{...}``.
     """
-    return "".join(
-        f"\\u{{{ord(char):x}}}"
-        if (unicodedata.category(char) in {"Cc", "Cf", "Co", "Zl", "Zp"} and char not in "\n\t\u200c\u200d")
-        or 0xE0100 <= ord(char) <= 0xE01EF
-        else char
-        for char in text.replace("\r\n", "\n")
-    )
+    return _SPECIAL.sub(_show, text.replace("\r\n", "\n"))
 
 
-def _shown_text(data: bytes) -> str | None:
+def _shown_text(data: bytes) -> tuple[str | None, bool]:
     """Return the text of a file for the user.
 
     Args:
         data: The file.
 
     Returns:
-        The text, or ``None`` when the file is not text.
+        The text, or ``None`` for binary data, and if the text is cut. A shell runs a script that holds a wrong
+        byte, so such a file still shows its text, with the byte as ``\\x..``.
     """
     try:
-        return _visible(data.decode("utf-8"))
+        text = data.decode("utf-8")
     except UnicodeDecodeError:
-        return None
+        plain = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", data.decode("utf-8", errors="ignore"))
+        if not data.startswith(b"#!") and len(plain.encode()) * 2 <= len(data):
+            return None, False
+        text = data.decode("utf-8", errors="backslashreplace")
+    return _visible(text[:_SHOWN_MAX]), len(text) > _SHOWN_MAX
 
 
 def version_files(engine: Engine, username: str, version_id: str, digest: str) -> dict[str, Any]:
@@ -1333,50 +1522,67 @@ def version_files(engine: Engine, username: str, version_id: str, digest: str) -
         digest: The digest that the user would approve. The answer is always about these exact files.
 
     Returns:
-        ``replaces`` as in :func:`status`, and ``files`` with the ``path``, the ``change`` and the ``text`` of each
-        file that is added, changed or removed.
+        ``replaces`` as in :func:`status`, and ``files`` with each file that is added, changed or removed: its
+        ``path``, its ``change``, its ``text``, ``cut`` when that is not the whole text, and ``runs`` when the file
+        can run on this Mac.
 
     Raises:
         DomainError: 404 without the version. 409 when the sync is off, or the files are no longer these.
     """
     state = _load(engine, username)
-    if state is None:
-        raise DomainError("agent.skill.sync_off", status=409)
-    waiting = next((row for row in state["waiting"] if (row.get("id"), row["digest"]) == (version_id, digest)), None)
-    copies = _copies(state["account"])
+    account = state["account"] if state else _last_account()
+    waiting = next(
+        (row for row in (state["waiting"] if state else ()) if (row.get("id"), row["digest"]) == (version_id, digest)),
+        None,
+    )
+    copies = _copies(account) if account else []
     version = waiting or next(
         (copy for copy in copies if (copy["id"], copy.get("digest")) == (version_id, digest)), None
     )
-    if version is None:
-        raise DomainError("agent.skill.not_found", status=404)
+    if version is None or account is None:
+        # A version of the web is only known while the sync is on.
+        raise (
+            DomainError("agent.skill.not_found", status=404)
+            if state
+            else DomainError("agent.skill.sync_off", status=409)
+        )
+    runs: frozenset[str] = frozenset()
     try:
-        if waiting:
+        if state and waiting:
             run = _Run(engine, username, state, _Account(state["account"], {}, {}, 0.0))
             files = run.download(HostedSkill(version_id, version["name"], digest, 0.0, enabled=True, writer=None))
         else:
-            files = _read(_walk(_copies_folder(state["account"]) / version_id / "files")[0])
+            listed = _walk(_copies_folder(account) / version_id / "files")[0]
+            files, runs = _read(listed), _executable(listed)
             if _checked(version["name"], files).digest != digest:
                 raise _MovedError
         held = (local_skills() or {}).get(_name_key(version["name"]))
         readable = held is not None and held.refusal is None
-        old = dict(_read(_walk(skills_root() / held.name)[0])) if held is not None and readable else {}
+        listed = _walk(skills_root() / held.name)[0] if held is not None and readable else []
+        old = dict(_read(listed))
+        runs |= _executable(listed)
     except _StoppedError as exc:
         raise DomainError("agent.skill.sync_off", status=409) from exc
     except (_MovedError, _RefusedError, OSError) as exc:
         raise DomainError("agent.skill.changed", status=409) from exc
     new = dict(files)
-    return {
-        "replaces": "" if held is None else held.digest if readable else None,
-        "files": [
+    rows = []
+    for path in sorted({*old, *new}):
+        data = new.get(path)
+        if old.get(path) == data:
+            continue
+        text, cut = (None, False) if data is None else _shown_text(data)
+        rows.append(
             {
                 "path": _visible(path),
-                "change": "removed" if path not in new else "changed" if path in old else "added",
-                "text": _shown_text(new[path]) if path in new else None,
+                "change": "removed" if data is None else "changed" if path in old else "added",
+                "text": text,
+                "cut": cut,
+                # The same rule as for the files that the sync writes.
+                "runs": data is not None and (data.startswith(b"#!") or path in runs),
             }
-            for path in sorted({*old, *new})
-            if old.get(path) != new.get(path)
-        ],
-    }
+        )
+    return {"replaces": "" if held is None else held.digest if readable else None, "files": rows}
 
 
 def restore(engine: Engine, username: str, copy_id: str, approved: str | None = None) -> None:
@@ -1390,35 +1596,52 @@ def restore(engine: Engine, username: str, copy_id: str, approved: str | None = 
             came from another device needs it.
 
     Raises:
-        DomainError: 404 without the copy. 409 when the sync is off, without the approval, or when the folder
-            changed or cannot be replaced.
+        DomainError: 404 without the copy. 409 without the approval, or when the folder changed or cannot be
+            replaced.
     """
-    state = _load(engine, username)
-    if state is None:
-        raise DomainError("agent.skill.sync_off", status=409)
-    copy = next((copy for copy in _copies(state["account"]) if copy["id"] == copy_id), None)
-    if copy is None:
-        raise DomainError("agent.skill.not_found", status=404)
     root = skills_root()
-    key = _name_key(copy["name"])
     with _run_lock:
+        state = _load(engine, username)
+        account = state["account"] if state else _last_account()
+        copy = next((copy for copy in (_copies(account) if account else []) if copy["id"] == copy_id), None)
+        if account is None or copy is None:
+            raise DomainError("agent.skill.not_found", status=404)
+        key = _name_key(copy["name"])
+
+        def pairs() -> AbstractContextManager[dict[str, Any]]:
+            """Open the state for a change.
+
+            Returns:
+                The state, or an empty one that nobody keeps while the sync is off.
+            """
+            return _state(engine, username, state["key"]) if state else nullcontext({"pairs": {}})
+
         try:
-            files = _read(_walk(_copies_folder(state["account"]) / copy_id / "files")[0])
+            _clear_stages(root, account)
+            listed = _walk(_copies_folder(account) / copy_id / "files")[0]
+            files = _read(listed)
             if copy.get("trusted") is not True and approved != _checked(copy["name"], files).digest:
                 raise _MovedError
             local = (local_skills() or {}).get(key)
             if local is not None:
                 if local.refusal is not None:
-                    raise DomainError("agent.skill.folder_blocked", status=409, name=local.name)
-                _keep_local(state["account"], root, local)
+                    raise DomainError("agent.skill.folder_blocked", status=409, name=_visible(local.name))
+                _keep_local(account, root, local)
             # Without the pair, a stop between the two renames does not read as a deletion.
-            with _state(engine, username, state["key"]) as current:
+            with pairs() as current:
                 pair = current["pairs"].pop(key, None)
-            with _state(engine, username, state["key"]) as current:
-                _place(root, copy["name"], files, local)
-                # With the pair, the restored files are the Mac's change, and no clock decides.
-                if pair is not None and pair["digest"] != copy.get("digest"):
-                    current["pairs"][key] = pair
+            try:
+                with pairs() as current:
+                    _place(account, root, copy["name"], files, local, keep=True, executable=_executable(listed))
+                    # With the pair, the restored files are the Mac's change, and no clock decides.
+                    if pair is not None and pair["digest"] != copy.get("digest"):
+                        current["pairs"][key] = pair
+            except (_MovedError, _RefusedError, OSError):
+                # Nothing changed on this Mac, so the pair still says what the account did.
+                if pair is not None and (local is None or os.path.lexists(root / local.name)):
+                    with pairs() as current:
+                        current["pairs"][key] = pair
+                raise
         except (_MovedError, _StoppedError, _RefusedError, OSError) as exc:
             raise DomainError("agent.skill.changed", status=409) from exc
 

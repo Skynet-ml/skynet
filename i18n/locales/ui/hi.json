@@ -5108,6 +5108,8 @@
   "settings.skills.sync.review_failed": "इस संस्करण की फ़ाइलें लोड नहीं हो सकीं।",
   "settings.skills.sync.add": "इस Mac में जोड़ें",
   "settings.skills.sync.add_aria": "{name} को इस Mac में जोड़ें",
+  "settings.skills.sync.file_runs": "यह फ़ाइल चल सकती है और इसे दिखाया नहीं जा सकता।",
+  "settings.skills.sync.file_cut": "फ़ाइल इससे लंबी है। यह केवल उसकी शुरुआत है।",
   "settings.skills.sync.skip_off": "{name} वेब चैट में बंद है, इसलिए इसे इस Mac में नहीं जोड़ा गया।",
   "settings.skills.sync.web_off": "{name} केवल वेब चैट में बंद है। इस Mac पर यह अब भी सक्रिय है।",
   "agent.subagent.background": "बैकग्राउंड में",

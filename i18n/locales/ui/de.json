@@ -5108,6 +5108,8 @@
   "settings.skills.sync.review_failed": "Die Dateien dieser Version konnten nicht geladen werden.",
   "settings.skills.sync.add": "Zu diesem Mac hinzufügen",
   "settings.skills.sync.add_aria": "{name} zu diesem Mac hinzufügen",
+  "settings.skills.sync.file_runs": "Diese Datei kann ausgeführt und nicht angezeigt werden.",
+  "settings.skills.sync.file_cut": "Die Datei ist länger. Dies ist nur ihr Anfang.",
   "settings.skills.sync.skip_off": "{name} ist im Web-Chat ausgeschaltet und wurde daher nicht zu diesem Mac hinzugefügt.",
   "settings.skills.sync.web_off": "{name} ist nur im Web-Chat ausgeschaltet. Auf diesem Mac ist der Skill weiter aktiv.",
   "agent.subagent.background": "Im Hintergrund",

@@ -1226,7 +1226,15 @@ export type LocalSkillVersion = {
 };
 
 /** The skills sync of this Mac (SKY-1407), as the local API reports it without a hosted call. */
-export type LocalSkillsSync =
+export type LocalSkillsSync = {
+  /** The kept copies stay while the sync is off. One that is not `trusted` came from another device and needs an approval of its digest. */
+  copies: Array<
+    { side: SkillsSyncSide; kept_at: string } & (
+      | { id: string; name: string; trusted: true }
+      | (LocalSkillVersion & { trusted: false })
+    )
+  >;
+} & (
   | { on: false }
   | {
       on: true;
@@ -1238,14 +1246,8 @@ export type LocalSkillsSync =
         { name: string; digest: string; side: "mac" } | (LocalSkillVersion & { side: "web" })
       >;
       skipped: Array<{ name: string; reason: string }>;
-      /** A copy that is not `trusted` came from another device and needs an approval of its digest. */
-      copies: Array<
-        { side: SkillsSyncSide; kept_at: string } & (
-          | { id: string; name: string; trusted: true }
-          | (LocalSkillVersion & { trusted: false })
-        )
-      >;
-    };
+    }
+);
 
 /** Read the state of the skills sync. */
 export function getLocalSkillsSync() {
@@ -1260,11 +1262,20 @@ export function previewLocalSkillsSync() {
   }>("/local/skills-sync/preview");
 }
 
-/** Read how one exact version differs from this Mac; `text` is null for a removed file and for a file that is not text. */
+/**
+ * Read how one exact version differs from this Mac. `text` is null for a removed file and for a
+ * file that is not text, `cut` marks a text that is longer, and `runs` a file that can run.
+ */
 export function getLocalSkillVersionFiles(id: string, digest: string) {
   return request<{
     replaces: string | null;
-    files: Array<{ path: string; change: "added" | "changed" | "removed"; text: string | null }>;
+    files: Array<{
+      path: string;
+      change: "added" | "changed" | "removed";
+      text: string | null;
+      cut: boolean;
+      runs: boolean;
+    }>;
   }>(`/local/skills-sync/files/${encodeURIComponent(id)}?digest=${encodeURIComponent(digest)}`);
 }
 

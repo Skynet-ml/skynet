@@ -5108,6 +5108,8 @@
   "settings.skills.sync.review_failed": "이 버전의 파일을 불러오지 못했습니다.",
   "settings.skills.sync.add": "이 Mac에 추가",
   "settings.skills.sync.add_aria": "{name} 스킬을 이 Mac에 추가",
+  "settings.skills.sync.file_runs": "이 파일은 실행될 수 있지만 표시할 수 없습니다.",
+  "settings.skills.sync.file_cut": "파일이 더 깁니다. 이것은 앞부분일 뿐입니다.",
   "settings.skills.sync.skip_off": "{name} 스킬은 웹 채팅에서 꺼져 있어 이 Mac에 추가하지 않았습니다.",
   "settings.skills.sync.web_off": "{name} 스킬은 웹 채팅에서만 꺼져 있습니다. 이 Mac에서는 계속 활성 상태입니다.",
   "agent.subagent.background": "백그라운드에서 실행 중",

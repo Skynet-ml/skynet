@@ -54,7 +54,8 @@ class HostedEmailVerifyRequest(BaseModel):
 
 # One waiting version that the user agreed to: ``mac`` to send it, ``web`` to add it to this Mac.
 class ApprovedSkill(BaseModel):
-    name: str = Field(min_length=1, max_length=255)
+    # The shown name, in which each hidden character takes up to ten characters.
+    name: str = Field(min_length=1, max_length=1000)
     digest: str = Field(min_length=1, max_length=64)
     side: Literal["mac", "web"]
 

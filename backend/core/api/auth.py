@@ -363,10 +363,15 @@ def get_authenticated_user(request: Request, authorization: str | None = Header(
             raise DomainError("auth.invalid_token", status=401)
         require_account(request, username)
         role = str(payload.get("role") or "user").strip().lower()
+        # Only this server signs a link into a session token: for the background work of a chat on a linked Mac.
+        link_id = payload.get("link")
+        linked = isinstance(link_id, str) and link_id != ""
         user = AuthenticatedUser(
             username=username,
-            role=role,
+            role="user" if linked else role,
             groups=_normalise_groups(payload.get("groups")),
+            desktop=linked,
+            link_id=link_id if linked else None,
         )
     app_state = getattr(getattr(request, "app", None), "state", None)
     enforce_monthly_active_user_limit(

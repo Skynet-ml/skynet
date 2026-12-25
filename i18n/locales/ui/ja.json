@@ -5108,6 +5108,8 @@
   "settings.skills.sync.review_failed": "この版のファイルを読み込めませんでした。",
   "settings.skills.sync.add": "この Mac に追加",
   "settings.skills.sync.add_aria": "{name} をこの Mac に追加",
+  "settings.skills.sync.file_runs": "このファイルは実行できますが、表示できません。",
+  "settings.skills.sync.file_cut": "ファイルには続きがあります。これは先頭部分だけです。",
   "settings.skills.sync.skip_off": "{name} はウェブチャットでオフのため、この Mac に追加していません。",
   "settings.skills.sync.web_off": "{name} はウェブチャットでのみオフです。この Mac では引き続き有効です。",
   "agent.subagent.background": "バックグラウンドで実行中",

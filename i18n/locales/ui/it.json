@@ -5108,6 +5108,8 @@
   "settings.skills.sync.review_failed": "Impossibile caricare i file di questa versione.",
   "settings.skills.sync.add": "Aggiungi a questo Mac",
   "settings.skills.sync.add_aria": "Aggiungi {name} a questo Mac",
+  "settings.skills.sync.file_runs": "Questo file può essere eseguito e non può essere mostrato.",
+  "settings.skills.sync.file_cut": "Il file è più lungo. Questo è solo l’inizio.",
   "settings.skills.sync.skip_off": "{name} è disattivata nella chat web, quindi non è stata aggiunta a questo Mac.",
   "settings.skills.sync.web_off": "{name} è disattivata solo nella chat web. Su questo Mac è ancora attiva.",
   "agent.subagent.background": "In background",

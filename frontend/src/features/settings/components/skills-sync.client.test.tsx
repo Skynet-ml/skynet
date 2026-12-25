@@ -90,7 +90,9 @@ const iso = (name: string) => `\u2068${name}\u2069`;
 
 // eslint-disable-next-line no-restricted-syntax -- a skill name is user content, not interface text
 const HEBREW = "פריסה";
-let state: Record<string, unknown> = { on: false };
+/** The state of a sync that is off. */
+const OFF = { on: false, copies: [] };
+let state: Record<string, unknown> = OFF;
 let preview: { status: number; body: unknown } = {
   status: 200,
   body: { send: [skill("deploy"), skill(HEBREW, true)], skipped: [] },
@@ -126,7 +128,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (method !== "GET" && refusal) return answer(refusal.body, refusal.status);
   if (method === "PUT")
-    state = (JSON.parse(String(init!.body)) as { on: boolean }).on ? running() : { on: false };
+    state = (JSON.parse(String(init!.body)) as { on: boolean }).on ? running() : OFF;
   return answer(state, method === "GET" ? stateStatus : 200);
 }) as typeof fetch;
 // CSS has no behavior in this DOM test; the real component and controls still mount.
@@ -212,7 +214,7 @@ const poll = () => React.act(async () => new Promise((done) => setTimeout(done, 
 const reads = () => requests.filter(({ call }) => call === "GET /local/skills-sync").length;
 
 void test("the switch shows the list and sends nothing before the user confirms", () =>
-  withSync({ on: false }, async () => {
+  withSync(OFF, async () => {
     assert.equal(checked(), "false");
     assert.match(text(), /stored on Skynet's servers/);
     await click(SWITCH);
@@ -239,7 +241,7 @@ void test("the switch shows the list and sends nothing before the user confirms"
   }));
 
 void test("a preview that fails turns nothing on", () =>
-  withSync({ on: false }, async () => {
+  withSync(OFF, async () => {
     const good = preview;
     preview = { status: 503, body: { detail: "down" } };
     await click(SWITCH);
@@ -338,7 +340,7 @@ void test("a kept version of another device shows the warning and sends its exac
 
 void test("a state that cannot be read shows a retry and no usable switch", () =>
   withSync(
-    { on: false },
+    OFF,
     async () => {
       assert.ok(text().includes(msg("settings.skills.sync.load_failed")));
       assert.ok(button(SWITCH)!.disabled);
@@ -363,7 +365,12 @@ void test("a waiting version shows its source, its files and their texts as plai
         "Added <b>x</b>.sh<img src=x>\nrm",
         "Changed logo.binBinary file, not shown",
         "Removed old.md",
+        "Added toolThis file can run and cannot be shown.",
+        "Added long.mdstartThe file is longer. This is only its start.",
       ]);
+      // A closed row would hide it.
+      assert.ok(!row.querySelectorAll("li")[3]!.querySelector("details"));
+      assert.ok(!row.querySelectorAll("li")[4]!.querySelector("details p"));
       assert.equal(row.querySelectorAll("img, b").length, 0);
       assert.ok(!row.querySelectorAll("li")[2]!.querySelector("details"));
       // The files belong to the digest that the button approves.
@@ -381,13 +388,46 @@ void test("a waiting version shows its source, its files and their texts as plai
       "v-text": {
         replaces: "mine",
         files: [
-          { path: "<b>x</b>.sh", change: "added", text: "<img src=x>\nrm" },
+          { path: "<b>x</b>.sh", change: "added", text: "<img src=x>\nrm", cut: false, runs: true },
           { path: "logo.bin", change: "changed", text: null },
           { path: "old.md", change: "removed", text: null },
+          { path: "tool", change: "added", text: null, cut: true, runs: true },
+          { path: "long.md", change: "added", text: "start", cut: true, runs: false },
         ],
       },
     },
   ));
+
+void test("the kept copies stay in reach while the sync is off", () => {
+  const off = {
+    on: false,
+    copies: [
+      { id: "c1", name: "deploy", side: "mac", kept_at: "2026-12-24T10:00:00Z", trusted: true },
+      {
+        ...version("c2", "release", { replaces: "mine" }),
+        side: "web",
+        kept_at: "2026-12-24T10:00:00Z",
+        trusted: false,
+      },
+    ],
+  };
+  return withSync(off, async () => {
+    assert.equal(checked(), "false");
+    assert.ok(text().includes(msg("settings.skills.sync.copies")));
+    assert.ok(!text().includes(msg("settings.skills.sync.never")));
+    await click("Restore deploy");
+    assert.deepEqual(changes().at(-1), {
+      call: "POST /local/skills-sync/copies/c1/restore",
+      body: {},
+    });
+    await click("Add release to this Mac");
+    assert.deepEqual(changes().at(-1), {
+      call: "POST /local/skills-sync/copies/c2/restore",
+      body: { approved: "d-c2" },
+    });
+    assert.equal(checked(), "false");
+  });
+});
 
 void test("a version cannot be approved before its files are on the screen", () =>
   withSync(
@@ -453,7 +493,7 @@ void test("each source and each state of this Mac has its own true text", () =>
 
 void test("an approval after an off in another window shows that the sync is off", () =>
   withSync(running({ waiting: [{ name: "deploy", digest: "d1", side: "mac" }] }), async () => {
-    state = { on: false };
+    state = OFF;
     refusal = { status: 409, body: { detail: "The skills sync is off." } };
     await click("Send deploy anyway");
     assert.equal(changes().length, 1);
@@ -505,7 +545,7 @@ void test("one action at a time: every button, the switch and the poll wait for 
   ));
 
 void test("the dialog waits for the answer, and a sync that is off is not polled", () =>
-  withSync({ on: false }, async () => {
+  withSync(OFF, async () => {
     const before = reads();
     await poll();
     assert.equal(reads(), before);
@@ -536,7 +576,7 @@ void test("an answer for the former account shows nothing", () =>
   }));
 
 void test("the preview shows skills that cannot be sent, also without a skill to send", () =>
-  withSync({ on: false }, async () => {
+  withSync(OFF, async () => {
     const good = preview;
     preview = { status: 200, body: { send: [], skipped: [{ name: "big", reason: "too_large" }] } };
     await click(SWITCH);

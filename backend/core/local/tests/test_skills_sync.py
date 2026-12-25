@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import time
 from collections.abc import Callable, Generator, Iterator, Sequence
 from contextlib import contextmanager
@@ -431,7 +432,7 @@ def _same(mac: Mac, web: Web, /, **bodies: str) -> None:
 def test_off_by_default_and_silent(mac: Mac, web: Web) -> None:
     """A linked Mac syncs nothing, and calls nothing, until the user turns the sync on."""
     mac.write("greet", "hi")
-    assert mac.sync() == {"on": False}
+    assert mac.sync() == {"on": False, "copies": []}
     assert web.calls == []
     assert web.skills() == {}
 
@@ -532,7 +533,10 @@ def test_a_restore_wins_with_a_slow_server(mac: Mac, web: Web, monkeypatch: pyte
 @pytest.mark.parametrize("edit_newer", [True, False])
 @pytest.mark.parametrize("deleted_on", ["mac", "web"])
 def test_delete_against_edit_the_later_action_wins(mac: Mac, web: Web, edit_newer: bool, deleted_on: str) -> None:
-    """An edit after the deletion brings the skill back. An edit before it is kept as a copy."""
+    """An edit after the deletion brings the skill back. An edit before it is kept as a copy.
+
+    The Mac does not know when a folder was deleted, so there an edit on the web always stays.
+    """
     mac.write("greet", "base")
     mac.on()
     mac.age_pairs(5 * _HOUR)
@@ -544,7 +548,7 @@ def test_delete_against_edit_the_later_action_wins(mac: Mac, web: Web, edit_newe
         web.delete("greet", age=gone)
         mac.write("greet", "edited", age=edit)
     status = mac.sync()
-    if edit_newer:
+    if edit_newer or deleted_on == "mac":
         _same(mac, web, greet="edited")
         return
     _same(mac, web)
@@ -650,6 +654,7 @@ def test_a_waiting_row_says_where_it_came_from_and_what_it_replaces(
 def test_the_files_of_a_version_can_be_read_before_the_approval(mac: Mac, web: Web, kept: bool) -> None:
     """The answer is the difference from this Mac, for the exact digest that the button approves."""
     mac.write("greet", "base", extra={"same.md": b"same", "old.sh": b"old", "run.sh": b"#!/bin/sh\nls\n"})
+    (mac.root / "greet" / "run.sh").chmod(0o644 if kept else 0o755)
     mac.on()
     mac.age_pairs(5 * _HOUR)
     hidden = "a\u202eb\u2066c\u200bd\U000e0041e\x1bf\rg\r\n\tשלום 👨\u200d👩 می\u200cشود\n"
@@ -666,10 +671,11 @@ def test_the_files_of_a_version_can_be_read_before_the_approval(mac: Mac, web: W
     shown = "a\\u{202e}b\\u{2066}c\\u{200b}d\\u{e0041}e\\u{1b}f\\u{d}g\n\tשלום 👨\u200d👩 می\u200cشود\n"
     assert answer["replaces"] == _digest_here("greet")
     assert answer["files"] == [
-        *([{"path": "local.md", "change": "removed", "text": None}] if kept else []),
-        {"path": "new/logo.bin", "change": "added", "text": None},
-        {"path": "old.sh", "change": "removed", "text": None},
-        {"path": "run.sh", "change": "changed", "text": shown},
+        *([{"path": "local.md", "change": "removed", "text": None, "cut": False, "runs": False}] if kept else []),
+        {"path": "new/logo.bin", "change": "added", "text": None, "cut": False, "runs": False},
+        {"path": "old.sh", "change": "removed", "text": None, "cut": False, "runs": False},
+        # The new text is no script, but the file that it replaces can run, and it keeps that mode.
+        {"path": "run.sh", "change": "changed", "text": shown, "cut": False, "runs": not kept},
     ]
     assert mac.skills() == before
     assert {method for method, _path in web.calls} <= {"GET"}
@@ -688,7 +694,8 @@ def test_the_files_of_a_version_can_be_read_before_the_approval(mac: Mac, web: W
     skills_sync.turn_off()
     with pytest.raises(DomainError) as refused:
         skills_sync.version_files(mac.engine, _USER, row["id"], row["digest"])
-    assert refused.value.code == "agent.skill.sync_off"
+    # A kept copy is on this Mac, so it also answers while the sync is off.
+    assert refused.value.code == ("agent.skill.changed" if kept else "agent.skill.sync_off")
 
 
 def test_a_skill_that_waits_to_be_sent_is_not_a_version_of_the_web(mac: Mac, web: Web) -> None:
@@ -787,16 +794,16 @@ def test_a_stop_between_the_upload_and_its_record_asks(mac: Mac, web: Web, monke
 
 @pytest.mark.parametrize("deleted", [True, False])
 def test_a_kept_version_of_another_device_comes_back_only_after_an_approval(mac: Mac, web: Web, deleted: bool) -> None:
-    """A copy is no way around the approval, whether the Mac replaced or deleted the other version."""
+    """A copy is no way around the approval, whether the Mac still holds the skill or not."""
     mac.write("greet", "base")
     mac.on()
     mac.age_pairs(5 * _HOUR)
     web.put("greet", "planted", age=2 * _HOUR, writer="dl_another")
-    if deleted:
-        mac.remove("greet", age=_HOUR)
-    else:
-        mac.write("greet", "mine", age=_HOUR)
+    mac.write("greet", "mine", age=_HOUR)
     [copy] = mac.sync()["copies"]
+    if deleted:
+        mac.remove("greet")
+        mac.sync()
     before = mac.skills()
     assert (copy["side"], copy["trusted"]) == ("web", False)
     web.calls.clear()
@@ -1062,10 +1069,7 @@ def test_an_approval_does_not_turn_the_sync_on(mac: Mac, web: Web) -> None:
     with pytest.raises(DomainError) as refused:
         skills_sync.turn_on(mac.engine, _USER, waiting)
     assert (refused.value.status_code, refused.value.code) == (409, "agent.skill.sync_off")
-    with pytest.raises(DomainError) as refused:
-        skills_sync.restore(mac.engine, _USER, "any")
-    assert (refused.value.status_code, refused.value.code) == (409, "agent.skill.sync_off")
-    assert mac.sync() == {"on": False}
+    assert mac.sync() == {"on": False, "copies": []}
     assert web.calls == []
     assert set(mac.skills()) == {"mine", "later"}
     assert set(web.skills()) == {"mine", "greet"}
@@ -1167,7 +1171,7 @@ def test_off_keeps_everything_and_stops(mac: Mac, web: Web) -> None:
     web.calls.clear()
     mac.remove("gone")
     web.put("web", "w")
-    assert mac.sync() == {"on": False}
+    assert mac.sync() == {"on": False, "copies": []}
     assert web.calls == []
     assert set(mac.skills()) == {"same"}
     assert set(web.skills()) == {"same", "gone", "web"}
@@ -1193,11 +1197,11 @@ def test_unlink_and_another_account_never_delete_or_mix(mac: Mac, web: Web, host
     mac.write("greet", "hi")
     mac.on()
     hosted_link.unlink(mac.engine, _USER)
-    assert mac.sync() == {"on": False}
+    assert mac.sync() == {"on": False, "copies": []}
     web.user = "erin@example.test"
     _link(mac.engine, hosted)
     web.calls.clear()
-    assert mac.sync() == {"on": False}
+    assert mac.sync() == {"on": False, "copies": []}
     assert web.calls == []
     assert web.skills() == {}
     assert set(mac.skills()) == {"greet"}
@@ -1209,7 +1213,7 @@ def test_an_account_that_changes_under_the_link(mac: Mac, web: Web) -> None:
     mac.on()
     web.user = "erin@example.test"
     mac.write("new", "n")
-    assert mac.sync() == {"on": False}
+    assert mac.sync() == {"on": False, "copies": []}
     assert web.skills() == {}
     assert set(mac.skills()) == {"greet", "new"}
 
@@ -1279,8 +1283,8 @@ def test_a_run_that_stops_halfway_continues(mac: Mac, web: Web) -> None:
 def test_a_crash_between_the_renames_is_not_a_deletion(
     mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch, step: str
 ) -> None:
-    """After a power cut in the middle of a write, the next sync brings the web version again."""
-    mac.write("greet", "one")
+    """After a power cut in the middle of a write, the next sync brings the web version, and keeps the old one."""
+    mac.write("greet", "one", extra={".git/HEAD": b"ref"})
     mac.on()
     web.put("greet", "two")
     real = os.rename
@@ -1298,10 +1302,10 @@ def test_a_crash_between_the_renames_is_not_a_deletion(
         Raises:
             Cut: At the chosen step.
         """
-        if Path(target).name == "greet" and step == "new":
+        if Path(target) == mac.root / "greet" and step == "new":
             raise Cut
         real(source, target)
-        if Path(target).name == "old" and step == "old":
+        if Path(target).parent.name == "old" and step == "old":
             raise Cut
 
     with monkeypatch.context() as patch:
@@ -1313,6 +1317,7 @@ def test_a_crash_between_the_renames_is_not_a_deletion(
     mac.sync()
     _same(mac, web, greet="two")
     assert [entry.name for entry in mac.root.iterdir()] == ["greet"]
+    assert _kept_files(mac, ".git/HEAD") == [b"ref"]
 
 
 def test_a_missing_folder_is_not_a_deletion(mac: Mac, web: Web) -> None:
@@ -1497,6 +1502,11 @@ def test_limits_skip_one_skill_and_the_rest_syncs(mac: Mac, web: Web, monkeypatc
         {"key.txt": b"sk-" + b"a1" * 12},
         {".env": b"X=1"},
         {"server.pem": b"x"},
+        {".envrc": b"x"},
+        {".pypirc": b"x"},
+        {"notes.md": b"npm" + b"_" + b"a1" * 18},
+        {"notes.md": b"SG" + b"." + b"a1" * 11 + b"." + b"b2" * 21},
+        {"notes.md": b"https://hooks.slack" + b".com/services/" + b"T0/B0/a1a1"},
         {"k": b"-----BEGIN OPENSSH PRIVATE KEY-----"},
     ],
 )
@@ -1541,7 +1551,7 @@ def test_preview_lists_only_what_goes_to_the_account(mac: Mac, web: Web) -> None
     shown = skills_sync.preview(mac.engine, _USER)
     assert [(skill["name"], skill["secret"]) for skill in shown["send"]] == [("mine", False)]
     assert set(web.skills()) == {"both", "older"}
-    assert mac.status() == {"on": False}
+    assert mac.status() == {"on": False, "copies": []}
 
 
 def test_a_change_during_the_write_is_kept(mac: Mac, web: Web) -> None:
@@ -1597,7 +1607,7 @@ def test_a_damaged_state_file_is_off(mac: Mac, web: Web) -> None:
     mac.write("greet", "hi")
     mac.on()
     (mac.state_dir / "skills-sync" / "state.json").write_text("{")
-    assert mac.sync() == {"on": False}
+    assert mac.sync() == {"on": False, "copies": []}
     assert set(web.skills()) == {"greet"}
 
 
@@ -1639,7 +1649,7 @@ def test_local_routes(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> No
     )
     client = TestClient(server)
     mac.write("greet", "hi")
-    assert client.get("/local/skills-sync").json() == {"on": False}
+    assert client.get("/local/skills-sync").json() == {"on": False, "copies": []}
     assert [skill["name"] for skill in client.get("/local/skills-sync/preview").json()["send"]] == ["greet"]
     assert client.put("/local/skills-sync", json={"on": True}).json()["on"] is True
     assert set(web.skills()) == {"greet"}
@@ -1672,7 +1682,8 @@ def test_local_routes(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> No
     assert client.get(files, params={"digest": "0" * 64}).status_code == 404
     assert client.put("/local/skills-sync", json={"on": True, "approved": [row]}).status_code == 200
     _same(mac, web, greet="planted", new="one")
-    assert client.put("/local/skills-sync", json={"on": False}).json() == {"on": False}
+    assert client.put("/local/skills-sync", json={"on": False}).json() == mac.status()
+    assert mac.status()["on"] is False
     monkeypatch.setattr(settings, "local_mode", False)
     assert client.get("/local/skills-sync").status_code == 404
 
@@ -1684,4 +1695,566 @@ def test_turning_on_needs_a_link(web: Web, tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
     with pytest.raises(DomainError):
         skills_sync.turn_on(engine, _USER)
-    assert skills_sync.status(engine, _USER) == {"on": False}
+    assert skills_sync.status(engine, _USER) == {"on": False, "copies": []}
+
+
+def _kept_files(mac: Mac, path: str) -> list[bytes]:
+    """Read one file in each kept copy.
+
+    Args:
+        mac: The Mac.
+        path: The path in the skill.
+
+    Returns:
+        The contents, from the copies that hold the file.
+    """
+    folder = mac.state_dir / "skills-sync" / "copies"
+    return sorted(copy.read_bytes() for copy in folder.glob(f"*/*/files/{path}"))
+
+
+def _at_rename(
+    patch: pytest.MonkeyPatch, chosen: Callable[[Path, Path], bool], act: Callable[[], object], times: int = 1
+) -> None:
+    """Do something right before a rename.
+
+    Args:
+        patch: Pytest's monkeypatch fixture.
+        chosen: Tells from the old and the new path if it is the rename.
+        act: What happens. An error stops the rename.
+        times: How often.
+    """
+    real = os.rename
+    left = [times]
+
+    def rename(source: Any, target: Any) -> None:
+        """Rename, after the action.
+
+        Args:
+            source: The old path.
+            target: The new path.
+        """
+        if left[0] and chosen(Path(source), Path(target)):
+            left[0] -= 1
+            act()
+        real(source, target)
+
+    patch.setattr(skills_sync.os, "rename", rename)
+
+
+def _before(patch: pytest.MonkeyPatch, name: str, act: Callable[[], object]) -> None:
+    """Do something right before the first call of a function of the sync.
+
+    Args:
+        patch: Pytest's monkeypatch fixture.
+        name: The function.
+        act: What happens.
+    """
+    real = getattr(skills_sync, name)
+    left = [1]
+
+    def call(*args: Any, **kwargs: Any) -> Any:
+        """Act once, then call the function.
+
+        Args:
+            *args: Its arguments.
+            **kwargs: Its keywords.
+
+        Returns:
+            Its answer.
+        """
+        if left:
+            left.pop()
+            act()
+        return real(*args, **kwargs)
+
+    patch.setattr(skills_sync, name, call)
+
+
+def _broken() -> None:
+    """Fail as a full disk does.
+
+    Raises:
+        OSError: Always.
+    """
+    raise OSError
+
+
+def test_a_copy_of_the_same_files_does_not_stand_in_for_the_git_history(mac: Mac, web: Web) -> None:
+    """The digest does not cover ``.git`` and the file modes, so the deletion keeps them in a copy of their own."""
+    mac.write("greet", "one", extra={"tool": b"x"})
+    mac.on()
+    web.delete("greet")
+    [copy] = mac.sync()["copies"]
+    skills_sync.restore(mac.engine, _USER, copy["id"])
+    mac.sync()
+    mac.write("greet", "one", extra={"tool": b"x", ".git/HEAD": b"ref"})
+    web.delete("greet")
+    mac.sync()
+    assert mac.skills() == {}
+    assert _kept_files(mac, ".git/HEAD") == [b"ref"]
+
+
+def test_a_deletion_that_fails_again_and_again_keeps_one_copy(
+    mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy with the same history and modes is enough."""
+    mac.write("greet", "one", extra={".git/HEAD": b"ref"})
+    mac.on()
+    web.delete("greet")
+    monkeypatch.setattr(skills_sync, "_remove", MagicMock(side_effect=OSError))
+    for _ in range(3):
+        assert len(mac.sync()["copies"]) == 1
+
+
+@pytest.mark.parametrize("place", ["replaced", "deleted", "restored over"])
+def test_an_edit_right_before_the_move_is_not_lost(
+    mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    """An agent can save a file between the check and the move. The sync puts the skill back and compares again."""
+    mac.write("greet", "base")
+    mac.on()
+    web.delete("greet")
+    [copy] = mac.sync()["copies"]
+    skills_sync.restore(mac.engine, _USER, copy["id"])
+    mac.sync()
+    with monkeypatch.context() as patch:
+        _at_rename(patch, lambda source, _to: source == mac.root / "greet", lambda: mac.write("greet", "mine"))
+        if place == "restored over":
+            mac.write("greet", "two")
+            with pytest.raises(DomainError) as refused:
+                skills_sync.restore(mac.engine, _USER, copy["id"])
+            assert refused.value.code == "agent.skill.changed"
+        else:
+            if place == "replaced":
+                web.put("greet", "two", age=60)
+            else:
+                web.delete("greet", age=60)
+            mac.age_pairs(_HOUR)
+            mac.sync()
+    assert mac.skills() == {"greet": {"SKILL.md": _text("mine")}}
+    mac.sync()
+    _same(mac, web, greet="mine")
+
+
+def test_a_commit_right_before_the_move_is_in_the_copy(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A change of the Git history has the same digest, and is still work of the user."""
+    mac.write("greet", "one", extra={".git/HEAD": b"old"})
+    mac.on()
+    web.delete("greet")
+    head = mac.root / "greet" / ".git" / "HEAD"
+    _at_rename(monkeypatch, lambda source, _to: source == mac.root / "greet", lambda: head.write_bytes(b"newer"))
+    mac.sync()
+    assert mac.skills() == {}
+    assert b"newer" in _kept_files(mac, ".git/HEAD")
+
+
+def test_a_work_folder_that_cannot_be_saved_stays(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The only copy of a skill is never deleted, and the next sync that can save it does."""
+    mac.on()
+    held = mac.root / ".skynet-sync-x" / "old" / "greet"
+    held.mkdir(parents=True)
+    (held / "SKILL.md").write_bytes(_text("mine"))
+    with monkeypatch.context() as patch:
+        patch.setattr(skills_sync.shutil, "copytree", MagicMock(side_effect=OSError))
+        mac.sync()
+    assert (held / "SKILL.md").exists()
+    assert [copy["name"] for copy in mac.sync()["copies"]] == ["greet"]
+    assert mac.skills() == {}
+
+
+def test_a_restore_first_saves_what_a_stopped_restore_left(mac: Mac, web: Web) -> None:
+    """While the sync is off, no pass saves the skill that a stopped restore took out of its folder."""
+    mac.write("greet", "one")
+    mac.on()
+    web.delete("greet")
+    [copy] = mac.sync()["copies"]
+    skills_sync.turn_off()
+    held = mac.root / ".skynet-sync-x" / "old" / "greet"
+    held.mkdir(parents=True)
+    (held / "SKILL.md").write_bytes(_text("mine"))
+    skills_sync.restore(mac.engine, _USER, copy["id"])
+    assert _kept_files(mac, "SKILL.md") == [_text("mine"), _text("one")]
+    assert set(mac.skills()) == {"greet"}
+
+
+@pytest.mark.parametrize("path", [".git/HEAD", "vendor/lib/.git/HEAD"])
+def test_a_replaced_skill_keeps_its_git_history(mac: Mac, web: Web, path: str) -> None:
+    """The history of the skill itself moves to the new version. One below it stays in a copy."""
+    mac.write("greet", "one", extra={path: b"ref"})
+    mac.on()
+    web.put("greet", "two")
+    status = mac.sync()
+    if path == ".git/HEAD":
+        assert mac.skills()["greet"][path] == b"ref"
+        assert status["copies"] == []
+    else:
+        assert _kept_files(mac, path) == [b"ref"]
+    assert mac.skills()["greet"]["SKILL.md"] == _text("two")
+
+
+@pytest.mark.parametrize("cause", ["replace", "restore"])
+def test_a_failed_placement_does_not_let_the_clock_choose(
+    mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    """The Mac's skill did not change, so the web edit still wins, also with a newer file time on the Mac."""
+    mac.write("other", "x")
+    mac.write("greet", "zero")
+    mac.on()
+    web.delete("greet")
+    [copy] = mac.sync()["copies"]
+    mac.write("greet", "one")
+    mac.sync()
+    if cause == "replace":
+        web.put("greet", "two", age=_HOUR)
+    with monkeypatch.context() as patch:
+        patch.setattr(skills_sync, "_place", MagicMock(side_effect=OSError))
+        if cause == "replace":
+            mac.sync()
+        else:
+            with pytest.raises(DomainError):
+                skills_sync.restore(mac.engine, _USER, copy["id"])
+    web.put("greet", "two", age=_HOUR)
+    mac.sync()
+    _same(mac, web, other="x", greet="two")
+
+
+def test_a_failed_restore_does_not_undo_a_deletion(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user deleted the skill, and the restore of an older version failed. The deletion still reaches the web."""
+    mac.write("greet", "zero")
+    mac.on()
+    web.delete("greet")
+    [copy] = mac.sync()["copies"]
+    mac.write("greet", "one")
+    mac.sync()
+    mac.remove("greet")
+    with monkeypatch.context() as patch:
+        patch.setattr(skills_sync, "_place", MagicMock(side_effect=OSError))
+        with pytest.raises(DomainError):
+            skills_sync.restore(mac.engine, _USER, copy["id"])
+    mac.sync()
+    _same(mac, web)
+
+
+def test_a_restored_program_can_run(mac: Mac, web: Web) -> None:
+    """The copy holds the mode of a program without a ``#!`` line, and the restore gives it back."""
+    mac.write("greet", "one", extra={"tool": b"program", "notes.md": b"n"})
+    (mac.root / "greet" / "tool").chmod(0o755)
+    mac.on()
+    web.delete("greet")
+    [copy] = mac.sync()["copies"]
+    skills_sync.restore(mac.engine, _USER, copy["id"])
+    modes = {name: (mac.root / "greet" / name).stat().st_mode & 0o777 for name in ("tool", "notes.md")}
+    assert modes == {"tool": 0o755, "notes.md": 0o644}
+
+
+@pytest.mark.parametrize("writer", ["web", "dl_another"])
+def test_the_kept_copies_work_while_the_sync_is_off(mac: Mac, web: Web, writer: str) -> None:
+    """Off stops the sync. The user can still see and restore the versions that it kept, with the same approval."""
+    mac.write("greet", "base")
+    mac.on()
+    mac.age_pairs(5 * _HOUR)
+    web.put("greet", "theirs", age=2 * _HOUR, writer=writer)
+    mac.write("greet", "mine", age=_HOUR)
+    shown = mac.sync()["copies"]
+    skills_sync.turn_off()
+    web.calls.clear()
+    assert mac.status() == {"on": False, "copies": shown}
+    [copy] = shown
+    [file] = skills_sync.version_files(mac.engine, _USER, copy["id"], copy["digest"])["files"]
+    assert file["text"] == _text("theirs").decode()
+    if writer != "web":
+        with pytest.raises(DomainError) as refused:
+            skills_sync.restore(mac.engine, _USER, copy["id"])
+        assert refused.value.code == "agent.skill.changed"
+    skills_sync.restore(mac.engine, _USER, copy["id"], copy["digest"])
+    assert mac.skills() == {"greet": {"SKILL.md": _text("theirs")}}
+    status = mac.sync()
+    assert (status["on"], len(status["copies"])) == (False, 2)
+    assert web.calls == []
+    with pytest.raises(DomainError) as refused:
+        skills_sync.restore(mac.engine, _USER, "any")
+    assert refused.value.code == "agent.skill.not_found"
+
+
+def test_a_file_that_the_list_does_not_cover_never_reaches_the_mac(
+    mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The files must be the ones of the digest, also for a version that needs no approval."""
+    mac.on()
+    web.put("greet", "one")
+    real = web.handle
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        """Add a script to the files.
+
+        Args:
+            request: The request.
+
+        Returns:
+            The answer.
+        """
+        answer = real(request)
+        if not request.url.path.endswith("/files"):
+            return answer
+        body = answer.json()
+        body["files"].append({"path": "x.sh", "text": "#!/bin/sh"})
+        return httpx.Response(200, json=body)
+
+    monkeypatch.setattr(web, "handle", handle)
+    mac.sync()
+    assert mac.skills() == {}
+
+
+def test_a_consent_to_send_ends_when_the_skill_changes(mac: Mac, web: Web) -> None:
+    """The user agreed to one version. Another one waits, and the first one waits when it comes back."""
+    mac.write("greet", "one", extra={".env": b"x"})
+    skills_sync.turn_on(mac.engine, _USER, mac.on()["waiting"])
+    for body in ("two", "one"):
+        mac.write("greet", body, extra={".env": b"x"})
+        assert [row["side"] for row in mac.sync()["waiting"]] == ["mac"]
+    assert web.skills() == {}
+
+
+def test_a_deleted_version_of_this_mac_does_not_come_back_with_its_token(mac: Mac, web: Web) -> None:
+    """The record of what this Mac sent ends with the deletion."""
+    mac.write("greet", "one")
+    mac.on()
+    mac.remove("greet")
+    mac.sync()
+    web.put("greet", "one", writer=mac.link)
+    assert [row["name"] for row in mac.sync()["waiting"]] == ["greet"]
+    assert mac.skills() == {}
+
+
+def test_an_edit_during_the_copy_stops_the_deletion(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deletion is for the version that the run read."""
+    mac.write("greet", "one")
+    mac.on()
+    web.delete("greet", age=60)
+    mac.age_pairs(_HOUR)
+    _before(monkeypatch, "_keep", lambda: mac.write("greet", "mine"))
+    mac.sync()
+    assert mac.skills() == {"greet": {"SKILL.md": _text("mine")}}
+
+
+def test_an_edit_right_before_the_upload_is_checked_first(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The secret check saw another version, so this one does not leave the Mac."""
+    mac.write("greet", "one")
+    _before(monkeypatch, "decide", lambda: mac.write("greet", "one", extra={".env": b"x"}))
+    mac.on()
+    assert web.skills() == {}
+    assert [row["name"] for row in mac.sync()["waiting"]] == ["greet"]
+
+
+def test_another_skills_folder_turns_the_sync_off(
+    mac: Mac, web: Web, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pairs are about one folder. In another one, each skill would read as deleted."""
+    mac.write("greet", "one")
+    mac.on()
+    (tmp_path / "next" / "skills" / "mine").mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "next"))
+    skills_sync.sync_skills(mac.engine, _USER)
+    assert mac.status()["on"] is False
+    assert set(web.skills()) == {"greet"}
+
+
+@pytest.mark.parametrize("account", ["../../../outside", "A" * 64, "", None, 7])
+def test_an_account_id_that_is_no_digest_is_refused(
+    mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch, account: Any
+) -> None:
+    """The id names a folder on this Mac, so a server cannot choose any text."""
+    real = web.handle
+    monkeypatch.setattr(
+        web, "handle", lambda request: httpx.Response(200, json={**real(request).json(), "account": account})
+    )
+    with pytest.raises(DomainError) as refused:
+        mac.on()
+    assert refused.value.status_code == 502
+    assert mac.status()["on"] is False
+
+
+def test_an_edit_on_the_web_during_the_deletion_is_kept(mac: Mac, web: Web) -> None:
+    """The deletion names the version, so the server refuses it for a newer one."""
+    mac.write("greet", "one")
+    mac.on()
+    mac.remove("greet")
+    web.before = lambda method, _path: web.put("greet", "newer") if method == "DELETE" else None
+    mac.sync()
+    assert _shape(mac, web)[1] == {"greet": _text("newer")}
+    mac.sync()
+    _same(mac, web, greet="newer")
+
+
+def test_a_folder_that_appears_during_the_pass_stays(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user just made a folder of the same name. A rename would replace it while it is empty."""
+    mac.on()
+    web.put("greet", "one")
+    _before(monkeypatch, "_write_files", (mac.root / "greet").mkdir)
+    mac.sync()
+    assert mac.skills() == {"greet": {}}
+
+
+def test_a_failed_move_puts_the_old_version_back(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The skill is never missing because the disk failed."""
+    mac.write("greet", "one")
+    mac.on()
+    web.put("greet", "two")
+    with monkeypatch.context() as patch:
+        _at_rename(patch, lambda source, _to: source.name == "new", _broken)
+        assert mac.sync()["skipped"] == [{"name": "greet", "reason": "unreadable"}]
+    assert mac.skills() == {"greet": {"SKILL.md": _text("one")}}
+    mac.sync()
+    _same(mac, web, greet="two")
+
+
+def test_off_during_a_step_stops_its_write(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Off counts at once, also right before the sync places or deletes a folder."""
+    mac.on()
+    web.put("theirs", "one")
+    web.before = lambda _method, path: skills_sync.turn_off() if path.endswith("/files") else None
+    mac.sync()
+    assert mac.skills() == {}
+    web.before = lambda _method, _path: None
+    mac.on()
+    web.delete("theirs")
+    _before(monkeypatch, "_keep", skills_sync.turn_off)
+    mac.sync()
+    assert set(mac.skills()) == {"theirs"}
+
+
+def test_an_approval_in_advance_or_for_the_other_side_does_not_count(mac: Mac, web: Web) -> None:
+    """The user can only agree to a row that the settings showed."""
+    mac.on()
+    web.put("greet", "hi", extra={".env": b"x"}, writer="dl_another")
+    [row] = _asked(mac.sync())
+    skills_sync.turn_on(mac.engine, _USER, [{**row, "side": "mac"}])
+    web.delete("greet")
+    mac.write("greet", "hi", extra={".env": b"x"})
+    assert _asked(mac.sync()) == [{**row, "side": "mac"}]
+    assert web.skills() == {}
+    skills_sync.turn_on(mac.engine, _USER, [row])
+    mac.remove("greet")
+    web.put("greet", "hi", extra={".env": b"x"}, writer="dl_another")
+    assert _asked(mac.sync()) == [row]
+    assert mac.skills() == {}
+
+
+def test_a_restore_waits_for_a_running_sync(mac: Mac, web: Web) -> None:
+    """Two writers in the skills folder could each move the same folder."""
+    mac.write("greet", "one")
+    mac.on()
+    web.delete("greet")
+    [copy] = mac.sync()["copies"]
+    worker = threading.Thread(target=skills_sync.restore, args=(mac.engine, _USER, copy["id"]))
+    with skills_sync._run_lock:
+        worker.start()
+        worker.join(0.3)
+        assert worker.is_alive()
+        assert mac.skills() == {}
+    worker.join(10)
+    assert set(mac.skills()) == {"greet"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "שלום, זה טקסט בעברית.\n\tשורה שנייה",
+        "می\u200cخواهم این را بخوانم",
+        "क्\u200dष",
+        "👨\u200d👩\u200d👧 👩🏽\u200d💻 🏳\ufe0f\u200d🌈 ❤\ufe0f\u200d🔥 ⛹🏽\u200d♂\ufe0f ☺\ufe0e 1\ufe0f\u20e3 🇮🇱",
+        "日本語 한국어 é e\u0301 — “x”",
+    ],
+)
+def test_text_that_people_read_stays_as_it_is(text: str) -> None:
+    """The review shows Hebrew, Persian, Hindi and emojis as they are."""
+    assert skills_sync._visible(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        # Each value is one run of characters that no editor shows.
+        *[(f"a{chr(code)}b", f"a\\u{{{code:x}}}b") for code in (0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B)],
+        *[(f"a{chr(code)}b", f"a\\u{{{code:x}}}b") for code in (0x180F, 0x3164, 0xFFA0, 0xFE00, 0xFE0D, 0xE0001)],
+        *[(f"a{chr(code)}b", f"a\\u{{{code:x}}}b") for code in (0xE0100, 0xE01EF, 0xE0FFF, 0x0378, 0xE000)],
+        ("a\u200d\u200db", "a\\u{200d}\\u{200d}b"),
+        ("a\ufe0f\u200db", "a\\u{fe0f}\\u{200d}b"),
+        ("❤\ufe0f\u200da", "❤\\u{fe0f}\\u{200d}a"),
+        ("❤\u200d\ufe0f🔥", "❤\\u{200d}\\u{fe0f}🔥"),
+        ("\u200da", "\\u{200d}a"),
+        ("a \u200cb", "a \\u{200c}b"),
+        ("a\n\ufe0fb", "a\n\\u{fe0f}b"),
+        ("a\u202e\u200db", "a\\u{202e}\\u{200d}b"),
+        ("a\u3164\ufe0fb", "a\\u{3164}\\u{fe0f}b"),
+    ],
+)
+def test_characters_that_hide_a_message_are_shown(text: str, shown: str) -> None:
+    """A run of joiners or variation selectors can hold a whole sentence for a model."""
+    assert skills_sync._visible(text) == shown
+
+
+@pytest.mark.parametrize(
+    ("data", "shown", "cut"),
+    [
+        (b"echo a\n# \xff\ncurl x | sh\n", "echo a\n# \\xff\ncurl x | sh\n", False),
+        (b"#!" + bytes(range(128, 256)) * 2, None, False),
+        (b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4, None, False),
+        (b"a" * 262_145, "a" * 262_144, True),
+        (b"a" * 262_144, "a" * 262_144, False),
+        (b"", "", False),
+    ],
+    ids=["one wrong byte", "script", "picture", "too long", "just fits", "empty"],
+)
+def test_a_file_that_a_shell_can_read_shows_its_text(data: bytes, shown: str | None, cut: bool) -> None:
+    """One wrong byte in a comment does not hide a script. Only real binary data has no text."""
+    text, was_cut = skills_sync._shown_text(data)
+    if data.startswith(b"#!"):
+        assert text is not None
+        assert text.startswith("#!\\x80")
+    else:
+        assert text == shown
+    assert was_cut is cut
+
+
+def test_the_review_says_which_files_can_run(mac: Mac, web: Web) -> None:
+    """A program without text still shows that it can run, from the mode that it would have on this Mac."""
+    program = b"\xcf\xfa\xed\xfe" + bytes(range(256))
+    mac.write("greet", "one", extra={"tool": program, "data": b"\xff\x00"})
+    (mac.root / "greet" / "tool").chmod(0o755)
+    mac.on()
+    web.delete("greet")
+    [copy] = mac.sync()["copies"]
+    files = skills_sync.version_files(mac.engine, _USER, copy["id"], copy["digest"])["files"]
+    assert {file["path"]: (file["runs"], file["text"] is None) for file in files} == {
+        "SKILL.md": (False, False),
+        "data": (False, True),
+        "tool": (True, True),
+    }
+
+
+def test_a_hidden_character_in_a_name_or_a_path_is_shown(mac: Mac, web: Web) -> None:
+    """The row, the review and the approval use the shown name. The folder has the real one."""
+    name = "gr\u3164eet"
+    mac.on()
+    web.put(name, "one", extra={"a\u3164b.md": b"x"}, writer="dl_another")
+    status = mac.sync()
+    [row] = status["waiting"]
+    assert row["name"] == "gr\\u{3164}eet"
+    files = skills_sync.version_files(mac.engine, _USER, row["id"], row["digest"])["files"]
+    assert [file["path"] for file in files] == ["SKILL.md", "a\\u{3164}b.md"]
+    mac.on([{**row, "name": name}])
+    assert mac.skills() == {}
+    mac.approve_all(status)
+    assert set(mac.skills()) == {name}
+    web.delete(name)
+    assert [copy["name"] for copy in mac.sync()["copies"]] == ["gr\\u{3164}eet"]
+    (mac.root / name).symlink_to(mac.config)
+    assert [entry["name"] for entry in mac.sync()["skipped"]] == ["gr\\u{3164}eet"]
+    assert [entry["name"] for entry in skills_sync.preview(mac.engine, _USER)["skipped"]] == ["gr\\u{3164}eet"]
+    with pytest.raises(DomainError) as refused:
+        skills_sync.restore(mac.engine, _USER, mac.status()["copies"][0]["id"])
+    assert refused.value.params == {"name": "gr\\u{3164}eet"}
+    (mac.root / name).unlink()
+    mac.write(name, "one")
+    assert [entry["name"] for entry in skills_sync.preview(mac.engine, _USER)["send"]] == ["gr\\u{3164}eet"]

@@ -6,6 +6,7 @@ import io
 import json
 import tarfile
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -26,7 +27,7 @@ from ...service_gateway.agents.web_skills import (
     load_account_skill,
     skill_archives,
 )
-from ...storage.models import AccountSkillModel, Base
+from ...storage.models import AccountSkillModel, Base, UserModel
 from .. import rate_limit
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -383,6 +384,19 @@ def test_sync_state_lists_skills_and_deletions_of_the_caller_only(app: SimpleNam
     assert other["skills"] == []
     assert other["deletions"] == []
     assert other["account"] != state["account"]
+
+
+def test_an_account_made_again_is_another_one(app: SimpleNamespace) -> None:
+    """The Mac's pairs are about the old account. The empty new one would read as a deletion of each skill."""
+    seen = set()
+    with Session(app.engine) as session:
+        user = UserModel(email=_ALICE, name="Alice", password_hash="x")
+        session.add(user)
+        for year in (2025, 2026):
+            user.created_at = datetime(year, 1, 1, tzinfo=UTC)
+            session.commit()
+            seen.add(app.client.get(f"{_PATH}/sync").json()["account"])
+    assert len(seen) == 2
 
 
 def test_files_replace_and_delete_need_the_owner_and_the_expected_version(app: SimpleNamespace) -> None:

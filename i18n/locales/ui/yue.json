@@ -5108,6 +5108,8 @@
   "settings.skills.sync.review_failed": "載入唔到呢個版本嘅檔案。",
   "settings.skills.sync.add": "加入呢部 Mac",
   "settings.skills.sync.add_aria": "將 {name} 加入呢部 Mac",
+  "settings.skills.sync.file_runs": "呢個檔案可以執行，但係顯示唔到。",
+  "settings.skills.sync.file_cut": "個檔案仲有內容。呢度只係開頭。",
   "settings.skills.sync.skip_off": "{name} 喺網頁聊天入面熄咗，所以冇加入呢部 Mac。",
   "settings.skills.sync.web_off": "{name} 只係喺網頁聊天入面熄咗。喺呢部 Mac 仲係啟用緊。",
   "agent.slash.share": "分享呢個對話",

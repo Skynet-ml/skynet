@@ -5108,6 +5108,8 @@
   "settings.skills.sync.review_failed": "Bu sürümün dosyaları yüklenemedi.",
   "settings.skills.sync.add": "Bu Mac'e ekle",
   "settings.skills.sync.add_aria": "{name} becerisini bu Mac'e ekle",
+  "settings.skills.sync.file_runs": "Bu dosya çalıştırılabilir ve gösterilemez.",
+  "settings.skills.sync.file_cut": "Dosya daha uzun. Bu yalnızca başlangıcı.",
   "settings.skills.sync.skip_off": "{name} web sohbetinde kapalı, bu yüzden bu Mac'e eklenmedi.",
   "settings.skills.sync.web_off": "{name} yalnızca web sohbetinde kapalı. Bu Mac'te hâlâ etkin.",
   "agent.subagent.background": "Arka planda",

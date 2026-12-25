@@ -145,7 +145,7 @@ function VersionReview({
       )}
       {files && files.length > 0 && (
         <ul className="flex flex-col gap-1">
-          {files.map(({ path, change, text }) => {
+          {files.map(({ path, change, text, cut, runs }) => {
             const line = (
               <>
                 {msg(CHANGES[change])}{" "}
@@ -154,9 +154,11 @@ function VersionReview({
                 </bdi>
               </>
             );
+            // The user agrees to a program that nobody can read here, so this shows without a click.
+            const hidden = text === null && runs;
             return (
               <li key={path}>
-                {change === "removed" ? (
+                {change === "removed" || hidden ? (
                   line
                 ) : (
                   <details>
@@ -173,6 +175,8 @@ function VersionReview({
                     )}
                   </details>
                 )}
+                {hidden && <p>{msg("settings.skills.sync.file_runs")}</p>}
+                {text !== null && cut && <p>{msg("settings.skills.sync.file_cut")}</p>}
               </li>
             );
           })}
@@ -296,55 +300,55 @@ export function SkillsSync() {
               ))}
             </ul>
           )}
-          {sync.copies.length > 0 && (
-            <>
-              <SettingsHeading icon={ArrowCounterClockwise}>
-                {msg("settings.skills.sync.copies")}
-              </SettingsHeading>
-              <ul className={LIST}>
-                {sync.copies.map((copy) => {
-                  const { id, name, side } = copy;
-                  const time = formatRelativeTime(copy.kept_at);
-                  const kept =
-                    side === "web"
-                      ? formatMsg("settings.skills.sync.copy_web", { time })
-                      : formatMsg("settings.skills.sync.copy_mac", { time });
-                  return copy.trusted ? (
-                    <li key={id} className={ITEM}>
-                      <span className="flex min-w-0 flex-col">
-                        <span dir="auto" className="truncate text-sm">
-                          {name}
-                        </span>
-                        <span className="text-muted-foreground">{kept}</span>
-                      </span>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="shrink-0"
-                        disabled={busy}
-                        onClick={() => void change(() => restoreLocalSkillCopy(id))}
-                        aria-label={formatMsg("submit.agentic_ide.review.restore_file", {
-                          path: name,
-                        })}
-                      >
-                        {msg("submit.agentic_ide.review.restore")}
-                      </Button>
-                    </li>
-                  ) : (
-                    <li key={versionKey(copy)} className={`${ITEM} flex-wrap`}>
-                      <span className="w-full text-muted-foreground">{kept}</span>
-                      <VersionReview
-                        version={copy}
-                        busy={busy}
-                        onAdd={() => void change(() => restoreLocalSkillCopy(id, copy.digest))}
-                      />
-                    </li>
-                  );
-                })}
-              </ul>
-            </>
-          )}
+        </>
+      )}
+      {data && data.copies.length > 0 && (
+        <>
+          <SettingsHeading icon={ArrowCounterClockwise}>
+            {msg("settings.skills.sync.copies")}
+          </SettingsHeading>
+          <ul className={LIST}>
+            {data.copies.map((copy) => {
+              const { id, name, side } = copy;
+              const time = formatRelativeTime(copy.kept_at);
+              const kept =
+                side === "web"
+                  ? formatMsg("settings.skills.sync.copy_web", { time })
+                  : formatMsg("settings.skills.sync.copy_mac", { time });
+              return copy.trusted ? (
+                <li key={id} className={ITEM}>
+                  <span className="flex min-w-0 flex-col">
+                    <span dir="auto" className="truncate text-sm">
+                      {name}
+                    </span>
+                    <span className="text-muted-foreground">{kept}</span>
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="shrink-0"
+                    disabled={busy}
+                    onClick={() => void change(() => restoreLocalSkillCopy(id))}
+                    aria-label={formatMsg("submit.agentic_ide.review.restore_file", {
+                      path: name,
+                    })}
+                  >
+                    {msg("submit.agentic_ide.review.restore")}
+                  </Button>
+                </li>
+              ) : (
+                <li key={versionKey(copy)} className={`${ITEM} flex-wrap`}>
+                  <span className="w-full text-muted-foreground">{kept}</span>
+                  <VersionReview
+                    version={copy}
+                    busy={busy}
+                    onAdd={() => void change(() => restoreLocalSkillCopy(id, copy.digest))}
+                  />
+                </li>
+              );
+            })}
+          </ul>
         </>
       )}
       <ConfirmDialog

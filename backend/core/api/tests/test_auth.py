@@ -216,6 +216,18 @@ def test_desktop_user_is_never_admin(monkeypatch: pytest.MonkeyPatch) -> None:
         require_admin_user(user)
 
 
+def test_a_session_token_with_a_link_is_that_mac(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The wake turn of a Mac chat stays a caller of that Mac: its uploads name the Mac, and it is never admin."""
+    monkeypatch.setattr(auth_mod.settings, "backend_auth_secret", SecretStr("test-secret"))
+    token = _sign(_payload(link="dl_mac", role="admin"))
+
+    user = get_authenticated_user(_store_request("alice@example.com"), f"Bearer {token}")
+
+    assert (user.link_id, user.desktop, user.role) == ("dl_mac", True, "user")
+    with pytest.raises(DomainError):
+        require_admin_user(user)
+
+
 def test_desktop_token_without_a_route_is_refused() -> None:
     """A ``skyl_`` token outside a matched route fails closed."""
     request = cast(Any, SimpleNamespace(scope={}, method="GET", state=SimpleNamespace()))
