@@ -1422,17 +1422,18 @@ def test_a_single_run_gets_a_new_time(engine: Engine) -> None:
 def test_one_read_gives_the_last_runs_of_each_schedule(engine: Engine) -> None:
     """The batch read shows what the single read shows, also for equal times, new times and no runs."""
     # Schedule a: 8 runs in 4 pairs of equal times. Schedule b: the newest row is a new time, not a run.
-    runs = [("a", "loop", minute // 2) for minute in range(8)]
-    runs += [("b", "manual", 1), ("b", "schedule", 2), ("b", "rerun", 3), ("other", "loop", 4)]
+    a, b, empty, other = (_add(engine) for _ in range(4))
+    runs = [(a, "loop", minute // 2) for minute in range(8)]
+    runs += [(b, "manual", 1), (b, "schedule", 2), (b, "rerun", 3), (other, "loop", 4)]
     with Session(engine) as session:
         for schedule_id, trigger, minute in runs:
             at = _START + timedelta(minutes=minute)
             session.add(ScheduleRunModel(username=_USER, schedule_id=schedule_id, trigger=trigger, created_at=at))
         session.commit()
-        single = {name: [run.id for run in recent_runs(session, name, 5)] for name in ("a", "b", "empty")}
+        single = {name: [run.id for run in recent_runs(session, name, 5)] for name in (a, b, empty)}
         statements: list[str] = []
         event.listen(engine, "before_cursor_execute", lambda *args: statements.append(args[2]))
-        batch = recent_runs_by_schedule(session, ["a", "b", "empty"], 5)
+        batch = recent_runs_by_schedule(session, [a, b, empty], 5)
         assert len(statements) == 1
         assert recent_runs_by_schedule(session, [], 5) == {}
         assert len(statements) == 1
