@@ -1300,6 +1300,7 @@ def conversation_detail(
         lost.pop(len(msgs), None)
     messages = []
     owned = _owns(row, reader)
+    payer = owned or own
     for index, m in enumerate(msgs):
         if index in lost:
             messages.append(_lost_reply(lost[index], msgs[index - 1]))
@@ -1311,7 +1312,7 @@ def conversation_detail(
                 tool_calls=_without_records(with_lost_ends(m.tool_calls, meta, live)),
                 model=cast("str | None", m.model),
                 served_model=meta.get("served_model"),
-                stats=meta.get("stats"),
+                stats=meta.get("stats") if payer else _public_stats(meta.get("stats")),
                 plan=meta.get("plan"),
                 proposed_plan=meta.get("proposed_plan"),
                 commentary=meta.get("commentary"),
@@ -1321,8 +1322,8 @@ def conversation_detail(
                 todos=meta.get("todos"),
                 thinking=meta.get("thinking"),
                 notices=meta.get("notices"),
-                compaction=without_author(meta.get("compaction")),
-                side_cents=meta.get("side_cents"),
+                compaction=_public_compaction(meta.get("compaction"), payer=payer),
+                side_cents=meta.get("side_cents") if payer else None,
                 media=meta.get("media"),
                 model_tags=meta.get("model_tags"),
                 model_parts=meta.get("model_parts"),
@@ -1363,6 +1364,37 @@ def conversation_detail(
         owned=owned,
     )
     return _for_reader(detail, row, reader)
+
+
+_PRIVATE_STATS = ("account", "cents", "compaction_cents", "own_key_usd", "cost_partial")
+
+
+def _public_stats(stats: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Leave out who paid for a turn, and how much, for a reader who does not own the chat.
+
+    Args:
+        stats: A turn's stored stats.
+
+    Returns:
+        The rest of the stats. ``private`` tells the client that values are left out, not unknown.
+    """
+    if not stats or not any(key in stats for key in _PRIVATE_STATS):
+        return stats
+    return {**{key: value for key, value in stats.items() if key not in _PRIVATE_STATS}, "private": True}
+
+
+def _public_compaction(compaction: dict[str, Any] | None, *, payer: bool) -> dict[str, Any] | None:
+    """Return a stored compaction as a reader sees it.
+
+    Args:
+        compaction: The stored compaction.
+        payer: Whether the reader owns the chat, and so sees its cost.
+
+    Returns:
+        The compaction without its author, and without its cost for another reader.
+    """
+    shown = without_author(compaction)
+    return shown if payer or not isinstance(shown, dict) or "cents" not in shown else {**shown, "cents": None}
 
 
 def _without_records(tool_calls: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:

@@ -673,7 +673,7 @@ def _detail(engine: Engine, cid: str) -> ConversationDetail:
         The conversation detail.
     """
     with Session(engine) as session:
-        return conversation_detail(session, session.get(AgentConversationModel, cid), reader=None)
+        return conversation_detail(session, session.get(AgentConversationModel, cid), reader=None, own=True)
 
 
 def _turn(chat: list[dict[str, Any]], cid: str | None = None, message: str = "next") -> dict[str, Any]:

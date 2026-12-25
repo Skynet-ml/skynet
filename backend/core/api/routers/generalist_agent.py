@@ -63,7 +63,7 @@ from ...connectors.oauth import refresh_outage
 from ...connectors.vault import ConnectorVault
 from ...constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ...constants import WAKE_MARK as _WAKE_MARK
-from ...local import cli_accounts, cli_busy, command_sandbox
+from ...local import cli_accounts, cli_busy, cli_quota, command_sandbox
 from ...local.chat_providers import registry
 from ...local.chat_providers.base import LEGACY_TRUST_MODES, BackgroundEnded, Notice
 from ...local.chat_providers.codex import PROVIDER_ID as CODEX_PROVIDER_ID
@@ -1424,6 +1424,60 @@ def _left_account_provider(req: GeneralistAgentRequest) -> str | None:
         # The damaged file names no account that a reply could run on.
         return None
     return None if before in (None, req.cli_account) else provider_id
+
+
+def _turn_account(
+    model: str | None,
+    conversation_id: str | None,
+    model_config: ModelConfig | None,
+    engine: Any,
+    username: str,
+    *,
+    guest: bool,
+) -> dict[str, Any] | None:
+    """Tell who pays for a turn's model calls, for the message details (SKY-1443).
+
+    Args:
+        model: The picked model.
+        conversation_id: The stored chat, or ``None``.
+        model_config: The turn's resolved config, or ``None`` off the own-key route.
+        engine: The database engine, or ``None``.
+        username: The account that runs the turn.
+        guest: Whether the turn is an editor's in another person's chat. The owner reads the stored
+            stats, so they then hold no name of the editor's key or account.
+
+    Returns:
+        ``kind`` (``managed``, ``own_key`` or ``cli``), with the provider and the names that are
+        known; ``None`` when a read failed. It never holds a key or a part of one.
+    """
+    try:
+        resolved = registry.resolve(model)
+        if resolved is not None:
+            provider_id = resolved[0].provider_id
+            account: dict[str, Any] = {"kind": "cli", "provider": provider_id}
+            account_id = (
+                cli_accounts.recorded(provider_id, local_workspace(conversation_id))
+                if conversation_id and not guest
+                else None
+            )
+            if account_id is not None:
+                known = cli_quota.cached_account(provider_id, account_id) or {}
+                account |= {
+                    "name": cli_accounts.find(provider_id, account_id).name or None,
+                    "email": known.get("email"),
+                    "plan": known.get("plan"),
+                }
+            return account
+        if model_config is None or metering_token_source(model_config) != TOKEN_SOURCE_BYOK:
+            return {"kind": "managed"}
+        provider = model_config.byok_provider
+        keys = [] if guest or engine is None else ProviderKeyVault(engine=engine).run_keys(username, verified_only=True)
+        label = next((key.label for key in keys if key.provider == provider), None)
+        return {"kind": "own_key", "provider": provider, "label": label}
+    except Exception:
+        # The details are only for display, so a failed read must not break the finished turn.
+        logger.exception("Failed to read the account of a turn")
+        return None
 
 
 def _with_wake_replies(job_store, conversation_id: str, turns: list[ChatTurn]) -> list[ChatTurn]:
@@ -6375,6 +6429,9 @@ def create_generalist_agent_router(
             usage_sink=usage_sink,
             token_source=metering_token_source(model_config),
             cli_turn=cli_turn,
+            account=lambda: _turn_account(
+                req.model, conversation_id, model_config, engine, current_user.username, guest=guest
+            ),
         )
         charged = _with_sandbox_charge(metered)
         wrapped = persisted = _wrap_with_persistence(

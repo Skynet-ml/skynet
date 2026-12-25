@@ -112,7 +112,7 @@ def _shared_fork_metadata(meta: Any, held: dict[str, str], named: list[str]) -> 
 
 
 def _drop_unnamed_connectors(session: Session, conversation_id: str) -> None:
-    """Remove the connector tools that a chat's text does not name in full from its stored turns.
+    """Remove the old owner's account, and the connector tools that the text does not name in full, from stored turns.
 
     Args:
         session: Open DB session; the caller commits.
@@ -146,7 +146,12 @@ def _drop_unnamed_connectors(session: Session, conversation_id: str) -> None:
         if isinstance(meta, dict) and meta.get("cli_tools"):
             meta = {**meta, "cli_tools": kept(meta["cli_tools"])}
         if isinstance(meta, dict):
-            m.router_metadata = {key: value for key, value in meta.items() if key != "tools_user"}
+            meta = {key: value for key, value in meta.items() if key != "tools_user"}
+            stats = meta.get("stats")
+            if isinstance(stats, dict):
+                # The old owner's key label, or the email of their CLI account.
+                meta["stats"] = {key: value for key, value in stats.items() if key != "account"}
+            m.router_metadata = meta
 
 
 class ChatSharingMember(BaseModel):

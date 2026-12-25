@@ -6,9 +6,17 @@ import asyncio
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import select
+from sqlalchemy import func, select
 
-from ....billing.run_usage import aggregate, billed_cents, from_result, load_records, serialize, with_rounding
+from ....billing.run_usage import (
+    aggregate,
+    billed_cents,
+    from_result,
+    load_records,
+    own_key_loop_row,
+    serialize,
+    with_rounding,
+)
 from ....constants import (
     OPTIMIZATION_TYPE_BLACKBOX,
     PAYLOAD_OVERVIEW_MODEL_NAME,
@@ -29,8 +37,8 @@ from ..constants import TERMINAL_STATUSES
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
 
-def _loop_called_its_model(job_store: Any, run_id: str) -> bool:
-    """Return whether the run's engine loop committed a call to its model.
+def _loop_model_calls(job_store: Any, run_id: str) -> int:
+    """Count the calls the run's engine loop committed to its model.
 
     Only ``EngineLoop.call_model`` commits a ``model`` step on an agent; the run agent's
     ``model`` steps are generation checkpoints, not calls.
@@ -40,22 +48,21 @@ def _loop_called_its_model(job_store: Any, run_id: str) -> bool:
         run_id: The job id.
 
     Returns:
-        Whether any agent other than the run agent committed a ``model`` step.
+        How many ``model`` steps agents other than the run agent committed.
     """
     shards = getattr(job_store, "step_log_shards", None)
     if shards is None:
-        return False
+        return 0
     with shards.for_run(run_id) as session:
-        step_id = session.scalar(
-            select(AgentStepModel.step_id)
+        return session.scalar(
+            select(func.count())
+            .select_from(AgentStepModel)
             .where(
                 AgentStepModel.run_id == run_id,
                 AgentStepModel.kind == "model",
                 AgentStepModel.agent_id != RUN_AGENT_ID,
             )
-            .limit(1)
         )
-    return step_id is not None
 
 
 def run_usage(job_store: Any, job_data: dict[str, Any]) -> dict[str, Any]:
@@ -67,7 +74,7 @@ def run_usage(job_store: Any, job_data: dict[str, Any]) -> dict[str, Any]:
 
     Returns:
         ``{"rows", "settling", "proposer", "own_key"}``; a run without a budget is read from its
-        own result, except a BYOK run, whose model usage Skynet does not track (SKY-1362).
+        own result. An own-key row holds no Skynet charge, only its provider's reported cost.
         ``own_key`` is whether the run made a call on the owner's key.
     """
     overview = parse_overview(job_data)
@@ -86,26 +93,24 @@ def run_usage(job_store: Any, job_data: dict[str, Any]) -> dict[str, Any]:
         # does all the work, so a budgeted run reads what it actually called. A gateway call on
         # the owner's key leaves a byok_model operation. An engine loop call on it leaves no
         # operation, only a model step; the loop calls the reflection model (worker/loop_host.py).
-        reflection_source = sources.get(str(overview.get(PAYLOAD_OVERVIEW_REFLECTION_MODEL) or ""))
+        loop_model = str(overview.get(PAYLOAD_OVERVIEW_REFLECTION_MODEL) or "")
+        reflection_source = sources.get(loop_model)
         loop_byok = (reflection_source or overview.get(PAYLOAD_OVERVIEW_TOKEN_SOURCE)) == TOKEN_SOURCE_BYOK
-        own_key = any(record.policy.get("kind") == "byok_model" for record in records) or (
-            loop_byok and _loop_called_its_model(job_store, str(job_data.get("optimization_id") or ""))
-        )
+        loop_calls = _loop_model_calls(job_store, str(job_data.get("optimization_id") or "")) if loop_byok else 0
+        if loop_calls:
+            rows.append(own_key_loop_row(loop_model or None, loop_calls, proposer=blackbox))
+        own_key = loop_calls > 0 or any(record.policy.get("kind") == "byok_model" for record in records)
     else:
         # The run-level source is byok only when every model is, so a mixed run needs the per-model map.
         own_key = byok or TOKEN_SOURCE_BYOK in sources.values()
-    if not budget_id and byok:
-        # From 2026-09-27 to 2026-11-03 the end-of-run debit charged budgetless BYOK runs a real
-        # Skynet fee; keep only that stamped charge, without the model usage.
-        details = result.get("details")
-        rows = [*from_result({"details": details}, task_model=None, reflection_model=None, proposer=blackbox), *rows]
-    elif not budget_id:
+    if not budget_id:
         rows = [
             *from_result(
                 result,
                 task_model=overview.get(PAYLOAD_OVERVIEW_TASK_MODEL) or overview.get(PAYLOAD_OVERVIEW_MODEL_NAME),
                 reflection_model=overview.get(PAYLOAD_OVERVIEW_REFLECTION_MODEL),
                 proposer=blackbox,
+                own_key=byok,
             ),
             *rows,
         ]

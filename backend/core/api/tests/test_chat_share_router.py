@@ -576,6 +576,75 @@ def test_an_owner_sees_no_connector_of_another_user(mark: dict[str, str]) -> Non
     assert names == ["mcp__web__fetch_page"]
 
 
+_OWN_STATS = {
+    "duration_ms": 900,
+    "input_tokens": 12,
+    "cents": 3,
+    "own_key_usd": 0.02,
+    "cost_partial": False,
+    "account": {"kind": "own_key", "provider": "openai", "label": "Work key"},
+}
+
+
+def _set_stats(store: _MemStore, chat_id: str) -> None:
+    """Store a turn's full details, a compaction and a side cost on every reply of the chat.
+
+    Args:
+        store: The test store.
+        chat_id: The chat.
+    """
+    with Session(store.engine) as session:
+        for row in session.scalars(
+            select(AgentMessageModel).where(
+                AgentMessageModel.conversation_id == chat_id, AgentMessageModel.role == "assistant"
+            )
+        ):
+            row.router_metadata = {"stats": _OWN_STATS, "side_cents": 4, "compaction": {"cents": 5, "summary": "s"}}
+        session.commit()
+
+
+def test_only_the_owner_sees_the_account_and_the_cost_of_a_turn() -> None:
+    """A viewer and an editor get the tokens and times, and a mark instead of the account and the cost (SKY-1443)."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    _set_stats(store, chat_id)
+    alice, bob, carol = _client(store, _ALICE), _client(store, _BOB), _client(store, _CAROL)
+    token = _share_anyone(alice, chat_id)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "editor"})
+
+    chats = [
+        carol.get(f"/agent/share/{token}").json()["conversation"],
+        bob.get(f"/agent/share/{token}").json()["conversation"],
+        bob.get(f"/agent/conversations/{chat_id}").json(),
+    ]
+    for chat in chats:
+        reply = next(m for m in chat["messages"] if m["role"] == "assistant")
+        assert reply["stats"] == {"duration_ms": 900, "input_tokens": 12, "private": True}
+        assert (reply["side_cents"], reply["compaction"]["cents"]) == (None, None)
+        assert "Work key" not in str(chat)
+
+    for chat in (
+        alice.get(f"/agent/share/{token}").json()["conversation"],
+        alice.get(f"/agent/conversations/{chat_id}").json(),
+    ):
+        reply = next(m for m in chat["messages"] if m["role"] == "assistant")
+        assert reply["stats"] == _OWN_STATS
+        assert (reply["side_cents"], reply["compaction"]["cents"]) == (4, 5)
+
+
+def test_transfer_drops_the_old_owner_account() -> None:
+    """The new owner keeps a turn's numbers, but not the name of the old owner's key or account."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    _set_stats(store, chat_id)
+    alice, bob = _client(store, _ALICE), _client(store, _BOB)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "viewer"})
+    assert alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"}).status_code == 200
+    chat = bob.get(f"/agent/conversations/{chat_id}").json()
+    reply = next(m for m in chat["messages"] if m["role"] == "assistant")
+    assert reply["stats"] == {key: value for key, value in _OWN_STATS.items() if key != "account"}
+
+
 def test_transfer_locks_the_messages_that_it_rewrites() -> None:
     """The transfer rewrites whole metadata values, so a save of a late label must wait for it."""
     store = _MemStore()

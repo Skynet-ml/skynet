@@ -455,6 +455,13 @@ async def test_every_provider_event_maps_to_its_chat_event(monkeypatch: pytest.M
                 "output_tokens": 40,
                 "reasoning_tokens": None,
                 "cost_usd": None,
+                # The two model calls of the turn: 30 + 60 and 20 + 40.
+                "turn_tokens": {
+                    "input_tokens": 90,
+                    "cached_input_tokens": None,
+                    "output_tokens": 60,
+                    "reasoning_tokens": None,
+                },
             },
         },
     ]
