@@ -54,8 +54,8 @@ def _run_with_environment(environment: dict[str, str], target: Callable[..., Non
 def warm_validation_process(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fork each scorer validation from a server that already did the imports.
 
-    A spawned interpreter needs about 4 CPU seconds to import the validator, so
-    a loaded machine could pass the product's time limit (SKY-1431). The code
+    A spawned interpreter imports the validator and dspy again, so a loaded
+    machine could pass the product's time limit (SKY-1431). The code
     still loads in its own process. A forked child has the environment of the
     first test, so each child gets the current one. ``test_safe_exec.py`` keeps
     the real spawn.
