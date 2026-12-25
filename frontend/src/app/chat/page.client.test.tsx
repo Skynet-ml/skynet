@@ -9,6 +9,7 @@ import * as React from "react";
 import { JSDOM, VirtualConsole } from "jsdom";
 import type { EditorView } from "prosemirror-view";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import { drawnProps, drawnSince } from "@/shared/ui/agent/__fixtures__/drawn";
 import type { ModelTag } from "@/shared/ui/agent/types";
 
 // An error thrown in a page event handler does not reach the test; jsdom only
@@ -1753,5 +1754,100 @@ void test("a good end clears only the used-up mark that its turn started with", 
     assert.equal(await older(done), "Supervised", "the old key's turn does not clear the new key");
   } finally {
     await chat.close();
+  }
+});
+
+// A long chat draws hundreds of rows, so a key press or a streamed token must leave its finished turns alone.
+void test("a key press and a reply chunk draw no finished turn again", async () => {
+  localStorage.clear();
+  const at = "2026-12-06T10:00:00Z";
+  const call = (id: string, tool: string, payload: unknown = { arguments: { command: "ls" } }) => ({
+    id,
+    tool,
+    reason: "",
+    status: "done",
+    startedAt: 1,
+    endedAt: 2,
+    payload,
+  });
+  const messages = [
+    { role: "user", content: "first", created_at: at },
+    {
+      role: "assistant",
+      content: "one",
+      model: "openai/one",
+      tool_calls: [
+        call("c1", "Bash"),
+        call("c2", "Task", { kind: "subagent", arguments: { description: "look" } }),
+        call("c3", "Read", { parentId: "c2", arguments: { file_path: "a.py" } }),
+      ],
+      created_at: at,
+    },
+    { role: "user", content: "second", created_at: at },
+    // The model changed here, and the user answered a question of the first turn's kind.
+    {
+      role: "assistant",
+      content: "",
+      model: "openai/two",
+      tool_calls: [
+        call("c4", "ask_user", {
+          arguments: { questions: [{ question: "Which?", options: [{ label: "Red" }] }] },
+        }),
+      ],
+      created_at: at,
+    },
+    { role: "user", content: "Red", created_at: at },
+    { role: "assistant", content: "three", model: "openai/two", created_at: at },
+  ];
+  const encoder = new TextEncoder();
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const emit = async (event: string, data: unknown) => {
+    await React.act(async () =>
+      stream.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)),
+    );
+    await wait(80);
+  };
+  answer = (url, init) => {
+    if (url.endsWith("/optimizations/generalist-agent"))
+      return new Response(new ReadableStream({ start: (c) => void (stream = c) }), {
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    const reply = savedChat(url, init);
+    return reply && "messages" in (reply as object) ? { ...(reply as object), messages } : reply;
+  };
+  const { container, root } = await renderChat("chat=a");
+  const turns = () => [...container.querySelectorAll("[data-user-message]")];
+  try {
+    await wait(800);
+    assert.equal(turns().length, 3);
+    let before = turns().map(drawnProps);
+    await type(container, "h");
+    await wait(50);
+    assert.deepEqual(turns().map((turn, i) => drawnSince(turn, before[i]!)), [[], [], []], "a key press");
+
+    await send(container);
+    await wait(100);
+    await emit("message_patch", { chunk: "Hel" });
+    assert.equal(turns().length, 4);
+    before = turns().map(drawnProps);
+    await emit("message_patch", { chunk: "lo there" });
+    assert.match(turns()[3]!.textContent ?? "", /Hello there/, "the reply shows the chunk");
+    assert.deepEqual(
+      turns().slice(0, 3).map((turn, i) => drawnSince(turn, before[i]!)),
+      [[], [], []],
+      "a reply chunk",
+    );
+
+    before = turns().map(drawnProps);
+    await emit("tool_start", { id: "c9", tool: "Bash", reason: "", arguments: { command: "ls" } });
+    assert.notDeepEqual(drawnSince(turns()[3]!, before[3]!), [], "the live turn shows its call");
+    assert.deepEqual(
+      turns().slice(0, 3).map((turn, i) => drawnSince(turn, before[i]!)),
+      [[], [], []],
+      "a new tool call",
+    );
+  } finally {
+    await React.act(async () => root.unmount());
+    answer = () => undefined;
   }
 });
