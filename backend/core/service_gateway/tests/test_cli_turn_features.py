@@ -513,6 +513,7 @@ async def test_a_plan_turn_is_supervised_and_the_next_turn_has_the_chats_mode(
     turn = asyncio.create_task(_turn(tmp_path, [], settings=settings, mode=mode))
     await asyncio.wait_for(started.wait(), 10)
     if end == "stopped":
+        monkeypatch.setattr(cli_turn, "_INTERRUPT_GRACE_SECONDS", 0.01)
         turn.cancel()
     with contextlib.suppress(ServiceError, asyncio.CancelledError):
         await turn

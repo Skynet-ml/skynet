@@ -6,6 +6,7 @@ from collections.abc import Iterator
 
 import pytest
 
+import fast_server_stop
 import fast_test_setup
 import orphan_worker_guard
 from core.local import app_terminal, git_access
@@ -18,6 +19,7 @@ from pytest_auto_workers import pytest_xdist_auto_num_workers  # noqa: F401
 from required_tests import pytest_make_collect_report, pytest_runtest_makereport  # noqa: F401
 
 fast_test_setup.install()
+fast_server_stop.install()
 
 
 def pytest_configure(config: pytest.Config) -> None:
