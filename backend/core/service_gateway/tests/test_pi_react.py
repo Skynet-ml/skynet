@@ -1888,6 +1888,17 @@ async def test_empty_reply_before_the_limit_gets_a_forced_submit(monkeypatch: py
     assert lm.requests[2]["tool_choice"] == "auto"
 
 
+async def test_a_forced_submit_gives_a_reply_without_half_a_character(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The forced call does not go through Pi's bridge, so the turn repairs its arguments itself (SM-i-1)."""
+    # The arguments hold the halves as ASCII escapes, so only the parsed value shows them.
+    lm = _ScriptedLM(["", ("submit", json.dumps({_REPLY: "שלום \ud83d\ude00 half \ud83d x"}))])
+
+    handlers = await _program_turn(lm, monkeypatch)
+
+    assert len(lm.requests) == 2
+    assert ascii(handlers.reply) == ascii("שלום 😀 half ? x")
+
+
 async def test_thinking_only_reply_before_the_limit_gets_a_forced_submit(monkeypatch: pytest.MonkeyPatch) -> None:
     """An inline ``<think>`` block is thinking, not a reply, so the turn still gets a forced submit (SKY-1330)."""
     lm = _ScriptedLM([("_lookup", {"name": "a"}), "<think>I am done.</think>", ("submit", {_REPLY: "forced"})])
