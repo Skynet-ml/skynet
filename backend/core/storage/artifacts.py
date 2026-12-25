@@ -14,7 +14,7 @@ import hashlib
 import json
 import math
 import secrets
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Hashable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
@@ -221,6 +221,95 @@ def _check_storable(*values: str | None) -> None:
         raise ArtifactTextUnstorableError
 
 
+def _map_text(value: Any, change: Callable[[str], str]) -> Any:
+    """Change each string of a JSON value.
+
+    Args:
+        value: A decoded JSON value.
+        change: Makes the new string.
+
+    Returns:
+        The value with the new strings, keys included.
+    """
+    if isinstance(value, str):
+        return change(value)
+    if isinstance(value, dict):
+        return {_map_text(key, change): _map_text(item, change) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_map_text(item, change) for item in value]
+    return value
+
+
+def _join_halves(text: str) -> str:
+    """Join each character that is split into its two halves, and replace each half that is alone.
+
+    Args:
+        text: The text.
+
+    Returns:
+        Text that UTF-8 can hold; correct text comes back unchanged.
+    """
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        joined = text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+        return joined.encode("utf-8", "replace").decode("utf-8")
+    return text
+
+
+def make_well_formed(value: Any) -> Any:
+    """Join or replace each half character in a JSON value, for a client that sends the text on.
+
+    Args:
+        value: A decoded JSON value.
+
+    Returns:
+        The value with strings that UTF-8 can hold, keys included. A NUL stays, unlike in :func:`make_storable`.
+    """
+    return _map_text(value, _join_halves)
+
+
+class HalfCharacterJoiner:
+    """Make streamed text well-formed when a sender cuts a character between two parts.
+
+    A first half at the end of a part waits for the next part of the same text.
+    A half that is still alone when the text ends is dropped.
+    """
+
+    def __init__(self) -> None:
+        """Start with no half that waits."""
+        self._held: dict[Hashable, str] = {}
+
+    def take(self, key: Hashable) -> str:
+        """Forget the half that waits in one text.
+
+        Args:
+            key: Names the text.
+
+        Returns:
+            The half, or an empty string.
+        """
+        return self._held.pop(key, "")
+
+    def join(self, key: Hashable, part: str) -> str:
+        """Return the text to send for one part.
+
+        Args:
+            key: Names the text that the part belongs to.
+            part: The new part.
+
+        Returns:
+            The text that is complete now.
+        """
+        if not part:
+            return part
+        text = self.take(key) + part
+        if "\ud800" <= text[-1] <= "\udbff":
+            self._held[key] = text[-1]
+            text = text[:-1]
+        return _join_halves(text)
+
+
 def make_storable(value: Any) -> Any:
     """Drop each NUL and replace each lone surrogate in a JSON value, which PostgreSQL and UTF-8 cannot hold.
 
@@ -230,17 +319,8 @@ def make_storable(value: Any) -> Any:
     Returns:
         The value with clean strings, keys included.
     """
-    if isinstance(value, str):
-        if is_storable(value):
-            return value
-        # A character split into its two halves reads back whole from a JSON column, so join it before the replace.
-        joined = value.replace("\x00", "").encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
-        return joined.encode("utf-8", "replace").decode("utf-8")
-    if isinstance(value, dict):
-        return {make_storable(key): make_storable(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [make_storable(item) for item in value]
-    return value
+    # A character split into its two halves reads back whole from a JSON column, so join it before the replace.
+    return _map_text(value, lambda text: _join_halves(text.replace("\x00", "")))
 
 
 def is_json_storable(value: Any) -> bool:

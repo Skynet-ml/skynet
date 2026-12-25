@@ -1451,7 +1451,9 @@ def test_the_commands_of_a_turn_get_no_variables(hub: Hub, monkeypatch: pytest.M
     runner = MagicMock()
     runner.exec_command.return_value = "ok"
     monkeypatch.setattr(generalist_agent, "charge_chat_sandbox", lambda _runner: 0)
-    monkeypatch.setattr(generalist_agent, "chat_command_tools", lambda *_args: (runner, command_tools(runner)))
+    monkeypatch.setattr(
+        generalist_agent, "chat_command_tools", lambda *_args: (runner, command_tools(runner, variables=True))
+    )
     hub.follow()
     hub.fail(7)
     hub.check()

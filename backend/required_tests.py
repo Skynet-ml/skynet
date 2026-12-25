@@ -51,6 +51,7 @@ _ALLOWED = [
     r"a host CLI's subagent never waits",
     r"A task that quits takes no message\.",
     r"Nothing shows that this run still worked\.",
+    r"the bridge repairs the arguments, and the in-process stand-in has none",
     # Known gaps: the check image has no Docker engine and none of these optional packages.
     r"Docker or (?:a|the) local \S+ image (?:with python3 )?is missing\.",
     r"needs a running Docker engine",

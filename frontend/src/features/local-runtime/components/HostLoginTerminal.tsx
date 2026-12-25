@@ -152,10 +152,13 @@ function ShellView({
 export function HostLoginTerminal({
   provider,
   kind = "login",
+  method = null,
   onReady,
 }: {
   provider: HostCliProvider;
   kind?: Kind;
+  /** The sign-in method; none uses the provider's own default. Mount again for another one. */
+  method?: string | null;
   /** The provider signed in (or offers no sign-in), or the install finished. */
   onReady?: () => void;
 }) {
@@ -170,7 +173,7 @@ export function HostLoginTerminal({
 
   const start = async () => {
     setView({ kind: "starting" });
-    const result = await startHostLogin(provider.id, kind).catch(() => ({
+    const result = await startHostLogin(provider.id, kind, method).catch(() => ({
       refused: "start_failed",
     }));
     setRun((n) => n + 1);

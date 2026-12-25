@@ -554,8 +554,11 @@ def test_an_included_config_is_read_also_when_its_condition_is_false(chat: Chat,
     assert _tree(chat.folder) == before
 
 
-def test_the_read_of_a_git_config_starts_no_program(chat: Chat, fake: Path) -> None:
+def test_the_read_of_a_git_config_starts_no_program(chat: Chat, fake: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Check that a config with a program for each occasion only gives rules."""
+    # The fake runtime needs no macOS, so these let the command start on Linux too.
+    monkeypatch.setattr(os_sandbox, "SANDBOX_EXEC", Path("/bin/sh"))
+    monkeypatch.setenv("SHELL", "/bin/sh")
     mark = chat.root / "ran"
     (chat.folder / ".git").mkdir()
     config = chat.folder / ".git/config"
@@ -1196,7 +1199,7 @@ RULES = {
     "link that only a workflow uses": ("mkdir -p .GitHub/workflows s; ln -s ../../s .GitHub/workflows/l", [], ["s/x"]),
     "temporary folder": ("true", ["../tmp/a/.git/x", "../tmp/.github/x", "../tmp/.envrc"], ["../tmp/a/x"]),
     "no HEAD": ("true", ["HEAD"], []),
-    "folder with the name head": ("mkdir head", ["HEAD/.git"], ["HEAD/x"]),
+    "folder with the name HEAD": ("mkdir HEAD", ["HEAD/.git"], ["HEAD/x"]),
     "HEAD that is a link to a folder": ("mkdir d; ln -s d HEAD", ["HEAD"], ["d/x"]),
     "repository": ("git init -q .", [".git/config", ".git/x"], [".git/refs/x", ".git/index", "modules/x"]),
     "bare repository": ("git init -q --bare b", ["b/config", "b/hooks/x", "b/info/x"], ["b/refs/x"]),
@@ -1250,6 +1253,15 @@ RULES = {
         [],
     ),
 }
+
+
+def test_a_folder_head_is_git_s_head_only_on_a_disk_that_ignores_case(chat: Chat) -> None:
+    """Check that work in the folder goes on where it takes the place of HEAD, and that HEAD is closed elsewhere."""
+    (chat.folder / "head").mkdir()
+    same = (chat.folder / "HEAD").exists()
+    found = os_sandbox._protected(chat.folder, chat.root / "tmp", [])
+    closed = [name for name in ("HEAD", "HEAD/.git", "HEAD/x") if _is_closed(f"{chat.folder}/{name}", *found)]
+    assert closed == (["HEAD/.git"] if same else ["HEAD", "HEAD/.git", "HEAD/x"])
 
 
 @pytest.mark.parametrize("case", RULES)
@@ -2889,7 +2901,7 @@ def test_a_word_of_a_usual_command_closes_no_folder(chat: Chat, key: str, value:
     assert not names & _closed(chat, (key, value))
 
 
-@on_mac
+@real
 @pytest.mark.parametrize("value", [value for key, value in USUAL_COMMANDS if key == "credential.helper"][:2])
 def test_git_changes_a_folder_with_the_name_of_a_word(chat: Chat, value: str) -> None:
     """Check normal git work, in the real sandbox, in folders with the names of the words of a credential helper."""
