@@ -39,6 +39,7 @@ from typing import Any, Literal
 import httpx
 
 from core.local.chat_providers.base import (
+    LIST_READ_SECONDS,
     ApprovalDecision,
     ApprovalKind,
     ApprovalRequested,
@@ -834,18 +835,19 @@ class OpenCodeSession:
         fork = await self._call("POST", f"/session/{session_id}/fork", body)
         return str(fork["id"])
 
-    async def _read_catalog_model(self, model: dict[str, str]) -> dict[str, Any] | None:
+    async def _read_catalog_model(self, model: dict[str, str], variant: str) -> dict[str, Any] | None:
         """Read the model's catalog entry from ``GET /provider`` (T3 ``readOpenCodeCatalogModel``).
 
         Args:
             model: The prompt's ``providerID`` and ``modelID``.
+            variant: The effort that the user chose, or ``""``.
 
         Returns:
             The model entry, or ``None`` when the read fails or the model is unknown.
         """
         try:
             if self._v2:
-                return await asyncio.wait_for(self._v2.catalog_model(model), _ABORT_TIMEOUT_SECONDS)
+                return await asyncio.wait_for(self._v2.catalog_model(model, variant), _ABORT_TIMEOUT_SECONDS)
             listing = await asyncio.wait_for(self._call("GET", "/provider"), _ABORT_TIMEOUT_SECONDS)
         except (OpenCodeError, TimeoutError):
             return None
@@ -868,7 +870,7 @@ class OpenCodeSession:
         options: dict[str, Any] = {"model": model}
         if config.interaction_mode == "plan":
             options["agent"] = "plan"
-        entry = await self._read_catalog_model(model)
+        entry = await self._read_catalog_model(model, config.options.effort or "")
         limit = (entry or {}).get("limit") or {}
         self._context_window = limit.get("input") or limit.get("context") or None
         variant = config.options.effort
@@ -1128,7 +1130,7 @@ class OpenCodeSession:
         name = (split_command(prompt) or ("", ""))[0]
         path = is_path(name)
         if path:
-            # A message can start with a file path, and it must not wait like a command that is not there yet.
+            # A message can start with a file path, and it waits for the config only, not for the MCP servers.
             files = await asyncio.to_thread(read_project_commands, PROVIDER_ID, cwd)
             path = name.lower() not in {str(row["name"]).lower() for row in files}
         rows: tuple[dict[str, Any], ...] = ()
@@ -1138,7 +1140,7 @@ class OpenCodeSession:
             # The user's file replaces a built-in command of the same name, and the server lists the built-in first.
             if known == "command" and (loaded or name.lower() not in _BUILT_IN):
                 return rows, full
-            if path and self._commands and rows == before:
+            if path and loaded and self._commands and rows == before:
                 return rows, full
             before = rows
         return rows, True
@@ -1713,6 +1715,8 @@ class _OpenCodeFactory:
     capabilities = frozenset(
         {"attachments", "effort", "fork", "interrupt", "plan_mode", "rollback", "steer", "user_input"}
     )
+    # The model list waits for the user's config, so the usual limit of the model menu can be too short.
+    list_models_seconds = LIST_READ_SECONDS
 
     def available(self) -> bool:
         """Return whether ``opencode`` is on this host.

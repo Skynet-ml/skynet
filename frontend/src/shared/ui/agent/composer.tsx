@@ -60,11 +60,16 @@ import { appendToDraft, midTurnKeyAction, type MidTurnQueue } from "./steer-queu
 import { SuggestionGhost } from "./suggestion-ghost";
 import { standingTags } from "./tagged-content";
 import {
+  commandKey,
   completeSlash,
+  type Highlight,
+  type HighlightRow,
+  nextHighlight,
   optionsMenu,
   parseSlashCommand,
   slashMenu,
   slashPickAction,
+  slashRows,
   slashTokenLength,
   stepSlashMenu,
   sentCommand,
@@ -296,6 +301,20 @@ type MentionItem =
   | { kind: "model"; model: ModelMention }
   | { kind: "skill"; skill: SkillMention }
   | { kind: "file"; path: string };
+
+/** The row of an "@" item for the highlight. A path also counts by its file name. */
+function mentionHighlightRow(item: MentionItem, typed: string): HighlightRow {
+  const query = typed.toLowerCase();
+  if (item.kind === "model")
+    return {
+      key: `model:${item.model.value}`,
+      exact: item.model.name.toLowerCase() === query,
+    };
+  if (item.kind === "skill")
+    return { key: `skill:${item.skill.name}`, exact: item.skill.name.toLowerCase() === query };
+  const path = item.path.toLowerCase();
+  return { key: `file:${item.path}`, exact: path === query || path.endsWith(`/${query}`) };
+}
 
 const MENTION_HEADINGS = {
   model: "agent.mention.models",
@@ -615,7 +634,7 @@ export function Composer({
   const setFiles = (files: AttachedFile[]) =>
     putDraft(joinPastes({ ...draft, files }), draftTags);
 
-  const [slashIndex, setSlashIndex] = React.useState(0);
+  const [slashHighlight, setSlashHighlight] = React.useState<Highlight | null>(null);
   // Escape hides the menu for this exact draft; typing shows it again.
   const [slashDismissed, setSlashDismissed] = React.useState<string | null>(null);
   const slashListId = React.useId();
@@ -670,7 +689,7 @@ export function Composer({
         : null;
   // The cursor decides which "@query" the file menu filters by.
   const [cursor, setCursor] = React.useState<CursorBlock>(NO_CURSOR);
-  const [mentionIndex, setMentionIndex] = React.useState(0);
+  const [mentionHighlight, setMentionHighlight] = React.useState<Highlight | null>(null);
   // Escape hides the file menu for the "@" at this position until the cursor leaves that "@query".
   const [mentionDismissed, setMentionDismissed] = React.useState<number | null>(null);
   const mentionListId = React.useId();
@@ -716,10 +735,43 @@ export function Composer({
     : skills?.length
       ? "agent.mention.no_match_all"
       : "agent.mention.no_match";
-  const mentionRow = Math.min(mentionIndex, Math.max(0, mentionItems.length - 1));
+  // A menu that hides for a moment (no focus, the effort step) opens again on the same row.
+  const keepsHighlight = !focused || step !== null;
+  const mentionRows = mentionItems.map((item) => mentionHighlightRow(item, mention!.query));
+  const mentionLit = mention
+    ? nextHighlight(mentionHighlight, `${cursor.base + mention.start}`, mention.query, mentionRows)
+    : keepsHighlight
+      ? mentionHighlight
+      : null;
+  if (mentionLit !== mentionHighlight) setMentionHighlight(mentionLit);
+  const mentionRow = Math.max(
+    0,
+    mentionRows.findIndex((row) => row.key === mentionLit?.key),
+  );
   const popup = Boolean(menu || mention);
   const listId = mention ? mentionListId : slashListId;
-  const slashRow = menu ? Math.min(slashIndex, menu.items.length - 1) : 0;
+  const menuRows = menu
+    ? slashRows(menu, picking ? draft.text : draft.text.replace(/^\/\S*\s/, ""))
+    : [];
+  const slashLit = menu
+    ? nextHighlight(
+        slashHighlight,
+        menu.kind === "commands" ? "commands" : `options:${menu.command.name}`,
+        draft.text,
+        menuRows,
+      )
+    : keepsHighlight
+      ? slashHighlight
+      : null;
+  if (slashLit !== slashHighlight) setSlashHighlight(slashLit);
+  const slashRow = Math.max(
+    0,
+    menuRows.findIndex((row) => row.key === slashLit?.key),
+  );
+  const moveSlash = (index: number) =>
+    setSlashHighlight((lit) => lit && { ...lit, key: menuRows[index]!.key, moved: true });
+  const moveMention = (index: number) =>
+    setMentionHighlight((lit) => lit && { ...lit, key: mentionRows[index]!.key, moved: true });
   const slashActiveId = menu?.items.length
     ? `${slashListId}-${slashRow}`
     : mentionItems.length
@@ -762,9 +814,9 @@ export function Composer({
     setPicker(null);
     setCliPick(null);
     prefixDraft.current = null;
-    setSlashIndex(0);
+    setSlashHighlight(null);
     setSlashDismissed(null);
-    setMentionIndex(0);
+    setMentionHighlight(null);
     setMentionDismissed(null);
     setEffortStep(null);
     setCursor(NO_CURSOR);
@@ -895,7 +947,6 @@ export function Composer({
     // The button owns the start of a take, so the command starts one only when the button can.
     else if (command.as === "voice") micRef.current!.click();
     else slash.run(command, call.arg, fromMenu, typed);
-    setSlashIndex(0);
     setSlashDismissed(null);
     setPicking(null);
     return true;
@@ -917,7 +968,6 @@ export function Composer({
       if (picked?.send) setCliPick(picked.name);
       onChange(joinPastes({ ...draft, text: completeSlash(menu, index) }));
     }
-    setSlashIndex(0);
     refocus();
   };
 
@@ -980,7 +1030,6 @@ export function Composer({
       const token = item.kind === "skill" ? `$${item.skill.name} ` : `@${item.path} `;
       view.dispatch(view.state.tr.insertText(token, from, to).scrollIntoView());
     }
-    setMentionIndex(0);
     view.focus();
   };
 
@@ -1160,7 +1209,7 @@ export function Composer({
       const next = stepSlashMenu(mentionRow, mentionItems.length, e.key);
       if (next !== undefined) {
         e.preventDefault();
-        setMentionIndex(next);
+        moveMention(next);
         return;
       }
       if (e.key === "Escape") {
@@ -1179,7 +1228,7 @@ export function Composer({
       const step = stepSlashMenu(slashRow, menu.items.length, e.key);
       if (step !== undefined) {
         e.preventDefault();
-        setSlashIndex(step);
+        moveSlash(step);
         return;
       }
       if (e.key === "Escape" || (e.key === "Backspace" && picking && !draft.text)) {
@@ -1420,11 +1469,11 @@ export function Composer({
                       const Icon = c.icon;
                       const row = (
                         <SlashRow
-                          key={c.cli ? `${c.cli}/${c.name}` : c.name}
+                          key={commandKey(c)}
                           id={`${slashListId}-${i}`}
                           active={i === slashRow}
                           onPick={() => pickSlash(i, true)}
-                          onHover={() => setSlashIndex(i)}
+                          onHover={() => moveSlash(i)}
                           icon={Icon ? <Icon className="size-4" /> : null}
                         >
                           {/* The name reads left to right inside a row that follows the page direction. */}
@@ -1448,7 +1497,7 @@ export function Composer({
                         </SlashRow>
                       );
                       return c.cli && c.cli !== menu.items[i - 1]?.cli ? (
-                        <React.Fragment key={`${c.cli}/${c.name}`}>
+                        <React.Fragment key={commandKey(c)}>
                           <GroupHeading>
                             <bdi dir="auto">{c.cli}</bdi>
                           </GroupHeading>
@@ -1468,7 +1517,7 @@ export function Composer({
                           // A command with no current value (/fork) is not a choice list, so its rows are not "not checked".
                           checked={menu.command.current === undefined ? undefined : current}
                           onPick={() => pickSlash(i, true)}
-                          onHover={() => setSlashIndex(i)}
+                          onHover={() => moveSlash(i)}
                           icon={o.icon}
                         >
                           {/* One line keeps the rows slim; a typed filter also matches the value, unless the command is labels-only. */}
@@ -1574,7 +1623,7 @@ export function Composer({
                           id={`${mentionListId}-${i}`}
                           active={i === mentionRow}
                           onPick={() => pickMention(i)}
-                          onHover={() => setMentionIndex(i)}
+                          onHover={() => moveMention(i)}
                           icon={item.model.icon}
                         >
                           <span className="flex min-w-0 flex-1 items-baseline gap-2">
@@ -1605,7 +1654,7 @@ export function Composer({
                           id={`${mentionListId}-${i}`}
                           active={i === mentionRow}
                           onPick={() => pickMention(i)}
-                          onHover={() => setMentionIndex(i)}
+                          onHover={() => moveMention(i)}
                           icon={<BookOpenText className="size-4" />}
                         >
                           <span className="flex min-w-0 flex-1 items-baseline gap-2">
@@ -1631,7 +1680,7 @@ export function Composer({
                         id={`${mentionListId}-${i}`}
                         active={i === mentionRow}
                         onPick={() => pickMention(i)}
-                        onHover={() => setMentionIndex(i)}
+                        onHover={() => moveMention(i)}
                         icon={<FileTypeIcon name={path} className="size-4" />}
                       >
                         {/* A path reads left to right inside a row that follows the page direction. */}
@@ -1675,7 +1724,9 @@ export function Composer({
               ? `${step.model.name}, ${msg("agent.model_menu.effort_label")}: ${msg(
                   "agent.model_menu.effort_slider_value",
                   {
-                    level: stepLevel ? effortLabel(stepLevel) : msg("agent.model_menu.effort_default"),
+                    level: stepLevel
+                      ? effortLabel(stepLevel)
+                      : msg("agent.model_menu.effort_default"),
                     index: Math.max(0, stepStops.indexOf(stepLevel)) + 1,
                     count: stepStops.length,
                   },
@@ -1757,9 +1808,7 @@ export function Composer({
                   if (chatKey !== undefined) editorDocs?.set(chatKey, kept);
                 }}
                 onChange={(text, tags, parts) => {
-                  setSlashIndex(0);
                   setSlashDismissed(null);
-                  setMentionIndex(0);
                   onChange(joinPastes({ ...draft, text }), tags, parts);
                 }}
                 onSelectionChange={(view) => {
@@ -1767,7 +1816,9 @@ export function Composer({
                   const typed = mentionAt(next.text, next.offset);
                   setCursor(next);
                   setEffortStep((open) => (open && holdsStep(open, next) ? open : null));
-                  setMentionDismissed((at) => (typed && at === next.base + typed.start ? at : null));
+                  setMentionDismissed((at) =>
+                    typed && at === next.base + typed.start ? at : null,
+                  );
                 }}
                 onPaste={inline || !attachments ? undefined : handlePaste}
                 onKeyDown={handleKeyDown}
@@ -1873,10 +1924,7 @@ export function Composer({
                     variant="ghost"
                     onClick={() => fileInputRef.current?.click()}
                     disabled={disabled || locked}
-                    className={cn(
-                      COMPOSER_ACTION,
-                      "text-muted-foreground hover:text-foreground",
-                    )}
+                    className={cn(COMPOSER_ACTION, "text-muted-foreground hover:text-foreground")}
                     aria-label={msg("agent.composer.attach")}
                   >
                     <Plus className="size-5" />
@@ -1989,9 +2037,7 @@ export function Composer({
                       )}
                       aria-disabled={(!streaming && !!sendBlocked) || undefined}
                       disabled={disabled || (dictating ? !sendsTake : !canSend)}
-                      aria-label={
-                        streaming && midTurn ? midTurnLabel : sendAriaLabel
-                      }
+                      aria-label={streaming && midTurn ? midTurnLabel : sendAriaLabel}
                     >
                       <ArrowUp className="size-5" aria-hidden="true" />
                     </Button>

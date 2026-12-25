@@ -249,6 +249,62 @@ export function slashPickAction(menu: SlashMenu, index: number): "run" | "option
   return command?.needsText || command?.send ? "fill" : "run";
 }
 
+/** A menu row as the highlight sees it. */
+export interface HighlightRow {
+  /** Names the item, not its place, so new rows do not change it. */
+  key: string;
+  /** The typed text is the whole name of the item. */
+  exact: boolean;
+}
+
+/** The highlighted item of an open menu. */
+export interface Highlight {
+  menu: string;
+  query: string;
+  key: string;
+  /** The user chose the item with an arrow key or the pointer. */
+  moved: boolean;
+}
+
+/**
+ * The highlight for the rows that show now. New rows keep it on its item. Typed text keeps it
+ * only when the user moved it and the text does not name another item in full. In all other cases
+ * (another menu, an item that is gone) it goes to the item that the text names, else the first row.
+ */
+export function nextHighlight(
+  prev: Highlight | null,
+  menu: string,
+  query: string,
+  rows: readonly HighlightRow[],
+): Highlight | null {
+  if (!rows.length) return null;
+  const held = prev?.menu === menu ? rows.find((row) => row.key === prev.key) : undefined;
+  if (prev && held && prev.query === query) return prev;
+  const named = rows.find((row) => row.exact);
+  if (prev?.moved && held && (held.exact || !named)) return { ...prev, query };
+  return { menu, query, key: (named ?? rows[0]!).key, moved: false };
+}
+
+/** The key of a command row. A command of this app and one of the CLI can share a name. */
+export const commandKey = (command: SlashCommand) =>
+  command.cli ? `${command.cli}/${command.name}` : command.name;
+
+/** The rows of a menu for the highlight; `typed` is the "/name" or the text that filters the options. */
+export function slashRows(menu: SlashMenu, typed: string): HighlightRow[] {
+  const query = squash(typed);
+  if (menu.kind === "commands")
+    return menu.items.map((c) => ({
+      key: commandKey(c),
+      exact: `/${c.name.toLowerCase()}` === query,
+    }));
+  return menu.items.map((o) => ({
+    key: o.value,
+    exact:
+      o.label.toLowerCase() === query ||
+      (!menu.command.labelsOnly && o.value.toLowerCase() === query),
+  }));
+}
+
 /** The menu row a key moves the highlight to, wrapping at both ends; `undefined` for other keys. */
 export function stepSlashMenu(index: number, count: number, key: string): number | undefined {
   if (count < 1) return undefined;

@@ -41,6 +41,7 @@ from core.async_tasks import log_failure
 from core.local.chat_providers.base import (
     COMMAND_LIST_MISSING,
     COMMAND_NOTE_REFUSED,
+    LIST_READY_SECONDS,
     ApprovalDecision,
     ApprovalKind,
     ApprovalRequested,
@@ -87,8 +88,6 @@ _CANCEL_GRACE_SECONDS = 10.0
 _LATE_MODEL_OPTION_SECONDS = 5.0
 # An agent sends its command list some time after it opened the session.
 _COMMANDS_SECONDS = 3.0
-# An agent that sends new lists for longer than this counts as ready.
-_LAST_LIST_SECONDS = 30.0
 _STOP_GRACE_SECONDS = 3.0
 # The error code of the ACP specification for "sign in first".
 AUTH_REQUIRED = -32000
@@ -2461,7 +2460,10 @@ class AcpChatProvider:
             params = {"cwd": str(folder), "mcpServers": []}
             result = _record(await self._request("session/new", params, self.opening_seconds))
             self._session_id = str(result["sessionId"])
-            async for listed in self._commands.follow(_COMMANDS_SECONDS, _LAST_LIST_SECONDS):
+            async for listed in self._commands.follow(_COMMANDS_SECONDS, LIST_READY_SECONDS):
+                # An agent that ended is quiet too, and its last list can be a part.
+                if listed[1] and self._tasks[0].done():
+                    return
                 yield listed
         finally:
             await self.close()

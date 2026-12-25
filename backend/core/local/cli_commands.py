@@ -27,7 +27,7 @@ from typing import Any, Literal
 
 from core.local import cli_busy
 from core.local.chat_providers import kept_clis
-from core.local.chat_providers.base import ProviderFactory
+from core.local.chat_providers.base import LIST_READ_SECONDS, ProviderFactory
 from core.local.claude_code import find_cli
 from core.local.project_commands import read_project_commands
 
@@ -43,8 +43,6 @@ _MAX_ALIASES = 8
 _FRESH_SECONDS = 300.0
 _RETRY_SECONDS = 60.0
 _READ_TIMEOUT_SECONDS = 20.0
-# A CLI that loads its commands bit by bit gives them as it goes, so nobody waits for this.
-_LONG_READ_SECONDS = 60.0
 _MAX_LISTS = 64
 
 Stamp = tuple[Any, ...]
@@ -257,13 +255,17 @@ def known_name(command: CliCommand, typed: str) -> str:
 def is_path(name: str) -> bool:
     """Tell whether a first word that is no command is a file path, so the message is plain text.
 
+    A CLI can name a command by its subfolder, as ``/git/commit``. So a second slash alone does not make a path:
+    the first folder must also be at the root of this computer, as in ``/tmp/a.txt`` or ``/Users/me``.
+
     Args:
         name: The first word without its slash.
 
     Returns:
-        Whether it holds another slash.
+        Whether it is a path.
     """
-    return "/" in name
+    first, slash, _ = name.partition("/")
+    return bool(slash) and os.path.lexists(f"/{first}")
 
 
 def resolve_command(commands: Iterable[CliCommand], prompt: str) -> tuple[str, Known]:
@@ -381,7 +383,8 @@ class LiveCommands:
         """
         typed = split_command(prompt)
         if typed is not None:
-            await self.wait(0 if is_path(typed[0]) else seconds, typed[0])
+            # A path is not in any list, so it waits for the first list only.
+            await self.wait(seconds, "" if is_path(typed[0]) else typed[0])
         text, known = resolve_command(self.rows, prompt)
         return text, "unlisted" if known == "unknown" and not self.rows else known
 
@@ -485,9 +488,15 @@ async def _answers(provider: ProviderFactory, env: Mapping[str, str]) -> AsyncGe
         if commands is not None:
             yield commands, True
         return
-    # The end of the stream stops the CLI, also after a timeout.
-    async with asyncio.timeout(_LONG_READ_SECONDS), contextlib.aclosing(answer):
+    first = True
+    # The end of the stream stops the CLI, also after a timeout. A CLI that loads its commands bit by bit gives them
+    # as it goes, so nobody waits for this limit.
+    async with asyncio.timeout(LIST_READ_SECONDS) as limit, contextlib.aclosing(answer):
         async for listed in answer:
+            if first:
+                # A CLI that starts slowly has the whole time for the lists after its first one.
+                limit.reschedule(asyncio.get_running_loop().time() + LIST_READ_SECONDS)
+                first = False
             yield listed
 
 

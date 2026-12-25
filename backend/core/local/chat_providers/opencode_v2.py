@@ -17,7 +17,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
-from core.local.chat_providers.base import BackgroundEnded, BackgroundOutcome
+from core.local.chat_providers.base import LIST_READY_SECONDS, BackgroundEnded, BackgroundOutcome
 
 EVENTS_PATH = "/api/event"
 _POLL_SECONDS = 0.3
@@ -27,8 +27,6 @@ _READ_TIMEOUT_SECONDS = 10.0
 _LOADED_SECONDS = 8.0
 # A server that connected can still take a moment to list its commands.
 _QUIET_SECONDS = 1.5
-# The age at which a list counts as full, whatever the server still loads.
-_LAST_READ_SECONDS = 30.0
 # The most messages that the server gives in one page.
 _PAGE_SIZE = 200
 # Marks Skynet's note for a command in the stored messages; the model does not see it.
@@ -42,6 +40,18 @@ _JOB_OUTCOMES: dict[str, BackgroundOutcome] = {
 }
 
 Call = Callable[..., Awaitable[Any]]
+
+
+def _variants(entry: dict[str, Any]) -> list[str]:
+    """Read the efforts of a model.
+
+    Args:
+        entry: The model's entry.
+
+    Returns:
+        The variant ids.
+    """
+    return [variant["id"] for variant in entry.get("variants") or []]
 
 
 class OpenCodeV2:
@@ -73,12 +83,12 @@ class OpenCodeV2:
         self._family: set[str] = set()
 
     def _is_last_read(self) -> bool:
-        """Tell whether the server is so old that a list counts as full.
+        """Tell whether the server is so old that a list counts as full, whatever it still loads.
 
         Returns:
             Whether the limit passed.
         """
-        return time.monotonic() - self._started >= _LAST_READ_SECONDS
+        return time.monotonic() - self._started >= LIST_READY_SECONDS
 
     async def _has_loaded(self) -> bool:
         """Tell whether the server loaded the user's config.
@@ -100,7 +110,7 @@ class OpenCodeV2:
                 self._loaded = time.monotonic() - self._started >= _LOADED_SECONDS
         return self._loaded
 
-    async def models(self, wanted: str = "") -> list[dict[str, Any]]:
+    async def models(self, wanted: str = "", variant: str = "") -> list[dict[str, Any]]:
         """Read the usable chat models.
 
         A new server first gives no models, then for a moment every model that it knows, and only then the ones
@@ -108,6 +118,8 @@ class OpenCodeV2:
 
         Args:
             wanted: A ``providerID/modelID`` that ends the read as soon as it is there.
+            variant: The effort that ``wanted`` must have for that. The user's config can add efforts, so a model
+                without it ends the read only when the config is loaded.
 
         Returns:
             The model entries.
@@ -115,25 +127,28 @@ class OpenCodeV2:
         before: list[str] | None = None
         while True:
             loaded = await self._has_loaded()
-            entries = [entry for entry in (await self._call("GET", "/api/model"))["data"] if entry.get("enabled")]
+            listed = await asyncio.wait_for(self._call("GET", "/api/model"), _READ_TIMEOUT_SECONDS)
+            entries = [entry for entry in listed["data"] if entry.get("enabled")]
             ids = [f"{entry['providerID']}/{entry['id']}" for entry in entries]
-            if wanted in ids or (loaded and ids == before) or self._is_last_read():
+            found = wanted in ids and (not variant or loaded or variant in _variants(entries[ids.index(wanted)]))
+            if found or (loaded and ids == before) or self._is_last_read():
                 return entries
             before = ids if loaded else None
             await asyncio.sleep(_POLL_SECONDS)
 
-    async def catalog_model(self, model: dict[str, str]) -> dict[str, Any] | None:
+    async def catalog_model(self, model: dict[str, str], variant: str = "") -> dict[str, Any] | None:
         """Read one model in the shape of the OpenCode 1 catalog.
 
         Args:
             model: The ``providerID`` and ``modelID``.
+            variant: The effort that the user chose, or ``""``.
 
         Returns:
             The entry with its ``limit`` and ``variants``, or ``None``.
         """
-        for entry in await self.models(f"{model['providerID']}/{model['modelID']}"):
+        for entry in await self.models(f"{model['providerID']}/{model['modelID']}", variant):
             if (entry["providerID"], entry["id"]) == (model["providerID"], model["modelID"]):
-                return {**entry, "variants": {variant["id"]: {} for variant in entry.get("variants") or []}}
+                return {**entry, "variants": {name: {} for name in _variants(entry)}}
         return None
 
     async def add_mcp(self, name: str, config: dict[str, Any]) -> None:
