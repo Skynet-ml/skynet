@@ -20,6 +20,15 @@ Put personal, machine-specific rules in `CLAUDE.local.md` (Claude Code) or
 
 ## Verification (MANDATORY before every push)
 
+The full gate below is for a **push**. If the task does not push, run only
+the tests of the areas you touched, and lint. Then say that the full gate is
+not run.
+
+- While you work, and before a local commit: test only the touched areas.
+  After a fix, run only the tests that failed or that cover it.
+- Before each push: run the full gate that the change touches one time, on
+  the final diff.
+
 ```bash
 # Backend: tests for the touched areas, and lint.
 cd backend && .venv/bin/python -m pytest <touched areas> -q   # or: uv run --extra dev pytest <paths> -q
@@ -60,6 +69,34 @@ just ci                                     # all checks in one session, one lin
 - Local frontend work: do not drive a browser unless the task asks for it.
   Tell the user what to check at `localhost:3000`. PR acceptance checks
   still follow the `skynet-pr-workflow` skill.
+
+### Run commands safely (MANDATORY)
+
+- **Environment.** Before `uv sync`, `uv run`, `uv pip` or `npm ci`, run
+  `ls -ld backend/.venv frontend/node_modules`. A symbolic link is an
+  environment that other worktrees share, and these commands change it for
+  all of them. Remove the link (not its target), then install in your worktree.
+- **Test database.** Before the first `pytest` run, list the database
+  variables: `env | grep -o '^[A-Z_]*DB_URL'`. If one is set for tests, other
+  runs use that database, and its old rows give false failures. Do not run
+  tests on it, also not one time to look. Create a new empty database and set
+  the variable to it in the same command that runs the tests.
+- **Processes.** After a test run that hangs, stops or hits a time limit,
+  look for the processes it left (`ps -eo pid,ppid,etime,args`). Stop only
+  those that your run started. Check again before you report.
+- **Output.** Before you print a log or a search result, make it small: 20
+  lines of 200 characters at most (`| cut -c1-200 | head -20`). For a
+  search, first list only the file names, then read the matches in the files
+  you need, not in generated files. For a log, first group the lines without numbers and ids, with the rare lines first:
+  `sed -E 's/[0-9a-f]{8,}|[0-9]+/N/g' <log> | cut -c1-200 | sort | uniq -c |
+  sort -n | head -20`. Then print only the lines you need. Do not print long
+  tails or the lines around a match "to be sure".
+- **Fakes.** A test with a fake or a mock does not prove that the feature
+  works. If your tests use one, the report must say it: "Tested only with a
+  fake <name>. Not checked with the live provider."
+- **Report.** Before you say "done", run `git status --short`. Commit your
+  files on a branch, or name the files that are not committed. Say which tests
+  skipped or did not run, and why.
 
 Local dev servers: backend `:8000` (`cd backend && .venv/bin/python main.py`
 or `just backend`), frontend `:3000` (`cd frontend && npm run dev` or `just
