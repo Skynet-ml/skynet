@@ -27,7 +27,7 @@ import type { RunCliRow } from "../../lib/run-cli";
 // The item text fills its row, so the state of a CLI sits at the end.
 const FILL = "[&>span:first-child]:min-w-0 [&>span:first-child]:flex-1";
 
-const ready = (row: RunCliRow) => row.available && row.signed_in;
+const ready = (row: RunCliRow) => row.available && row.signed_in !== false;
 
 /** One line of a run setup menu: a logo, a name and an optional state. */
 function OptionLine({
@@ -99,7 +99,8 @@ export function RunCliSelect({
   if (!fixed && listed) {
     if (!row) problem = msg("submit.v2.run_cli.unknown", { cli: picked });
     else if (!row.available) problem = msg("submit.v2.run_cli.not_installed", { cli: row.label });
-    else if (!row.signed_in) problem = msg("submit.v2.run_cli.signed_out", { cli: row.label });
+    else if (row.signed_in === false)
+      problem = msg("submit.v2.run_cli.signed_out", { cli: row.label });
   }
 
   return (
@@ -127,7 +128,7 @@ export function RunCliSelect({
                 state={
                   !each.available
                     ? msg("local_providers.state.install")
-                    : each.signed_in
+                    : each.signed_in !== false
                       ? null
                       : msg("local_providers.wizard.step.sign_in")
                 }
@@ -136,10 +137,7 @@ export function RunCliSelect({
           ))}
           {!fixed && !row && (
             <SelectItem value={picked} className={FILL}>
-              <OptionLine
-                icon={<ProviderLogo slug={picked} size={16} />}
-                name={picked}
-              />
+              <OptionLine icon={<ProviderLogo slug={picked} size={16} />} name={picked} />
             </SelectItem>
           )}
           {after.map((option) => (

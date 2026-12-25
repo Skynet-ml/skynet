@@ -18,7 +18,8 @@ export interface RunCliRow {
   id: string;
   label: string;
   available: boolean;
-  signed_in: boolean;
+  /** Null when the Mac cannot tell; only false is signed out. */
+  signed_in: boolean | null;
   models: Array<{ id: string; label: string }>;
   efforts: string[];
   /** The parts that this CLI can turn off. */
