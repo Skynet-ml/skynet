@@ -919,9 +919,9 @@ void it("a placeholder the turn clears takes its draft tab away", async () => {
 function serveVersions(latest: number, old: (n: number) => Response | Promise<Response>) {
   const reads: string[] = [];
   // The test catalog has no rail label, and a test must read the number on the rail.
-  (window as unknown as { __APP_MESSAGES__: Record<string, string> }).__APP_MESSAGES__[
-    "optimization.blackbox.versions.label"
-  ] = "v{n}";
+  const messages = (window as unknown as { __APP_MESSAGES__: Record<string, string> })
+    .__APP_MESSAGES__;
+  messages["optimization.blackbox.versions.label"] = "v{n}";
   respond = (url) => {
     const path = /\/artifacts\/a1(.*)$/.exec(url)?.[1];
     if (path === undefined) return RESPOND(url);
@@ -955,6 +955,12 @@ const step = (host: HTMLElement, way: "prev" | "next") =>
       ?.click(),
   );
 const heading = (host: HTMLElement) => host.querySelector("h1")?.textContent;
+/** Wait for a body that comes some paints after its data. */
+async function until(done: () => unknown) {
+  for (let n = 0; n < 100 && !done(); n++)
+    await act(() => new Promise<void>((r) => setTimeout(r, 20)));
+  assert.ok(done());
+}
 
 void it("a failed read of an old version shows the error, keeps the version rail, and reads again on Retry", async () => {
   let fail = true;
@@ -967,8 +973,7 @@ void it("a failed read of an old version shows the error, keeps the version rail
   assert.equal(heading(view.host), undefined, "the latest does not show as version 2");
   assert.equal(railShows(view.host), "2");
   await step(view.host, "next");
-  await flush();
-  assert.equal(heading(view.host), "v3", "the user can go back to the latest");
+  await until(() => heading(view.host) === "v3");
   await step(view.host, "prev");
   await flush();
   assert.ok(failed());
@@ -978,22 +983,56 @@ void it("a failed read of an old version shows the error, keeps the version rail
       .find((b) => b.textContent === msg("artifacts.retry"))
       ?.click(),
   );
-  await flush();
+  await until(() => heading(view.host) === "v2");
   assert.ok(!failed());
-  assert.equal(heading(view.host), "v2");
   respond = RESPOND;
   await view.unmount();
 });
 
-void it("a version that the artifact does not have shows the latest, not a load that never ends", async () => {
-  serveVersions(2, () => new Response("{}", { status: 404 }));
+void it("a new click on the chat card reads a failed old version again", async () => {
+  let fail = true;
+  const reads = serveVersions(3, (n) =>
+    fail ? new Response("{}", { status: 500 }) : versionJson(n),
+  );
   const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
-  await act(async () => void openArtifact({ id: "a1", version: 1 }));
-  await flush();
-  assert.equal(heading(view.host), "v2", "the latest shows");
-  assert.equal(railShows(view.host), "2");
+  await act(async () => void openArtifact({ id: "a1", version: 2 }));
+  await until(() => view.host.textContent?.includes(msg("artifacts.load_failed")));
+  fail = false;
+  reads.length = 0;
+  await act(async () => void openArtifact({ id: "a1", version: 2 }));
+  await until(() => heading(view.host) === "v2");
+  assert.equal(reads.filter((path) => path === "/versions/2").length, 1);
   respond = RESPOND;
   await view.unmount();
+});
+
+void it("a missing old version shows a deleted artifact as deleted, and else the latest", async () => {
+  for (const deleted of [true, false]) {
+    const missing = () => new Response("{}", { status: 404 });
+    serveVersions(2, missing);
+    const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+    await act(async () => void openArtifact({ id: "a1" }));
+    await until(() => heading(view.host) === "v2");
+    const serve = respond;
+    let answer = () => {};
+    // The artifact's own read waits, so the test sees the pane between the two answers.
+    respond = (url) =>
+      url.endsWith("/artifacts/a1")
+        ? new Promise((done) => {
+            answer = () => done(deleted ? missing() : serve(url));
+          })
+        : serve(url);
+    await step(view.host, "prev");
+    await flush();
+    await flush();
+    assert.equal(heading(view.host), undefined, "the latest does not show as version 1");
+    assert.equal(railShows(view.host), "1");
+    await act(async () => answer());
+    if (deleted) await until(() => view.host.textContent?.includes(msg("artifacts.deleted")));
+    else await until(() => heading(view.host) === "v2" && railShows(view.host) === "2");
+    respond = RESPOND;
+    await view.unmount();
+  }
 });
 
 void it("the pane reads only the latest version, and an old one once when the user shows it", async () => {
@@ -1003,18 +1042,15 @@ void it("the pane reads only the latest version, and an old one once when the us
   await flush();
   assert.deepEqual(reads.splice(0), ["", "/setup"]);
   await step(view.host, "prev");
-  await flush();
-  assert.equal(heading(view.host), "v2");
+  await until(() => heading(view.host) === "v2");
   assert.deepEqual(reads.splice(0), ["/versions/2"]);
   await step(view.host, "next");
   await flush();
   await step(view.host, "prev");
-  await flush();
-  assert.equal(heading(view.host), "v2");
+  await until(() => heading(view.host) === "v2");
   assert.deepEqual(reads, [], "a step back reads nothing");
   await act(async () => void openArtifact({ id: "a1", version: 2 }));
-  await flush();
-  assert.equal(heading(view.host), "v2");
+  await until(() => heading(view.host) === "v2");
   assert.deepEqual(reads, ["", "/setup"], "a reload does not read the old version again");
   respond = RESPOND;
   await view.unmount();
@@ -1036,8 +1072,7 @@ void it("quick version clicks end on the last one, and no other version shows un
   await step(view.host, "prev");
   // An answer before the next paint must not bring version 4 back.
   await act(async () => answers.get(3)?.(versionJson(3)));
-  await flush();
-  assert.equal(heading(view.host), "v3");
+  await until(() => heading(view.host) === "v3");
   await step(view.host, "prev");
   await step(view.host, "prev");
   await flush();
@@ -1046,7 +1081,8 @@ void it("quick version clicks end on the last one, and no other version shows un
   await act(async () => answers.get(1)?.(versionJson(1)));
   await flush();
   await act(async () => answers.get(2)?.(versionJson(2)));
-  await flush();
+  // Time for a wrong paint, if there is one.
+  await act(() => new Promise<void>((r) => setTimeout(r, 200)));
   assert.equal(heading(view.host), "v1", "a late answer changes nothing");
   watch.disconnect();
   assert.deepEqual(wrong, []);
@@ -1058,14 +1094,12 @@ void it("an agent write shows the new version while the user looks at an old one
   serveVersions(2, versionJson);
   const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
   await act(async () => void openArtifact({ id: "a1", version: 1 }));
-  await flush();
-  assert.equal(heading(view.host), "v1");
+  await until(() => heading(view.host) === "v1");
   const draft = { callId: "c-new", artifactId: "a1", title: "", kind: null, content: "# v3" };
   await act(async () => publishArtifactDraft(draft));
   const reads = serveVersions(3, versionJson);
   await act(async () => void openArtifact({ id: "a1", callId: "c-new" }));
-  await flush();
-  assert.equal(heading(view.host), "v3");
+  await until(() => heading(view.host) === "v3");
   assert.equal(railShows(view.host), "3");
   assert.deepEqual(reads, ["", "/setup"]);
   respond = RESPOND;
@@ -1769,10 +1803,9 @@ void it("an old version opens as asked, and an unknown version opens the latest"
   ] as const) {
     const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
     await act(async () => void openArtifact({ id: "a1", version: n }));
-    await flush();
+    await until(() => heading(view.host) === `v${shown}`);
     assert.ok(!view.host.textContent?.includes(msg("artifacts.loading")), `version ${n} loads`);
     assert.ok(view.host.querySelector("#artifact-version-trigger-a1"), `version ${n} has the menu`);
-    assert.equal(view.host.querySelector("h1")?.textContent, `v${shown}`, `version ${n}`);
     await view.unmount();
   }
   respond = RESPOND;

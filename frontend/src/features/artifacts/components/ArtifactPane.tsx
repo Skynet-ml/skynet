@@ -75,9 +75,9 @@ type Load =
  *     version, so it does not stay on screen.
  *
  * Returns:
- *   The load state and a retry.
+ *   The load state, a retry, and whether the state answers the newest read.
  */
-function useArtifact(id: string | null, reload: number, saved: number): [Load, () => void] {
+function useArtifact(id: string | null, reload: number, saved: number): [Load, () => void, boolean] {
   const [attempt, setAttempt] = React.useState(0);
   const [load, setLoad] = React.useState<{ id: string; key: string; reload: number; load: Load } | null>(null);
   const key = `${id}:${reload}:${attempt}`;
@@ -105,7 +105,7 @@ function useArtifact(id: string | null, reload: number, saved: number): [Load, (
   const current =
     load &&
     (load.key === key || (load.id === id && load.reload >= saved && load.load.status === "ready"));
-  return [current ? load.load : { status: "loading" }, retry];
+  return [current ? load.load : { status: "loading" }, retry, load?.key === key];
 }
 
 /**
@@ -114,6 +114,8 @@ function useArtifact(id: string | null, reload: number, saved: number): [Load, (
  * Args:
  *   id: The artifact.
  *   number: A version before the latest, or null when the pane shows the latest.
+ *   reload: Bumps when the tab opens again, so a failed read runs again.
+ *   onMissing: Called on a 404; every number up to the latest exists, so the artifact is probably deleted.
  *
  * Returns:
  *   The version's `content`: undefined before the answer, null when the artifact
@@ -122,6 +124,8 @@ function useArtifact(id: string | null, reload: number, saved: number): [Load, (
 function useOldVersion(
   id: string | null,
   number: number | null,
+  reload: number,
+  onMissing: () => void,
 ): { content: string | null | undefined; failed: boolean; retry: () => void } {
   // Only the latest version can change, so an old one is read once.
   const [read, setRead] = React.useState<Readonly<Record<string, string | null>>>({});
@@ -138,15 +142,18 @@ function useOldVersion(
     getArtifactVersion(id, number).then(
       (version) => keep(version.content),
       (error: unknown) => {
-        if (error instanceof ArtifactApiError && error.status === 404) keep(null);
-        else if (live) setFailed(key);
+        if (!live) return;
+        if (error instanceof ArtifactApiError && error.status === 404) {
+          keep(null);
+          onMissing();
+        } else setFailed(key);
       },
     );
     return () => {
       live = false;
       setFailed(null);
     };
-  }, [attempt, id, key, known, number]);
+  }, [attempt, id, key, known, number, onMissing, reload]);
   const retry = React.useCallback(() => setAttempt((n) => n + 1), []);
   return { content, failed: failed === key, retry };
 }
@@ -202,7 +209,7 @@ export function ArtifactPane({
   /** Bring the chat on screen, then call `show`, when given, to scroll to the version's card. */
   onShowChat?: (show?: () => void) => void;
 }) {
-  const [load, retry] = useArtifact(tab.id, tab.reload, tab.saved);
+  const [load, retry, fresh] = useArtifact(tab.id, tab.reload, tab.saved);
   const [view, setView] = React.useState<ArtifactView>("preview");
   const [error, setError] = React.useState<{ content: string; message: string } | null>(null);
   // The content whose other view stays mounted under this one, so going back is instant.
@@ -214,9 +221,10 @@ export function ArtifactPane({
   const latest = artifact?.latest_version ?? 0;
   // Only a loaded artifact knows its latest version, so no old version shows while it loads or fails.
   const asked = !tab.writing && artifact && tab.version !== null && tab.version < latest ? tab.version : null;
-  const version = useOldVersion(tab.id, asked);
-  // A version that the artifact does not have shows the latest.
-  const old = version.content === null ? null : asked;
+  const version = useOldVersion(tab.id, asked, tab.reload, retry);
+  // A missing version waits for the artifact's own read, which tells a deleted artifact.
+  // An artifact that still exists shows its latest.
+  const old = version.content === null && fresh ? null : asked;
   const saved = old === null ? (artifact?.content ?? null) : (version.content ?? null);
   // An edit by replacement sends no full text, so its draft keeps the saved text.
   const content = tab.writing ? (tab.draft ?? saved) : saved;
