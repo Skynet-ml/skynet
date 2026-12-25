@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator
+from functools import partial
 from typing import Any
 
 from ....billing.budgets import BudgetService
@@ -138,17 +139,15 @@ async def stream_job_updates(job_store, optimization_id: str) -> AsyncIterator[d
         # get_job materializes. get_job_status_fields raises KeyError (not None)
         # when the row is gone, so the not-found path is an except, not a guard.
         try:
-            raw = await loop.run_in_executor(None, job_store.get_job_status_fields, optimization_id)
+            raw = await loop.run_in_executor(
+                None, partial(job_store.get_job_status_fields, optimization_id, with_counts=True)
+            )
         except KeyError:
             yield {"event": "error", "data": {"error": "Optimization not found"}}
             return
 
         status = raw.get("status", "pending")
-        log_count, progress_count, execution_budget = await asyncio.gather(
-            loop.run_in_executor(None, job_store.get_log_count, optimization_id),
-            loop.run_in_executor(None, job_store.get_progress_count, optimization_id),
-            loop.run_in_executor(None, execution_budget_view, job_store, raw),
-        )
+        execution_budget = await loop.run_in_executor(None, execution_budget_view, job_store, raw)
         yield {
             "event": "message",
             "data": {
@@ -161,8 +160,8 @@ async def stream_job_updates(job_store, optimization_id: str) -> AsyncIterator[d
                 "stop_reason": raw.get("stop_reason"),
                 "result_availability": raw.get("result_availability"),
                 "execution_budget": execution_budget,
-                "log_count": log_count,
-                "progress_count": progress_count,
+                "log_count": raw["log_count"],
+                "progress_count": raw["progress_count"],
             },
         }
 
