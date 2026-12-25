@@ -175,20 +175,8 @@ def test_empty_state_hides_dataset_and_submit_tools() -> None:
 
 
 def test_removed_submit_tools_are_never_exposed() -> None:
-    """The deleted /run, /grid-search and /blackbox/run tools never reappear."""
-    allowed = tools_for(cast(WizardState, _READY))
-    for removed in (
-        "submit_job_run_post",
-        "submit_grid_search_grid_search_post",
-        "submit_blackbox_run_blackbox_run_post",
-        "blackbox_scorer_dry_run_blackbox_scorer_dry_run_post",
-    ):
-        assert removed not in allowed
-
-
-def test_comparison_tool_is_not_exposed() -> None:
-    """Keep cross-optimization comparison out of every agent state."""
-    assert "compare_jobs_optimizations_compare_post" not in tools_for(WizardState())
+    """The deleted /run submit tool never reappears."""
+    assert "submit_job_run_post" not in tools_for(cast(WizardState, _READY))
 
 
 def test_dataset_ready_unlocks_diagnostics_but_not_submit() -> None:

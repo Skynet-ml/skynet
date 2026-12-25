@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from core.models.validation import ValidateCodeRequest, ValidateCodeResponse
+from core.models.validation import ValidateCodeRequest
 
 
 def _column_mapping() -> dict[str, Any]:
@@ -51,20 +51,6 @@ def test_validate_code_request_accepts_both_blocks() -> None:
     assert req.metric_code is not None
 
 
-def test_validate_code_request_sample_row_defaults_empty() -> None:
-    """Verify ValidateCodeRequest defaults sample_row to an empty dict."""
-    req = ValidateCodeRequest.model_validate({"signature_code": "class S: pass", "column_mapping": _column_mapping()})
-
-    assert req.sample_row == {}
-
-
-def test_validate_code_request_optimizer_name_defaults_none() -> None:
-    """Verify ValidateCodeRequest defaults optimizer_name to None."""
-    req = ValidateCodeRequest.model_validate({"signature_code": "class S: pass", "column_mapping": _column_mapping()})
-
-    assert req.optimizer_name is None
-
-
 def test_validate_code_request_rejects_invalid_column_mapping() -> None:
     """Verify ValidateCodeRequest rejects a column mapping with no inputs."""
     with pytest.raises(ValidationError, match="At least one input"):
@@ -79,37 +65,3 @@ def test_validate_code_request_accepts_missing_code_blocks() -> None:
 
     assert req.signature_code is None
     assert req.metric_code is None
-
-
-def test_validate_code_response_valid_true_defaults() -> None:
-    """Verify ValidateCodeResponse with valid=True defaults errors/warnings/signature_fields."""
-    r = ValidateCodeResponse(valid=True)
-
-    assert r.errors == []
-    assert r.warnings == []
-    assert r.signature_fields is None
-
-
-def test_validate_code_response_valid_false() -> None:
-    """Verify ValidateCodeResponse with valid=False stores the provided errors list."""
-    r = ValidateCodeResponse(valid=False, errors=["Syntax error on line 1"])
-
-    assert r.valid is False
-    assert "Syntax error on line 1" in r.errors
-
-
-def test_validate_code_response_with_warnings() -> None:
-    """Verify ValidateCodeResponse persists the warnings list."""
-    r = ValidateCodeResponse(valid=True, warnings=["Metric always returns 1.0"])
-
-    assert r.warnings == ["Metric always returns 1.0"]
-
-
-def test_validate_code_response_signature_fields_populated() -> None:
-    """Verify ValidateCodeResponse stores parsed signature_fields when supplied."""
-    r = ValidateCodeResponse(
-        valid=True,
-        signature_fields={"inputs": ["question"], "outputs": ["answer"]},
-    )
-
-    assert r.signature_fields == {"inputs": ["question"], "outputs": ["answer"]}

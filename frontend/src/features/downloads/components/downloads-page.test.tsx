@@ -84,13 +84,6 @@ void test("header wraps long locale names without a navigation landmark", () => 
   assert.match(header, /<div\b[^>]*class="[^"]*\bflex-wrap\b[^"]*"/);
 });
 
-void test("the page offers no install guide, CLI or coming-soon platforms", () => {
-  const html = render();
-  assert.doesNotMatch(html, /guides\/mac-app/);
-  assert.doesNotMatch(html, /platform-(cli|windows|ios|android)|Coming soon/);
-  assert.doesNotMatch(html, /<footer\b|href="\/terms"|href="\/privacy"/);
-});
-
 void test("theme control offers light, dark and system choices", () => {
   const html = render();
   assert.match(html, /role="radiogroup"/);

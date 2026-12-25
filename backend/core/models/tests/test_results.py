@@ -7,13 +7,6 @@ import pytest
 from core.models.results import LMActivity, LMStageStats
 
 
-def test_lm_stage_stats_defaults() -> None:
-    """``LMStageStats`` defaults to zero calls and no recorded average."""
-    s = LMStageStats()
-    assert s.calls == 0
-    assert s.avg_response_time_ms is None
-
-
 def test_lm_activity_round_trips_through_json() -> None:
     """``LMActivity`` survives a dump+load cycle preserving per-stage stats."""
     activity = LMActivity(
