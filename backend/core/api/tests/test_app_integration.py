@@ -25,7 +25,10 @@ from ...local import app_terminal
 from ...models.constants import HEALTH_STATUS_OK
 from ...registry.core import ServiceRegistry
 from ...service_gateway.agents import command_groups
+from ...service_gateway.agents.generalist import get_approval_registry
 from ...service_gateway.agents.local_command_runner import LocalCommandRunner, allow_commands
+from ...service_gateway.agents.steering import get_steer_store
+from ...service_gateway.agents.subagents import get_subagent_stops
 from ..app import _SCALAR_PUBLIC_PATHS, create_app
 from ..mcp_mount import AGENT_TAG
 
@@ -139,7 +142,11 @@ def _start_app(stack: contextlib.ExitStack, job_store: MagicMock, get_worker: Ma
         patch("core.api.app.prewarm_catalog"),
     ):
         application = create_app(registry=ServiceRegistry())
-        return stack.enter_context(TestClient(application, raise_server_exceptions=False))
+        client = stack.enter_context(TestClient(application, raise_server_exceptions=False))
+    # The per-test guards save and restore the engine that they find, so a bound mock would reach later test files.
+    for registry in (get_approval_registry(), get_steer_store(), get_subagent_stops()):
+        registry.bind_engine(None)
+    return client
 
 
 @pytest.fixture(scope="module")
