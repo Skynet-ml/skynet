@@ -84,6 +84,7 @@ from ..service_gateway.optimization.blackbox.runner import DEFAULT_MAX_TOKENS, s
 from ..service_gateway.optimization.blackbox.sandbox_contract import CommandResult, SandboxRuntime, SandboxSpec
 from ..service_gateway.optimization.blackbox.tree_sandbox import RuntimeBoxSource
 from ..storage import get_job_store
+from ..storage.artifacts import make_storable
 from ..storage.base import ObjectStore
 from ..storage.models import ExecutionOperationModel, ExecutionUsageEvidenceModel
 from ..storage.object_store import pack_store
@@ -903,7 +904,7 @@ def cli_call_recorder(run: Run, payload: Mapping[str, Any]) -> Callable[[str, Ma
             evidence: The call's ``status``, ``model`` and ``usage``.
         """
         key = f"cli-call:{call_key}"
-        document = {"source": "vm_cli", "cli": cli, **evidence}
+        document = make_storable({"source": "vm_cli", "cli": cli, **evidence})
         now = datetime.now(UTC)
         operation_id = str(uuid4())
         try:

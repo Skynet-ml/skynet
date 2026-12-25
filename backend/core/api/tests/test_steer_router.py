@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from typing import Any, cast
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -92,3 +95,66 @@ def test_a_steer_marks_the_text_that_the_user_did_not_write(monkeypatch: pytest.
     assert TestClient(app).post("/optimizations/agent-steer", json=body).status_code == 200
     [(_, text)] = store.take("alice", "turn")
     assert text == "😀 \u2063$deploy\u2064\nmine"
+
+
+@pytest.mark.parametrize(
+    ("sent", "parts", "text"),
+    [
+        ("a\x00b $go", [[4, 7]], "ab \u2063$go\u2064"),
+        ("a\ud83d $go", [[3, 6]], "a? \u2063$go\u2064"),
+        ("😀 $go", [[2, 5]], "😀 \u2063$go\u2064"),
+    ],
+    ids=["nul", "half", "good"],
+)
+def test_a_steer_reaches_the_turn_as_text_that_can_be_stored(
+    monkeypatch: pytest.MonkeyPatch, sent: str, parts: list[list[int]], text: str
+) -> None:
+    """The turn reads the text that the chat stores, and the marks stay on their words (SM-g-2)."""
+    store = SteerStore()
+    monkeypatch.setattr(agent_mod, "get_steer_store", lambda: store)
+    app = FastAPI()
+    app.include_router(agent_mod.create_generalist_agent_router())
+    bypass_auth(app)
+    body = json.dumps({"steer_key": "turn", "text": sent, "model_parts": parts})
+    headers = {"Content-Type": "application/json"}
+    assert TestClient(app).post("/optimizations/agent-steer", content=body, headers=headers).status_code == 200
+    assert [message for _, message in store.take("alice", "turn")] == [text]
+
+
+def test_a_steer_that_is_empty_when_clean_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A steer of NULs only is an empty steer."""
+    monkeypatch.setattr(agent_mod, "get_steer_store", SteerStore)
+    app = FastAPI()
+    app.include_router(agent_mod.create_generalist_agent_router())
+    bypass_auth(app)
+    response = TestClient(app).post("/optimizations/agent-steer", json={"steer_key": "turn", "text": "\x00"})
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("text", "parts", "clean", "moved"),
+    [
+        ("\x00a\x00b", [[1, 2], [3, 4]], "ab", [(0, 1), (1, 2)]),
+        # The two halves of one character, as a caller in this process can send them.
+        ("\ud83d\ude00 ab", [[3, 5]], "😀 ab", [(2, 4)]),
+        ("\ude00\ud83d ab", [[3, 5]], "?? ab", [(3, 5)]),
+        ("שלום 😀 ab", [[7, 9]], "שלום 😀 ab", [(7, 9)]),
+    ],
+    ids=["nul", "pair", "halves", "good"],
+)
+def test_the_marked_places_move_with_the_clean_text(
+    text: str, parts: list[list[int]], clean: str, moved: list[tuple[int, int]]
+) -> None:
+    """Each place still names the same words after the text loses or joins characters."""
+    turn = agent_mod.ChatTurn(role="user", content=text, model_parts=cast(Any, parts))
+    assert (turn.content, [tuple(part) for part in turn.model_parts or []]) == (clean, moved)
+
+
+def test_a_scheduled_and_a_compact_request_hold_clean_text() -> None:
+    """A schedule builds its request in this process, and a compact request reads two texts."""
+    turn = agent_mod.GeneralistAgentRequest(user_message="go\x00", wizard_state={}, trust_mode="auto")
+    assert turn.user_message == "go"
+    compact = agent_mod.CompactChatRequest.model_validate(
+        {"chat_history": [], "instructions": "keep\x00", "compaction_summary": "old\ud83d"}
+    )
+    assert (compact.instructions, compact.compaction_summary) == ("keep", "old?")

@@ -807,6 +807,14 @@ async def test_a_stricter_chat_cannot_change_a_wider_schedule(world: _World) -> 
     assert world.rows()[0].title == "New"
 
 
+async def test_a_schedule_change_stores_clean_text(world: _World) -> None:
+    """The model writes the new name and prompt, and PostgreSQL refuses a NUL or half a character."""
+    await _loop_chat(world)
+    change = {"schedule_id": world.rows()[0].id, "title": "New\x00 😀", "prompt": "Look\ud83d."}
+    await world.say("Change it", ("update_schedule", change), "Changed.")
+    assert (world.rows()[0].title, world.rows()[0].prompt) == ("New 😀", "Look?.")
+
+
 @pytest.mark.parametrize(
     ("reason", "says"),
     [

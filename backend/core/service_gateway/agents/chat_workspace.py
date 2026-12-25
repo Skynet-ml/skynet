@@ -44,6 +44,7 @@ from ...sandbox.environment import ExecResult, SandboxEnvironment
 from ...sandbox.providers.vercel import VercelEnvironment
 from ...sandbox.snapshots import BuiltSnapshot
 from ...sandbox.trees import MAX_ARCHIVE_BYTES, MAX_TREE_DEPTH, MAX_TREE_MEMBERS
+from ...storage.artifacts import make_storable
 from ...storage.models import AgentConversationModel, ChatWorkspaceModel, TreeObjectModel, chat_owner
 from ...storage.object_store import pack_store
 from ...storage.shard_map import ShardMap
@@ -873,7 +874,7 @@ class WorkspaceStore:
             SupersededError: When this sandbox may not write any more.
         """
         with Session(self._engine) as session:
-            self._held(session, workspace_id, box_id).commands = commands
+            self._held(session, workspace_id, box_id).commands = make_storable(commands)
             session.commit()
 
     def set_snapshot(self, workspace_id: str, box_id: str, snapshot: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -938,7 +939,7 @@ class WorkspaceStore:
         with Session(self._engine) as session:
             row = self._held(session, saved.id, box_id)
             row.tree_id, row.deleted, row.left_out = state.tree_id, list(state.deleted), list(state.left_out)
-            row.commands = commands()
+            row.commands = make_storable(commands())
             row.updated_at = datetime.now(UTC)
             self._end_useless_image(row)
             state = replace(state, snapshot=row.snapshot)

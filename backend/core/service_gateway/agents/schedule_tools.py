@@ -21,6 +21,7 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
 from ...config import settings
+from ...storage.artifacts import make_storable
 from ...storage.models import AgentConversationModel, ChatScheduleModel
 from ...worker.chat_schedules import (
     ACTIVE,
@@ -550,10 +551,11 @@ def schedule_tools(target: ScheduleTarget) -> list[dspy.Tool]:
                 The result.
             """
             row = _changeable(session, target, schedule_id)
-            row.title = " ".join(title.split())[:MAX_TITLE_CHARS] or row.title
-            if len(prompt.strip()) > MAX_PROMPT_CHARS:
+            row.title = " ".join(make_storable(title).split())[:MAX_TITLE_CHARS] or row.title
+            message = make_storable(prompt).strip()
+            if len(message) > MAX_PROMPT_CHARS:
                 raise ScheduleRefusedError("invalid", f"The prompt can have at most {MAX_PROMPT_CHARS} characters.")
-            row.prompt = prompt.strip() or row.prompt
+            row.prompt = message or row.prompt
             if run_at:
                 change_timing(session, row, now, run_at=_local_time(run_at, target.timezone))
                 row.timezone = target.timezone

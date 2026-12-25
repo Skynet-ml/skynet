@@ -45,7 +45,7 @@ from ...models import (
     BulkDeleteByIdsResponse,
     BulkDeleteByIdsSkipped,
 )
-from ...storage.artifacts import is_json_storable
+from ...storage.artifacts import is_json_storable, is_storable, make_storable
 from ...storage.dataset_library import (
     DatasetLibraryStore,
     DatasetRecord,
@@ -720,6 +720,10 @@ def create_dataset_library_router(*, job_store) -> APIRouter:
             if dataset_id in seen:
                 continue
             seen.add(dataset_id)
+            if not is_storable(dataset_id):
+                # No dataset has such an id, and the lookup would fail the whole batch after some deletes.
+                skipped.append(BulkDeleteByIdsSkipped(id=make_storable(dataset_id), reason="not_found"))
+                continue
             try:
                 _require(dataset_id, current_user, ShareRole.owner)
             except DomainError:

@@ -24,6 +24,7 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
+from ..storage.artifacts import make_storable
 from ..storage.models import (
     BillingCustomerModel,
     ExecutionBudgetModel,
@@ -1317,7 +1318,7 @@ class BudgetService:
         """
         if (evidence_key is None) != (evidence is None):
             raise ValueError("Pending evidence requires both an identity and a document.")
-        document = dict(evidence) if evidence is not None else None
+        document = make_storable(dict(evidence)) if evidence is not None else None
         key = _identifier(evidence_key) if evidence_key is not None else None
         fingerprint = _fingerprint({"pending_evidence": document}) if document is not None else None
         with self._transaction() as session:
@@ -1442,7 +1443,7 @@ class BudgetService:
                 it may have reached the provider.
         """
         key = _identifier(evidence_key)
-        document = dict(evidence)
+        document = make_storable(dict(evidence))
         with self._transaction() as session:
             wallet, budget, operation = self._operation(session, operation_id, username)
             if operation.state == "released":
@@ -1547,7 +1548,7 @@ class BudgetService:
             ):
                 return self._operation_snapshot(session, operation, budget, wallet)
             now = datetime.now(UTC)
-            document = {"reason": reason[:500], "dispatched_at": started.isoformat()}
+            document = {"reason": make_storable(reason[:500]), "dispatched_at": started.isoformat()}
             session.add(
                 ExecutionUsageEvidenceModel(
                     id=str(uuid4()),
@@ -1619,7 +1620,7 @@ class BudgetService:
         charge = cent_units(max_wallet_cents)
         if charge > scope:
             raise ValueError("Wallet coverage cannot exceed the combined scope coverage.")
-        document = dict(evidence)
+        document = make_storable(dict(evidence))
         fingerprint = _fingerprint({"extension": document, "scope": scope, "wallet": charge})
         with self._transaction() as session:
             wallet, budget, operation = self._operation(session, operation_id, username)
@@ -2161,7 +2162,7 @@ class BudgetService:
         charge = cent_units(actual_cents if actual_wallet_cents is None else actual_wallet_cents)
         if charge > scope:
             raise ValueError("Wallet usage cannot exceed combined scope usage.")
-        document = dict(evidence)
+        document = make_storable(dict(evidence))
         fingerprint = _fingerprint({"scope": scope, "wallet": charge, "final": final, "evidence": document})
         issue: str | None = None
         with self._transaction() as session:
