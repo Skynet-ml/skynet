@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -20,7 +24,9 @@ from core.service_gateway.optimization.blackbox.sandbox import (
     LocalSubprocessSession,
     SandboxSpec,
 )
-from core.worker.log_handler import route_sandbox_logs
+from core.storage.log_quota import QUOTA_FULL_EVENT, LogQuotaGate, entry_bytes
+from core.storage.tests.test_remote_jobstore import SQLiteJobStore
+from core.worker.log_handler import SandboxLogRouter, route_sandbox_logs
 
 
 class _Capture(logging.Handler):
@@ -38,6 +44,34 @@ class _Capture(logging.Handler):
     def messages(self, level: int | None = None) -> list[str]:
         """Return formatted messages, optionally at one level only."""
         return [r.getMessage() for r in self.records if level is None or r.levelno == level]
+
+
+class _Store:
+    """Keep each ``append_logs`` call."""
+
+    def __init__(self) -> None:
+        """Start with no writes."""
+        self.batches: list[tuple[str, list[dict[str, Any]]]] = []
+
+    def append_logs(self, optimization_id: str, entries: list[dict[str, Any]]) -> None:
+        """Keep one write.
+
+        Args:
+            optimization_id: The job the entries belong to.
+            entries: The entries, oldest first.
+        """
+        self.batches.append((optimization_id, entries))
+
+    def messages(self, optimization_id: str) -> list[str]:
+        """Return a job's stored messages in write order.
+
+        Args:
+            optimization_id: The job.
+
+        Returns:
+            Its messages.
+        """
+        return [entry["message"] for job, batch in self.batches if job == optimization_id for entry in batch]
 
 
 @pytest.fixture
@@ -345,22 +379,6 @@ def test_a_local_session_logs_its_commands_stderr(captured: _Capture) -> None:
 def test_the_worker_persists_only_its_own_jobs_sandbox_records() -> None:
     """Records from another job's sandbox, or with no owner, stay out of this job's run log."""
 
-    class _Store:
-        def __init__(self) -> None:
-            """Start with no stored log lines."""
-            self.logs: list[tuple[str, str, str]] = []
-
-        def append_log(self, optimization_id: str, *, level: str, message: str, **_: Any) -> None:
-            """Record one log line for a job.
-
-            Args:
-                optimization_id: The job the line belongs to.
-                level: The log level.
-                message: The log text.
-                **_: Other log fields, ignored.
-            """
-            self.logs.append((optimization_id, level, message))
-
     store = _Store()
     with route_sandbox_logs("job-1", store):  # type: ignore[arg-type]
         _FakeSession("mine\n", exit_code=1).run("cmd")
@@ -371,8 +389,186 @@ def test_the_worker_persists_only_its_own_jobs_sandbox_records() -> None:
         stray.log_owner = None
         stray.run("cmd")
     _FakeSession("after\n", exit_code=1).run("cmd")
-    assert [(job, level) for job, level, _ in store.logs] == [("job-1", "DEBUG"), ("job-1", "WARNING")]
-    assert store.logs[1][2].endswith("mine")
+    assert [(job, [entry["level"] for entry in batch]) for job, batch in store.batches] == [
+        ("job-1", ["DEBUG"]),
+        ("job-1", ["WARNING"]),
+    ]
+    assert store.batches[1][1][0]["message"].endswith("mine")
+
+
+def _feed(owner: str, text: str) -> None:
+    """Give one stderr chunk of a new command to the log.
+
+    Args:
+        owner: Job the command belongs to.
+        text: The chunk.
+    """
+    sandbox_log.SandboxOutputLog("cmd", (), owner).feed(text)
+
+
+def test_one_chunk_is_one_write_that_is_done_when_feed_returns() -> None:
+    """A 200-line chunk is one append with every row in order, and nothing waits for a later chunk."""
+    store = _Store()
+    with route_sandbox_logs("job-1", store):  # type: ignore[arg-type]
+        before = time.time()
+        _feed("job-1", "".join(f"line {i}\n" for i in range(200)))
+        after = time.time()
+        [(job, batch)] = store.batches
+        assert job == "job-1"
+        assert [entry["message"] for entry in batch] == [f"[sandbox] line {i}" for i in range(200)]
+        assert {(entry["level"], entry["logger"], entry["source"]) for entry in batch} == {
+            ("DEBUG", sandbox_log.stream_logger.name, "sandbox")
+        }
+        stamps = [entry["timestamp"].timestamp() for entry in batch]
+        assert stamps == sorted(stamps)
+        assert before - 0.001 <= stamps[0] <= stamps[-1] <= after + 0.001
+
+
+def test_a_record_outside_a_chunk_is_written_at_once() -> None:
+    """A line that no chunk holds, such as a staging or judge line, does not wait."""
+    store = _Store()
+    with route_sandbox_logs("job-1", store):  # type: ignore[arg-type]
+        for count in (1, 2):
+            sandbox_log.stream_line("note", owner="job-1", scrub=sandbox_log.Scrubber(()))
+            assert store.messages("job-1") == ["[sandbox] note"] * count
+    assert len(store.batches) == 2
+
+
+def test_a_large_chunk_is_split_into_bounded_writes() -> None:
+    """One write holds at most 500 rows, and no row is lost or moved."""
+    store = _Store()
+    with route_sandbox_logs("job-1", store):  # type: ignore[arg-type]
+        _feed("job-1", "".join(f"{i}\n" for i in range(1001)))
+    assert [len(batch) for _, batch in store.batches] == [500, 500, 1]
+    assert store.messages("job-1") == [f"[sandbox] {i}" for i in range(1001)]
+
+
+def test_chunks_of_two_jobs_on_two_threads_do_not_mix() -> None:
+    """Two boxes that feed at the same moment each write their own rows, one time."""
+    store = _Store()
+    barrier = threading.Barrier(2)
+
+    class _Meet(logging.Handler):
+        """Hold each thread at its first line until both chunks are open."""
+
+        def handle(self, record: logging.LogRecord) -> bool:
+            """Meet the other thread, without the handler lock.
+
+            Args:
+                record: The record of a line.
+
+            Returns:
+                True, as the record is handled.
+            """
+            if record.getMessage().endswith(" 0"):
+                barrier.wait(timeout=10)
+            return True
+
+    meet = _Meet()
+    sandbox_log.stream_logger.addHandler(meet)
+    try:
+        with (
+            route_sandbox_logs("job-1", store),  # type: ignore[arg-type]
+            route_sandbox_logs("job-2", store),  # type: ignore[arg-type]
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            list(pool.map(lambda job: _feed(job, "".join(f"{job} {i}\n" for i in range(50))), ("job-1", "job-2")))
+    finally:
+        sandbox_log.stream_logger.removeHandler(meet)
+    assert len(store.batches) == 2
+    for job in ("job-1", "job-2"):
+        assert store.messages(job) == [f"[sandbox] {job} {i}" for i in range(50)]
+
+
+def test_a_detach_during_a_chunk_keeps_the_lines_already_taken() -> None:
+    """The run can end while a box still feeds; the lines before the detach are stored."""
+    store = _Store()
+    route = route_sandbox_logs("job-1", store)  # type: ignore[arg-type]
+
+    class _Detach(logging.Handler):
+        """End the run's routing after the second line."""
+
+        def emit(self, record: logging.LogRecord) -> None:
+            """Detach the router when the line is the second one.
+
+            Args:
+                record: The record of a line.
+            """
+            if record.getMessage().endswith("line 1"):
+                route.__exit__(None, None, None)
+
+    route.__enter__()
+    detach = _Detach()
+    sandbox_log.stream_logger.addHandler(detach)
+    try:
+        _feed("job-1", "line 0\nline 1\nline 2\n")
+    finally:
+        sandbox_log.stream_logger.removeHandler(detach)
+    assert store.messages("job-1") == ["[sandbox] line 0", "[sandbox] line 1"]
+
+
+def test_a_line_that_raises_keeps_the_lines_before_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The open chunk is written also when a later line fails."""
+    store = _Store()
+    real_line = sandbox_log.stream_line
+
+    def fail_on_bad(line: str, **kwargs: Any) -> None:
+        """Log ``line``, or raise for the bad one.
+
+        Args:
+            line: The message.
+            **kwargs: Passed on.
+
+        Raises:
+            RuntimeError: When the line is ``bad``.
+        """
+        if line == "bad":
+            raise RuntimeError("bad line")
+        real_line(line, **kwargs)
+
+    monkeypatch.setattr(sandbox_log, "stream_line", fail_on_bad)
+    with route_sandbox_logs("job-1", store):  # type: ignore[arg-type]
+        with pytest.raises(RuntimeError):
+            _feed("job-1", "good\nbad\nlater\n")
+        assert store.messages("job-1") == ["[sandbox] good"]
+        # The failed chunk is closed, so a line outside a chunk is written at once again.
+        real_line("next", owner="job-1", scrub=sandbox_log.Scrubber(()))
+        assert store.messages("job-1") == ["[sandbox] good", "[sandbox] next"]
+
+
+def test_a_storage_error_does_not_fail_the_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A write that fails goes to the handler's error path, and the command still returns its result."""
+    store = _Store()
+    failed: list[logging.LogRecord] = []
+    monkeypatch.setattr(SandboxLogRouter, "handleError", lambda _self, record: failed.append(record))
+    monkeypatch.setattr(store, "append_logs", MagicMock(side_effect=ConnectionError("database restarts")))
+    with route_sandbox_logs("job-1", store):  # type: ignore[arg-type]
+        result = _FakeSession("one\ntwo\n").run("cmd")
+    assert result.exit_code == 0
+    assert [record.getMessage() for record in failed] == ["[sandbox] two"]
+
+
+def test_a_forked_child_writes_no_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The child forwards its own records, so the router it inherits stores none of them."""
+    store = _Store()
+    with route_sandbox_logs("job-1", store):  # type: ignore[arg-type]
+        monkeypatch.setattr("core.worker.log_handler.os.getpid", lambda: -1)
+        _feed("job-1", "one\ntwo\n")
+    assert store.batches == []
+
+
+def test_the_quota_cuts_a_chunk_where_it_fills() -> None:
+    """The lines that fit stay, one notice follows, and later chunks store nothing."""
+    store = SQLiteJobStore()
+    store.create_job("job-1", username="alice")
+    line_bytes = entry_bytes({"message": "[sandbox] line 0"})
+    store._log_quota = LogQuotaGate(lambda _username: 0, lambda _username: 3 * line_bytes)
+    with route_sandbox_logs("job-1", store):
+        _feed("job-1", "".join(f"line {i}\n" for i in range(9)))
+        _feed("job-1", "late\n")
+    logs = store.get_logs("job-1")
+    assert [entry["message"] for entry in logs[:-1]] == [f"[sandbox] line {i}" for i in range(3)]
+    assert logs[-1]["event"] == QUOTA_FULL_EVENT
 
 
 def _groups(lines: list[str]) -> list[str]:
