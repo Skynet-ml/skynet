@@ -145,6 +145,7 @@ copy_install() {
       [ -f frontend/tsconfig.tsbuildinfo ] ||
         cp "$tree/frontend/tsconfig.tsbuildinfo" frontend/ 2>/dev/null
       copy_lint_cache "$tree/frontend/" "$ROOT/frontend/"
+      copy_build_cache "$tree/frontend/.next" frontend/.next
       copied_from="$tree"
       return 0
     fi
@@ -168,6 +169,17 @@ partial = Path(target, f"{cache}.tmp")
 partial.write_text(text.replace(f'"{source}', f'"{target}'), "utf-8")
 partial.replace(Path(target, cache))
 PY
+}
+
+# Turbopack checks the content of each input against this cache, so an old one is
+# safe. Next.js holds .next/lock during a build; a cache copied then is partial.
+copy_build_cache() {
+  local cache=cache/turbopack
+  [ -d "$1/$cache" ] && [ ! -e "$1/lock" ] && [ ! -e "$2/$cache" ] || return 0
+  mkdir -p "$2/cache"
+  if ! "${copy[@]}" "$1/$cache" "$2/cache/" || [ -e "$1/lock" ]; then
+    rm -rf "${2:?}/$cache"
+  fi
 }
 
 copy_start=$SECONDS
