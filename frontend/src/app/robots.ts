@@ -7,7 +7,8 @@ export default function robots(): MetadataRoute.Robots {
   return {
     rules: {
       userAgent: "*",
-      allow: "/",
+      // A crawler that runs the page scripts needs the message catalog, which is under /login.
+      allow: ["/", "/login/messages/"],
       disallow: ["/api/", "/login", "/docs-search", "/docs-md/"],
     },
     sitemap: `${siteUrl}/sitemap.xml`,
