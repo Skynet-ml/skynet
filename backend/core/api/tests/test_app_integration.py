@@ -16,7 +16,10 @@ import time
 from unittest.mock import MagicMock, patch
 
 import pytest
+from fastapi._compat import v2 as fastapi_models
 from fastapi.testclient import TestClient
+
+import fast_test_setup
 
 from ...config import settings as app_settings
 from ...exceptions import AppError
@@ -104,6 +107,26 @@ def app_client(mock_worker, mock_job_store):
         application = create_app(registry=registry)
         with TestClient(application, raise_server_exceptions=False) as client:
             yield client, mock_worker, mock_job_store
+
+
+def test_create_app_accepts_each_model_with_the_model_search_of_fastapi(
+    mock_worker: MagicMock, mock_job_store: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The app builds as in production, where FastAPI refuses a model that it cannot validate.
+
+    Args:
+        mock_worker: Worker mock.
+        mock_job_store: Job store mock.
+        monkeypatch: Puts FastAPI's own model search back, which the other tests replace.
+    """
+    search = MagicMock(wraps=fast_test_setup.real_flat_models_from_model)
+    monkeypatch.setattr(fastapi_models, "get_flat_models_from_model", search)
+    with (
+        patch("core.api.app.get_job_store", return_value=mock_job_store),
+        patch("core.api.app.get_worker", return_value=mock_worker),
+    ):
+        create_app(registry=ServiceRegistry())
+    search.assert_called()
 
 
 def test_lifespan_calls_recover_orphaned_jobs(mock_worker, mock_job_store):

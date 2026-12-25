@@ -36,7 +36,8 @@ def _flat_models_from_model(model: type[Any], known_models: set[Any] | None = No
     """Find the models that a model's fields use, without FastAPI's validator for each field.
 
     FastAPI's own version builds about 4,700 validators for one ``create_app()`` and reads only the annotation of
-    each field. That was a quarter of the CPU time of the call.
+    each field. That was a quarter of the CPU time of the call. The validators also refuse some field types, and
+    ``test_create_app_accepts_each_model_with_the_model_search_of_fastapi`` keeps that check.
 
     Args:
         model: The Pydantic model to read.
