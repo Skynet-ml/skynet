@@ -253,6 +253,62 @@ def test_add_callback_list_and_delete(api: TestClient, oauth_server: OAuthServer
     assert (gone.status_code, gone.json()["code"]) == (404, "mcp_connection.not_found")
 
 
+@pytest.mark.parametrize("no_auth", [True, False])
+def test_a_new_connection_takes_the_tool_modes_of_the_request(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    no_auth: bool,
+) -> None:
+    """Keep the modes of a server that moves from the Mac, with and without a sign-in, before and after it."""
+    oauth_server.no_auth = no_auth
+    modes = {"*": "prompt", "add": "approve", "whoami": "auto"}
+
+    added = _add(api, oauth_server, tool_approvals=modes)
+
+    assert (added["authorize_url"] is None, added["connection"]["tool_approvals"]) == (no_auth, modes)
+    if not no_auth:
+        _sign_in(api, added["authorize_url"])
+    [item] = api.get("/mcp/connections").json()["connections"]
+    assert (item["status"], item["tool_approvals"]) == ("connected", modes)
+
+
+@pytest.mark.parametrize("no_auth", [True, False])
+def test_a_request_without_a_default_mode_keeps_the_usual_one(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    no_auth: bool,
+) -> None:
+    """Change only the modes that the request names."""
+    oauth_server.no_auth = no_auth
+    added = _add(api, oauth_server, tool_approvals={"add": "approve"})
+    assert added["connection"]["tool_approvals"] == {"*": "auto", "add": "approve"}
+
+
+@pytest.mark.parametrize("no_auth", [True, False])
+def test_an_add_does_not_change_the_tool_modes_of_a_known_connection(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    no_auth: bool,
+) -> None:
+    """A second add must not loosen what the user set on the connection."""
+    oauth_server.no_auth = no_auth
+    first = _add(api, oauth_server, tool_approvals={"*": "prompt", "add": "approve"})["connection"]
+    second = _add(api, oauth_server, tool_approvals={"*": "auto", "add": "auto"})["connection"]
+    assert (second["id"], second["tool_approvals"]) == (first["id"], {"*": "prompt", "add": "approve"})
+
+
+@pytest.mark.parametrize("modes", [{"add": "always"}, {"": "prompt"}, {f"t{index}": "prompt" for index in range(501)}])
+def test_a_bad_tool_mode_adds_no_connection(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    modes: dict[str, str],
+) -> None:
+    """Refuse an unknown mode, a tool with no name and too many tools before any write."""
+    body = {"name": "tracker", "url": f"{oauth_server.base}/mcp", "tool_approvals": modes}
+    assert api.post("/mcp/connections", json=body).status_code == 422
+    assert api.get("/mcp/connections").json()["connections"] == []
+
+
 def test_directory_marks_connected_presets(
     api: TestClient,
     oauth_server: OAuthServerState,  # noqa: F811

@@ -1200,6 +1200,7 @@ def start_connection(
     preset: str | None = None,
     title: str | None = None,
     client: str = CLIENT_WEB,
+    tool_approvals: Mapping[str, str] | None = None,
 ) -> str | None:
     """Discover the server, pick Skynet's OAuth client and return the URL where the user signs in.
 
@@ -1216,6 +1217,7 @@ def start_connection(
         preset: Preset the user picked, or ``None`` for a URL they typed.
         title: Name the management UI shows; defaults to the preset title or the name.
         client: ``web``, ``mac`` or ``mac-staging``: the app the callback sends the browser back to.
+        tool_approvals: The first modes of a new connection. A known connection keeps its own.
 
     Returns:
         The authorization URL for the browser, or ``None`` when the server needs no sign-in.
@@ -1245,7 +1247,7 @@ def start_connection(
         must_sign_in = existing is not None and _holds_auth(existing)
     refusal = _connection_refusal(server_url, preset, must_sign_in=must_sign_in)
     if refusal is None:
-        _store_connected(username, name, server_url, preset, title)
+        _store_connected(username, name, server_url, preset, title, tool_approvals=tool_approvals)
         return None
     metadata, resource, scope, iss_supported = _discover(server_url, refusal)
     _require_https(str(metadata.authorization_endpoint))
@@ -1281,7 +1283,7 @@ def start_connection(
                 server_url=server_url,
                 status=STATUS_PENDING,
                 client_registration=registration,
-                tool_approvals={DEFAULT_MODE_KEY: NEW_CONNECTION_APPROVAL},
+                tool_approvals={DEFAULT_MODE_KEY: NEW_CONNECTION_APPROVAL, **(tool_approvals or {})},
             )
             session.add(row)
         row.pending_state_hash = _state_hash(state)
@@ -1477,7 +1479,14 @@ def _holds_auth(row: McpServerConnectionModel) -> bool:
 
 
 def _store_connected(
-    username: str, name: str, server_url: str, preset: str | None, title: str, *, access_key: str = ""
+    username: str,
+    name: str,
+    server_url: str,
+    preset: str | None,
+    title: str,
+    *,
+    access_key: str = "",
+    tool_approvals: Mapping[str, str] | None = None,
 ) -> None:
     """Store a connected row for a server that needs no sign-in, or that took an access key.
 
@@ -1491,6 +1500,7 @@ def _store_connected(
         preset: Preset the user picked, or ``None``.
         title: Name the management UI shows.
         access_key: The key that the server took, or an empty string for a server with no auth.
+        tool_approvals: The first modes of a new connection. A known connection keeps its own.
 
     Raises:
         McpOAuthError: ``discovery_failed`` when a parallel request stored
@@ -1524,7 +1534,7 @@ def _store_connected(
                 name=name,
                 server_url=server_url,
                 status=STATUS_PENDING,
-                tool_approvals={DEFAULT_MODE_KEY: NEW_CONNECTION_APPROVAL},
+                tool_approvals={DEFAULT_MODE_KEY: NEW_CONNECTION_APPROVAL, **(tool_approvals or {})},
             )
             session.add(row)
         # A key is the user's own choice of auth, so it may replace an OAuth sign-in.

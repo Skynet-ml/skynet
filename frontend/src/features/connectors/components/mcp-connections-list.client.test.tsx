@@ -1986,7 +1986,8 @@ function fakeMacServers(servers: LocalMcpServer[], answer: typeof extra = () => 
       return { status: 204, body: null };
     }
     if (call.method === "POST" && call.path === "/mcp/connections") {
-      connections = [notesConnection()];
+      const { tool_approvals } = call.body as Partial<McpConnection>;
+      connections = [notesConnection({ tool_approvals })];
       return { body: { connection: connections[0], authorize_url: "https://notes.example/auth" } };
     }
     if (call.method === "POST" && call.path === `/mcp/connections/${LINEAR_ID}/finish`) {
@@ -2022,13 +2023,35 @@ void test("mac: account, dataset and Mac servers share one list with one add but
   assert.equal(adds.length, 1);
 });
 
+void test("mac: the first load waits for the Mac's list, so its rows push nothing down", async () => {
+  let answer: () => void = () => {};
+  const wait = new Promise<void>((done) => (answer = done));
+  fakeMacServers([macServer()], (call) =>
+    call.method === "GET" && call.path === "/local/mcp/servers"
+      ? { body: { servers: [macServer()] }, wait }
+      : undefined,
+  );
+  connections = [connection()];
+  await mount();
+  assert.ok(!document.querySelector(`[data-mcp-connection="${LINEAR_ID}"]`));
+  answer();
+  await React.act(flush);
+  assert.ok(row(LINEAR_ID));
+  assert.ok(macRow());
+});
+
 void test("move to the account: the Mac server goes only after the sign-in ends", async () => {
   const { send } = fakeMacServers([macServer()]);
   await mount();
   await click(byLabel(MOVE_NOTES));
   const start = calls.find((c) => c.method === "POST");
   assert.ok(start?.hosted);
-  assert.deepEqual(start?.body, { name: "notes", url: NOTES_URL, client: "mac" });
+  assert.deepEqual(start?.body, {
+    name: "notes",
+    url: NOTES_URL,
+    client: "mac",
+    tool_approvals: { "*": "prompt" },
+  });
   assert.deepEqual(
     opened.map((o) => o.args[0]),
     ["https://notes.example/auth"],
@@ -2051,13 +2074,61 @@ void test("move to the account: a preset goes by its name", async () => {
   assert.deepEqual(calls.find((c) => c.method === "POST")?.body, {
     preset: "notes",
     client: "mac",
+    tool_approvals: { "*": "prompt" },
   });
 });
 
+void test("move to the account: each tool keeps its mode, and every other tool still asks", async () => {
+  const modes = { write: "approve", read: "auto", list: "prompt", "*": "auto" } as const;
+  const { send } = fakeMacServers([macServer({ tool_approvals: { ...modes } })]);
+  await mount();
+  await click(byLabel(MOVE_NOTES));
+  const body = calls.find((c) => c.method === "POST")?.body as { tool_approvals: unknown };
+  // The account reads "*" as the mode of every other tool, so a tool with that name cannot loosen it.
+  assert.deepEqual(body.tool_approvals, { ...modes, "*": "prompt" });
+  await send(signedIn);
+  assert.deepEqual(deletes(), [NOTES_PATH]);
+  assert.deepEqual(toastErrors, []);
+});
+
+for (const [kind, status, authorize_url] of [
+  ["with a sign-in", "pending", "https://notes.example/auth"],
+  ["with no sign-in", "connected", null],
+] as Array<[string, string, string | null]>) {
+  void test(`move to the account: an account that does not take the modes gets the server off, ${kind}`, async () => {
+    fakeMacServers([macServer({ tool_approvals: { write: "approve" } })], (call) => {
+      if (call.method === "POST" && call.path === "/mcp/connections") {
+        connections = [notesConnection({ status, tool_approvals: { "*": "auto" } })];
+        return { body: { connection: connections[0], authorize_url } };
+      }
+      if (call.method === "PATCH" && call.path === `/mcp/connections/${LINEAR_ID}`) {
+        connections = [{ ...connections[0]!, enabled: false }];
+        return { body: connections[0] };
+      }
+      return undefined;
+    });
+    await mount();
+    await click(byLabel(MOVE_NOTES));
+    const patch = calls.find((c) => c.method === "PATCH");
+    assert.ok(patch?.hosted);
+    assert.deepEqual(patch?.body, { enabled: false });
+    assert.equal(opened.length, 0, "no sign-in starts");
+    assert.equal(toastErrors.length, 1);
+    assert.deepEqual(deletes(), []);
+    assert.ok(macRow());
+  });
+}
+
 void test("move to the account: a server that needs no sign-in moves at once", async () => {
+  const tool_approvals = { "*": "prompt" } as const;
   fakeMacServers([macServer()], (call) =>
     call.method === "POST" && call.path === "/mcp/connections"
-      ? { body: { connection: notesConnection({ status: "connected" }), authorize_url: null } }
+      ? {
+          body: {
+            connection: notesConnection({ status: "connected", tool_approvals }),
+            authorize_url: null,
+          },
+        }
       : undefined,
   );
   await mount();
@@ -2160,6 +2231,7 @@ for (const [change, over] of [
   ["turned off", { enabled: false }],
   ["limited to some tools", { enabled_tools: ["read"] }],
   ["sent to another URL", { url: "https://other.example/mcp" }],
+  ["given a stricter tool mode", { tool_approvals: { write: "approve" } }],
 ] as Array<[string, Partial<LocalMcpServer>]>) {
   void test(`move to the account: a Mac server that is ${change} during the sign-in stays`, async () => {
     const { send, state } = fakeMacServers([macServer()]);
@@ -2224,8 +2296,8 @@ void test("the account takes only a server that needs nothing but its URL and ha
     ["allowlist", { enabled_tools: ["read"] }, false],
     ["no-tools", { enabled_tools: [] }, false],
     ["denylist", { disabled_tools: ["write"] }, false],
-    ["blocked-tool", { tool_approvals: { write: "approve" } }, false],
-    ["auto-tool", { tool_approvals: { write: "auto" } }, false],
+    ["blocked-tool", { tool_approvals: { write: "approve" } }, true],
+    ["auto-tool", { tool_approvals: { write: "auto" } }, true],
     ["keychain-key", { secret_names: ["Authorization"] }, false],
     ["bearer", { bearer_token_env_var: "NOTES_TOKEN" }, false],
     ["header", { headers: { "X-Team": "a" } }, false],

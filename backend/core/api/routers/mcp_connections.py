@@ -149,6 +149,8 @@ class McpConnectionListResponse(BaseModel):
 # A ``dataset`` preset is a dataset provider: it signs in with the provider's
 # own OAuth app, or links with ``credentials`` (SKY-1240). A typed URL with
 # ``credentials.token`` connects with that access key and no sign-in.
+# ``tool_approvals`` gives a new remote connection its first modes, so a server
+# that moves here from the Mac is never looser for a moment. ``*`` is the default.
 class McpConnectionCreateRequest(BaseModel):
     preset: str | None = Field(default=None, max_length=40)
     name: str | None = Field(default=None, max_length=40)
@@ -157,6 +159,7 @@ class McpConnectionCreateRequest(BaseModel):
     client: ClientApp = CLIENT_WEB
     kind: Literal["remote", "dataset"] = "remote"
     credentials: dict[CredentialField, CredentialValue] | None = Field(default=None, max_length=20)
+    tool_approvals: dict[ToolName, ToolApproval] | None = Field(default=None, max_length=500)
 
 
 # Start a new sign-in for a connection.
@@ -327,6 +330,7 @@ def _start(
     preset: str | None,
     title: str | None,
     client: str,
+    tool_approvals: dict[ToolName, ToolApproval] | None = None,
 ) -> McpConnectionStartResponse:
     """Start a sign-in and return the connection with its sign-in URL.
 
@@ -338,6 +342,7 @@ def _start(
         preset: Preset name, or ``None`` for a URL the user typed.
         title: Name the clients show, or ``None`` for the default.
         client: ``web``, ``mac`` or ``mac-staging``.
+        tool_approvals: The first tool modes of a new connection.
 
     Returns:
         The connection and the authorization URL, or no URL when the server needs no sign-in.
@@ -348,7 +353,14 @@ def _start(
     redirect_uri = str(request.url_for("mcp_connection_callback"))
     try:
         authorize_url = start_connection(
-            user.username, name, url, redirect_uri, preset=preset, title=title, client=client
+            user.username,
+            name,
+            url,
+            redirect_uri,
+            preset=preset,
+            title=title,
+            client=client,
+            tool_approvals=tool_approvals,
         )
     except McpOAuthError as error:
         raise _http_error(error) from error
@@ -723,7 +735,16 @@ def create_mcp_connections_router() -> APIRouter:
             name, url = body.name, body.url
         else:
             raise _http_error(McpOAuthError("mcp_connection.invalid_request", 422))
-        return _start(user, request, name, url, preset=body.preset, title=body.title, client=body.client)
+        return _start(
+            user,
+            request,
+            name,
+            url,
+            preset=body.preset,
+            title=body.title,
+            client=body.client,
+            tool_approvals=body.tool_approvals,
+        )
 
     @router.post(
         "/mcp/connections/{connection_id}/reconnect",

@@ -18,6 +18,7 @@ import {
   type McpConnection,
   type McpConnectionStart,
   type McpDirectoryEntry,
+  type McpToolApproval,
   type LocalMcpServer,
   type LocalMcpServerInput,
   type ConnectorProvider,
@@ -92,7 +93,7 @@ const PENDING_KEY = "skynet.mcp.pending";
 const CHANGED_KEY = "skynet.mcp.changed";
 
 // The Mac servers that move to the account: name -> the account connection and
-// the URL. A sign-in can end while the list is closed, so the move outlives the page.
+// what it took. A sign-in can end while the list is closed, so the move outlives the page.
 const MOVING_KEY = "skynet.mcp.moving";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -112,7 +113,9 @@ function writePending(id: string) {
   } catch {}
 }
 
-type Moves = Record<string, { connection: string; url: string }>;
+type ToolModes = Record<string, McpToolApproval>;
+
+type Moves = Record<string, { connection: string; url: string; modes: ToolModes }>;
 
 function readMoves(): Moves {
   try {
@@ -135,8 +138,8 @@ function writeMove(name: string, move: Moves[string] | null) {
 
 /**
  * Tell whether the account can take a Mac server: it needs only its URL and a
- * sign-in, so no key leaves the Mac. The account row cannot carry an off
- * state, a tool limit or a tool mode, so a server with one stays on the Mac.
+ * sign-in, so no key leaves the Mac. A new account row cannot carry an off
+ * state or a tool limit, so a server with one stays on the Mac.
  */
 function fitsAccount(server: LocalMcpServer): boolean {
   return (
@@ -151,10 +154,22 @@ function fitsAccount(server: LocalMcpServer): boolean {
     !server.oauth_resource &&
     !server.oauth &&
     !server.enabled_tools &&
-    !server.disabled_tools?.length &&
-    Object.values(server.tool_approvals).every((mode) => mode === DEFAULT_MODE)
+    !server.disabled_tools?.length
   );
 }
+
+/**
+ * Return the Mac server's tool modes for the account, where ``*`` is the mode
+ * of every other tool. It comes last: a tool with that name must not set it.
+ */
+const accountModes = (server: LocalMcpServer): ToolModes => ({
+  ...server.tool_approvals,
+  "*": DEFAULT_MODE,
+});
+
+/** Tell whether two sets of tool modes give each tool the same mode. */
+const sameModes = (a: ToolModes = {}, b: ToolModes = {}) =>
+  Object.keys({ ...a, ...b }).every((tool) => (a[tool] ?? a["*"]) === (b[tool] ?? b["*"]));
 
 /** Tell the other tabs that a web sign-in ended. */
 export function announceWebFinish() {
@@ -1326,13 +1341,21 @@ export function McpConnectionsList({
   const moveToAccount = (server: LocalMcpServer) =>
     void begin(server.name, async () => {
       const url = server.url ?? "";
+      const modes = accountModes(server);
       const started = await addMcpConnection(
         directory.some((preset) => preset.name === server.name && preset.url === url)
-          ? { preset: server.name, client }
-          : { name: server.name, url, client },
+          ? { preset: server.name, client, tool_approvals: modes }
+          : { name: server.name, url, client, tool_approvals: modes },
         "hosted",
       );
-      writeMove(server.name, { connection: started.connection.id, url });
+      // An account that did not take the modes would run tools with fewer questions
+      // than the Mac. Off is safe, and a removal could take a connection that was there before.
+      if (!sameModes(started.connection.tool_approvals, modes)) {
+        const off = await updateMcpConnection(started.connection.id, { enabled: false }, "hosted");
+        replace(off.id, off);
+        throw new Error(msg("connectors.toast.failed"));
+      }
+      writeMove(server.name, { connection: started.connection.id, url, modes });
       return started;
     });
   // The account row replaces the Mac row only after its sign-in ends, so a
@@ -1351,6 +1374,8 @@ export function McpConnectionsList({
       // the user can remove the row.
       writeMove(name, null);
       if (!server || server.url !== move.url || !fitsAccount(server)) continue;
+      // The user changed a tool mode on the Mac during the sign-in, and the account has the old one.
+      if (!sameModes(move.modes, accountModes(server))) continue;
       void deleteLocalMcpServer(name).then(
         () => {
           updateMac(name, null);
