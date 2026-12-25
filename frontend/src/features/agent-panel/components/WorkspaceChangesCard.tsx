@@ -74,6 +74,16 @@ function numbered(hunk: ChatChangedFile["hunks"][number]): DiffLine[] {
 const pathPrefix = (own: boolean, changes: ChatChanges | null) =>
   own || !changes?.folder ? "" : `${changes.folder}/`;
 
+/** The hunks of a comment's file in an answer. */
+const hunksOf = (comment: LineComment, prefix: string, changes: ChatChanges | null) =>
+  changes?.files.find((file) => prefix + file.path === comment.path)?.hunks ?? [];
+
+/** The lines of a comment's file, as they are now, that an answer shows. */
+const linesOf = (comment: LineComment, prefix: string, changes: ChatChanges | null) =>
+  hunksOf(comment, prefix, changes)
+    .flatMap(numbered)
+    .flatMap(({ newNo, text }) => (newNo === undefined ? [] : [{ no: newNo, text }]));
+
 /** Put a draft comment on its line in a newer answer, or mark it when that line is not certain. */
 function placeDraft(
   comment: LineComment,
@@ -81,15 +91,35 @@ function placeDraft(
   before: ChatChanges | null,
   now: ChatChanges,
 ): LineComment {
-  const hunks = (changes: ChatChanges | null) =>
-    changes?.files.find((file) => prefix + file.path === comment.path)?.hunks ?? [];
   // The same diff means the same file, also when a line's text is there twice.
-  if (JSON.stringify(hunks(before)) === JSON.stringify(hunks(now))) return comment;
-  const lines = (changes: ChatChanges | null) =>
-    hunks(changes)
-      .flatMap(numbered)
-      .flatMap(({ newNo, text }) => (newNo === undefined ? [] : [{ no: newNo, text }]));
-  return placeLineComment(comment, lines(now), lines(before));
+  const same =
+    JSON.stringify(hunksOf(comment, prefix, before)) ===
+    JSON.stringify(hunksOf(comment, prefix, now));
+  if (same) return comment;
+  return placeLineComment(comment, linesOf(comment, prefix, now), linesOf(comment, prefix, before));
+}
+
+/**
+ * Check a draft that the old answer for a branch does not show, so that answer cannot tell where its line went.
+ * The draft stays. It gets the mark when the new answer shows that the file changed: another text on its line,
+ * or, with its line not shown, an equal line that the last view did not have.
+ */
+function checkDraft(
+  comment: LineComment,
+  prefix: string,
+  last: ChatChanges | null,
+  now: ChatChanges,
+): LineComment {
+  const lines = linesOf(comment, prefix, now);
+  const equal = (line: { text: string }) => quoteLine(line.text) === comment.quote;
+  const own = lines.find((line) => line.no === comment.line);
+  const known = new Set(
+    linesOf(comment, prefix, last)
+      .filter(equal)
+      .map((line) => line.no),
+  );
+  const changed = own ? !equal(own) : lines.some((line) => equal(line) && !known.has(line.no));
+  return changed ? { ...comment, changed } : comment;
 }
 
 /** The comments on the lines of the diff, and what the user does with them. */
@@ -377,12 +407,22 @@ function WorkspaceChangesCard({
         if (read.signal.aborted) return;
         // Another branch gives another diff of the same files, so only a turn moves the drafts then.
         // A newer answer for the same branch can hold a turn that this view did not see.
-        const before = answers.current.get(branch) ?? newest.current;
-        if (uncertain.current || answers.current.has(branch)) {
+        const known = answers.current.get(branch);
+        const last = newest.current;
+        const turned = uncertain.current;
+        if (turned || known) {
           const prefix = pathPrefix(own, changes);
+          const isShown = (comment: LineComment) =>
+            linesOf(comment, prefix, known ?? null).some(
+              ({ no, text }) => no === comment.line && quoteLine(text) === comment.quote,
+            );
+          const place = (comment: LineComment) =>
+            turned || isShown(comment)
+              ? placeDraft(comment, prefix, known ?? last, changes)
+              : checkDraft(comment, prefix, last, changes);
           // Only a comment of these cards has a quote; the Changes pane places its own ones.
           placeComments.current?.((comment) =>
-            comment.quote === undefined ? comment : placeDraft(comment, prefix, before, changes),
+            comment.quote === undefined ? comment : place(comment),
           );
         }
         uncertain.current = working.current;

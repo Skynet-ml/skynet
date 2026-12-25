@@ -236,6 +236,16 @@ async function pickMain() {
   );
 }
 
+/** Compare the open dialog with the chat's own branch again. */
+async function pickOwn() {
+  await click(button(dialog(), "Compare with"));
+  await click(
+    [...document.querySelectorAll<HTMLElement>("button,[role=option],[role=menuitemradio]")].find(
+      (el) => el.textContent?.trim() === "dev",
+    ),
+  );
+}
+
 async function closeDialog() {
   await click(button(dialog(), "Close"));
   assert.equal(dialog(), null);
@@ -454,12 +464,7 @@ void test("a draft follows its line when the new files come from another tab", a
   // The same, while the user looks at a compare.
   await pickMain();
   file = movedFile(40);
-  await click(button(dialog(), "Compare with"));
-  await click(
-    [...document.querySelectorAll<HTMLElement>("button,[role=option],[role=menuitemradio]")].find(
-      (el) => el.textContent?.trim() === "dev",
-    ),
-  );
+  await pickOwn();
   assert.deepEqual(places(), [[41, false]]);
   view.unmount();
 });
@@ -482,6 +487,97 @@ void test("a draft on the old diff after a closed compare follows its line", asy
   await held.release("");
   assert.deepEqual(places(), [[31, false]]);
   view.unmount();
+});
+
+/** Added lines from line `start` on. */
+const block = (start: number, ...lines: string[]) => ({
+  old_start: start,
+  new_start: start,
+  lines: lines.map((line) => `+${line}`),
+});
+const NONE = "  return None";
+
+/** Open the diff after one compare with `main`, and return how to change the files. */
+async function afterCompare() {
+  let own: ChatChangedFile = { ...FILE, hunks: [block(10, "def a():", NONE)] };
+  let main: ChatChangedFile = { ...FILE, hunks: [block(30, "x = 1")] };
+  serve((against) => [changes({ files: [against ? main : own] })]);
+  const view = await mount();
+  await view.render({});
+  await click(card());
+  await pickMain();
+  await pickOwn();
+  const set = (files: { own?: ChatChangedFile; main?: ChatChangedFile }) => {
+    own = files.own ?? own;
+    main = files.main ?? main;
+  };
+  const turn = async (files: Parameters<typeof set>[0]) => {
+    set(files);
+    await view.render({ busy: true });
+    await view.render({ busy: false });
+  };
+  return { set, turn };
+}
+
+void test("a second compare does not move a newer draft to an equal line", async () => {
+  const own = { ...FILE, hunks: [block(10, "def a():", NONE), block(60, "def b():", NONE)] };
+  const main = { ...FILE, hunks: [block(30, "x = 1"), block(60, "def b():", NONE)] };
+  const { turn } = await afterCompare();
+  await turn({ own, main });
+  await comment("Return a number", 11);
+  await pickMain();
+  assert.deepEqual(places(), [[11, false]]);
+  await pickOwn();
+  assert.deepEqual(places(), [[11, false]]);
+});
+
+void test("a draft stays without a mark when only the other branch moves", async () => {
+  const { set } = await afterCompare();
+  await comment("Return a number", 11);
+  set({ main: { ...FILE, hunks: [block(40, "y = 1")] } });
+  await pickMain();
+  assert.deepEqual(places(), [[11, false]]);
+});
+
+void test("a second compare that shows another text on the draft's line marks it", async () => {
+  const { set } = await afterCompare();
+  await comment("Return a number", 11);
+  const now = { ...FILE, hunks: [block(10, "import os", "def a():", NONE)] };
+  set({ own: now, main: now });
+  await pickMain();
+  assert.deepEqual(places(), [[11, true]]);
+  // The chat's own diff shows where the line went.
+  await pickOwn();
+  assert.deepEqual(places(), [[12, false]]);
+});
+
+void test("a draft that moved in a compare gets a mark when its line moves again", async () => {
+  const at = (start: number) => ({ ...FILE, hunks: [block(start, "def a():", NONE)] });
+  const { set, turn } = await afterCompare();
+  await comment("Return a number", 11);
+  await pickMain();
+  await turn({ own: at(30), main: at(30) });
+  assert.deepEqual(places(), [[31, false]]);
+  set({ own: at(50), main: at(50) });
+  await pickOwn();
+  assert.deepEqual(places(), [[31, true]]);
+});
+
+void test("the first compare during a turn does not move a draft to an equal line", async () => {
+  const twice = (first: string) => ({
+    ...FILE,
+    hunks: [block(1, "def a():", first, "def b():", NONE)],
+  });
+  let file = twice(NONE);
+  serve(() => [changes({ files: [file] })]);
+  const view = await mount();
+  await view.render({});
+  await click(card());
+  await comment("Return a number", 2);
+  await view.render({ busy: true });
+  file = twice("  return 1");
+  await pickMain();
+  assert.deepEqual(places(), [[2, true]]);
 });
 
 void test("a draft from a read during a turn follows its line after the turn", async () => {

@@ -11,6 +11,7 @@ from typing import Any, Literal
 from urllib.parse import quote
 
 from ..api.errors import DomainError
+from ..storage.artifacts import storable_text
 from .github import API_URL, PROVIDER, _headers
 from .transport import download, get_json, no_answer
 
@@ -264,9 +265,9 @@ def event_text(token: str, repository: str, event: PullEvent) -> str:
         event: The event.
 
     Returns:
-        The text, cut with a notice.
+        The text, cut with a notice, and without what the chat's database cannot hold.
     """
-    text = event.text
+    text = storable_text(event.text)
     if event.job is not None:
         url = f"{API_URL}/repos/{repository}/actions/jobs/{event.job}/logs"
         try:
@@ -274,7 +275,7 @@ def event_text(token: str, repository: str, event: PullEvent) -> str:
         except DomainError:
             text = f"{text}\n\n(Skynet could not read the log of this check.)".strip()
         else:
-            log = data.decode("utf-8", "replace")
+            log = storable_text(data.decode("utf-8", "replace"))
             notice = "(The log is too long. This is not its end.)\n" if cut else ""
             if len(log) > MAX_EVENT_CHARS:
                 notice += "(Only the last part of what Skynet read is here.)\n"

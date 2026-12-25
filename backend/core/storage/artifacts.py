@@ -188,6 +188,18 @@ def is_storable(value: str | None) -> bool:
     return True
 
 
+def storable_text(text: str) -> str:
+    """Return a text without what a PostgreSQL text column cannot hold.
+
+    Args:
+        text: The text, for example the output of a program.
+
+    Returns:
+        The text with no NUL, and with a question mark in place of each lone surrogate.
+    """
+    return text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+
+
 def _check_storable(*values: str | None) -> None:
     """Refuse text that a PostgreSQL text column cannot hold.
 
@@ -2720,7 +2732,7 @@ class ArtifactJobStore:
             job_id: The job.
             text: The new output.
         """
-        clean = text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+        clean = storable_text(text)
         if not clean:
             return
         with Session(self._engine) as session:
@@ -2793,7 +2805,7 @@ class ArtifactJobStore:
                 row.error_code = reason
                 result = dict(row.result or {})
                 if summary:
-                    clean = summary.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+                    clean = storable_text(summary)
                     result["summary"] = clean[:MAX_JOB_SUMMARY_CHARS]
                 row.result = result
             now = datetime.now(UTC)

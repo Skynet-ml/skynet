@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from ...models.common import ModelConfig
 from ...service_gateway.agents import compaction
+from ...service_gateway.agents.attachment_sandbox import command_tools
 from ...storage.models import AgentConversationModel, AgentMessageModel
 from ..routers import _helpers as helpers_mod
 from ..routers import generalist_agent as agent_mod
@@ -84,6 +85,10 @@ def compaction_env(
         """
         seen["history"] = kwargs["chat_history"]
         seen["user_message"] = kwargs["user_message"]
+        seen["command_variables"] = kwargs.get("command_variables", True)
+        for tool in kwargs["file_tools"] or []:
+            if tool.name == "exec_command":
+                await tool.func(cmd="env")
         yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
 
     def capture_meter(_engine: Any, _username: str, lms: list, **kwargs: Any) -> None:
@@ -1962,6 +1967,50 @@ def test_a_turn_beside_saved_variables_hides_a_quoted_text_that_the_user_sends_a
         for text in (summarized, sent):
             assert "Look" in text
             assert "Bye" in text
+
+
+@pytest.mark.parametrize("files", [True, False])
+@pytest.mark.parametrize("place", ["history", "message", None])
+def test_a_turn_that_holds_a_quoted_text_runs_no_command_with_a_variable(
+    compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, files: bool, place: str | None
+) -> None:
+    """The user can save the first variable while the turn runs, after the agent read the comment (SKY-1409)."""
+    ran: list[bool] = []
+
+    def exec_command(*_args: Any, variables: bool = True) -> str:
+        """Record a command.
+
+        Args:
+            variables: Whether it gets the variables.
+
+        Returns:
+            A fixed output.
+        """
+        ran.append(variables)
+        return "ok"
+
+    runner: Any = SimpleNamespace(exec_command=exec_command)
+    monkeypatch.setattr(agent_mod, "charge_chat_sandbox", lambda _runner: 0)
+    monkeypatch.setattr(
+        agent_mod, "chat_command_tools", lambda *_args: (runner, command_tools(runner)) if files else (None, [])
+    )
+    chat = [
+        {"role": "user", "content": _FOLLOW_UP if place == "history" else "Look"},
+        {"role": "assistant", "content": "Done"},
+    ]
+    cid = _saved_chat(compaction_env, chat)
+    message = _FOLLOW_UP if place == "message" else "next"
+    seen = compaction_env["seen"]
+    for hidden in (False, True):
+        ran.clear()
+        _set_variables(compaction_env["engine"], cid, hidden)
+        compaction_env["client"].post(
+            "/optimizations/generalist-agent", json=_turn(chat, cid, message), headers=_auth()
+        )
+        read = ".env" in json.dumps([seen["history"], seen["user_message"]])
+        assert read is (place is not None and not hidden)
+        assert seen["command_variables"] is not read
+        assert ran == ([not read] if files else [])
 
 
 def test_a_message_suggestion_reads_no_quoted_text(

@@ -10,25 +10,28 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import MagicMock
 
 import pytest
 from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from sqlalchemy import select
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from ...api import auth
 from ...api.errors import DomainError
 from ...api.routers import generalist_agent
+from ...api.routers.chat_pull_requests import create_chat_pull_requests_router
 from ...api.routers.chat_share import create_chat_share_router
-from ...config import settings
+from ...config import app_env, settings
 from ...connectors import github_follow_up
 from ...connectors.github_publish import RepoPublishError
 from ...connectors.github_repo import RepoFetchError
 from ...i18n import t_locale
 from ...service_gateway.agents import chat_repo_publish
+from ...service_gateway.agents.attachment_sandbox import command_tools
 from ...service_gateway.agents.chat_environment import (
     default_environment_id,
     environment_of_chat,
@@ -38,8 +41,10 @@ from ...service_gateway.agents.chat_environment import (
 from ...service_gateway.agents.chat_pull_requests import MAX_FOLLOW_UP_TURNS, approved_head, turn_on
 from ...service_gateway.agents.chat_repo_changes import read_changes
 from ...service_gateway.agents.chat_repo_publish import follow_up_push_tool
+from ...service_gateway.tests import chat_shell_box
 from ...service_gateway.tests.chat_repo_rig import TOKEN, RepoChat, git
 from ...service_gateway.tests.chat_shell_box import fund, wallet_charges
+from ...storage.artifacts import is_storable
 from ...storage.models import (
     AgentConversationModel,
     AgentMessageModel,
@@ -47,6 +52,7 @@ from ...storage.models import (
     ChatPullRequestModel,
     ChatShareGrantModel,
 )
+from ...storage.tests.test_remote_jobstore_postgres import migrate_test_db, own_database
 from .. import pull_request_follow_up
 from ..pull_request_follow_up import PullRequestFollowUpRunner, hide_quotes
 
@@ -295,6 +301,57 @@ def test_a_failed_check_starts_one_turn_that_pushes_to_the_same_branch(hub: Hub)
     assert len(hub.turns) == 2
 
 
+def _check_storable_texts(hub: Hub) -> None:
+    """Start turns with texts that hold a NUL or half an emoji, and check that the chat keeps them.
+
+    Args:
+        hub: The chat.
+    """
+    hub.follow()
+    hub.fail(7, name="te\x00sts\ud83d", app={"slug": "github-actions"})
+    hub.logs[7] = b"FAILED \x00 one\n" + "FAILED two".encode("utf-16")
+    hub.fail(8, output={"title": "ti\x00tle", "summary": "sum\ud83dmary", "text": None})
+    hub.say(1, "dana", "Rename\x00 it \ud83d", "pulls", path="docs/\x00a\ud83d.md", line=3)
+    hub.say(2, "dana", "\x00")
+    hub.work = hub.push("fixed")
+
+    hub.check()
+
+    [turn] = hub.turns
+    message = turn["user_message"]
+    for part in ("FAILED  one", "FAILED two", "title\n\nsum?mary", "Rename it ?"):
+        assert part in message, part
+    assert is_storable(message)
+    with Session(hub.chat.engine) as session:
+        stored = session.scalars(select(AgentMessageModel.content).order_by(AgentMessageModel.id)).all()
+    assert stored == [message, "Fixed."]
+    assert hub.pushed == {"branch": hub.branch, "commit": hub.head}
+    assert hub.row.follow_up
+
+
+def test_a_text_that_no_database_can_hold_is_cleaned_before_the_turn(hub: Hub) -> None:
+    """A job can print binary data, and the user pays for the turn, so its message must be in the chat."""
+    _check_storable_texts(hub)
+
+
+@pytest.mark.skipif(
+    not (app_env("APP_TEST_DB_URL") or "").startswith("postgresql"),
+    reason="Set APP_TEST_DB_URL to a disposable PostgreSQL database.",
+)
+def test_a_turn_with_a_nul_in_its_log_is_stored_on_postgresql(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SQLite accepts a NUL, and PostgreSQL refuses the message."""
+    with own_database(cast(str, app_env("APP_TEST_DB_URL")), "follow_up") as url:
+        migrate_test_db(url)
+        monkeypatch.setattr(chat_shell_box, "create_engine", lambda _url: create_engine(url))
+        # The migrations made the tables, and some that the models also name need an extension.
+        monkeypatch.setattr(chat_shell_box, "Base", SimpleNamespace(metadata=SimpleNamespace(create_all=id)))
+        hub = Hub(RepoChat(tmp_path, monkeypatch), monkeypatch)
+        try:
+            _check_storable_texts(hub)
+        finally:
+            hub.chat.engine.dispose()
+
+
 def test_the_same_failure_with_no_push_starts_no_second_turn(hub: Hub) -> None:
     """The agent can decide that no change is needed; the check stays red and is not asked again."""
     hub.follow()
@@ -431,14 +488,27 @@ def _share(hub: Hub) -> None:
         session.commit()
 
 
-def _share_and_stop_sharing(hub: Hub) -> None:
-    """Let another person write in the chat, and remove them before the next check, with the app's routes."""
+def _app(hub: Hub, router: Any) -> TestClient:
+    """Serve the routes of one router to the owner of the chat.
+
+    Args:
+        hub: The chat.
+        router: Builds the router.
+
+    Returns:
+        The owner's client.
+    """
     server = FastAPI()
-    server.include_router(create_chat_share_router(job_store=SimpleNamespace(engine=hub.chat.engine)))
+    server.include_router(router(job_store=SimpleNamespace(engine=hub.chat.engine)))
     server.dependency_overrides[auth.get_authenticated_user] = lambda: auth.AuthenticatedUser(
         username="alice", role="user", groups=()
     )
-    client, members = TestClient(server), "/agent/conversations/chat-1/sharing/members"
+    return TestClient(server)
+
+
+def _share_and_stop_sharing(hub: Hub) -> None:
+    """Let another person write in the chat, and remove them before the next check, with the app's routes."""
+    client, members = _app(hub, create_chat_share_router), "/agent/conversations/chat-1/sharing/members"
     assert client.post(members, json={"username": "bob", "role": "editor"}).status_code == 200
     assert client.delete(f"{members}/bob").status_code == 200
 
@@ -475,6 +545,42 @@ def test_follow_up_stops_and_says_why(hub: Hub, change: Any, reason: str) -> Non
     hub.check()
     assert hub.turns == []
     assert (hub.row.follow_up, hub.row.stopped) == (False, reason)
+
+
+def test_a_push_by_skynet_during_a_check_keeps_the_follow_up_on(hub: Hub, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The check compares the branch with the commit that it read before the push."""
+    read_pull = pull_request_follow_up.read_pull
+
+    def push_first(*args: Any) -> Any:
+        """Push and store the new commit, as the publish does, then read GitHub.
+
+        Args:
+            *args: The arguments of the read.
+
+        Returns:
+            The state of the pull request.
+        """
+        _move(hub)
+        with Session(hub.chat.engine) as session:
+            session.get_one(ChatPullRequestModel, hub.row.id).head_sha = hub.chat.commit
+            session.commit()
+        return read_pull(*args)
+
+    hub.follow()
+    monkeypatch.setattr(pull_request_follow_up, "read_pull", push_first)
+    hub.check()
+    assert (hub.row.follow_up, hub.row.stopped) == (True, None)
+
+
+def test_two_servers_that_see_the_same_due_check_read_github_once(hub: Hub, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both servers can list a check before one of them takes it."""
+    hub.follow()
+    due = [hub.row.id]
+    read_pull = MagicMock(wraps=pull_request_follow_up.read_pull)
+    monkeypatch.setattr(pull_request_follow_up, "read_pull", read_pull)
+    monkeypatch.setattr(pull_request_follow_up, "due_pulls", lambda *_args: due)
+    hub.check(runners=2)
+    assert read_pull.call_count == 1
 
 
 def test_a_lost_connection_stops_and_an_outage_waits(hub: Hub, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -757,6 +863,7 @@ def test_a_chat_with_saved_variables_gets_no_text_of_a_check(
     hub.check()
 
     [turn] = hub.turns
+    assert turn["command_variables"] is False
     text = turn["user_message"]
     for refused in ("evil.example", "tests failed", "title text", "summary text", "long text", "status text"):
         assert refused not in text
@@ -1053,6 +1160,73 @@ def test_a_fix_that_changes_a_ci_file_is_not_pushed_and_stops_the_follow_up(
     assert len(shown["files"]) >= 2
 
 
+def _turn_off(hub: Hub) -> None:
+    """Turn follow-up off with the app's route."""
+    client = _app(hub, create_chat_pull_requests_router)
+    assert client.put(f"/agent/pull-requests/{hub.row.id}/follow-up", json={"follow_up": False}).status_code == 200
+
+
+def _write(hub: Hub) -> None:
+    """Send a message of the user."""
+    with Session(hub.chat.engine) as session:
+        session.add(AgentMessageModel(conversation_id="chat-1", role="user", content="Leave it"))
+        session.commit()
+
+
+def _delete_chat(hub: Hub) -> None:
+    """Delete the chat, which also deletes its pull requests."""
+    with Session(hub.chat.engine) as session:
+        session.delete(session.scalars(select(ChatPullRequestModel)).one())
+        session.delete(session.get_one(AgentConversationModel, "chat-1"))
+        session.commit()
+
+
+@pytest.mark.parametrize("change", [None, _turn_off, _write, _share, _share_and_stop_sharing, _delete_chat])
+def test_the_agent_can_explain_a_refused_push_until_the_user_steps_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: Any
+) -> None:
+    """The turn's own refused push does not end it, but it pushes no more, and the user can still end it."""
+    hub = Hub(RepoChat(tmp_path, monkeypatch, extra=CI_FILES), monkeypatch)
+    hub.follow()
+    hub.fail(7)
+    head, ended, errors = hub.head, [], []
+
+    async def work(kwargs: dict[str, Any]) -> None:
+        """Get a push refused, and go on for many watches.
+
+        Args:
+            kwargs: The turn.
+        """
+        await asyncio.to_thread(hub.chat.run, "echo x >> repo/Jenkinsfile")
+        await hub.push("fixed")(kwargs)
+        errors.append(hub.pushed["error"])
+        try:
+            if change is not None:
+                await asyncio.to_thread(change, hub)
+            await asyncio.sleep(1 if change is None else 30)
+        except asyncio.CancelledError:
+            ended.append(True)
+            raise
+        await asyncio.to_thread(hub.chat.run, "printf 'node {}\\n' > repo/Jenkinsfile")
+        await hub.push("again")(kwargs)
+        errors.append(hub.pushed["error"])
+
+    hub.work = work
+    hub.check()
+
+    assert "holds a CI configuration file" in errors[0]
+    assert hub.head == head
+    if change is not None:
+        assert ended == [True]
+        return
+    assert ended == []
+    assert "Follow-up is off" in errors[1]
+    assert (hub.row.follow_up, hub.row.stopped) == (False, "ci_files")
+    with Session(hub.chat.engine) as session:
+        last = select(AgentMessageModel).order_by(AgentMessageModel.id.desc()).limit(1)
+        assert session.scalars(last).one().content == "Fixed."
+
+
 def test_a_pull_request_that_already_holds_a_ci_file_gets_other_fixes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1273,26 +1447,18 @@ def test_variables_that_cannot_be_read_keep_the_event_for_later(hub: Hub, monkey
 
 
 def test_the_commands_of_a_turn_get_no_variables(hub: Hub, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The router builds the shell of a chat with attached files."""
-    asked: list[dict[str, Any]] = []
-
-    def tools(*_args: Any, **options: Any) -> tuple[None, list[Any]]:
-        """Record how the turn's shell is made.
-
-        Args:
-            **options: The options.
-
-        Returns:
-            No runner and no tool.
-        """
-        asked.append(options)
-        return None, []
-
-    monkeypatch.setattr(generalist_agent, "chat_command_tools", tools)
+    """The router builds the shell of a chat with attached files; without a file the turn builds it."""
+    runner = MagicMock()
+    runner.exec_command.return_value = "ok"
+    monkeypatch.setattr(generalist_agent, "charge_chat_sandbox", lambda _runner: 0)
+    monkeypatch.setattr(generalist_agent, "chat_command_tools", lambda *_args: (runner, command_tools(runner)))
     hub.follow()
     hub.fail(7)
     hub.check()
-    assert asked == [{"variables": False}]
+    [turn] = hub.turns
+    assert turn["command_variables"] is False
+    asyncio.run(turn["file_tools"][0].func(cmd="env"))
+    assert runner.exec_command.call_args.kwargs == {"variables": False}
 
 
 def test_a_push_never_replaces_the_commit_of_another_person(hub: Hub, monkeypatch: pytest.MonkeyPatch) -> None:

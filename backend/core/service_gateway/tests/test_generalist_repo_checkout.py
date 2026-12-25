@@ -34,7 +34,7 @@ from core.service_gateway.agents.feedback import FeedbackTarget
 from core.service_gateway.agents.generalist import ApprovalRegistry, WizardState, _repo_checkout
 from core.service_gateway.agents.local_command_runner import SessionTable
 from core.service_gateway.agents.skills import Skill
-from core.service_gateway.agents.subagents import get_subagent_stops
+from core.service_gateway.agents.subagents import SubagentCatalog, SubagentRouting, get_subagent_stops
 from core.service_gateway.agents.todo_tools import TODO_WRITE_TOOL
 from core.service_gateway.agents.web_skills import WEB_SKILLS_PROMPT
 
@@ -89,6 +89,8 @@ class _Runner:
     def __init__(self) -> None:
         """Start with no checkout calls."""
         self.repos: list[tuple[str | None, Any]] = []
+        # Whether each command got the variables of the chat's environment.
+        self.variables: list[bool] = []
 
     def set_repo(self, key: str | None, fetch: Any) -> None:
         """Record the chosen checkout.
@@ -99,12 +101,16 @@ class _Runner:
         """
         self.repos.append((key, fetch))
 
-    def exec_command(self, *_args: Any, **_options: Any) -> str:
+    def exec_command(self, *_args: Any, variables: bool = True, **_options: Any) -> str:
         """Answer every command.
+
+        Args:
+            variables: Whether it gets the variables.
 
         Returns:
             A fixed output.
         """
+        self.variables.append(variables)
         return "ok"
 
     def write_stdin(self, *_args: Any) -> str:
@@ -165,6 +171,7 @@ async def _drive(
     stored: bool = True,
     follow_up: FollowedPull | None = None,
     calls: Iterable[tuple[str, dict[str, Any]]] = (),
+    **options: Any,
 ) -> _ScriptedLM:
     """Run one turn that only replies.
 
@@ -174,6 +181,7 @@ async def _drive(
         stored: False for a turn with no stored chat of its own, as a guest's.
         follow_up: The pull request whose events started the turn.
         calls: The tools that the model calls first.
+        **options: Other arguments of the turn.
 
     Returns:
         The LM, with its recorded requests.
@@ -205,6 +213,7 @@ async def _drive(
         feedback_target=FeedbackTarget(cast(Any, None), "alice", "chat-1", None) if stored else None,
         github_token=lambda: "gh-token",
         follow_up=follow_up,
+        **options,
     )
     assert reply == "I looked. Which test counts?"
     return lm
@@ -425,8 +434,7 @@ async def test_a_follow_up_turn_has_the_sandbox_and_the_one_push_only(
     monkeypatch: pytest.MonkeyPatch, plain_runner: _PlainRunner
 ) -> None:
     """Other people wrote the text of this turn, so no tool of it reaches a setting, a connector or a new branch."""
-    lm = await _drive(monkeypatch, _PLAIN, follow_up=_PULL, calls=[("exec_command", {"cmd": "env"})])
-    assert plain_runner.variables == [False]
+    lm = await _drive(monkeypatch, _PLAIN, follow_up=_PULL)
     allowed = {"exec_command", "write_stdin", "stop_command", FOLLOW_UP_PUSH_TOOL, TODO_WRITE_TOOL, "submit"}
     assert {"exec_command", "write_stdin", FOLLOW_UP_PUSH_TOOL} <= set(_tools(lm)) <= allowed
     assert FOLLOW_UP_PUSH_TOOL in _system(lm)
@@ -448,11 +456,71 @@ async def test_a_follow_up_turn_gets_no_skill_and_no_variable_in_a_skills_box(
     monkeypatch.setattr(generalist_module, "chat_skills", lambda *_args: [skill])
     monkeypatch.setattr(generalist_module, "chat_skill_loader", lambda *_args: lambda picked: picked)
     lm = await _drive(
-        monkeypatch, _PLAIN, follow_up=_PULL if followed else None, calls=[("exec_command", {"cmd": "env"})]
+        monkeypatch,
+        _PLAIN,
+        follow_up=_PULL if followed else None,
+        calls=[("exec_command", {"cmd": "env"})],
+        command_variables=not followed,
     )
     assert plain_runner.variables == [not followed]
     assert ("Deploy the shop" in _system(lm)) is not followed
     assert (WEB_SKILLS_PROMPT in _system(lm)) is not followed
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_reads_a_quote_gets_no_variable_in_a_skills_box(
+    monkeypatch: pytest.MonkeyPatch, plain_runner: _PlainRunner
+) -> None:
+    """The user's own turn keeps the skills, and its commands in their box get no saved variable."""
+    skill = Skill(name="deploy", description="Deploy the shop", path=PurePosixPath("/s/deploy/SKILL.md"), body="Go.")
+    monkeypatch.setattr(generalist_module, "choose_chat_repo", lambda *_args: None)
+    monkeypatch.setattr(generalist_module, "chat_runner", lambda *_args: plain_runner)
+    monkeypatch.setattr(generalist_module, "has_skill_files", lambda *_args: True)
+    monkeypatch.setattr(generalist_module, "chat_skills", lambda *_args: [skill])
+    monkeypatch.setattr(generalist_module, "chat_skill_loader", lambda *_args: lambda picked: picked)
+    lm = await _drive(monkeypatch, _PLAIN, calls=[("exec_command", {"cmd": "env"})], command_variables=False)
+    assert plain_runner.variables == [False]
+    assert "Deploy the shop" in _system(lm)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("variables", [True, False])
+@pytest.mark.parametrize("state", [_PLAIN, {**_METRIC, "repository": "acme/shop"}], ids=["plain", "setup"])
+async def test_the_commands_of_a_turn_get_variables_only_when_the_turn_allows_it(
+    monkeypatch: pytest.MonkeyPatch, plain_runner: _PlainRunner, state: dict[str, Any], variables: bool
+) -> None:
+    """The turn makes its shell itself when the chat has no attached file."""
+    setup_runner = _Runner()
+    monkeypatch.setattr(generalist_module, "chat_runner", lambda *_args: setup_runner)
+    await _drive(monkeypatch, state, calls=[("exec_command", {"cmd": "env"})], command_variables=variables)
+    assert plain_runner.variables + setup_runner.variables == [variables]
+
+
+@pytest.mark.asyncio
+async def test_a_subagent_has_the_same_shell_as_its_turn(
+    monkeypatch: pytest.MonkeyPatch, plain_runner: _PlainRunner
+) -> None:
+    """A turn whose commands get no variable must not give them to its subagents."""
+    given: list[Any] = []
+
+    def subagent_tool(*, tools: list[Any], **_options: Any) -> dspy.Tool:
+        """Keep the tools that a subagent would get.
+
+        Args:
+            tools: The tools.
+
+        Returns:
+            A stand-in for the tool.
+        """
+        given.extend(tools)
+        return dspy.Tool(lambda: "", name="subagent")
+
+    monkeypatch.setattr(generalist_module, "subagent_tool", subagent_tool)
+    routing = SubagentRouting(SubagentCatalog(efforts={}, parent_model="m"), route=cast(Any, None))
+    await _drive(monkeypatch, _PLAIN, subagents=routing, subagent_lm=lambda _model: None, command_variables=False)
+    [shell] = [tool for tool in given if tool.name == "exec_command"]
+    await shell.func._async_body(cmd="env")
+    assert plain_runner.variables == [False]
 
 
 @pytest.mark.asyncio
@@ -535,15 +603,17 @@ async def test_the_skills_switch_decides_the_listed_repository_skills(
 
 
 @pytest.mark.asyncio
-async def test_a_follow_up_turn_with_hooks_gets_no_variable(
-    monkeypatch: pytest.MonkeyPatch, plain_runner: _PlainRunner
+@pytest.mark.parametrize("options", [{"follow_up": _PULL}, {"command_variables": False}], ids=["follow-up", "quoted"])
+async def test_a_turn_with_the_text_of_other_people_and_hooks_gets_no_variable(
+    monkeypatch: pytest.MonkeyPatch, plain_runner: _PlainRunner, options: dict[str, Any]
 ) -> None:
-    """Check that the hooks do not give the commands of a follow-up turn the saved variables back."""
+    """Check that the hooks do not give the commands of such a turn the saved variables back."""
     monkeypatch.setattr(generalist_module, "repository_config_of_chat", lambda *_args: RepositoryConfig(hooks=True))
     monkeypatch.setattr(
         generalist_module.RepositoryPrograms, "around_command", lambda _self, _cmd, _workdir, run: run()
     )
-    await _drive(monkeypatch, _PLAIN, follow_up=_PULL, calls=[("exec_command", {"cmd": "env"})])
+    options = {"command_variables": False, **options}
+    await _drive(monkeypatch, _PLAIN, calls=[("exec_command", {"cmd": "env"})], **options)
     assert plain_runner.variables == [False]
 
 

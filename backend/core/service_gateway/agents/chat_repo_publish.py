@@ -125,7 +125,7 @@ FOLLOW_UP_PUSH_TOOL = "push_pull_request_fix"
 # These are the usual names: a service can also point to a file with any name, or run a script of the repository.
 _CI_FOLDERS = frozenset({
     ".github", ".gitlab", ".circleci", ".buildkite", ".travis", ".woodpecker", ".semaphore", ".teamcity",
-    ".azure-pipelines", ".drone", ".forgejo", ".gitea", ".harness",
+    ".azure-pipelines", ".drone", ".forgejo", ".gitea", ".harness", ".tekton", ".builds",
 })  # fmt: skip
 # In any folder, because each package of a repository can have its own.
 _HOOK_FOLDERS = frozenset({".husky", ".githooks"})
@@ -136,7 +136,7 @@ _CI_FILES = (
         for name in (
             ".travis", ".drone", "appveyor", ".appveyor", "bitbucket-pipelines", ".cirrus", ".woodpecker",
             "*.gitlab-ci", "buildspec*", "cloudbuild*", "codemagic", "bitrise", "wercker", ".buildkite", "buildkite*",
-            ".pre-commit-config", ".azure-pipelines*",
+            ".pre-commit-config", ".azure-pipelines*", ".vela", ".build", ".bitrise",
         )
         for end in ("yml", "yaml")
     ),
@@ -145,8 +145,15 @@ _CI_FILES = (
         for name in ("lefthook", ".lefthook", "lefthook-local", ".lefthook-local")
         for end in ("yml", "yaml", "toml", "json", "jsonc")
     ),
-    "cloudbuild*.json", "buildkite*.json", ".buildkite*.json", "azure-pipelines*",
-    "jenkinsfile*", "*.jenkinsfile", ".cirrus.star", ".drone.star", ".drone.jsonnet", "prek.toml", ".huskyrc*",
+    "cloudbuild*.json", "buildkite*.json", ".buildkite*.json",
+    "jenkinsfile.*", "*.jenkinsfile",
+    ".vela.star", ".vela.py", ".cirrus.star", ".drone.star", ".drone.jsonnet", "prek.toml", ".huskyrc*",
+)  # fmt: skip
+# People give these files many endings, such as Jenkinsfile-v1.2, so a name that starts like one counts,
+# except when it is ordinary code or a document, such as JenkinsfileParserTest.java.
+_CI_STARTS = ("jenkinsfile", "azure-pipelines")
+_ORDINARY_ENDS = (
+    ".java", ".kt", ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rb", ".cs", ".rs", ".md", ".rst",
 )  # fmt: skip
 
 
@@ -969,6 +976,7 @@ def _is_ci_file(path: str) -> bool:
         parts[0] in _CI_FOLDERS
         or not _HOOK_FOLDERS.isdisjoint(parts)
         or any(fnmatchcase(parts[-1], name) for name in _CI_FILES)
+        or (parts[-1].startswith(_CI_STARTS) and not parts[-1].endswith(_ORDINARY_ENDS))
         # Buildkite reads this folder too, and its name alone is an ordinary one.
         or (parts[-2:-1] == ["buildkite"] and fnmatchcase(parts[-1], "pipeline.*"))
     )

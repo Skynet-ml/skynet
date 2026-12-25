@@ -481,6 +481,10 @@ def test_a_command_can_run_without_the_variables(tmp_path: Path) -> None:
 
     assert len(rig.boxes) == 1
     runner.close()
+    restarted = rig.runner()
+    assert "[]" in restarted.exec_command(show, yield_time_ms=20_000, variables=False)
+    assert len(rig.boxes) == 2
+    restarted.close()
 
 
 @pytest.mark.parametrize(
