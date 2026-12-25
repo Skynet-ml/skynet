@@ -1788,7 +1788,9 @@ async def test_a_steer_read_that_fails_after_the_turn_is_not_lost(
         await cli_turn._return_taken(_inbox([], []), take)
         take.set_exception(RuntimeError("store down"))
         del take
-    assert [record.levelname for record in caplog.records] == ["WARNING"]
+    # A late thread of an earlier test can log here too.
+    records = [record for record in caplog.records if record.name == "core.async_tasks"]
+    assert [record.levelname for record in records] == ["WARNING"]
 
 
 async def test_a_provider_without_steer_gets_no_steer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

@@ -466,6 +466,7 @@ def test_a_scratch_runner_cannot_reach_the_home_folder(tmp_path: Path, monkeypat
     assert not (home / ".zprofile").exists()
 
 
+@pytest.mark.skipif(not SANDBOX_EXEC.exists() or not Path("/bin/zsh").exists(), reason="needs macOS sandbox-exec")
 def test_a_scratch_runner_uses_its_own_terminal_and_no_other(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A scratch command neither reads nor writes another terminal of the user, but can open one of its own."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
