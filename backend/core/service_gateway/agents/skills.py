@@ -69,8 +69,15 @@ _MARKDOWN = (
 # The API sets no length limit on a message, and the parse of hostile text takes quadratic time: 100,000
 # characters of `<!--` take 25 seconds.
 _PROSE_LIMIT = 10_000
-# The text after a name, such as dots or the end of a code span, that can decide if the name counts.
-_AFTER_NAME = 200
+# An escape or an HTML entity that a cut left open.
+_OPEN_ESCAPE_RE = re.compile(r"(?:\\|&#?\w{0,40})\Z")
+# Text that can start a code span, a link or an HTML tag. The parser leaves it as text when nothing closes it.
+_OPEN_MARK_RE = re.compile(r"[`\[<]")
+# Text that reads differently in a table header: a cell end, a code span, or HTML at the start of the line.
+_TABLE_MARK_RE = re.compile(r"[|`]|\A[^\w$]*<")
+# A `*`, `~` or `_` that can start or end emphasis. A `_` between two letters cannot.
+_EMPHASIS_MARK_RE = re.compile(r"[*~]|(?<![^\W_])_|_(?![^\W_])")
+_EMPHASIS = {f"{name}_{side}" for name in ("em", "strong", "s") for side in ("open", "close")}
 _OVERRIDE_OFF = "off"
 _OVERRIDE_NAME_ONLY = "name-only"
 _OVERRIDE_USER_ONLY = "user-invocable-only"
@@ -825,33 +832,52 @@ def _without_cards(message: str) -> str:
     return "\n\n".join([*kept, message[start:]])
 
 
-def _prose(message: str, longest_name: int) -> list[str]:
+def _prose(text: str, longest_name: int) -> list[tuple[str, int]]:
     """Take the pieces of a message that the chat shows as text, without code, links and cards.
 
     Args:
-        message: The Markdown message.
+        text: The Markdown message without its cards.
         longest_name: The length of the longest skill name.
 
     Returns:
-        The pieces in order, from the first ``_PROSE_LIMIT`` characters outside cards. The chat shows HTML as
-        text, so it counts.
+        The pieces in order, from the first ``_PROSE_LIMIT`` characters, each with the index where a name must end
+        to count. The chat shows HTML as text, so it counts. After a cut, no name counts that follows a link or an
+        open mark in its block, which later text can change. No name counts that the text after the cut can
+        continue.
     """
-    text = _without_cards(message)
-    if len(text) > _PROSE_LIMIT:
-        # The cut can shorten a name to another skill's name, or hide the end of a code span or link around it.
-        # So no name counts that starts near the cut, with a `$` or an HTML entity.
-        safe = _PROSE_LIMIT - longest_name - _AFTER_NAME
-        text = text[:safe] + re.split("[$&]", text[safe:_PROSE_LIMIT], maxsplit=1)[0]
+    cut = len(text) > _PROSE_LIMIT
+    if cut:
+        # The next line can make the last line a table header, which splits its code and HTML in another way. So
+        # the cut moves back over a started `-|-` line, and to the first mark in the line that is then the last.
+        text = _OPEN_ESCAPE_RE.sub("", text[:_PROSE_LIMIT]).rstrip("-:|> \t\r\n")
+        line = max(text.rfind("\n"), text.rfind("\r")) + 1
+        if mark := _TABLE_MARK_RE.search(text[line:]):
+            text = text[: line + mark.start()]
+    # An open mark can also take the end of an emphasis, so after a cut the `*` and `_` stay in the text.
+    as_text = {"text", "text_special", *(_EMPHASIS if cut else ())}
     pieces = []
     for block in _MARKDOWN.parse(text):
         if block.type == "html_block":
-            pieces.append(block.content)
-        in_link = False
-        for kind, tokens in groupby(block.children or [], lambda token: token.type.removesuffix("_special")):
+            pieces.append((block.content, len(block.content)))
+        in_link = in_mark = False
+        for kind, tokens in groupby(
+            block.children or [], lambda token: "text" if token.type in as_text else token.type
+        ):
             if kind in ("link_open", "link_close"):
                 in_link = kind == "link_open"
-            elif kind in ("text", "html_inline") and not in_link:
-                pieces.append("".join(token.content for token in tokens))
+                # The definition of a link can be a line that the cut shortens.
+                in_mark = cut
+            elif kind in ("text", "html_inline"):
+                piece = "".join(token.content or token.markup for token in tokens)
+                end = 0 if in_mark else len(piece)
+                if cut and kind == "text" and (mark := _OPEN_MARK_RE.search(piece)):
+                    end = min(end, mark.start())
+                    in_mark = True
+                if not in_link:
+                    pieces.append((piece, end))
+    if cut and pieces:
+        piece, end = pieces[-1]
+        pieces[-1] = (piece, min(end, len(piece.rstrip(".:\\")) - longest_name - 1))
     return pieces
 
 
@@ -866,7 +892,8 @@ def mentioned_skills(message: str, skills: Iterable[Skill]) -> list[Skill]:
         skills: Every found skill; a user may name one the model may not call.
 
     Returns:
-        Each named skill once, in message order.
+        Each named skill once, in message order. The skills from a message over ``_PROSE_LIMIT`` are a subset of
+        the skills that the same message names without the limit.
     """
     by_name = {skill.name: skill for skill in skills}
     # An HTML entity can write the `$`.
@@ -881,7 +908,21 @@ def mentioned_skills(message: str, skills: Iterable[Skill]) -> list[Skill]:
         for name in sorted(by_name, key=len, reverse=True)
     )
     mention = re.compile(rf"(?:[Hh][Tt]{{2}}[Pp][Ss]?://|[Ww]{{3}}\.)[^\s<]*|(?<![A-Za-z0-9_$])\$({names})")
-    found = [name for piece in _prose(message, max(map(len, by_name))) for name in mention.findall(piece) if name]
+    text = _without_cards(message)
+    cut = len(text) > _PROSE_LIMIT
+    found = []
+    for piece, end in _prose(text, max(map(len, by_name))):
+        for match in mention.finditer(piece):
+            name = match[1]
+            if not name or match.end() > end:
+                continue
+            # After a cut, emphasis and links are not sure. One can split this name, or hide a longer name here.
+            longer = [other for other in by_name if other != name and other.startswith(name)] if cut else []
+            if cut and _EMPHASIS_MARK_RE.search(name):
+                continue
+            if any(_OPEN_MARK_RE.search(other) or piece.startswith(other, match.start(1)) for other in longer):
+                continue
+            found.append(name)
     return [by_name[name] for name in dict.fromkeys(found)]
 
 
