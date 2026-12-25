@@ -16,8 +16,8 @@ from fastapi.testclient import TestClient
 from core.api.routers.local_runtime import create_local_runtime_router
 from core.api.tests.conftest import bypass_auth
 from core.config import settings
-from core.local import cli_settings
-from core.local.chat_providers import opencode, registry
+from core.local import cli_session, cli_settings
+from core.local.chat_providers import antigravity_sign_in, opencode, registry
 from core.local.chat_providers.base import ChatMode, McpEndpoint, SessionConfig, TurnCompleted
 from core.local.chat_providers.elicitation import elicitation_input
 
@@ -262,3 +262,38 @@ def test_an_mcp_form_answer_is_what_the_user_sent(
     form = elicitation_input({"message": "Why", "requestedSchema": {"properties": fields, "required": required}})
     assert form is not None
     assert form.respond(answers) == result
+
+
+@pytest.mark.parametrize(
+    ("values", "opened", "signed_in"),
+    [
+        ({}, False, True),
+        ({"signInType": "oauth-business"}, False, False),
+        ({"signInType": "oauth-business"}, True, True),
+        ({"signInType": "gemini-api-key"}, False, False),
+        ({"signInType": "agent-platform"}, False, False),
+        ({"signInType": "agent-platform", "gcpProject": "p", "gcpLocation": "global"}, False, True),
+    ],
+)
+def test_an_old_google_token_signs_in_only_the_personal_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, values: dict[str, str], opened: bool, signed_in: bool
+) -> None:
+    """A run must not start agy for a method that nobody signed in with, because agy then opens a browser.
+
+    Args:
+        tmp_path: Holds the state folder with a token file of the personal account.
+        monkeypatch: Sets the state folder and a sign-in state with nothing known.
+        values: The saved Antigravity settings.
+        opened: Whether a session of this method opened in this app run.
+        signed_in: What the run's sign-in check says.
+    """
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(antigravity_sign_in, "SIGN_IN", antigravity_sign_in.SignIn())
+    token = tmp_path / "chat-providers/antigravity/antigravity-acp/antigravity-oauth-token"
+    token.parent.mkdir(parents=True)
+    token.write_text("fake")
+    assert cli_session._agy_token() == token
+    cli_settings._save({"antigravity": {"values": values}})
+    if opened:
+        antigravity_sign_in.SIGN_IN.opened()
+    assert cli_session.chat_sign_in("antigravity") is signed_in
