@@ -142,6 +142,7 @@ _NO_SECRET_HOSTS = (
 _MODEL_HOST = re.compile(r"bedrock[a-z-]*\..*\.(amazonaws\.com|api\.aws)|[a-z0-9-]+-aiplatform\.googleapis\.com")
 
 # The firewall refuses a connection to these addresses also when an allowed name points to one.
+# IPv4 only: Vercel refuses to start a box with an IPv6 range, and its boxes have no IPv6 route.
 BLOCKED_SUBNETS = (
     "0.0.0.0/8",
     "10.0.0.0/8",
@@ -154,13 +155,6 @@ BLOCKED_SUBNETS = (
     "198.18.0.0/15",
     "224.0.0.0/4",
     "240.0.0.0/4",
-    "::/128",
-    "::1/128",
-    "::ffff:0:0/96",
-    "64:ff9b::/96",
-    "fc00::/7",
-    "fe80::/10",
-    "ff00::/8",
 )
 _LOCAL_NAME = re.compile(r"(^|\.)(localhost|localdomain|local|internal|intranet|lan|home\.arpa)$")
 # The last label of a public name is never a number, so this finds 10.0.0.1 and its short and hex forms.
@@ -384,6 +378,8 @@ def network_note(command: str, output: str, policy: NetworkPolicy) -> str | None
     if plain:
         notes.append(
             f"Only HTTPS works at this network level. Use https:// for {', '.join(plain[:_MAX_NAMED])}. "
-            "For apt, also in a Docker build, change http:// to https:// in its sources first."
+            "For apt, also in a Docker build, change http:// to https:// in its sources first. If the base image has "
+            "no CA certificates (ubuntu and debian have none), copy this sandbox's /etc/ssl/certs/ca-certificates.crt "
+            "into the build context, and COPY it to the same path in the image before apt runs."
         )
     return " ".join(notes) or None

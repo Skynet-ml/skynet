@@ -114,6 +114,11 @@ def test_the_package_list_holds_only_clean_public_hosts() -> None:
         "10.0.0.1.",
         "[::1]",
         "::1",
+        "fe80::1",
+        "2606:4700::1111",
+        "[2606:4700::1111]",
+        "::ffff:169.254.169.254",
+        "::ffff:a9fe:a9fe",
         "exa mple.com",
         "example.com\n.",
     ],
@@ -141,9 +146,23 @@ def test_an_address_or_a_private_name_is_no_host(entry: str) -> None:
 )
 def test_private_and_metadata_addresses_are_in_the_blocked_ranges(address: str) -> None:
     """Check the ranges that every level denies."""
-    networks = [ipaddress.ip_network(subnet) for subnet in BLOCKED_SUBNETS]
-    assert any(ipaddress.ip_address(address) in network for network in networks if network.version == 4)
-    assert not any(ipaddress.ip_address("8.8.8.8") in network for network in networks if network.version == 4)
+    networks = [ipaddress.IPv4Network(subnet) for subnet in BLOCKED_SUBNETS]
+    assert any(ipaddress.IPv4Address(address) in network for network in networks)
+    assert not any(ipaddress.IPv4Address("8.8.8.8") in network for network in networks)
+
+
+@pytest.mark.parametrize("subnet", BLOCKED_SUBNETS)
+def test_every_blocked_range_is_ipv4(subnet: str) -> None:
+    """Vercel answers HTTP 400 to a policy with an IPv6 range, and then no chat sandbox starts."""
+    assert "/" in subnet
+    assert str(ipaddress.IPv4Network(subnet)) == subnet
+
+
+def test_a_stored_ipv6_address_never_reaches_the_firewall() -> None:
+    """An old list can hold an entry that nobody checked, and one refused entry would stop the box."""
+    addresses = ["::1", "2606:4700::1111", "[2606:4700::1111]", "::ffff:169.254.169.254"]
+    assert network_policy("limited", addresses, False) == CLOSED
+    assert network_policy("limited", [*addresses, "example.com"], False).allowed_hosts == ("example.com",)
 
 
 @pytest.mark.parametrize(
@@ -242,7 +261,7 @@ LIMITED = network_policy("limited", ["api.example.com"], True)
             "docker build .",
             "#5 3.1 Err:1 http://deb.debian.org/debian trixie InRelease\n#5 3.1   Connection failed [IP: 1.2.3.4 80]\n",
             LIMITED,
-            "For apt, also in a Docker build, change http:// to https://",
+            "copy this sandbox's /etc/ssl/certs/ca-certificates.crt into the build context",
         ),
         (
             "curl https://pypi.org",

@@ -43,8 +43,8 @@ Each chat environment has a network level (SKY-1408). `core/service_gateway/agen
 - **None.** No outside access.
 - **Limited.** The user's hosts, and with "Allow package managers" the exact hosts of `PACKAGE_MANAGER_HOSTS`. Never add a wildcard for cloud storage to that list.
 - **Full.** All public hosts.
-- **Every level.** Private, link-local and metadata addresses are denied by subnet, so a host name that resolves to one is blocked too.
-- **HTTPS only at Limited.** Vercel's firewall reads the host from the TLS name, so it blocks plain HTTP. The chat image's own apt sources use HTTPS. An `apt-get` in a user's Dockerfile or image with `http://` sources needs Full or HTTPS sources.
+- **Every level.** Private, link-local and metadata addresses are denied by subnet, so a host name that resolves to one is blocked too. The list is IPv4 only: Vercel refuses to start a box with an IPv6 range, and its boxes have no IPv6 route.
+- **HTTPS only at Limited.** Vercel's firewall reads the host from the TLS name, so it blocks plain HTTP. The chat image's own apt sources use HTTPS. An `apt-get` in a user's Dockerfile or image with `http://` sources needs Full or HTTPS sources. HTTPS sources also need CA certificates in the base image. `ubuntu` and `debian` images have none: copy the box's `/etc/ssl/certs/ca-certificates.crt` into the build context, and `COPY` it to the same path before apt runs.
 - **Changes.** An open box takes a new level, host or network secret before its next command, or within about 45 seconds. A box that does not take it loses its network, and ends when that fails too.
 - **Network secrets.** The firewall adds the header outside the box. The value never enters the box's environment, files or setup image. No run can read such a secret.
 
