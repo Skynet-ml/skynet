@@ -142,7 +142,7 @@ def _message(pull: FollowedPull, events: list[PullEvent], texts: list[str], *, h
 
 
 def hide_quotes(text: str) -> str:
-    """Take the texts of other people out of a follow-up message that a later turn reads again.
+    """Take the texts of other people out of a follow-up message that a later turn or a summary call reads.
 
     Args:
         text: A message of the chat.
@@ -150,7 +150,7 @@ def hide_quotes(text: str) -> str:
     Returns:
         The message with a note in place of each quote.
     """
-    return _QUOTES.sub("(Skynet left out a text of the pull request: the chat has or had saved variables.)", text)
+    return _QUOTES.sub("(Skynet left out a text of the pull request here.)", text)
 
 
 class PullRequestFollowUpRunner:
