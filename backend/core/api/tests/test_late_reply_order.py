@@ -12,7 +12,7 @@ import asyncio
 import contextlib
 import sqlite3
 import threading
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Generator, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -997,3 +997,168 @@ def test_a_fork_has_no_authors(database: Engine, client: TestClient) -> None:
     assert not any("author" in (row.router_metadata or {}) for row in rows)
     for user in (_ALICE, _BOB):
         assert not any(late_subagents.own_rows(rows, user))
+
+
+@contextlib.contextmanager
+def _statements(engine: Engine) -> Generator[list[str]]:
+    """Collect the reads of the chat's rows.
+
+    Args:
+        engine: The engine.
+
+    Yields:
+        The statements, filled while the block runs.
+    """
+    seen: list[str] = []
+
+    def note(_connection: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        """Keep a statement on the messages.
+
+        Args:
+            _connection: The connection.
+            _cursor: The cursor.
+            statement: The SQL text.
+            *_args: The rest of the event.
+        """
+        if "agent_messages" in statement:
+            seen.append(statement)
+
+    event.listen(engine, "before_cursor_execute", note)
+    try:
+        yield seen
+    finally:
+        event.remove(engine, "before_cursor_execute", note)
+
+
+def _store(
+    engine: Engine, role: str, metadata: dict[str, Any] | None, calls: list[dict[str, Any]] | None = None
+) -> None:
+    """Store one row at the end of the chat.
+
+    Args:
+        engine: The engine.
+        role: The row's role.
+        metadata: The row's metadata.
+        calls: The row's tool calls.
+    """
+    with Session(engine) as session:
+        row = AgentMessageModel(conversation_id=_CHAT, role=role, content="x", router_metadata=metadata)
+        row.tool_calls = calls
+        session.add(row)
+        session.commit()
+
+
+def _todos(name: str) -> dict[str, Any]:
+    """Build the metadata of a row with a to-do list.
+
+    Args:
+        name: Tells the list from the others.
+    """
+    return {"todos": {"explanation": name, "steps": _OPEN_LIST}}
+
+
+def _signed(username: str) -> dict[str, Any]:
+    """Build the metadata that names who sent a row.
+
+    Args:
+        username: The sender.
+    """
+    return {"author": late_subagents.author_mark(username)}
+
+
+@pytest.mark.parametrize(
+    ("rows", "alices", "bobs"),
+    [
+        # An empty author is an unknown user, also right after the reader's own message.
+        ([("user", _signed(_ALICE)), ("assistant", {"author": None, **_todos("no")})], None, None),
+        # A reply with no author answers the message before it.
+        ([("user", _signed(_ALICE)), ("assistant", _todos("a"))], "a", None),
+        ([("user", _signed(_ALICE)), ("user", _signed(_BOB)), ("assistant", _todos("b"))], None, "b"),
+        ([("user", _signed(_ALICE)), ("user", {}), ("assistant", _todos("no"))], None, None),
+        ([("user", _signed(_ALICE)), ("user", None), ("assistant", _todos("no"))], None, None),
+        # A named author wins over the message before the reply.
+        ([("user", _signed(_BOB)), ("assistant", {**_signed(_ALICE), **_todos("a")})], "a", None),
+        # A steer does not change whose message the reply answers.
+        (
+            [("user", _signed(_ALICE)), ("user", {**_signed(_BOB), "steer": True}), ("assistant", _todos("a"))],
+            "a",
+            None,
+        ),
+        # The latest own list counts, not the latest list.
+        (
+            [
+                ("user", _signed(_ALICE)),
+                ("assistant", _todos("old")),
+                ("assistant", _todos("a")),
+                ("user", _signed(_BOB)),
+                ("assistant", _todos("b")),
+            ],
+            "a",
+            "b",
+        ),
+    ],
+    ids=["null-author", "own", "missing-author", "unsigned", "no-metadata", "named", "steer", "latest"],
+)
+def test_a_turn_reads_only_its_users_last_list(
+    database: Engine, rows: list[tuple[str, dict[str, Any] | None]], alices: str | None, bobs: str | None
+) -> None:
+    """The to-do read gives the rule for own rows the same metadata, and does not load texts or calls.
+
+    Args:
+        database: The engine.
+        rows: The role and the metadata of each row.
+        alices: The list that Alice's turn gets.
+        bobs: The list that Bob's turn gets.
+    """
+    for role, metadata in rows:
+        _store(database, role, metadata)
+    for user, name in ((_ALICE, alices), (_BOB, bobs)):
+        with _statements(database) as seen:
+            found = agent_mod._last_todos(database, _CHAT, user)
+        assert found == (_todos(name)["todos"] if name else None)
+        assert len(seen) == 1
+        assert "agent_messages.tool_calls" not in seen[0]
+        assert "agent_messages.content" not in seen[0]
+
+
+def test_a_chat_without_subagents_does_not_load_its_calls(database: Engine) -> None:
+    """PostgreSQL looks for a subagent first. SQLite reads the rows, as it has no such operators.
+
+    Args:
+        database: The engine.
+    """
+    _store(database, "user", _signed(_ALICE))
+    # The name in a result or another chat's subagent is not a subagent of this chat.
+    _store(database, "assistant", _todos("a"), [{"id": "1", "tool": "read", "payload": {"result": "subagent helpers"}}])
+    _store(database, "assistant", None)
+    with Session(database) as session:
+        session.add(
+            AgentMessageModel(conversation_id="other", role="assistant", content="x", tool_calls=[_late_call("o0")])
+        )
+        session.commit()
+    with _statements(database) as seen:
+        assert agent_mod._chat_helpers(database, _CHAT, _ALICE) == ((), ())
+    assert len(seen) == 1
+    assert seen[0].startswith("SELECT EXISTS") == (database.dialect.name == "postgresql")
+
+
+@pytest.mark.parametrize("away", [False, True])
+@pytest.mark.parametrize("stored", ["reply", "crash"])
+def test_a_subagent_is_found_on_a_reply_and_on_a_message_without_reply(
+    database: Engine, stored: str, away: bool
+) -> None:
+    """Both places that can hold a subagent call make the turn read the rows.
+
+    Args:
+        database: The engine.
+        stored: Where the call is. A crash leaves it on the user's row.
+        away: Whether Skynet starts the turn by itself.
+    """
+    calls = [_late_call("a0")]
+    if stored == "crash":
+        _store(database, "user", {**_signed(_ALICE), "helpers": calls})
+    else:
+        _store(database, "user", _signed(_ALICE))
+        _store(database, "assistant", None, [{"id": "1", "tool": "read"}, *calls])
+    _, ends = agent_mod._chat_helpers(database, _CHAT, _ALICE, away=away)
+    assert [end.call_id for end in ends] == [calls[0]["id"]]
