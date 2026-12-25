@@ -8,12 +8,15 @@ import os
 from collections.abc import Iterator
 from datetime import UTC, datetime
 
+from sqlalchemy.exc import DataError
+
 from .. import run_log
 from ..service_gateway.optimization.blackbox import sandbox_log
 from ..storage import JobStore
 
-# One stderr chunk can hold 1 MiB of short lines.
-_MAX_ROWS = 500
+# One stderr chunk can hold 1 MiB of short lines. Below LOG_STREAM_LOOKBACK_IDS, so the live stream still
+# finds a batch whose ids a later write passed.
+_MAX_ROWS = 250
 
 
 class SandboxLogRouter(logging.Handler):
@@ -54,24 +57,43 @@ class SandboxLogRouter(logging.Handler):
         Args:
             records: This job's records, oldest first.
         """
-        for start in range(0, len(records), _MAX_ROWS):
-            batch = records[start : start + _MAX_ROWS]
-            try:
-                self._jobs.append_logs(
-                    self._optimization_id,
-                    [
-                        {
-                            "level": record.levelname,
-                            "logger": record.name,
-                            "message": record.getMessage(),
-                            "timestamp": datetime.fromtimestamp(record.created, tz=UTC),
-                            **run_log.entry_fields(record),
-                        }
-                        for record in batch
-                    ],
-                )
-            except Exception:
-                self.handleError(batch[-1])
+        # The live stream rereads only a few ids, so two boxes must not commit their rows out of id order.
+        self.acquire()
+        try:
+            for start in range(0, len(records), _MAX_ROWS):
+                self._append(records[start : start + _MAX_ROWS])
+        finally:
+            self.release()
+
+    def _append(self, records: list[logging.LogRecord]) -> None:
+        """Append ``records`` in one write, or one by one when the database refuses a value in them.
+
+        Args:
+            records: This job's records, oldest first.
+        """
+        try:
+            self._jobs.append_logs(
+                self._optimization_id,
+                [
+                    {
+                        "level": record.levelname,
+                        "logger": record.name,
+                        "message": record.getMessage(),
+                        "timestamp": datetime.fromtimestamp(record.created, tz=UTC),
+                        **run_log.entry_fields(record),
+                    }
+                    for record in records
+                ],
+            )
+        except DataError:
+            # One scorer event can hold NaN, which PostgreSQL JSON refuses; its neighbours are good.
+            if len(records) == 1:
+                self.handleError(records[0])
+                return
+            for record in records:
+                self._append([record])
+        except Exception:
+            self.handleError(records[-1])
 
 
 @contextlib.contextmanager
