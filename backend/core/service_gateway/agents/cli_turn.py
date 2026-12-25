@@ -53,7 +53,7 @@ import threading
 import time
 import uuid
 import weakref
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -2387,7 +2387,7 @@ async def prewarm_host_cli(model: str, mode: ChatMode, turn: CliTurnSettings) ->
             config = SessionConfig(
                 model=local_model,
                 cwd=Path.home(),
-                mode=await asyncio.to_thread(cli_chat_mode, model, mode),
+                mode=await asyncio.to_thread(cli_chat_mode, model, mode, env),
                 mcp=McpEndpoint(MCP_SERVER_NAME, "", ""),
                 system_prompt="",
                 env=env,
@@ -2401,12 +2401,13 @@ async def prewarm_host_cli(model: str, mode: ChatMode, turn: CliTurnSettings) ->
         return False
 
 
-def cli_chat_mode(model: str, mode: ChatMode) -> ChatMode:
+def cli_chat_mode(model: str, mode: ChatMode, folder: Mapping[str, str]) -> ChatMode:
     """Return the chat mode that a host CLI model really runs in.
 
     Args:
         model: The host CLI model.
         mode: The chat mode that the user picked.
+        folder: The folder variable of the turn's account, whose settings can turn the review off.
 
     Returns:
         Supervised in place of Auto when the CLI has no review of its own, so an old chat asks the user
@@ -2415,7 +2416,31 @@ def cli_chat_mode(model: str, mode: ChatMode) -> ChatMode:
     if mode is not ChatMode.AUTO:
         return mode
     resolved = registry.resolve(model)
-    return mode if resolved is not None and "auto_review" in resolved[0].capabilities else ChatMode.SUPERVISED
+    if resolved is None or "auto_review" not in registry.account_capabilities(resolved[0], folder):
+        return ChatMode.SUPERVISED
+    return mode
+
+
+def account_chat_mode(model: str, mode: ChatMode, account: str | None, chat_folder: Path | None) -> ChatMode:
+    """Return the chat mode that a host CLI model really runs in, before the turn takes its account.
+
+    Args:
+        model: The host CLI model.
+        mode: The chat mode that the user picked.
+        account: The account that the user picked, or ``None``.
+        chat_folder: The chat's folder, or ``None`` for a chat that is not stored.
+
+    Returns:
+        The mode of :func:`cli_chat_mode` for the account that the turn will use.
+    """
+    if mode is not ChatMode.AUTO:
+        return mode
+    try:
+        folder = cli_accounts.account_env(model.partition("/")[0], account, chat_folder)
+    except AccountError:
+        # The turn itself tells the user. Until then no call may run unchecked.
+        return ChatMode.SUPERVISED
+    return cli_chat_mode(model, mode, folder)
 
 
 def can_plan(model: str) -> bool:
@@ -2503,7 +2528,6 @@ async def run_host_cli_turn(
             f"{factory.label} has no plan mode, so the message was not sent.",
             code="agent.cli.no_plan_mode",
         )
-    mode = await asyncio.to_thread(cli_chat_mode, model, mode)
     async with contextlib.AsyncExitStack() as held:
         try:
             held.enter_context(cli_busy.turn(factory.provider_id))
@@ -2567,6 +2591,7 @@ async def run_host_cli_turn(
             # From here on the account cannot be removed, so its folder stays until the turn ends.
             held.enter_context(cli_accounts.using(factory.provider_id, account.id))
             env, generation = await asyncio.to_thread(_account_env, factory, account.id)
+            mode = await asyncio.to_thread(cli_chat_mode, model, mode, env)
             # A subagent only uses the chat's account; it never sets one.
             if state_file is not None and not turn.subagent:
                 await asyncio.to_thread(

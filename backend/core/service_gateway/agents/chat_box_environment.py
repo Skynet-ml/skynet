@@ -19,11 +19,13 @@ from .chat_environment_setup import EnvironmentSetup
 logger = logging.getLogger(__name__)
 
 _DOCKER_WAIT_SECONDS = 60
+# Runs as the agent, because an image with no Docker can have no ``sudo`` either. It prints nothing for such an
+# image. The agent's own PATH can lack the folders where root finds the daemon.
+_DOCKER_GROUP = "(PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin; command -v dockerd) >/dev/null 2>&1 || exit 0\nid -g"
 # Root starts the daemon, because an agent command has no way to root. The agent's group gets the socket. That
 # gives the agent root in this box through a container, so no rule of a chat may depend on anything in the box.
 # A daemon of the last box left its pid file in the image, and a new daemon refuses to start with it.
 _START_DOCKER = """\
-command -v dockerd >/dev/null 2>&1 || exit 0
 rm -f /var/run/docker.pid /run/docker/containerd/containerd.pid
 setsid nohup dockerd >/var/log/dockerd.log 2>&1 </dev/null &
 for _ in $(seq {tries}); do
@@ -51,7 +53,10 @@ def start_docker(env: SandboxEnvironment) -> str:
         whose image has no Docker.
     """
     try:
-        group = sync_bridge.run(partial(env.exec, "id -g", timeout_sec=_DOCKER_WAIT_SECONDS)).stdout.strip()
+        found = sync_bridge.run(partial(env.exec, _DOCKER_GROUP, timeout_sec=_DOCKER_WAIT_SECONDS))
+        group = found.stdout.strip()
+        if found.ok and not group:
+            return ""
         if not group.isdigit():
             raise ValueError("the sandbox named no group")
         script = _START_DOCKER.format(group=group, tries=_DOCKER_WAIT_SECONDS)
@@ -85,6 +90,7 @@ class ChatBoxEnvironment:
         self._image: BoxImage | None = None
         self._told_hosts: tuple[str, ...] = ()
         self._ran = False
+        self._setup_note = ""
         # Set before the runner takes its lock to close, so a long setup does not hold the close.
         self.stopped = threading.Event()
 
@@ -95,8 +101,8 @@ class ChatBoxEnvironment:
 
     @property
     def has_script(self) -> bool:
-        """Tell whether the environment of the last :meth:`options` has a setup script."""
-        return self._open is not None and bool(self._open.setup_script.strip())
+        """Tell whether the environment of the last :meth:`options` has a setup script that its image can run."""
+        return self._open is not None and bool(self._open.setup_script.strip()) and not self._setup_note
 
     def options(
         self, *, resumed: bool, archive: bytes | None = None, on_run: Callable[[], None] | None = None
@@ -111,13 +117,13 @@ class ChatBoxEnvironment:
         Returns:
             Extra arguments of the sandbox factory.
         """
-        self._copy_id, self._image, self._ran = None, None, False
+        self._copy_id, self._image, self._ran, self._setup_note = None, None, False, ""
         if resumed:
             self._open = self._setup.load()
         else:
             prepared = self._setup.prepare(archive=archive, stopped=self.stopped, on_run=on_run)
             self._open, self._copy_id, self._ran = prepared.environment, prepared.snapshot_id, prepared.ran
-            self._image = prepared.image
+            self._image, self._setup_note = prepared.image, prepared.note
         options: dict[str, Any] = {"allowed_hosts": self._open.allowed_hosts}
         if self._copy_id is not None:
             options["snapshot_id"] = self._copy_id
@@ -159,7 +165,7 @@ class ChatBoxEnvironment:
         environment = self._open
         if environment is None:
             return ""
-        notes = [] if self._image is None else [self._image.note]
+        notes = [] if self._image is None else [self._image.note, self._setup_note]
         if self._ran:
             notes.append(f"Note: the setup script of the environment {environment.name!r} ran in this sandbox.\n")
         if environment.allowed_hosts != self._told_hosts:

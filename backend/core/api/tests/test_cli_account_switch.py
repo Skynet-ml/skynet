@@ -572,3 +572,62 @@ def test_a_subagent_call_lists_the_models_of_the_chats_codex_account(
         saved = {**body, "conversation_id": meta["conversation_id"], "cli_account": None}
         client.post("/optimizations/generalist-agent", json=saved)
     assert listed == [[(True, work)]] * (2 if chat == "saved" else 1)
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_a_codex_pick_reaches_the_subagents_of_a_claude_turn(
+    switching: _SwitchingChat,
+    client: TestClient,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    stored: bool,
+) -> None:
+    """The user picked a Codex account, and then tagged a Codex model in a message to Claude.
+
+    Args:
+        switching: Gives the local state.
+        client: The test client.
+        monkeypatch: Replaces the model list and the agent.
+        stored: Whether the chat is stored.
+    """
+    work = cli_accounts.add("codex-cli", "Work").id
+    asked: list[str | None] = []
+    routed: list[dict[str, str]] = []
+
+    async def menu(*_args: Any, codex_account: str | None = None, **_kwargs: Any) -> list[CatalogModel]:
+        """Record the account.
+
+        Args:
+            *_args: Unused.
+            codex_account: The account asked for.
+            **_kwargs: Unused.
+
+        Returns:
+            No model.
+        """
+        asked.append(codex_account)
+        return []
+
+    async def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Read the subagents' routing as a subagent call does.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's end.
+        """
+        routed.append(dict((await kwargs["subagents"].refresh()).accounts))
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": _PICK}}
+
+    monkeypatch.setattr(agent_mod, "local_menu_models", menu)
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    body = {
+        "user_message": "x",
+        "chat_history": [],
+        "wizard_state": {},
+        "model": _PICK,
+        "subagent_accounts": {"codex-cli": work},
+        "persist": stored,
+    }
+    client.post("/optimizations/generalist-agent", json=body)
+    assert (asked, routed) == ([work, work], [{"codex-cli": work}])

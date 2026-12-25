@@ -1362,6 +1362,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             code_mode: readPref("agentCodeMode") || undefined,
             cli_account: pickedCliAccount(cliAccounts, sentModel),
             command_sandbox: readPref("agentCommandSandbox") || undefined,
+            ...(!hosted && Object.keys(cliAccounts).length ? { subagent_accounts: cliAccounts } : {}),
             steer_key: steerKey,
             compaction_summary: run.compactionSummary,
             chat_allowed_tools: [...rt.chatAllowedTools],

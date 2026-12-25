@@ -400,7 +400,13 @@ def test_settings_tools_are_on_the_generalist_roster() -> None:
     assert "change_setting" in _DESTRUCTIVE_TOOLS
     # request_secret (SKY-641) also asks in every trust mode: its card is where the user types the value.
     # use_folder asks in every trust mode too: it opens a folder of the user's to the Mac shell.
-    assert {"change_protected_setting", "request_secret", "use_folder"} == _ALWAYS_CONFIRM_TOOLS
+    # open_draft_pull_request (SKY-1403) sends the chat's edits to GitHub, so the user approves each one.
+    assert {
+        "change_protected_setting",
+        "request_secret",
+        "use_folder",
+        "open_draft_pull_request",
+    } == _ALWAYS_CONFIRM_TOOLS
 
 
 def test_router_tags_every_route_for_the_agent() -> None:

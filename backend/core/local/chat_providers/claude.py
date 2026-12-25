@@ -3812,13 +3812,16 @@ def _known_models() -> list[ClaudeModel]:
     ]
 
 
-def _auto_mode_disabled() -> bool:
-    """Tell whether a Claude Code settings file of this host turns its auto mode off (T3 ``ClaudeModeAvailability``).
+def _auto_mode_disabled(folder: Mapping[str, str]) -> bool:
+    """Tell whether a Claude Code settings file of an account turns its auto mode off (T3 ``ClaudeModeAvailability``).
+
+    Args:
+        folder: The folder variable of the added account; empty for the first account.
 
     Returns:
-        Whether the organization's settings or the user's settings hold ``disableAutoMode``.
+        Whether the organization's settings or the account's settings hold ``disableAutoMode``.
     """
-    config_dir = _config_dir(claude_env())
+    config_dir = _config_dir({**claude_env(), **folder})
     files = [
         _MANAGED_SETTINGS_DIR / "managed-settings.json",
         *sorted((_MANAGED_SETTINGS_DIR / "managed-settings.d").glob("*.json")),
@@ -3920,8 +3923,19 @@ class ClaudeCodeProviderFactory:
 
     @property
     def capabilities(self) -> frozenset[str]:
-        """The features, without the auto review when a settings file of this host turns it off."""
-        return self._capabilities - {"auto_review"} if _auto_mode_disabled() else self._capabilities
+        """The features for the first account."""
+        return self.account_capabilities({})
+
+    def account_capabilities(self, folder: Mapping[str, str]) -> frozenset[str]:
+        """Return the features, without the auto review when a settings file of the account turns it off.
+
+        Args:
+            folder: The folder variable of the added account; empty for the first account.
+
+        Returns:
+            The features.
+        """
+        return self._capabilities - {"auto_review"} if _auto_mode_disabled(folder) else self._capabilities
 
     def available(self) -> bool:
         """Return whether ``claude`` is on this host.

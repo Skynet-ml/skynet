@@ -2,6 +2,8 @@ import type { ShownBalance } from "@/features/billing";
 import type { CliUsageReport } from "@/features/local-usage";
 import type { CatalogModel } from "@/shared/types/api";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { FIRST_ACCOUNT } from "../../local-runtime/lib/cli-accounts.ts";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { PROVIDER_QUOTA_ERROR_CODE } from "../../../shared/ui/agent/capacity-retry.ts";
 
 /** The provider ids whose plan use the usage report lists under another name. */
@@ -15,6 +17,8 @@ const USAGE_CLI: Record<string, string> = {
 export interface ReviewSource {
   /** The provider id of a Mac CLI model, else null. */
   cli: string | null;
+  /** The account of that CLI that the next message uses, or null when it is not known. */
+  account: string | null;
   /** What that CLI model can do; undefined while its list loads. */
   capabilities: ReadonlySet<string> | undefined;
   /** The last usage report of the Mac's CLIs, or null. */
@@ -37,18 +41,25 @@ export function autoReviewAvailable(source: ReviewSource): boolean {
   const { cli, row, balance } = source;
   if (cli !== null) {
     if (source.capabilities && !source.capabilities.has("auto_review")) return false;
-    return !cliPlanUsedUp(source.cliUsage, cli, source.now);
+    return !cliPlanUsedUp(source.cliUsage, cli, source.account, source.now);
   }
   if (!row) return true;
   if (row.byok_provider) return !source.keySpent;
   return !balance.linkNeeded && !(balance.available && balance.status === "empty");
 }
 
-/** Whether a limit of the CLI's plan was full at the last read and did not reset since then. */
-function cliPlanUsedUp(report: CliUsageReport | null, cli: string, now: number): boolean {
+/** Whether a limit of the account's plan was full at the last read and did not reset since then. */
+function cliPlanUsedUp(
+  report: CliUsageReport | null,
+  cli: string,
+  account: string | null,
+  now: number,
+): boolean {
+  const entry = report?.clis.find((item) => item.cli === USAGE_CLI[cli]);
   const quota =
-    report?.clis.find((entry) => entry.cli === USAGE_CLI[cli])?.quota ??
-    report?.providers?.find((entry) => entry.id === cli)?.quota;
+    account === FIRST_ACCOUNT
+      ? (entry?.quota ?? report?.providers?.find((item) => item.id === cli)?.quota)
+      : entry?.accounts?.find((item) => item.id === account)?.quota;
   return (quota?.windows ?? []).some(
     (limit) => limit.used_percent >= 100 && limit.resets_at !== null && Date.parse(limit.resets_at) > now,
   );

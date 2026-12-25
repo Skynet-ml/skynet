@@ -145,8 +145,8 @@ from .cli_turn import (
     CLI_SESSION_FILE,
     CliTurnSettings,
     TurnInterruptedError,
+    account_chat_mode,
     can_plan,
-    cli_chat_mode,
     end_replaced_cli,
     helper_session_file,
     mark_helper_done,
@@ -7113,7 +7113,11 @@ async def _drive_generalist_agent(
                 # The chat's record holds this turn's account; a chat that is not stored has only the pick.
                 resolved = resolve_host_cli(model)
                 parent = resolve_host_cli(cli_model)
-                same_cli = resolved is not None and parent is not None and resolved[0] is parent[0]
+                if resolved is not None and parent is not None and resolved[0] is parent[0]:
+                    account = cli_settings.account if chat_file is None and cli_settings else None
+                else:
+                    # The chat records the account of another CLI only when that CLI runs a turn.
+                    account = subagents.accounts.get(resolved[0].provider_id) if resolved and subagents else None
                 report = await run_host_cli_turn(
                     program,
                     model=model,
@@ -7146,7 +7150,7 @@ async def _drive_generalist_agent(
                         interaction_mode="plan" if planning else "default",
                         code_mode=code_mode,
                         plan_required=planning,
-                        account=cli_settings.account if chat_file is None and same_cli and cli_settings else None,
+                        account=account,
                         account_chat=chat_file.parent if chat_file is not None else None,
                         subagent=True,
                     ),
@@ -7962,7 +7966,14 @@ async def run_generalist_agent(
     # Only its subagents' LMs reach the usage sink.
     cli_model = model_name if is_host_cli_model(model_name) else None
     if cli_model:
-        trust_mode = cli_chat_mode(cli_model, ChatMode(trust_mode)).value
+        cli_mode = await asyncio.to_thread(
+            account_chat_mode,
+            cli_model,
+            ChatMode(trust_mode),
+            cli_settings.account if cli_settings else None,
+            local_workspace(feedback_target.conversation_id) if feedback_target else None,
+        )
+        trust_mode = cli_mode.value
     try:
         lm = None if cli_model else build_turn_lm(model_config)
     except ServiceError as exc:

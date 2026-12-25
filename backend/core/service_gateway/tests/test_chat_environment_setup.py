@@ -74,6 +74,19 @@ def _vault(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
 
 
+def _no_sudo() -> SandboxApiError:
+    """Build the answer of the provider to a root command in an image with no ``sudo``, as a real box gave it.
+
+    Returns:
+        The SDK's error.
+    """
+    return SandboxApiError(
+        httpx.Response(400),  # ty: ignore[invalid-argument-type]
+        "HTTP 400: [invalid_argument] executable file not found in $PATH: sudo (code=executable_not_found)",
+        data={"error": {"code": "executable_not_found"}},
+    )
+
+
 class RootBox(ShellBox):
     """A shell box that keeps which commands ran as root, and has a pretended Docker."""
 
@@ -88,6 +101,7 @@ class RootBox(ShellBox):
         super().__init__(root, image)
         self.docker = docker
         self.as_root: list[str] = []
+        self.has_sudo = True
         self.start_error: Exception | None = None
 
     async def start(self) -> None:
@@ -130,8 +144,20 @@ class RootBox(ShellBox):
         assert "env" not in options, "a sandbox that got values in its environment keeps no image"
         if sudo:
             self.as_root.append(command)
+            if not self.has_sudo:
+                raise _no_sudo()
         inside = command.replace("/var/", f"{self.root}/var/").replace("/run/docker/", f"{self.root}/run/docker/")
         return await super().exec(inside, on_output=on_output, **options)
+
+    async def upload_files(self, files: Mapping[str, str]) -> None:
+        """Write text files, which the real provider does as root.
+
+        Args:
+            files: Maps paths to their text.
+        """
+        if not self.has_sudo:
+            raise _no_sudo()
+        await super().upload_files(files)
 
 
 class Rig:
@@ -154,6 +180,7 @@ class Rig:
         self.seconds = 1000.0
         self.today = datetime(2026, 12, 24, tzinfo=UTC)
         self.docker = ""
+        self.has_sudo = True
         self.broken_starts = 0
         self.start_error: Exception = ConnectionError("no answer")
         # The transfer of each new box: what the provider counts while it runs, and what it adds after the stop.
@@ -204,6 +231,7 @@ class Rig:
         image = None if snapshot_id is None else self.path / snapshot_id
         self.boxes.append(RootBox(self.path / f"box-{len(self.boxes)}", image, self.docker))
         self.boxes[-1].transferred, self.boxes[-1].late = self.transferred, self.late
+        self.boxes[-1].has_sudo = self.has_sudo
         if self.broken_starts:
             self.broken_starts -= 1
             self.boxes[-1].start_error = self.start_error
@@ -539,6 +567,47 @@ def test_a_failed_setup_shows_its_output_and_opens_no_sandbox(tmp_path: Path) ->
     assert len(rig.boxes) == 2
     runner.close()
     assert open_holds(rig.engine) == 0
+
+
+def test_an_image_with_no_sudo_opens_the_chat_without_its_setup(tmp_path: Path) -> None:
+    """The user reads the cause, the chat still has a sandbox, and no other chat pays for the same failure."""
+    rig = Rig(tmp_path)
+    rig.has_sudo = False
+    runner = rig.runner()
+
+    text = run(runner, "echo hello; cat tool.txt")
+
+    assert "has no `sudo`" in text
+    assert "hello" in text.replace("echo hello", "")
+    assert "made" not in text
+    setup = rig.row().setup or {}
+    assert (setup["state"], "no `sudo`" in setup["reason"]) == ("failed", True)
+    assert len(rig.boxes) == 2, "one box for the setup and one for the chat"
+    assert "`sudo`" not in run(runner, "echo again")
+    runner.close()
+
+    rig.today += FAILURE_KEPT
+    other = rig.runner()
+    assert "has no `sudo`" in run(other, "echo hello")
+    assert len(rig.boxes) == 3, "the image cannot change, so its failure is kept longer than a script's"
+    other.close()
+
+    rig.has_sudo = True
+    assert rig.setup().prepare(again=True).snapshot_id, "the user's test always runs"
+    assert open_holds(rig.engine) == 0
+
+
+def test_another_refusal_of_the_provider_is_tried_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a missing ``sudo`` is a fault of the image; a refusal for another reason keeps no failure."""
+    rig = Rig(tmp_path)
+    rig.has_sudo = False
+    refused = SandboxApiError(httpx.Response(400), "bad")  # ty: ignore[invalid-argument-type]
+    monkeypatch.setattr(f"{__name__}._no_sudo", lambda: refused)
+
+    with pytest.raises(attachment_sandbox.WorkspaceError, match="did not run"):
+        rig.setup().prepare()
+
+    assert (rig.row().setup or {})["state"] == "stopped"
 
 
 def test_a_correct_script_runs_at_once_after_a_failure(tmp_path: Path) -> None:
@@ -967,6 +1036,21 @@ def test_the_box_cannot_fill_the_note_with_container_names() -> None:
 
     env: Any = SimpleNamespace(exec=answer)
     assert len(start_docker(env)) < 3000
+
+
+@pytest.mark.parametrize(
+    ("docker", "has_sudo", "noted"), [("", False, False), ("", True, False), ("up", False, True), ("up", True, False)]
+)
+def test_only_an_image_with_docker_names_a_docker_failure(
+    tmp_path: Path, docker: str, has_sudo: bool, noted: bool
+) -> None:
+    """An image with no Docker gets no note, also when it has no ``sudo`` to look for Docker as root."""
+    rig = Rig(tmp_path, script="")
+    rig.docker, rig.has_sudo = docker, has_sudo
+    runner = rig.runner()
+
+    assert ("Docker did not start" in run(runner, "echo mine")) is noted
+    runner.close()
 
 
 def test_a_docker_failure_is_named(tmp_path: Path) -> None:

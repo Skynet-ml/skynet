@@ -97,7 +97,13 @@ Object.assign(globalThis, {
 let answer: (url: string, init?: RequestInit) => unknown = () => undefined;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const body = await answer(String(input), init);
-  if (body === undefined) throw new TypeError("offline");
+  if (body === undefined) {
+    // A chat on this Mac sends nothing until it knows the CLI accounts.
+    if (new URL(String(input), "http://x").pathname.endsWith("/local/host-cli/accounts")) {
+      return Response.json({ accounts: {}, chat: {} });
+    }
+    throw new TypeError("offline");
+  }
   if (body instanceof Response) return body;
   return new Response(JSON.stringify(body), {
     status: 200,
@@ -1401,6 +1407,70 @@ void test("the Mac chat offers Auto by the model's CLI, the CLI's plan and the u
       root.unmount();
       usageRoot.unmount();
     });
+    delete appWindow.__APP_ENV__;
+    storage.removeItem("app.prefs.agent.trust-mode");
+    storage.removeItem("skynet.localCliUsage");
+    answer = () => undefined;
+    pageErrors.splice(0);
+  }
+});
+
+void test("the Mac chat offers Auto by the plan of the chat's own CLI account", async () => {
+  const appWindow = dom.window as unknown as { __APP_ENV__?: unknown };
+  const storage = dom.window.localStorage;
+  const quota = (used_percent: number) => ({
+    status: "ok",
+    windows: [{ window: "5h", used_percent, resets_at: "2099-01-01T00:00:00Z" }],
+  });
+  const row = (id: string) => ({ id, name: id, default: id === "b", paused: false });
+  const cliModel = {
+    value: "claude-code/m",
+    label: "m",
+    provider: "claude-code",
+    reasoning_efforts: [],
+    capabilities: ["auto_review"],
+  };
+  let plans: [number, number] = [0, 0];
+  answer = (url) => {
+    const { pathname } = new URL(url);
+    if (pathname.endsWith("/local/host-cli/models")) return { models: [cliModel], signed_out: [] };
+    if (pathname.endsWith("/local/host-cli/accounts"))
+      return { accounts: { "claude-code": [row("first"), row("b")] }, chat: {} };
+    if (pathname.endsWith("/local/cli-usage"))
+      return {
+        clis: [
+          {
+            cli: "claude",
+            quota: quota(plans[0]),
+            accounts: [{ id: "b", name: "b", quota: quota(plans[1]) }],
+          },
+        ],
+      };
+    return undefined;
+  };
+  appWindow.__APP_ENV__ = { localMode: true };
+  storage.setItem("app.prefs.agent.trust-mode", JSON.stringify("auto"));
+  const { useLocalCliUsage } = await import("@/features/local-usage/hooks/use-local-cli-usage");
+  const UsageTab = () => (useLocalCliUsage(), null);
+  try {
+    for (const [first, added, expected] of [
+      [100, 10, CHAT_MODE_LABEL.auto()],
+      [10, 100, "Supervised"],
+    ] as const) {
+      plans = [first, added];
+      const { container, root } = await renderChat();
+      const usageRoot = createRoot(document.createElement("div"));
+      try {
+        await React.act(async () => usageRoot.render(<UsageTab />));
+        assert.equal(await shownMode(container, 800), expected, `first ${first}, b ${added}`);
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+          usageRoot.unmount();
+        });
+      }
+    }
+  } finally {
     delete appWindow.__APP_ENV__;
     storage.removeItem("app.prefs.agent.trust-mode");
     storage.removeItem("skynet.localCliUsage");

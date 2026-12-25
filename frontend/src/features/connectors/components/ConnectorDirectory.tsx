@@ -1,20 +1,18 @@
 "use client";
 
 import * as React from "react";
-import {
-  Aws,
-  Cloudflare,
-  Exa,
-  Github,
-  HuggingFace,
-  Jina,
-  LangSmith,
-  Microsoft,
-  Notion,
-  Railway,
-  Tavily,
-  Vercel,
-} from "@lobehub/icons";
+import Aws from "@lobehub/icons/es/Aws";
+import Cloudflare from "@lobehub/icons/es/Cloudflare";
+import Exa from "@lobehub/icons/es/Exa";
+import Github from "@lobehub/icons/es/Github";
+import HuggingFace from "@lobehub/icons/es/HuggingFace";
+import Jina from "@lobehub/icons/es/Jina";
+import LangSmith from "@lobehub/icons/es/LangSmith";
+import Microsoft from "@lobehub/icons/es/Microsoft";
+import Notion from "@lobehub/icons/es/Notion";
+import Railway from "@lobehub/icons/es/Railway";
+import Tavily from "@lobehub/icons/es/Tavily";
+import Vercel from "@lobehub/icons/es/Vercel";
 import type { McpDirectoryEntry } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";

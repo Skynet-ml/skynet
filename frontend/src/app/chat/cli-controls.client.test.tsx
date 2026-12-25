@@ -416,20 +416,11 @@ void test("/ps and /diff open their tabs, and say so when there is no pane", asy
   assert.equal(chat.turns().length, 0);
 });
 
-void test("an old message can become a command, which runs and sends nothing", async () => {
+void test("a rewound message can become a command, which runs and sends nothing", async () => {
   const chat = await codexChat(["plan_mode", "rollback"]);
-  await press("Edit and resend");
-  const edit = chat.container.querySelector<HTMLElement & { pmView: EditorView }>(".ProseMirror")!;
-  assert.equal(edit.textContent, "hello a");
-  await React.act(async () => {
-    edit.pmView.dispatch(
-      edit.pmView.state.tr.insertText("/ps", 0, edit.pmView.state.doc.content.size),
-    );
-  });
-  await React.act(async () =>
-    chat.container.querySelector<HTMLButtonElement>('button[type="submit"]')!.click(),
-  );
-  await wait(100);
+  await press("Rewind to here");
+  assert.equal(editor(chat.container).textContent, "hello a");
+  await chat.send("/ps");
   assert.deepEqual(tabs, ["subagents"]);
   assert.equal(chat.turns().length, 0);
 });

@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 
 from ...sandbox import sync_bridge
 from ...sandbox.environment import ExecResult, SandboxEnvironment
+from ...sandbox.errors import program_refused, sandbox_api_error
 from ...storage.models import ChatEnvironmentModel
 from .chat_box_hold import BoxHold, in_thread
 from .chat_box_image import BoxImage, ChatBoxImages, image_start_errors
@@ -43,6 +44,7 @@ SETUP_TIMEOUT_SECONDS = 1800
 # A failed setup is not paid for again by each new command; a changed script or a test run starts it at once.
 FAILURE_KEPT = timedelta(minutes=10)
 OUTPUT_KEPT_CHARS = 20_000
+_NO_ROOT = "the machine image has no `sudo`, so the script could not run as root"
 _TICK_SECONDS = 2.0
 # A claim with no sign of life for this time belongs to a backend that is gone.
 _CLAIM_LOST_AFTER = timedelta(minutes=3)
@@ -57,6 +59,10 @@ _CLOSED = "This chat closed while its environment was prepared."
 
 class SetupFailedError(WorkspaceError):
     """The setup script failed, so no sandbox of the environment opened."""
+
+
+class NoRootError(SetupFailedError):
+    """The machine image cannot run any script as root, so the sandbox opens without the setup."""
 
 
 class SetupStoppedError(WorkspaceError):
@@ -105,6 +111,26 @@ class Prepared:
     snapshot_id: str | None = None
     # Whether this call ran the script.
     ran: bool = False
+    # Why the sandbox has no result of the setup script, for the agent, or an empty string.
+    note: str = ""
+
+
+def _without_setup(environment: ChatEnvironment, image: BoxImage) -> Prepared:
+    """Let the sandbox open without the setup, because its image can never run the script.
+
+    Args:
+        environment: The environment.
+        image: Its machine image.
+
+    Returns:
+        The start, with a note that names the cause.
+    """
+    return Prepared(
+        environment,
+        image,
+        note=f"Note: the setup script of the environment {environment.name!r} did not run: {_NO_ROOT}. Tell the user "
+        "to use an image with `sudo`. This sandbox works, but it has nothing that the script installs.\n",
+    )
 
 
 def _reason(error: Exception) -> str:
@@ -297,7 +323,10 @@ class EnvironmentSetup:
                     continue
                 claim = state
                 claim.environment = environment
-                copy = self._run(image, key, claim)
+                try:
+                    copy = self._run(image, key, claim)
+                except NoRootError:
+                    return _without_setup(environment, image)
                 if copy is not None:
                     return Prepared(environment, image, str(copy["id"]), ran=True)
                 # The user changed the environment, or another chat took a claim that nobody signed. The new
@@ -436,13 +465,13 @@ class EnvironmentSetup:
                 return Prepared(environment, image, str((row.saved_copy or {})["id"]))
             if setup_is_running(setup, now):
                 return None
-            if (
-                not again
-                and setup.get("state") == "failed"
-                and setup.get("key") == key
-                and now - _parse(setup.get("at")) < FAILURE_KEPT
-            ):
-                raise SetupFailedError(failure_text(setup))
+            if not again and setup.get("state") == "failed" and setup.get("key") == key:
+                age = now - _parse(setup.get("at"))
+                # The key names the image, so only another image can end this failure.
+                if setup.get("reason") == _NO_ROOT and age < COPY_LIFE:
+                    return _without_setup(environment, image)
+                if age < FAILURE_KEPT:
+                    raise SetupFailedError(failure_text(setup))
             token = uuid4().hex
             row.setup = {"state": "running", "output": "", "key": key, "token": token, "at": now.isoformat()}
             session.commit()
@@ -488,6 +517,7 @@ class EnvironmentSetup:
             The stored copy, or None when the environment changed while the script ran.
 
         Raises:
+            NoRootError: When the image has no ``sudo``.
             SetupFailedError: When the script failed.
             WorkspaceError: When the sandbox, the wallet or the provider failed.
         """
@@ -495,6 +525,8 @@ class EnvironmentSetup:
             snapshot = self._snapshot_after_script(image, claim)
         except SetupFailedError as error:
             setup = self._finish(claim, state="failed", reason=str(error), key=key)
+            if isinstance(error, NoRootError):
+                raise
             raise SetupFailedError(failure_text(setup)) from error
         except Exception as error:
             # Not the script's fault: the next command tries again.
@@ -537,6 +569,7 @@ class EnvironmentSetup:
             The snapshot, whose storage the wallet holds.
 
         Raises:
+            NoRootError: When the image has no ``sudo``.
             SetupFailedError: When the script did not end with 0 in time.
             WorkspaceError: When the wallet cannot pay or nobody waits.
         """
@@ -560,7 +593,14 @@ class EnvironmentSetup:
                 self.images.start_failed(image, error)
                 raise
             box = _LiveBox(env, hold, self.clock())
-            result = self._follow(box, claim)
+            try:
+                result = self._follow(box, claim)
+            except Exception as error:
+                # The upload of the script needs root too, so this holds for each step. The provider gives the same
+                # code for every missing program, and only its text names the one.
+                if program_refused(error) and "sudo" in str(sandbox_api_error(error)):
+                    raise NoRootError(_NO_ROOT) from error
+                raise
             if not result.ok:
                 raise SetupFailedError(
                     f"it ran longer than {SETUP_TIMEOUT_SECONDS // 60} minutes"
