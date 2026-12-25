@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import time
+import tracemalloc
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from core.service_gateway.agents.skills import (
+    _PROSE_LIMIT,
     LISTING_HEADER,
     Skill,
     discover_skills,
@@ -38,6 +43,10 @@ def _skill(root: Path, name: str, text: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return path
+
+
+# The chat's tests read this file too: message-markdown.test.tsx and composer-slash.client.test.tsx.
+_MENTION_CASES = json.loads(Path(__file__).with_name("skill_mention_cases.json").read_text(encoding="utf-8"))
 
 
 def _discover(home: Path, project: Path | None = None) -> dict[str, Skill]:
@@ -141,7 +150,7 @@ def test_frontmatter_flags_and_overrides(tmp_path: Path) -> None:
 
     assert "gone" not in skills
     assert skills["broken"].description == "First line here"
-    assert listed == {"quiet"}
+    assert listed == {"quiet", "broken"}
     assert skills_prompt([skills["quiet"]]) == f"{LISTING_HEADER}\n- quiet"
 
 
@@ -274,29 +283,129 @@ def test_mentioned_skills_finds_dollar_names_once_in_order(tmp_path: Path) -> No
     assert mentioned_skills("no skills here", skills) == []
 
 
+@pytest.mark.parametrize("case", _MENTION_CASES["cases"], ids=lambda case: ascii(case["message"]))
+def test_a_mention_is_found_as_the_chat_shows_it(case: dict[str, Any]) -> None:
+    """The chat's own tests read the same cases, so a skill loads exactly when its name shows as a token."""
+    skills = [Skill(name=name, description="", path=Path("SKILL.md"), body="x") for name in _MENTION_CASES["names"]]
+    assert [skill.name for skill in mentioned_skills(case["message"], skills)] == case["found"]
+
+
+def test_a_card_in_the_message_names_no_skill() -> None:
+    """The chat shows a paste, a file and a line comment as cards, so ``$name`` in their text is no mention."""
+    skills = [Skill(name=name, description="", path=Path("SKILL.md"), body="x") for name in ("deploy", "review")]
+    message = (
+        "Explain, then $review\n\n"
+        '<attached_file name="run.sh" id="1">\necho $deploy\n</attached_file>\n\n'
+        "<pasted_text>\necho $deploy\n\n$deploy\n</pasted_text>\n\n"
+        '<line_comment path="run.sh" line="2">\n$deploy\n</line_comment>'
+    )
+    assert [skill.name for skill in mentioned_skills(message, skills)] == ["review"]
+    # A tag that nothing closes is no card.
+    assert [skill.name for skill in mentioned_skills("<pasted_text> $deploy", skills)] == ["deploy"]
+
+
+def test_a_long_message_of_open_cards_reads_fast() -> None:
+    """Each open tag must not search the rest of the message for its end."""
+    skill = Skill(name="deploy", description="", path=Path("SKILL.md"), body="x")
+    started = time.monotonic()
+    assert mentioned_skills("$deploy" + "<pasted_text>" * 20_000, [skill]) == [skill]
+    assert time.monotonic() - started < 10
+
+
+@pytest.mark.parametrize("text", ["*a **b ", "2 * 3 * 4 + ", "snake_case _x ", "\\* ", "<pasted_text>"])
+def test_a_long_message_reads_in_little_memory(text: str) -> None:
+    """Many Markdown signs in one paragraph must not make memory grow with the square of its length."""
+    skill = Skill(name="deploy", description="", path=Path("SKILL.md"), body="x")
+    message = "$deploy " + text * (40_000 // len(text))
+    tracemalloc.start()
+    try:
+        assert mentioned_skills(message, [skill]) == [skill]
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 60_000_000
+
+
+def test_a_mention_is_read_only_near_the_start_of_a_huge_message() -> None:
+    """The API sets no length limit, so the parse has its own. A card does not count toward it."""
+    deploy, review = (
+        Skill(name=name, description="", path=Path("SKILL.md"), body="x") for name in ("deploy", "review")
+    )
+    long_text = "word " * 30_000
+    assert mentioned_skills(f"$deploy {long_text} $review", [deploy, review]) == [deploy]
+    assert mentioned_skills(f"$deploy <pasted_text>{long_text}</pasted_text> $review", [deploy, review]) == [
+        deploy,
+        review,
+    ]
+
+
+def test_open_comments_in_nested_images_take_bounded_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each open comment reads the rest of its paragraph, and an image label would be parsed once per level."""
+    read = 0
+
+    def search(text: str) -> None:
+        """Count the characters that one search for an HTML tag can read.
+
+        Args:
+            text: The rest of the paragraph.
+        """
+        nonlocal read
+        read += len(text)
+
+    rule = importlib.import_module("markdown_it.rules_inline.html_inline")
+    monkeypatch.setattr(rule, "HTML_TAG_RE", SimpleNamespace(search=search))
+    skill = Skill(name="deploy", description="", path=Path("SKILL.md"), body="x")
+    message = "$deploy " + "![" * 18 + "<!--" * 2_000 + "](b)" * 18
+    assert mentioned_skills(message, [skill]) == [skill]
+    assert mentioned_skills("$deploy " + "<!--" * 10_000, [skill]) == [skill]
+    assert 0 < read < 50_000_000
+
+
 @pytest.mark.parametrize(
-    ("message", "expected"),
+    ("kept", "rest"),
     [
-        ("$deployを使って", ["deploy"]),
-        ("$deploy를 실행", ["deploy"]),
-        ("$deploy部署一下", ["deploy"]),
-        ("$deployעכשיו", ["deploy"]),
-        ("$deploy:使って", ["deploy"]),
-        ("$deploy。", ["deploy"]),
-        ("$deployment $deploy2 $deploy_x $deploy-x $deploy:x $deploy.x", []),
-        ("$deploy版 now", ["deploy版"]),
-        ("$deploy-prodを使って", ["deploy-prod"]),
-        ("$סקירהx $סקירהות", []),
-        ("$סקירה.", ["סקירה"]),
+        ("$deploy", "-prod"),
+        ("$deploy", "ment"),
+        ("$deploy", "版"),
+        ("$deploy.:", "x"),
+        ("$deploy版", " now"),
+        ("$deploy prod", " now"),
+        ("$deploy pr", "od now"),
+        ("$deploy " + "long" * 60, " now"),
+        ("$deploy " + "long" * 59, "long now"),
+        ("`$deploy", "` now"),
+        ("`$deploy it", " now`"),
+        ("[$deploy](https://exa", "mple.com) now"),
+        ("`$deploy for $5", "0` now"),
+        ("&#36;deploy", "-prod now"),
+        ("&#36;deploy&#45;", "prod now"),
+        ("$5", "0 now"),
     ],
 )
-def test_a_mention_ends_where_its_name_ends(message: str, expected: list[str]) -> None:
-    """Text without spaces can follow a name, and a longer name is never read as a shorter one."""
-    skills = [
-        Skill(name=name, description="", path=Path("SKILL.md"), body="x")
-        for name in ("deploy", "deploy-prod", "deploy版", "סקירה")
-    ]
-    assert [skill.name for skill in mentioned_skills(message, skills)] == expected
+def test_a_name_at_the_cut_of_a_huge_message_loads_no_other_skill(kept: str, rest: str) -> None:
+    """The text at the cut never loads a skill that the full message does not name there."""
+    names = ("review", "deploy", "deploy-prod", "deploy版", "deploy prod", "deploy " + "long" * 60)
+    skills = [Skill(name=name, description="", path=Path("SKILL.md"), body="x") for name in names]
+    head = "line\n$review "
+    message = head + "x" * (_PROSE_LIMIT - len(head) - len(kept) - 1) + f" {kept}{rest} and more"
+    assert message[:_PROSE_LIMIT].endswith(f" {kept}")
+    assert mentioned_skills(message, skills) == [skills[0]]
+
+
+def test_only_a_name_near_the_cut_of_a_huge_message_is_dropped() -> None:
+    """A message at the limit keeps its last name, and a cut message keeps a name that is not near the cut."""
+    skill = Skill(name="deploy", description="", path=Path("SKILL.md"), body="x")
+    whole = "x" * (_PROSE_LIMIT - len(" $deploy")) + " $deploy"
+    assert mentioned_skills(whole, [skill]) == [skill]
+    assert mentioned_skills(f"{whole} now", [skill]) == []
+    assert mentioned_skills("x" * (_PROSE_LIMIT - 300) + " $deploy for $50 " + "x" * 400, [skill]) == [skill]
+
+
+@pytest.mark.parametrize("message", ["&#36;deploy", "| a | b |\n| - | - |\n| `x|$deploy` |"], ids=["entity", "table"])
+def test_a_mention_that_only_the_sent_message_shows_is_found(message: str) -> None:
+    """The composer shows no token for these, so the shared cases do not hold them."""
+    skill = Skill(name="deploy", description="", path=Path("SKILL.md"), body="x")
+    assert mentioned_skills(message, [skill]) == [skill]
 
 
 def test_mentions_prompt_gives_each_picked_skill_body(tmp_path: Path) -> None:
@@ -403,6 +512,51 @@ def test_unclear_frontmatter_leaves_the_skill_to_the_user(text: str) -> None:
     skill = parse_skill("unclear", Path("SKILL.md"), text.format(flag="disable-model-invocation: true"))
     assert not skill.model_invocable
     assert skill.description.strip("-")
+
+
+@pytest.mark.parametrize(
+    "frontmatter",
+    [
+        "description: Map a system\nargument-hint: [system] [--source <path>]",
+        "argument-hint: [a] [b]",
+        "description: Use when: x",
+        "argument-hint: [a] [b]\n# disable-model-invocation: true",
+        "argument-hint: [a] [b]\ndisable-model-invocation: false # the model may",
+        "argument-hint: [a] [b]\n'disable-model-invocation': \"False\"",
+        "argument-hint: [a] [b]\npaths: []",
+        "- a list",
+    ],
+)
+def test_broken_frontmatter_without_a_hiding_field_stays_listed(frontmatter: str) -> None:
+    """Many real commands have frontmatter that is not valid YAML, and the model may still start them."""
+    skill = parse_skill("map", Path("map.md"), f"---\n{frontmatter}\n---\n# Map it\n")
+    assert listed_skills([skill]) == [skill]
+    assert skill.description == "Map it"
+
+
+def test_a_file_that_opens_with_a_rule_stays_listed() -> None:
+    """A dashed first line with no frontmatter after it hides nothing."""
+    skill = parse_skill("rule", Path("rule.md"), "---\n\n# Map it\n")
+    assert listed_skills([skill]) == [skill]
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "disable-model-invocation: true",
+        '"disable-model-invocation" : yes',
+        "  disable-model-invocation: maybe",
+        "disable-model-invocation:\n  true",
+        "disable-model-invocation: false\ndisable-model-invocation: true",
+        "{paths: [], disable-model-invocation: true}",
+        "paths: ['*.py']",
+        "paths:\n  - '*.py'",
+    ],
+)
+def test_broken_frontmatter_with_a_hiding_field_stays_hidden(field: str) -> None:
+    """A field that keeps the skill from the model counts also when the YAML around it is broken."""
+    skill = parse_skill("map", Path("map.md"), f"---\nargument-hint: [a] [b]\n{field}\n---\nMap it\n")
+    assert listed_skills([skill]) == []
 
 
 @pytest.mark.parametrize(

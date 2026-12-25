@@ -61,6 +61,7 @@ import {
 import { MARKDOWN_CSS } from "./message-markdown-styles";
 import { useSkillHover } from "./skill-hover-card";
 import { UiActionsContext, UiBlock, type UiBlockHost } from "./ui-block-view";
+import { findSkillMentions } from "./skill-mentions";
 import { SkillsContext } from "./skill-names";
 import { cachedHighlight, cacheHighlight, peekHighlight } from "./highlight-cache";
 import { isVisualizationFragment, VISUALIZE_LANG } from "./visualization-frame";
@@ -663,26 +664,21 @@ function isImageRun(node: HastNode | undefined): boolean {
   );
 }
 
-// The backend's skill mention pattern (skills.py `_MENTION_RE`), as the composer uses it.
-const SKILL_MENTION = /(?<![\w$])\$([A-Za-z0-9_][A-Za-z0-9_:.-]*)/g;
-
 /** Wrap each `$name` of an installed skill in a `data-skill` span, outside code and links. */
-function rehypeSkillTokens(names: ReadonlySet<string>) {
+function rehypeSkillTokens(names: readonly string[]) {
   const split = (text: HastNode): HastNode[] => {
     const value = text.value ?? "";
     const out: HastNode[] = [];
     let last = 0;
-    for (const m of value.matchAll(SKILL_MENTION)) {
-      const name = m[1] ?? "";
-      if (!names.has(name)) continue;
-      if (m.index > last) out.push({ type: "text", value: value.slice(last, m.index) });
+    for (const { name, index } of findSkillMentions(value, names)) {
+      if (index > last) out.push({ type: "text", value: value.slice(last, index) });
       out.push({
         type: "element",
         tagName: "span",
         properties: { dataSkill: name },
-        children: [{ type: "text", value: m[0] }],
+        children: [{ type: "text", value: `$${name}` }],
       });
-      last = m.index + m[0].length;
+      last = index + 1 + name.length;
     }
     if (out.length === 0) return [text];
     if (last < value.length) out.push({ type: "text", value: value.slice(last) });
@@ -691,7 +687,8 @@ function rehypeSkillTokens(names: ReadonlySet<string>) {
   const walk = (node: HastNode) => {
     if (node.type === "element" && ["code", "pre", "a"].includes(node.tagName ?? "")) return;
     node.children = node.children?.flatMap((child) => {
-      if (child.type === "text") return split(child);
+      // A "raw" node is HTML, which the reader sees as text.
+      if (child.type === "text" || child.type === "raw") return split(child);
       walk(child);
       return [child];
     });
@@ -1067,9 +1064,7 @@ export function MessageMarkdown({
       ...REHYPE_PLUGINS,
       rehypeHexSwatches,
       rehypeGallery(galleryImages, allowLink),
-      ...(userTone && skills.length > 0
-        ? [rehypeSkillTokens(new Set(skills.map((s) => s.name)))]
-        : []),
+      ...(userTone && skills.length > 0 ? [rehypeSkillTokens(skills.map((s) => s.name))] : []),
     ],
     [userTone, skills, galleryImages, allowLink],
   );

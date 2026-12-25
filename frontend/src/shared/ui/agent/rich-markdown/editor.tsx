@@ -43,6 +43,7 @@ import {
 
 import { normalizeLink, parseMarkdown, schema, serializeMarkdown } from "./markdown";
 import { markdownInputRules, markdownKeymaps } from "./rules";
+import { findSkillMentions } from "../skill-mentions";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 const N = schema.nodes;
@@ -50,8 +51,6 @@ const M = schema.marks;
 const EXTERNAL = "rich-markdown-external";
 const REPAINT = "rich-markdown-repaint";
 const MENTION = /(?<=^|\s)@[^\s@]+/g;
-// The backend's skill mention pattern (skills.py `_MENTION_RE`).
-const SKILL = /(?<![\w$])\$([A-Za-z0-9_][A-Za-z0-9_:.-]*)/g;
 // A picked command or skill, as a tinted token like Claude Code's composer. The text is not
 // text-primary: on a tint of its own color it is below 4.5:1.
 const TOKEN = "rounded-[4px] bg-primary/15 text-foreground";
@@ -137,9 +136,8 @@ function paintPlugin(paintRef: React.RefObject<EditorPaint | undefined>) {
               class: TOKEN,
             }),
           );
-        const skills = new Set(paint.skills);
-        if (paint.mentions || skills.size)
-          state.doc.descendants((node, pos) => {
+        if (paint.mentions || paint.skills.length)
+          state.doc.descendants((node, pos, parent) => {
             if (!node.isText || node.marks.some((m) => m.type === M.code)) return;
             if (paint.mentions)
               for (const m of node.text!.matchAll(MENTION))
@@ -148,25 +146,26 @@ function paintPlugin(paintRef: React.RefObject<EditorPaint | undefined>) {
                     class: "text-primary",
                   }),
                 );
-            for (const m of node.text!.matchAll(SKILL))
-              if (skills.has(m[1]!)) {
-                const at = pos + m.index;
-                // The book icon stands in for the "$"; the text keeps `$name` for the backend.
-                // `data-skill-*` lets the composer find the token for its hover card.
-                decos.push(
-                  Decoration.widget(at, () => skillIcon(m[1]!, at), {
-                    key: `skill-icon:${m[1]}:${at}`,
-                    side: -1,
-                    ignoreSelection: true,
-                  }),
-                  Decoration.inline(at, at + 1, { class: "text-[length:0px]" }),
-                  Decoration.inline(at + 1, at + m[0].length, {
-                    class: SKILL_NAME,
-                    "data-skill-name": m[1]!,
-                    "data-skill-at": String(at),
-                  }),
-                );
-              }
+            // The backend loads no skill for a `$name` in code or in a link.
+            if (parent?.type.spec.code || node.marks.some((m) => m.type === M.link)) return;
+            for (const { name, index } of findSkillMentions(node.text!, paint.skills)) {
+              const at = pos + index;
+              // The book icon stands in for the "$"; the text keeps `$name` for the backend.
+              // `data-skill-*` lets the composer find the token for its hover card.
+              decos.push(
+                Decoration.widget(at, () => skillIcon(name, at), {
+                  key: `skill-icon:${name}:${at}`,
+                  side: -1,
+                  ignoreSelection: true,
+                }),
+                Decoration.inline(at, at + 1, { class: "text-[length:0px]" }),
+                Decoration.inline(at + 1, at + 1 + name.length, {
+                  class: SKILL_NAME,
+                  "data-skill-name": name,
+                  "data-skill-at": String(at),
+                }),
+              );
+            }
           });
         return DecorationSet.create(state.doc, decos);
       },

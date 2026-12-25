@@ -178,8 +178,8 @@ void test("the tab lists, turns off, deletes and adds skills, and the composer f
       `deploy,${HEBREW}|none`,
       "no skill that is off, and none in a chat without skills",
     );
-    // Without the isolate, the "$" moves to the other side of the name in a right-to-left sentence.
-    assert.ok(container.textContent!.includes(`\u2066$${HEBREW}\u2069`));
+    // The isolate takes the direction of the name, so the "$" stays before a Latin and a Hebrew name.
+    assert.ok(container.textContent!.includes(`\u2068$${HEBREW}\u2069`));
     assert.equal(container.textContent!.match(/Loads only/g)!.length, 1);
 
     await click("Turn deploy on or off");

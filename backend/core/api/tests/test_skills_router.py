@@ -318,10 +318,11 @@ def test_a_body_of_another_form_is_refused(app: SimpleNamespace, paths: str | No
 
 
 def test_hostile_frontmatter_costs_no_time_and_still_stores_a_skill(app: SimpleNamespace) -> None:
-    """Frontmatter with aliases is refused by the shared reader, so the model cannot start the skill."""
-    added = _add(app, text=b"---\na: &a [x, x]\nb: [*a, *a]\n---\nBody")
+    """The shared reader refuses frontmatter with aliases, and only a hiding field in it hides the skill."""
+    text = b"---\na: &a [x, x]\nb: [*a, *a]\n%s---\nBody"
 
-    assert added["listed"] is False
+    assert _add(app, "shown", text % b"")["listed"] is True
+    assert _add(app, "hidden", text % b"disable-model-invocation: true\n")["listed"] is False
 
 
 def test_users_cannot_reach_each_others_skills(app: SimpleNamespace) -> None:

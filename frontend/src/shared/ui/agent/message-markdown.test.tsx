@@ -4,6 +4,8 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -248,6 +250,41 @@ void describe("MessageMarkdown", () => {
     assert.ok(html.includes('<span class="text-[length:0px]">$</span>review'), html);
     assert.ok(html.includes("$other"), html);
     assert.ok(html.includes("<code") && html.includes("$review</code>"), html);
+  });
+
+  // The backend test reads the same cases: a name shows as a token exactly when its skill loads.
+  void it("shows a token for each skill that the backend loads, and no other", () => {
+    const { names, cases } = JSON.parse(
+      readFileSync(
+        join(
+          import.meta.dirname,
+          "../../../../../backend/core/service_gateway/tests/skill_mention_cases.json",
+        ),
+        "utf8",
+      ),
+    ) as { names: string[]; cases: Array<{ message: string; found: string[] }> };
+    const skills = names.map((name) => ({ name, description: "" }));
+    for (const { message, found } of cases) {
+      const html = renderToStaticMarkup(
+        <SkillsContext.Provider value={skills}>
+          <MessageMarkdown content={message} tone="user-message" />
+        </SkillsContext.Provider>,
+      );
+      const shown = [...html.matchAll(/data-skill-name="([^"]*)"/g)].map((m) => m[1]);
+      assert.deepEqual([...new Set(shown)], found, message);
+    }
+  });
+
+  // The composer shows no token for these, so the shared cases do not hold them.
+  void it("shows a token for a skill behind an HTML entity or a table pipe", () => {
+    for (const content of ["&#36;review", "| a | b |\n| - | - |\n| `x|$review` |"]) {
+      const html = renderToStaticMarkup(
+        <SkillsContext.Provider value={REVIEW_SKILL}>
+          <MessageMarkdown content={content} tone="user-message" />
+        </SkillsContext.Provider>,
+      );
+      assert.equal(count(html, 'data-skill-name="review"'), 1, html);
+    }
   });
 
   void it("leaves skill mentions as text in an agent reply", () => {
