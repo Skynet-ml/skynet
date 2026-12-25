@@ -516,7 +516,7 @@ export const I18N_MESSAGES = {
   "submission.byok_route_unsupported": "מסלול המודל אינו תומך בבקשה הזאת.",
   "submission.capacity_reached": "המערכת בעומס כרגע. נסו שוב בעוד רגע.",
   "submission.staged_dataset_not_found": "הדאטאסט השמור ({staged_dataset_id}) לא נמצא או שייך למשתמש אחר.",
-  "submission.validation_failed": "אימות ההגדרות נכשל. בדוק/בדקי את האופטימייזר, המודול ומיפוי העמודות.",
+  "submission.validation_failed": "בדיקת ההגדרה נכשלה. כדאי לבדוק את הגדרות ההרצה ולנסות שוב.",
   "submission.vision_required": "ה{term.dataset} מכיל עמודות תמונה ({fields}) אך ה{term.model} שנבחר ('{model}') אינו תומך בקלט תמונות. בחר/י {term.model} עם תמיכה ב־vision.",
   "submit.no_models_available": "אין {term.modelPlural} זמינים בקטלוג — הגדר/הגדירי קודם API key של ספק.",
   "submit.preflight.budget_exhausted": "בתקציב הכולל לא נשארה יתרה.",
@@ -585,7 +585,7 @@ export const I18N_MESSAGES = {
   "wizard.split_fractions_not_number": "ערכי split_fractions חייבים להיות מספרים: {error}",
   "wizard.split_fractions_not_object": "split_fractions חייב להיות אובייקט עם המפתחות train/val/test.",
   "wizard.split_fractions_sum": "split_fractions חייב להסתכם ל-1.0, התקבל {total}",
-  "workflow.validation_failed": "אימות תהליך העבודה נכשל: {error}",
+  "workflow.validation_failed": "בדיקת ההגדרה נכשלה: {error}",
 } as const;
 
 export type TermKey = keyof typeof TERMS;
@@ -1107,7 +1107,7 @@ const i18n_ar: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "مسار النموذج لا يدعم هذا الطلب.",
   "submission.capacity_reached": "بلغ {term.appName} سعته القصوى في الوقت الحالي. يُرجى المحاولة مرة أخرى بعد قليل.",
   "submission.staged_dataset_not_found": "لم يُعثر على staged_dataset_id '{staged_dataset_id}' لهذا المستخدم — أعِد رفع مجموعة البيانات وحاول مجددًا.",
-  "submission.validation_failed": "فشل التحقّق من الحمولة. تحقّق من المُحسِّن والوحدة وتعيين الأعمدة.",
+  "submission.validation_failed": "فشل فحص الإعداد. تحقّق من إعدادات التشغيل، ثم حاول مرة أخرى.",
   "submission.vision_required": "تحتوي مجموعة البيانات على أعمدة صور ({fields}) لكن النموذج المحدّد ('{model}') لا يدعم إدخالات الصور. اختر نموذجًا يدعم الرؤية.",
   "submit.no_models_available": "لا تتوفّر أي نماذج في الكتالوج — هيّئ مفتاح API لمزوّد أولاً.",
   "submit.preflight.budget_exhausted": "لا يتبقى أي رصيد في الميزانية الإجمالية.",
@@ -1176,7 +1176,7 @@ const i18n_ar: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "يجب أن تكون قيم split_fractions أعدادًا: {error}",
   "wizard.split_fractions_not_object": "يجب أن يكون split_fractions كائنًا يحوي المفاتيح train/val/test.",
   "wizard.split_fractions_sum": "يجب أن يكون مجموع split_fractions مساويًا 1.0، وكان {total}",
-  "workflow.validation_failed": "فشل التحقق من سير العمل: {error}",
+  "workflow.validation_failed": "فشل فحص الإعداد: {error}",
 };
 
 const terms_de: Partial<Record<TermKey, string>> = {
@@ -1692,7 +1692,7 @@ const i18n_de: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "Die Modellroute unterstützt diese Anfrage nicht.",
   "submission.capacity_reached": "{term.appName} ist derzeit ausgelastet. Bitte versuchen Sie es in Kürze erneut.",
   "submission.staged_dataset_not_found": "staged_dataset_id '{staged_dataset_id}' für diesen Benutzer nicht gefunden — laden Sie den Datensatz erneut hoch und versuchen Sie es noch einmal.",
-  "submission.validation_failed": "Die Validierung der Nutzlast ist fehlgeschlagen. Überprüfen Sie den Optimierer, das Modul und die Spaltenzuordnung.",
+  "submission.validation_failed": "Die Einrichtungsprüfung ist fehlgeschlagen. Prüfen Sie die Einstellungen des Laufs und versuchen Sie es erneut.",
   "submission.vision_required": "Der Datensatz enthält Bildspalten ({fields}), aber das ausgewählte Modell ('{model}') unterstützt keine Bildeingaben. Wählen Sie ein bildfähiges Modell.",
   "submit.no_models_available": "Keine Modelle im Katalog verfügbar — konfigurieren Sie zuerst einen Anbieter-API-Schlüssel.",
   "submit.preflight.budget_exhausted": "Im Gesamtbudget ist kein Betrag mehr übrig.",
@@ -1761,7 +1761,7 @@ const i18n_de: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "split_fractions-Werte müssen Zahlen sein: {error}",
   "wizard.split_fractions_not_object": "split_fractions muss ein Objekt mit den Schlüsseln train/val/test sein.",
   "wizard.split_fractions_sum": "split_fractions müssen sich zu 1.0 summieren, ergab {total}",
-  "workflow.validation_failed": "Workflow-Validierung fehlgeschlagen: {error}",
+  "workflow.validation_failed": "Die Einrichtungsprüfung ist fehlgeschlagen: {error}",
 };
 
 export const TERMS_EN: Partial<Record<TermKey, string>> = {
@@ -2277,7 +2277,7 @@ export const I18N_MESSAGES_EN: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "This model route does not support the request.",
   "submission.capacity_reached": "{term.appName} is at capacity right now. Please try again shortly.",
   "submission.staged_dataset_not_found": "staged_dataset_id '{staged_dataset_id}' not found for this user — re-upload the dataset and retry.",
-  "submission.validation_failed": "Payload validation failed. Check the optimizer, module, and column mapping.",
+  "submission.validation_failed": "The setup check failed. Check the run settings, then try again.",
   "submission.vision_required": "Dataset contains image columns ({fields}) but the selected model ('{model}') does not support image inputs. Pick a vision-capable model.",
   "submit.no_models_available": "No models available in the catalog — configure a provider API key first.",
   "submit.preflight.budget_exhausted": "The total budget has no remaining allowance.",
@@ -2346,7 +2346,7 @@ export const I18N_MESSAGES_EN: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "split_fractions values must be numbers: {error}",
   "wizard.split_fractions_not_object": "split_fractions must be an object with train/val/test keys.",
   "wizard.split_fractions_sum": "split_fractions must sum to 1.0, got {total}",
-  "workflow.validation_failed": "Workflow validation failed: {error}",
+  "workflow.validation_failed": "The setup check failed: {error}",
 };
 
 const terms_en_GB: Partial<Record<TermKey, string>> = {
@@ -2395,7 +2395,7 @@ const i18n_en_GB: Partial<Record<I18nMessageKey, string>> = {
   "optimization.retry_no_payload": "Source optimisation has no saved payload to retry.",
   "optimization.retry_wrong_status": "Only optimisations in the 'failed' or 'cancelled' states can be retried — this one is in '{status}'. Clone it instead.",
   "quota.reached": "You've reached your limit of {quota, plural, one {1 optimisation} other {# optimisations}}. Delete old optimisations to create new ones.",
-  "submission.validation_failed": "Payload validation failed. Check the optimiser, module, and column mapping.",
+  "submission.validation_failed": "The setup check failed. Check the run settings, then try again.",
   "submit.no_models_available": "No models available in the catalogue — configure a provider API key first.",
   "wizard.module_unknown": "'{name}' is not a recognised DSPy module. Use the aliases 'predict' or 'cot', or a fully qualified dotted path like 'dspy.Predict'.",
   "wizard.optimizer_unknown": "'{name}' is not a recognised optimiser. Call get_registry_snapshot for registered names, or use the alias 'gepa' or a fully qualified dotted path like 'dspy.teleprompt.GEPA'.",
@@ -2923,7 +2923,7 @@ const i18n_es: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "La ruta del modelo no admite esta solicitud.",
   "submission.capacity_reached": "{term.appName} ha alcanzado su capacidad máxima en este momento. Inténtalo de nuevo en unos instantes.",
   "submission.staged_dataset_not_found": "No se encontró staged_dataset_id '{staged_dataset_id}' para este usuario; vuelve a subir el conjunto de datos e inténtalo de nuevo.",
-  "submission.validation_failed": "La validación de la carga útil falló. Comprueba el optimizador, el módulo y la asignación de columnas.",
+  "submission.validation_failed": "La comprobación de la configuración falló. Revisa los ajustes de la ejecución e inténtalo de nuevo.",
   "submission.vision_required": "El conjunto de datos contiene columnas de imagen ({fields}), pero el modelo seleccionado ('{model}') no admite entradas de imagen. Elige un modelo compatible con visión.",
   "submit.no_models_available": "No hay modelos disponibles en el catálogo; configura primero la clave de API de un proveedor.",
   "submit.preflight.budget_exhausted": "Al presupuesto total no le queda saldo.",
@@ -2992,7 +2992,7 @@ const i18n_es: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "Los valores de split_fractions deben ser números: {error}",
   "wizard.split_fractions_not_object": "split_fractions debe ser un objeto con claves train/val/test.",
   "wizard.split_fractions_sum": "split_fractions debe sumar 1.0, pero se obtuvo {total}",
-  "workflow.validation_failed": "La validación del flujo de trabajo falló: {error}",
+  "workflow.validation_failed": "La comprobación de la configuración falló: {error}",
 };
 
 const terms_fa: Partial<Record<TermKey, string>> = {
@@ -3508,7 +3508,7 @@ const i18n_fa: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "مسیر مدل از این درخواست پشتیبانی نمی‌کند.",
   "submission.capacity_reached": "ظرفیت {term.appName} در حال حاضر تکمیل است. لطفاً کمی بعد دوباره تلاش کنید.",
   "submission.staged_dataset_not_found": "staged_dataset_id '{staged_dataset_id}' برای این کاربر یافت نشد — مجموعه‌داده را دوباره بارگذاری کرده و تلاش کنید.",
-  "submission.validation_failed": "اعتبارسنجی داده‌های ارسالی ناموفق بود. بهینه‌ساز، ماژول و نگاشت ستون را بررسی کنید.",
+  "submission.validation_failed": "بررسی راه‌اندازی ناموفق بود. تنظیمات اجرا را بررسی کنید و دوباره امتحان کنید.",
   "submission.vision_required": "مجموعه‌داده شامل ستون‌های تصویر است ({fields}) اما مدل انتخاب‌شده ('{model}') از ورودی‌های تصویری پشتیبانی نمی‌کند. یک مدل دارای قابلیت بینایی انتخاب کنید.",
   "submit.no_models_available": "هیچ مدلی در فهرست در دسترس نیست — ابتدا یک کلید API ارائه‌دهنده را پیکربندی کنید.",
   "submit.preflight.budget_exhausted": "از بودجهٔ کل چیزی باقی نمانده است.",
@@ -3577,7 +3577,7 @@ const i18n_fa: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "مقادیر split_fractions باید عدد باشند: {error}",
   "wizard.split_fractions_not_object": "split_fractions باید شیئی با کلیدهای train/val/test باشد.",
   "wizard.split_fractions_sum": "split_fractions باید جمعاً برابر 1.0 شود، {total} دریافت شد.",
-  "workflow.validation_failed": "اعتبارسنجی گردش کار ناموفق بود: {error}",
+  "workflow.validation_failed": "بررسی راه‌اندازی ناموفق بود: {error}",
 };
 
 const terms_fr: Partial<Record<TermKey, string>> = {
@@ -4093,7 +4093,7 @@ const i18n_fr: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "Cette route de modèle ne prend pas en charge la requête.",
   "submission.capacity_reached": "{term.appName} a atteint sa capacité maximale pour le moment. Veuillez réessayer sous peu.",
   "submission.staged_dataset_not_found": "staged_dataset_id '{staged_dataset_id}' introuvable pour cet utilisateur — téléversez à nouveau le jeu de données et réessayez.",
-  "submission.validation_failed": "Échec de la validation de la charge utile. Vérifiez l'optimiseur, le module et le mappage de colonnes.",
+  "submission.validation_failed": "La vérification de la configuration a échoué. Vérifiez les paramètres de l'exécution, puis réessayez.",
   "submission.vision_required": "Le jeu de données contient des colonnes d'images ({fields}) mais le modèle sélectionné ('{model}') ne prend pas en charge les entrées d'images. Choisissez un modèle compatible avec la vision.",
   "submit.no_models_available": "Aucun modèle disponible dans le catalogue — configurez d'abord une clé API de fournisseur.",
   "submit.preflight.budget_exhausted": "Le budget total n’a plus de solde disponible.",
@@ -4162,7 +4162,7 @@ const i18n_fr: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "Les valeurs de split_fractions doivent être des nombres : {error}",
   "wizard.split_fractions_not_object": "split_fractions doit être un objet avec les clés train/val/test.",
   "wizard.split_fractions_sum": "split_fractions doit totaliser 1.0, obtenu {total}",
-  "workflow.validation_failed": "La validation du flux de travail a échoué : {error}",
+  "workflow.validation_failed": "La vérification de la configuration a échoué : {error}",
 };
 
 const terms_fr_CA: Partial<Record<TermKey, string>> = {
@@ -4698,7 +4698,7 @@ const i18n_hi: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "मॉडल मार्ग इस अनुरोध का समर्थन नहीं करता।",
   "submission.capacity_reached": "{term.appName} की क्षमता अभी पूरी हो चुकी है। कृपया थोड़ी देर में पुनः प्रयास करें।",
   "submission.staged_dataset_not_found": "इस उपयोगकर्ता के लिए staged_dataset_id '{staged_dataset_id}' नहीं मिला — डेटासेट फिर से अपलोड करें और पुनः प्रयास करें।",
-  "submission.validation_failed": "पेलोड मान्यकरण विफल हुआ। ऑप्टिमाइज़र, मॉड्यूल और कॉलम मैपिंग जाँचें।",
+  "submission.validation_failed": "सेटअप जाँच विफल रही। रन की सेटिंग जाँचें, फिर दोबारा कोशिश करें।",
   "submission.vision_required": "डेटासेट में इमेज कॉलम ({fields}) शामिल हैं लेकिन चयनित मॉडल ('{model}') इमेज इनपुट का समर्थन नहीं करता। एक विज़न-सक्षम मॉडल चुनें।",
   "submit.no_models_available": "कैटलॉग में कोई मॉडल उपलब्ध नहीं है — पहले एक प्रदाता API कुंजी कॉन्फ़िगर करें।",
   "submit.preflight.budget_exhausted": "कुल बजट में कोई राशि शेष नहीं है।",
@@ -4767,7 +4767,7 @@ const i18n_hi: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "split_fractions मान संख्याएँ होनी चाहिए: {error}",
   "wizard.split_fractions_not_object": "split_fractions एक ऑब्जेक्ट होना चाहिए जिसमें train/val/test कुंजियाँ हों।",
   "wizard.split_fractions_sum": "split_fractions का योग 1.0 होना चाहिए, मिला {total}",
-  "workflow.validation_failed": "वर्कफ़्लो सत्यापन विफल रहा: {error}",
+  "workflow.validation_failed": "सेटअप जाँच विफल रही: {error}",
 };
 
 const terms_it: Partial<Record<TermKey, string>> = {
@@ -5283,7 +5283,7 @@ const i18n_it: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "Il percorso del modello non supporta questa richiesta.",
   "submission.capacity_reached": "{term.appName} ha raggiunto la capacità massima in questo momento. Riprova a breve.",
   "submission.staged_dataset_not_found": "staged_dataset_id '{staged_dataset_id}' non trovato per questo utente: ricarica il dataset e riprova.",
-  "submission.validation_failed": "Convalida del payload non riuscita. Controlla l'ottimizzatore, il modulo e la mappatura delle colonne.",
+  "submission.validation_failed": "Il controllo della configurazione non è riuscito. Controlla le impostazioni dell'esecuzione e riprova.",
   "submission.vision_required": "Il dataset contiene colonne di immagini ({fields}) ma il modello selezionato ('{model}') non supporta gli input di immagini. Scegli un modello con capacità di visione.",
   "submit.no_models_available": "Nessun modello disponibile nel catalogo: configura prima una chiave API di un provider.",
   "submit.preflight.budget_exhausted": "Il budget totale non ha più disponibilità.",
@@ -5352,7 +5352,7 @@ const i18n_it: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "I valori di split_fractions devono essere numeri: {error}",
   "wizard.split_fractions_not_object": "split_fractions deve essere un oggetto con chiavi train/val/test.",
   "wizard.split_fractions_sum": "split_fractions deve sommare a 1.0, ottenuto {total}",
-  "workflow.validation_failed": "Convalida del flusso di lavoro non riuscita: {error}",
+  "workflow.validation_failed": "Il controllo della configurazione non è riuscito: {error}",
 };
 
 const terms_ja: Partial<Record<TermKey, string>> = {
@@ -5868,7 +5868,7 @@ const i18n_ja: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "このモデルルートはリクエストに対応していません。",
   "submission.capacity_reached": "{term.appName} は現在容量の上限に達しています。しばらくしてからもう一度お試しください。",
   "submission.staged_dataset_not_found": "このユーザーの staged_dataset_id '{staged_dataset_id}' が見つかりません。データセットを再アップロードして再試行してください。",
-  "submission.validation_failed": "ペイロードの検証に失敗しました。オプティマイザ、モジュール、および列マッピングを確認してください。",
+  "submission.validation_failed": "セットアップの確認に失敗しました。実行の設定を確認して、もう一度お試しください。",
   "submission.vision_required": "データセットに画像列（{fields}）が含まれていますが、選択されたモデル（'{model}'）は画像入力に対応していません。ビジョン対応のモデルを選択してください。",
   "submit.no_models_available": "カタログに利用可能なモデルがありません。先にプロバイダーのAPIキーを設定してください。",
   "submit.preflight.budget_exhausted": "総予算に残りの枠がありません。",
@@ -5937,7 +5937,7 @@ const i18n_ja: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "split_fractions の値は数値である必要があります: {error}",
   "wizard.split_fractions_not_object": "split_fractions は train／val／test のキーを持つオブジェクトである必要があります。",
   "wizard.split_fractions_sum": "split_fractions の合計は 1.0 である必要がありますが、{total} でした。",
-  "workflow.validation_failed": "ワークフローの検証に失敗しました: {error}",
+  "workflow.validation_failed": "セットアップの確認に失敗しました: {error}",
 };
 
 const terms_ko: Partial<Record<TermKey, string>> = {
@@ -6453,7 +6453,7 @@ const i18n_ko: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "이 모델 경로는 요청을 지원하지 않습니다.",
   "submission.capacity_reached": "현재 {term.appName} 용량이 가득 찼습니다. 잠시 후 다시 시도해 주세요.",
   "submission.staged_dataset_not_found": "이 사용자에 대해 staged_dataset_id '{staged_dataset_id}'를 찾을 수 없습니다. 데이터셋을 다시 업로드하고 재시도하세요.",
-  "submission.validation_failed": "페이로드 검증에 실패했습니다. 옵티마이저, 모듈, 열 매핑을 확인하세요.",
+  "submission.validation_failed": "설정 확인에 실패했습니다. 실행 설정을 확인한 후 다시 시도하세요.",
   "submission.vision_required": "데이터셋에 이미지 열({fields})이 포함되어 있지만 선택한 모델('{model}')이 이미지 입력을 지원하지 않습니다. 비전 지원 모델을 선택하세요.",
   "submit.no_models_available": "카탈로그에 사용 가능한 모델이 없습니다. 먼저 공급자 API 키를 구성하세요.",
   "submit.preflight.budget_exhausted": "전체 예산에 남은 한도가 없습니다.",
@@ -6522,7 +6522,7 @@ const i18n_ko: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "split_fractions 값은 숫자여야 합니다: {error}",
   "wizard.split_fractions_not_object": "split_fractions는 train/val/test 키를 가진 객체여야 합니다.",
   "wizard.split_fractions_sum": "split_fractions의 합은 1.0이어야 하는데 {total}입니다.",
-  "workflow.validation_failed": "워크플로 검증에 실패했습니다: {error}",
+  "workflow.validation_failed": "설정 확인에 실패했습니다: {error}",
 };
 
 const terms_pt: Partial<Record<TermKey, string>> = {
@@ -7038,7 +7038,7 @@ const i18n_pt: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "A rota do modelo não oferece suporte a esta solicitação.",
   "submission.capacity_reached": "A {term.appName} atingiu a capacidade máxima de momento. Tente novamente em breve.",
   "submission.staged_dataset_not_found": "staged_dataset_id '{staged_dataset_id}' não encontrado para este utilizador — volte a carregar o conjunto de dados e tente novamente.",
-  "submission.validation_failed": "A validação do payload falhou. Verifique o otimizador, o módulo e o mapeamento de colunas.",
+  "submission.validation_failed": "A verificação da configuração falhou. Verifique as configurações da execução e tente novamente.",
   "submission.vision_required": "O conjunto de dados contém colunas de imagem ({fields}), mas o modelo selecionado ('{model}') não suporta entradas de imagem. Escolha um modelo com capacidade de visão.",
   "submit.no_models_available": "Nenhum modelo disponível no catálogo — configure primeiro uma chave de API de fornecedor.",
   "submit.preflight.budget_exhausted": "O orçamento total não tem saldo restante.",
@@ -7107,7 +7107,7 @@ const i18n_pt: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "Os valores de split_fractions devem ser números: {error}",
   "wizard.split_fractions_not_object": "split_fractions deve ser um objeto com as chaves train/val/test.",
   "wizard.split_fractions_sum": "split_fractions deve somar 1.0, obteve-se {total}",
-  "workflow.validation_failed": "Falha na validação do fluxo de trabalho: {error}",
+  "workflow.validation_failed": "A verificação da configuração falhou: {error}",
 };
 
 const terms_pt_BR: Partial<Record<TermKey, string>> = {
@@ -7658,7 +7658,7 @@ const i18n_ru: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "Этот маршрут модели не поддерживает запрос.",
   "submission.capacity_reached": "Сервис {term.appName} сейчас перегружен. Пожалуйста, повторите попытку чуть позже.",
   "submission.staged_dataset_not_found": "staged_dataset_id '{staged_dataset_id}' не найден для этого пользователя — загрузите набор данных заново и повторите попытку.",
-  "submission.validation_failed": "Проверка данных не пройдена. Проверьте оптимизатор, модуль и сопоставление столбцов.",
+  "submission.validation_failed": "Проверка настройки не пройдена. Проверьте параметры запуска и повторите попытку.",
   "submission.vision_required": "Набор данных содержит столбцы с изображениями ({fields}), но выбранная модель ('{model}') не поддерживает ввод изображений. Выберите модель с поддержкой обработки изображений.",
   "submit.no_models_available": "В каталоге нет доступных моделей — сначала настройте API-ключ провайдера.",
   "submit.preflight.budget_exhausted": "В общем бюджете не осталось средств.",
@@ -7727,7 +7727,7 @@ const i18n_ru: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "Значения split_fractions должны быть числами: {error}",
   "wizard.split_fractions_not_object": "split_fractions должен быть объектом с ключами train/val/test.",
   "wizard.split_fractions_sum": "Сумма split_fractions должна быть равна 1.0, получено {total}",
-  "workflow.validation_failed": "Проверка рабочего процесса не пройдена: {error}",
+  "workflow.validation_failed": "Проверка настройки не пройдена: {error}",
 };
 
 const terms_tr: Partial<Record<TermKey, string>> = {
@@ -8243,7 +8243,7 @@ const i18n_tr: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "Bu model yolu isteği desteklemiyor.",
   "submission.capacity_reached": "{term.appName} şu anda tam kapasiteye ulaştı. Lütfen kısa bir süre sonra tekrar deneyin.",
   "submission.staged_dataset_not_found": "staged_dataset_id '{staged_dataset_id}' bu kullanıcı için bulunamadı — veri kümesini yeniden yükleyin ve tekrar deneyin.",
-  "submission.validation_failed": "Yük doğrulaması başarısız oldu. Optimize edici, modül ve sütun eşlemesini kontrol edin.",
+  "submission.validation_failed": "Kurulum denetimi başarısız oldu. Çalıştırma ayarlarını kontrol edip tekrar deneyin.",
   "submission.vision_required": "Veri kümesi görüntü sütunları içeriyor ({fields}) ancak seçilen model ('{model}') görüntü girdilerini desteklemiyor. Görüntü destekli bir model seçin.",
   "submit.no_models_available": "Katalogda kullanılabilir model yok — önce bir sağlayıcı API anahtarı yapılandırın.",
   "submit.preflight.budget_exhausted": "Toplam bütçede kalan tutar yok.",
@@ -8312,7 +8312,7 @@ const i18n_tr: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "split_fractions değerleri sayı olmalıdır: {error}",
   "wizard.split_fractions_not_object": "split_fractions, train/val/test anahtarları olan bir nesne olmalıdır.",
   "wizard.split_fractions_sum": "split_fractions toplamı 1.0 olmalıdır, {total} alındı.",
-  "workflow.validation_failed": "İş akışı doğrulaması başarısız oldu: {error}",
+  "workflow.validation_failed": "Kurulum denetimi başarısız oldu: {error}",
 };
 
 const terms_uk: Partial<Record<TermKey, string>> = {
@@ -8828,7 +8828,7 @@ const i18n_uk: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "Цей маршрут моделі не підтримує запит.",
   "submission.capacity_reached": "{term.appName} наразі перевантажено. Будь ласка, спробуйте знову незабаром.",
   "submission.staged_dataset_not_found": "staged_dataset_id '{staged_dataset_id}' не знайдено для цього користувача — повторно завантажте набір даних і спробуйте ще раз.",
-  "submission.validation_failed": "Перевірку даних не пройдено. Перевірте оптимізатор, модуль і зіставлення стовпців.",
+  "submission.validation_failed": "Перевірку налаштування не пройдено. Перевірте параметри запуску та спробуйте ще раз.",
   "submission.vision_required": "Набір даних містить стовпці із зображеннями ({fields}), але вибрана модель ('{model}') не підтримує вхідні зображення. Виберіть модель із підтримкою зору.",
   "submit.no_models_available": "У каталозі немає доступних моделей — спочатку налаштуйте ключ API постачальника.",
   "submit.preflight.budget_exhausted": "У загальному бюджеті не залишилося коштів.",
@@ -8897,7 +8897,7 @@ const i18n_uk: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "Значення split_fractions мають бути числами: {error}",
   "wizard.split_fractions_not_object": "split_fractions має бути об'єктом із ключами train/val/test.",
   "wizard.split_fractions_sum": "split_fractions мають у сумі давати 1.0, отримано {total}",
-  "workflow.validation_failed": "Перевірка робочого процесу не пройдена: {error}",
+  "workflow.validation_failed": "Перевірку налаштування не пройдено: {error}",
 };
 
 const terms_yue: Partial<Record<TermKey, string>> = {
@@ -9413,7 +9413,7 @@ const i18n_yue: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "呢條模型路由唔支援呢個請求。",
   "submission.capacity_reached": "{term.appName} 目前處理能力已滿載。請稍後再試。",
   "submission.staged_dataset_not_found": "搵唔到此用戶嘅 staged_dataset_id '{staged_dataset_id}' — 請重新上傳資料集後再試。",
-  "submission.validation_failed": "Payload 驗證失敗。請檢查 optimizer、module 同欄位對應（column mapping）。",
+  "submission.validation_failed": "設定檢查失敗。請檢查執行設定，然後再試一次。",
   "submission.vision_required": "資料集包含圖片欄位（{fields}），但所選嘅模型（'{model}'）唔支援圖片輸入。請選擇支援視覺（vision）嘅模型。",
   "submit.no_models_available": "目錄中冇可用嘅模型 — 請先設定 provider API key。",
   "submit.preflight.budget_exhausted": "總預算冇剩餘額度。",
@@ -9482,7 +9482,7 @@ const i18n_yue: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "split_fractions 嘅數值必須係數字：{error}",
   "wizard.split_fractions_not_object": "split_fractions 必須係包含 train/val/test 鍵值（keys）嘅物件。",
   "wizard.split_fractions_sum": "split_fractions 嘅總和必須為 1.0，目前為 {total}",
-  "workflow.validation_failed": "工作流程驗證失敗：{error}",
+  "workflow.validation_failed": "設定檢查失敗：{error}",
 };
 
 const terms_zh_Hans: Partial<Record<TermKey, string>> = {
@@ -9998,7 +9998,7 @@ const i18n_zh_Hans: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "此模型路由不支持该请求。",
   "submission.capacity_reached": "{term.appName} 当前负载已满。请稍后重试。",
   "submission.staged_dataset_not_found": "未找到该用户的 staged_dataset_id '{staged_dataset_id}'——请重新上传数据集后重试。",
-  "submission.validation_failed": "载荷校验失败。请检查优化器、模块和列映射。",
+  "submission.validation_failed": "设置检查失败。请检查运行设置，然后重试。",
   "submission.vision_required": "数据集包含图像列（{fields}），但所选模型（'{model}'）不支持图像输入。请选择一个支持视觉的模型。",
   "submit.no_models_available": "模型目录中没有可用的模型——请先配置提供方的 API 密钥。",
   "submit.preflight.budget_exhausted": "总预算没有剩余额度。",
@@ -10067,7 +10067,7 @@ const i18n_zh_Hans: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "split_fractions 的取值必须是数字：{error}",
   "wizard.split_fractions_not_object": "split_fractions 必须是一个包含 train/val/test 键的对象。",
   "wizard.split_fractions_sum": "split_fractions 之和必须为 1.0，实际得到 {total}。",
-  "workflow.validation_failed": "工作流验证失败：{error}",
+  "workflow.validation_failed": "设置检查失败：{error}",
 };
 
 export const TERMS_BY_LOCALE: Record<string, Record<string, string>> = {
