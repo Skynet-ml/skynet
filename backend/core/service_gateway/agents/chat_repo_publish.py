@@ -136,7 +136,7 @@ _CI_FILES = (
         for name in (
             ".travis", ".drone", "appveyor", ".appveyor", "bitbucket-pipelines", ".cirrus", ".woodpecker",
             "*.gitlab-ci", "buildspec*", "cloudbuild*", "codemagic", "bitrise", "wercker", ".buildkite", "buildkite*",
-            ".pre-commit-config", ".azure-pipelines*", "azure-pipelines*", ".vela", ".build", ".bitrise",
+            ".pre-commit-config", ".azure-pipelines*", ".vela", ".build", ".bitrise",
         )
         for end in ("yml", "yaml")
     ),
@@ -146,8 +146,14 @@ _CI_FILES = (
         for end in ("yml", "yaml", "toml", "json", "jsonc")
     ),
     "cloudbuild*.json", "buildkite*.json", ".buildkite*.json",
-    "jenkinsfile.*", "jenkinsfile*.groovy", "*.jenkinsfile",
+    "jenkinsfile.*", "*.jenkinsfile",
     ".vela.star", ".vela.py", ".cirrus.star", ".drone.star", ".drone.jsonnet", "prek.toml", ".huskyrc*",
+)  # fmt: skip
+# People give these files many endings, such as Jenkinsfile-v1.2, so a name that starts like one counts,
+# except when it is ordinary code or a document, such as JenkinsfileParserTest.java.
+_CI_STARTS = ("jenkinsfile", "azure-pipelines")
+_ORDINARY_ENDS = (
+    ".java", ".kt", ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rb", ".cs", ".rs", ".md", ".rst",
 )  # fmt: skip
 
 
@@ -970,8 +976,7 @@ def _is_ci_file(path: str) -> bool:
         parts[0] in _CI_FOLDERS
         or not _HOOK_FOLDERS.isdisjoint(parts)
         or any(fnmatchcase(parts[-1], name) for name in _CI_FILES)
-        # A name such as Jenkinsfile-release is common, but JenkinsfileParserTest.java is an ordinary file.
-        or (parts[-1].startswith("jenkinsfile") and "." not in parts[-1])
+        or (parts[-1].startswith(_CI_STARTS) and not parts[-1].endswith(_ORDINARY_ENDS))
         # Buildkite reads this folder too, and its name alone is an ordinary one.
         or (parts[-2:-1] == ["buildkite"] and fnmatchcase(parts[-1], "pipeline.*"))
     )
