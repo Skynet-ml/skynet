@@ -127,7 +127,9 @@ def test_the_whole_setup_is_the_default(home: Path) -> None:
     """
     claude = _options("claude-code", home)
     assert not {"--disable-slash-commands", "--strict-mcp-config"} & set(claude.args)
-    assert not {"claudeMdExcludes", "disableAllHooks", "deniedMcpServers"} & set(json.loads(claude.args[-1]))
+    assert not {"claudeMdExcludes", "disableAllHooks", "deniedMcpServers", "disableClaudeAiConnectors"} & set(
+        json.loads(claude.args[-1])
+    )
     assert claude.env == {}
     assert not any("features" in arg or "mcp_servers" in arg for arg in _options("codex-cli", home).args)
     assert not [arg for arg in _options("pi", home).args if arg.startswith("--no-")]
@@ -149,6 +151,19 @@ def test_each_part_that_is_off_has_its_switch(home: Path) -> None:
     assert {"features.hooks=false", "skills.include_instructions=false"} <= set(codex)
     pi = _options("pi", home, _ALL_OFF).args
     assert {"--no-context-files", "--no-skills", "--no-extensions", "--no-mcp"} <= set(pi)
+
+
+@pytest.mark.parametrize(("setup", "tools"), [(CliSetup(mcp_servers=False), True), (CliSetup(), False)])
+def test_no_mcp_servers_also_means_no_account_connectors(home: Path, setup: CliSetup, tools: bool) -> None:
+    """Claude Code gets the connectors of the claude.ai account from the network, not from its MCP files.
+
+    Args:
+        home: The home folder.
+        setup: The run's setup.
+        tools: Whether the turn may use tools.
+    """
+    chosen = json.loads(_options("claude-code", home, setup, tools=tools).args[-1])
+    assert chosen["disableClaudeAiConnectors"] is True
 
 
 def test_mcp_servers_can_be_left_out_one_by_one(home: Path) -> None:

@@ -728,6 +728,8 @@ async def _run(request: _Request, root: Path, outcome: _Outcome) -> str:
     # The check before the run can be old or missing, and a CLI ignores a switch that it does not have.
     if parts := run_clis.unsupported_parts(cli, request.setup):
         raise _TurnError(f"{factory.label} cannot turn off {' and '.join(parts)} for one run.")
+    if limit := run_clis.cloud_login_problem(cli):
+        raise _TurnError(limit)
     # With no sign-in agy opens a login that waits for a user.
     if cli == "antigravity" and not await asyncio.to_thread(chat_sign_in, cli):
         raise _TurnError("Antigravity is signed out. Sign in to it in Skynet's settings.")
@@ -962,7 +964,10 @@ def run_turn(
         try:
             root = Path(tempfile.mkdtemp(prefix="skynet-run-turn-")).resolve()
             try:
-                replies.append(asyncio.run(_supervise(request, root, timeout, stops)))
+                with cli_reaper.hold(request.discard):
+                    for parent in {folder.parent for folder in request.discard}:
+                        cli_reaper.clear_old(parent)
+                    replies.append(asyncio.run(_supervise(request, root, timeout, stops)))
             finally:
                 shutil.rmtree(root, ignore_errors=True)
         except Exception as exc:
