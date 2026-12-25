@@ -89,6 +89,7 @@ from ...service_gateway.agents.folder_workspace import close_workspace
 from ...service_gateway.optimization.blackbox.loop_tools import HARNESS_STEP_ENGINES
 from ...service_gateway.optimization.blackbox.service import engine_catalog, validate_blackbox_payload
 from ...service_gateway.optimization.blackbox.upstream import AUTO_ENGINES
+from ...storage.artifacts import make_storable
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
 from ...storage.models import AgentConversationModel, JobModel
 from ...storage.preflights import PreflightStore, setup_seed
@@ -1045,7 +1046,8 @@ def submit_repo_payload(
         optimization_type=cast(OptimizationType, OPTIMIZATION_TYPE_BLACKBOX),
         status=OptimizationStatus.pending,
         created_at=datetime.now(UTC),
-        name=payload.name,
+        # The answer is UTF-8, which has no half character.
+        name=make_storable(payload.name),
         username=payload.username,
         module_name=BLACKBOX_MODULE_NAME,
         optimizer_name=optimizer_name,

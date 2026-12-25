@@ -212,7 +212,8 @@ def test_embed_finished_job_writes_summary_row(monkeypatch) -> None:
     with (
         patch.object(pipeline.settings, "embeddings_enabled", True),
         patch.object(pipeline, "get_embedder", return_value=embedder),
-        patch.object(pipeline, "summarize_task", return_value="A short task summary."),
+        # PostgreSQL refuses a NUL and half a character in the model's text.
+        patch.object(pipeline, "summarize_task", return_value="A short\x00 task summary \ud83d."),
         patch.object(pipeline, "Session", return_value=session),
     ):
         assert pipeline.embed_finished_job("job-1", job_store=store) is True
@@ -226,7 +227,7 @@ def test_embed_finished_job_writes_summary_row(monkeypatch) -> None:
     assert row.optimizer_name == "MIPROv2"
     assert row.winning_model == "openai/gpt-4o-mini"
     assert row.optimization_type == "run"
-    assert row.summary_text == "A short task summary."
+    assert row.summary_text == "A short task summary ?."
     session.commit.assert_called_once()
 
 
