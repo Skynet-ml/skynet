@@ -5634,5 +5634,13 @@
   "agent.follow_up.stopped.shared": "跟进已停止：其他人可以或以前可以编辑此对话。",
   "agent.follow_up.stopped.workspace": "跟进已停止：此对话现在使用其他仓库或分支。",
   "agent.follow_up.stopped.disconnected": "跟进已停止：Skynet 无法访问该拉取请求或其检查。请检查 GitHub 连接。",
-  "agent.follow_up.stopped.failed": "跟进已停止：智能体无法开始本轮。"
+  "agent.follow_up.stopped.failed": "跟进已停止：智能体无法开始本轮。",
+  "notifications.item.finished_traffic": "因沙箱网络流量而停止",
+  "optimization.traffic_stop.title": "运行已停止",
+  "optimization.traffic_stop.used": "沙箱已停止：它用完了为其预留的 2 GB 网络流量。",
+  "optimization.traffic_stop.unmeasured": "沙箱已停止：Skynet 无法测量它的网络流量。",
+  "optimization.traffic_stop.no_result": "停止前没有候选版本完成评估。输入和日志已保留。",
+  "optimization.traffic_stop.final_not_run": "停止前未完成最终测试。",
+  "agent.workspace.environment.network_restart_hint": "如果移除访问权限，已打开的沙箱会重新启动，其中运行的程序会停止。",
+  "agent.start_steps.traffic_unknown": "沙箱已停止：Skynet 无法测量它的网络流量。发送消息即可从已保存的文件继续。"
 }

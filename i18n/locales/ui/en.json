@@ -5634,5 +5634,13 @@
   "agent.follow_up.stopped.disconnected": "Follow-up stopped: Skynet has no access to the pull request or its checks. Check the GitHub connection.",
   "agent.follow_up.stopped.failed": "Follow-up stopped: the agent could not start its turn.",
   "connectors.mcp.add": "Add a server",
-  "connectors.local_mcp.move": "Move {name} to your account"
+  "connectors.local_mcp.move": "Move {name} to your account",
+  "notifications.item.finished_traffic": "Stopped because of sandbox network traffic",
+  "optimization.traffic_stop.title": "Optimization stopped",
+  "optimization.traffic_stop.used": "The sandbox stopped: it used the 2 GB of network traffic that was reserved for it.",
+  "optimization.traffic_stop.unmeasured": "The sandbox stopped: Skynet could not measure its network traffic.",
+  "optimization.traffic_stop.no_result": "No candidate finished evaluation before the stop. Your inputs and logs are preserved.",
+  "optimization.traffic_stop.final_not_run": "Final testing was not completed before the stop.",
+  "agent.workspace.environment.network_restart_hint": "If you remove access, open sandboxes restart and the programs that run in them stop.",
+  "agent.start_steps.traffic_unknown": "The sandbox stopped: Skynet could not measure its network traffic. Send a message to continue from the saved files."
 }

@@ -5634,5 +5634,13 @@
   "agent.follow_up.stopped.shared": "Monitoraggio interrotto: un'altra persona può modificare questa chat, o poteva farlo in passato.",
   "agent.follow_up.stopped.workspace": "Monitoraggio interrotto: questa chat ora usa un altro repository o un altro branch.",
   "agent.follow_up.stopped.disconnected": "Monitoraggio interrotto: Skynet non ha accesso alla pull request o ai suoi controlli. Verifica la connessione a GitHub.",
-  "agent.follow_up.stopped.failed": "Monitoraggio interrotto: l'agente non è riuscito ad avviare il turno."
+  "agent.follow_up.stopped.failed": "Monitoraggio interrotto: l'agente non è riuscito ad avviare il turno.",
+  "notifications.item.finished_traffic": "Interrotta per il traffico di rete della sandbox",
+  "optimization.traffic_stop.title": "Esecuzione arrestata",
+  "optimization.traffic_stop.used": "La sandbox si è fermata: ha usato i 2 GB di traffico di rete riservati.",
+  "optimization.traffic_stop.unmeasured": "La sandbox si è fermata: Skynet non è riuscito a misurare il suo traffico di rete.",
+  "optimization.traffic_stop.no_result": "Nessun candidato ha completato la valutazione prima dell’arresto. Gli input e i log sono conservati.",
+  "optimization.traffic_stop.final_not_run": "Il test finale non è stato completato prima dell’arresto.",
+  "agent.workspace.environment.network_restart_hint": "Se rimuovi un accesso, le sandbox aperte si riavviano e i programmi in esecuzione al loro interno si fermano.",
+  "agent.start_steps.traffic_unknown": "La sandbox si è fermata: Skynet non è riuscito a misurare il suo traffico di rete. Invia un messaggio per continuare dai file salvati."
 }

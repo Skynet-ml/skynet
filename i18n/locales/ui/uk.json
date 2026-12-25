@@ -5634,5 +5634,13 @@
   "agent.follow_up.stopped.shared": "Супровід зупинено: інша людина може або раніше могла редагувати цей чат.",
   "agent.follow_up.stopped.workspace": "Супровід зупинено: цей чат тепер використовує інший репозиторій або іншу гілку.",
   "agent.follow_up.stopped.disconnected": "Супровід зупинено: Skynet не має доступу до pull request або його перевірок. Перевірте підключення GitHub.",
-  "agent.follow_up.stopped.failed": "Супровід зупинено: агент не зміг почати хід."
+  "agent.follow_up.stopped.failed": "Супровід зупинено: агент не зміг почати хід.",
+  "notifications.item.finished_traffic": "Зупинено через мережевий трафік пісочниці",
+  "optimization.traffic_stop.title": "Запуск зупинено",
+  "optimization.traffic_stop.used": "Пісочницю зупинено: вона використала 2 ГБ мережевого трафіку, зарезервовані для неї.",
+  "optimization.traffic_stop.unmeasured": "Пісочницю зупинено: Skynet не вдалося виміряти її мережевий трафік.",
+  "optimization.traffic_stop.no_result": "Жодного кандидата не було повністю оцінено до зупинки. Ваші вхідні дані та журнали збережено.",
+  "optimization.traffic_stop.final_not_run": "Підсумкове тестування не завершено до зупинки.",
+  "agent.workspace.environment.network_restart_hint": "Якщо прибрати доступ, відкриті пісочниці перезапустяться, а програми, що в них працюють, зупиняться.",
+  "agent.start_steps.traffic_unknown": "Пісочницю зупинено: Skynet не вдалося виміряти її мережевий трафік. Надішліть повідомлення, щоб продовжити зі збережених файлів."
 }

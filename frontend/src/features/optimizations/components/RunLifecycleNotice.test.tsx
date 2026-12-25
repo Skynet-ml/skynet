@@ -134,3 +134,53 @@ void describe("RunLifecycleNotice on a hosted run", () => {
     assert.match(html, /<form\b/);
   });
 });
+
+void describe("RunLifecycleNotice after a sandbox traffic stop", () => {
+  const stops = [
+    ["sandbox_traffic", "used"],
+    ["sandbox_traffic_unmeasured", "unmeasured"],
+  ] as const;
+
+  void it("tells the true reason and gives no budget or funds advice", () => {
+    for (const [cause, reason] of stops) {
+      for (const uncapped of [false, true]) {
+        const html = renderNotice(
+          {
+            result_availability: "none",
+            execution_budget: budget({ uncapped }),
+            terminal_evidence: {
+              stop_cause: cause,
+              final_evaluation_reason: "budget_reached",
+              final_evaluation_completed: false,
+            },
+          },
+          { local: false },
+        );
+        assert.match(html, /optimization\.traffic_stop\.title/);
+        assert.match(html, new RegExp(`optimization\\.traffic_stop\\.${reason}`));
+        assert.match(html, /optimization\.traffic_stop\.no_result/);
+        assert.match(html, /optimization\.traffic_stop\.final_not_run/);
+        assert.doesNotMatch(html, /optimization\.(budget_|account_empty)/);
+        assert.doesNotMatch(html, /<form\b/);
+      }
+    }
+  });
+
+  void it("still says which version is saved", () => {
+    const html = renderNotice(
+      { execution_budget: budget(), terminal_evidence: { stop_cause: "sandbox_traffic" } },
+      { local: false },
+    );
+    assert.match(html, /optimization\.traffic_stop\.used/);
+    assert.match(html, /optimization\.budget_reached\.saved/);
+  });
+
+  void it("keeps the budget notice for a cause it does not know", () => {
+    const html = renderNotice(
+      { execution_budget: budget(), terminal_evidence: { stop_cause: "other" } },
+      { local: false },
+    );
+    assert.match(html, /optimization\.budget_reached\.title/);
+    assert.match(html, /<form\b/);
+  });
+});

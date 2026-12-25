@@ -385,6 +385,8 @@
     "wizard.split_fractions_not_object": "split_fractions 必须是一个包含 train/val/test 键的对象。",
     "wizard.split_fractions_sum": "split_fractions 之和必须为 1.0，实际得到 {total}。",
     "notifier.body.stuck": "在运行评估预算的最后 {percent}% 中没有改进。",
+    "notifier.body.traffic_used": "沙箱已停止：它用完了为其预留的 2 GB 网络流量。",
+    "notifier.body.traffic_unmeasured": "沙箱已停止：Skynet 无法测量它的网络流量。",
     "notifier.label.best": "最高分数",
     "notifier.label.spent": "已花费",
     "notifier.label.stage": "阶段",

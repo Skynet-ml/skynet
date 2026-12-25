@@ -333,6 +333,54 @@ class FakeProcess:
         self.released.set()
 
 
+def _route(interface: str, destination: str, mask: str, flags: str = "0001") -> str:
+    """Write one row of ``/proc/net/route``.
+
+    Args:
+        interface: The interface of the route.
+        destination: The network, in the kernel's byte order.
+        mask: Its mask, in the same order.
+        flags: The flags of the route.
+
+    Returns:
+        The row.
+    """
+    return f"{interface}\t{destination}\t00000000\t{flags}\t0\t0\t0\t{mask}\t0\t0\t0\n"
+
+
+def _counters(
+    received: int, sent: int = 0, *, interface: str = "eth0", route: str = "eth0", more_routes: str = ""
+) -> str:
+    """Write what the kernel shows for a box: its routes, then the counters of each interface.
+
+    Args:
+        received: The bytes that the outer interface received.
+        sent: The bytes that it sent.
+        interface: The name of the outer interface.
+        route: The interface of the default route.
+        more_routes: Other rows of the route table.
+
+    Returns:
+        The text of ``/proc/net/route`` and ``/proc/net/dev``.
+    """
+    return (
+        "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
+        f"{route}\t00000000\t0100000A\t0003\t0\t0\t0\t00000000\t0\t0\t0\n"
+        "docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n"
+        f"{more_routes}"
+        "Inter-|   Receive                                                |  Transmit\n"
+        " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls "
+        "carrier compressed\n"
+        "    lo: 9000000000 1 0 0 0 0 0 0 9000000000 1 0 0 0 0 0 0\n"
+        f"{interface:>6}:{received} 12 0 0 0 0 0 0 {sent} 10 0 0 0 0 0 0\n"
+        "docker0: 8000000000 1 0 0 0 0 0 0 8000000000 1 0 0 0 0 0 0\n"
+    )
+
+
+_FIRST_COUNTERS = _counters(0)
+_ETH1_COUNTERS = "  eth1:7000000000 1 0 0 0 0 0 0 1 1 0 0 0 0 0 0\n"
+
+
 class FakeSession:
     """Stand in for a Vercel runtime session; it never resumes after a stop."""
 
@@ -356,6 +404,9 @@ class FakeSession:
         self.tail_sudo: list[bool] = []
         self.scripts: list[str] = []
         self.script_answers: list[tuple[int, str]] = []
+        # What the kernel's traffic counters show at each read, or the failure of the read; the last one stays.
+        self.counters: list[str | Exception] = [_FIRST_COUNTERS]
+        self.counter_reads = 0
         self.launchers: list[list[str]] = []
         self.uploads: list[dict[str, Any]] = []
         self.stage_steps: list[tuple[str, bool]] = []
@@ -441,6 +492,13 @@ class FakeSession:
                 stage = re.search(r"\[ -d (\S+) \]", args[script]).group(1)
                 self.fs.files = {path: text for path, text in self.fs.files.items() if not path.startswith(stage)}
             return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if args[script] == f"export PATH={vercel.ROOT_PATH}; {vercel.COUNTER_SCRIPT}":
+            assert kwargs["sudo"], "the agent's user must not choose the program that reads the counters"
+            self.counter_reads += 1
+            counters = self.counters.pop(0) if len(self.counters) > 1 else self.counters[0]
+            if isinstance(counters, Exception):
+                raise counters
+            return SimpleNamespace(returncode=0 if counters else 1, stdout=counters, stderr="")
         if args[script] not in (vercel.TAIL_SCRIPT, f"export PATH={vercel.ROOT_PATH}; {vercel.TAIL_SCRIPT}"):
             self.scripts.append(args[script])
             code, stdout = self.script_answers.pop(0) if self.script_answers else (0, "")
@@ -4596,36 +4654,210 @@ async def test_a_box_keeps_the_transfer_that_vercel_reports(client: FakeClient, 
     await env.stop()
 
 
-async def test_a_running_box_reads_its_transfer_from_the_control_plane(
-    client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A failed read keeps the last count, and a stop without a final receipt ends with it."""
-    answers: list[Any] = [{"id": "session-1", "status": "running", "networkTransfer": {"ingress": 5, "egress": 6}}]
+async def _counting_box(client: FakeClient, log: list[str]) -> tuple[VercelEnvironment, FakeSession]:
+    """Start a chat box, whose traffic Skynet watches.
 
-    def read(_session_id: str) -> dict[str, Any]:
-        """Answer one read, or fail like an outage.
+    Args:
+        client: The fake client.
+        log: The shared call log.
 
-        Returns:
-            The session.
-
-        Raises:
-            ConnectionError: When no answer is left.
-        """
-        if not answers:
-            raise ConnectionError("down")
-        return answers.pop(0)
-
-    monkeypatch.setattr(vercel, "VercelSessionUsageClient", lambda *_: read)
-    monkeypatch.setattr(vercel.settings, "vercel_token", SecretStr("test"))
-    env = make_env(client, log, protected=False, options={"count_network": True})
+    Returns:
+        The box and its session.
+    """
+    env = make_env(client, log, protected=False, options={"count_network": True}, clock=FakeClock())
     await env.start()
-    await env.read_network_use()
-    await env.read_network_use()
-    assert env.network_use() == NetworkUse(11, final=False)
+    return env, client.boxes[env.name].current_session
 
+
+async def test_a_running_box_counts_its_traffic_from_the_kernel(client: FakeClient, log: list[str]) -> None:
+    """Vercel shows no traffic of a running box, so the outer interface tells it; other interfaces do not count."""
+    env, session = await _counting_box(client, log)
+    session.counters = [_counters(5, 6), _counters(50, 60)]
+    await env._capture(_receipt("running", None))
+    await env.read_network_use()
+    assert env.network_use() == NetworkUse(0, final=False, measured=11)
+    await env.read_network_use()
+    assert env.network_use() == NetworkUse(0, final=False, measured=110)
+
+    # Vercel gave no receipt, so the last count of the box is the best one.
     await env.stop()
 
-    assert env.network_use() == NetworkUse(11, final=True)
+    assert env.network_use() == NetworkUse(110, final=True, measured=110)
+
+
+async def test_the_count_after_the_stop_is_the_one_of_vercel(client: FakeClient, log: list[str]) -> None:
+    """The box's own counters only stop it; they never change what a receipt says."""
+    env, session = await _counting_box(client, log)
+    session.counters = [_counters(500, 600)]
+    await env.read_network_use()
+    await env._capture(_receipt("stopped", 70))
+    assert env.network_use() == NetworkUse(71, final=True, measured=1100)
+    await env.stop()
+    assert env.network_use().transferred == 71
+
+
+@pytest.mark.parametrize(
+    "counters",
+    [
+        _counters(9, 60),
+        _counters(50, 5),
+        _counters(50, 60, interface="eth1"),
+        _counters(50, 60).replace("eth0:50", "eth0:many"),
+        "",
+        "no counters here",
+        SandboxRejectedError("too much output"),
+        ConnectionError("down"),
+        TimeoutError(),
+    ],
+    ids=["less received", "less sent", "other interface", "no number", "exit 1", "no table", "flood", "down", "late"],
+)
+async def test_a_count_that_cannot_be_trusted_stays_unknown(
+    client: FakeClient, log: list[str], counters: str | Exception
+) -> None:
+    """A counter that falls, goes away or gives no answer never counts as 0, and a later good one is too late."""
+    env, session = await _counting_box(client, log)
+    session.counters = [_counters(10, 10)]
+    await env.read_network_use()
+    session.counters = [counters]
+    await env.read_network_use()
+    assert env.network_use() == NetworkUse(0, final=False, measured=None)
+    session.counters = [_counters(100, 100)]
+    await env.read_network_use()
+    assert env.network_use().measured is None
+    await env.stop()
+    assert env.network_use().transferred == 20
+
+
+@pytest.mark.parametrize(
+    "counters",
+    [_counters(1, route="eth9"), _counters(1).replace("\t00000000\t0\t0\t0\n", "\t0000FFFF\t0\t0\t0\n")],
+    ids=["route without counters", "no default route"],
+)
+async def test_a_first_read_with_no_outer_interface_is_unknown(
+    client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch, counters: str
+) -> None:
+    """A box with a network has a default route, so its absence is no proof of 0 bytes."""
+    monkeypatch.setattr(sys.modules[__name__], "_FIRST_COUNTERS", counters)
+    env, _session = await _counting_box(client, log)
+    assert env.network_use().measured is None
+    await env.stop()
+
+
+@pytest.mark.parametrize("start", ["open", "no network", "snapshot"])
+async def test_the_first_count_comes_before_any_command(client: FakeClient, log: list[str], start: str) -> None:
+    """A command can change the routes, so the start itself reads which interface leads out."""
+    fields: dict[str, Any] = {}
+    if start == "no network":
+        client.readback = readback("deny-all")
+        fields = {"network_disabled": True}
+    options = {"count_network": True, **({"snapshot_id": "snap-1"} if start == "snapshot" else {})}
+    env = make_env(client, log, protected=False, options=options, **fields)
+    await env.start()
+    session = client.boxes[env.name].current_session
+    assert session.counter_reads == 1
+
+    # The first command moves the default route to an interface of its own, and the old one stays quiet.
+    session.counters = [_counters(0, route="eth1") + _ETH1_COUNTERS]
+    await env.read_network_use()
+    assert env.network_use().measured is None
+    await env.stop()
+
+
+async def test_a_run_box_counts_from_its_start(client: FakeClient, log: list[str]) -> None:
+    """The watch waits before its first read, so the start takes one before the work can begin."""
+    client.readback = readback("custom", ("pypi.org",))
+    env = make_env(client, log, allowed_hosts=("pypi.org",), clock=SYSTEM_CLOCK)
+    await env.start()
+    assert client.boxes[env.name].current_session.counter_reads == 1
+    await env.stop()
+
+
+@pytest.mark.parametrize(
+    "routes",
+    [
+        _route("eth1", "00000000", "00000000", "0003"),
+        _route("eth1", "00000000", "00000080", "0003") + _route("eth1", "00000080", "00000080", "0003"),
+        _route("eth1", "00000008", "000000FF", "0003"),
+    ],
+    ids=["second default route", "two halves", "one public network"],
+)
+async def test_a_new_way_out_makes_the_count_unknown(client: FakeClient, log: list[str], routes: str) -> None:
+    """The bytes of an interface that did not lead out at the start are in no count."""
+    env, session = await _counting_box(client, log)
+    session.counters = [_counters(5, more_routes=routes) + _ETH1_COUNTERS]
+    await env.read_network_use()
+    assert env.network_use().measured is None
+    await env.stop()
+
+
+async def test_docker_networks_do_not_disturb_the_count(client: FakeClient, log: list[str]) -> None:
+    """Docker adds bridges with private networks, and their traffic leaves through the counted interface."""
+    env, session = await _counting_box(client, log)
+    routes = (
+        _route("br-0a1b2c3d4e5f", "000012AC", "0000FFFF")
+        + _route("br-1a1b2c3d4e5f", "0000A8C0", "00F0FFFF")
+        + _route("eth0", "0000000A", "00FFFFFF")
+        + _route("veth12ab34c", "0000FEA9", "0000FFFF")
+        + _route("*", "00000008", "000000FF", "0200")
+    )
+    session.counters = [_counters(5, 6, more_routes=routes), _counters(50, 60)]
+    for measured in (11, 110):
+        await env.read_network_use()
+        assert env.network_use().measured == measured
+    await env.stop()
+
+
+@pytest.mark.parametrize("kind", ["chat", "run"])
+@pytest.mark.parametrize(("receipt", "warned"), [(vercel.RECEIPT_GAP_BYTES, False), (3_000_000_000, True)])
+async def test_a_receipt_far_above_the_count_is_logged(
+    client: FakeClient, log: list[str], caplog: pytest.LogCaptureFixture, kind: str, receipt: int, warned: bool
+) -> None:
+    """Root in the box can falsify the counters, and only the receipt of Vercel can show it."""
+    if kind == "chat":
+        env, _session = await _counting_box(client, log)
+    else:
+        client.readback = readback("custom", ("pypi.org",))
+        env = make_env(client, log, allowed_hosts=("pypi.org",), clock=SYSTEM_CLOCK)
+        await env.start()
+    await env._capture(_receipt("running", receipt))
+    assert "receipt" not in caplog.text
+    # The other byte of the receipt went out.
+    for _ in range(2):
+        await env._capture(_receipt("stopped", receipt - 1))
+    found = [record.getMessage() for record in caplog.records if "above its own count" in record.getMessage()]
+    assert len(found) == int(warned)
+    assert all(env.name in text and str(receipt) in text for text in found)
+    await env.stop()
+
+
+async def test_a_short_failure_of_the_count_is_tried_again(client: FakeClient, log: list[str]) -> None:
+    """One lost call does not end a box."""
+    env, session = await _counting_box(client, log)
+    session.counters = [ConnectionError("down"), TimeoutError(), _counters(5)]
+    await env.read_network_use()
+    assert (env.network_use().measured, session.counter_reads) == (5, 1 + 3)
+    await env.stop()
+
+
+async def test_a_box_that_is_gone_keeps_its_last_count(client: FakeClient, log: list[str]) -> None:
+    """A stopped session sends nothing, so it is no box at its limit."""
+    env, session = await _counting_box(client, log)
+    session.counters = [_counters(5)]
+    await env.read_network_use()
+    session.counters = [_gone()]
+    await env.read_network_use()
+    assert env.network_use().measured == 5
+    await env.stop()
+
+
+async def test_a_box_that_nobody_watches_is_not_read(client: FakeClient, log: list[str]) -> None:
+    """Only a chat box asks for the count."""
+    env = make_env(client, log, protected=False)
+    await env.start()
+    await env.read_network_use()
+    assert client.boxes[env.name].current_session.counter_reads == 0
+    assert env.network_use() == NetworkUse(0, final=False, measured=0)
+    await env.stop()
 
 
 def _task(task: asyncio.Task[None] | None) -> asyncio.Task[None]:
@@ -4641,46 +4873,32 @@ def _task(task: asyncio.Task[None] | None) -> asyncio.Task[None]:
     return task
 
 
-def _provider_counts(monkeypatch: pytest.MonkeyPatch, counts: list[int]) -> list[str]:
-    """Answer each control-plane read with the next count; the last one stays.
-
-    Args:
-        monkeypatch: The pytest monkeypatch fixture.
-        counts: The bytes that Vercel reports.
-
-    Returns:
-        The session ids that were read.
-    """
-    reads: list[str] = []
-
-    def read(session_id: str) -> dict[str, Any]:
-        """Answer one read.
-
-        Args:
-            session_id: The session.
-
-        Returns:
-            The session.
-        """
-        reads.append(session_id)
-        count = counts.pop(0) if len(counts) > 1 else counts[0]
-        return {"id": session_id, "status": "running", "networkTransfer": {"ingress": count, "egress": 0}}
-
-    monkeypatch.setattr(vercel, "VercelSessionUsageClient", lambda *_: read)
-    monkeypatch.setattr(vercel.settings, "vercel_token", SecretStr("test"))
-    return reads
-
-
+@pytest.mark.parametrize(
+    ("counters", "reason", "cause"),
+    [
+        (
+            [_counters(5), _counters(vercel.SANDBOX_NETWORK_BYTES_CAP)],
+            "used its 2 GB of reserved network traffic",
+            "sandbox_traffic",
+        ),
+        ([_counters(5), _counters(4)], "could not measure", "sandbox_traffic_unmeasured"),
+    ],
+)
 async def test_a_run_box_stops_at_its_reserved_transfer_as_a_budget_stop(
-    client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch
+    client: FakeClient,
+    log: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    counters: list[str | Exception],
+    reason: str,
+    cause: str,
 ) -> None:
-    """The running command and later work end as a budget stop, and the hold settles once."""
-    reads = _provider_counts(monkeypatch, [5, vercel.SANDBOX_NETWORK_BYTES_CAP])
+    """The running command and later work end as a budget stop with its true cause, and the hold settles once."""
     monkeypatch.setattr(vercel, "TRANSFER_POLL", 0.01)
     client.readback = readback("custom", ("pypi.org",))
     env = make_env(client, log, allowed_hosts=("pypi.org",), clock=SYSTEM_CLOCK)
     await env.start()
     session = client.boxes[env.name].current_session
+    session.counters = counters
     ended = asyncio.Event()
 
     async def stop() -> None:
@@ -4701,9 +4919,10 @@ async def test_a_run_box_stops_at_its_reserved_transfer_as_a_budget_stop(
 
     monkeypatch.setattr(FakeProcess, "wait", wait_for_stop)
     for _ in range(2):
-        with pytest.raises(BudgetReached, match="reserved network traffic"):
+        with pytest.raises(BudgetReached, match=reason) as stopped:
             await asyncio.wait_for(env.exec("pip install big"), 5)
-    assert (len(reads), session.stops) == (2, 1)
+        assert stopped.value.evidence == {"stop_cause": cause}
+    assert (session.counter_reads, session.stops) == (1 + 2, 1)
     await env.stop()
     assert log.count("settle") == 1
 
@@ -4722,13 +4941,13 @@ async def _box_at_its_cap(
     Returns:
         The box, its session, and its clock.
     """
-    _provider_counts(monkeypatch, [vercel.SANDBOX_NETWORK_BYTES_CAP])
     client.readback = readback("custom", ("pypi.org",))
     clock = FakeClock()
     env = make_env(client, log, allowed_hosts=("pypi.org",), lifetime=1500, clock=clock)
     await env.start()
     session = client.boxes[env.name].current_session
     session.log = log
+    session.counters = [_counters(1, vercel.SANDBOX_NETWORK_BYTES_CAP)]
     session.next_readback = readback("deny-all")
     asked = 0
 
@@ -4820,8 +5039,6 @@ async def test_the_cap_during_a_billing_call_gives_no_extension(
     client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The billing call that runs ends before the settle, and its slice never reaches Vercel."""
-    counts = [5]
-    _provider_counts(monkeypatch, counts)
     monkeypatch.setattr(vercel, "TRANSFER_POLL", 0.01)
     monkeypatch.setattr(vercel, "RENEW_LEAD", 600.0)
     client.readback = readback("custom", ("pypi.org",))
@@ -4846,7 +5063,7 @@ async def test_the_cap_during_a_billing_call_gives_no_extension(
     session = client.boxes[env.name].current_session
     session.log = log
     assert await asyncio.to_thread(billing.wait, 5)
-    counts[0] = vercel.SANDBOX_NETWORK_BYTES_CAP
+    session.counters = [_counters(vercel.SANDBOX_NETWORK_BYTES_CAP)]
     await asyncio.wait_for(_task(env._transfer_watch), 5)
     assert session.stops == 1
     closing = asyncio.ensure_future(env.stop())
@@ -4857,6 +5074,34 @@ async def test_the_cap_during_a_billing_call_gives_no_extension(
     assert session.extensions == []
     assert log.count("settle") == 1
     assert log.index("fund:1200000") < log.index("settle")
+
+
+async def test_a_box_halted_during_a_billing_call_gets_no_extension(
+    client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The renewer looks again after the billing call: a session that ended meanwhile gets no more time."""
+    monkeypatch.setattr(vercel, "RENEW_LEAD", 600.0)
+    env = make_env(client, log, lifetime=1500, clock=SYSTEM_CLOCK)
+    real = FakeUsage.extend
+
+    def extend(usage: FakeUsage, lifetime_ms: int, *, deadline: float) -> None:
+        """Fund the slice while the session ends.
+
+        Args:
+            usage: The reservation.
+            lifetime_ms: The new funded lifetime.
+            deadline: The latest time of the call.
+        """
+        real(usage, lifetime_ms, deadline=deadline)
+        env._halted = True
+
+    monkeypatch.setattr(FakeUsage, "extend", extend)
+    await env.start()
+    session = client.boxes[env.name].current_session
+    await asyncio.wait_for(_task(env._renewer), 5)
+    assert "fund:1200000" in log
+    assert session.extensions == []
+    await env.stop()
 
 
 async def test_an_unconfirmed_extension_also_repeats_the_stop(
@@ -4903,28 +5148,28 @@ async def test_halt_repeats_the_stop_of_a_box_with_no_budget(
     await env.stop()
 
 
-@pytest.mark.parametrize("hosts", [(), ("pypi.org",)])
-async def test_a_run_box_with_no_network_is_not_read(
-    client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch, hosts: tuple[str, ...]
-) -> None:
-    """A box that starts offline has no watch, and one whose network went off is not read again."""
-    reads = _provider_counts(monkeypatch, [vercel.SANDBOX_NETWORK_BYTES_CAP])
-    env = make_env(client, log, allowed_hosts=hosts, network_disabled=not hosts, clock=SYSTEM_CLOCK)
-    client.readback = readback("custom", hosts) if hosts else readback("deny-all")
+async def test_a_run_box_with_no_network_is_not_read(client: FakeClient, log: list[str]) -> None:
+    """A box that starts offline has no watch."""
+    env = make_env(client, log, network_disabled=True, clock=SYSTEM_CLOCK)
+    client.readback = readback("deny-all")
     await env.start()
-    assert (env._transfer_watch is None) is (not hosts)
-    if hosts:
-        client.boxes[env.name].current_session.next_readback = readback("deny-all")
-        monkeypatch.setattr(vercel, "TRANSFER_POLL", 0.01)
-        _task(env._transfer_watch).cancel()
-        await env.disable_network()
-        env._transfer_watch = asyncio.ensure_future(env._watch_transfer(client.boxes[env.name].current_session))
-        await asyncio.sleep(0.1)
-    assert (await env.exec("echo ok")).exit_code == 0
-    assert reads == []
-    watch = env._transfer_watch
+    assert env._transfer_watch is None
     await env.stop()
-    assert watch is None or watch.cancelled()
+
+
+@pytest.mark.parametrize("policy", [None, NetworkPolicy(disabled=True)])
+async def test_a_run_box_is_read_also_with_a_closed_or_unknown_network(
+    client: FakeClient, log: list[str], policy: NetworkPolicy | None
+) -> None:
+    """A connection from before the close still moves bytes, and an unknown policy can be an open one."""
+    client.readback = readback("custom", ("pypi.org",))
+    env = make_env(client, log, allowed_hosts=("pypi.org",), clock=FakeClock())
+    await env.start()
+    env._network_policy = policy
+    client.boxes[env.name].current_session.counters = [_counters(5), _counters(vercel.SANDBOX_NETWORK_BYTES_CAP)]
+    await asyncio.wait_for(_task(env._transfer_watch), 5)
+    assert client.boxes[env.name].current_session.stops == 1
+    await env.stop()
 
 
 _READ_LIMIT = 4096

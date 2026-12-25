@@ -9,6 +9,19 @@ export function isBudgetStop(
   return job.status === "stopped" && job.stop_reason === "budget_reached";
 }
 
+/**
+ * How a sandbox's network traffic stopped the run, or null for any other end.
+ * The server reports it as a budget stop, but more budget does not help.
+ */
+export function trafficStop(
+  job: Pick<OptimizationSummaryResponse, "status" | "stop_reason" | "terminal_evidence">,
+): "used" | "unmeasured" | null {
+  if (!isBudgetStop(job)) return null;
+  const cause = job.terminal_evidence?.stop_cause;
+  if (cause === "sandbox_traffic") return "used";
+  return cause === "sandbox_traffic_unmeasured" ? "unmeasured" : null;
+}
+
 /** The worker parked the run at a checkpoint because its measured burn outgrows the limit. */
 export function isBudgetPause(
   job: Pick<OptimizationSummaryResponse, "status" | "stop_reason">,

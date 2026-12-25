@@ -5634,5 +5634,13 @@
   "agent.follow_up.stopped.shared": "후속 처리 중지: 다른 사람이 이 채팅을 편집할 수 있거나 이전에 편집할 수 있었습니다.",
   "agent.follow_up.stopped.workspace": "후속 처리 중지: 이 채팅이 이제 다른 저장소나 브랜치를 사용합니다.",
   "agent.follow_up.stopped.disconnected": "후속 처리 중지: Skynet이 풀 리퀘스트나 그 검사에 접근할 수 없습니다. GitHub 연결을 확인하세요.",
-  "agent.follow_up.stopped.failed": "후속 처리 중지: 에이전트가 턴을 시작하지 못했습니다."
+  "agent.follow_up.stopped.failed": "후속 처리 중지: 에이전트가 턴을 시작하지 못했습니다.",
+  "notifications.item.finished_traffic": "샌드박스 네트워크 트래픽 때문에 중지됨",
+  "optimization.traffic_stop.title": "실행 중지됨",
+  "optimization.traffic_stop.used": "샌드박스가 중지되었습니다. 예약된 네트워크 트래픽 2GB를 모두 사용했습니다.",
+  "optimization.traffic_stop.unmeasured": "샌드박스가 중지되었습니다. Skynet이 네트워크 트래픽을 측정하지 못했습니다.",
+  "optimization.traffic_stop.no_result": "중지 전에 평가를 마친 후보가 없습니다. 입력과 로그는 보존됩니다.",
+  "optimization.traffic_stop.final_not_run": "중지 전에 최종 테스트를 완료하지 못했습니다.",
+  "agent.workspace.environment.network_restart_hint": "액세스를 제거하면 열려 있는 샌드박스가 다시 시작되고 그 안에서 실행 중인 프로그램이 중지됩니다.",
+  "agent.start_steps.traffic_unknown": "샌드박스가 중지되었습니다. Skynet이 네트워크 트래픽을 측정하지 못했습니다. 메시지를 보내면 저장된 파일에서 계속합니다."
 }

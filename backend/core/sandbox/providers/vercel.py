@@ -44,6 +44,7 @@ import codecs
 import contextlib
 import dataclasses
 import functools
+import ipaddress
 import logging
 import math
 import posixpath
@@ -62,7 +63,7 @@ from core.billing.budgets import BudgetError
 from core.billing.model_mailbox import root_empty_command
 from core.billing.operation_pricing import json_fingerprint
 from core.billing.runtime import UsagePendingError
-from core.billing.signals import BudgetReached
+from core.billing.signals import TRAFFIC_UNMEASURED, TRAFFIC_USED, BudgetReached
 from core.billing.vercel_reconciliation import SessionNotFoundError, VercelSessionUsageClient, VercelUsageReconciler
 from core.billing.vercel_usage import (
     SANDBOX_NETWORK_BYTES_CAP,
@@ -213,9 +214,20 @@ BUILDER_RECEIPT_POLL = 1.0
 EXEC_ATTEMPTS = 3
 # Vercel cannot cap a box's transfer, so what a box moves in this time can pass its reserve; Skynet pays that.
 TRANSFER_POLL = 30.0
+# Vercel counts the transfer only after the stop, so a running box is measured at its outer interface.
+COUNTER_SCRIPT = "/bin/cat /proc/net/route /proc/net/dev"
+COUNTER_TIMEOUT = 10.0
+COUNTER_RETRY_DELAY = 2.0
+# A receipt this far above the box's own count needs a look: the box was very fast at its end, or its count was false.
+RECEIPT_GAP_BYTES = 500_000_000
+# The kernel's flag of a route that refuses its traffic.
+_ROUTE_REJECT = 0x0200
 TRANSFER_STOP = (
     f"The sandbox used its {SANDBOX_NETWORK_BYTES_CAP // 10**9} GB of reserved network traffic, so the run stopped."
     " The finished steps are saved."
+)
+UNMEASURED_STOP = (
+    "Skynet could not measure the network traffic of the sandbox, so the run stopped. The finished steps are saved."
 )
 SLICE_MS = 600_000
 RENEW_LEAD = 180.0
@@ -522,6 +534,51 @@ class _Command:
     sudo: bool
     group: str | None
     process: Any = None
+
+
+def _outer_interfaces(routes: str) -> set[str]:
+    """Find the interfaces that lead out of a box.
+
+    Not only a default route leads out: two routes to half of all addresses each win over it, and so does a route to
+    any smaller public network. The bridges of Docker have private networks.
+
+    Args:
+        routes: The text of ``/proc/net/route``.
+
+    Returns:
+        The names of the interfaces with a route to public addresses.
+    """
+    names: set[str] = set()
+    for line in routes.splitlines():
+        row = line.split()
+        try:
+            # The kernel writes the address and the mask as numbers in the byte order of the CPU, which is little here.
+            address, mask = (ipaddress.IPv4Address(bytes.fromhex(row[at])[::-1]) for at in (1, 7))
+            network = ipaddress.IPv4Network((int(address), int(mask).bit_count()))
+            refused = int(row[3], 16) & _ROUTE_REJECT
+        except (IndexError, ValueError):
+            continue
+        if not refused and network.is_global and not network.is_multicast:
+            names.add(row[0])
+    return names
+
+
+def _interface_bytes(text: str) -> dict[str, tuple[int, int]]:
+    """Read the counters of ``/proc/net/dev``.
+
+    Args:
+        text: Its text; a line with no counters does not count.
+
+    Returns:
+        The received and the sent bytes of each interface, since the box started.
+    """
+    counts: dict[str, tuple[int, int]] = {}
+    for line in text.splitlines():
+        name, colon, rest = line.partition(":")
+        values = rest.split()
+        if colon and len(values) > 8 and values[0].isdecimal() and values[8].isdecimal():
+            counts[name.strip()] = (int(values[0]), int(values[8]))
+    return counts
 
 
 def _bash(args: Sequence[str], *, sudo: bool = False) -> tuple[str, list[str]]:
@@ -895,6 +952,10 @@ class VercelEnvironment(SandboxEnvironment):
         self._read_limit = read_limit_bytes
         self._transferred = 0
         self._receipt_final = False
+        # The bytes in and out of each outer interface of the running box, and whether they stopped being a proof.
+        self._interfaces: dict[str, tuple[int, int]] = {}
+        self._unmeasured = False
+        self._count_checked = False
 
     @property
     def usage(self) -> Any | None:
@@ -964,8 +1025,29 @@ class VercelEnvironment(SandboxEnvironment):
         """
         if self._usage is not None:
             await asyncio.to_thread(self._usage.capture_response, response)
-        if self._count_network and (receipt := session_receipt(response)) is not None:
-            self._keep_receipt(receipt)
+        if (self._count_network or self._interfaces) and (receipt := session_receipt(response)) is not None:
+            self._check_count(receipt)
+            if self._count_network:
+                self._keep_receipt(receipt)
+
+    def _check_count(self, receipt: Mapping[str, Any]) -> None:
+        """Log a box whose final receipt is far above its own count. The receipt settles the cost in each case.
+
+        Args:
+            receipt: The usage fields of the box's session.
+        """
+        transferred = transferred_bytes(receipt)
+        if self._count_checked or receipt.get("status") != "stopped" or transferred is None:
+            return
+        self._count_checked = True
+        measured = self._measured_bytes()
+        if transferred - measured > RECEIPT_GAP_BYTES:
+            logger.warning(
+                "The final receipt of sandbox %s is far above its own count: %d and %d bytes.",
+                self.name,
+                transferred,
+                measured,
+            )
 
     def _keep_receipt(self, receipt: Mapping[str, Any]) -> None:
         """Keep the transfer of a session receipt; the count never goes down.
@@ -979,30 +1061,96 @@ class VercelEnvironment(SandboxEnvironment):
         self._receipt_final = receipt.get("status") == "stopped" and transferred is not None
 
     def network_use(self) -> NetworkUse:
-        """Return the transfer that Vercel reported last.
+        """Return the transfer that Vercel reported last, and what the box's own counters show.
 
         Returns:
-            The transfer; final with the receipt of a stopped session, or after the box stopped without one.
+            The transfer; final with the receipt of a stopped session, or after the box stopped without one. Then
+            the box's own count stands for the receipt that never came.
         """
         stopped = self._stop_task is not None and self._stop_task.done()
-        return NetworkUse(self._transferred, final=self._receipt_final or stopped)
+        measured = self._measured_bytes()
+        transferred = self._transferred
+        if stopped and not self._receipt_final:
+            transferred = max(transferred, measured)
+        return NetworkUse(
+            transferred, final=self._receipt_final or stopped, measured=None if self._unmeasured else measured
+        )
+
+    def _measured_bytes(self) -> int:
+        """Return the bytes that the box's counters showed last, in both directions."""
+        return sum(received + sent for received, sent in self._interfaces.values())
 
     async def read_network_use(self) -> None:
-        """Ask Vercel's control plane for the transfer so far. Never raises an Exception.
+        """Measure the transfer of the running box. Never raises an Exception."""
+        if self._count_network and self._session is not None and self._stop_task is None and not self._halted:
+            await self._measure(self._session)
 
-        The counters inside the box are no evidence, because its user can be root there.
+    async def _measure(self, session: Any) -> None:
+        """Read the kernel's traffic counters of the box as root. Never raises an Exception.
+
+        They count both directions from the start of the box, like the transfer that the user pays. Root in the box
+        can still falsify them; the agent's user becomes root through Docker.
+
+        Args:
+            session: The SDK runtime session.
         """
-        if self._count_network:
-            await self._read_transfer()
+        if self._unmeasured:
+            return
+        problem = ""
+        for attempt in range(1, EXEC_ATTEMPTS + 1):
+            try:
+                if self._pacing is not None:
+                    await self._pacing.reads.acquire()
+                async with asyncio.timeout(COUNTER_TIMEOUT):
+                    done = await self._run_helper(
+                        session, *_bash([COUNTER_SCRIPT], sudo=True), sudo=True, kill_after=COUNTER_TIMEOUT
+                    )
+                problem = self._keep_counters(done.stdout) if done.returncode == 0 else f"exit {done.returncode}"
+                break
+            except Exception as error:
+                if _is_session_stopped(error) or _is_not_found(error):
+                    # A box that is gone moves nothing more, so its last count stays.
+                    return
+                problem = type(error).__name__
+                if attempt < EXEC_ATTEMPTS:
+                    await self._clock.sleep(COUNTER_RETRY_DELAY)
+        if problem:
+            self._unmeasured = True
+            logger.warning("The network counters of sandbox %s cannot be used: %s", self.name, problem)
+
+    def _keep_counters(self, text: str) -> str:
+        """Take one read of the box's counters.
+
+        Args:
+            text: The routes and the counters.
+
+        Returns:
+            Why the read proves nothing, or an empty string.
+        """
+        counts = _interface_bytes(text)
+        # The read of the start decides which interfaces count: no command ran before it. A later way out through
+        # another interface moves bytes that nobody counts.
+        names = _outer_interfaces(text)
+        if not names or not names <= counts.keys():
+            return "no outer interface"
+        if self._interfaces and names != self._interfaces.keys():
+            return "the outer interfaces changed"
+        now = {name: counts[name] for name in names}
+        if any(new < old for name, last in self._interfaces.items() for new, old in zip(now[name], last, strict=True)):
+            return "a counter fell"
+        self._interfaces = now
+        return ""
 
     async def _read_transfer(self) -> None:
-        """Read the session's transfer into the count. Never raises an Exception."""
+        """Read Vercel's count of a stopped session. Never raises an Exception."""
         token = settings.vercel_token
         if self._session is None or token is None:
             return
         try:
             reader = VercelSessionUsageClient(token.get_secret_value(), str(settings.vercel_team_id))
-            self._keep_receipt(await asyncio.to_thread(reader, self._session.id))
+            receipt = await asyncio.to_thread(reader, self._session.id)
+            self._check_count(receipt)
+            self._keep_receipt(receipt)
         except Exception as error:
             logger.warning("Sandbox %s transfer was not read: %s", self.name, type(error).__name__)
 
@@ -1012,7 +1160,7 @@ class VercelEnvironment(SandboxEnvironment):
             return
         deadline = self._clock.monotonic() + BUILDER_RECEIPT_WAIT
         while not self._receipt_final and self._clock.monotonic() < deadline:
-            await self.read_network_use()
+            await self._read_transfer()
             if not self._receipt_final:
                 await self._clock.sleep(BUILDER_RECEIPT_POLL)
         if not self._receipt_final:
@@ -1386,10 +1534,14 @@ class VercelEnvironment(SandboxEnvironment):
         must_confirm = initial.disabled or initial.allowed_hosts or self._denied_subnets
         if must_confirm and not policy_confirmed(initial, session.network_policy, self._denied_subnets):
             raise SandboxInfraError("Vercel did not confirm the sandbox network policy.")
+        watched = usage is not None and bool(self.spec.allowed_hosts)
+        if watched or self._count_network:
+            # Before any command, which could change the routes. Also with no network, because one can open later.
+            await self._measure(session)
         whole_ms = math.ceil(self.spec.lifetime_seconds * 1000)
         if usage is not None and first_ms < whole_ms:
             self._renewer = asyncio.ensure_future(self._renew(usage, session, first_ms, whole_ms))
-        if usage is not None and self.spec.allowed_hosts:
+        if watched:
             self._transfer_watch = asyncio.ensure_future(self._watch_transfer(session))
 
     async def _watch_transfer(self, session: Any) -> None:
@@ -1398,14 +1550,16 @@ class VercelEnvironment(SandboxEnvironment):
         Args:
             session: The runtime session to stop.
         """
-        while self._transferred < SANDBOX_NETWORK_BYTES_CAP:
+        while not self._unmeasured and self._measured_bytes() < SANDBOX_NETWORK_BYTES_CAP:
             await self._clock.sleep(TRANSFER_POLL)
-            policy = self.network_policy
-            # An unknown policy can be an open one, so only a confirmed closed network needs no read.
-            if policy is None or not policy.disabled:
-                await self._read_transfer()
-        logger.warning("Sandbox %s stopped at its reserved transfer: %d bytes.", self.name, self._transferred)
-        self._budget_stop = BudgetReached(TRANSFER_STOP)
+            # Also with a closed network: a connection from before the close stays open.
+            await self._measure(session)
+        logger.warning("Sandbox %s stopped at its reserved transfer: %d bytes.", self.name, self._measured_bytes())
+        self._budget_stop = (
+            BudgetReached(UNMEASURED_STOP, TRAFFIC_UNMEASURED)
+            if self._unmeasured
+            else BudgetReached(TRANSFER_STOP, TRAFFIC_USED)
+        )
         self._halted = True
         if self._renewer is not None:
             # A billing call that runs is shielded, so it ends by itself and the teardown waits for it.
@@ -1640,11 +1794,11 @@ class VercelEnvironment(SandboxEnvironment):
         """
         if self._box is None or self._session is None or self._stop_task is not None or self._halted:
             if self._halted and self._budget_stop is not None and self._stop_task is None:
-                raise BudgetReached(str(self._budget_stop))
+                raise BudgetReached(str(self._budget_stop), self._budget_stop.stop_cause)
             raise SandboxInfraError("The Vercel sandbox is not running.")
         if self._funded_until is not None and self._clock.monotonic() >= self._funded_until:
             if self._budget_stop is not None:
-                raise BudgetReached(str(self._budget_stop))
+                raise BudgetReached(str(self._budget_stop), self._budget_stop.stop_cause)
             raise SandboxInfraError("The Vercel sandbox has no funded lifetime left.")
         return self._session
 
@@ -1661,7 +1815,7 @@ class VercelEnvironment(SandboxEnvironment):
         """
         self._halted = True
         if self._budget_stop is not None:
-            return BudgetReached(str(self._budget_stop))
+            return BudgetReached(str(self._budget_stop), self._budget_stop.stop_cause)
         return SandboxInfraError(f"The Vercel sandbox session stopped: {type(error).__name__}")
 
     @contextlib.contextmanager

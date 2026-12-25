@@ -18,7 +18,7 @@ from ....billing.budgets import BudgetInsufficientError
 from ....billing.model_gateway import ROUTE_KEY
 from ....billing.operation_pricing import UnpricedOperationError
 from ....billing.runtime import UsagePendingError
-from ....billing.signals import BudgetReached
+from ....billing.signals import STOP_CAUSE, BudgetReached
 from ....config import Settings
 from ....exceptions import ServiceError
 from ....models.common import ModelConfig
@@ -180,11 +180,13 @@ class ScorerUsage:
         return dict(usage_by_model_from_history(self) or {})
 
 
-def _raise_control(result: Mapping[str, Any]) -> None:
+def _raise_control(result: Mapping[str, Any], *, trusted: bool = False) -> None:
     """Propagate a protected runner stop before interpreting scorer output.
 
     Args:
         result: Decoded runner response.
+        trusted: The parent itself wrote the control. Only then its stop cause counts,
+            because the metric can write any output.
 
     Raises:
         BudgetReached: When the parent's run stop latch is set.
@@ -197,7 +199,7 @@ def _raise_control(result: Mapping[str, Any]) -> None:
         return
     code, message = control.get("code"), str(control.get("message") or "Protected scorer stopped.")
     if code == "budget_reached":
-        raise BudgetReached(message)
+        raise BudgetReached(message, control.get(STOP_CAUSE) if trusted else None)
     if code == "budget_insufficient":
         raise BudgetInsufficientError(message)
     if code == "unpriced_operation":

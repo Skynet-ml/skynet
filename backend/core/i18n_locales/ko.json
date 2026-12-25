@@ -385,6 +385,8 @@
     "wizard.split_fractions_not_object": "split_fractions는 train/val/test 키를 가진 객체여야 합니다.",
     "wizard.split_fractions_sum": "split_fractions의 합은 1.0이어야 하는데 {total}입니다.",
     "notifier.body.stuck": "실행 평가 예산의 마지막 {percent}% 동안 개선이 없습니다.",
+    "notifier.body.traffic_used": "샌드박스가 중지되었습니다. 예약된 네트워크 트래픽 2GB를 모두 사용했습니다.",
+    "notifier.body.traffic_unmeasured": "샌드박스가 중지되었습니다. Skynet이 네트워크 트래픽을 측정하지 못했습니다.",
     "notifier.label.best": "최고 점수",
     "notifier.label.spent": "지출",
     "notifier.label.stage": "단계",

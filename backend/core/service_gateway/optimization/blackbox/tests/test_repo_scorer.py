@@ -1626,6 +1626,42 @@ def test_a_command_stage_runs_on_the_base_interpreter(tmp_path: Path, monkeypatc
     assert marker.exists()
 
 
+def _traffic_stop() -> BudgetReached:
+    """Build the stop of a box that used its reserved traffic.
+
+    Returns:
+        The stop.
+    """
+    stop = BudgetReached("spent")
+    stop.evidence["stop_cause"] = "sandbox_traffic"
+    return stop
+
+
+def test_the_parent_keeps_the_true_cause_of_a_stage_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scorer's output is not trusted, so the parent itself keeps why the stage's box stopped."""
+
+    def stop(name: str, identity: str, value: Any) -> dict[str, Any]:
+        """Stop as the box does at its reserved traffic.
+
+        Args:
+            name: The stage.
+            identity: The call's id.
+            value: The JSON input.
+
+        Raises:
+            BudgetReached: Always.
+        """
+        raise _traffic_stop()
+
+    relay = _recording_stage_relay(_CallSink(), _Workspace())
+    monkeypatch.setattr(relay, "_run", stop)
+    relay._call("double", "e" * 32, {"v": 1})
+    relay.close()
+    with pytest.raises(BudgetReached) as stopped:
+        repo_scorer._raise_control({"control": relay.first_control()}, trusted=True)
+    assert stopped.value.evidence == {"stop_cause": "sandbox_traffic"}
+
+
 def test_a_budget_stop_in_a_stage_call_is_recorded_as_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     """A stage call the budget stops is recorded as refused, with the stop message as its reason (E28)."""
 
@@ -4201,6 +4237,7 @@ def test_a_secret_the_http_library_rejects_never_reaches_the_log(
     ("error", "code"),
     [
         (BudgetReached("spent"), "budget_reached"),
+        (_traffic_stop(), "budget_reached"),
         (BudgetInsufficientError("short"), "budget_insufficient"),
         (UnpricedOperationError("no price"), "unpriced_operation"),
         (BudgetError("no cover"), "usage_pending"),
@@ -4231,10 +4268,29 @@ def test_a_budget_stop_in_a_relayed_call_answers_the_box_at_once_and_stops_the_c
 
     assert time.monotonic() - started < 1
     assert answer["status"] == 503
-    assert answer["control"] == {"code": code, "message": str(error)}
-    assert relay.control == {"code": code, "message": str(error)}
-    with pytest.raises(UsagePendingError if code == "usage_pending" else type(error)):
-        repo_scorer._raise_control({"control": relay.control})
+    evidence = getattr(error, "evidence", {})
+    assert answer["control"] == {"code": code, "message": str(error), **evidence}
+    assert relay.control == answer["control"]
+    with pytest.raises(UsagePendingError if code == "usage_pending" else type(error)) as stopped:
+        repo_scorer._raise_control({"control": relay.control}, trusted=True)
+    assert getattr(stopped.value, "evidence", {}) == evidence
+
+
+@pytest.mark.parametrize(
+    ("trusted", "cause", "kept"),
+    [
+        (True, "sandbox_traffic", {"stop_cause": "sandbox_traffic"}),
+        (True, "forged", {}),
+        (True, ["sandbox_traffic"], {}),
+        (False, "sandbox_traffic", {}),
+    ],
+)
+def test_only_the_parent_can_name_the_cause_of_a_stop(trusted: bool, cause: Any, kept: dict[str, str]) -> None:
+    """The metric's own output can hold any text, so its cause never reaches the owner's notice."""
+    control = {"code": "budget_reached", "message": "spent", "stop_cause": cause}
+    with pytest.raises(BudgetReached) as stopped:
+        repo_scorer._raise_control({"control": control}, trusted=trusted)
+    assert stopped.value.evidence == kept
 
 
 def test_a_managed_mcp_call_through_the_real_relay_is_metered_against_the_run_budget(

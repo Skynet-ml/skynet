@@ -5634,5 +5634,13 @@
   "agent.follow_up.stopped.shared": "Seguimiento detenido: otra persona puede editar este chat, o podía antes.",
   "agent.follow_up.stopped.workspace": "Seguimiento detenido: este chat usa ahora otro repositorio u otra rama.",
   "agent.follow_up.stopped.disconnected": "Seguimiento detenido: Skynet no tiene acceso al pull request o a sus comprobaciones. Revisa la conexión con GitHub.",
-  "agent.follow_up.stopped.failed": "Seguimiento detenido: el agente no pudo iniciar su turno."
+  "agent.follow_up.stopped.failed": "Seguimiento detenido: el agente no pudo iniciar su turno.",
+  "notifications.item.finished_traffic": "Se detuvo por el tráfico de red del sandbox",
+  "optimization.traffic_stop.title": "Ejecución detenida",
+  "optimization.traffic_stop.used": "El sandbox se detuvo: usó los 2 GB de tráfico de red que tenía reservados.",
+  "optimization.traffic_stop.unmeasured": "El sandbox se detuvo: Skynet no pudo medir su tráfico de red.",
+  "optimization.traffic_stop.no_result": "Ningún candidato terminó su evaluación antes de la detención. Se conservan tus entradas y registros.",
+  "optimization.traffic_stop.final_not_run": "La prueba final no se completó antes de la detención.",
+  "agent.workspace.environment.network_restart_hint": "Si quitas acceso, los sandboxes abiertos se reinician y los programas que se ejecutan en ellos se detienen.",
+  "agent.start_steps.traffic_unknown": "El sandbox se detuvo: Skynet no pudo medir su tráfico de red. Envía un mensaje para continuar desde los archivos guardados."
 }

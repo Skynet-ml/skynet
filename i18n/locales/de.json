@@ -385,6 +385,8 @@
     "wizard.split_fractions_not_object": "split_fractions muss ein Objekt mit den Schlüsseln train/val/test sein.",
     "wizard.split_fractions_sum": "split_fractions müssen sich zu 1.0 summieren, ergab {total}",
     "notifier.body.stuck": "Keine Verbesserung in den letzten {percent}% des Bewertungsbudgets des Laufs.",
+    "notifier.body.traffic_used": "Die Sandbox wurde angehalten: Sie hat die 2 GB Netzwerkverkehr verbraucht, die für sie reserviert waren.",
+    "notifier.body.traffic_unmeasured": "Die Sandbox wurde angehalten: Skynet konnte ihren Netzwerkverkehr nicht messen.",
     "notifier.label.best": "bester Score",
     "notifier.label.spent": "ausgegeben",
     "notifier.label.stage": "Phase",

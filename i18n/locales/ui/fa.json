@@ -5634,5 +5634,13 @@
   "agent.follow_up.stopped.shared": "پیگیری متوقف شد: شخص دیگری می‌تواند این گفتگو را ویرایش کند، یا قبلاً می‌توانست.",
   "agent.follow_up.stopped.workspace": "پیگیری متوقف شد: این گفتگو اکنون از مخزن یا شاخهٔ دیگری استفاده می‌کند.",
   "agent.follow_up.stopped.disconnected": "پیگیری متوقف شد: Skynet به pull request یا بررسی‌های آن دسترسی ندارد. اتصال GitHub را بررسی کنید.",
-  "agent.follow_up.stopped.failed": "پیگیری متوقف شد: عامل نتوانست نوبت خود را شروع کند."
+  "agent.follow_up.stopped.failed": "پیگیری متوقف شد: عامل نتوانست نوبت خود را شروع کند.",
+  "notifications.item.finished_traffic": "به‌دلیل ترافیک شبکهٔ سندباکس متوقف شد",
+  "optimization.traffic_stop.title": "اجرا متوقف شد",
+  "optimization.traffic_stop.used": "سندباکس متوقف شد: ‎2 GB ترافیک شبکه‌ای را که برایش رزرو شده بود مصرف کرد.",
+  "optimization.traffic_stop.unmeasured": "سندباکس متوقف شد: Skynet نتوانست ترافیک شبکهٔ آن را اندازه بگیرد.",
+  "optimization.traffic_stop.no_result": "پیش از توقف، ارزیابی هیچ نسخهٔ پیشنهادی تکمیل نشد. ورودی‌ها و گزارش‌ها حفظ شده‌اند.",
+  "optimization.traffic_stop.final_not_run": "آزمون نهایی پیش از توقف تکمیل نشد.",
+  "agent.workspace.environment.network_restart_hint": "اگر دسترسی را حذف کنید، سندباکس‌های باز دوباره راه‌اندازی می‌شوند و برنامه‌های در حال اجرا در آن‌ها متوقف می‌شوند.",
+  "agent.start_steps.traffic_unknown": "سندباکس متوقف شد: Skynet نتوانست ترافیک شبکهٔ آن را اندازه بگیرد. برای ادامه از فایل‌های ذخیره‌شده یک پیام بفرستید."
 }

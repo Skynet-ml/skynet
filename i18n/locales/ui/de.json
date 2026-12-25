@@ -5634,5 +5634,13 @@
   "agent.follow_up.stopped.shared": "Weiterverfolgung beendet: Eine andere Person kann diesen Chat bearbeiten oder konnte es früher.",
   "agent.follow_up.stopped.workspace": "Weiterverfolgung beendet: Dieser Chat nutzt jetzt ein anderes Repository oder einen anderen Branch.",
   "agent.follow_up.stopped.disconnected": "Weiterverfolgung beendet: Skynet hat keinen Zugriff auf den Pull Request oder seine Checks. Prüfe die GitHub-Verbindung.",
-  "agent.follow_up.stopped.failed": "Weiterverfolgung beendet: Der Agent konnte nicht starten."
+  "agent.follow_up.stopped.failed": "Weiterverfolgung beendet: Der Agent konnte nicht starten.",
+  "notifications.item.finished_traffic": "Wegen des Netzwerkverkehrs der Sandbox gestoppt",
+  "optimization.traffic_stop.title": "Durchlauf gestoppt",
+  "optimization.traffic_stop.used": "Die Sandbox wurde angehalten: Sie hat die 2 GB Netzwerkverkehr verbraucht, die für sie reserviert waren.",
+  "optimization.traffic_stop.unmeasured": "Die Sandbox wurde angehalten: Skynet konnte ihren Netzwerkverkehr nicht messen.",
+  "optimization.traffic_stop.no_result": "Vor dem Stopp wurde kein Kandidat vollständig bewertet. Deine Eingaben und Protokolle bleiben erhalten.",
+  "optimization.traffic_stop.final_not_run": "Der Abschlusstest wurde vor dem Stopp nicht abgeschlossen.",
+  "agent.workspace.environment.network_restart_hint": "Wenn du Zugriff entfernst, starten offene Sandboxes neu und die darin laufenden Programme werden beendet.",
+  "agent.start_steps.traffic_unknown": "Die Sandbox wurde angehalten: Skynet konnte ihren Netzwerkverkehr nicht messen. Sende eine Nachricht, um mit den gespeicherten Dateien weiterzumachen."
 }

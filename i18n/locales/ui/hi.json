@@ -5634,5 +5634,13 @@
   "agent.follow_up.stopped.shared": "फ़ॉलो-अप रुका: कोई और व्यक्ति इस चैट को बदल सकता है, या पहले बदल सकता था।",
   "agent.follow_up.stopped.workspace": "फ़ॉलो-अप रुका: यह चैट अब किसी और रिपॉज़िटरी या ब्रांच का उपयोग करती है।",
   "agent.follow_up.stopped.disconnected": "फ़ॉलो-अप रुका: Skynet को पुल रिक्वेस्ट या उसकी जाँचों का एक्सेस नहीं है। GitHub कनेक्शन जाँचें।",
-  "agent.follow_up.stopped.failed": "फ़ॉलो-अप रुका: एजेंट अपनी बारी शुरू नहीं कर सका।"
+  "agent.follow_up.stopped.failed": "फ़ॉलो-अप रुका: एजेंट अपनी बारी शुरू नहीं कर सका।",
+  "notifications.item.finished_traffic": "सैंडबॉक्स के नेटवर्क ट्रैफ़िक के कारण रुका",
+  "optimization.traffic_stop.title": "रन रोका गया",
+  "optimization.traffic_stop.used": "सैंडबॉक्स रुक गया: उसने अपने लिए आरक्षित 2 GB नेटवर्क ट्रैफ़िक इस्तेमाल कर लिया।",
+  "optimization.traffic_stop.unmeasured": "सैंडबॉक्स रुक गया: Skynet उसका नेटवर्क ट्रैफ़िक माप नहीं सका।",
+  "optimization.traffic_stop.no_result": "रुकने से पहले किसी उम्मीदवार का मूल्यांकन पूरा नहीं हुआ। आपके इनपुट और लॉग सुरक्षित हैं।",
+  "optimization.traffic_stop.final_not_run": "रुकने से पहले अंतिम परीक्षण पूरा नहीं हुआ।",
+  "agent.workspace.environment.network_restart_hint": "अगर आप पहुँच हटाते हैं, तो खुले सैंडबॉक्स फिर से शुरू होते हैं और उनमें चल रहे प्रोग्राम रुक जाते हैं।",
+  "agent.start_steps.traffic_unknown": "सैंडबॉक्स रुक गया: Skynet उसका नेटवर्क ट्रैफ़िक माप नहीं सका। सहेजी गई फ़ाइलों से आगे बढ़ने के लिए एक संदेश भेजें।"
 }

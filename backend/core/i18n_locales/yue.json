@@ -385,6 +385,8 @@
     "admin.user_not_found": "搵唔到 '{email}' 嘅帳戶。",
     "notifier.email.footer": "呢個係嚟自 {term.appName} 嘅自動傳送訊息。",
     "notifier.body.stuck": "運行評估預算最後 {percent}% 都冇改善。",
+    "notifier.body.traffic_used": "沙箱停咗：佢用晒預留嘅 2 GB 網絡流量。",
+    "notifier.body.traffic_unmeasured": "沙箱停咗：Skynet 量度唔到佢嘅網絡流量。",
     "notifier.label.best": "最高分數",
     "notifier.label.spent": "已用",
     "notifier.label.stage": "階段",

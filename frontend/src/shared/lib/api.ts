@@ -1238,6 +1238,8 @@ interface NotificationFacts {
   score?: number | null;
   /** A finished run whose final version has no score (SKY-751). */
   no_score?: boolean | null;
+  /** Why a stopped run ended when its own budget is not the reason (SKY-1408). */
+  stop_cause?: string | null;
   /** Score change versus the run's baseline. */
   delta?: number | null;
   /** Dollars spent. */

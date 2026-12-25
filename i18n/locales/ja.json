@@ -385,6 +385,8 @@
     "wizard.split_fractions_not_object": "split_fractions は train／val／test のキーを持つオブジェクトである必要があります。",
     "wizard.split_fractions_sum": "split_fractions の合計は 1.0 である必要がありますが、{total} でした。",
     "notifier.body.stuck": "実行の評価予算の直近 {percent}% で改善がありません。",
+    "notifier.body.traffic_used": "サンドボックスが停止しました。確保されていた 2 GB のネットワーク通信量を使い切りました。",
+    "notifier.body.traffic_unmeasured": "サンドボックスが停止しました。Skynet がネットワーク通信量を測定できませんでした。",
     "notifier.label.best": "最高スコア",
     "notifier.label.spent": "使用額",
     "notifier.label.stage": "ステージ",

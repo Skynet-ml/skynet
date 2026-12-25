@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from core.billing.vercel_usage import sandbox_hold_cents
 from core.sandbox.environment import ExecResult, NetworkPolicy, NetworkUse
+from core.service_gateway.agents.chat_network import host_is_listed
 from core.storage.models import (
     AgentConversationModel,
     Base,
@@ -81,14 +82,22 @@ class ShellBox:
         # Replaces the bytes of a read file, as a hostile box can.
         self.forge: Callable[[str, bytes], bytes] | None = None
         self.proc = root.parent / f"{root.name}-proc"
-        # The transfer that the provider counts so far, and the part that it reports only after the stop.
+        # The transfer so far, and the part that moves during the stop. As on Vercel, the provider's own count is 0
+        # until the box stopped.
         self.transferred = 0
         self.late = 0
+        # The last read of the counters in the box, or None after a read that failed.
+        self.measured: int | None = 0
+        self.unreadable = False
+        # The hosts of the connections that a program opened. As on Vercel, new rules close none of them.
+        self._connections: list[str] = []
         self.cut = False
         # How many of the next cuts fail, and how many were asked for.
         self.cut_failures = 0
         self.cut_calls = 0
         self.halts = 0
+        # How many of the next single stops fail.
+        self.stop_failures = 0
         # The rules that the box has, each change of them, and how many of the next changes fail.
         self.network_policy: NetworkPolicy | None = NetworkPolicy(disabled=True)
         self.policies: list[NetworkPolicy] = []
@@ -105,11 +114,36 @@ class ShellBox:
         self.prepared = True
 
     def network_use(self) -> NetworkUse:
-        """Return the provider's count of the transfer."""
-        return NetworkUse(self.transferred + (self.late if self.stopped else 0), final=self.stopped)
+        """Return the provider's count of the transfer, and the last count from inside the box."""
+        count = self.transferred + self.late if self.stopped else 0
+        return NetworkUse(count, final=self.stopped, measured=self.measured)
 
     async def read_network_use(self) -> None:
-        """Do nothing, because the count is always current here."""
+        """Read the counters in the box."""
+        if not self.stopped:
+            self.measured = None if self.unreadable or self.measured is None else self.transferred
+
+    def connect(self, host: str) -> bool:
+        """Open a connection that lives as long as the box.
+
+        Args:
+            host: The host.
+
+        Returns:
+            Whether the rules of this moment allow it.
+        """
+        policy = self.network_policy
+        if policy is None or policy.disabled:
+            return False
+        if policy.allowed_hosts and not host_is_listed(host, policy.allowed_hosts):
+            return False
+        self._connections.append(host)
+        return True
+
+    @property
+    def connections(self) -> list[str]:
+        """The open connections; only the end of the box closes them."""
+        return [] if self.stopped else self._connections
 
     async def disable_network(self) -> None:
         """Note that the box has no network now.
@@ -194,11 +228,19 @@ class ShellBox:
         self.path = f"{tools}:/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin"
 
     async def halt(self) -> None:
-        """Note that the box must end until the provider confirms it."""
+        """Stop the box until the provider confirms it, so failed stops do not matter."""
         self.halts += 1
+        self.stopped = True
 
     async def stop(self) -> None:
-        """Stop answering."""
+        """Stop answering.
+
+        Raises:
+            ConnectionError: While the provider refuses the stop.
+        """
+        if self.stop_failures:
+            self.stop_failures -= 1
+            raise ConnectionError("provider down")
         self.stopped = True
 
     async def upload_files(self, files: Mapping[str, str]) -> None:

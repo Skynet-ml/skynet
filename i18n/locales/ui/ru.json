@@ -5634,5 +5634,13 @@
   "agent.follow_up.stopped.shared": "Сопровождение остановлено: другой человек может или раньше мог редактировать этот чат.",
   "agent.follow_up.stopped.workspace": "Сопровождение остановлено: этот чат теперь использует другой репозиторий или другую ветку.",
   "agent.follow_up.stopped.disconnected": "Сопровождение остановлено: у Skynet нет доступа к pull request или его проверкам. Проверьте подключение GitHub.",
-  "agent.follow_up.stopped.failed": "Сопровождение остановлено: агент не смог начать ход."
+  "agent.follow_up.stopped.failed": "Сопровождение остановлено: агент не смог начать ход.",
+  "notifications.item.finished_traffic": "Остановлен из-за сетевого трафика песочницы",
+  "optimization.traffic_stop.title": "Запуск остановлен",
+  "optimization.traffic_stop.used": "Песочница остановлена: она израсходовала 2 ГБ сетевого трафика, зарезервированные для неё.",
+  "optimization.traffic_stop.unmeasured": "Песочница остановлена: Skynet не удалось измерить её сетевой трафик.",
+  "optimization.traffic_stop.no_result": "Ни один кандидат не был полностью оценён до остановки. Ваши исходные данные и журналы сохранены.",
+  "optimization.traffic_stop.final_not_run": "Итоговое тестирование не завершено до остановки.",
+  "agent.workspace.environment.network_restart_hint": "Если убрать доступ, открытые песочницы перезапустятся, а работающие в них программы остановятся.",
+  "agent.start_steps.traffic_unknown": "Песочница остановлена: Skynet не удалось измерить её сетевой трафик. Отправьте сообщение, чтобы продолжить с сохранённых файлов."
 }

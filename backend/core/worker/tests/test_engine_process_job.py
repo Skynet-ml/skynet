@@ -40,7 +40,7 @@ from core.storage.base import JobStore
 from .. import engine as engine_module
 from .. import repo_gate, repo_staging
 from ..checkpoint_compat import CheckpointCompatibilityError, checkpoint_manifest, validate_checkpoint
-from ..constants import EVENT_ERROR, EVENT_RESULT
+from ..constants import EVENT_ERROR, EVENT_RESULT, EVENT_TERMINAL
 from ..engine import BackgroundWorker, WorkerShutdownError, reset_worker_for_tests
 from .conftest import PINNED_STEP_ENGINES, FakeJobStore
 from .mocks import (
@@ -758,6 +758,28 @@ def test_process_job_watchdog_does_not_fire_while_events_flow(
 
     assert store._jobs["opt-live"]["status"] == "success"
     assert not proc.terminate.called
+
+
+@pytest.mark.parametrize("evidence", [{"stop_cause": "sandbox_traffic"}, {}])
+def test_a_traffic_stop_keeps_its_cause_in_the_run_and_the_notification(
+    worker: BackgroundWorker, store: FakeJobStore, evidence: dict[str, str]
+) -> None:
+    """The run page and the message both read the cause of the stop (SKY-1408)."""
+    store.seed_job("opt-traffic", payload=REAL_RUN_PAYLOAD)
+    worker.enqueue_job("opt-traffic")
+    outcome = {"result_availability": "none", "result": None, "message": "stopped", "evidence": evidence}
+    ctx, _proc = make_mp_context(exitcode=0, result_events=[{"type": EVENT_TERMINAL, "outcome": outcome}])
+    protect_dispatch(store, ctx)
+    with (
+        patch("core.worker.engine.notify_job_completed") as notify,
+        patch.object(engine_module, "validate_blackbox_payload"),
+    ):
+        worker._process_job("opt-traffic", 0)
+
+    job = store._jobs["opt-traffic"]
+    assert job["status"] == "stopped"
+    assert job["terminal_evidence"].get("stop_cause") == evidence.get("stop_cause")
+    assert notify.call_args.kwargs["stop_cause"] == evidence.get("stop_cause")
 
 
 def test_process_job_records_run_completed_milestone(

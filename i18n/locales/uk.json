@@ -385,6 +385,8 @@
     "wizard.split_fractions_not_object": "split_fractions має бути об'єктом із ключами train/val/test.",
     "wizard.split_fractions_sum": "split_fractions мають у сумі давати 1.0, отримано {total}",
     "notifier.body.stuck": "Немає покращень за останні {percent}% бюджету оцінювань запуску.",
+    "notifier.body.traffic_used": "Пісочницю зупинено: вона використала 2 ГБ мережевого трафіку, зарезервовані для неї.",
+    "notifier.body.traffic_unmeasured": "Пісочницю зупинено: Skynet не вдалося виміряти її мережевий трафік.",
     "notifier.label.best": "найкраща оцінка",
     "notifier.label.spent": "витрачено",
     "notifier.label.stage": "етап",

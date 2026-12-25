@@ -5634,5 +5634,13 @@
   "agent.follow_up.stopped.disconnected": "המעקב נעצר: ל-Skynet אין גישה ל-pull request או לבדיקות שלו. כדאי לבדוק את החיבור ל-GitHub.",
   "agent.follow_up.stopped.failed": "המעקב נעצר: הסוכן לא הצליח להתחיל את התור.",
   "connectors.mcp.add": "הוספת שרת",
-  "connectors.local_mcp.move": "העברת {name} לחשבון שלך"
+  "connectors.local_mcp.move": "העברת {name} לחשבון שלך",
+  "notifications.item.finished_traffic": "נעצרה בגלל תעבורת הרשת של הסנדבוקס",
+  "optimization.traffic_stop.title": "האופטימיזציה נעצרה",
+  "optimization.traffic_stop.used": "הסנדבוקס נעצר: הוא ניצל את ‎2 GB של תעבורת הרשת שנשמרו לו.",
+  "optimization.traffic_stop.unmeasured": "הסנדבוקס נעצר: Skynet לא הצליחה למדוד את תעבורת הרשת שלו.",
+  "optimization.traffic_stop.no_result": "אף גרסה לא השלימה הערכה לפני העצירה. הקלט והיומנים נשמרו.",
+  "optimization.traffic_stop.final_not_run": "הבדיקה הסופית לא הושלמה לפני העצירה.",
+  "agent.workspace.environment.network_restart_hint": "אם מסירים גישה, סנדבוקסים פתוחים מופעלים מחדש והתוכנות שרצות בהם נעצרות.",
+  "agent.start_steps.traffic_unknown": "הסנדבוקס נעצר: Skynet לא הצליחה למדוד את תעבורת הרשת שלו. שלחו הודעה כדי להמשיך מהקבצים השמורים."
 }

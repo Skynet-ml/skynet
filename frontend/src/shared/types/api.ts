@@ -158,6 +158,8 @@ interface TerminalEvidence {
   candidate_origin?: "seed" | "optimized" | null;
   final_evaluation_completed?: boolean;
   final_evaluation_reason?: string | null;
+  /** Why the run stopped when its own budget is not the reason (SKY-1408). */
+  stop_cause?: string | null;
   selection_scope?: "validation" | "training" | "single_task" | "test" | null;
   selection_score?: number | null;
   completed_lanes?: unknown[];

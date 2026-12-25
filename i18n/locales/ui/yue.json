@@ -5634,5 +5634,13 @@
   "agent.follow_up.stopped.shared": "跟進停咗：有其他人可以或者以前可以編輯呢個對話。",
   "agent.follow_up.stopped.workspace": "跟進停咗：呢個對話而家用緊另一個儲存庫或者分支。",
   "agent.follow_up.stopped.disconnected": "跟進停咗：Skynet 存取唔到拉取請求或者佢嘅檢查。請檢查 GitHub 連接。",
-  "agent.follow_up.stopped.failed": "跟進停咗：代理開始唔到呢個回合。"
+  "agent.follow_up.stopped.failed": "跟進停咗：代理開始唔到呢個回合。",
+  "notifications.item.finished_traffic": "因沙箱網絡流量而停止",
+  "optimization.traffic_stop.title": "已停止執行",
+  "optimization.traffic_stop.used": "沙箱停咗：佢用晒預留嘅 2 GB 網絡流量。",
+  "optimization.traffic_stop.unmeasured": "沙箱停咗：Skynet 量度唔到佢嘅網絡流量。",
+  "optimization.traffic_stop.no_result": "停止之前冇候選版本完成評估。你嘅輸入同記錄已保留。",
+  "optimization.traffic_stop.final_not_run": "停止之前未完成最終測試。",
+  "agent.workspace.environment.network_restart_hint": "如果你移除存取權，已開啟嘅沙箱會重新啟動，入面執行緊嘅程式會停止。",
+  "agent.start_steps.traffic_unknown": "沙箱停咗：Skynet 量度唔到佢嘅網絡流量。傳送訊息就可以由已儲存嘅檔案繼續。"
 }

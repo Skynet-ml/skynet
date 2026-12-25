@@ -255,6 +255,11 @@ export function ChatEnvironmentDialog({
                 options={LEVELS.map((value) => ({ value, label: msg(LEVEL_TEXT[value][0]) }))}
               />
               {hint("level", msg(LEVEL_TEXT[draft.level][1]))}
+              {saved && (
+                <p className="text-xs text-muted-foreground">
+                  {msg("agent.workspace.environment.network_restart_hint")}
+                </p>
+              )}
             </div>
             {draft.level === "limited" && (
               <>

@@ -334,6 +334,47 @@ def network_policy(
     return NetworkPolicy(disabled=False, allowed_hosts=allowed, inject_headers=headers)
 
 
+def _headers(policy: NetworkPolicy) -> set[tuple[str, str, str, str]]:
+    """List the headers that the firewall adds, one entry for each host, path and name.
+
+    Args:
+        policy: The rules.
+
+    Returns:
+        The host, path, name and value of each header.
+    """
+    return {
+        (host, path, name, value)
+        for host, paths in policy.inject_headers.items()
+        for path, headers in paths.items()
+        for name, value in headers.items()
+    }
+
+
+def removes_access(old: NetworkPolicy, new: NetworkPolicy) -> bool:
+    """Say if new rules take away something that the old ones allowed.
+
+    The firewall checks only new connections. A connection that is open keeps the access of its first moment, so only
+    the end of the sandbox removes it.
+
+    Args:
+        old: The rules that the sandbox had.
+        new: The rules that it gets.
+
+    Returns:
+        True when a host or a secret header is gone.
+    """
+    if old.disabled:
+        return False
+    if new.disabled or not _headers(old) <= _headers(new):
+        return True
+    if not new.allowed_hosts:
+        return False
+    return not old.allowed_hosts or not all(
+        host in new.allowed_hosts or host_is_listed(host, new.allowed_hosts) for host in old.allowed_hosts
+    )
+
+
 def network_note(command: str, output: str, policy: NetworkPolicy) -> str | None:
     """Explain a failed request that the firewall stopped.
 

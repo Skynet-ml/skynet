@@ -5634,5 +5634,13 @@
   "agent.follow_up.stopped.shared": "Suivi arrêté : une autre personne peut modifier ce chat, ou le pouvait auparavant.",
   "agent.follow_up.stopped.workspace": "Suivi arrêté : ce chat utilise maintenant un autre dépôt ou une autre branche.",
   "agent.follow_up.stopped.disconnected": "Suivi arrêté : Skynet n'a pas accès à la pull request ou à ses vérifications. Vérifiez la connexion GitHub.",
-  "agent.follow_up.stopped.failed": "Suivi arrêté : l'agent n'a pas pu démarrer son tour."
+  "agent.follow_up.stopped.failed": "Suivi arrêté : l'agent n'a pas pu démarrer son tour.",
+  "notifications.item.finished_traffic": "Arrêtée à cause du trafic réseau du bac à sable",
+  "optimization.traffic_stop.title": "Exécution arrêtée",
+  "optimization.traffic_stop.used": "Le bac à sable s’est arrêté : il a utilisé les 2 Go de trafic réseau qui lui étaient réservés.",
+  "optimization.traffic_stop.unmeasured": "Le bac à sable s’est arrêté : Skynet n’a pas pu mesurer son trafic réseau.",
+  "optimization.traffic_stop.no_result": "Aucun candidat n’a terminé son évaluation avant l’arrêt. Vos données saisies et journaux sont conservés.",
+  "optimization.traffic_stop.final_not_run": "Le test final n’a pas été terminé avant l’arrêt.",
+  "agent.workspace.environment.network_restart_hint": "Si vous retirez un accès, les bacs à sable ouverts redémarrent et les programmes qui s’y exécutent s’arrêtent.",
+  "agent.start_steps.traffic_unknown": "Le bac à sable s’est arrêté : Skynet n’a pas pu mesurer son trafic réseau. Envoyez un message pour continuer à partir des fichiers enregistrés."
 }

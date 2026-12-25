@@ -5634,5 +5634,13 @@
   "agent.follow_up.stopped.shared": "Acompanhamento interrompido: outra pessoa pode editar este chat, ou podia antes.",
   "agent.follow_up.stopped.workspace": "Acompanhamento interrompido: este chat agora usa outro repositório ou branch.",
   "agent.follow_up.stopped.disconnected": "Acompanhamento interrompido: o Skynet não tem acesso ao pull request ou às suas verificações. Verifique a conexão com o GitHub.",
-  "agent.follow_up.stopped.failed": "Acompanhamento interrompido: o agente não conseguiu iniciar o turno."
+  "agent.follow_up.stopped.failed": "Acompanhamento interrompido: o agente não conseguiu iniciar o turno.",
+  "notifications.item.finished_traffic": "Parada por causa do tráfego de rede do sandbox",
+  "optimization.traffic_stop.title": "Execução parada",
+  "optimization.traffic_stop.used": "O sandbox parou: usou os 2 GB de tráfego de rede reservados para ele.",
+  "optimization.traffic_stop.unmeasured": "O sandbox parou: o Skynet não conseguiu medir o tráfego de rede dele.",
+  "optimization.traffic_stop.no_result": "Nenhum candidato concluiu a avaliação antes da parada. Suas entradas e registros foram preservados.",
+  "optimization.traffic_stop.final_not_run": "O teste final não foi concluído antes da parada.",
+  "agent.workspace.environment.network_restart_hint": "Se você remover um acesso, os sandboxes abertos reiniciam e os programas em execução neles param.",
+  "agent.start_steps.traffic_unknown": "O sandbox parou: o Skynet não conseguiu medir o tráfego de rede dele. Envie uma mensagem para continuar a partir dos arquivos salvos."
 }

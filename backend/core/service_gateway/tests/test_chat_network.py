@@ -20,6 +20,7 @@ from ..agents.chat_network import (
     host_is_listed,
     network_note,
     network_policy,
+    removes_access,
     secret_host_problem,
 )
 
@@ -337,3 +338,48 @@ def test_a_registry_pulls_at_limited_and_gets_no_secret(hosts: tuple[str, ...]) 
 def test_the_package_hosts_open_no_cloud_storage(host: str) -> None:
     """Check that the default list does not open a cloud host where anyone can own a bucket."""
     assert not host_is_listed(host, PACKAGE_MANAGER_HOSTS)
+
+
+OPEN = NetworkPolicy(disabled=False)
+SHUT = NetworkPolicy(disabled=True)
+
+
+def _hosts(*hosts: str, **headers: str) -> NetworkPolicy:
+    """Build rules for some hosts.
+
+    Args:
+        *hosts: The hosts.
+        **headers: Headers that the firewall adds for the first host.
+
+    Returns:
+        The rules.
+    """
+    return NetworkPolicy(
+        disabled=False, allowed_hosts=hosts, inject_headers={hosts[0]: {"/": headers}} if headers else {}
+    )
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "removes"),
+    [
+        (SHUT, OPEN, False),
+        (SHUT, SHUT, False),
+        (OPEN, OPEN, False),
+        (OPEN, SHUT, True),
+        (OPEN, _hosts("a.com"), True),
+        (_hosts("a.com"), OPEN, False),
+        (_hosts("a.com"), SHUT, True),
+        (_hosts("a.com"), _hosts("b.com", "a.com"), False),
+        (_hosts("a.com", "b.com"), _hosts("a.com"), True),
+        (_hosts("x.a.com"), _hosts("*.a.com"), False),
+        (_hosts("*.a.com"), _hosts("*.a.com", "b.com"), False),
+        (_hosts("*.a.com"), _hosts("x.a.com"), True),
+        (_hosts("a.com"), _hosts("a.com", Key="1"), False),
+        (_hosts("a.com", Key="1"), _hosts("a.com"), True),
+        (_hosts("a.com", Key="1"), _hosts("a.com", Key="2"), True),
+        (_hosts("a.com", Key="1"), OPEN, True),
+    ],
+)
+def test_which_changes_remove_access(old: NetworkPolicy, new: NetworkPolicy, removes: bool) -> None:
+    """A host or a header that is gone needs a new box, and more access does not."""
+    assert removes_access(old, new) is removes

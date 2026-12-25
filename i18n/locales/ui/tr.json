@@ -5634,5 +5634,13 @@
   "agent.follow_up.stopped.shared": "Takip durdu: başka biri bu sohbeti düzenleyebiliyor veya daha önce düzenleyebiliyordu.",
   "agent.follow_up.stopped.workspace": "Takip durdu: bu sohbet artık başka bir depo veya dal kullanıyor.",
   "agent.follow_up.stopped.disconnected": "Takip durdu: Skynet'in pull request'e veya denetimlerine erişimi yok. GitHub bağlantısını kontrol et.",
-  "agent.follow_up.stopped.failed": "Takip durdu: ajan turunu başlatamadı."
+  "agent.follow_up.stopped.failed": "Takip durdu: ajan turunu başlatamadı.",
+  "notifications.item.finished_traffic": "Sandbox ağ trafiği nedeniyle durdu",
+  "optimization.traffic_stop.title": "Çalıştırma durduruldu",
+  "optimization.traffic_stop.used": "Sandbox durdu: kendisi için ayrılan 2 GB ağ trafiğini kullandı.",
+  "optimization.traffic_stop.unmeasured": "Sandbox durdu: Skynet ağ trafiğini ölçemedi.",
+  "optimization.traffic_stop.no_result": "Durmadan önce hiçbir adayın değerlendirmesi tamamlanmadı. Girdileriniz ve günlükleriniz korundu.",
+  "optimization.traffic_stop.final_not_run": "Durmadan önce son test tamamlanmadı.",
+  "agent.workspace.environment.network_restart_hint": "Erişimi kaldırırsanız açık sandbox’lar yeniden başlar ve içlerinde çalışan programlar durur.",
+  "agent.start_steps.traffic_unknown": "Sandbox durdu: Skynet ağ trafiğini ölçemedi. Kayıtlı dosyalardan devam etmek için bir mesaj gönderin."
 }

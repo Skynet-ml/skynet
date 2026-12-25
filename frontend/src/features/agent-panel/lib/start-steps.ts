@@ -1,6 +1,13 @@
 import type { StartStep, StartStepId, StartStepState } from "@/shared/ui/agent/types";
 
-const IDS: readonly string[] = ["repository", "setup", "sandbox", "agent", "traffic"];
+const IDS: readonly string[] = [
+  "repository",
+  "setup",
+  "sandbox",
+  "agent",
+  "traffic",
+  "traffic_unknown",
+];
 const STATES: readonly string[] = ["waiting", "active", "done", "skipped", "failed"];
 
 /**

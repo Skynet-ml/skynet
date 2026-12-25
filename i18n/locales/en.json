@@ -383,6 +383,8 @@
     "blackbox.repo_target_unavailable": "Optimizing a repository isn't available yet.",
     "blackbox.shinka_interpreter_missing": "This worker cannot run ShinkaEvolve, because its image does not include the ShinkaEvolve interpreter. Choose another engine, or ask the operator to deploy a worker image that includes ShinkaEvolve.",
     "notifier.body.stuck": "No improvement over the last {percent}% of the optimization's evaluation budget.",
+    "notifier.body.traffic_used": "The sandbox stopped: it used the 2 GB of network traffic that was reserved for it.",
+    "notifier.body.traffic_unmeasured": "The sandbox stopped: Skynet could not measure its network traffic.",
     "notifier.label.best": "best score",
     "notifier.label.spent": "spent",
     "notifier.label.stage": "stage",

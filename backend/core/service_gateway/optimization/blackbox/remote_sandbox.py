@@ -13,7 +13,7 @@ import httpx
 
 from ....billing import budgets
 from ....billing.runtime import OperationCompletedError, UsagePendingError
-from ....billing.signals import BudgetReached
+from ....billing.signals import STOP_CAUSE, BudgetReached
 from ....billing.usage_tags import box_tag
 from ....exceptions import InfrastructureInterruptionError, ServiceError
 from .sandbox_contract import CommandResult, OutputSink, SandboxSpec
@@ -51,7 +51,10 @@ def _raise_remote_error(value: Mapping[str, Any]) -> None:
     name = value.get("error_type")
     message = value.get("message")
     error = _ERRORS.get(name, ServiceError) if isinstance(name, str) else ServiceError
-    raise error(message if isinstance(message, str) else "The parent sandbox operation failed.")
+    text = message if isinstance(message, str) else "The parent sandbox operation failed."
+    if error is BudgetReached:
+        raise BudgetReached(text, value.get(STOP_CAUSE))
+    raise error(text)
 
 
 class RemoteSandboxRuntime:

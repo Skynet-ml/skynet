@@ -5634,5 +5634,13 @@
   "agent.follow_up.stopped.shared": "フォローアップ停止: 他の人がこのチャットを編集できる、または以前編集できました。",
   "agent.follow_up.stopped.workspace": "フォローアップ停止: このチャットは別のリポジトリまたはブランチを使用しています。",
   "agent.follow_up.stopped.disconnected": "フォローアップ停止: Skynet はプルリクエストまたはそのチェックにアクセスできません。GitHub の接続を確認してください。",
-  "agent.follow_up.stopped.failed": "フォローアップ停止: エージェントがターンを開始できませんでした。"
+  "agent.follow_up.stopped.failed": "フォローアップ停止: エージェントがターンを開始できませんでした。",
+  "notifications.item.finished_traffic": "サンドボックスのネットワーク通信量により停止",
+  "optimization.traffic_stop.title": "実行を停止しました",
+  "optimization.traffic_stop.used": "サンドボックスが停止しました。確保されていた 2 GB のネットワーク通信量を使い切りました。",
+  "optimization.traffic_stop.unmeasured": "サンドボックスが停止しました。Skynet がネットワーク通信量を測定できませんでした。",
+  "optimization.traffic_stop.no_result": "停止までに評価が完了した候補はありませんでした。入力とログは保存されています。",
+  "optimization.traffic_stop.final_not_run": "停止までに最終テストは完了しませんでした。",
+  "agent.workspace.environment.network_restart_hint": "アクセスを削除すると、開いているサンドボックスが再起動し、その中で実行中のプログラムは停止します。",
+  "agent.start_steps.traffic_unknown": "サンドボックスが停止しました。Skynet がネットワーク通信量を測定できませんでした。メッセージを送信すると、保存済みのファイルから続行します。"
 }

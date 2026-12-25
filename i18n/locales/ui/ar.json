@@ -5634,5 +5634,13 @@
   "agent.follow_up.stopped.shared": "توقفت المتابعة: يمكن لشخص آخر تعديل هذه المحادثة، أو كان يمكنه ذلك سابقًا.",
   "agent.follow_up.stopped.workspace": "توقفت المتابعة: تستخدم هذه المحادثة الآن مستودعًا أو فرعًا آخر.",
   "agent.follow_up.stopped.disconnected": "توقفت المتابعة: لا يملك Skynet حق الوصول إلى طلب السحب أو فحوصه. تحقق من اتصال GitHub.",
-  "agent.follow_up.stopped.failed": "توقفت المتابعة: تعذر على الوكيل بدء دوره."
+  "agent.follow_up.stopped.failed": "توقفت المتابعة: تعذر على الوكيل بدء دوره.",
+  "notifications.item.finished_traffic": "توقفت بسبب حركة الشبكة في البيئة المعزولة",
+  "optimization.traffic_stop.title": "أُوقف التشغيل",
+  "optimization.traffic_stop.used": "توقفت البيئة المعزولة: استهلكت ‎2 GB من حركة الشبكة المحجوزة لها.",
+  "optimization.traffic_stop.unmeasured": "توقفت البيئة المعزولة: لم يتمكن Skynet من قياس حركة الشبكة الخاصة بها.",
+  "optimization.traffic_stop.no_result": "لم يكتمل تقييم أي نسخة مرشحة قبل التوقف. تم الاحتفاظ بالمدخلات والسجلات.",
+  "optimization.traffic_stop.final_not_run": "لم يكتمل الاختبار النهائي قبل التوقف.",
+  "agent.workspace.environment.network_restart_hint": "إذا أزلت إمكانية وصول، يُعاد تشغيل البيئات المعزولة المفتوحة وتتوقف البرامج التي تعمل فيها.",
+  "agent.start_steps.traffic_unknown": "توقفت البيئة المعزولة: لم يتمكن Skynet من قياس حركة الشبكة الخاصة بها. أرسل رسالة للمتابعة من الملفات المحفوظة."
 }
