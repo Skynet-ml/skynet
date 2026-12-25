@@ -41,6 +41,7 @@ from typing import Any, Literal
 
 from core.api.model_catalog import CatalogModel
 from core.async_tasks import log_failure
+from core.local import cli_settings, tool_images
 from core.local.chat_providers.base import (
     ApprovalDecision,
     ApprovalKind,
@@ -602,7 +603,7 @@ def _env() -> dict[str, str]:
     Returns:
         The environment, with the usual CLI install folders on PATH.
     """
-    return {**cli_env(), "PATH": search_path()}
+    return {**cli_env(), **cli_settings.user_env(PROVIDER_ID), "PATH": search_path()}
 
 
 def _node_version(node: str) -> tuple[int, ...] | None:
@@ -716,9 +717,11 @@ def launch_args(config: SessionConfig, folder: Path, session_file: str | None, *
     Returns:
         The arguments after the binary.
     """
-    args = ["--mode", "rpc"]
+    args = [*cli_settings.launch_flags(PROVIDER_ID), "--mode", "rpc"]
     if child:
         args += ["--no-session", "--exclude-tools", _CHILD_EXCLUDED_TOOLS]
+    elif config.launcher:
+        args += ["--no-session"]
     elif session_file:
         args += ["--session", session_file]
     if config.system_prompt:
@@ -1354,22 +1357,23 @@ class PiChatSession:
         self._stop_reason: str | None = None
         self._error: str | None = None
 
-    async def _start(self, args: list[str], cwd: Path, env: dict[str, str]) -> None:
+    async def _start(self, args: list[str], cwd: Path, env: dict[str, str], launcher: Path | None = None) -> None:
         """Start ``pi`` with its readers.
 
         Args:
             args: The arguments after the binary.
             cwd: The process's working folder.
             env: The process environment.
+            launcher: The program to start in the place of ``pi`` and its Node.
 
         Raises:
             PiRpcError: When the binary is missing.
         """
-        binary = self._binary or find_cli("pi")
+        binary = str(launcher) if launcher else self._binary or find_cli("pi")
         if binary is None:
             raise PiRpcError("the pi CLI is not installed")
         self._proc = await asyncio.create_subprocess_exec(
-            *await asyncio.to_thread(_pi_command, binary),
+            *([binary] if launcher else await asyncio.to_thread(_pi_command, binary)),
             *args,
             cwd=str(cwd),
             env=env,
@@ -1706,6 +1710,7 @@ class PiChatSession:
             return
         result = event.get("result")
         is_error = event.get("isError") is True
+        images = tool_images.part_images(result.get("content")) if isinstance(result, dict) else ()
         output = _tool_output(result)
         args = self._tool_args.pop(call_id, {})
         self._output_bytes.pop(call_id, None)
@@ -1721,7 +1726,7 @@ class PiChatSession:
                 exit_code = _int(result.get("details"), "exitCode")
         elif name in ("edit", "write") and not is_error:
             changes = _file_changes(args, result)
-        self._events.put_nowait(ToolFinished(call_id, output, is_error, changes, exit_code))
+        self._events.put_nowait(ToolFinished(call_id, output, is_error, changes, exit_code, images=images))
 
     def _on_command_output(self, call_id: str, result: Any) -> None:
         """Stream only the new bytes of a shell's output (T3 ``emitCommandOutputDelta``).
@@ -2154,13 +2159,13 @@ class PiChatSession:
             config: The session config.
         """
         session_file = self._session_file or config.resume_id
-        self._folder = tempfile.mkdtemp(prefix="skynet-pi-")
+        self._folder = tempfile.mkdtemp(prefix="skynet-pi-", dir=config.launcher.parent if config.launcher else None)
         folder = Path(self._folder)
         (folder / _EXTENSION_FILE).write_text(EXTENSION_SOURCE, encoding="utf-8")
         if config.system_prompt:
             (folder / _SYSTEM_PROMPT_FILE).write_text(config.system_prompt, encoding="utf-8")
         args = launch_args(config, folder, session_file, child=self._child)
-        await self._start(args, config.cwd, launch_env(config, folder))
+        await self._start(args, config.cwd, launch_env(config, folder), config.launcher)
         state = await self._request({"type": "get_state"}, _STATE_TIMEOUT_SECONDS)
         if isinstance(state, dict):
             self._context_window = _int(state.get("model"), "contextWindow") or None
@@ -2535,7 +2540,8 @@ class PiChatSession:
         seen: set[str] = set()
         try:
             with tempfile.TemporaryDirectory(prefix="skynet-pi-") as folder:
-                await self._start(["--mode", "rpc", "--no-session", "--offline"], Path(folder), _env())
+                flags = cli_settings.launch_flags(PROVIDER_ID)
+                await self._start([*flags, "--mode", "rpc", "--no-session", "--offline"], Path(folder), _env())
                 data = await self._request({"type": "get_available_models"})
                 for row in data.get("models") or []:
                     slug = f"{row['provider']}/{row['id']}"

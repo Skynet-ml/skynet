@@ -41,6 +41,7 @@ from urllib.parse import quote, unquote, urlsplit
 import httpx
 
 from core.config import settings
+from core.local import cli_settings
 from core.local.chat_providers.acp import AcpChatProvider, AcpError, prompt_usage
 from core.local.chat_providers.base import Notice, ProviderEvent, ProviderModel, ToolKind, UsageUpdated
 from core.local.claude_code import find_cli, search_path
@@ -673,14 +674,26 @@ class Catalog:
         Returns:
             Whether its command exists.
         """
+        return self.installed_command(agent) is not None
+
+    def installed_command(self, agent: dict[str, Any]) -> Path | None:
+        """Find the command of this version of the agent; nothing is installed.
+
+        Args:
+            agent: The agent.
+
+        Returns:
+            The command, or ``None`` when this version is not installed.
+        """
         distribution = resolve_distribution(agent, self.target)
         if distribution is None:
-            return False
+            return None
         if distribution["kind"] == "binary":
             segments = command_segments(distribution["binary"]["cmd"])
             root = self._version_root(agent) / distribution["target"]
-            return segments is not None and root.joinpath(*segments).is_file()
-        return self._installed_package(agent, distribution["kind"], distribution["package"]) is not None
+            command = root.joinpath(*segments) if segments is not None else None
+            return command if command is not None and command.is_file() else None
+        return self._installed_package(agent, distribution["kind"], distribution["package"])
 
     def installed_versions(self, agent: dict[str, Any]) -> set[str]:
         """List the versions of the agent that Skynet installed.
@@ -1155,8 +1168,21 @@ class RegistryChatProvider(AcpChatProvider):
         super().__init__(binary)
         self._launch: tuple[list[str], dict[str, str], str | None] = ([], {}, None)
 
+    @property
+    def auth_method(self) -> str | None:  # ty: ignore[incompatible-property-override]
+        """Return the sign-in method that the user chose, when the running agent offers it.
+
+        Returns:
+            The method's id, or ``None`` to let the agent use the sign-in that it has.
+        """
+        chosen = cli_settings.value_for(self.provider_id, "signInMethod")
+        offered = self._init.get("authMethods") or []
+        return chosen if any(_record(method).get("id") == chosen for method in offered) else None
+
     async def _start(self, cwd: Path, env: dict[str, str]) -> None:
         """Install the agent when needed, then start it through the ACP client (T3 ``makeAcpRegistryRuntime``).
+
+        The user's own program replaces the installed command and keeps the registry's arguments.
 
         Args:
             cwd: The process's working folder.
@@ -1166,11 +1192,18 @@ class RegistryChatProvider(AcpChatProvider):
             AcpError: When the agent cannot be installed.
         """
         assert self.catalog is not None
-        try:
-            command, args, dist_env, bin_dir = await self.catalog.resolve(self.agent_id)
-        except (RegistryError, OSError) as exc:
-            raise AcpError(f"could not install {self.agent_id}: {exc}") from exc
-        self._binary, self._launch = command, (args, dist_env, bin_dir)
+        program = cli_settings.own_program(self.provider_id)
+        if program is not None:
+            agent = self.catalog.agent(self.agent_id)
+            distribution = (resolve_distribution(agent, self.catalog.target) if agent else None) or {}
+            self._binary = program
+            self._launch = list(distribution.get("args") or []), dict(distribution.get("env") or {}), None
+        else:
+            try:
+                command, args, dist_env, bin_dir = await self.catalog.resolve(self.agent_id)
+            except (RegistryError, OSError) as exc:
+                raise AcpError(f"could not install {self.agent_id}: {exc}") from exc
+            self._binary, self._launch = command, (args, dist_env, bin_dir)
         await super()._start(cwd, env)
 
     def launch_args(self) -> list[str]:
@@ -1182,16 +1215,17 @@ class RegistryChatProvider(AcpChatProvider):
         return self._launch[0]
 
     def launch_env(self) -> dict[str, str]:
-        """Return this process's full environment plus the distribution's env, package bin folder first.
+        """Return the allow-listed environment plus the user's and the distribution's, package bin folder first.
 
-        T3 passes the full host environment, so agents see their own API-key variables.
+        The backend's own environment holds its database address and signing secrets, so a
+        third-party agent must never get all of it.
 
         Returns:
             The environment.
         """
         _args, dist_env, bin_dir = self._launch
         path = os.pathsep.join([bin_dir, search_path()]) if bin_dir else search_path()
-        return {**os.environ, "PATH": path, **dist_env}
+        return {**cli_env(), **cli_settings.user_env(self.provider_id), "PATH": path, **dist_env}
 
     def client_capabilities(self) -> dict[str, Any]:
         """Add T3's ``plan`` capability and the agent's capability meta.
@@ -1395,10 +1429,12 @@ class RegistryProviderFactory:
         """Return whether the agent is in the index and can run on this host.
 
         Returns:
-            Whether a distribution fits and its runner is installed.
+            Whether a distribution fits and its runner is installed, or the user set a program.
         """
         agent = self._catalog.agent(self._agent_id)
-        return agent is not None and self._catalog.runner_available(agent)
+        if agent is None:
+            return False
+        return self._catalog.runner_available(agent) or cli_settings.own_program(self.provider_id) is not None
 
     def installed(self) -> bool:
         """Return whether Skynet already installed this agent's current version.
@@ -1408,6 +1444,15 @@ class RegistryProviderFactory:
         """
         agent = self._catalog.agent(self._agent_id)
         return agent is not None and self._catalog.installed(agent)
+
+    def installed_command(self) -> Path | None:
+        """Return the command of this agent's current version that Skynet installed.
+
+        Returns:
+            The command, or ``None`` when there is none.
+        """
+        agent = self._catalog.agent(self._agent_id)
+        return self._catalog.installed_command(agent) if agent else None
 
     def installed_any_version(self) -> bool:
         """Return whether Skynet installed this agent before, in any version.
@@ -1462,7 +1507,7 @@ class RegistryProviderFactory:
         agent = self._catalog.agent(self._agent_id)
         if agent is None:
             return []
-        if not self._catalog.installed(agent):
+        if not self._catalog.installed(agent) and cli_settings.own_program(self.provider_id) is None:
             return [ProviderModel("default", "Default (installs on first use)")]
         return await self._session_class().list_models()
 

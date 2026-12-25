@@ -20,6 +20,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from core.local import cli_settings
 from core.local.chat_providers.acp import (
     AcpChatProvider,
     AcpError,
@@ -29,6 +30,8 @@ from core.local.chat_providers.acp import (
     select_option,
 )
 from core.local.chat_providers.base import ApprovalDecision, ChatMode, ProviderModel
+from core.local.claude_code import search_path
+from core.local.cli_probe import cli_env
 
 _CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _CLAUDE_4_6_EFFORTS = ("low", "medium", "high", "max")
@@ -155,6 +158,14 @@ class KiroChatProvider(AcpChatProvider):
         """
         # T3 KIRO_ACP_ARGS: V3 is the engine T3 speaks; ``--auth-method=cli`` keeps tokens inside Kiro.
         return ["acp", "--agent-engine=v3", "--auth-method=cli"]
+
+    def launch_env(self) -> dict[str, str]:
+        """Return the allow-listed environment plus the user's variables for Kiro.
+
+        Returns:
+            The environment.
+        """
+        return {**cli_env(), **cli_settings.user_env(self.provider_id), "PATH": search_path()}
 
     def client_capabilities(self) -> dict[str, Any]:
         """Ask Kiro for its hook events, as T3 does.

@@ -609,6 +609,34 @@ def test_allowlisted_route_refuses_a_revoked_link(harness: Any) -> None:
     assert _code(response) == "desktop.link_revoked"
 
 
+@pytest.mark.parametrize("end", ["revoked", "expired", "deleted"])
+def test_a_wake_token_stops_with_its_link(harness: Any, monkeypatch: pytest.MonkeyPatch, end: str) -> None:
+    """The hours-long session token of a chat's background work works on each route only while its Mac link does."""
+    key = secrets.token_hex(16)
+    monkeypatch.setattr(settings, "backend_auth_secret", SecretStr(key))
+    client, engine, _ = harness
+    mine, other = _link(client), _link(client)
+    client.app.dependency_overrides.clear()
+    wake, other_wake, web = (
+        _bearer(session_token("alice@example.test", key, link_id=link_id))
+        for link_id in (mine["link_id"], other["link_id"], None)
+    )
+    paths = ("/session-only", "/optimizations", "/account/export")
+    assert [client.get(path, headers=wake).status_code for path in paths] == [200, 200, 200]
+    with Session(engine) as session, session.begin():
+        link = session.get_one(DesktopLinkModel, mine["link_id"])
+        if end == "revoked":
+            link.revoked_at = datetime.now(UTC)
+        elif end == "expired":
+            link.absolute_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        else:
+            session.delete(link)
+    for path in paths:
+        refused = client.get(path, headers=wake)
+        assert (refused.status_code, _code(refused)) == (401, "desktop.link_revoked")
+        assert [client.get(path, headers=caller).status_code for caller in (other_wake, web)] == [200, 200]
+
+
 def test_sync_token_is_never_admin(harness: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """An admin account that calls through the Mac link gets no admin rights."""
     monkeypatch.setattr(auth_mod.settings, "admin_usernames", "alice@example.test")
