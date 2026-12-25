@@ -76,6 +76,23 @@ SOURCE_EXCLUDE = [
     "**/*credentials*.json",
 ]
 
+# Pytest rewrites and compiles each test file at its first import, which takes
+# longer than the collection itself. Collect the files here once, in parallel, so
+# that no shard does it again. The result of a collection does not count here:
+# the checks report a broken test file. Six processes of about 1 GB fit in the VM.
+WARM_BYTECODE = """
+set -euo pipefail
+python3 -m compileall -q -j 0 . >/dev/null 2>&1 || true
+workers=$(( $(nproc) < 6 ? $(nproc) : 6 ))
+lists=$(mktemp -d)
+find core -name 'test_*.py' | sort | split -n "r/$workers" - "$lists/"
+for list in "$lists"/*; do
+  xargs uv run --no-sync pytest --collect-only -q -p no:cacheprovider <"$list" >/dev/null 2>&1 &
+done
+wait
+rm -r "$lists"
+"""
+
 # The tests that only root can run. The core shards run all other core tests.
 ROOT_TESTS = [
     "core/billing/tests/test_model_gateway_transport.py::test_the_root_cleanup_leaves_a_folder_that_another_user_owns_alone",
@@ -207,6 +224,7 @@ class SkynetCi:
             )
             .with_directory("/src", self.source)
             .with_exec(["uv", "sync", "--extra", "dev", "--frozen"])
+            .with_exec(["bash", "-c", WARM_BYTECODE])
         )
 
     def _pi(self) -> Directory:
