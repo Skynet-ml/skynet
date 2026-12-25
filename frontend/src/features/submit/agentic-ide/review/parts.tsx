@@ -731,6 +731,9 @@ function CommentHead({ children }: { children?: React.ReactNode }) {
   );
 }
 
+/** Hears when a comment box opens (1) and closes (-1), so its owner can keep the diff under it. */
+export const CommentBoxes = React.createContext<((change: 1 | -1) => void) | null>(null);
+
 /** The open box for a note on one line. "Add comment" (⌘↵) queues it for the agent's next message; Esc closes it. */
 function CommentDraft({
   onSave,
@@ -743,6 +746,11 @@ function CommentDraft({
   initial?: string;
 }) {
   const [text, setText] = React.useState(initial);
+  const count = React.useContext(CommentBoxes);
+  React.useEffect(() => {
+    count?.(1);
+    return () => count?.(-1);
+  }, [count]);
   const editing = initial !== "";
   const canSave = !!text.trim() && text.trim() !== initial;
   const save = () => canSave && onSave(text.trim());
