@@ -31,7 +31,10 @@ def _reset_logging() -> Iterator[None]:
     root = logging.getLogger()
     saved_level = root.level
     saved_handlers = list(root.handlers)
+    access = logging.getLogger("uvicorn.access")
+    saved_filters = list(access.filters)
     yield
+    access.filters[:] = saved_filters
     for h in list(root.handlers):
         root.removeHandler(h)
     for h in saved_handlers:
@@ -87,6 +90,40 @@ def test_configure_logging_json_format_emits_structured_payload(
     assert payload["pod"] == "skynet-api-pod-1"
     assert payload["message"] == "structured message"
     assert "timestamp" in payload
+
+
+@pytest.mark.parametrize(
+    ("args", "kept"),
+    [
+        (("10.0.0.1:1", "GET", "/health", "1.1", 200), False),
+        (("10.0.0.1:1", "GET", "/health?probe=1", "1.1", 200), False),
+        (("10.0.0.1:1", "GET", "/health", "1.1", 503), True),
+        (("10.0.0.1:1", "GET", "/healthy", "1.1", 200), True),
+        (("10.0.0.1:1", "GET", "/queue?next=/health", "1.1", 200), True),
+        (("GET", "/health", 200), True),
+        ((), True),
+    ],
+)
+def test_configure_logging_drops_only_healthy_probe_access_lines(args: tuple[object, ...], kept: bool) -> None:
+    """The access logger drops a ``200`` on ``/health`` and keeps failures, other paths and unknown shapes.
+
+    Args:
+        args: Arguments of the access record.
+        kept: Whether the record must reach the handlers.
+    """
+    observability.configure_logging()
+
+    record = logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, "access", args, None)
+    assert bool(logging.getLogger("uvicorn.access").filter(record)) is kept
+
+
+def test_configure_logging_twice_adds_one_access_filter() -> None:
+    """A second ``configure_logging`` call does not stack another access filter."""
+    access = logging.getLogger("uvicorn.access")
+    observability.configure_logging()
+    before = list(access.filters)
+    observability.configure_logging()
+    assert access.filters == before
 
 
 def test_context_filter_attaches_pod_and_request_id() -> None:

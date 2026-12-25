@@ -179,6 +179,29 @@ class _ContextFilter(logging.Filter):
         return True
 
 
+class _HealthProbeFilter(logging.Filter):
+    """Drop the access lines of healthy ``/health`` probes."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Refuse a ``200`` answer on ``/health`` and keep every other record.
+
+        Args:
+            record: A ``uvicorn.access`` record; Uvicorn passes the client,
+                method, path with query, HTTP version and status as arguments.
+
+        Returns:
+            ``False`` for a healthy probe, ``True`` for all other records.
+        """
+        args = record.args
+        if not isinstance(args, tuple) or len(args) != 5:
+            return True
+        return not (args[4] == 200 and str(args[2]).partition("?")[0] == "/health")
+
+
+# One shared instance: ``addFilter`` skips a filter that the logger already has.
+_health_probe_filter = _HealthProbeFilter()
+
+
 def _build_text_handler() -> logging.Handler:
     """Build a stream handler that writes the human-readable text format.
 
@@ -239,7 +262,7 @@ def configure_logging() -> None:
     time) are removed so log output has a single, predictable shape. When
     ``ALERT_WEBHOOK_URL`` is set, an :class:`~core.api.alerts.AlertLogHandler`
     is also attached so records at or above ``ALERT_MIN_LEVEL`` are forwarded
-    to the chat webhook.
+    to the chat webhook. Access lines of healthy ``/health`` probes are dropped.
     """
     level_name = os.environ.get("LOG_LEVEL", "INFO").upper()
     level = getattr(logging, level_name, logging.INFO)
@@ -253,6 +276,8 @@ def configure_logging() -> None:
     root.addHandler(handler)
     root.setLevel(level)
     install_alert_log_handler(root)
+    # On the logger, not a handler: Uvicorn replaces the handlers of this logger when it starts.
+    logging.getLogger("uvicorn.access").addFilter(_health_probe_filter)
 
 
 def install_metrics(app: FastAPI) -> None:
