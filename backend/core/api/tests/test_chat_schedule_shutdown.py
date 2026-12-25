@@ -7,19 +7,16 @@ real server shows how long a running turn really gets, and whether it still reac
 from __future__ import annotations
 
 import http.client
-import multiprocessing
 import os
 import signal
 import socket
 import sqlite3
+import subprocess
 import sys
-import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
-from multiprocessing.connection import Connection
-from multiprocessing.process import BaseProcess
 from pathlib import Path
 from typing import Any
 
@@ -229,33 +226,6 @@ with (
 """
 
 
-# Each case needs its own process, and the import of the app takes most of a start. A fork server imports it once.
-# A fork is not safe on a Mac, so each process there imports the app itself.
-_PROCESSES = multiprocessing.get_context("forkserver" if sys.platform == "linux" else "spawn")
-if sys.platform == "linux":
-    _PROCESSES.set_forkserver_preload(["core.api.app", "core.api.tests.test_app_integration", __name__])
-
-
-def _run_script(script: str, args: list[str], home: str, output: Connection) -> None:
-    """Run a backend's code in this new process, as ``python -c`` does.
-
-    Args:
-        script: The backend's code.
-        args: The code's arguments.
-        home: The empty home and temporary folder.
-        output: The pipe that becomes the standard output.
-    """
-    os.dup2(output.fileno(), 1)
-    # The test sees the end of the output only when no copy of the pipe stays open.
-    output.close()
-    os.environ.update(HOME=home, TMPDIR=home, PYTHONPATH=str(_BACKEND))
-    # The import of the app may read the temporary folder of the fork server.
-    tempfile.tempdir = None
-    os.chdir(_BACKEND)
-    sys.argv = ["-c", *args]
-    exec(compile(script, "<backend>", "exec"), {"__name__": "__main__"})
-
-
 class _Deploy:
     """One backend process with a running scheduled turn, and its database."""
 
@@ -271,8 +241,7 @@ class _Deploy:
         self.marks: dict[str, list[float]] = {}
         self._reader: threading.Thread | None = None
         self.engine: Engine = create_engine(self.url, connect_args={"timeout": 30})
-        self.process: BaseProcess | None = None
-        self.output: Connection | None = None
+        self.process: subprocess.Popen[str] | None = None
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             self.port = probe.getsockname()[1]
@@ -317,22 +286,22 @@ class _Deploy:
             until: The mark to wait for.
         """
         arguments = [str(self.port), self.url, mode, str(grace), str(need), case, str(limit), self.chat_url]
-        self.output, output = _PROCESSES.Pipe(duplex=False)
-        self.process = _PROCESSES.Process(target=_run_script, args=(_SERVER, arguments, str(folder), output))
-        self.process.start()
-        output.close()
+        env = {**os.environ, "HOME": str(folder), "TMPDIR": str(folder), "PYTHONPATH": str(_BACKEND)}
+        self.process = subprocess.Popen(
+            [sys.executable, "-c", _SERVER, *arguments], cwd=_BACKEND, env=env, stdout=subprocess.PIPE, text=True
+        )
         self._reader = threading.Thread(target=self._read_marks, daemon=True)
         self._reader.start()
         self.wait_for(until)
 
     def _read_marks(self) -> None:
         """Collect the times that the server prints; both processes read the same monotonic clock."""
-        assert self.output is not None
-        with open(self.output.fileno(), closefd=False) as lines:
-            for line in lines:
-                name, _, at = line.strip().partition(" ")
-                if name in _MARKS:
-                    self.marks.setdefault(name, []).append(float(at))
+        assert self.process is not None
+        assert self.process.stdout is not None
+        for line in self.process.stdout:
+            name, _, at = line.strip().partition(" ")
+            if name in _MARKS:
+                self.marks.setdefault(name, []).append(float(at))
 
     def wait_for(self, name: str) -> float:
         """Wait for a mark of the server.
@@ -368,20 +337,9 @@ class _Deploy:
             Its time.
         """
         assert self.process is not None
-        assert self.process.pid is not None
         begin = time.monotonic()
-        os.kill(self.process.pid, signal.SIGTERM)
+        self.process.send_signal(signal.SIGTERM)
         return begin
-
-    def wait(self, timeout: float) -> None:
-        """Wait for the exit.
-
-        Args:
-            timeout: Seconds after which a server that still runs fails the test.
-        """
-        assert self.process is not None
-        self.process.join(timeout)
-        assert self.process.exitcode is not None, "the backend did not stop"
 
     def stored_chat(self) -> tuple[list[str], list[bool]]:
         """Read what the ordinary chat stored.
@@ -400,6 +358,7 @@ class _Deploy:
             The seconds until the exit.
         """
         begin = self.signal()
+        assert self.process is not None
         # A server that still claims runs would take this one within its next sweep.
         time.sleep(0.3)
         with Session(self.engine) as session:
@@ -408,7 +367,7 @@ class _Deploy:
                 update(ChatScheduleModel).where(ChatScheduleModel.conversation_id == "second").values(next_at=due)
             )
             session.commit()
-        self.wait(timeout=60)
+        self.process.wait(timeout=60)
         return time.monotonic() - begin
 
     def row(self, chat: str) -> ChatScheduleModel:
@@ -453,13 +412,13 @@ def deploy(tmp_path: Path) -> Iterator[Callable[..., _Deploy]]:
 
     yield start
     if built.process is not None:
-        if built.process.exitcode is None:
+        if built.process.poll() is None:
             built.process.kill()
-        built.process.join()
+        built.process.wait()
         if built._reader is not None:
             built._reader.join(10)
-        if built.output is not None:
-            built.output.close()
+        if built.process.stdout is not None:
+            built.process.stdout.close()
     built.engine.dispose()
     built.chat_engine.dispose()
 
@@ -553,7 +512,8 @@ def test_a_claim_that_the_database_blocks_does_not_hold_ordinary_chats(
         assert 2.5 <= server.wait_for("ended") - begin < 5.0
         assert server.stored_chat() == (["Half a reply"], [True])
         # The process does not wait for the blocked thread, and nothing of its claim is stored.
-        server.wait(timeout=5)
+        assert server.process is not None
+        server.process.wait(timeout=5)
     finally:
         lock.execute("ROLLBACK")
         lock.close()
@@ -571,7 +531,8 @@ def test_a_turn_in_a_compaction_call_does_not_hold_ordinary_chats(deploy: Callab
     assert 1.4 <= server.wait_for("told") - begin < 2.5
     assert server.wait_for("ended") - begin < (13.0 if limit > 10 else 7.0)
     assert server.stored_chat() == (["Half a reply"], [True])
-    server.wait(timeout=5)
+    assert server.process is not None
+    server.process.wait(timeout=5)
     row = server.row("first")
     if limit > 10:
         assert (row.last_error, row.total_cents, row.lease_token) == ("interrupted", 5, None)
@@ -588,7 +549,8 @@ def test_a_cleanup_that_hangs_does_not_hold_ordinary_chats(deploy: Callable[...,
     assert 1.4 <= server.wait_for("told") - begin < 2.5
     assert 4.5 <= server.wait_for("ended") - begin < 7.0
     assert server.stored_chat() == (["Half a reply"], [True])
-    server.wait(timeout=5)
+    assert server.process is not None
+    server.process.wait(timeout=5)
     row = server.row("first")
     assert row.lease_token is not None
     assert row.total_cents == 0
