@@ -44,12 +44,13 @@ const isFence = (text: string, node: MdNode): boolean =>
 /**
  * Whether the parser reads `node` the same without `before`. It does after a blank line, and
  * next to a block that ends with its own line. Else `before` can decide how it reads the line,
- * as "2." starts no list in a paragraph. An indented code block does so also across blank lines.
+ * as "2." starts no list in a paragraph. Next to an indented code block, that also happens
+ * across blank lines.
  */
 function standsAlone(text: string, before: MdNode, node: MdNode): boolean {
   const closes = (n: MdNode) =>
     n.type === "heading" || n.type === "thematicBreak" || isFence(text, n);
-  if (before.type === "code" && !isFence(text, before)) return false;
+  if ([before, node].some((n) => n.type === "code" && !isFence(text, n))) return false;
   if (closes(before) || closes(node)) return true;
   return /\n[ \t]*\r?\n/.test(text.slice(before.position?.end.offset, startOf(node)));
 }
