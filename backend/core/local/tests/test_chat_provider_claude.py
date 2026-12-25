@@ -512,6 +512,15 @@ elif scenario == "refuse_usage":
     result(subtype="error_during_execution", is_error=True, text="This session cannot continue here.",
            usage={"input_tokens": 0, "output_tokens": 0}, total_cost_usd=0)
     finish()
+elif scenario in ("hook_block", "hook_late"):
+    if scenario == "hook_late":
+        out({"type": "stream_event", "session_id": "sess-1", "parent_tool_use_id": None, "event": {
+            "type": "message_start", "message": {"usage": {"input_tokens": 3, "output_tokens": 1}}}})
+        delta("text_delta", "text", "ok")
+    out({"type": "system", "subtype": "informational", "level": "warning", "session_id": "sess-1",
+         "content": "UserPromptSubmit operation blocked by hook:\nno secrets\n\nOriginal prompt: hi"})
+    result(text="", usage={"input_tokens": 0, "output_tokens": 0})
+    finish()
 elif scenario == "paid_error":
     assistant([{"type": "text", "text": "Working"}])
     result(subtype="error_during_execution", is_error=True, text="It broke.")
@@ -3868,6 +3877,34 @@ async def test_a_spare_with_the_other_code_mode_stays_parked(fake_cli: Path, tmp
     assert claude._spare is spare
     await claude._drop_spare(spare)
     claude._spare = None
+
+
+@pytest.mark.parametrize(
+    ("scenario", "end", "error", "notices"),
+    [
+        ("hook_block", "error", "UserPromptSubmit operation blocked by hook: no secrets", []),
+        ("hook_late", "end_turn", None, ["UserPromptSubmit operation blocked by hook:\nno secrets"]),
+    ],
+)
+async def test_a_blocked_prompt_is_not_an_empty_success(
+    fake_cli: Path, tmp_path: Path, scenario: str, end: str, error: str | None, notices: list[str]
+) -> None:
+    """The CLI calls a turn good whose prompt a hook blocked, so the hook's reason ends it; an answered turn stays good.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        scenario: Whether the turn already had an answer.
+        end: How the turn ends.
+        error: The turn's error.
+        notices: The notices beside it.
+    """
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _config(tmp_path, scenario))
+    await session.close()
+    [done] = [event for event in events if isinstance(event, TurnCompleted)]
+    assert (done.stop_reason, done.error) == (end, error)
+    assert [event.message for event in events if isinstance(event, Notice)] == notices
 
 
 @pytest.mark.parametrize("code_mode", [False, True])

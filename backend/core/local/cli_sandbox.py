@@ -14,12 +14,16 @@ and starts the real CLI inside the profile. With no launcher there is no turn.
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shlex
 import tempfile
+import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from core.config import SECRETS_FILE_ENV, app_env, settings
 from core.local import cli_settings
@@ -77,6 +81,8 @@ _KEYCHAIN_SERVICES = (
 
 # The usual names of a sign-in. As prefixes they also cover the temporary and lock files of a token refresh.
 _TOKENS = ("auth.json", "auth.v2", "oauth", ".credentials", "credentials", "token", "secrets.json")
+# Programs whose first plain word is the script that they run.
+_INTERPRETER = re.compile(r"(python|node|ruby|perl|bash|dash|zsh|sh|env)[\d.]*")
 
 
 @dataclass(frozen=True)
@@ -98,6 +104,8 @@ class _State:
     writes: tuple[str, ...] = ()
     # The user's own chats, which can hold the metric. Never read or written here.
     private: tuple[str, ...] = ()
+    # The files in the first folder that name the user's own hook commands.
+    hooks: tuple[str, ...] = ()
 
 
 # The Antigravity app and its CLI keep the user's chats here, see ``cli_token_usage``.
@@ -109,12 +117,14 @@ _STATES: dict[str, _State] = {
         files=(".claude.json",),
         writes=(".credentials.json", "debug/", "telemetry/"),
         private=("projects", "history.jsonl", "file-history", "todos", "tasks", "plans", "paste-cache"),
+        hooks=("settings.json",),
     ),
     "codex-cli": _State(
         variable="CODEX_HOME",
         folders=(".codex",),
         writes=("auth.json", ".credentials.json", "installation_id", "log/", "mcp-oauth-locks/"),
         private=("sessions", "archived_sessions", "history.jsonl"),
+        hooks=("hooks.json", "config.toml"),
     ),
     # agy itself works in the private profile of ``_ANTIGRAVITY_PROFILE``, which links to this folder.
     "antigravity": _State(folders=(".gemini",), private=_ANTIGRAVITY_CHATS),
@@ -449,6 +459,93 @@ def _inside(paths: Sequence[Path], roots: Sequence[Path]) -> list[Path]:
     return [path for path in found if any(path != root and path.is_relative_to(root) for root in real)]
 
 
+def _values(data: Any) -> list[Any]:
+    """List what a part of a settings file holds.
+
+    Args:
+        data: The part, of any type.
+
+    Returns:
+        The values of an object or a list; none for another type.
+    """
+    return list(data.values()) if isinstance(data, dict) else data if isinstance(data, list) else []
+
+
+def _hook_words(hook: Mapping[str, Any]) -> list[str]:
+    """Split the command of one hook into words.
+
+    Args:
+        hook: The hook's settings.
+
+    Returns:
+        The words; none for a hook without a command.
+    """
+    command, args = hook.get("command"), hook.get("args")
+    if not isinstance(command, str):
+        return []
+    if isinstance(args, list):
+        return [command, *map(str, args)]
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split, lexer.commenters = True, ""
+    try:
+        return list(lexer)
+    except ValueError:
+        return []
+
+
+def _programs(words: Sequence[str]) -> list[Path]:
+    """Find the programs and scripts that a shell command starts, but no file that it only names.
+
+    Args:
+        words: The command's words.
+
+    Returns:
+        The absolute paths.
+    """
+    home = str(Path.home())
+    found: list[Path] = []
+    # Whether the next plain word is a program or the script of an interpreter.
+    starts = True
+    for word in words:
+        if word and not word.strip(";&|()"):
+            starts = True
+        elif starts and not word.startswith("-") and not re.match(r"\w+=", word):
+            path = Path(re.sub(r"^(~|\$HOME|\$\{HOME\})(?=/)", lambda _: home, word))
+            starts = _INTERPRETER.fullmatch(path.name) is not None
+            found += [path] if path.is_absolute() else []
+    return found
+
+
+def _hook_scripts(state: _State, main: Path | None) -> list[Path]:
+    """Find the scripts of the user's own hooks, which the CLI starts inside the profile.
+
+    A guard hook that cannot start blocks each prompt. The settings come from the CLI's state folder only: hooks in
+    the workspace belong to the code under test, which could name any file.
+
+    Args:
+        state: What Skynet knows about the CLI.
+        main: The CLI's state folder.
+
+    Returns:
+        The real paths of existing files, without the usual names of a sign-in.
+    """
+    scripts: dict[Path, None] = {}
+    for file in [main / name for name in state.hooks] if main else []:
+        try:
+            text = file.read_text(encoding="utf-8")
+            data: Any = tomllib.loads(text) if file.suffix == ".toml" else json.loads(text)
+        except (OSError, ValueError):
+            continue
+        events = data.get("hooks") if isinstance(data, dict) else None
+        groups = [group for event in _values(events) for group in _values(event) if isinstance(group, dict)]
+        hooks = [hook for group in groups for hook in _values(group.get("hooks")) if isinstance(hook, dict)]
+        for path in (path for hook in hooks for path in _programs(_hook_words(hook))):
+            real = Path(os.path.realpath(path))
+            if real.is_file() and not any(one.name.lower().startswith(_TOKENS) for one in (path, real)):
+                scripts[real] = None
+    return list(scripts)
+
+
 def turn_profile(
     provider_id: str,
     binary: Path,
@@ -462,6 +559,7 @@ def turn_profile(
     closed: Sequence[Path] = (),
     caches: Sequence[Path] = (),
     marker: str | None = None,
+    hooks: bool = False,
 ) -> str:
     """Write the ``sandbox-exec`` profile of one CLI turn. Later rules win.
 
@@ -480,6 +578,7 @@ def turn_profile(
         closed: More folders that stay closed, such as the original repository.
         caches: More private folders of the turn.
         marker: The service name by which ``cli_reaper`` finds the turn's processes.
+        hooks: Whether the CLI runs the user's own hooks, so it may read and start their scripts.
 
     Returns:
         The profile. Its parameter ``PRIVATE`` is the folder with the provider's own files for this turn.
@@ -564,6 +663,7 @@ def turn_profile(
         _rule("allow", _READ, _filters("subpath", [keychain])),
         _rule("allow", _READ, _filters("literal", [home / "Library/Preferences/com.apple.security.plist"])),
         _rule("allow", "file-write*", _filters("prefix", [keychain / "login.keychain-db", keychain / ".fl"])),
+        _rule("allow", f"{_READ} process-exec", _filters("literal", _hook_scripts(state, main) if hooks else [])),
         *_state_rules(state, folders, mine),
         # From here on Skynet closes. A rule below opens only a folder that Skynet made.
         _rule("deny", _ALL, _filters("subpath", [*skynet, *usual])),

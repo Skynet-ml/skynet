@@ -128,6 +128,8 @@ class _Outcome:
     # Whether ``text`` holds text that the CLI did not mark as commentary or as the answer.
     loose: bool = False
     calls: list[UsageUpdated] = field(default_factory=list)
+    # Whether the CLI started a tool.
+    tools: bool = False
     completed: TurnCompleted | None = None
     limited: bool = False
     # The model of the turn, after a missing choice became the CLI's default.
@@ -147,6 +149,7 @@ class _Outcome:
             self.text.append(event.text)
             self.loose = self.loose or event.phase is None
         elif isinstance(event, ToolStarted):
+            self.tools = True
             # Unmarked text before a tool call is commentary, as in the chat.
             if event.parent_call_id is None and self.loose:
                 self.text, self.loose = [], False
@@ -724,6 +727,7 @@ async def _run(request: _Request, root: Path, outcome: _Outcome) -> str:
                     closed=request.closed,
                     caches=caches,
                     marker=marker,
+                    hooks=request.setup is None or request.setup.hooks,
                 )
                 launcher = cli_sandbox.write_launcher(
                     launcher_folder, command, profile, turn_word=options.turn_word, extra=args
@@ -780,13 +784,16 @@ def _reply(request: _Request, outcome: _Outcome, label: str) -> CliTurnReply:
         The reply.
     """
     text, usage, done = "".join(outcome.text).strip(), outcome.usage(), outcome.completed
-    if done is not None and done.stop_reason == "end_turn" and not done.error:
+    good = done is not None and done.stop_reason == "end_turn" and not done.error
+    # A CLI can call a turn good in which it did nothing, as when a hook of the user blocks the prompt.
+    empty = not text and not outcome.tools and not any((usage or {}).values())
+    if good and not empty:
         return CliTurnReply(text=text, usage=usage, model=outcome.model or request.model)
     if done is not None and done.signed_out:
         detail = "it is signed out. Sign in to it in Skynet's settings."
     elif outcome.limited:
         detail = "your plan's usage limit is reached."
-    elif done is None:
+    elif done is None or good:
         detail = "the CLI ended with no answer."
     else:
         detail = done.error or "the turn was interrupted."

@@ -31,8 +31,9 @@ import time
 import uuid
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from textwrap import shorten
 from typing import Any, Literal
 
 from core.async_tasks import log_failure
@@ -236,6 +237,8 @@ _PLAN_CAPTURED = (
     "The client captured your proposed plan. Stop here and wait for the user's feedback or implementation "
     "request in a later turn."
 )
+# How Claude Code words a prompt that a hook of the user did not let through.
+_HOOK_BLOCK = re.compile(r"operation (blocked|stopped) by hook", re.IGNORECASE)
 # CSI, OSC and lone escapes from the CLI's prompt renderer (T3 strips them with stripVTControlCharacters).
 _VT_CONTROL = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
 
@@ -2046,6 +2049,8 @@ class ClaudeCodeSession:
         self._overage_included: str | None = None
         self._usage: UsageUpdated | None = None
         self._last_usage: dict[str, Any] = {}
+        # Why a hook of the user blocked the prompt.
+        self._hook_block = ""
         # The CLI reports the total spend of its process. A turn costs what it adds to the total before it,
         # which is ``None`` for a resumed session: its first total also counts the session's earlier spend.
         self._spent: float | None = 0.0
@@ -3319,6 +3324,13 @@ class ClaudeCodeSession:
             content = _strip_vt(record.get("content"))
             if not content or (content.startswith("Stop says: ") and record.get("prevent_continuation") is not True):
                 return []
+            if _HOOK_BLOCK.search(content) or record.get("prevent_continuation") is True:
+                # The CLI repeats the whole prompt after the reason.
+                content = content.partition("\n\nOriginal prompt: ")[0].strip()
+                if not self._last_usage:
+                    # The result that follows says "success" with nothing in it, so the reason becomes the turn's end.
+                    self._hook_block = shorten(content, 300, placeholder="...")
+                    return []
             return [Notice(level="warning", message=content)]
         if subtype == "notification" and record.get("key") == "fast-mode-overage-rejected":
             content = _strip_vt(record.get("text"))
@@ -3676,6 +3688,7 @@ class ClaudeCodeSession:
             self._spent_before = self._spent
             self._joined = True
             self._auth_failed = False
+            self._last_usage = {}
             return []
         events: list[ProviderEvent] = []
         model_usage = record.get("modelUsage")
@@ -3696,7 +3709,7 @@ class ClaudeCodeSession:
                 TurnCompleted(
                     resume_id=self._session_id,
                     stop_reason="error",
-                    error=str(text or record.get("subtype") or "error"),
+                    error=str(text or self._hook_block or record.get("subtype") or "error"),
                     signed_out=self._auth_failed,
                 ),
             ]
@@ -3706,6 +3719,8 @@ class ClaudeCodeSession:
             echoed.append(record["user_message_uuid"])
         self._steers.difference_update(echoed)
         done = TurnCompleted(resume_id=self._session_id, joined=self._joined)
+        if self._hook_block and not self._last_usage:
+            done = replace(done, stop_reason="error", error=self._hook_block)
         if self._steers and echoed:
             # The CLI answers the queued steer in a second result; hold this one until then.
             self._held = done
