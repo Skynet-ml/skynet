@@ -8,7 +8,8 @@ dispatch in :mod:`agent_history` can reuse the contract verbatim:
 2. That task: pulls the conversation's user + assistant turns, concatenates
    a capped haystack, runs it through the shared embedder, and upserts the
    vector + ``summary_text`` into ``conversation_embeddings``. When the stored
-   vector already covers the same haystack, it only refreshes ``embedded_at``.
+   vector already covers the same haystack with the same model, it only
+   refreshes ``embedded_at``.
 3. On backend startup, ``backfill_missing_conversation_embeddings`` scans
    for rows whose conversation gained turns after the last embed (or were
    never embedded) and drains them sequentially on a daemon thread.
@@ -26,7 +27,7 @@ import threading
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select, text, update
+from sqlalchemy import text, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -136,43 +137,40 @@ def embed_conversation(conversation_id: str, *, engine: Engine) -> bool:
             if not username or not haystack:
                 return False
             row_id = ConversationEmbeddingModel.conversation_id
+            # The stored text names the model, so a vector of another model is never taken as current.
+            summary = f"model: {settings.embeddings_model.strip()}\n{haystack}"
+            # The startup scan compares ``embedded_at`` with the chat's ``updated_at``, so it must move without
+            # a new vector too.
             unchanged = session.scalar(
-                select(row_id).where(
+                update(ConversationEmbeddingModel)
+                .where(
                     row_id == conversation_id,
-                    ConversationEmbeddingModel.summary_text == haystack,
+                    ConversationEmbeddingModel.summary_text == summary,
                     ConversationEmbeddingModel.embedding_summary.is_not(None),
                 )
+                .values(username=username, embedded_at=datetime.now(UTC))
+                .returning(row_id)
             )
+            # Also without a match: the API call below must not hold a lock on the row.
+            session.commit()
             if unchanged:
-                # The startup scan compares ``embedded_at`` with the chat's ``updated_at``, so it must still move.
-                session.execute(
-                    update(ConversationEmbeddingModel)
-                    .where(row_id == conversation_id)
-                    .values(username=username, embedded_at=datetime.now(UTC))
-                )
-                session.commit()
                 return True
             vector = embedder.encode(haystack, task="retrieval.passage", user=username)
             if vector is None:
                 return False
-            existing = session.get(ConversationEmbeddingModel, conversation_id)
-            now = datetime.now(UTC)
             fields: dict[str, Any] = {
                 "username": username,
                 "embedding_summary": vector,
-                "summary_text": haystack,
-                "embedded_at": now,
+                "summary_text": summary,
+                "embedded_at": datetime.now(UTC),
             }
-            if existing:
-                for k, v in fields.items():
-                    setattr(existing, k, v)
-            else:
-                session.add(
-                    ConversationEmbeddingModel(
-                        conversation_id=conversation_id,
-                        **fields,
-                    )
-                )
+            # An ORM attribute write leaves out a text equal to the loaded one, so a parallel embed could
+            # pair its text with this vector. This UPDATE always sets both.
+            updated = session.scalar(
+                update(ConversationEmbeddingModel).where(row_id == conversation_id).values(**fields).returning(row_id)
+            )
+            if not updated:
+                session.add(ConversationEmbeddingModel(conversation_id=conversation_id, **fields))
             session.commit()
     except Exception as exc:
         logger.warning("embed_conversation upsert failed for %s: %s", conversation_id, exc)

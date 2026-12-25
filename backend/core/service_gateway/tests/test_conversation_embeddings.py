@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import create_engine, select, update
+from sqlalchemy import create_engine, event, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -67,6 +67,7 @@ def embedder(monkeypatch: pytest.MonkeyPatch) -> _Embedder:
     """
     fake = _Embedder()
     monkeypatch.setattr(settings, "embeddings_enabled", True)
+    monkeypatch.setattr(settings, "embeddings_model", "model-1")
     monkeypatch.setattr(conversations, "get_embedder", lambda: fake)
     return fake
 
@@ -156,7 +157,7 @@ def test_changed_text_is_embedded_again(engine: Engine, embedder: _Embedder) -> 
     assert conversations.embed_conversation(_CHAT, engine=engine)
 
     assert embedder.texts == ["user: hello", "user: hello\nuser: more"]
-    assert _row(engine)[:3] == ("ada", "user: hello\nuser: more", 2.0)
+    assert _row(engine)[:3] == ("ada", "model: model-1\nuser: hello\nuser: more", 2.0)
 
 
 def test_a_row_without_a_vector_is_embedded_again(engine: Engine, embedder: _Embedder) -> None:
@@ -181,3 +182,53 @@ def test_a_failed_embedding_leaves_the_row_stale(engine: Engine, embedder: _Embe
 
     assert _row(engine) == before
     assert conversations._fetch_stale_conversation_ids(engine) == [_CHAT]
+
+
+def test_a_model_change_embeds_the_same_text_again(
+    engine: Engine, embedder: _Embedder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A vector of the old model does not stay, because the search query uses the new model."""
+    assert conversations.embed_conversation(_CHAT, engine=engine)
+    monkeypatch.setattr(settings, "embeddings_model", "model-2")
+
+    assert conversations.embed_conversation(_CHAT, engine=engine)
+
+    assert embedder.texts == ["user: hello", "user: hello"]
+    assert _row(engine)[2] == 2.0
+
+
+def test_a_parallel_embed_does_not_leave_its_text_with_another_vector(engine: Engine, embedder: _Embedder) -> None:
+    """A slow embed of the old text, which writes last, cannot make the next embed trust its vector."""
+    assert conversations.embed_conversation(_CHAT, engine=engine)
+    _change_row(engine, embedding_summary=None)
+    parallel: list[bool] = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def write_first(_conn: object, _cursor: object, statement: str, *_: object) -> None:
+        """Run a complete embed of a newer text just before the slow embed writes its vector.
+
+        Args:
+            _conn: Ignored.
+            _cursor: Ignored.
+            statement: The SQL that is about to run.
+            *_: Ignored.
+        """
+        if (
+            not parallel
+            and statement.startswith("UPDATE conversation_embeddings")
+            and "embedding_summary=" in statement
+        ):
+            parallel.append(False)
+            _say(engine, 1, "more")
+            parallel[0] = conversations.embed_conversation(_CHAT, engine=engine)
+
+    assert conversations.embed_conversation(_CHAT, engine=engine)
+    assert parallel == [True]
+
+    assert conversations.embed_conversation(_CHAT, engine=engine)
+
+    _, text, vector, _ = _row(engine)
+    assert text is not None
+    assert text.endswith("user: hello\nuser: more")
+    assert vector is not None
+    assert embedder.texts[int(vector) - 1] == "user: hello\nuser: more"
