@@ -876,6 +876,7 @@ void test("a streaming reply looks the same as the same text drawn whole", async
     "- a\n  ```js\n  x\n\n  y\n  ```\n\nText\n\n- b\n  ```\nout\n  ```\n\nEnd",
     "One\n| a |\n| - |\n| b |\nc\n\nTwo\n===\n\nThree",
     "Text\n- 2. two\n\nMore\n\nEnd\n2. x\n# H\n2. y\n- z\n\nText",
+    "Text\n\nMore\n\n3) three\n\n    code\n- \n\nEnd",
     "    code\n\n3) three\n\nText\n\nMore\n\nEnd",
     "T\n\n> ```\n> q\n    x\n    ```\n\nEnd",
     "<pre>\n\nText\n\n</pre>\n\nMore\n\nEnd",
