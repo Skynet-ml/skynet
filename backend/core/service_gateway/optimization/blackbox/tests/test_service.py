@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-import shlex
 import sys
 import threading
 import time
@@ -57,7 +56,7 @@ from core.models.results import ModelTokenUsage
 from core.models.tests.test_blackbox import _repo_request
 
 from .. import autoresearch as autoresearch_mod
-from .. import runner, sandbox_log
+from .. import runner
 from .. import scorer as scorer_mod
 from .. import service as service_mod
 from .. import shinka_evolve as shinka_evolve_mod
@@ -88,10 +87,11 @@ from ..sandbox import (
     SandboxSpec,
     current_sandbox_runtime,
 )
-from ..sandbox_scorer import RUNNER_SOURCE, ScorerGateway, ScorerUsage, scorer_gateway
+from ..sandbox_scorer import ScorerGateway, ScorerUsage, scorer_gateway
 from ..scorer import JobScorer, RemoteScorer
 from ..service import run_blackbox_optimization, validate_blackbox_payload
 from ..upstream import AUTO_ENGINES
+from . import forked_children
 from .mocks import (
     VOWEL_SCORER_CODE,
     FakeGateway,
@@ -129,7 +129,8 @@ class _SandboxScorer:
     """Score python scorer code through the runner's file contract, in one box per job.
 
     Production repository runs score in the trusted parent's boxes, so only
-    these engine tests score python code directly (SKY-834).
+    these engine tests score python code directly (SKY-834). Each call runs in
+    its own forked process: ``test_runner.py`` starts the runner as a script.
     """
 
     def __init__(
@@ -182,12 +183,12 @@ class _SandboxScorer:
         """
         with self._lock:
             if self._session is None:
-                session = self._runtime.open(self._spec)
-                session.write_files({"app_runner.py": RUNNER_SOURCE, runner.CODE_FILE: self._code})
-                self._session = session
+                self._session = self._runtime.open(self._spec)
             self._calls += 1
             session, call_dir = self._session, f"calls/{self._calls:06d}"
+        assert isinstance(session, LocalSubprocessSession)
         payload = {
+            "code": self._code,
             "candidate": candidate,
             "case": case,
             "gateway": self._gateway.runner_payload() if self._gateway is not None else None,
@@ -195,18 +196,13 @@ class _SandboxScorer:
         session.write_files(
             {f"{call_dir}/{runner.INPUT_FILE}": json.dumps(payload, default=runner.side_info_json_default)}
         )
-        with sandbox_log.event_scope(source="scorer"):
-            result = session.run(
-                f"python3 app_runner.py {shlex.quote(call_dir)}",
-                env={ENV_API_KEY: self._env_key} if self._env_key else None,
-                timeout_seconds=self._timeout_seconds,
-                on_output=sandbox_log.ignore_output,
-            )
-        if result.timed_out:
+        env = {**session._env, **({ENV_API_KEY: self._env_key} if self._env_key else {})}
+        exit_code = forked_children.score(session.path, call_dir, env=env, timeout_seconds=self._timeout_seconds)
+        if exit_code is None:
             raise ServiceError(f"scorer exceeded the {self._timeout_seconds:g}s timeout")
         text = session.read_file(f"{call_dir}/{runner.OUTPUT_FILE}")
         if text is None:
-            raise ServiceError(f"scorer sandbox failed (exit {result.exit_code}): {result.stderr or result.stdout}")
+            raise ServiceError(f"scorer sandbox failed (exit {exit_code})")
         output = json.loads(text)
         if self.usage is not None:
             self.usage.record(output.get("usage") or [])

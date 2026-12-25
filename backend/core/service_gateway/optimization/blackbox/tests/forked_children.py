@@ -1,0 +1,91 @@
+"""Child processes for the black-box tests, forked from a server that already did the imports.
+
+A new interpreter needs 0.1 s of CPU time for the runner and more for the validator, and a test
+file starts up to 1500 of them. A forked child is still a process of its own. The server imports
+only what the children need, so this module must stay as light as ``safe_exec``.
+"""
+
+from __future__ import annotations
+
+import multiprocessing
+import os
+import sys
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+from core.service_gateway import safe_exec
+from core.service_gateway.optimization.blackbox import runner
+
+_SERVER = multiprocessing.get_context("forkserver")
+_SERVER.set_forkserver_preload([safe_exec.__name__, __name__])
+
+Queue = _SERVER.Queue
+
+
+def _run_with_environment(environment: dict[str, str], target: Callable[..., None], *args: Any) -> None:
+    """Run a target with the environment that its parent chose.
+
+    A forked child has the environment of the server, which is the one of the first test.
+
+    Args:
+        environment: The environment variables of the child.
+        target: What the child runs.
+        *args: The arguments of the target.
+    """
+    os.environ.clear()
+    os.environ.update(environment)
+    target(*args)
+
+
+def process(target: Callable[..., None], args: tuple[Any, ...], env: Mapping[str, str] | None = None) -> Any:
+    """Make a child process that is not started yet.
+
+    Args:
+        target: A module-level function, which the child imports by name.
+        args: Its arguments.
+        env: The child's environment, or ``None`` for the one of the current test.
+
+    Returns:
+        The process.
+    """
+    environment = dict(os.environ if env is None else env)
+    return _SERVER.Process(target=_run_with_environment, args=(environment, target, *args))
+
+
+def _score(folder: str, call_dir: str) -> None:
+    """Run ``app_runner.py <call_dir>`` in a box folder, with no output to the terminal.
+
+    Args:
+        folder: The box.
+        call_dir: The call's folder, relative to the box.
+    """
+    os.chdir(folder)
+    with Path(os.devnull).open("r+b") as null:
+        for stream in (0, 1, 2):
+            os.dup2(null.fileno(), stream)
+    sys.exit(runner.main([call_dir]))
+
+
+def score(folder: Path, call_dir: str, *, env: Mapping[str, str], timeout_seconds: float) -> int | None:
+    """Score one call in a child process.
+
+    Args:
+        folder: The box. ``input.json`` of the call holds the scorer's code.
+        call_dir: The call's folder, relative to the box.
+        env: The box's environment.
+        timeout_seconds: Longest time that the call may run.
+
+    Returns:
+        The exit code, or ``None`` when the time ended and the child was killed.
+    """
+    child = process(_score, (str(folder), call_dir), env)
+    child.start()
+    child.join(timeout_seconds)
+    timed_out = child.exitcode is None
+    if timed_out:
+        child.kill()
+        child.join()
+    code = child.exitcode
+    child.close()
+    return None if timed_out else code
