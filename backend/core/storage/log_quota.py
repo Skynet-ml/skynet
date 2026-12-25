@@ -89,6 +89,15 @@ class LogQuotaGate:
         self._runs: OrderedDict[str, _RunState] = OrderedDict()
         self._lock = threading.Lock()
 
+    def forget(self, optimization_id: str) -> None:
+        """Drop a run's estimate so the next batch reads its usage again.
+
+        Args:
+            optimization_id: The run whose admitted entries were not stored.
+        """
+        with self._lock:
+            self._runs.pop(optimization_id, None)
+
     def admit(self, optimization_id: str, username: str, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Return the entries to store, ending with the quota notice when this batch fills the budget.
 

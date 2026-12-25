@@ -4039,6 +4039,10 @@ class RemoteDBJobStore(ImageBuildStore):
                 for entry in entries
             )
             session.commit()
+        except Exception:
+            # The caller can store the same lines again, so the refused ones must not count twice.
+            self._log_quota.forget(optimization_id)
+            raise
         finally:
             session.close()
 
