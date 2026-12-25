@@ -865,7 +865,12 @@ void test("a table in the finished part of a streaming reply copies its own Mark
 
 void test("a streaming reply looks the same as the same text drawn whole", async () => {
   const image = (name: string) => `![${name}](data:image/png;base64,AAAA)`;
-  const html = (el: Element) => el.innerHTML.replace(/user-content-[^"]*?-(?=fn)/g, "");
+  const html = (el: Element) => {
+    const copy = el.cloneNode(true) as Element;
+    // The colors of code arrive later, so the two drawings can have them at different times.
+    for (const code of copy.querySelectorAll("pre code")) code.textContent = `${code.textContent}`;
+    return copy.innerHTML.replace(/user-content-[^"]*?-(?=fn)/g, "");
+  };
   for (const reply of [
     "1. a\n\n2. b\n\nText\n\n3. c\n\n- d\n\n* e\n- f",
     "- a\n  ```js\n  x\n\n  y\n  ```\n\nText\n\n- b\n  ```\nout\n  ```\n\nEnd",
