@@ -81,7 +81,7 @@ def create_local_mcp_router() -> APIRouter:
         """
         find = local_mcp.get_manager().server_icon
         try:
-            return {"icon": await asyncio.get_running_loop().run_in_executor(server_icons.POOL, find, name)}
+            return {"icon": await asyncio.wrap_future(server_icons.start_search(find, name))}
         except McpOAuthError as error:
             raise DomainError(error.code, status=error.status, params=error.params) from error
 
@@ -97,7 +97,7 @@ def create_local_mcp_router() -> APIRouter:
             ``{"icon": <data URL or null>}``.
         """
         find = local_mcp.get_manager().host_icon
-        return {"icon": await asyncio.get_running_loop().run_in_executor(server_icons.POOL, find, host)}
+        return {"icon": await asyncio.wrap_future(server_icons.start_search(find, host))}
 
     @router.post("/local/mcp/servers", status_code=201)
     async def add_server(user: AuthenticatedUserDep, body: ServerBody) -> dict[str, Any]:

@@ -9,9 +9,11 @@ the server's path, query, headers or token. Nothing here starts a server.
 
 No registry is asked about a package. Its links come from the runner's own
 cache, and only when the cache proves that the package came from the public
-registry. ``npx`` and ``uvx`` keep that proof; the other runners do not. The
-``package.json`` beside an installed command or a script proves nothing, so it is
-not read.
+registry. ``npx`` and ``uvx`` keep that proof; the other runners do not. npm's
+registry also holds private packages, and their names have a scope. So an npm
+package with a scope must also say that it is public (``publishConfig.access``).
+The ``package.json`` beside an installed command or a script proves nothing, so
+it is not read.
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ from dataclasses import dataclass
 from email.parser import BytesHeaderParser
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import urljoin, urlsplit
 from xml.parsers.expat import ExpatError
 
@@ -46,10 +48,11 @@ import httpx
 from ..billing.mcp_broker import EndpointResolutionError, _pinned_address, _PinnedTransport
 
 logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 ICON_FOLDER = "mcp_icons"
-# A small pool of its own: slow sites must not hold the threads that serve the API.
-POOL = concurrent.futures.ThreadPoolExecutor(4, thread_name_prefix="mcp-icon")
+# The searches that can run at the same time.
+_SEARCHES = threading.BoundedSemaphore(4)
 
 _FOUND_SECONDS = 30 * 86_400
 _MISSING_SECONDS = 86_400
@@ -71,8 +74,8 @@ _HEADERS = {
 }
 _NPM_RUNNERS = frozenset({"npx", "bunx", "pnpx"})
 _PYPI_RUNNERS = frozenset({"uvx", "pipx"})
-# These run a script of the user, so the app that ships them is not the server.
-_INTERPRETER = re.compile(r"^(node|bun|deno|python[\d.]*|npm|pnpm|yarn)$")
+# These run a script or an image that the user names, so the app that ships them is not the server.
+_INTERPRETER = re.compile(r"^(node|bun|deno|python[\d.]*|npm|pnpm|yarn|docker|podman)$")
 # Commands that forward to the remote server that their first argument names.
 _BRIDGES = frozenset({"mcp-proxy", "mcp-remote"})
 # The options that can stand before the package. An option for another registry,
@@ -300,6 +303,48 @@ def _is_public_name(host: str) -> bool:
     return bool(_PUBLIC_NAME.match(name)) and not _PRIVATE_NAME.search(name)
 
 
+def _start(
+    work: Callable[[], _T], name: str, place: contextlib.AbstractContextManager[Any]
+) -> concurrent.futures.Future[_T]:
+    """Run some work in a daemon thread: work that hangs must not hold the app's exit.
+
+    Args:
+        work: The work.
+        name: The name of the thread.
+        place: What the thread holds while it works.
+
+    Returns:
+        The answer to come. A cancel before the work starts skips the work.
+    """
+    answer: concurrent.futures.Future[_T] = concurrent.futures.Future()
+
+    def run() -> None:
+        """Give the answer or its error to the waiting thread."""
+        with place:
+            if not answer.set_running_or_notify_cancel():
+                return
+            try:
+                answer.set_result(work())
+            except Exception as error:
+                answer.set_exception(error)
+
+    threading.Thread(target=run, name=name, daemon=True).start()
+    return answer
+
+
+def start_search(find: Callable[[str], _T], subject: str) -> concurrent.futures.Future[_T]:
+    """Start a logo search outside the threads that serve the API; slow sites must not hold those.
+
+    Args:
+        find: The search.
+        subject: What it searches for.
+
+    Returns:
+        The answer to come.
+    """
+    return _start(lambda: find(subject), "mcp-icon", _SEARCHES)
+
+
 def _resolve(url: str, limit: _Limit) -> str:
     """Check an address and pin its public IP, with a limit that the system's lookup does not have.
 
@@ -314,17 +359,11 @@ def _resolve(url: str, limit: _Limit) -> str:
         TimeoutError: The lookup did not end in time.
         ValueError: The address is not public.
     """
-    answer: concurrent.futures.Future[str] = concurrent.futures.Future()
-
-    def look_up() -> None:
-        """Give the answer or its error to the waiting thread."""
-        try:
-            answer.set_result(_pinned_address(url, allow_private=False, label="icon address"))
-        except Exception as error:
-            answer.set_exception(error)
-
-    # A daemon thread: a lookup that hangs must hold neither the search nor the app's exit.
-    threading.Thread(target=look_up, name="mcp-icon-dns", daemon=True).start()
+    answer = _start(
+        lambda: _pinned_address(url, allow_private=False, label="icon address"),
+        "mcp-icon-dns",
+        contextlib.nullcontext(),
+    )
     return answer.result(timeout=limit.left())
 
 
@@ -465,6 +504,18 @@ def _site_icon(host: str, limit: _Limit) -> str | None:
     return None
 
 
+def _is_code_host(host: str) -> bool:
+    """Tell whether a host shows the logo of a code host in place of the project's.
+
+    Args:
+        host: The host.
+
+    Returns:
+        True for a code host and each host under it.
+    """
+    return f".{host.rstrip('.')}".endswith(_CODE_HOSTS)
+
+
 def _link_icon(link: str, limit: _Limit) -> str | None:
     """Find the icon behind a project link: a GitHub owner's picture, or the site's icon.
 
@@ -481,7 +532,7 @@ def _link_icon(link: str, limit: _Limit) -> str | None:
     with contextlib.suppress(ValueError):
         parts = urlsplit(link)
         host = parts.hostname or ""
-        if parts.scheme in {"http", "https"} and not f".{host}".endswith(_CODE_HOSTS):
+        if parts.scheme in {"http", "https"} and not _is_code_host(host):
             return _site_icon(host, limit)
     return None
 
@@ -609,15 +660,19 @@ def _npx_links(home: Path, name: str, limit: _Limit) -> list[str] | None:
     if not locks:
         return None
     newest = max(locks, key=lambda lock: lock.stat().st_mtime)
-    manifest = newest.parent / "node_modules" / name / "package.json"
-    return _npm_links(json.loads(_cache_file(root, manifest, limit)))
+    manifest = json.loads(_cache_file(root, newest.parent / "node_modules" / name / "package.json", limit))
+    # The address of a private package of npmjs.org is the same. Only a name with a scope can be private there.
+    if name.startswith("@") and manifest["publishConfig"]["access"] != "public":
+        return None
+    return _npm_links(manifest)
 
 
 def _uvx_links(home: Path, name: str, limit: _Limit) -> list[str] | None:
     """Read the links of a package that ``uvx`` got from the public registry.
 
     uv keeps the wheels of PyPI in ``pypi/<name>``. The packages of each other
-    source are in ``<source>/<hash>``: by name, or as a built wheel one level deeper.
+    source are in ``<source>/<hash>``: by name, or as a built wheel one or two levels
+    deeper. uv adds the second level for a build with its own settings.
 
     Args:
         home: The user's home folder.
@@ -650,8 +705,10 @@ def _uvx_links(home: Path, name: str, limit: _Limit) -> list[str] | None:
                 wheels += [entry for entry in _children(source / own, limit) if entry.is_symlink()]
                 continue
             for entry in (entry for folder in _children(source, limit) for entry in _children(folder, limit)):
-                built = {plain(file.name.split("-")[0]) for file in _children(entry, limit)}
-                if own in built | {plain(entry.name)}:
+                inner = _children(entry, limit)
+                # The other links lead to unpacked wheels, which hold no name of a copy.
+                inner += [file for sub in inner if not sub.is_symlink() for file in _children(sub, limit)]
+                if own in {plain(entry.name), *(plain(file.name.split("-")[0]) for file in inner)}:
                     return None
     if not wheels:
         return None
@@ -795,23 +852,24 @@ def _search(subject: IconSubject, environ: Mapping[str, str], limit: _Limit) -> 
         The data URL, or ``None``.
     """
 
-    def site(url: str | None) -> str | None:
+    def site(url: str | None, about_project: bool = False) -> str | None:
         """Find the site icon of an address.
 
         Args:
             url: The address.
+            about_project: The address is a page about the server, not the server itself.
 
         Returns:
             The data URL, or ``None``.
         """
         host = urlsplit(url or "").hostname
-        return _site_icon(host, limit) if host else None
+        return _site_icon(host, limit) if host and not (about_project and _is_code_host(host)) else None
 
     sources: list[Callable[[], str | None]] = [
         *(lambda address=address: _image(address, limit) for address in subject.declared[:3]),
         lambda: site(subject.url),
         lambda: _command_icon(subject, environ, limit) if subject.command else None,
-        lambda: site(subject.website),
+        lambda: site(subject.website, about_project=True),
     ]
     for source in sources:
         try:

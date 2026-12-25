@@ -174,8 +174,7 @@ def test_the_logo_routes(
     }
     assert client.get("/local/mcp/servers/fake/icon").json() == {"icon": None}
     assert client.get("/local/mcp/servers/none/icon").status_code == 404
-    assert len(threads) == 2
-    assert all(name.startswith("mcp-icon") for name in threads)
+    assert threads == ["mcp-icon", "mcp-icon"]
 
 
 @pytest.mark.parametrize("host", ["", "a.com/path", "user@a.com", "a.com:80", "a b.com", "a.com?x=1", "a" * 254])

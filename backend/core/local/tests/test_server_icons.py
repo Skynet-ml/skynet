@@ -9,9 +9,12 @@ import json
 import logging
 import os
 import plistlib
+import queue
 import shutil
 import socket
 import subprocess
+import sys
+import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
@@ -59,7 +62,12 @@ def _write(path: Path, text: str) -> Path:
 
 
 def _npx(
-    home: Path, name: str, resolved: str | None = None, folder: str = "a1", site: str = "https://acme.com"
+    home: Path,
+    name: str,
+    resolved: str | None = None,
+    folder: str = "a1",
+    site: str = "https://acme.com",
+    config: object = None,
 ) -> Path:
     """Write what ``npx`` keeps of one package.
 
@@ -69,14 +77,18 @@ def _npx(
         resolved: The address that it came from; the public registry when it is not given.
         folder: The name of the cache folder.
         site: The homepage of the package.
+        config: Its ``publishConfig``; a scoped package is public when it is not given.
 
     Returns:
         The cache folder of the package.
     """
+    if config is None:
+        config = {"access": "public"} if name.startswith("@") else {}
     entry = {"version": "1.0.0", "resolved": resolved or f"https://registry.npmjs.org/{name}/-/x-1.0.0.tgz"}
     cached = home / ".npm" / "_npx" / folder
     _write(cached / "package-lock.json", json.dumps({"packages": {f"node_modules/{name}": entry}}))
-    _write(cached / "node_modules" / name / "package.json", json.dumps({"name": name, "homepage": site}))
+    manifest = {"name": name, "homepage": site, "publishConfig": config}
+    _write(cached / "node_modules" / name / "package.json", json.dumps(manifest))
     return cached
 
 
@@ -607,6 +619,19 @@ def test_an_npx_copy_of_another_source_sends_nothing(
 
 
 @pytest.mark.parametrize(
+    "config", [{}, {"access": "restricted"}, {"access": None}, {"access": ["public"]}, "public", []]
+)
+def test_a_scoped_package_that_does_not_say_it_is_public_sends_nothing(
+    web: FakeWeb, find: Callable[..., str | None], tmp_path: Path, config: object
+) -> None:
+    """A private package of npmjs.org has the same address form as a public one."""
+    _npx(tmp_path / "home", "@acme/files", config=config)
+
+    assert find(command="npx", args=("@acme/files",)) is None
+    assert web.lookups == []
+
+
+@pytest.mark.parametrize(
     "private",
     [
         "wheels-v8/index/f00d/files-mcp/1.0-py3-none-any.http",
@@ -615,6 +640,9 @@ def test_an_npx_copy_of_another_source_sends_nothing(
         "sdists-v11/git/f00d/abc/files_mcp-1.0-py3-none-any.whl",
         "sdists-v11/path/f00d/abc/Files.MCP-1.0-py3-none-any.whl",
         "sdists-v11/editable/f00d/abc/files_mcp-1.0-py3-none-any.whl",
+        # uv adds a folder when the build has its own settings.
+        "sdists-v11/git/f00d/abc/5e77/files_mcp-1.0-py3-none-any.whl",
+        "sdists-v11/url/f00d/abc/5e77/files_mcp-1.0-py3-none-any.whl",
         "wheels-v9/new-kind/f00d/files-mcp/1.0",
     ],
 )
@@ -627,6 +655,21 @@ def test_a_uvx_copy_of_another_source_sends_nothing(
 
     assert find(command="uvx", args=("files-mcp",)) is None
     assert web.lookups == []
+
+
+def test_another_package_of_another_source_changes_nothing(
+    web: FakeWeb, find: Callable[..., str | None], tmp_path: Path
+) -> None:
+    """The link to the unpacked wheel of another package does not stop the search."""
+    uv = tmp_path / "home" / ".cache" / "uv"
+    _uvx(tmp_path / "home", "files-mcp")
+    _write(uv / "sdists-v11" / "git" / "f00d" / "abc" / "5e77" / "other-1.0-py3-none-any.whl", "")
+    for entry in ("wheels-v8/url/f00d/other/1.0", "sdists-v11/path/f00d/abc/other-1.0"):
+        (uv / entry).parent.mkdir(parents=True)
+        (uv / entry).symlink_to(uv / "archive-v0")
+    web.pages["https://acme.com/favicon.ico"] = PNG
+
+    assert find(command="uvx", args=("files-mcp",)) == _url_of(PNG)
 
 
 def test_the_newest_copy_names_the_project(web: FakeWeb, find: Callable[..., str | None], tmp_path: Path) -> None:
@@ -899,6 +942,17 @@ def test_a_project_link_gives_the_owner_or_the_site(web: FakeWeb, link: str, ask
     assert web.urls[:1] == ([asked] if asked else [])
 
 
+@pytest.mark.parametrize("host", ["github.com", "www.GitHub.com", "github.com.", "gitlab.com", "pypi.org"])
+def test_a_website_on_a_code_host_gives_no_logo(web: FakeWeb, find: Callable[..., str | None], host: str) -> None:
+    """The code host's logo is right only for its own server."""
+    name = host.lower().rstrip(".")
+    web.pages[f"https://{name}/favicon.ico"] = PNG
+
+    assert find(website=f"https://{host}/acme/files") is None
+    assert web.lookups == []
+    assert find(url=f"https://{name}/mcp") == _url_of(PNG)
+
+
 # Programs on this Mac
 
 
@@ -954,7 +1008,7 @@ def test_a_bad_app_bundle_gives_no_logo(tmp_path: Path, find: Callable[..., str 
     assert find(command=str(_app(tmp_path, plist))) is None
 
 
-@pytest.mark.parametrize("command", ["node", "npm", "pnpm", "python3", "yarn"])
+@pytest.mark.parametrize("command", ["docker", "node", "npm", "pnpm", "podman", "python3", "yarn"])
 def test_a_program_that_runs_scripts_does_not_give_the_logo_of_its_app(
     tmp_path: Path, web: FakeWeb, find: Callable[..., str | None], monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
@@ -1086,6 +1140,68 @@ def test_the_whole_search_ends_at_its_time_limit(
     started = time.monotonic()
     assert find(url="https://acme.com/mcp") is None
     assert time.monotonic() - started < 1.0
+
+
+def test_searches_wait_for_a_place() -> None:
+    """At most four searches run; a cancelled one never starts."""
+    started: queue.Queue[str] = queue.Queue()
+    go = threading.Event()
+
+    def find(number: str) -> str:
+        """Report the start, then hang until the test ends it.
+
+        Args:
+            number: The number of the search.
+
+        Returns:
+            The number.
+        """
+        started.put(number)
+        go.wait(10)
+        return number
+
+    try:
+        running = [server_icons.start_search(find, number) for number in "0123"]
+        assert sorted(started.get(timeout=5) for _ in running) == list("0123")
+        cancelled, waiting = (server_icons.start_search(find, number) for number in "45")
+        with pytest.raises(queue.Empty):
+            started.get(timeout=0.2)
+        assert cancelled.cancel()
+    finally:
+        go.set()
+    assert [search.result(timeout=5) for search in [*running, waiting]] == list("01235")
+    assert started.get(timeout=5) == "5"
+    assert started.empty()
+
+
+def test_a_lookup_needs_no_place_of_a_search(web: FakeWeb) -> None:
+    """Four searches that hold every place can still look up their hosts."""
+    together = threading.Barrier(4)
+
+    def find(host: str) -> str:
+        """Look up a host when each place is taken.
+
+        Args:
+            host: The host.
+
+        Returns:
+            The address.
+        """
+        together.wait(5)
+        return server_icons._resolve(f"https://{host}/", server_icons._Limit(time.monotonic() + 2))
+
+    searches = [server_icons.start_search(find, f"{name}.dev") for name in "abcd"]
+    assert [search.result(timeout=5) for search in searches] == [PUBLIC_IP] * 4
+
+
+def test_a_search_that_hangs_does_not_hold_the_exit() -> None:
+    """Python waits at its exit for the threads of a pool, but not for a daemon thread."""
+    code = f"import time; from {server_icons.__name__} import start_search; start_search(time.sleep, 60)"
+    with subprocess.Popen([sys.executable, "-c", code]) as child:
+        try:
+            assert child.wait(timeout=20) == 0
+        finally:
+            child.kill()
 
 
 # Cache
