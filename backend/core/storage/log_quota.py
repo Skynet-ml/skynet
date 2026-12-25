@@ -89,14 +89,27 @@ class LogQuotaGate:
         self._runs: OrderedDict[str, _RunState] = OrderedDict()
         self._lock = threading.Lock()
 
-    def forget(self, optimization_id: str) -> None:
-        """Drop a run's estimate so the next batch reads its usage again.
+    def refund(self, optimization_id: str, admitted: list[dict[str, Any]]) -> None:
+        """Give back the room of admitted entries that were not stored.
+
+        A run that another batch stopped stays stopped: only the batch that
+        holds the notice can undo the stop, because its notice is not stored.
 
         Args:
-            optimization_id: The run whose admitted entries were not stored.
+            optimization_id: The run the entries belong to.
+            admitted: What :meth:`admit` returned for the failed batch.
         """
+        if not admitted:
+            return
+        stopped_here = admitted[-1] == quota_full_entry()
+        size = sum(map(entry_bytes, admitted[:-1] if stopped_here else admitted))
         with self._lock:
-            self._runs.pop(optimization_id, None)
+            state = self._runs.get(optimization_id)
+            if state is None:
+                return
+            state.used = max(0, state.used - size)
+            if stopped_here:
+                state.stopped = False
 
     def admit(self, optimization_id: str, username: str, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Return the entries to store, ending with the quota notice when this batch fills the budget.

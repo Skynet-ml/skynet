@@ -4006,6 +4006,7 @@ class RemoteDBJobStore(ImageBuildStore):
             return
         # Sandbox output can hold text that PostgreSQL refuses, and one such line would lose the whole batch.
         entries = make_storable(entries)
+        admitted: list[dict[str, Any]] = []
         now = datetime.now(UTC)
         session = self._get_session()
         try:
@@ -4020,7 +4021,7 @@ class RemoteDBJobStore(ImageBuildStore):
                 # Fail open: a usage lookup that errors must not lose the run's
                 # log, and logging the failure here would re-enter this method.
                 with contextlib.suppress(Exception):
-                    entries = self._log_quota.admit(optimization_id, owner.username, entries)
+                    entries = admitted = self._log_quota.admit(optimization_id, owner.username, entries)
             if not entries:
                 return
             session.add_all(
@@ -4041,7 +4042,7 @@ class RemoteDBJobStore(ImageBuildStore):
             session.commit()
         except Exception:
             # The caller can store the same lines again, so the refused ones must not count twice.
-            self._log_quota.forget(optimization_id)
+            self._log_quota.refund(optimization_id, admitted)
             raise
         finally:
             session.close()

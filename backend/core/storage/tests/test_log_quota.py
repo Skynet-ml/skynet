@@ -12,6 +12,7 @@ from core.storage.log_quota import (
     RESYNC_SECONDS,
     LogQuotaGate,
     entry_bytes,
+    quota_full_entry,
 )
 from core.storage.tests.test_remote_jobstore import SQLiteJobStore
 
@@ -168,3 +169,17 @@ def test_refused_batch_does_not_count_when_stored_again(monkeypatch: pytest.Monk
         store.append_logs("retry", [entry])
 
     assert [log["message"] for log in store.get_logs("retry")] == ["a" * 20, "b" * 20]
+
+
+def test_refund_undoes_only_the_stop_of_its_own_batch() -> None:
+    """A failed batch reopens the run only when its own notice was lost."""
+    gate = _gate([0], quota=30)
+    first = gate.admit("run", "alice", [_entry("a" * 20)])
+    last = gate.admit("run", "alice", [_entry("b" * 20)])
+    assert last == [quota_full_entry()]
+
+    gate.refund("run", first)
+    assert gate.admit("run", "alice", [_entry("c")]) == []
+
+    gate.refund("run", last)
+    assert gate.admit("run", "alice", [_entry("c" * 30)]) == [_entry("c" * 30)]
