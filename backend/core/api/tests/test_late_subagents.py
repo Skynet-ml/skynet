@@ -635,6 +635,54 @@ async def test_a_new_run_of_a_message_sent_during_a_turn_stops_only_the_subagent
         chat.engine.dispose()
 
 
+async def test_a_step_that_a_subagent_takes_after_the_reply_shows_under_it(chat: _Chat) -> None:
+    """The reply's row gets the step with the subagent's end, and it is no call of another subagent."""
+    first = next(call for call in chat.helpers() if call["payload"]["arguments"]["task"] == "one")
+    [late] = late_helpers.late_turns(chat.conversation_id)
+    step = {"id": "step", "tool": "exec_command", "parent_id": first["id"]}
+    late.events.put_nowait({"event": "tool_start", "data": {**step, "arguments": {}}})
+    late.events.put_nowait({"event": "tool_end", "data": {**step, "status": "ok", "result": "done"}})
+    chat.gates["one"].set()
+    await _until(lambda: "report of one" in chat.stored_reports())
+    with Session(chat.engine) as session:
+        reply = session.query(AgentMessageModel).filter_by(content=_REPLY).one()
+        steps = [call for call in reply.tool_calls or [] if call["id"] == "step"]
+    assert [(call["status"], call["payload"]["parentId"]) for call in steps] == [("done", first["id"])]
+
+
+@pytest.mark.parametrize("path", list(PATHS))
+async def test_a_turn_whose_message_is_gone_stops_its_subagents(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, path: str
+) -> None:
+    """No reply is stored, so nothing shows the subagents. They end, wake nothing and are still billed."""
+    chat = _Chat(monkeypatch, tmp_path, path)
+    real = agent_mod.run_generalist_agent
+
+    async def deleted(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Delete the user's message before the turn ends."""
+        async for item in real(**kwargs):
+            if item["event"] == "done":
+                with Session(chat.engine) as session:
+                    session.query(AgentMessageModel).delete()
+                    session.commit()
+            yield item
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", deleted)
+    try:
+        async with asyncio.timeout(20):
+            await chat.send("Use subagents.")
+        await _until(lambda: not late_subagents._TASKS)
+        assert chat.working == 0
+        assert chat.rows() == []
+        assert not agent_mod._WAKE_TASKS
+        assert chat.bills == ([] if chat.cli else [("alice", 1, chat.source)] * 3)
+    finally:
+        for gate in chat.gates.values():
+            gate.set()
+        await chat.settle()
+        chat.engine.dispose()
+
+
 async def test_the_users_stop_of_a_late_subagent_wakes_nothing(chat: _Chat) -> None:
     """The row ends as stopped, the others work on, and the next message says that the user stopped it."""
     first = next(call for call in chat.helpers() if call["payload"]["arguments"]["task"] == "one")
