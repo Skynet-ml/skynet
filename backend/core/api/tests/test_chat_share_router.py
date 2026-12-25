@@ -22,7 +22,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select, update
+from sqlalchemy import create_engine, event, select, update
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -51,6 +51,7 @@ from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import chat_share as chat_share_mod
 from ..routers import generalist_agent as agent_mod
+from ..routers._chat_window import stored_window
 from ..routers.agent_history import create_agent_history_router
 from ..routers.chat_media import create_chat_media_router
 from ..routers.chat_share import create_chat_share_router
@@ -265,6 +266,59 @@ def test_a_shared_chat_shows_no_connector_that_its_text_does_not_name() -> None:
     assert carol.get(f"/agent/share/{token}").json()["conversation"]["tool_names"] == named
     fork_id = carol.post(f"/agent/share/{token}/fork").json()["id"]
     assert carol.get(f"/agent/conversations/{fork_id}").json()["tool_names"] == named
+
+
+def test_chat_views_and_forks_do_not_read_the_training_columns() -> None:
+    """These columns can hold several KB for each reply, and no view or fork uses them."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice, carol = _client(store, _ALICE), _client(store, _CAROL)
+    token = _share_anyone(alice, chat_id)
+    training = {
+        "wizard_state_before": {"step": 1},
+        "wizard_state_after": {"step": 2},
+        "tool_schema_hashes": {"read_file": "h"},
+    }
+    with Session(store.engine) as session:
+        session.execute(
+            update(AgentMessageModel)
+            .where(AgentMessageModel.role == "assistant")
+            .values(content="hello read_file", allowed_tools=["read_file"], **training)
+        )
+        session.commit()
+    reads: list[str] = []
+
+    def record(_conn: object, _cursor: object, statement: str, *_rest: object) -> None:
+        """Keep each read of whole chat messages.
+
+        Args:
+            _conn: The connection (unused).
+            _cursor: The cursor (unused).
+            statement: The SQL text.
+            _rest: The other event arguments (unused).
+        """
+        if statement.startswith("SELECT") and "agent_messages.tool_calls" in statement:
+            reads.append(statement)
+
+    event.listen(store.engine, "before_cursor_execute", record)
+    opened = alice.get(f"/agent/conversations/{chat_id}").json()
+    shared = carol.get(f"/agent/share/{token}").json()["conversation"]
+    own_fork = alice.post(f"/agent/conversations/{chat_id}/fork", json={"user_turns": 1}).json()["id"]
+    shared_fork = carol.post(f"/agent/share/{token}/fork").json()["id"]
+    with Session(store.engine) as session:
+        window, _summary = stored_window(session, chat_id)
+    event.remove(store.engine, "before_cursor_execute", record)
+
+    assert len(reads) == 5
+    assert not [name for name in training for statement in reads if name in statement]
+    texts = ["hi", "hello read_file"]
+    assert [turn["content"] for turn in window] == texts
+    for detail in (opened, shared):
+        assert [message["content"] for message in detail["messages"]] == texts
+        assert detail["tool_names"] == ["read_file"]
+    for reader, fork_id in ((alice, own_fork), (carol, shared_fork)):
+        copy = reader.get(f"/agent/conversations/{fork_id}").json()
+        assert [message["content"] for message in copy["messages"]] == texts
 
 
 def test_a_fork_keeps_the_question_of_its_last_reply() -> None:

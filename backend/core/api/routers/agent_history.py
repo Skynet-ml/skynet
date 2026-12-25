@@ -90,6 +90,7 @@ from ...worker.chat_schedules import delete_chat_schedules, lock_chats, schedule
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..chat_access import may_continue
 from ..errors import DomainError
+from ._chat_window import WITHOUT_TRAINING
 from ._helpers import enforce_storage_quota
 from .chat_environments import usable_environment
 from .chat_media import attach_media_to_chat, tool_media_ids
@@ -913,6 +914,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 raise DomainError("agent.conversation.forbidden", status=403)
             msgs = (
                 session.query(AgentMessageModel)
+                .options(*WITHOUT_TRAINING)
                 .filter(AgentMessageModel.conversation_id == source.id)
                 .order_by(AgentMessageModel.created_at.asc(), AgentMessageModel.id.asc())
                 .all()
@@ -1289,6 +1291,7 @@ def conversation_detail(
     live = open_late_calls(row.id)
     msgs = (
         session.query(AgentMessageModel)
+        .options(*WITHOUT_TRAINING)
         .filter(AgentMessageModel.conversation_id == row.id)
         .order_by(AgentMessageModel.created_at.asc(), AgentMessageModel.id.asc())
         .all()

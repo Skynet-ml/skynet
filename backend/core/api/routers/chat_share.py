@@ -67,6 +67,7 @@ from ..sharing_access import (
     MEMBER_ROLES,
     ShareRole,
 )
+from ._chat_window import WITHOUT_TRAINING
 from ._helpers import enforce_storage_quota
 from .agent_history import (
     ACTIVITY_QUESTION,
@@ -737,6 +738,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             source, _role = _shared_row(session, token, current_user)
             msgs = session.scalars(
                 select(AgentMessageModel)
+                .options(*WITHOUT_TRAINING)
                 .where(AgentMessageModel.conversation_id == source.id)
                 .order_by(AgentMessageModel.created_at.asc(), AgentMessageModel.id.asc())
             ).all()
