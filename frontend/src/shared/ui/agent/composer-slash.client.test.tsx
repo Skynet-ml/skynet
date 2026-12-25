@@ -7,7 +7,10 @@ import assert from "node:assert/strict";
 import { after, afterEach, test } from "node:test";
 import * as React from "react";
 import { File as NodeFile } from "node:buffer";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { JSDOM } from "jsdom";
+import { msg } from "@/shared/lib/messages";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { saveSuggestion, suggestSignature } from "./next-prompt";
 import { modelTokens, tagRecords, type TaggableModel } from "./model-tags";
@@ -526,6 +529,45 @@ void test("a known $skill shows the book icon in place of the $, and the text ke
   assert.deepEqual(name, ["", "review"]);
   assert.equal(composer.value(), "run $review and $other");
   await composer.unmount();
+});
+
+// The backend test reads the same cases: a name shows as a token exactly when its skill loads.
+void test("the draft shows a token for each skill that the backend loads, and no other", async () => {
+  const { names, cases } = JSON.parse(
+    readFileSync(
+      join(
+        import.meta.dirname,
+        "../../../../../backend/core/service_gateway/tests/skill_mention_cases.json",
+      ),
+      "utf8",
+    ),
+  ) as { names: string[]; cases: Array<{ message: string; found: string[] }> };
+  const skills = names.map((name) => ({ name, description: "" }));
+  for (const { message, found } of cases) {
+    const composer = await mount(message, false, undefined, undefined, { skills });
+    const shown = [...document.querySelectorAll<HTMLElement>("[data-skill-icon]")].map(
+      (el) => el.dataset.skillName,
+    );
+    await composer.unmount();
+    assert.deepEqual([...new Set(shown)], found, message);
+  }
+});
+
+void test("an indented draft line shows a token only when the sent message has no code there", async () => {
+  const skills = [{ name: "deploy", description: "" }];
+  for (const [message, tokens] of [
+    // The send trims the message, so its first line is no code.
+    ["    $deploy", 1],
+    // A line right after text goes on with that text.
+    ["text\n    $deploy", 1],
+    ["text\n\n\t$deploy", 0],
+    ["text\n\n    $deploy\n    $deploy\n$deploy", 1],
+  ] as const) {
+    const composer = await mount(message, false, undefined, undefined, { skills });
+    const shown = document.querySelectorAll("[data-skill-icon]").length;
+    await composer.unmount();
+    assert.equal(shown, tokens, message);
+  }
 });
 
 void test("an @word shows as a token only in a chat with file mentions", async () => {
@@ -1182,6 +1224,25 @@ void test("a model whose default level is unknown first offers a tag without a l
   await composer.unmount();
 });
 
+void test("Escape from the effort step shows the menu on the same model", async () => {
+  const models = ["Ada", "Bea", "Cleo"].map((name) => ({
+    value: `skynet/${name}`,
+    name,
+    source: name,
+    label: name,
+    efforts: ["low", "high"],
+  }));
+  const composer = await mount("", false, undefined, undefined, { models });
+  await React.act(async () => composer.editor.focus());
+  await composer.type("@");
+  await composer.press("ArrowDown");
+  await composer.press("Enter");
+  assert.equal(document.querySelector('[role="option"]'), null);
+  await composer.press("Escape");
+  assert.match(lit()!, /Bea/);
+  await composer.unmount();
+});
+
 void test("Escape, Backspace and Back return from the effort step to the models", async () => {
   const composer = await mount("", false, undefined, undefined, { models: EFFORT_MODELS });
   await React.act(async () => composer.editor.focus());
@@ -1373,6 +1434,85 @@ void test("a pick in the @ menu gives the name its host", async () => {
   assert.deepEqual(composer.tags(), [
     { value: "copilot/opus", label: "Opus 5.5 · Copilot", at: [[0, 9]] },
   ]);
+  await composer.unmount();
+});
+
+/** The text of the row that shows the highlight. */
+const lit = () => document.querySelector('[role="option"][aria-selected="true"]')?.textContent;
+
+void test("new rows of the @ menu keep the highlight, and it goes to the top when its row is gone", async () => {
+  const [first, ...others] = ["Ada", "Bea", "Cleo"].map((name) => ({
+    value: `skynet/${name}`,
+    name,
+    source: name,
+    label: name,
+  }));
+  const composer = await mount("", false, undefined, ["a.py", "b.py"], { models: others });
+  await React.act(async () => composer.editor.focus());
+  await composer.type("@");
+  await composer.press("ArrowDown");
+  assert.match(lit()!, /Cleo/);
+  await composer.models([first!, ...others]);
+  assert.match(lit()!, /Cleo/);
+  for (const key of ["ArrowDown", "ArrowDown"]) await composer.press(key);
+  assert.equal(lit(), "b.py");
+  await composer.models(others);
+  assert.equal(lit(), "b.py");
+  await composer.press("ArrowUp");
+  await composer.press("ArrowUp");
+  await composer.models([first!]);
+  assert.match(lit()!, /Ada/);
+  await composer.press("Enter");
+  assert.equal(composer.value(), "@Ada ");
+  await composer.unmount();
+});
+
+void test("a whole name in the @ menu takes the highlight when its row comes late", async () => {
+  const [max, mini, opus] = ["Opus Max", "Opus Mini", "Opus"].map((name) => ({
+    value: `skynet/${name}`,
+    name,
+    source: name,
+    label: name,
+  }));
+  const composer = await mount("", false, undefined, undefined, { models: [max!, mini!] });
+  await React.act(async () => composer.editor.focus());
+  await composer.type("@opus");
+  await composer.press("ArrowDown");
+  await composer.models([max!, mini!, opus!]);
+  assert.match(lit()!, /Opus Mini/);
+  await composer.type("");
+  await composer.models([max!, mini!]);
+  await composer.type("@opus");
+  assert.match(lit()!, /Opus Max/);
+  await composer.models([max!, mini!, opus!]);
+  await composer.press("Enter");
+  assert.equal(composer.value(), "@Opus ");
+  await composer.unmount();
+});
+
+void test("a file name typed in full takes the highlight from an earlier row", async () => {
+  const composer = await mount("", false, undefined, ["a.py.md", "src/a.py"]);
+  await React.act(async () => composer.editor.focus());
+  await composer.type("@a.py");
+  assert.equal(document.querySelector('[role="option"]')?.textContent, "a.py.md");
+  assert.equal(lit(), "a.pysrc");
+  await composer.unmount();
+});
+
+void test("new options of an open picker keep the highlight", async () => {
+  const model = commands.find((c) => c.name === "model")!;
+  const composer = await mount("", false);
+  await React.act(async () => composer.editor.focus());
+  await composer.type("/mo");
+  await composer.press("Enter");
+  await composer.press("ArrowDown");
+  assert.equal(lit(), "Two");
+  liveCommands = [{ ...model, options: [{ value: "a/new", label: "New" }, ...model.options!] }];
+  await composer.models([]);
+  assert.equal(lit(), "Two");
+  await composer.press("Enter");
+  liveCommands = commands;
+  assert.deepEqual(composer.ran, ["model:a/two"]);
   await composer.unmount();
 });
 
@@ -1647,6 +1787,40 @@ for (const [name, { messages, steps, tags }] of Object.entries(RULE))
       assert.equal(composer.drafts.at(-1)?.slice(start, end), "@GPT-6", "place");
     await composer.unmount();
   });
+
+for (const noPlanMode of [true, false])
+  for (const streaming of [true, false])
+    void test(`the tray ${noPlanMode ? "marks" : "does not mark"} a plan message and its button sends it ${streaming ? "after a stop" : "at once"}`, async () => {
+      const sent: Array<[string, boolean | undefined]> = [];
+      let mode: "plan" | "default" = "plan";
+      const store = new SteerQueue();
+      store.setSend((text, _extra, _mode, withoutPlan) => {
+        sent.push([text as string, withoutPlan]);
+        return true;
+      }, () => mode);
+      store.setBusy(true);
+      store.enqueue("plan it");
+      mode = "default";
+      store.enqueue("change it");
+      if (!streaming) {
+        store.pause();
+        store.setBusy(false);
+      }
+      const composer = await mount("", streaming, undefined, undefined, {
+        noPlanMode,
+        midTurn: midTurnOf(() => store, store.getSnapshot()),
+        onStop: () => store.setBusy(false),
+      });
+      const form = composer.editor.closest("form")!;
+      const rows = [...form.querySelectorAll("li")].map((row) => row.textContent);
+      const mark = noPlanMode ? msg("agent.pending.no_plan_mode") : "";
+      assert.deepEqual(rows, [`${mark}plan it`, "change it"]);
+      await React.act(async () =>
+        form.querySelector<HTMLButtonElement>(`li [aria-label="${msg("agent.pending.steer")}"]`)!.click(),
+      );
+      assert.deepEqual(sent, [["plan it", noPlanMode]]);
+      await composer.unmount();
+    });
 
 // The keys that turn each formatting on and off, with Ctrl.
 const FORMATS: Record<string, KeyboardEventInit & { key: string }> = {

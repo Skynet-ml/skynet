@@ -930,6 +930,32 @@ def test_a_credential_dataset_preset_checks_the_credentials_first(
     assert json.loads(secret.access_token)["secret_key"] == "kg-secret"
 
 
+@pytest.mark.parametrize(
+    "way",
+    [
+        {"preset": "huggingface"},
+        {"preset": "langfuse", "credentials": {"public_key": "pk-lf-1", "secret_key": "kg-secret"}},
+    ],
+)
+@pytest.mark.parametrize("terms", [{"tool_approvals": {"*": "prompt"}}, {"tool_approvals": {}}, {"must_be_new": True}])
+def test_a_dataset_connection_refuses_the_terms_of_a_move(
+    bound_store: Any, monkeypatch: pytest.MonkeyPatch, way: dict[str, Any], terms: dict[str, Any]
+) -> None:
+    """Say so before a sign-in starts or a credential is checked: a dataset link cannot keep them."""
+    monkeypatch.setattr(settings, "hf_oauth_client_id", "client-123")
+    monkeypatch.setattr(settings, "app_public_url", "https://app.example")
+    client, store = bound_store
+    _with_mcp_routes(client)
+
+    with patch.object(langfuse, "verify_credentials") as never:
+        refused = client.post("/mcp/connections", json={"kind": "dataset", **terms, **way})
+
+    assert (refused.status_code, refused.json()["code"]) == (422, "mcp_connection.invalid_request")
+    never.assert_not_called()
+    assert ConnectorVault(store.engine).resolve("alice", "langfuse") is None
+    assert _connection_kinds(store) == []
+
+
 def test_a_dataset_preset_must_be_a_dataset_provider(bound_store: Any) -> None:
     """Refuse a ``dataset`` connection for a provider that has no dataset tools."""
     client, store = bound_store

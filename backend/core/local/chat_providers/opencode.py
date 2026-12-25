@@ -31,19 +31,22 @@ import secrets
 import signal
 import socket
 import tempfile
-from collections.abc import AsyncIterator, Iterable
+import time
+from collections.abc import AsyncGenerator, AsyncIterator, Coroutine, Iterable, Mapping
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 import httpx
 
 from core.local.chat_providers.base import (
+    LIST_READ_SECONDS,
     ApprovalDecision,
     ApprovalKind,
     ApprovalRequested,
     Attachment,
     BackgroundEnded,
     ChatMode,
+    CommandsListed,
     ContextCompacted,
     FileChange,
     InputOption,
@@ -67,7 +70,9 @@ from core.local.chat_providers.base import (
 from core.local.chat_providers.kept_clis import record_cli
 from core.local.chat_providers.opencode_v2 import EVENTS_PATH, OpenCodeV2
 from core.local.claude_code import find_cli, search_path
+from core.local.cli_commands import CliCommand, clean, command_word, is_path, resolve_command, split_command
 from core.local.cli_probe import cli_env
+from core.local.project_commands import read_project_commands
 
 PROVIDER_ID = "opencode"
 _HOSTNAME = "127.0.0.1"
@@ -77,9 +82,13 @@ _START_TIMEOUT_SECONDS = 30.0
 _REQUEST_TIMEOUT_SECONDS = 30.0
 # T3 aborts with a 10 s budget.
 _ABORT_TIMEOUT_SECONDS = 10.0
+_T = TypeVar("_T")
 # The variant names that are effort levels, lowest first.
 _EFFORT_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
-_COMMAND = re.compile(r"/(\S+)(?:\s+([\s\S]*))?")
+# Both server versions compact by a request, and no command list has it.
+_COMPACT = "compact"
+# The names that OpenCode 2 lists before it loads the user's config, and Skynet's own one.
+_BUILT_IN = frozenset({"init", "review", "goal", _COMPACT})
 _STOP_GRACE_SECONDS = 1.0
 _NOTE_HEAD = "This note from Skynet belongs to the user's next command, "
 _OUTPUT_TAIL = 4000
@@ -115,6 +124,41 @@ _FILE_STATUS: dict[str, Literal["add", "modify", "delete", "move"]] = {
     "move": "move",
 }
 _EOF = object()
+_SHELL_MARK = "!`"
+# OpenCode's own patterns for a command, with JavaScript's white space spelled out: Python's differs.
+_SPACE = "\\t\\n\\v\\f\\r \\u00a0\\ufeff\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000"
+_ARGUMENT = re.compile(rf"""\[Image[{_SPACE}]+[0-9]+\]|"[^"]*"|'[^']*'|[^{_SPACE}"']+""", re.ASCII | re.IGNORECASE)
+_NUMBERED = re.compile(r"\$([0-9]+)")
+_REFERENCE = re.compile(rf"(?<![A-Za-z0-9_`])@(\.?[^{_SPACE}`,.]*(?:\.[^{_SPACE}`,.]+)*)")
+# OpenCode looks an agent up in a plain JavaScript object, which has these names too.
+_OBJECT_NAMES = {
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
+    "__proto__",
+    "constructor",
+    "hasOwnProperty",
+    "isPrototypeOf",
+    "propertyIsEnumerable",
+    "toLocaleString",
+    "toString",
+    "valueOf",
+}
+# The card that asks before a command that OpenCode does not hold back; OpenCode's own ids start with ``per_``.
+_COMMAND_CARD = "skynet-command"
+# What a command can do before or without a question of OpenCode, as ``_command_way`` finds it.
+_CARD_REASONS = {
+    "unknown": "This command can run a shell command before the model starts. OpenCode does not show it.",
+    "shell": "This command runs a shell command before the model starts.",
+    "subagent": "This command can start a subagent, which does not use the approval questions of this mode.",
+    "file": "This command can read a secrets file or a file outside the project without asking.",
+}
+_PLAN_REFUSALS = {
+    "unknown": "OpenCode does not tell what this command does, so it could change files in plan mode.",
+    "shell": "this command runs a shell command, which plan mode cannot check.",
+    "subagent": "this command can start a subagent, which could change files in plan mode.",
+}
 
 
 class OpenCodeError(RuntimeError):
@@ -123,6 +167,19 @@ class OpenCodeError(RuntimeError):
 
 class OpenCodeResumeError(OpenCodeError):
     """The OpenCode server could not resume, fork or roll back the session."""
+
+
+def _session_rules(session: Any) -> list[dict[str, Any]]:
+    """Read the permission rules of a session.
+
+    Args:
+        session: The server's answer.
+
+    Returns:
+        The rules, oldest first; none when the session has none.
+    """
+    rules = session.get("permission") if isinstance(session, dict) else None
+    return [rule for rule in rules if isinstance(rule, dict)] if isinstance(rules, list) else []
 
 
 def _rule(permission: str, action: str, pattern: str = "*") -> dict[str, str]:
@@ -159,6 +216,116 @@ def permission_rules(mode: ChatMode) -> list[dict[str, str]]:
     if mode is ChatMode.AUTO_ACCEPT_EDITS:
         rules.append(_rule("edit", "allow"))
     return rules
+
+
+def plan_rules(mode: ChatMode, subagents: str = "*") -> list[dict[str, str]]:
+    """Return a plan turn's permission rules.
+
+    OpenCode reads the session's rules after the plan agent's own, so an allow of the mode would let the
+    plan agent change files. The denials at the end stop that.
+
+    Args:
+        mode: The runtime mode.
+        subagents: The subagents that the turn must not start. OpenCode 1 before 1.14.33 gives a subagent no
+            rule of its parent, so there each one could change files.
+
+    Returns:
+        The rule list.
+    """
+    return [*permission_rules(mode), _rule("edit", "deny"), _rule("task", "deny", subagents)]
+
+
+def fill_template(template: str, arguments: str) -> str:
+    """Fill the arguments into a command's template exactly as OpenCode does.
+
+    Args:
+        template: The template.
+        arguments: The text after the command.
+
+    Returns:
+        The text in which OpenCode runs the shell parts and reads the ``@`` references.
+    """
+    values = [re.sub(r"^[\"']|[\"']\Z", "", value) for value in _ARGUMENT.findall(arguments)]
+    numbers = [int(number) for number in _NUMBERED.findall(template)]
+
+    def numbered(match: re.Match[str]) -> str:
+        """Take the value of ``$N``; the highest number takes the rest.
+
+        Args:
+            match: The placeholder.
+
+        Returns:
+            The value.
+        """
+        index = int(match[1]) - 1
+        if index >= len(values):
+            return ""
+        if index + 1 == max(numbers):
+            return " ".join(values[index:])
+        return values[index] if index >= 0 else "undefined"
+
+    def everything(match: re.Match[str]) -> str:
+        """Take the arguments, in which a JavaScript replacement reads four ``$`` patterns.
+
+        Args:
+            match: The placeholder.
+
+        Returns:
+            The arguments.
+        """
+        text = match.string
+        patterns = {"$$": "$", "$&": match[0], "$`": text[: match.start()], "$'": text[match.end() :]}
+        return re.sub(r"\$[$&`']", lambda found: patterns[found[0]], arguments)
+
+    filled = re.sub(r"\$ARGUMENTS", everything, _NUMBERED.sub(numbered, template))
+    if not numbers and "$ARGUMENTS" not in template and re.search(rf"[^{_SPACE}]", arguments):
+        filled += f"\n\n{arguments}"
+    return filled
+
+
+def references(text: str) -> set[str]:
+    """Return the names that OpenCode reads after an ``@``: each one is a file or, if there is none, an agent.
+
+    Args:
+        text: The text.
+
+    Returns:
+        The names. An e-mail address has none.
+    """
+    return {name for name in _REFERENCE.findall(text) if name}
+
+
+def reads_without_asking(name: str, cwd: Path) -> bool:
+    """Tell whether an ``@`` file is one for which OpenCode's own read tool would ask.
+
+    Args:
+        name: The name after the ``@``.
+        cwd: The chat's folder.
+
+    Returns:
+        Whether it is a secrets file or outside the project.
+    """
+    file = name.rpartition("/")[2]
+    if (file.endswith(".env") or ".env." in file) and not file.endswith(".env.example"):
+        return True
+    # Without a repository, OpenCode reads the name from the root of the disk.
+    in_project = any((folder / ".git").exists() for folder in (cwd, *cwd.parents))
+    return not in_project or name.startswith(("/", "~/")) or os.path.normpath(name).split("/")[0] == ".."
+
+
+def may_start_subagent(entry: dict[str, Any]) -> bool:
+    """Tell whether OpenCode can run a command in a child session.
+
+    A child session takes no ask rule of its parent, so no question comes from it.
+
+    Args:
+        entry: The server's entry of the command.
+
+    Returns:
+        Whether a child session is possible. An agent of the user counts as one, because the list has no agent modes.
+    """
+    subtask = entry.get("subtask")
+    return subtask is True or (subtask is not False and entry.get("agent") not in (None, "", "build", "plan"))
 
 
 def approval_kind(permission: str, tool_name: str = "") -> ApprovalKind:
@@ -441,7 +608,14 @@ class OpenCodeSession:
         self._mcp_name = ""
         self._context_window: int | None = None
         self._busy = False
+        self._compacting = False
         self._interrupted = False
+        # Wakes a wait inside the turn; ``_interrupted`` alone is only read between two steps.
+        self._stopped = asyncio.Event()
+        # The server's own entry of each command.
+        self._commands: dict[str, dict[str, Any]] = {}
+        # The user's answer to the card of a command, while the turn waits for it.
+        self._command_answer: asyncio.Future[bool] | None = None
         # Set when the server is OpenCode 2; OpenCode 1 has other routes.
         self._v2: OpenCodeV2 | None = None
 
@@ -460,6 +634,7 @@ class OpenCodeSession:
         if binary is None:
             raise OpenCodeError("the opencode CLI is not installed")
         password = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
+        started = time.monotonic()
         self._proc = await asyncio.create_subprocess_exec(
             binary,
             "serve",
@@ -493,7 +668,7 @@ class OpenCodeSession:
             info = await self._call("GET", "/api/info")
             if isinstance(info, dict) and info.get("version"):
                 self._client.params = httpx.QueryParams({"location[directory]": str(cwd)})
-                self._v2 = OpenCodeV2(self._call, self._code_mode)
+                self._v2 = OpenCodeV2(self._call, self._code_mode, started)
 
     async def _read_output(self, stream: asyncio.StreamReader | None, ready: asyncio.Future[str] | None) -> None:
         """Keep the output tail and resolve ``ready`` with the server URL.
@@ -595,6 +770,8 @@ class OpenCodeSession:
         else:
             await self._call("POST", "/mcp", {"name": config.mcp.name, "config": mcp})
         rules = permission_rules(config.mode)
+        if config.interaction_mode == "plan":
+            rules = plan_rules(config.mode, "general" if self._v2 else "*")
         session_id = config.resume_id
         if session_id:
             try:
@@ -603,7 +780,7 @@ class OpenCodeSession:
                 if self._v2:
                     await self._v2.resume(session_id, rules)
                 else:
-                    await self._call("PATCH", f"/session/{session_id}", {"permission": rules})
+                    session_id = await self._resume(session_id, rules)
             except OpenCodeError as exc:
                 raise OpenCodeResumeError(str(exc)) from exc
             self._session_id = session_id
@@ -613,6 +790,31 @@ class OpenCodeSession:
             session = await self._call("POST", "/session", {"permission": rules})
             self._session_id = str(session["id"])
         self._sessions = {self._session_id}
+
+    async def _resume(self, session_id: str, rules: list[dict[str, str]]) -> str:
+        """Give a session the turn's rules.
+
+        OpenCode 1 adds new rules to the stored ones, and a subagent takes each stored denial, whatever comes
+        after it. So a denial that this turn does not have, such as one of a plan turn, needs a copy of the
+        session: a copy has all messages and no rules.
+
+        Args:
+            session_id: The session.
+            rules: The turn's rules.
+
+        Returns:
+            The id of the session with the rules.
+
+        Raises:
+            OpenCodeError: When the server does not take the rules, as OpenCode before 1.14.
+        """
+        stored = _session_rules(await self._call("GET", f"/session/{session_id}"))
+        if any(rule.get("action") == "deny" and rule not in rules for rule in stored):
+            session_id = await self._fork(session_id, 0)
+        stored = _session_rules(await self._call("PATCH", f"/session/{session_id}", {"permission": rules}))
+        if stored[-len(rules) :] != rules:
+            raise OpenCodeError("this OpenCode version cannot change the permissions of a session")
+        return session_id
 
     async def _fork(self, session_id: str, rollback_turns: int) -> str:
         """Fork a session, cut before the last ``rollback_turns`` user turns (T3's fork and rewind).
@@ -649,19 +851,21 @@ class OpenCodeSession:
         fork = await self._call("POST", f"/session/{session_id}/fork", body)
         return str(fork["id"])
 
-    async def _read_catalog_model(self, model: dict[str, str]) -> dict[str, Any] | None:
+    async def _read_catalog_model(self, model: dict[str, str], variant: str) -> dict[str, Any] | None:
         """Read the model's catalog entry from ``GET /provider`` (T3 ``readOpenCodeCatalogModel``).
 
         Args:
             model: The prompt's ``providerID`` and ``modelID``.
+            variant: The effort that the user chose, or ``""``.
 
         Returns:
-            The model entry, or ``None`` when the read fails or the model is unknown.
+            The model entry, or ``None`` when the read fails, the user stops the turn or the model is unknown.
         """
         try:
-            if self._v2:
-                return await asyncio.wait_for(self._v2.catalog_model(model), _ABORT_TIMEOUT_SECONDS)
-            listing = await asyncio.wait_for(self._call("GET", "/provider"), _ABORT_TIMEOUT_SECONDS)
+            async with asyncio.timeout(_ABORT_TIMEOUT_SECONDS):
+                if self._v2:
+                    return await self._until_stopped(self._v2.catalog_model(model, variant))
+                listing = await self._until_stopped(self._call("GET", "/provider"))
         except (OpenCodeError, TimeoutError):
             return None
         for provider in (listing or {}).get("all") or []:
@@ -683,7 +887,7 @@ class OpenCodeSession:
         options: dict[str, Any] = {"model": model}
         if config.interaction_mode == "plan":
             options["agent"] = "plan"
-        entry = await self._read_catalog_model(model)
+        entry = await self._read_catalog_model(model, config.options.effort or "")
         limit = (entry or {}).get("limit") or {}
         self._context_window = limit.get("input") or limit.get("context") or None
         variant = config.options.effort
@@ -717,8 +921,30 @@ class OpenCodeSession:
             await self._open_session(config)
             self._prompt = await self._prompt_options(config, model)
             parts = [{"type": "text", "text": prompt}, *file_parts(config.attachments)]
-            command = await self._find_command(prompt)
-            if command and config.command_note and not self._interrupted:
+            typed = split_command(prompt.strip())
+            rows, full = await self._wait_for_command(prompt.strip(), config.cwd) if typed else ((), False)
+            text, known = resolve_command(clean(rows), prompt.strip())
+            command = split_command(text) if known == "command" else None
+            # A command file of the user can have the same name, and then OpenCode runs the file.
+            own = {row["name"] for row in rows[:-1]}
+            self._compacting = command is not None and command[0] == _COMPACT and _COMPACT not in own
+            if command and not self._compacting:
+                entry = self._commands.get(command[0], {})
+                # Plan mode never runs a command with the rules of Full access.
+                way = (
+                    ""
+                    if config.mode is ChatMode.FULL_ACCESS
+                    else await self._command_way(entry, command[1], config.cwd)
+                )
+                if config.interaction_mode == "plan":
+                    self._check_plan_command(entry, way)
+                if way and not self._interrupted:
+                    self._command_answer = asyncio.get_running_loop().create_future()
+                    yield self._command_card(text, entry, way)
+                    allowed = await self._command_answer
+                    self._command_answer = None
+                    self._interrupted = self._interrupted or not allowed
+            if command and config.command_note and not self._compacting and not self._interrupted:
                 # A command takes no ``system`` text, and OpenCode runs the shell spans of a template after it
                 # fills in the arguments. A message of its own is never expanded, and the model still reads it.
                 note = f"{_NOTE_HEAD}/{command[0]}.\n\n{config.command_note}"
@@ -727,7 +953,7 @@ class OpenCodeSession:
                 else:
                     body = {"noReply": True, "parts": [{"type": "text", "text": note, "synthetic": True}]}
                     await self._call("POST", f"/session/{self._session_id}/message", {**self._prompt, **body})
-            sent = not self._interrupted
+            sent = not self._interrupted and known != "unknown"
             if sent and command:
                 self._tasks.append(asyncio.create_task(self._send_command(*command, parts)))
             elif sent:
@@ -736,6 +962,11 @@ class OpenCodeSession:
             failed = isinstance(exc, OpenCodeResumeError)
             resume_id = None if failed else self._session_id or config.resume_id
             yield TurnCompleted(resume_id, "error", self._failure(str(exc)), resume_failed=failed)
+            return
+        if len(rows) > 1:
+            yield CommandsListed(rows, full)
+        if known == "unknown" and not self._interrupted:
+            yield TurnCompleted(self._session_id, "error", unknown_command=command_word(prompt.strip()))
             return
         if not sent:
             # A Stop during the setup sends no prompt, so no tool runs after it.
@@ -785,25 +1016,202 @@ class OpenCodeSession:
         else:
             await self._call("POST", f"/session/{self._session_id}/prompt_async", {**self._prompt, "parts": parts})
 
-    async def _find_command(self, prompt: str) -> tuple[str, str] | None:
-        """Match a ``/name args`` prompt to a server command, as T3's adapter does.
+    async def _command_way(self, entry: dict[str, Any], arguments: str, cwd: Path) -> str:
+        """Find what a command can do with no question from OpenCode.
+
+        OpenCode runs each ``!`...` `` part as a plain process, and starts the agent or reads the file of
+        each ``@`` name, all with no permission check.
 
         Args:
-            prompt: The user's message.
+            entry: The server's entry of the command.
+            arguments: The text after the command.
+            cwd: The chat's folder.
 
         Returns:
-            The command name and its arguments, or ``None`` for a plain prompt.
+            A key of ``_CARD_REASONS``, the worst one first; empty when the command only sends text to the model.
         """
-        match = _COMMAND.match(prompt.strip())
-        if not match:
-            return None
+        template = entry.get("template")
+        # OpenCode 2 can leave out the agent, and then the template alone does not tell enough.
+        if not isinstance(template, str) or (self._v2 is not None and not entry.get("agent")):
+            return "unknown"
+        filled = fill_template(template, arguments)
+        if _SHELL_MARK in filled:
+            return "shell"
+        names = references(filled)
+        if may_start_subagent(entry) or (names and await self._names_agent(names)):
+            return "subagent"
+        # The user chose the files that the arguments name.
+        return "file" if any(reads_without_asking(name, cwd) for name in names - references(arguments)) else ""
+
+    async def _names_agent(self, names: set[str]) -> bool:
+        """Tell whether an ``@`` name can be an agent.
+
+        A main agent counts too: its name also turns off OpenCode's question before each subagent of the turn.
+
+        Args:
+            names: The names.
+
+        Returns:
+            Whether one is an agent. Each name counts when the server does not list its agents.
+        """
         try:
-            read = self._v2.commands() if self._v2 else self._call("GET", "/command")
-            commands = await asyncio.wait_for(read, _ABORT_TIMEOUT_SECONDS)
+            listed = await asyncio.wait_for(self._call("GET", "/agent"), _ABORT_TIMEOUT_SECONDS)
         except (OpenCodeError, TimeoutError):
-            return None
-        names = {entry.get("name") for entry in commands or [] if isinstance(entry, dict)}
-        return (match.group(1), match.group(2) or "") if match.group(1) in names else None
+            return True
+        if not isinstance(listed, list):
+            return True
+        agents = {str(agent.get("name")) for agent in listed if isinstance(agent, dict)}
+        return not names.isdisjoint(agents | _OBJECT_NAMES)
+
+    def _check_plan_command(self, entry: dict[str, Any], way: str) -> None:
+        """Refuse a command that could change files in a plan turn.
+
+        Args:
+            entry: The server's entry of the command.
+            way: What the command can do with no question, from ``_command_way``.
+
+        Raises:
+            OpenCodeError: When the command is not known to be safe.
+        """
+        off = "Turn plan mode off to run it"
+        agent = entry.get("agent")
+        # OpenCode takes the agent of the command's file before the agent of the request. OpenCode 1 lists it.
+        if agent and agent != "plan":
+            raise OpenCodeError(f"this command leaves plan mode, so it could change files. {off}")
+        # Reading a file changes nothing, so the card is enough for it.
+        if way in _PLAN_REFUSALS:
+            raise OpenCodeError(f"{_PLAN_REFUSALS[way]} {off}")
+
+    @staticmethod
+    def _command_card(text: str, entry: dict[str, Any], way: str) -> ApprovalRequested:
+        """Ask the user before a command that can act with no question from OpenCode.
+
+        Args:
+            text: The command as the user typed it.
+            entry: The server's entry of the command.
+            way: What the command can do, from ``_command_way``.
+
+        Returns:
+            The approval request. The answer covers one run, because the template can change before the next.
+        """
+        template = entry.get("template")
+        details = {"command": text, **({"template": template} if isinstance(template, str) else {})}
+        reason = _CARD_REASONS[way]
+        return ApprovalRequested(_COMMAND_CARD, "command", "bash", text, details, reason, session_scope=False)
+
+    async def _command_lists(self) -> AsyncIterator[tuple[tuple[dict[str, Any], ...], bool, bool]]:
+        """Read the server's commands until the list is full.
+
+        Yields:
+            The command rows, whether the server loaded the user's config before this read, and whether the list
+            is full. The last list is the only full one.
+        """
+        if self._v2 is None:
+            # OpenCode 1 answers only when its list is full.
+            listed = await asyncio.wait_for(self._call("GET", "/command"), _ABORT_TIMEOUT_SECONDS)
+            yield self._take_commands(listed or []), True, True
+            return
+        async for entries, loaded, full in self._v2.commands():
+            yield self._take_commands(entries), loaded, full
+
+    async def _wait_for_command(self, prompt: str, cwd: Path) -> tuple[tuple[dict[str, Any], ...], bool]:
+        """Read the server's commands until the typed one is there, the list is full or the user stops the turn.
+
+        Args:
+            prompt: The message.
+            cwd: The chat's folder.
+
+        Returns:
+            The command rows, and whether the list is full.
+        """
+        return await self._until_stopped(self._read_until(prompt, cwd)) or ((), False)
+
+    async def _until_stopped(self, work: Coroutine[Any, Any, _T]) -> _T | None:
+        """Run a read of the server that ends at once when the user stops the turn.
+
+        Args:
+            work: The read.
+
+        Returns:
+            The answer, or ``None`` after a Stop.
+        """
+        read = asyncio.create_task(work)
+        stopped = asyncio.create_task(self._stopped.wait())
+        try:
+            await asyncio.wait({read, stopped}, return_when=asyncio.FIRST_COMPLETED)
+            return read.result() if read.done() else None
+        finally:
+            read.cancel()
+            stopped.cancel()
+            await asyncio.gather(read, stopped, return_exceptions=True)
+
+    async def _read_until(self, prompt: str, cwd: Path) -> tuple[tuple[dict[str, Any], ...], bool]:
+        """Read the server's commands until the typed one is there or the list is full.
+
+        Args:
+            prompt: The message.
+            cwd: The chat's folder.
+
+        Returns:
+            The command rows, and whether the list is full.
+        """
+        name = (split_command(prompt) or ("", ""))[0]
+        path = is_path(name)
+        if path:
+            # A message can start with a file path, and it waits for the config only, not for the MCP servers.
+            files = await asyncio.to_thread(read_project_commands, PROVIDER_ID, cwd)
+            path = name.lower() not in {str(row["name"]).lower() for row in files}
+        rows: tuple[dict[str, Any], ...] = ()
+        before = None
+        async for rows, loaded, full in self._command_lists():
+            known = resolve_command(clean(rows), prompt)[1]
+            # The user's file replaces a built-in command of the same name, and the server lists the built-in first.
+            if known == "command" and (loaded or name.lower() not in _BUILT_IN):
+                return rows, full
+            if path and loaded and self._commands and rows == before:
+                return rows, full
+            before = rows
+        return rows, True
+
+    def _take_commands(self, listed: list[Any]) -> tuple[dict[str, Any], ...]:
+        """Keep the server's commands, and add ``/compact``, which has a request of its own.
+
+        Args:
+            listed: The server's entries.
+
+        Returns:
+            The command rows. A skill is a command too, because OpenCode runs it in the same way.
+        """
+        rows = [entry for entry in listed if isinstance(entry, dict)]
+        self._commands = {str(entry.get("name")): entry for entry in rows}
+        return (
+            *(
+                {
+                    "name": entry.get("name"),
+                    "description": entry.get("description"),
+                    "hint": " ".join(hint for hint in entry.get("hints") or [] if isinstance(hint, str)),
+                }
+                for entry in rows
+            ),
+            {"name": _COMPACT},
+        )
+
+    async def list_commands(self, folder: Path) -> AsyncGenerator[tuple[list[CliCommand], bool]]:
+        """Read the commands of a folder from a throwaway server; no session opens.
+
+        Args:
+            folder: The folder.
+
+        Yields:
+            The commands so far, and whether the list is full.
+        """
+        try:
+            await self._start(folder, {})
+            async for rows, _, full in self._command_lists():
+                if self._commands:
+                    yield clean(rows), full
+        finally:
+            await self.close()
 
     async def _send_command(self, name: str, arguments: str, parts: list[dict[str, Any]]) -> None:
         """Run a server command in the session (T3 ``session.command``).
@@ -825,7 +1233,12 @@ class OpenCodeSession:
         }
         body.update({key: self._prompt[key] for key in ("agent", "variant") if key in self._prompt})
         try:
-            if self._v2:
+            if self._compacting:
+                path = (
+                    f"/api/session/{self._session_id}/compact" if self._v2 else f"/session/{self._session_id}/summarize"
+                )
+                await self._call("POST", path, {} if self._v2 else model, wait=True)
+            elif self._v2:
                 await self._v2.command(name, arguments, parts)
             else:
                 await self._call("POST", f"/session/{self._session_id}/command", body, wait=True)
@@ -848,7 +1261,7 @@ class OpenCodeSession:
         Returns:
             Whether OpenCode took the message.
         """
-        if self._session_id is None or not self._prompt or self._interrupted:
+        if self._session_id is None or not self._prompt or self._interrupted or self._command_answer:
             return False
         try:
             await self._send_prompt(text, [{"type": "text", "text": text}])
@@ -896,6 +1309,8 @@ class OpenCodeSession:
         if kind == "todo.updated":
             return [self._todo(props.get("todos") or [])]
         if kind == "session.compacted":
+            if self._compacting:
+                return [ContextCompacted("manual"), self._completed()]
             return [ContextCompacted("auto")]
         if kind == "session.status":
             status = (props.get("status") or {}).get("type")
@@ -1021,6 +1436,9 @@ class OpenCodeSession:
         """
         session_id = part.get("sessionID")
         if session_id not in self._sessions:
+            return []
+        # A fork announces each message that it copies, and the turn's own parts come after ``busy``.
+        if self._v2 is None and not self._busy:
             return []
         if self._roles.get(str(part.get("messageID"))) == "user":
             return []
@@ -1222,6 +1640,9 @@ class OpenCodeSession:
             request_id: The event's request id.
             decision: The user's answer.
         """
+        if request_id == _COMMAND_CARD:
+            self._answer_command(decision in (ApprovalDecision.ACCEPT, ApprovalDecision.ACCEPT_FOR_SESSION))
+            return
         if request_id not in self._pending:
             return
         self._pending.discard(request_id)
@@ -1233,9 +1654,20 @@ class OpenCodeSession:
         if decision is ApprovalDecision.CANCEL:
             await self.interrupt()
 
+    def _answer_command(self, allowed: bool) -> None:
+        """End the wait for the user's answer about a command, if the turn waits.
+
+        Args:
+            allowed: Whether the command may run.
+        """
+        if self._command_answer and not self._command_answer.done():
+            self._command_answer.set_result(allowed)
+
     async def interrupt(self) -> None:
         """Stop the current turn."""
         self._interrupted = True
+        self._stopped.set()
+        self._answer_command(False)
         if self._session_id is None:
             return
         with contextlib.suppress(OpenCodeError, TimeoutError):
@@ -1313,8 +1745,10 @@ class _OpenCodeFactory:
     label = "OpenCode"
     binary = "opencode"
     capabilities = frozenset(
-        {"attachments", "effort", "fork", "interrupt", "plan_mode", "rollback", "steer", "user_input"}
+        {"attachments", "effort", "fork", "interrupt", "plan_mode", "rollback", "steer", "user_input", "todo_list"}
     )
+    # The model list waits for the user's config, so the usual limit of the model menu can be too short.
+    list_models_seconds = LIST_READ_SECONDS
 
     def available(self) -> bool:
         """Return whether ``opencode`` is on this host.
@@ -1331,6 +1765,20 @@ class _OpenCodeFactory:
             The models, or ``[]``.
         """
         return await OpenCodeSession().list_models()
+
+    async def list_commands(self, env: Mapping[str, str]) -> AsyncGenerator[tuple[list[CliCommand], bool]]:
+        """Read the CLI's slash commands in an empty folder so that no code of a project runs.
+
+        Args:
+            env: Not used: OpenCode has one account.
+
+        Yields:
+            The commands so far, and whether the list is full.
+        """
+        with tempfile.TemporaryDirectory(prefix="skynet-opencode-") as empty:
+            async with contextlib.aclosing(OpenCodeSession().list_commands(Path(empty))) as lists:
+                async for listed in lists:
+                    yield listed
 
     def create(self) -> OpenCodeSession:
         """Return a new session.

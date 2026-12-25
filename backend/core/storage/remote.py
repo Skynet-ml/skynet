@@ -30,6 +30,7 @@ from ..billing.budgets import (
     BudgetInFlightError,
     BudgetService,
 )
+from ..billing.signals import STOP_CAUSE
 from ..config import settings
 from ..constants import (
     PAYLOAD_OVERVIEW_DATASET_ROWS,
@@ -47,6 +48,7 @@ from ..i18n import CANCELLATION_REASON, PAUSE_REASON
 from ..sandbox.pool import CLAIMABLE_TRIAL_STATUSES, TrialClaim, TrialFingerprintError, TrialStatus
 from ..worker.checkpoint_compat import CheckpointCompatibilityError, validate_checkpoint
 from .agent_run_store import PostgresAgentRunStore
+from .artifacts import make_storable
 from .base import JobRecord, LogEntryRecord, ProgressEventRecord
 from .checkpoint_store import GepaCheckpoint, PostgresCheckpointBlobStore
 from .log_quota import LogQuotaGate
@@ -106,7 +108,8 @@ def _mark_resume_budget_stop(job: JobModel) -> None:
     job.stop_reason = "budget_reached"
     job.result_availability = "none"
     job.terminal_evidence = {
-        **(job.terminal_evidence or {}),
+        # The budget stops the run now, so the cause of an earlier traffic stop is no longer true.
+        **{key: value for key, value in (job.terminal_evidence or {}).items() if key != STOP_CAUSE},
         "candidate_origin": None,
         "final_evaluation_completed": False,
         "final_evaluation_reason": "budget_reached",
@@ -833,7 +836,127 @@ def _step_resume_at(session: Session, run_id: str) -> datetime | None:
     return session.query(func.min(newest_per_agent.c.newest)).scalar()
 
 
-class RemoteDBJobStore:
+class ImageBuildStore:
+    """Store the builds of users' Dockerfiles, for runs and for chat sandboxes."""
+
+    def __init__(self, engine: Engine) -> None:
+        """Keep the engine that the store opens its sessions on.
+
+        Args:
+            engine: The SQLAlchemy engine.
+        """
+        self._session_factory = sessionmaker(bind=engine)
+
+    def _get_session(self) -> Session:
+        """Open a session.
+
+        Returns:
+            The session; the caller closes it.
+        """
+        return self._session_factory()
+
+    def find_image_build(self, username: str, input_hash: str) -> dict[str, Any] | None:
+        """Return the newest finished build of a user's Dockerfile with this input hash.
+
+        Args:
+            username: The run's owner; a build is never reused for another user.
+            input_hash: The ``sha256:`` hash of the build inputs.
+
+        Returns:
+            ``{"id", "image", "builder", "size_bytes"}``, or None when no finished build matches.
+        """
+        session = self._get_session()
+        try:
+            row = (
+                session.query(ImageBuildModel)
+                .filter(
+                    ImageBuildModel.username == username,
+                    ImageBuildModel.input_hash == input_hash,
+                    ImageBuildModel.image.isnot(None),
+                )
+                .order_by(ImageBuildModel.created_at.desc())
+                .first()
+            )
+            if row is None:
+                return None
+            return {"id": row.id, "image": row.image, "builder": row.builder, "size_bytes": row.size_bytes}
+        finally:
+            session.close()
+
+    def start_image_build(self, username: str, input_hash: str, *, builder: str, codebuild_id: str) -> str:
+        """Store a build of a user's Dockerfile that CodeBuild started, with no result yet (SKY-896).
+
+        Account deletion stops the build by its id when the worker dies before it records the result.
+
+        Args:
+            username: The run's owner.
+            input_hash: The ``sha256:`` hash of the build inputs.
+            builder: The builder kind, for example ``codebuild``.
+            codebuild_id: The CodeBuild build id.
+
+        Returns:
+            The row id, which :meth:`save_image_build` takes to record the result.
+        """
+        session = self._get_session()
+        try:
+            row = ImageBuildModel(
+                username=username, input_hash=input_hash, builder=builder, log="", codebuild_id=codebuild_id
+            )
+            session.add(row)
+            session.commit()
+            return str(row.id)
+        finally:
+            session.close()
+
+    def save_image_build(
+        self,
+        username: str,
+        input_hash: str,
+        *,
+        builder: str,
+        image: str | None,
+        size_bytes: int | None,
+        log: str,
+        row_id: str | None = None,
+    ) -> str:
+        """Store one build of a user's Dockerfile and its full log.
+
+        Args:
+            username: The run's owner.
+            input_hash: The ``sha256:`` hash of the build inputs.
+            builder: The builder kind, for example ``codebuild``.
+            image: The pinned image, or None for a failed build.
+            size_bytes: The image size, or None for a failed build.
+            log: The full build log.
+            row_id: The row of :meth:`start_image_build` to complete, or None for a new row.
+                A built image clears the row's CodeBuild id; a failed build keeps it.
+                A row that an account deletion removed stays removed.
+
+        Returns:
+            The row id, which the run record names as the build log reference.
+        """
+        session = self._get_session()
+        try:
+            row = session.get(ImageBuildModel, row_id) if row_id is not None else None
+            if row is None:
+                if row_id is not None:
+                    return row_id
+                row = ImageBuildModel(username=username, input_hash=input_hash, builder=builder)
+                session.add(row)
+            row.image = image
+            row.size_bytes = size_bytes
+            # A build prints any bytes, and PostgreSQL refuses a NUL and half a character.
+            row.log = make_storable(log)
+            # A failure can come from a wait that ended before CodeBuild did, so keep the id to stop it.
+            if image is not None:
+                row.codebuild_id = None
+            session.commit()
+            return str(row.id)
+        finally:
+            session.close()
+
+
+class RemoteDBJobStore(ImageBuildStore):
     """PostgreSQL-backed job storage using SQLAlchemy.
 
     No threading lock needed — PostgreSQL handles concurrent access natively.
@@ -1367,7 +1490,8 @@ class RemoteDBJobStore:
         merging_metrics = "latest_metrics" in kwargs
         recompute_stored = bool(set(_STORED_BYTES_JSON_COLUMNS) & set(kwargs))
         update_values: dict[str, Any] = {}
-        for key, value in kwargs.items():
+        # A result holds text of the metric and the models, and one bad character would lose the whole result.
+        for key, value in make_storable(kwargs).items():
             if key in datetime_fields and isinstance(value, str):
                 value = datetime.fromisoformat(value)
             update_values[key] = value
@@ -1447,7 +1571,8 @@ class RemoteDBJobStore:
             raise ValueError(f"Unknown field '{invalid_fields[0]}' on JobModel")
         datetime_fields = {"created_at", "started_at", "completed_at"}
         update_values: dict[str, Any] = {}
-        for key, value in kwargs.items():
+        # A result holds text of the metric and the models, and one bad character would lose the whole result.
+        for key, value in make_storable(kwargs).items():
             if key in datetime_fields and isinstance(value, str):
                 value = datetime.fromisoformat(value)
             update_values[key] = value
@@ -2381,102 +2506,6 @@ class RemoteDBJobStore:
                 job.box_images = images  # type: ignore[assignment]
                 session.commit()
             return dict(job.box_images or {})
-        finally:
-            session.close()
-
-    def find_image_build(self, username: str, input_hash: str) -> dict[str, Any] | None:
-        """Return the newest finished build of a user's Dockerfile with this input hash.
-
-        Args:
-            username: The run's owner; a build is never reused for another user.
-            input_hash: The ``sha256:`` hash of the build inputs.
-
-        Returns:
-            ``{"id", "image", "builder", "size_bytes"}``, or None when no finished build matches.
-        """
-        session = self._get_session()
-        try:
-            row = (
-                session.query(ImageBuildModel)
-                .filter(
-                    ImageBuildModel.username == username,
-                    ImageBuildModel.input_hash == input_hash,
-                    ImageBuildModel.image.isnot(None),
-                )
-                .order_by(ImageBuildModel.created_at.desc())
-                .first()
-            )
-            if row is None:
-                return None
-            return {"id": row.id, "image": row.image, "builder": row.builder, "size_bytes": row.size_bytes}
-        finally:
-            session.close()
-
-    def start_image_build(self, username: str, input_hash: str, *, builder: str, codebuild_id: str) -> str:
-        """Store a build of a user's Dockerfile that CodeBuild started, with no result yet (SKY-896).
-
-        Account deletion stops the build by its id when the worker dies before it records the result.
-
-        Args:
-            username: The run's owner.
-            input_hash: The ``sha256:`` hash of the build inputs.
-            builder: The builder kind, for example ``codebuild``.
-            codebuild_id: The CodeBuild build id.
-
-        Returns:
-            The row id, which :meth:`save_image_build` takes to record the result.
-        """
-        session = self._get_session()
-        try:
-            row = ImageBuildModel(
-                username=username, input_hash=input_hash, builder=builder, log="", codebuild_id=codebuild_id
-            )
-            session.add(row)
-            session.commit()
-            return str(row.id)
-        finally:
-            session.close()
-
-    def save_image_build(
-        self,
-        username: str,
-        input_hash: str,
-        *,
-        builder: str,
-        image: str | None,
-        size_bytes: int | None,
-        log: str,
-        row_id: str | None = None,
-    ) -> str:
-        """Store one build of a user's Dockerfile and its full log.
-
-        Args:
-            username: The run's owner.
-            input_hash: The ``sha256:`` hash of the build inputs.
-            builder: The builder kind, for example ``codebuild``.
-            image: The pinned image, or None for a failed build.
-            size_bytes: The image size, or None for a failed build.
-            log: The full build log.
-            row_id: The row of :meth:`start_image_build` to complete, or None for a new row.
-                A built image clears the row's CodeBuild id; a failed build keeps it.
-
-        Returns:
-            The row id, which the run record names as the build log reference.
-        """
-        session = self._get_session()
-        try:
-            row = session.get(ImageBuildModel, row_id) if row_id is not None else None
-            if row is None:
-                row = ImageBuildModel(username=username, input_hash=input_hash, builder=builder)
-                session.add(row)
-            row.image = image
-            row.size_bytes = size_bytes
-            row.log = log
-            # A failure can come from a wait that ended before CodeBuild did, so keep the id to stop it.
-            if image is not None:
-                row.codebuild_id = None
-            session.commit()
-            return str(row.id)
         finally:
             session.close()
 
@@ -3490,21 +3519,23 @@ class RemoteDBJobStore:
             optimization_id: ID of the job to update.
             overview: Summary fields to persist.
         """
+        # A name can hold a NUL or half a character, which PostgreSQL refuses.
+        overview = make_storable(overview or {})
         session = self._get_session()
         try:
             job = session.query(JobModel).filter(JobModel.optimization_id == optimization_id).first()
             if job:
-                job.payload_overview = overview or {}  # type: ignore[assignment]
-                if "username" in (overview or {}):
-                    job.username = (overview or {}).get("username")  # type: ignore[assignment]
-                if "optimization_type" in (overview or {}):
-                    job.optimization_type = (overview or {}).get("optimization_type")  # type: ignore[assignment]
-                if "composition" in (overview or {}):
-                    job.composition = (overview or {}).get("composition")  # type: ignore[assignment]
+                job.payload_overview = overview  # type: ignore[assignment]
+                if "username" in overview:
+                    job.username = overview.get("username")  # type: ignore[assignment]
+                if "optimization_type" in overview:
+                    job.optimization_type = overview.get("optimization_type")  # type: ignore[assignment]
+                if "composition" in overview:
+                    job.composition = overview.get("composition")  # type: ignore[assignment]
                 job.stored_bytes = (  # type: ignore[assignment]
                     json_byte_size(job.payload)
                     + json_byte_size(job.result)
-                    + json_byte_size(overview or {})
+                    + json_byte_size(overview)
                     + imported_job_extra_bytes(overview, job.latest_metrics, job.terminal_evidence)
                 )
                 session.commit()
@@ -3535,6 +3566,7 @@ class RemoteDBJobStore:
         Returns:
             Whether this still-current event was published.
         """
+        message, metrics = make_storable([message, metrics])
         session = self._get_session()
         try:
             # Both jobs lock in key order, as a run or account delete locks its jobs (SKY-733).
@@ -3576,6 +3608,7 @@ class RemoteDBJobStore:
             message: Human-readable event marker, or ``None``.
             metrics: Metric snapshot to store as ``latest_metrics``.
         """
+        message, metrics = make_storable([message, metrics])
         now = datetime.now(UTC)
         inserted = False
         try:
@@ -3946,6 +3979,8 @@ class RemoteDBJobStore:
         """
         if not entries:
             return
+        # Sandbox output can hold text that PostgreSQL refuses, and one such line would lose the whole batch.
+        entries = make_storable(entries)
         now = datetime.now(UTC)
         session = self._get_session()
         try:
@@ -3969,8 +4004,7 @@ class RemoteDBJobStore:
                     timestamp=entry.get("timestamp") or now,
                     level=run_log.fit(str(entry.get("level") or "INFO"), run_log.LEVEL_CHARS),
                     logger=run_log.fit(str(entry.get("logger") or ""), run_log.LOGGER_CHARS),
-                    # Postgres TEXT rejects NUL, which sandbox output can carry.
-                    message=str(entry.get("message") or "").replace("\x00", ""),
+                    message=str(entry.get("message") or ""),
                     source=run_log.fit(entry.get("source"), run_log.SOURCE_CHARS),
                     event=run_log.fit(entry.get("event"), run_log.EVENT_CHARS),
                     fields=entry.get("fields"),
@@ -4605,8 +4639,9 @@ class RemoteDBJobStore:
                 AgentStagedDatasetModel(
                     id=staged_id,
                     username=username,
-                    dataset_filename=dataset_filename,
-                    rows=rows,
+                    # PostgreSQL refuses a NUL and half a character.
+                    dataset_filename=make_storable(dataset_filename),
+                    rows=make_storable(rows),
                     row_count=len(rows),
                 )
             )

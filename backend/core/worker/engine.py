@@ -53,6 +53,7 @@ from ..billing.protected_credentials import (
 )
 from ..billing.protected_execution import bind_protected_sandbox, protected_image
 from ..billing.runtime import BudgetRuntime, UsagePendingError
+from ..billing.signals import STOP_CAUSE
 from ..billing.vercel_usage import PACKAGE_REGISTRY_HOSTS
 from ..config import settings
 from ..constants import (
@@ -90,6 +91,7 @@ from ..service_gateway.optimization.blackbox.sandbox_broker import login_cli
 from ..service_gateway.optimization.blackbox.service import has_loop_route, validate_blackbox_payload
 from ..service_gateway.optimization.trajectory import GEPA_STATE_FILENAME
 from ..storage import JobStore
+from ..storage.artifacts import make_storable
 from ..storage.models import JobModel
 from ..telemetry import record_server_event
 from ..telemetry.run_outcome import completed_properties, failed_properties
@@ -1367,6 +1369,7 @@ class BackgroundWorker:
                             baseline_score=_baseline,
                             optimized_score=_optimized,
                             direction=result_dict.get("direction") if isinstance(result_dict, dict) else None,
+                            stop_cause=terminal.evidence.get(STOP_CAUSE) if terminal is not None else None,
                         )
                         self._record_run_outcome(
                             optimization_id,
@@ -1458,7 +1461,8 @@ class BackgroundWorker:
                 logger.exception("Optimization %s failed: %s", optimization_id, error_message)
             else:
                 final_status = "failed"
-                error_message = str(exc)
+                # PostgreSQL refuses a NUL or a lone surrogate, and then the run keeps no final status.
+                error_message = make_storable(str(exc))
                 logger.exception("Optimization %s failed: %s", optimization_id, error_message)
             _username = overview.get(PAYLOAD_OVERVIEW_USERNAME, "") if isinstance(overview, dict) else ""
             if is_cancelled:

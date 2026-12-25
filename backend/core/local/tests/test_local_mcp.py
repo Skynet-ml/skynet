@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
+from mcp.types import Implementation
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
@@ -34,7 +35,7 @@ from ...billing.model_gateway import ModelGateway
 from ...billing.runtime import BudgetRuntime
 from ...config import settings
 from ...storage.models import Base, BillingCustomerModel
-from .. import keychain, local_mcp
+from .. import keychain, local_mcp, server_icons
 from .test_keychain import FakeSecurity
 
 MCP_URL = "http://mcp.test/mcp"
@@ -85,7 +86,7 @@ ERROR_SERVER = textwrap.dedent(
             schema = {"type": "object", "properties": {}}
             answer["result"] = {"tools": [{"name": name, "inputSchema": schema} for name in ("pid", "fail")]}
         elif method == "tools/call" and message["params"]["name"] == "fail":
-            answer["error"] = {"code": -32000, "message": "busy"}
+            answer["error"] = {"code": -32000, "message": "busy with " + str(os.environ.get("NOTES_KEY"))}
         else:
             answer["result"] = {"content": [{"type": "text", "text": str(os.getpid())}]}
         print(json.dumps(answer), flush=True)
@@ -583,18 +584,27 @@ def test_a_stdio_server_that_fails_to_start_waits_for_the_backoff(
 def test_a_json_rpc_error_from_a_live_stdio_server_keeps_the_server(
     tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A JSON-RPC error with code -32000 fails only that call; the same server answers the next one."""
+    """A JSON-RPC error with code -32000 fails only that call, in the server's words without its secrets."""
     script = tmp_path / "error_server.py"
     script.write_text(ERROR_SERVER)
-    manager = _manager(tmp_path, security)
-    manager.add_server({"name": "error", "type": "stdio", "command": sys.executable, "args": [str(script)]})
+    manager = _manager(tmp_path, security, environ={"NOTES_KEY": "fake-value-of-the-key"})
+    manager.add_server(
+        {
+            "name": "error",
+            "type": "stdio",
+            "command": sys.executable,
+            "args": [str(script)],
+            "env": ["NOTES_KEY"],
+        }
+    )
     broker = manager.run_broker("error", check_admission=lambda: None, authorize_tool=None)
     assert isinstance(broker, local_mcp.LocalStdioBroker)
     starts = _counted_starts(monkeypatch)
     try:
         first = broker._run_request("tools/call", {"name": "pid"})["content"][0]["text"]
-        with pytest.raises(ValueError, match="could not complete"):
+        with pytest.raises(mcp_broker.McpServerError) as raised:
             broker._run_request("tools/call", {"name": "fail"})
+        assert raised.value.words == "busy with [REDACTED]"
         assert broker._run_request("tools/call", {"name": "pid"})["content"][0]["text"] == first
         assert len(starts) == 1
     finally:
@@ -786,29 +796,42 @@ def test_the_listener_binds_loopback_and_skips_a_wrong_state(
     assert bound[0][0] == "127.0.0.1"
 
 
-def test_cimd_is_used_when_advertised_with_the_shared_callback_when_iss_is_supported(
-    tmp_path: Path, security: FakeSecurity
-) -> None:
-    """CIMD comes before DCR; with RFC 9207 the callback is the shared ``/callback``."""
-    auth = FakeAuthServer(cimd=True, iss_supported=True)
+@pytest.mark.parametrize("site", [SITE, "http://localhost:3000"])
+def test_registration_comes_before_a_client_document(tmp_path: Path, security: FakeSecurity, site: str) -> None:
+    """Register dynamically where the server can, also when it would refuse the client document.
+
+    Args:
+        tmp_path: The state folder.
+        security: The fake Keychain.
+        site: The site that hosts the document.
+    """
+    auth = FakeAuthServer(cimd=True)
     manager = _manager(tmp_path, security, auth, browser=auth.browser())
+    manager.site_url = site
     manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
 
     assert _sign_in(manager)["status"] == local_mcp.STATUS_CONNECTED
 
-    params = auth.authorizations[0]
-    assert params["client_id"] == f"{SITE}/oauth/client.json"
-    assert urlsplit(params["redirect_uri"]).path == "/callback"
-    assert auth.registrations == []
+    assert auth.authorizations[0]["client_id"] == "dcr-client"
+    assert len(auth.registrations) == 1
 
 
-def test_cimd_without_iss_uses_the_per_callback_document(tmp_path: Path, security: FakeSecurity) -> None:
-    """Without RFC 9207 the CIMD client id and the callback path name the server."""
-    auth = FakeAuthServer(cimd=True)
+@pytest.mark.parametrize("iss_supported", [False, True])
+def test_a_server_without_registration_gets_the_document_of_that_server(
+    tmp_path: Path, security: FakeSecurity, iss_supported: bool
+) -> None:
+    """Send the document that lists only this server's callback, never the shared one.
+
+    Args:
+        tmp_path: The state folder.
+        security: The fake Keychain.
+        iss_supported: Whether the server sends the RFC 9207 ``iss``.
+    """
+    auth = FakeAuthServer(cimd=True, dcr=False, iss_supported=iss_supported)
     manager = _manager(tmp_path, security, auth, browser=auth.browser())
     manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
 
-    _sign_in(manager)
+    assert _sign_in(manager)["status"] == local_mcp.STATUS_CONNECTED
 
     callback = local_mcp.callback_id(MCP_URL)
     params = auth.authorizations[0]
@@ -893,7 +916,7 @@ def test_configured_scopes_do_not_retry(tmp_path: Path, security: FakeSecurity) 
     view = _sign_in(manager)
 
     assert view["status"] == local_mcp.STATUS_FAILED
-    assert view["error"] == "mcp_connection.declined"
+    assert view["error"] == "mcp_connection.request_refused"
     assert len(auth.authorizations) == 1
 
 
@@ -1482,3 +1505,127 @@ def test_an_edit_between_the_list_read_and_the_probe_records_no_state(
 
     assert edited
     assert "a" not in manager._states
+
+
+# Logos
+
+
+def _subjects(monkeypatch: pytest.MonkeyPatch) -> list[server_icons.IconSubject]:
+    """Replace the logo search with a record of what it gets.
+
+    Args:
+        monkeypatch: Pytest fixture.
+
+    Returns:
+        The subjects, in order.
+    """
+    seen: list[server_icons.IconSubject] = []
+
+    def find(state_dir: Path, subject: server_icons.IconSubject, environ: Any = None) -> str:
+        """Record one search.
+
+        Args:
+            state_dir: The state folder.
+            subject: The server.
+            environ: The app's environment.
+
+        Returns:
+            A logo.
+        """
+        seen.append(subject)
+        return "data:image/png;base64,AAAA"
+
+    monkeypatch.setattr(local_mcp, "find_icon", find)
+    return seen
+
+
+def test_a_stdio_logo_uses_the_server_info_of_the_last_probe(
+    tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The icons and the website of ``serverInfo`` count after a connect; the logo itself starts nothing."""
+    script = tmp_path / "server.py"
+    script.write_text(
+        FAKE_SERVER.replace(
+            'FastMCP("fake")',
+            'FastMCP("fake", website_url="https://acme.com", icons=[Icon(src="https://acme.com/a.png")])',
+        ).replace("import os\n", "import os\nfrom mcp.types import Icon\n", 1)
+    )
+    seen = _subjects(monkeypatch)
+    manager = _manager(tmp_path, security, environ={"PICKED": "private-value"})
+    manager.add_server(
+        {"name": "fake", "type": "stdio", "command": sys.executable, "args": [str(script)], "env": ["PICKED"]}
+    )
+    try:
+        starts = _counted_starts(monkeypatch)
+        assert manager.server_icon("fake") == "data:image/png;base64,AAAA"
+        assert starts == []
+        manager.connect("fake")
+        manager.server_icon("fake")
+    finally:
+        manager.close()
+
+    assert (seen[0].declared, seen[0].website) == ((), None)
+    assert (seen[1].declared, seen[1].website) == (("https://acme.com/a.png",), "https://acme.com")
+    assert (seen[1].command, seen[1].args) == (sys.executable, (str(script),))
+    assert "private-value" not in repr(seen)
+
+
+def test_an_http_logo_uses_the_server_info_and_an_edit_drops_it(
+    tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The info of an old address never names the logo of a new one."""
+    seen = _subjects(monkeypatch)
+    manager = _manager(tmp_path, security)
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
+    info = Implementation(name="docs", version="1", websiteUrl="https://acme.com")
+
+    async def tools(*_args: Any, **_kwargs: Any) -> tuple[list[str], Implementation]:
+        """Answer the probe.
+
+        Returns:
+            The tools and the info.
+        """
+        return ["search"], info
+
+    monkeypatch.setattr(manager, "_http_tools", tools)
+    assert manager.connect("docs")["tools"] == ["search"]
+    manager.server_icon("docs")
+    manager.update_server("docs", {"url": "http://other.test/mcp"})
+    manager.server_icon("docs")
+
+    assert (seen[0].url, seen[0].website) == (MCP_URL, "https://acme.com")
+    assert (seen[1].url, seen[1].website) == ("http://other.test/mcp", None)
+
+
+def test_the_logo_of_an_unknown_server_is_a_404(tmp_path: Path, security: FakeSecurity) -> None:
+    """A name that the list does not have is refused."""
+    with pytest.raises(McpOAuthError) as raised:
+        _manager(tmp_path, security).server_icon("none")
+
+    assert raised.value.status == 404
+
+
+def test_an_account_server_gives_only_its_host(
+    tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The host is all that the search knows."""
+    seen = _subjects(monkeypatch)
+    _manager(tmp_path, security).host_icon("mcp.acme.com")
+
+    assert seen == [server_icons.IconSubject(url="https://mcp.acme.com")]
+
+
+def test_the_logo_search_gets_the_environment_of_the_app(
+    tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``HOME`` and ``PATH`` come from the manager, not from the process."""
+    seen: list[Any] = []
+    monkeypatch.setattr(local_mcp, "find_icon", lambda _folder, _subject, environ=None: seen.append(environ))
+    environ = {"HOME": str(tmp_path / "home"), "PATH": "/picked"}
+    manager = _manager(tmp_path, security, environ=environ)
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
+
+    manager.server_icon("docs")
+    manager.host_icon("mcp.acme.com")
+
+    assert seen == [environ, environ]

@@ -19,20 +19,27 @@ import {
   GitBranch,
   GithubLogo,
   MagnifyingGlass,
+  Plus,
+  X,
 } from "@/shared/ui/icons";
 import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
-import { listGithubBranches } from "@/shared/lib/api";
+import { listGithubBranches, type ChatEnvironment } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
 
 import type { ConversationSummary } from "../lib/conversation-api";
+import { ChatEnvironmentDialog } from "./ChatEnvironmentDialog";
+import { EnvironmentMenu, type EnvironmentChoice } from "./EnvironmentMenu";
 import {
   workspaceFullName,
   workspaceKey,
+  MAX_EXTRA_REPOSITORIES,
+  withExtras,
   workspaceShortName,
   type ChatWorkspace,
+  type ExtraRepository,
 } from "../lib/chat-workspace";
 import { WORKSPACE_ICONS } from "../lib/workspace-icons";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
@@ -70,7 +77,8 @@ function recentWorkspaces(
     const key = workspaceKey(workspace);
     if (seen.has(key)) continue;
     seen.add(key);
-    recent.push(workspace);
+    // The added repositories belong to that chat, not to this one.
+    recent.push(withExtras(workspace)!);
     if (recent.length === RECENT_LIMIT) break;
   }
   return recent;
@@ -96,17 +104,28 @@ const CHIP_CLASS =
  */
 export function WorkspaceChip({
   value,
-  onChange,
+  onChange: onChangeAll,
   allowFolder,
   chats,
+  environment,
 }: {
   value: ChatWorkspace | null;
   onChange: (workspace: ChatWorkspace | null) => void;
   allowFolder: boolean;
   chats: readonly ConversationSummary[];
+  /** Only a web chat runs in an environment; without this the menu has no environments. */
+  environment?: EnvironmentChoice;
 }) {
   const [menuOpen, setMenuOpen] = React.useState(false);
-  const [pickerOpen, setPickerOpen] = React.useState(false);
+  // What the open repository list picks: the chat's own repository, or one more.
+  const [picker, setPicker] = React.useState<"own" | "extra" | null>(null);
+  const extras = value?.extras ?? [];
+  // Another own repository or branch keeps the added repositories.
+  const onChange = (next: ChatWorkspace | null) => onChangeAll(withExtras(next, extras));
+  const changeExtras = (next: ExtraRepository[]) => onChangeAll(withExtras(value, next));
+  const [editedEnvironment, setEditedEnvironment] = React.useState<{
+    environment: ChatEnvironment | null;
+  } | null>(null);
   // The bridge is on `window`, so read it after mount to keep the server render the same.
   const [bridge, setBridge] = React.useState(false);
   React.useEffect(() => setBridge(desktopFolderBridge()), []);
@@ -190,7 +209,7 @@ export function WorkspaceChip({
   return (
     <>
       {/* Like the Claude app: the project, where the chat runs, then the branch. */}
-      <div className="flex min-w-0 items-center gap-0.5">
+      <div className="flex min-w-0 flex-wrap items-center gap-0.5">
         <PopoverPrimitive.Root open={menuOpen} onOpenChange={setMenuOpen}>
           <TooltipButton
             side="top"
@@ -253,13 +272,50 @@ export function WorkspaceChip({
                 type="button"
                 onClick={() => {
                   setMenuOpen(false);
-                  setPickerOpen(true);
+                  setPicker("own");
                 }}
                 className={COMPACT_POPOVER_ITEM_CLASS}
               >
                 <GithubLogo className={COMPACT_POPOVER_ICON_CLASS} />
                 {msg("agent.workspace.choose_repo")}
               </button>
+              {!allowFolder &&
+                value?.provider === "github" &&
+                extras.length < MAX_EXTRA_REPOSITORIES && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setPicker("extra");
+                    }}
+                    className={COMPACT_POPOVER_ITEM_CLASS}
+                  >
+                    <Plus className={COMPACT_POPOVER_ICON_CLASS} />
+                    {msg("agent.workspace.add_repo")}
+                  </button>
+                )}
+              {environment && (
+                <>
+                  {sectionLabel(msg("agent.workspace.environment.heading"))}
+                  <EnvironmentMenu
+                    value={environment.value}
+                    onPick={(id) => {
+                      setMenuOpen(false);
+                      environment.onChange(id);
+                    }}
+                    onEdit={(edited) => {
+                      setMenuOpen(false);
+                      setEditedEnvironment({ environment: edited });
+                    }}
+                  />
+                </>
+              )}
+              {/* The web chat has no other computer to run on, so its commands cost sandbox time. */}
+              {!allowFolder && (
+                <p className="max-w-64 px-3 pb-2 pt-1 text-xs text-muted-foreground">
+                  {msg("agent.workspace.cloud_cost")}
+                </p>
+              )}
             </PopoverPrimitive.Content>
           </PopoverPrimitive.Portal>
         </PopoverPrimitive.Root>
@@ -280,22 +336,89 @@ export function WorkspaceChip({
             }
           />
         )}
+        {extras.map((extra) => (
+          <ExtraRepositoryChip
+            key={extra.repository}
+            extra={extra}
+            onBranch={(branch) =>
+              changeExtras(extras.map((other) => (other === extra ? { ...extra, branch } : other)))
+            }
+            onRemove={() => changeExtras(extras.filter((other) => other !== extra))}
+          />
+        ))}
       </div>
-      <Dialog open={pickerOpen} onOpenChange={setPickerOpen}>
+      <Dialog open={picker !== null} onOpenChange={(open) => !open && setPicker(null)}>
         <DialogContent className="w-[min(32rem,92vw)] max-w-[min(32rem,92vw)] sm:max-w-lg">
           <DialogTitleRow title={msg("agent.workspace.picker_title")} />
-          {pickerOpen && (
+          {picker && (
             <RepoPicker
               value=""
               onPick={(repo) => {
-                setPickerOpen(false);
+                setPicker(null);
+                const name = repo.full_name.toLowerCase();
+                if (picker === "extra") {
+                  if (!extras.some((extra) => extra.repository.toLowerCase() === name))
+                    changeExtras([...extras, { repository: repo.full_name, branch: null }]);
+                  return;
+                }
                 onChange({ provider: "github", repository: repo.full_name, path: null });
               }}
             />
           )}
         </DialogContent>
       </Dialog>
+      {environment && editedEnvironment && (
+        <ChatEnvironmentDialog
+          environment={editedEnvironment.environment}
+          onClose={() => setEditedEnvironment(null)}
+          onSaved={(saved) => {
+            // The user made it for this chat, so the chat takes it.
+            if (!editedEnvironment.environment) environment.onChange(saved.id);
+          }}
+          onArchived={(id) => {
+            if (environment.value === id) environment.onChange(null);
+          }}
+        />
+      )}
     </>
+  );
+}
+
+/** One added repository of a web chat: its name, its branches, and the way to remove it. */
+function ExtraRepositoryChip({
+  extra,
+  onBranch,
+  onRemove,
+}: {
+  extra: ExtraRepository;
+  onBranch: (branch: string | null) => void;
+  onRemove: () => void;
+}) {
+  const [branches, setBranches] = React.useState<{ names: string[]; main: string | null } | null>(
+    null,
+  );
+  React.useEffect(() => {
+    let gone = false;
+    listGithubBranches(extra.repository)
+      .then((list) => {
+        if (!gone) setBranches({ names: list.branches, main: list.default_branch });
+      })
+      // The user can still remove the repository; only its branches are missing.
+      .catch(() => undefined);
+    return () => {
+      gone = true;
+    };
+  }, [extra.repository]);
+  return (
+    <BranchChip
+      name={extra.repository}
+      current={extra.branch || branches?.main || ""}
+      branches={branches}
+      label={extra.repository}
+      // The default branch is stored as none, so the chat follows it if it changes.
+      onPick={(name) => onBranch(name === branches?.main ? null : name)}
+      onRemove={onRemove}
+    />
   );
 }
 
@@ -306,18 +429,27 @@ export function WorkspaceChip({
  *   current: The branch the chat uses now; it shows checked.
  *   branches: The repository's branches and its default branch, or null while they load.
  *   onPick: Called with the picked branch name.
+ *   label: What the branch is for; without it, the chat's branch.
+ *   name: An added repository, `owner/name`; the chip shows it before the branch.
+ *   onRemove: Removes the added repository from the chat.
  *
  * Returns:
  *   The chip and its menu.
  */
-function BranchChip({
+export function BranchChip({
   current,
   branches,
   onPick,
+  label = msg("submit.blackbox.repo.branch_label"),
+  name: repository,
+  onRemove,
 }: {
   current: string;
   branches: { names: string[]; main: string | null } | null;
   onPick: (name: string) => void;
+  label?: string;
+  name?: string;
+  onRemove?: () => void;
 }) {
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
@@ -332,17 +464,29 @@ function BranchChip({
         if (!next) setQuery("");
       }}
     >
-      <TooltipButton side="top" tooltip={msg("submit.blackbox.repo.branch_label")}>
+      <TooltipButton side="top" tooltip={label}>
         <PopoverPrimitive.Trigger asChild>
           <button
             type="button"
-            aria-label={`${msg("submit.blackbox.repo.branch_label")}: ${current}`}
+            aria-label={current ? `${label}: ${current}` : label}
             className={cn(CHIP_CLASS, open && "bg-accent/60 text-foreground")}
           >
-            <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />
-            <span className="min-w-0 max-w-32 truncate" dir="ltr">
-              {current}
-            </span>
+            {repository && (
+              <>
+                <GithubLogo className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 max-w-32 truncate" dir="ltr">
+                  {repository.split("/").pop()}
+                </span>
+              </>
+            )}
+            {current && (
+              <>
+                <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 max-w-32 truncate" dir="ltr">
+                  {current}
+                </span>
+              </>
+            )}
           </button>
         </PopoverPrimitive.Trigger>
       </TooltipButton>
@@ -399,6 +543,19 @@ function BranchChip({
               </div>
             )}
           </div>
+          {onRemove && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                onRemove();
+              }}
+              className={cn(COMPACT_POPOVER_ITEM_CLASS, "border-t border-border/40")}
+            >
+              <X className={COMPACT_POPOVER_ICON_CLASS} />
+              {msg("agent.workspace.remove_repo")}
+            </button>
+          )}
         </PopoverPrimitive.Content>
       </PopoverPrimitive.Portal>
     </PopoverPrimitive.Root>

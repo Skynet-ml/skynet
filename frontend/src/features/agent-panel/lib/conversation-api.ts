@@ -17,13 +17,22 @@ import { msg } from "@/shared/lib/messages";
 import { apiUrl, fetchWithAuthRetry, hostedRunsAvailable, webPicked } from "@/shared/lib/api";
 import { parseSourceKey, sourceKey } from "@/shared/lib/api-route";
 import type { ApiSource } from "@/shared/lib/api-route";
-import { parseWorkspace, rawWorkspace, type ChatWorkspace } from "./chat-workspace";
+import {
+  parseExtras,
+  parseWorkspace,
+  rawWorkspace,
+  withExtras,
+  type ChatWorkspace,
+  type RawExtraRepository,
+} from "./chat-workspace";
 import { parseCompaction } from "./compaction";
 import { forgetChatDraft } from "./composer-drafts";
 import { endComputerChat } from "./computer-state";
 import { beginPaneTabsSave, notePaneTabs, paneTabsLoadMark } from "./pane-tabs-api";
+import { noteGuestChat } from "./guest-chats";
 import { hideKickoffs } from "./screen-agent";
 import { noteTools } from "./known-tools";
+import { parseStartSteps } from "./start-steps";
 import { parseStoredMedia } from "./stored-media";
 import { parseStoredModelParts, parseStoredModelTags } from "./stored-model-tags";
 import { storedNotices, storedTodos } from "./stream-events";
@@ -45,6 +54,8 @@ export interface ConversationSummary {
   preview: string | null;
   /** The repository or folder the chat works in; null when it has none, absent when not read yet. */
   workspace?: ChatWorkspace | null;
+  /** The environment the chat's sandbox uses; null for the default one, absent when not read yet. */
+  environmentId?: string | null;
   /** What the chat's latest turn does now, on any tab or device; absent on a row the client made. */
   activity?: ConversationActivity;
   /** When the user last read the chat, on any device; null when never, absent when not read yet. */
@@ -53,6 +64,8 @@ export interface ConversationSummary {
   backgroundRunning?: number;
   /** The chat has a loop or a schedule: it runs by itself, or its last run needs the user. */
   schedule?: "active" | "needs_user";
+  /** Changes with each step of the running turn's sandbox start; null when no sandbox starts in it. */
+  startMark?: string | null;
 }
 
 export type ConversationActivity = "idle" | "working" | "waiting";
@@ -70,13 +83,17 @@ interface RawSummary {
   updated_at: string;
   preview?: string | null;
   workspace?: unknown;
+  environment_id?: string | null;
+  extra_repositories?: unknown;
   activity?: unknown;
   last_seen_at?: string | null;
   background_running?: number;
   schedule?: unknown;
+  start_mark?: string | null;
 }
 
 interface RawMessage {
+  start_steps?: unknown;
   role: string;
   content: string;
   tool_calls?: Array<Record<string, unknown>> | null;
@@ -95,12 +112,14 @@ interface RawMessage {
   media?: unknown;
   model_tags?: unknown;
   scheduled?: { title?: unknown } | null;
+  steer?: boolean | null;
   model_parts?: unknown;
   id?: number | null;
   created_at: string;
 }
 
 interface RawDetail extends RawSummary {
+  owned?: unknown;
   messages: RawMessage[];
   tool_names?: string[];
 }
@@ -108,7 +127,7 @@ interface RawDetail extends RawSummary {
 /** Read a chat's messages, and note the tools that its text names. */
 function readMessages(raw: RawDetail, source: ApiSource = "local"): AgentMessage[] {
   noteTools(sourceKey(source, raw.id), raw.tool_names ?? []);
-  return raw.messages.map(toMessage);
+  return toMessages(raw.messages);
 }
 
 /** Map a server conversation row to the app's shape; exported for its unit test. */
@@ -121,7 +140,8 @@ export function toSummary(raw: RawSummary, source: ApiSource = "local"): Convers
     createdAt: raw.created_at,
     updatedAt: raw.updated_at,
     preview: raw.preview ?? null,
-    workspace: parseWorkspace(raw.workspace),
+    workspace: withExtras(parseWorkspace(raw.workspace), parseExtras(raw.extra_repositories)),
+    ...(raw.environment_id !== undefined ? { environmentId: raw.environment_id } : {}),
     ...(raw.activity === "working" || raw.activity === "waiting" || raw.activity === "idle"
       ? { activity: raw.activity }
       : {}),
@@ -130,6 +150,7 @@ export function toSummary(raw: RawSummary, source: ApiSource = "local"): Convers
     ...(raw.schedule === "active" || raw.schedule === "needs_user"
       ? { schedule: raw.schedule }
       : {}),
+    startMark: raw.start_mark ?? null,
   };
 }
 
@@ -176,9 +197,32 @@ function toMessage(raw: RawMessage): AgentMessage {
     ...(role === "user" && typeof raw.scheduled?.title === "string"
       ? { scheduled: { title: raw.scheduled.title } }
       : {}),
+    ...(raw.steer === true ? { steer: true } : {}),
     ...(typeof raw.id === "number" ? { id: raw.id } : {}),
     ...(typeof raw.side_cents === "number" && raw.side_cents > 0 ? { sideCents: raw.side_cents } : {}),
   };
+}
+
+/**
+ * Map the saved rows. The server keeps the sandbox start on the user row, as no reply is saved
+ * while it runs or after it fails; the chat shows it on the reply, so a turn without one gets an empty reply.
+ */
+function toMessages(rows: RawMessage[]): AgentMessage[] {
+  const messages: AgentMessage[] = [];
+  let startSteps: AgentMessage["startSteps"];
+  for (const row of rows) {
+    const message = toMessage(row);
+    if (startSteps && message.role === "assistant") {
+      messages.push({ ...message, startSteps });
+    } else {
+      if (startSteps) messages.push({ role: "assistant", content: "", startSteps });
+      messages.push(message);
+    }
+    const saved = message.role === "user" ? parseStartSteps(row.start_steps) : [];
+    startSteps = saved.length ? saved : undefined;
+  }
+  if (startSteps) messages.push({ role: "assistant", content: "", startSteps });
+  return messages;
 }
 
 // Tool-call payloads are stored as the same JSON shape the frontend keeps in
@@ -295,6 +339,7 @@ export async function loadConversation(
     const raw = (await res.json()) as RawDetail;
     // The pane restores its tabs from this load, so a chat switch reads the history once (SKY-1150).
     notePaneTabs(conversationId, (raw as { pane_tabs?: unknown }).pane_tabs, mark);
+    noteGuestChat(conversationId, raw.owned);
     return {
       detail: { ...toSummary(raw, source), messages: readMessages(raw, source) },
       missing: false,
@@ -309,6 +354,10 @@ export interface ConversationPatch {
   pinned?: boolean;
   /** A workspace binds the chat to it; null clears the binding. */
   workspace?: ChatWorkspace | null;
+  /** The chat's environment; null goes back to the default one. */
+  environment_id?: string | null;
+  /** Replaces the repositories that the user added to the chat's own one. */
+  extra_repositories?: RawExtraRepository[];
   /** The chat pane's tabs (SKY-1150). */
   pane_tabs?: unknown;
 }

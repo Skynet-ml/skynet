@@ -22,6 +22,7 @@ from core.local.chat_providers.base import (
     ApprovalRequested,
     Attachment,
     ChatMode,
+    CommandsListed,
     ContextCompacted,
     FileChange,
     InputOption,
@@ -104,6 +105,11 @@ _FAKE = textwrap.dedent(
                  failureReason="denied")
             note("item/started", item={"itemId": "x", "kind": "agentMessage", "status": "inProgress",
                                        "revision": 1, "turnId": "another-turn", "text": "no"})
+            done()
+        elif scenario == "cut":
+            item("item/started", "m1", "agentMessage")
+            note("item/delta", itemId="m1", delta="ok \\ud83d")
+            item("item/completed", "m1", "agentMessage", "completed", text="ok \\U0001f600 the rest")
             done()
         elif scenario == "approval":
             send({"id": "srv-1", "method": "approval/request", "params": {}})
@@ -258,6 +264,10 @@ _FAKE = textwrap.dedent(
             ok(message, {})
             if params["turnId"] == state["turn"]:
                 done("cancelled")
+        elif method == "skill/list":
+            names = os.environ.get("FAKE_MUSE_SKILLS", "").split()
+            ok(message, {"skills": [{"selector": name, "description": "Does it", "argumentHint": "[x]"}
+                                    for name in names]})
         elif method == "model/list":
             ok(message, {"providerId": "meta", "models": [
                 {"modelId": "muse-spark-1", "displayLabel": "muse-spark-1", "providerId": "meta"},
@@ -421,6 +431,22 @@ async def test_launch_per_mode(
     assert turn["input"] == [{"type": "text", "text": "Be brief."}, {"type": "text", "text": "hi"}]
     assert (turn["displayText"], turn["workspaceRoots"], turn["ifBusy"]) == ("hi", [str(tmp_path)], "queue")
     assert "tok-123" not in json.dumps(start)
+
+
+async def test_the_rest_of_a_text_follows_a_cut_character(tmp_path: Path, fake_muse: Path) -> None:
+    """A delta that ends inside an emoji is still the start of the final text, so the rest is sent (SM-j-3).
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
+    session = muse.MuseChatSession(str(fake_muse))
+    try:
+        events = await _run(session, _config(tmp_path, "cut"))
+    finally:
+        await session.close()
+    texts = [event.text for event in events if isinstance(event, TextDelta)]
+    assert ascii(texts) == ascii(["ok \ud83d", "\ude00 the rest"])
 
 
 async def test_text_reasoning_and_tool_events(tmp_path: Path, fake_muse: Path) -> None:
@@ -829,7 +855,15 @@ async def test_unsupported_requests_are_errors(
 
 def test_capabilities() -> None:
     """The factory declares what this provider implements, all of them known capabilities."""
-    assert muse.PROVIDER.capabilities == {"attachments", "effort", "interrupt", "steer", "user_input"}
+    assert muse.PROVIDER.capabilities == {
+        "todo_list",
+        "attachments",
+        "auto_review",
+        "effort",
+        "interrupt",
+        "steer",
+        "user_input",
+    }
     assert muse.PROVIDER.capabilities <= PROVIDER_CAPABILITIES
 
 
@@ -1048,10 +1082,19 @@ async def _compact(session: muse.MuseChatSession, config: SessionConfig, stop: b
         """
         return [event async for event in session.run_turn(config, " /Compact ")]
 
+    def sent() -> int:
+        """Count the commands in the log, which the sessions of one test share.
+
+        Returns:
+            The count.
+        """
+        return len(_calls(config.cwd, "session/compact")) if (config.cwd / "log.jsonl").exists() else 0
+
+    before = sent()
     task = asyncio.create_task(collect())
     if stop:
         for _ in range(500):
-            if (config.cwd / "log.jsonl").exists() and _calls(config.cwd, "session/compact"):
+            if sent() > before:
                 break
             await asyncio.sleep(0.01)
         await asyncio.sleep(0.1)
@@ -1082,3 +1125,26 @@ async def test_manual_compact(tmp_path: Path, fake_muse: Path) -> None:
     assert len(calls) == 3
     assert calls[0] == {"sessionId": resume, "commandId": calls[0]["commandId"]}
     assert not _calls(tmp_path, "turn/start")
+
+
+async def test_a_skill_goes_out_as_its_own_input_part(tmp_path: Path, fake_muse: Path) -> None:
+    """Muse runs a skill only from a ``skill`` part; an unknown name never becomes a paid question."""
+    session = muse.MuseChatSession(str(fake_muse))
+    config = _config(tmp_path, "contextfirst")
+    config.env["FAKE_MUSE_SKILLS"] = "deploy team:lint"
+    events: dict[str, list[Any]] = {}
+    try:
+        for prompt in ("/deploy prod now", "/team:lint", "/gone x", "/usr/bin is a path"):
+            events[prompt] = [event async for event in session.run_turn(config, prompt)]
+    finally:
+        await session.close()
+    listed = next(event for event in events["/deploy prod now"] if isinstance(event, CommandsListed))
+    assert [row["name"] for row in listed.rows] == ["compact", "deploy", "team:lint"]
+    assert events["/gone x"][-1].unknown_command == "gone"
+    parts = [call["input"][-1] for call in _calls(tmp_path, "turn/start")]
+    assert parts[:2] == [
+        {"type": "skill", "selector": "deploy", "arguments": "prod now"},
+        {"type": "skill", "selector": "team:lint"},
+    ]
+    assert len(parts) == 3
+    assert parts[2]["text"] == "/usr/bin is a path"

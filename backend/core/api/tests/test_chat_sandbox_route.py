@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 
+from ...service_gateway.agents.attachment_sandbox import SandboxCommandRunner
 from ...storage.models import Base, ChatMediaModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..routers import generalist_agent as agent_mod
@@ -62,22 +64,19 @@ def charges(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """
     monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
     monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username, **_: None)
-    monkeypatch.setattr(agent_mod, "chat_command_tools", lambda engine, username, conversation_id: (_RUNNER, ["tool"]))
+    monkeypatch.setattr(agent_mod, "chat_command_tools", lambda *_args, **_options: (_RUNNER, ["tool"]))
     calls: list[dict[str, Any]] = []
 
-    def charge(engine: Engine, username: str, runner: object, *, settlement_key: str) -> int:
+    def charge(runner: object) -> int:
         """Record one charge.
 
         Args:
-            engine: The wallet engine.
-            username: The chat's owner.
             runner: The runner that the turn used.
-            settlement_key: The charge's idempotency key.
 
         Returns:
             No cents.
         """
-        calls.append({"username": username, "runner": runner, "key": settlement_key})
+        calls.append({"runner": runner})
         return 0
 
     monkeypatch.setattr(agent_mod, "charge_chat_sandbox", charge)
@@ -108,7 +107,7 @@ def _post(engine: Engine) -> str:
 def test_a_turn_with_file_tools_gets_one_sandbox_charge(
     monkeypatch: pytest.MonkeyPatch, engine: Engine, charges: list[dict[str, Any]]
 ) -> None:
-    """A finished turn passes the tools to the agent and charges the box once, keyed by the turn."""
+    """A finished turn passes the tools to the agent and charges the box once."""
     seen: list[Any] = []
 
     async def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
@@ -124,13 +123,10 @@ def test_a_turn_with_file_tools_gets_one_sandbox_charge(
         yield {"event": "done", "data": {"assistant_message": "ok", "model": "test-model"}}
 
     monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
-    conversation_id = _post(engine)
+    _post(engine)
     assert seen == [["tool"]]
     assert len(charges) == 1
-    assert charges[0]["username"] == _USER
     assert charges[0]["runner"] is _RUNNER
-    assert charges[0]["key"].startswith(f"chat-sandbox:{conversation_id}:")
-    assert charges[0]["key"] != f"chat-sandbox:{conversation_id}:"
 
 
 def test_a_turn_that_fails_early_still_gets_its_sandbox_charge(
@@ -158,7 +154,6 @@ def test_a_turn_that_fails_early_still_gets_its_sandbox_charge(
         _post(engine)
     assert len(charges) == 1
     assert charges[0]["runner"] is _RUNNER
-    assert charges[0]["key"].startswith("chat-sandbox:")
 
 
 def test_a_sandbox_charge_adds_its_cents_to_the_turn_cost(
@@ -203,3 +198,54 @@ def test_reference_note_names_the_path_only_with_file_tools() -> None:
     without = agent_mod._with_media_references("hi", [row], None)
     assert "attachments/" not in without
     assert "cannot see it" in without
+
+
+def test_a_long_setup_does_not_block_other_requests(
+    monkeypatch: pytest.MonkeyPatch, engine: Engine, charges: list[dict[str, Any]]
+) -> None:
+    """The box lock is held for minutes, so a new message must not wait for it on the event loop."""
+    runner = SandboxCommandRunner("chat", lambda _held: (set(), []))
+    monkeypatch.setattr(agent_mod, "chat_command_tools", lambda *_args, **_options: (runner, ["tool"]))
+
+    async def turn(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Give a one-reply turn.
+
+        Args:
+            **_kwargs: The agent's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "test-model"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    app = FastAPI()
+    app.include_router(agent_mod.create_generalist_agent_router(job_store=_Store(engine)))
+    app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username=_USER, role="user", groups=())
+
+    @app.get("/other")
+    async def other() -> str:
+        """Answer another user's request.
+
+        Returns:
+            A fixed text.
+        """
+        return "here"
+
+    codes: dict[str, int] = {}
+    body = {"user_message": "read it", "chat_history": [], "wizard_state": {}, "trust_mode": "ask"}
+    # The context manager gives every request the same event loop, as one server process does.
+    with TestClient(app) as client:
+        calls = [
+            lambda: codes.update(turn=client.post("/optimizations/generalist-agent", json=body).status_code),
+            lambda: codes.update(other=client.get("/other").status_code),
+        ]
+        threads = [threading.Thread(target=call, daemon=True) for call in calls]
+        with runner._box_lock:
+            for thread in threads:
+                thread.start()
+                thread.join(10)
+            held = dict(codes)
+        for thread in threads:
+            thread.join(10)
+    assert held == {"turn": 200, "other": 200}

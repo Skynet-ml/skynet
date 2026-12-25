@@ -19,6 +19,7 @@ function recorder(): { calls: Call[]; handlers: GeneralistAgentHandlers } {
       onReasoningPatch: record("reasoning"),
       onThinkingSummary: record("thinkingSummary"),
       onPlan: record("plan"),
+      onStartSteps: record("startSteps"),
       onToolPending: record("toolPending"),
       onToolPendingClear: record("toolPendingClear"),
       onToolArgsPatch: record("toolArgsPatch"),
@@ -498,6 +499,12 @@ test("pending_approval passes the reason and a false session scope only", () => 
   ]);
 });
 
+test("pending_approval passes the pull request that it asks for", () => {
+  const pull = { repository: "acme/shop", files: [], diff: "+a", truncated: true };
+  const calls = dispatch([["pending_approval", { id: "a", tool: "x", pull_request: pull }]]);
+  assert.deepEqual(calls, [["pendingApproval", { id: "a", tool: "x", arguments: {}, pull_request: pull }]]);
+});
+
 test("pending_approval keeps the CLI's known options and drops an empty list", () => {
   const calls = dispatch([
     ["pending_approval", { id: "a", tool: "x", options: ["accept", "bogus", "cancel"] }],
@@ -585,6 +592,13 @@ test("user_input_request keeps valid questions and drops empty requests", () => 
         answers: { q1: ["Go"], q2: [] },
       },
     ],
+  ]);
+});
+
+test("a to-do list that the CLI removed clears the list", () => {
+  const steps = [{ step: "Read", status: "pending" }];
+  assert.deepEqual(dispatch([["todo_update", { explanation: "", steps, status: "superseded" }]]), [
+    ["todoUpdate", { explanation: "", steps: [] }],
   ]);
 });
 
@@ -726,6 +740,8 @@ test("a reload words a stored CLI compaction in the viewer's language and keeps 
   // The agent cleared its list, so an older turn's list must not come back.
   assert.deepEqual(storedTodos({ steps: [] }), { explanation: "", steps: [] });
   assert.equal(storedTodos(null), undefined);
+  // A turn that was cut short keeps its open list in the panel.
+  assert.equal(storedTodos({ steps: [], cut_short: true })?.cutShort, true);
 });
 
 test("a report that comes while the turn works says so", () => {
@@ -752,5 +768,41 @@ test("a subagent's wait for memory reaches its handler, one with no call never",
 test("the agent's tool names go to the chat's handlers", () => {
   assert.deepEqual(dispatch([["tool_names", { names: ["Bash", "mcp__docs__fetch_page"] }]]), [
     ["toolNames", ["Bash", "mcp__docs__fetch_page"]],
+  ]);
+});
+
+test("start steps reach their handler; an unknown step or state is left out", () => {
+  const calls = dispatch([
+    [
+      "start_steps",
+      {
+        steps: [
+          { id: "repository", state: "done" },
+          { id: "setup", state: "active", new: true },
+          { id: "sandbox", state: "odd" },
+          { id: "later", state: "done" },
+          null,
+        ],
+      },
+    ],
+    ["start_steps", { steps: [{ id: "setup", state: "done", saved_copy: true, new: 1 }] }],
+    ["start_steps", { steps: [{ id: "setup", state: "failed", problem: "exit 3" }] }],
+    ["start_steps", { steps: [{ id: "traffic", state: "failed" }] }],
+    ["start_steps", { steps: [{ id: "traffic_unknown", state: "failed" }] }],
+    ["start_steps", { steps: "no list" }],
+    ["start_steps", {}],
+  ]);
+  assert.deepEqual(calls, [
+    [
+      "startSteps",
+      [
+        { id: "repository", state: "done" },
+        { id: "setup", state: "active", fresh: true },
+      ],
+    ],
+    ["startSteps", [{ id: "setup", state: "done", savedCopy: true }]],
+    ["startSteps", [{ id: "setup", state: "failed", problem: "exit 3" }]],
+    ["startSteps", [{ id: "traffic", state: "failed" }]],
+    ["startSteps", [{ id: "traffic_unknown", state: "failed" }]],
   ]);
 });

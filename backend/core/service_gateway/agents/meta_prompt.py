@@ -84,7 +84,7 @@ them.
 ## Plan and show progress
 
 - Keep a short plan of real steps for work with several steps. A simple
-  task needs no plan.
+  task needs no plan. Keep the plan in the to-do tool when you have one.
 - Before long or paid work, such as an optimization run, show the user
   what will change, how the result is measured and what it can cost.
 - When the user can see progress text, start with one sentence on what

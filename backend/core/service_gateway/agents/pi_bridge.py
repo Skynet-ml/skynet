@@ -52,6 +52,8 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from ...async_tasks import cancel_and_wait, log_failure
+from ...billing.signals import BudgetReached
+from ...storage.artifacts import make_well_formed
 from .code import _NativeSubmitArgExtractor
 from .tool_pending import TOOL_PENDING_CLEAR_EVENT, TOOL_PENDING_EVENT
 
@@ -391,14 +393,25 @@ class _BridgeApp:
         return secrets.compare_digest(header, f"Bearer {self._token}")
 
     def _fail(self, error: BaseException) -> None:
-        """Keep the first handler failure so the turn can raise it.
+        """Keep the first handler failure so the turn can raise it, but a stop before any other failure.
+
+        A caller can go on with paid work after an ordinary failure, and must not after a stop.
 
         Args:
             error: The failure.
         """
-        if self.failure is None:
+        if self.failure is None or (isinstance(error, BudgetReached) and not isinstance(self.failure, BudgetReached)):
             self.failure = error
         self.failed.set()
+
+    def _keep_stop(self, task: asyncio.Future[Any]) -> None:
+        """Keep the stop that a tool call or a model read raised, also when nobody reads its response any more.
+
+        Args:
+            task: The work, now done.
+        """
+        if not task.cancelled() and isinstance(error := task.exception(), BudgetReached):
+            self._fail(error)
 
     async def _tools(self, request: Request) -> Response:
         """List the turn's tools.
@@ -429,7 +442,8 @@ class _BridgeApp:
             return Response(status_code=401)
         body = await request.json()
         name = str(body.get("tool") or "")
-        args = body.get("args") if isinstance(body.get("args"), dict) else {}
+        # Pi sends half a character of the model's text as an ASCII escape, which reads back as a half.
+        args = make_well_formed(body.get("args")) if isinstance(body.get("args"), dict) else {}
 
         async def reply() -> dict[str, Any]:
             """Run the call and shape its reply.
@@ -445,7 +459,7 @@ class _BridgeApp:
                 body["images"] = [{"mimeType": mime, "data": data} for mime, data in outcome.images]
             return body
 
-        def failed(error: Exception) -> dict[str, Any]:
+        def failed(error: BaseException) -> dict[str, Any]:
             """End the turn on the call's failure.
 
             Args:
@@ -495,7 +509,7 @@ class _BridgeApp:
             self._enter_turn()
             return await code_step(body)
 
-        def failed(error: Exception) -> dict[str, Any]:
+        def failed(error: BaseException) -> dict[str, Any]:
             """Give the script its step's failure.
 
             Args:
@@ -510,7 +524,7 @@ class _BridgeApp:
         return self._answer(reply(), failed)
 
     def _answer(
-        self, work: Coroutine[Any, Any, dict[str, Any]], failed: Callable[[Exception], dict[str, Any]]
+        self, work: Coroutine[Any, Any, dict[str, Any]], failed: Callable[[BaseException], dict[str, Any]]
     ) -> Response:
         """Run a handler's work, sending whitespace while it runs.
 
@@ -524,6 +538,7 @@ class _BridgeApp:
         task = asyncio.ensure_future(work)
         self._tool_tasks.add(task)
         task.add_done_callback(self._tool_tasks.discard)
+        task.add_done_callback(self._keep_stop)
 
         async def stream() -> AsyncIterator[bytes]:
             """Yield keepalive whitespace, then the JSON body.
@@ -542,7 +557,7 @@ class _BridgeApp:
                 raise
             try:
                 reply = task.result()
-            except Exception as error:
+            except (Exception, BudgetReached) as error:
                 reply = failed(error)
             # ASCII, because a script or a tool can give a lone surrogate, which UTF-8 cannot encode.
             yield json.dumps(reply).encode()
@@ -632,7 +647,7 @@ class _BridgeApp:
                     except StopAsyncIteration:
                         break
                     yield f"data: {chunk}\n\n".encode()
-            except Exception as error:
+            except (Exception, BudgetReached) as error:
                 self._fail(error)
                 yield b'data: {"error": {"message": "Skynet model relay failed"}}\n\n'
                 return
@@ -642,6 +657,7 @@ class _BridgeApp:
                 if pending is not None and running:
                     # The callback retrieves an error that the read raises instead of the cancel.
                     pending.add_done_callback(_log_dropped_read)
+                    pending.add_done_callback(self._keep_stop)
                     pending.cancel()
                     # aclose() fails while an __anext__ still runs, so the cancel must finish first.
                     running = not (await asyncio.wait({pending}, timeout=_CANCEL_WAIT_SECONDS))[0]
@@ -655,6 +671,8 @@ class _BridgeApp:
                     except Exception:
                         # A cleanup failure must not replace the stream's end.
                         logger.warning("The Pi model-call handler failed to close", exc_info=True)
+                    except BudgetReached as stop:
+                        self._fail(stop)
             yield b"data: [DONE]\n\n"
 
         return StreamingResponse(stream(), media_type="text/event-stream")
@@ -997,6 +1015,7 @@ async def run_pi_turn(
         PiBridgeError: When the ``pi`` executable is missing, Pi fails to
             start, rejects the prompt, or ends the run with an error that no
             handler raised.
+        BudgetReached: When a handler raised it, also after another failure.
         Exception: The first exception a handler raised, as itself, so the
             caller's budget and gateway error handling still applies.
     """
@@ -1005,17 +1024,23 @@ async def run_pi_turn(
     argv = pi_command(binary, extensions=extensions, skills=skills)
     token = secrets.token_urlsafe(32)
     app = _BridgeApp(handlers, token)
-    with tempfile.TemporaryDirectory(prefix="skynet-pi-") as tmp:
-        root = Path(tmp)
-        async with _serve(app) as base_url:
-            agent_dir = _write_agent_dir(root, f"{base_url}/v1", PI_CONTEXT_WINDOW.get(), image_input=image_input)
-            pi = await _PiProcess.start(argv, _pi_env(root, agent_dir, base_url, token), root)
-            try:
-                await _drive(pi, app, translator, prompt)
-            finally:
-                # Pi gets a grace period to exit, and a script must not call more tools in it.
-                app.stop.set()
-                await pi.stop()
+    try:
+        with tempfile.TemporaryDirectory(prefix="skynet-pi-") as tmp:
+            root = Path(tmp)
+            async with _serve(app) as base_url:
+                agent_dir = _write_agent_dir(root, f"{base_url}/v1", PI_CONTEXT_WINDOW.get(), image_input=image_input)
+                pi = await _PiProcess.start(argv, _pi_env(root, agent_dir, base_url, token), root)
+                try:
+                    await _drive(pi, app, translator, prompt)
+                finally:
+                    # Pi gets a grace period to exit, and a script must not call more tools in it.
+                    app.stop.set()
+                    await pi.stop()
+    except Exception as error:
+        # Pi can end while a stopped tool still finishes, and the caller must hear the stop.
+        if isinstance(app.failure, BudgetReached):
+            raise app.failure from error
+        raise
     if app.failure is not None:
         raise app.failure
     if translator.error:

@@ -42,7 +42,9 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from psycopg2 import errors as pg_errors
 from starlette.datastructures import Headers, MutableHeaders
+from starlette.middleware import Middleware
 from starlette.middleware.gzip import GZipMiddleware, GZipResponder
+from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 try:
@@ -66,11 +68,14 @@ from ..config import LOCAL_MODE_LOOPBACK_HOSTS, settings
 from ..connectors.registry import oauth_config_problems
 from ..error_reporting import capture_exception
 from ..exceptions import AppError
+from ..i18n_en import t_en
 from ..local import app_terminal, cli_update
 from ..local.chat_providers import kept_clis
+from ..local.skills_sync import SkillsSyncTimer
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
 from ..registry import ServiceRegistry
+from ..service_gateway.agents.attachment_sandbox import close_all_chat_boxes
 from ..service_gateway.agents.background_calls import clear_crash_records
 from ..service_gateway.agents.chat_stop import lose_turns
 from ..service_gateway.agents.command_groups import sweep_crashed
@@ -89,6 +94,7 @@ from ..storage.tree_compactor import start_tree_compactor
 from ..worker.chat_schedule_runner import ChatScheduleRunner
 from ..worker.continuous import start_continuous_sweeper
 from ..worker.engine import BackgroundWorker, get_worker
+from ..worker.pull_request_follow_up import PullRequestFollowUpRunner
 from .directory_client import build_directory_client
 from .errors import DomainError
 from .mcp_mount import mount_mcp_on_app
@@ -128,7 +134,10 @@ from .routers.artifact_library_share import create_artifact_library_share_router
 from .routers.artifact_runtime import FramePreflightMiddleware, create_artifact_runtime_router
 from .routers.artifacts import create_artifacts_router
 from .routers.billing import create_billing_router
+from .routers.chat_changes import create_chat_changes_router
+from .routers.chat_environments import create_chat_environments_router
 from .routers.chat_media import create_chat_media_router
+from .routers.chat_pull_requests import create_chat_pull_requests_router
 from .routers.chat_schedules import create_chat_schedules_router
 from .routers.chat_share import create_chat_share_router
 from .routers.code_validation import create_code_validation_router
@@ -174,6 +183,7 @@ from .routers.setup_billing import create_setup_billing_router
 from .routers.setup_draft import create_setup_draft_router
 from .routers.share import create_share_router
 from .routers.shared_with_me import create_shared_with_me_router
+from .routers.skills import create_skills_router
 from .routers.submissions import create_submissions_router
 from .routers.telemetry import create_telemetry_router
 from .routers.transcription import close_http_client as close_transcription_http_client
@@ -544,6 +554,8 @@ _LOCAL_STOP_STEP_SECONDS = 3.0
 # The cloud kills the process 120 s after the stop signal (infra/terraform/modules/environment/services.tf,
 # stop_timeout). Every wait at the lifespan's end shares this one deadline, which counts from the signal.
 _STOP_SECONDS = 105.0
+# A provider that does not answer may not take the worker's part of the time that ECS gives a stopping task.
+_CHAT_BOX_STOP_SECONDS = 10.0
 
 _OPENAPI_TAGS = [
     {
@@ -656,6 +668,8 @@ def _format_validation_loc(loc: Iterable[Any]) -> str:
 # psycopg2 raises this class for SQLSTATE 53100. Its type stubs do not
 # declare ``errors.DiskFull``, so look the class up by code.
 _PG_DISK_FULL = pg_errors.lookup("53100")
+_PG_UNTRANSLATABLE = pg_errors.lookup("22P05")
+_PG_INVALID_TEXT = pg_errors.lookup("22P02")
 
 
 def _is_disk_full(exc: BaseException) -> bool:
@@ -679,6 +693,29 @@ def _is_disk_full(exc: BaseException) -> bool:
             return True
         current = current.__cause__ or current.__context__
     return False
+
+
+def _is_unstorable_text(exc: BaseException) -> bool:
+    """Return whether ``exc`` reports text that PostgreSQL or UTF-8 cannot hold: a NUL or half a character.
+
+    Args:
+        exc: The unhandled exception.
+
+    Returns:
+        True for the server's refusal of either in JSONB (SQLSTATE 22P05 and
+        22P02), the driver's refusal of a NUL, and an encode of half a character,
+        in the driver or in the answer.
+    """
+    error = getattr(exc, "orig", None) or exc
+    if isinstance(error, _PG_UNTRANSLATABLE):
+        return True
+    # The server gives 22P02 for each bad literal, so only its text names half a character.
+    if isinstance(error, _PG_INVALID_TEXT):
+        return "surrogate" in str(error)
+    # Pydantic wraps an encode error in its own ValueError and keeps only the text.
+    return isinstance(error, ValueError) and (
+        "cannot contain NUL" in str(error) or "surrogates not allowed" in str(error)
+    )
 
 
 def _cache_control_for(path: str, query_string: bytes) -> str | None:
@@ -744,6 +781,68 @@ class CacheControlMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_with_cache)
+
+
+class UnstorableTextMiddleware:
+    """Answer text that cannot be stored with a 422, and report the fault without the text.
+
+    A handler for ``Exception`` cannot do this: Starlette raises the original
+    error again after it, so Sentry and the server would record the user's text.
+    Handlers for ``ValueError`` and ``DBAPIError`` would change the error that every
+    other fault of these types gives once a response started. Every other error
+    passes through unchanged.
+    """
+
+    def __init__(self, app: ASGIApp, respond: Callable[[Request], Response]) -> None:
+        """Wrap ``app``.
+
+        Args:
+            app: The downstream ASGI application.
+            respond: Builds the 422 answer to a request.
+        """
+        self.app = app
+        self.respond = respond
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Run the request, and replace an error that can hold the user's text.
+
+        Args:
+            scope: The ASGI connection scope.
+            receive: The ASGI receive channel.
+            send: The ASGI send channel.
+
+        Raises:
+            RuntimeError: The report without the text, when the answer already started.
+        """
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def send_and_note(message: Message) -> None:
+            """Note that the answer started, and forward the message."""
+            nonlocal started
+            started = started or message["type"] == "http.response.start"
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_and_note)
+            return
+        except Exception as exc:
+            if not _is_unstorable_text(exc):
+                raise
+            kind = type(exc).__name__
+        # Outside the ``except``, so the report has no ``__context__``. A model or the server itself can make
+        # the text, so a fault must not stay hidden. Name only the type and the route's template: the error's
+        # text, its causes and the path can hold the user's text.
+        route = getattr(scope.get("route"), "path", "?")
+        fault = RuntimeError(f"Text that cannot be stored in {scope['method']} {route} ({kind})")
+        if started:
+            # The server must cut the answer off, and the generic handler reports this error.
+            raise fault
+        capture_exception(fault)
+        logger.warning("%s", fault)
+        await self.respond(Request(scope))(scope, receive, send)
 
 
 class _SSEFriendlyGZipResponder(GZipResponder):
@@ -837,8 +936,11 @@ def create_app(
     issuing_funding_sweeper = None
     embedding_sweeper = None
     notification_hold_sweeper = None
+    skills_sync_timer = None
     continuous_sweeper = None
     schedule_runner = ChatScheduleRunner(job_store)
+    # Reads the pull requests that a web chat follows up; the chat router gives it the start of a turn.
+    follow_up_runner = PullRequestFollowUpRunner(job_store)
     tree_compactor = None
     loop_lag_monitor = None
 
@@ -862,6 +964,7 @@ def create_app(
             issuing_funding_sweeper, \
             embedding_sweeper, \
             notification_hold_sweeper, \
+            skills_sync_timer, \
             continuous_sweeper, \
             tree_compactor, \
             worker
@@ -915,9 +1018,15 @@ def create_app(
         # Releases notifications held for the user's hold window (non-urgent
         # email/push/Slack wait so reading the inbox first can cancel them).
         notification_hold_sweeper = start_notification_hold_sweeper(getattr(job_store, "engine", None))
+        local_engine = getattr(job_store, "engine", None)
+        if settings.local_mode and local_engine is not None:
+            skills_sync_timer = SkillsSyncTimer(local_engine)
+            skills_sync_timer.start()
         # Runs due continuous-optimization checks; one replica per tick holds its lock.
         continuous_sweeper = start_continuous_sweeper(job_store)
         schedule_runner.start()
+        if not settings.local_mode:
+            follow_up_runner.start()
         warn_if_local_key_uncapped()
         if settings.event_loop_lag_monitor_enabled:
             loop_lag_monitor = start_event_loop_lag_monitor()
@@ -1007,6 +1116,8 @@ def create_app(
                     kept_clis.quit_all()
                     await finish_end_saves(_LOCAL_STOP_STEP_SECONDS)
                     await asyncio.to_thread(cli_update.stop_updates)
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(asyncio.to_thread(close_all_chat_boxes), timeout=_CHAT_BOX_STOP_SECONDS)
                     # A background judge score needs the app's database to store its outcome, so it ends first.
                     await asyncio.wait_for(
                         # The scores also ran while the scheduled chats finished, and the platform counts that time.
@@ -1020,8 +1131,8 @@ def create_app(
                     worker.stop(timeout=min(30.0, max(0.0, stop_at - loop.time())))
                 logger.info("Background worker stopped")
             # Not ``wait_for``: its cancel would reach the cut turns a second time, while they store their cost.
-            runner_stop = loop.create_task(schedule_runner.stop())
-            await asyncio.wait({runner_stop, *closing_tasks}, timeout=max(0.0, stop_at - loop.time()))
+            runner_stops = {loop.create_task(runner.stop()) for runner in (schedule_runner, follow_up_runner)}
+            await asyncio.wait({*runner_stops, *closing_tasks}, timeout=max(0.0, stop_at - loop.time()))
             for sweeper in (
                 queue_metrics_refresher,
                 orphan_sweeper,
@@ -1031,6 +1142,7 @@ def create_app(
                 issuing_funding_sweeper,
                 embedding_sweeper,
                 notification_hold_sweeper,
+                skills_sync_timer,
                 continuous_sweeper,
                 tree_compactor,
                 loop_lag_monitor,
@@ -1360,6 +1472,26 @@ def create_app(
             headers=_cors_headers_for(request),
         )
 
+    def _unstorable_text_response(request: Request) -> JSONResponse:
+        """Build the 422 answer for text that cannot be stored.
+
+        Args:
+            request: The incoming HTTP request.
+
+        Returns:
+            A 422 ``artifacts.text_unstorable`` envelope.
+        """
+        return _problem_response(
+            request,
+            status=422,
+            error_type="invalid_request",
+            detail=t_en("artifacts.text_unstorable"),
+            code="artifacts.text_unstorable",
+        )
+
+    # Appended, so it is the innermost: CORS, request id and metrics see the 422.
+    app.user_middleware.append(Middleware(UnstorableTextMiddleware, respond=_unstorable_text_response))
+
     worker_stale_threshold = float(os.getenv("WORKER_STALE_THRESHOLD", "600"))
 
     @app.get(
@@ -1495,7 +1627,10 @@ def create_app(
     app.include_router(create_docs_agent_router(), tags=["Docs"])
     app.include_router(create_chat_media_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(
-        create_generalist_agent_router(job_store=job_store, schedule_runner=schedule_runner), tags=["Optimizations"]
+        create_generalist_agent_router(
+            job_store=job_store, schedule_runner=schedule_runner, follow_up_runner=follow_up_runner
+        ),
+        tags=["Optimizations"],
     )
     app.include_router(create_chat_schedules_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_agent_history_router(job_store=job_store), tags=["Optimizations"])
@@ -1539,6 +1674,10 @@ def create_app(
     app.include_router(create_datasets_router(job_store=job_store), tags=["Datasets"])
     app.include_router(create_dataset_library_router(job_store=job_store), tags=["Datasets"])
     app.include_router(create_dataset_share_router(job_store=job_store), tags=["Datasets"])
+    app.include_router(create_chat_environments_router(job_store=job_store), tags=["Settings"])
+    app.include_router(create_skills_router(job_store=job_store), tags=["Settings"])
+    app.include_router(create_chat_changes_router(job_store=job_store), tags=["Optimizations"])
+    app.include_router(create_chat_pull_requests_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_chat_share_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_shared_with_me_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_continuous_router(job_store=job_store), tags=["Optimizations"])

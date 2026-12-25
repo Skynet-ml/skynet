@@ -6,6 +6,7 @@ import {
   isBudgetPause,
   isBudgetStop,
   limitPaceCents,
+  trafficStop,
 } from "./run-lifecycle.ts";
 
 test("budget stops require a structured terminal reason", () => {
@@ -73,4 +74,15 @@ test("the limit to continue sits one cent above run spend and holds, without set
     committedLimitFloorCents({ ...ledger, run_spent_cents: "0", reserved_cents: "0" }),
     1,
   );
+});
+
+test("a traffic stop is a budget stop with a known traffic cause", () => {
+  const stopped = { status: "stopped", stop_reason: "budget_reached" } as const;
+  const cause = (stop_cause: string | null) => ({ terminal_evidence: { stop_cause } });
+  assert.equal(trafficStop({ ...stopped, ...cause("sandbox_traffic") }), "used");
+  assert.equal(trafficStop({ ...stopped, ...cause("sandbox_traffic_unmeasured") }), "unmeasured");
+  assert.equal(trafficStop({ ...stopped, ...cause("toString") }), null);
+  assert.equal(trafficStop({ ...stopped, ...cause(null) }), null);
+  assert.equal(trafficStop(stopped), null);
+  assert.equal(trafficStop({ status: "running", ...cause("sandbox_traffic") }), null);
 });

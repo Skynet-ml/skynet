@@ -5,15 +5,17 @@ from __future__ import annotations
 import io
 import logging
 import tarfile
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from core.billing.signals import TRAFFIC_UNMEASURED, TRAFFIC_USED, BudgetReached
 from core.i18n_keys import I18nKey
 from core.models.hardening import HardeningJob, HardeningJobModel, HardeningNoise
 from core.service_gateway.optimization.blackbox.hardening import (
@@ -643,6 +645,47 @@ def test_a_sandbox_that_fails_to_open_fails_the_job(tmp_path: Path) -> None:
     assert not recorder.staged.workdir.exists()
 
 
+@pytest.mark.parametrize(
+    ("cause", "status", "error"),
+    [
+        (TRAFFIC_USED, "failed", TRAFFIC_USED),
+        (TRAFFIC_UNMEASURED, "failed", TRAFFIC_UNMEASURED),
+        (None, "budget_stop", None),
+    ],
+)
+def test_a_box_that_stops_ends_the_job_with_the_true_cause(
+    tmp_path: Path, cause: str | None, status: str, error: str | None
+) -> None:
+    """A box stop ends the job and names its cause; it does not reach the worker loop (SKY-1408).
+
+    Args:
+        tmp_path: Holds the staged tree.
+        cause: The stop's cause other than the budget, if any.
+        status: The status that the job must get.
+        error: The error code that the page reads, if any.
+    """
+    recorder = Recorder(tmp_path)
+
+    def stopped(workspace: HardeningWorkspace, job: HardeningJob) -> Any:
+        """Stop as a scorer box does.
+
+        Args:
+            workspace: The pass's trees.
+            job: The job.
+
+        Raises:
+            BudgetReached: Always.
+        """
+        raise BudgetReached("The box stopped.", cause)
+
+    cast(Any, recorder).runner_factory = stopped
+
+    job = _run(recorder, _cloud_job(), local_mode=False)
+
+    assert (job.status, job.error, job.reserved_usd) == (status, error, 0.0)
+    assert not cast(Any, recorder.staged).workdir.exists()
+
+
 def test_a_link_that_leaves_the_tree_fails_the_job(tmp_path: Path) -> None:
     """The trusted tree refuses a link out of the repository; the job fails, opens no sandbox and frees its hold."""
     recorder = Recorder(tmp_path, links={"bot/python": "/usr/bin/python3"})
@@ -928,3 +971,86 @@ def test_a_later_pass_restores_the_suite_and_fixes_of_earlier_rounds(tmp_path: P
     assert recorder.workspace is not None
     assert recorder.workspace.applied_fixes == (job.rounds_detail[0].fix.diff,)
     assert job.status == "waiting_fix"
+
+
+@pytest.mark.parametrize(
+    ("cause", "status", "error"), [(TRAFFIC_USED, "failed", TRAFFIC_USED), (None, "budget_stop", None)]
+)
+def test_a_box_that_stops_after_the_attack_keeps_the_paid_round(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cause: str | None, status: str, error: str | None
+) -> None:
+    """The stored job shows the attack round and its cost when the scorer box stops after it (SKY-1408).
+
+    Args:
+        tmp_path: Holds the staged tree.
+        monkeypatch: Makes the scorer stop.
+        cause: The stop's cause other than the budget, if any.
+        status: The status that the job must get.
+        error: The error code that the page reads, if any.
+    """
+
+    def stopped(self: FakeRunner, **kwargs: Any) -> float:
+        """Stop as a scorer box does.
+
+        Args:
+            self: The runner.
+            **kwargs: The score arguments.
+
+        Raises:
+            BudgetReached: Always.
+        """
+        raise BudgetReached("The box stopped.", cause)
+
+    monkeypatch.setattr(FakeRunner, "score", stopped)
+
+    job = _run(Recorder(tmp_path), _cloud_job(), local_mode=False)
+
+    assert (job.status, job.error, len(job.rounds_detail)) == (status, error, 1)
+    assert job.spent_usd == job.reserved_usd == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize("place", ["runner", "staged"])
+def test_a_stop_while_the_boxes_close_keeps_the_round_reviewable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    """A box that stops at cleanup does not replace the result of a pass that ended (SKY-1408).
+
+    Args:
+        tmp_path: Holds the staged tree.
+        monkeypatch: Adds the box that stops.
+        place: Which close stops: the runner's own or the staged scorers'.
+    """
+    recorder = Recorder(tmp_path)
+    opened = recorder.runner_factory
+
+    def close() -> None:
+        """Stop as a box whose last count passed its reserve does.
+
+        Raises:
+            BudgetReached: Always.
+        """
+        raise BudgetReached("The box stopped.", TRAFFIC_USED)
+
+    @contextmanager
+    def factory(workspace: HardeningWorkspace, job: HardeningJob) -> Generator[FakeRunner]:
+        """Open the fake sandbox and let one close stop.
+
+        Args:
+            workspace: The pass's trees.
+            job: The job.
+
+        Yields:
+            The runner.
+        """
+        with opened(workspace, job) as runner:
+            yield runner
+        if place == "runner":
+            close()
+        cast(Any, recorder.staged).scorers.append(SimpleNamespace(close=close))
+
+    monkeypatch.setattr(recorder, "runner_factory", factory)
+
+    job = _run(recorder, _cloud_job(), local_mode=False)
+
+    assert (job.status, job.error, len(job.rounds_detail)) == ("waiting_review", None, 1)
+    assert not cast(Any, recorder.staged).workdir.exists()

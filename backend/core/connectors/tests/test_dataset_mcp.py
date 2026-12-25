@@ -484,7 +484,7 @@ def test_a_passed_deadline_stops_a_dataset_tool_before_it_starts(linked: Any) ->
     broker = dataset_mcp.DatasetToolsBroker(engine, "alice", "kaggle", check_admission=lambda: checks.append(1))
     params = {"name": "dataset_read", "arguments": {"ref": "a"}}
 
-    with pytest.raises(ValueError, match="could not complete"):
+    with pytest.raises(ValueError, match="took too long"):
         broker._run_request("tools/call", params, expires=time.monotonic() - 1)
     broker._run_request("tools/call", params, expires=time.monotonic() + 60)
 

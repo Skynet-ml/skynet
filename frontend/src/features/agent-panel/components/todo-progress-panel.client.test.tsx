@@ -46,23 +46,28 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
   buildActiveCatalog("en");
 
 const { createRoot } = await import("react-dom/client");
-const { TodoProgressPanel, planState } = await import("./TodoProgressPanel");
+const { TodoProgressPanel } = await import("./TodoProgressPanel");
+const { listTurn, planState } = await import("../lib/todo-view");
 const { CliTurnParts, hasCliTurnParts } = await import("./CliTurnParts");
 
 after(() => dom.window.close());
 
-const turn = (steps: TodoStep[]): AgentMessage => ({
+const turn = (steps: TodoStep[], cutShort = false): AgentMessage => ({
   role: "assistant",
   content: "",
-  todos: { explanation: "", steps },
+  todos: { explanation: "", steps, ...(cutShort ? { cutShort } : {}) },
 });
 
-async function mount(messages: AgentMessage[], streaming: boolean) {
+type PanelExtras = Omit<React.ComponentProps<typeof TodoProgressPanel>, "messages" | "streaming">;
+
+async function mount(messages: AgentMessage[], streaming: boolean, extras: PanelExtras = {}) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   const render = (m: AgentMessage[], s: boolean) =>
-    React.act(async () => root.render(<TodoProgressPanel messages={m} streaming={s} />));
+    React.act(async () =>
+      root.render(<TodoProgressPanel messages={m} streaming={s} {...extras} />),
+    );
   await render(messages, streaming);
   return { container, render, unmount: () => React.act(async () => root.unmount()) };
 }
@@ -86,7 +91,9 @@ void test("a hidden row that the app wrote does not make the plan old", () => {
   const list = turn([{ step: "Open", status: "in_progress" }, { step: "Next", status: "pending" }]);
   const wake: AgentMessage = { role: "user", content: "wake", hidden: true };
   assert.equal(planState([list, wake], true)?.stale, false);
-  assert.ok(planState([list, wake, { role: "assistant", content: "x" }], false));
+  assert.equal(planState([list, wake], false), null);
+  // Work in the background keeps it.
+  assert.ok(planState([list, wake, { role: "assistant", content: "x" }], false, 1));
   assert.equal(planState([list, { role: "user", content: "hi" }], true)?.stale, true);
 });
 
@@ -125,7 +132,10 @@ void test("while the agent works, the plan shows the intro and every step, with 
   const p = panel(view.container)!;
   assert.ok(p);
   assert.equal(p.querySelector("h4")?.textContent, "Fix the bug");
-  assert.equal(p.getAttribute("aria-label"), "Fix the bug");
+  // The heading names the section, so a screen reader reads the intro once.
+  assert.equal(p.getAttribute("aria-label"), null);
+  assert.equal(p.getAttribute("aria-labelledby"), p.querySelector("h4")!.id);
+  assert.ok(p.querySelector("h4")!.id);
   assert.equal(p.querySelector("button"), null);
   assert.equal(p.querySelector("[aria-expanded]"), null);
   assert.equal(p.querySelector('ul[role="list"]')?.children.length, 3);
@@ -164,9 +174,9 @@ void test("the plan goes when the turn ends with every step done", async () => {
   await view.unmount();
 });
 
-void test("a turn that stops with open steps keeps the plan, with no spinner", async () => {
+void test("a turn that is cut short with open steps keeps the plan, with no spinner", async () => {
   const view = await mount([turn(running)], true);
-  await view.render([turn(running)], false);
+  await view.render([turn(running, true)], false);
   assert.ok(panel(view.container));
   const live = rows(view.container)[1]!;
   assert.equal(live.querySelector("svg.animate-spin"), null);
@@ -233,4 +243,106 @@ void test("the panel hides when the chat has no list", async () => {
   const empty = await mount([{ role: "user", content: "hi" }], true);
   assert.equal(panel(empty.container), null);
   await empty.unmount();
+});
+
+void test("a plan with no intro has a name of its own", async () => {
+  const view = await mount([turn(running)], true);
+  const p = panel(view.container)!;
+  assert.equal(p.querySelectorAll("h4").length, 0);
+  assert.equal(p.getAttribute("aria-labelledby"), null);
+  assert.ok(p.getAttribute("aria-label"));
+  await view.unmount();
+});
+
+// [text of the model, text on screen, text of its code spans]
+const asTyped: Array<[string, string, string[]]> = [
+  ["Update __init__.py", "Update __init__.py", []],
+  ["Add __init__.py and __main__.py", "Add __init__.py and __main__.py", []],
+  ["Fix src/**/*.ts and lib/**/*.ts", "Fix src/**/*.ts and lib/**/*.ts", []],
+  ["Use 2*3*4 = 24", "Use 2*3*4 = 24", []],
+  ["Open C:\\_tmp\\*.log", "Open C:\\_tmp\\*.log", []],
+  ["Read [docs](https://a.test) and ![x](https://a.test/x.png)", "Read [docs](https://a.test) and ![x](https://a.test/x.png)", []],
+  ["Open <https://a.test> &amp; https://b.test", "Open <https://a.test> &amp; https://b.test", []],
+  ["Drop <img src=x onerror=alert(1)> <script>x</script>", "Drop <img src=x onerror=alert(1)> <script>x</script>", []],
+  ["1. Read\n# Title", "1. Read\n# Title", []],
+  ["Run `npm test` in `src/__a__`", "Run npm test in src/__a__", ["npm test", "src/__a__"]],
+  ["Keep ``a ` b`` whole", "Keep a ` b whole", ["a ` b"]],
+  ["Keep `<b>` and `C:\\x`", "Keep <b> and C:\\x", ["<b>", "C:\\x"]],
+  ["An open ` stays", "An open ` stays", []],
+  ["Mixed ``a` stays", "Mixed ``a` stays", []],
+];
+for (const [typed, shown, code] of asTyped) {
+  void test(`a step and an intro show as typed: ${JSON.stringify(typed)}`, async () => {
+    const list = turn([{ step: typed, status: "pending" }]);
+    const view = await mount([{ ...list, todos: { ...list.todos!, explanation: typed } }], true);
+    const step = view.container.querySelector("li span[dir=auto]")!;
+    for (const el of [step, view.container.querySelector("h4")!]) {
+      assert.equal(el.textContent, shown);
+      assert.deepEqual([...el.querySelectorAll("code")].map((c) => c.textContent), code);
+      // A path keeps its order in a Hebrew step.
+      assert.equal(el.querySelectorAll("code[dir=ltr]").length, code.length);
+      assert.equal(el.querySelectorAll(":not(code)").length, 0, "only code spans are elements");
+    }
+    await view.unmount();
+  });
+}
+
+void test("a turn that is cut short on its lone last step keeps the plan", () => {
+  const last: TodoStep[] = [
+    { step: "A", status: "completed" },
+    { step: "B", status: "in_progress" },
+  ];
+  assert.deepEqual(planState([turn(last, true)], false)?.todos.steps, last);
+});
+
+void test("a turn that ends on its lone last step reads as done while its tasks run", async () => {
+  const last: TodoStep[] = [
+    { step: "A", status: "completed" },
+    { step: "B", status: "in_progress", activeForm: "Doing B" },
+  ];
+  const view = await mount([turn(last)], false, { tasks: 1 });
+  assert.deepEqual(
+    rows(view.container).map((r) => r.textContent),
+    ["DoneA", "DoneB"],
+  );
+  await view.unmount();
+  // With another step open, the running one stopped.
+  const open = await mount([turn(running)], false, { tasks: 1 });
+  assert.equal(rows(open.container)[1]!.textContent, "StoppedRunning the suite");
+  await open.unmount();
+});
+
+void test("while the turn waits, the running step holds with no spinner", async () => {
+  const view = await mount([turn(running)], true, { waiting: true });
+  const live = rows(view.container)[1]!;
+  assert.equal(live.querySelectorAll("svg.animate-spin").length, 0);
+  assert.ok(live.querySelector("[data-step-held]"));
+  await view.unmount();
+});
+
+void test("the plan counts its running tasks, and the count opens them", async () => {
+  let opened = 0;
+  const view = await mount([turn(running)], true, { tasks: 2, onOpenTasks: () => opened++ });
+  const button = panel(view.container)!.querySelector("button")!;
+  assert.match(button.textContent ?? "", /2/);
+  await React.act(async () => button.click());
+  assert.equal(opened, 1);
+  await view.unmount();
+});
+
+void test("the turn of the list is the messages from its user message to the next one", () => {
+  const ask = (content: string, hidden = false): AgentMessage => ({ role: "user", content, hidden });
+  const say = (content: string): AgentMessage => ({ role: "assistant", content });
+  const list = turn(running);
+  const [one, two, before, wake, late] = [ask("1"), ask("2"), say("a"), ask("w", true), say("b")];
+  const cases: Array<[AgentMessage[], AgentMessage[]]> = [
+    [[one, before], []],
+    [[one, before, two, list], [two, list]],
+    [[one, before, list, wake, late], [one, before, list, wake, late]],
+    [[one, before, wake, list], [one, before, wake, list]],
+    [[one, list, two, late], [one, list]],
+    [[one, list, two, turn([])], []],
+    [[list, late], [list, late]],
+  ];
+  for (const [messages, expected] of cases) assert.deepEqual(listTurn(messages), expected);
 });

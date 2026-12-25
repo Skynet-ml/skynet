@@ -17,7 +17,14 @@ import pytest
 
 from core.local.chat_providers import antigravity, claude, codex, fx, muse, opencode, pi, registry
 from core.local.chat_providers.acp_registry import RegistryProviderFactory
-from core.local.chat_providers.base import COMMAND_NOTE_REFUSED, ChatMode, ProviderEvent, SessionConfig, TurnCompleted
+from core.local.chat_providers.base import (
+    COMMAND_NOTE_REFUSED,
+    COMMAND_WITHOUT_HISTORY,
+    ChatMode,
+    ProviderEvent,
+    SessionConfig,
+    TurnCompleted,
+)
 from core.local.tests import (
     test_chat_provider_acp,
     test_chat_provider_claude,
@@ -84,6 +91,25 @@ def _claude_text(log: Log) -> list[Any]:
     return [argv[argv.index("--append-system-prompt") + 1], *sent]
 
 
+def _codex_text(log: Log) -> list[Any]:
+    """Return what the model of Codex reads: the thread's instructions, and the review or the turn.
+
+    Codex gives the thread's developer instructions to the reviewer of ``/review`` too.
+
+    Args:
+        log: What the fake CLI received.
+
+    Returns:
+        The texts, the instructions first.
+    """
+    threads = _params(log, "thread/start") + _params(log, "thread/resume")
+    return [
+        *(params.get("developerInstructions") for params in threads),
+        *_params(log, "review/start"),
+        *_params(log, "turn/start"),
+    ]
+
+
 def _opencode_text(log: Log) -> list[Any]:
     """Return what the model of OpenCode reads: a command, and messages with their system text.
 
@@ -129,7 +155,7 @@ _ADAPTERS: dict[str, tuple[str, str, str, Any, Callable[[Log], list[Any]]]] = {
         "FAKE_CODEX_LOG",
         "FAKE_CODEX_SCENARIO",
         codex.CodexChatSession,
-        lambda log: _params(log, "turn/start"),
+        _codex_text,
     ),
     "opencode": (
         test_chat_provider_opencode._FAKE,
@@ -235,7 +261,14 @@ async def test_a_tag_beside_a_command_reaches_the_main_model_or_the_user_sees_it
     script.chmod(0o755)
     log = tmp_path / "log.jsonl"
     caps = {"loadSession": True, "sessionCapabilities": {"resume": {}}}
-    env = {log_name: str(log), scenario_name: "text", "FAKE_CAPS": json.dumps(caps)}
+    env = {
+        log_name: str(log),
+        scenario_name: "text",
+        "FAKE_CAPS": json.dumps(caps),
+        # Pi and Muse refuse a command that they do not list.
+        "FAKE_PI_COMMANDS": json.dumps([{"name": "review", "description": "Review", "source": "prompt"}]),
+        "FAKE_MUSE_SKILLS": "review",
+    }
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("FAKE_LOG", str(log))
     monkeypatch.setattr(antigravity.settings, "local_state_dir", str(tmp_path / "state"))
@@ -302,11 +335,15 @@ async def test_a_tag_beside_a_command_reaches_the_main_model_or_the_user_sees_it
     texts = list(_strings(read_text([json.loads(line) for line in log.read_text().splitlines()])))
     received = "\n".join(texts)
     replayed = case in ("after a CLI change", "failed resume")
-    refused = provider_id in _NO_CHANNEL and not replayed
+    refused = provider_id in _NO_CHANNEL
     assert (_NOTE in received) == (not refused)
     notices = [event["data"]["message"] for event in shown if event["event"] == "provider_notice"]
     assert (COMMAND_NOTE_REFUSED.message in notices) == refused
-    assert not [text for text in texts if _NOTE in text and _COMMAND.removeprefix("/review ") in text and not replayed]
+    assert not [text for text in texts if _NOTE in text and _COMMAND.removeprefix("/review ") in text]
     assert "the last commit" in received
-    # A replay gives the earlier messages as text; a resumed session holds them.
-    assert ("<conversation>" in received) == replayed
+    # A command must be the whole message, so a new session gets the earlier messages with the next one.
+    assert "<conversation>" not in received
+    assert (COMMAND_WITHOUT_HISTORY.message in notices) == replayed
+    stored = cli_turn.read_cli_file(state_file)
+    assert stored is not None
+    assert (stored.get("owes_history") is True) == replayed

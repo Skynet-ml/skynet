@@ -15,7 +15,7 @@ registerHooks({
 });
 
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-const { accountErrorKey, carriedAccounts, chatAccount, listAccountsOf, noteSignIn, pickedCliAccount, skillsAccount } = await import("./cli-accounts.ts");
+const { accountErrorKey, carriedAccounts, chatAccount, listAccountsOf, noteSignIn, pickedCliAccount, skillsAccount, turnAccount } = await import("./cli-accounts.ts");
 
 const account = (id: string, extra = {}) => ({ id, name: id, default: false, paused: false, ...extra });
 const data = (chat: Record<string, string> = {}): CliAccounts => ({
@@ -118,6 +118,22 @@ test("the skills menu asks for the account of the next message", () => {
   const one = data();
   one.accounts["claude-code"] = one.accounts["claude-code"]!.slice(0, 1);
   assert.equal(skillsAccount(one, model, {}), "first");
+});
+
+test("the account of the next message is the one of the CLI that runs its model", () => {
+  const chat = data({ "claude-code": "work", "codex-cli": "first" });
+  const codexToo = { ...chat, accounts: { ...chat.accounts, "codex-cli": chat.accounts["claude-code"]! } };
+  for (const [accounts, model, picks, expected] of [
+    [codexToo, "claude-code/opus", {}, "work"],
+    [codexToo, "codex-cli/gpt", {}, "first"],
+    [codexToo, "codex-cli/gpt", { "codex-cli": "work" }, "work"],
+    [codexToo, "codex-cli/gpt", { "claude-code": "work" }, "first"],
+    [null, "codex-cli/gpt", {}, null],
+    // A CLI with one account, and a model of no CLI.
+    [null, "muse/m", {}, "first"],
+    [null, null, {}, "first"],
+  ] as const)
+    assert.equal(turnAccount(accounts, model, picks), expected, `${model} ${JSON.stringify(picks)}`);
 });
 
 test("a chat that moves keeps its accounts and marks the ones that are not known", () => {

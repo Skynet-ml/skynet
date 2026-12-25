@@ -36,6 +36,7 @@ from pydantic import BaseModel, ValidationError
 
 from ...config import settings
 from ...local import managed_dictation
+from ...storage.artifacts import make_storable
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..openrouter_byok import own_openrouter_key
@@ -226,7 +227,7 @@ def create_transcription_router(job_store: Any) -> APIRouter:
             if settings.local_mode:
                 text = await _hosted_transcribe(engine, user.username, data, filename)
                 if text is not None:
-                    return TranscriptionResponse(text=text, provider="openrouter")
+                    return TranscriptionResponse(text=make_storable(text), provider="openrouter")
             raise DomainError("transcription.unconfigured", status=503)
         api_key = own_key or settings.transcription_api_key.get_secret_value()
 
@@ -235,7 +236,7 @@ def create_transcription_router(job_store: Any) -> APIRouter:
         except (RuntimeError, httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError) as err:
             logger.warning("transcription failed (openrouter): %s", err)
             raise DomainError("transcription.failed", status=502) from err
-        return TranscriptionResponse(text=text, provider="openrouter")
+        return TranscriptionResponse(text=make_storable(text), provider="openrouter")
 
     @router.post(
         "/transcribe/live",

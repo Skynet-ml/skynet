@@ -16,6 +16,7 @@ import logging
 import secrets
 import threading
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -636,7 +637,9 @@ def access_token(engine: Engine, username: str) -> str:
     return refresh_after(engine, username, stale_access_token=secret.access_token)
 
 
-def _send(method: str, path: str, token: str, body: Any = None) -> httpx.Response:
+def _send(
+    method: str, path: str, token: str, body: Any = None, files: Sequence[tuple[str, bytes]] | None = None
+) -> httpx.Response:
     """Send one authenticated request to the hosted desktop API.
 
     Args:
@@ -644,6 +647,7 @@ def _send(method: str, path: str, token: str, body: Any = None) -> httpx.Respons
         path: The hosted path.
         token: The desktop access token.
         body: The JSON body, or ``None`` for none.
+        files: The paths and bytes of an upload in the form of ``POST /agent/skills``, or ``None``.
 
     Returns:
         The hosted response.
@@ -653,7 +657,14 @@ def _send(method: str, path: str, token: str, body: Any = None) -> httpx.Respons
     """
     try:
         with _client() as client:
-            return client.request(method, path, json=body, headers={"Authorization": f"Bearer {token}"})
+            return client.request(
+                method,
+                path,
+                json=body,
+                data=None if files is None else {"paths": json.dumps([name for name, _data in files])},
+                files=None if files is None else [("files", ("file", data)) for _name, data in files],
+                headers={"Authorization": f"Bearer {token}"},
+            )
     except httpx.HTTPError as exc:
         raise DomainError("hosted_link.unreachable", status=503) from exc
 
@@ -667,6 +678,7 @@ def hosted_request(
     *,
     absent_code: str | None = None,
     keep_client_status: bool = False,
+    files: Sequence[tuple[str, bytes]] | None = None,
 ) -> Any:
     """Call a hosted route with the linked account.
 
@@ -686,7 +698,9 @@ def hosted_request(
         absent_code: A hosted 404 error code that means "nothing there"; that
             answer returns ``None`` instead of raising.
         keep_client_status: Raise a hosted 4xx answer (not 401) with its own
-            status, so the caller can tell a refusal from an outage.
+            status, so the caller can tell a refusal from an outage. The
+            error's ``hosted_code`` parameter then holds the hosted code.
+        files: The paths and bytes of an upload, or ``None``.
 
     Returns:
         The JSON body, or ``None`` for an empty 2xx answer or an
@@ -695,13 +709,14 @@ def hosted_request(
     Raises:
         DomainError: 409 when not linked, 401 when the link is revoked (local
             link data is then deleted), 502 on another hosted error, 503 when
-            hosted is unreachable.
+            hosted is unreachable. The param ``hosted_code`` holds the code of
+            another hosted error.
     """
     token = access_token(engine, username)
-    response = _send(method, path, token, body)
+    response = _send(method, path, token, body, files)
     if response.status_code == 401 and _hosted_code(response) in _REFRESH_CODES:
         token = refresh_after(engine, username, stale_access_token=token)
-        response = _send(method, path, token, body)
+        response = _send(method, path, token, body, files)
     if 200 <= response.status_code < 300:
         return response.json() if response.content else None
     hosted_code = _hosted_code(response)
@@ -712,8 +727,8 @@ def hosted_request(
         raise _gone(engine, username)
     logger.warning("Hosted call %s %s failed (status %s, %s)", method, path, response.status_code, hosted_code)
     if keep_client_status and 400 <= response.status_code < 500 and response.status_code != 401:
-        raise DomainError("hosted_link.failed", status=response.status_code)
-    raise DomainError("hosted_link.failed", status=502)
+        raise DomainError("hosted_link.failed", status=response.status_code, hosted_code=hosted_code)
+    raise DomainError("hosted_link.failed", status=502, hosted_code=hosted_code)
 
 
 def hosted_get(engine: Engine, username: str, path: str, *, absent_code: str | None = None) -> dict[str, Any]:

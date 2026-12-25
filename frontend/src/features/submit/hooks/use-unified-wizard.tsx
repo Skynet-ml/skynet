@@ -729,12 +729,13 @@ export function WizardV2Provider({
   );
   // Names and ids only. A repository run sends the saved secrets its
   // ascent.toml names, so a secret saved once serves every run (SKY-641).
+  // A network secret serves only web chats, and the server refuses it for a run.
   const [savedSecrets, setSavedSecrets] = useState<SavedSecret[]>([]);
   useEffect(() => {
     let live = true;
     const read = () => {
       listSavedSecrets()
-        .then((res) => live && setSavedSecrets(res.secrets))
+        .then((res) => live && setSavedSecrets(res.secrets.filter((secret) => !secret.header)))
         .catch(() => {});
     };
     read();

@@ -55,11 +55,11 @@ def test_a_browser_never_opens() -> None:
 
 
 def test_the_guard_covers_each_cli_of_the_app() -> None:
-    """A new provider must join the list."""
+    """A new provider must join the list. Tests may start only the real Pi."""
     binaries = {binary for provider in registry._load().values() if (binary := getattr(provider, "binary", None))}
     binaries |= {login.binary for login in VENDORS.values()}
     assert "agy" in binaries
-    assert binaries <= real_cli_guard.VENDOR_CLIS
+    assert binaries - real_cli_guard.VENDOR_CLIS == {"pi"}
 
 
 def test_the_apps_own_search_finds_only_a_fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

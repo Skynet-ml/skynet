@@ -13,22 +13,26 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import create_engine
 
 from core.config import settings
 from core.exceptions import ServiceError
 from core.local import cli_accounts
-from core.local.chat_providers import registry
+from core.local.chat_providers import claude, registry
 from core.local.chat_providers.base import (
     ChatMode,
     ProviderEvent,
+    ProviderModel,
     SessionConfig,
     TextDelta,
     TurnCompleted,
     UsageLimitReached,
 )
 from core.local.cli_accounts import FIRST
-from core.service_gateway.agents import attachment_sandbox, chat_stop, cli_turn
+from core.models import ModelConfig
+from core.service_gateway.agents import attachment_sandbox, chat_stop, cli_turn, generalist
 from core.service_gateway.agents.cli_turn import CliTurnSettings
+from core.service_gateway.agents.feedback import FeedbackTarget
 from core.service_gateway.tests.test_cli_turn import _events, _FakeFactory, _FakeProvider, _never, _program
 
 _OK = _events(TextDelta("ok"), TurnCompleted(resume_id="s-1", stop_reason="end_turn"))
@@ -74,6 +78,7 @@ async def _send(
     *,
     events: list[dict[str, Any]] | None = None,
     conversation_id: str | None = None,
+    mode: ChatMode = ChatMode.SUPERVISED,
     **turn: Any,
 ) -> str:
     """Run one turn.
@@ -84,6 +89,7 @@ async def _send(
         cwd: The turn's folder.
         events: Receives the emitted events, or ``None``.
         conversation_id: The stored chat, or ``None``.
+        mode: The chat mode.
         **turn: The turn settings.
 
     Returns:
@@ -93,7 +99,7 @@ async def _send(
         _program(),
         model=f"{provider}/m1",
         cwd=cwd,
-        mode=ChatMode.SUPERVISED,
+        mode=mode,
         system_prompt="Be brief.",
         history=_HISTORY,
         fields={"wizard_state": "{}", "user_message": "hi"},
@@ -286,6 +292,160 @@ async def test_a_turn_on_a_missing_or_paused_account_starts_no_cli(
     assert factory.sessions == []
 
 
+@pytest.mark.parametrize("off", ["first", "added", "neither"])
+async def test_auto_follows_the_settings_of_the_chats_own_claude_account(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, off: str
+) -> None:
+    """``disableAutoMode`` of one account ends Auto there only: in the turn, its spare, the driver and the menu."""
+    first_folder = tmp_path / "first"
+    first_folder.mkdir()
+    work = cli_accounts.add("claude-code", "Work").id
+    folders = {"first": first_folder, "added": cli_accounts.folder("claude-code", work)}
+    if off in folders:
+        (folders[off] / "settings.json").write_text('{"disableAutoMode": "disable"}')
+    monkeypatch.setattr(claude, "claude_env", lambda: {"CLAUDE_CONFIG_DIR": str(first_folder)})
+    monkeypatch.setattr(claude, "_MANAGED_SETTINGS_DIR", tmp_path / "managed")
+    parked: list[ChatMode] = []
+    driven: list[str] = []
+    sessions = _FakeFactory(_OK)
+
+    async def prewarm(config: SessionConfig) -> bool:
+        """Record the spare's mode.
+
+        Args:
+            config: The spare's config.
+
+        Returns:
+            True.
+        """
+        parked.append(config.mode)
+        return True
+
+    async def models(_folder: dict[str, str] | None = None) -> list[ProviderModel]:
+        """List one model.
+
+        Args:
+            _folder: Unused.
+
+        Returns:
+            The model.
+        """
+        return [ProviderModel("m1", "Model")]
+
+    async def drive(**kwargs: Any) -> str:
+        """Record the driver's chat mode.
+
+        Args:
+            **kwargs: The driver's arguments.
+
+        Returns:
+            The reply.
+        """
+        driven.append(kwargs["trust_mode"])
+        return "ok"
+
+    real = claude.PROVIDER
+    for name, fake in {
+        "available": lambda: True,
+        "create": sessions.create,
+        "prewarm": prewarm,
+        "list_models": models,
+        "list_account_models": models,
+    }.items():
+        monkeypatch.setattr(real, name, fake)
+    monkeypatch.setattr(registry, "PROVIDERS", {"claude-code": real})
+    monkeypatch.setattr(generalist, "_drive_generalist_agent", drive)
+
+    listed: list[bool] = []
+    for account in (FIRST, work):
+        turn = CliTurnSettings(account=account)
+        await _send("claude-code", tmp_path / account, tmp_path, account=account, mode=ChatMode.AUTO)
+        assert await cli_turn.prewarm_host_cli("claude-code/m1", ChatMode.AUTO, turn)
+        async for _event in generalist.run_generalist_agent(
+            wizard_state={},
+            chat_history=[],
+            user_message="hi",
+            model_config=ModelConfig(name="claude-code/m1"),
+            trust_mode="auto",
+            cli_settings=turn,
+            command_variables=True,
+        ):
+            pass
+        rows, _ = await registry.host_cli_listing(None, account, "claude-code")
+        listed.append("auto_review" in rows[0]["capabilities"])
+
+    expected = [ChatMode.SUPERVISED if off == name else ChatMode.AUTO for name in ("first", "added")]
+    assert [config.mode for config in _configs(sessions)] == expected
+    assert parked == expected
+    assert driven == [mode.value for mode in expected]
+    assert listed == [mode is ChatMode.AUTO for mode in expected]
+
+
+async def test_the_driver_reads_auto_from_the_account_that_the_chat_keeps(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A stored chat with no new pick uses its own account, and a removed account never runs Auto."""
+    work = cli_accounts.add("claude-code", "Work").id
+    monkeypatch.setattr(claude, "claude_env", lambda: {"CLAUDE_CONFIG_DIR": str(tmp_path / "first")})
+    monkeypatch.setattr(claude, "_MANAGED_SETTINGS_DIR", tmp_path / "managed")
+    monkeypatch.setattr(registry, "PROVIDERS", {"claude-code": claude.PROVIDER})
+    chat = tmp_path / "chat"
+    cli_accounts.remember("claude-code", work, chat)
+
+    def mode() -> ChatMode:
+        """Return the mode of the chat's next turn.
+
+        Returns:
+            The mode.
+        """
+        return cli_turn.account_chat_mode("claude-code/m1", ChatMode.AUTO, None, chat)
+
+    assert mode() is ChatMode.AUTO
+    (cli_accounts.folder("claude-code", work) / "settings.json").write_text('{"disableAutoMode": "disable"}')
+    assert mode() is ChatMode.SUPERVISED
+    cli_accounts.remember("claude-code", "0" * 32, chat)
+    assert mode() is ChatMode.SUPERVISED
+
+
+async def test_a_turn_gives_the_driver_the_chats_folder_for_auto(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The chat's account has no Auto and the default has it, so the turn of that chat asks first."""
+    work = cli_accounts.add("claude-code", "Work").id
+    (cli_accounts.folder("claude-code", work) / "settings.json").write_text('{"disableAutoMode": "disable"}')
+    monkeypatch.setattr(claude, "claude_env", lambda: {"CLAUDE_CONFIG_DIR": str(tmp_path / "first")})
+    monkeypatch.setattr(claude, "_MANAGED_SETTINGS_DIR", tmp_path / "managed")
+    monkeypatch.setattr(registry, "PROVIDERS", {"claude-code": claude.PROVIDER})
+    cli_accounts.remember("claude-code", work, attachment_sandbox.local_workspace("on-work"))
+    driven: list[str] = []
+
+    async def drive(**kwargs: Any) -> str:
+        """Record the driver's chat mode.
+
+        Args:
+            **kwargs: The driver's arguments.
+
+        Returns:
+            The reply.
+        """
+        driven.append(kwargs["trust_mode"])
+        return "ok"
+
+    monkeypatch.setattr(generalist, "_drive_generalist_agent", drive)
+    for chat in ("on-work", "other"):
+        async for _event in generalist.run_generalist_agent(
+            wizard_state={},
+            chat_history=[],
+            user_message="hi",
+            model_config=ModelConfig(name="claude-code/m1"),
+            trust_mode="auto",
+            feedback_target=FeedbackTarget(create_engine("sqlite://"), "alice", chat, None),
+            command_variables=True,
+        ):
+            pass
+    assert driven == [ChatMode.SUPERVISED.value, ChatMode.AUTO.value]
+
+
 @_BOTH
 async def test_a_spare_starts_on_the_drafts_account(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str
@@ -368,6 +528,18 @@ async def test_a_subagent_uses_the_account_of_its_chat(monkeypatch: pytest.Monke
     with pytest.raises(ServiceError) as error:
         await _send("codex-cli", None, tmp_path, account_chat=chat, subagent=True)
     assert error.value.code == "agent.cli.account_paused"
+
+
+async def test_a_subagent_never_takes_the_default_for_a_pick_that_is_not_known(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The composer sends an empty pick for a moved chat whose account it could not read."""
+    factory = _install(monkeypatch, "codex-cli")
+    cli_accounts.add("codex-cli", "Work")
+    with pytest.raises(ServiceError) as error:
+        await _send("codex-cli", None, tmp_path, account="", account_chat=tmp_path / "chat", subagent=True)
+    assert error.value.code == "agent.cli.account_choice_unreadable"
+    assert factory.sessions == []
 
 
 @_BOTH

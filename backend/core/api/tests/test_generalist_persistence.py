@@ -342,6 +342,31 @@ def test_turn_forwards_chosen_model(
     assert seen["model_config"].extra == {"reasoning_effort": "high"}
 
 
+def test_each_message_decides_whether_its_commands_run_in_the_sandbox(
+    persistence_client: tuple[TestClient, Engine],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The turn gets the sandbox setting of its own message, and a message without one gets it off."""
+    client, engine = persistence_client
+    _fund(engine)
+    seen: list[bool] = []
+
+    async def capture_stream(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record the forwarded setting and finish in one turn."""
+        seen.append(kwargs["command_sandbox"])
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", capture_stream)
+    for body in ({}, {"command_sandbox": True}):
+        response = client.post(
+            "/optimizations/generalist-agent",
+            json={"user_message": "hi"} | body,
+            headers={"Authorization": f"Bearer {_session_token()}"},
+        )
+        assert response.status_code == 200
+    assert seen == [False, True]
+
+
 def test_the_first_message_fixes_the_code_mode_of_a_chat(
     persistence_client: tuple[TestClient, Engine],
     monkeypatch: pytest.MonkeyPatch,
@@ -533,6 +558,45 @@ def _user_meta(engine: Engine, message_id: int) -> dict[str, Any]:
     """
     with Session(engine) as session:
         return session.get_one(AgentMessageModel, message_id).router_metadata or {}
+
+
+async def test_the_sandbox_start_is_on_the_user_row_while_it_runs_and_after_it_fails(wrapper_engine: Engine) -> None:
+    """A reload reads the steps of a turn that has no reply yet, and of one that never gets a reply."""
+
+    def event(state: str, **details: str) -> dict[str, Any]:
+        """Build the event of one start step.
+
+        Args:
+            state: The step's state.
+            **details: More of the step.
+
+        Returns:
+            The event.
+        """
+        return {"event": "start_steps", "data": {"steps": [{"id": "setup", "state": state, **details}]}}
+
+    active, failed = event("active"), event("failed", problem="no such package")
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Start the sandbox, and fail.
+
+        Yields:
+            The events.
+        """
+        yield active
+        yield failed
+        yield {"event": "error", "data": {"error": "setup failed"}}
+
+    wrapped, user_id = await _helper_turn(wrapper_engine, turn())
+    seen = []
+    async for item in wrapped:
+        if item["event"] == "start_steps":
+            seen.append(item)
+            assert _user_meta(wrapper_engine, user_id)["start_steps"] == item["data"]["steps"]
+
+    assert seen == [active, failed]
+    assert _user_meta(wrapper_engine, user_id)["start_steps"] == failed["data"]["steps"]
+    assert _assistant_rows(wrapper_engine) == []
 
 
 def _helper_start(call_id: str) -> dict[str, Any]:
@@ -1570,6 +1634,63 @@ async def test_persist_on_early_close_after_successful_submit(wrapper_engine: En
     assert rows[0].tool_calls[0]["status"] == "done"
 
 
+def _todo_update(statuses: list[str], status: str = "active") -> dict[str, Any]:
+    """Build a to-do list event.
+
+    Args:
+        statuses: The status of each step.
+        status: The status of the list.
+
+    Returns:
+        The ``todo_update`` event.
+    """
+    steps = [{"step": f"s{n}", "status": step} for n, step in enumerate(statuses)]
+    return {"event": "todo_update", "data": {"explanation": "I fix it.", "steps": steps, "status": status}}
+
+
+@pytest.mark.parametrize(
+    ("updates", "cut", "stored"),
+    [
+        ([_todo_update(["completed", "in_progress"])], False, ["completed", "completed"]),
+        ([_todo_update(["in_progress", "pending"])], False, ["in_progress", "pending"]),
+        ([_todo_update(["completed", "in_progress"])], True, ["completed", "in_progress"]),
+        ([_todo_update(["in_progress"]), _todo_update(["in_progress"], "superseded")], False, []),
+        ([_todo_update(["in_progress"]), _todo_update(["in_progress"], "superseded")], True, []),
+    ],
+)
+async def test_the_stored_reply_keeps_its_to_do_list_as_the_turn_ended(
+    wrapper_engine: Engine, updates: list[dict[str, Any]], cut: bool, stored: list[str]
+) -> None:
+    """A normal end closes a lone last step, a cut keeps it open with a mark, and a removed list is empty.
+
+    Args:
+        wrapper_engine: SQLite engine with a seeded conversation.
+        updates: The turn's list events.
+        cut: Whether the stream closes before ``done``.
+        stored: The status of each stored step.
+    """
+
+    async def source() -> AsyncIterator[dict[str, Any]]:
+        """Yield a reply with a list and its end.
+
+        Yields:
+            The list events, the reply text and ``done``.
+        """
+        for update in updates:
+            yield update
+        yield {"event": "message_patch", "data": {"chunk": "ok"}}
+        yield {"event": "done", "data": {"assistant_message": "ok"}}
+
+    if cut:
+        await _drive_then_close(source(), wrapper_engine, until="message_patch")
+    else:
+        await _drain(source(), wrapper_engine)
+
+    todos = (_assistant_rows(wrapper_engine)[0].router_metadata or {})["todos"]
+    assert [step["status"] for step in todos["steps"]] == stored
+    assert todos.get("cut_short", False) == cut
+
+
 @pytest.mark.parametrize(("wake", "rows"), [(True, 0), (False, 1)])
 async def test_a_wake_turn_with_no_output_stores_no_reply(wrapper_engine: Engine, wake: bool, rows: int) -> None:
     """A wake turn that streamed nothing leaves no empty reply in the chat.
@@ -1954,7 +2075,7 @@ async def test_cli_notices_are_saved_in_order_with_their_arrival_time(wrapper_en
     with Session(wrapper_engine) as session:
         conversation = session.get(AgentConversationModel, _CONV_ID)
         assert conversation is not None
-        detail = conversation_detail(session, conversation)
+        detail = conversation_detail(session, conversation, reader=None)
     assert detail.messages[-1].notices == notices
 
 
@@ -2003,7 +2124,7 @@ async def test_a_cli_call_keeps_its_card_fields_and_a_plan_turn_its_proposal(wra
     with Session(wrapper_engine) as session:
         conversation = session.get(AgentConversationModel, _CONV_ID)
         assert conversation is not None
-        assert conversation_detail(session, conversation).messages[-1].proposed_plan is True
+        assert conversation_detail(session, conversation, reader=None).messages[-1].proposed_plan is True
 
 
 async def test_a_script_of_code_mode_keeps_its_card_for_a_reload(wrapper_engine: Engine) -> None:
@@ -2179,7 +2300,7 @@ async def test_a_cli_turn_keeps_its_commentary_todo_list_and_compaction_for_a_re
     with Session(wrapper_engine) as session:
         conversation = session.get(AgentConversationModel, _CONV_ID)
         assert conversation is not None
-        message = conversation_detail(session, conversation).messages[-1]
+        message = conversation_detail(session, conversation, reader=None).messages[-1]
     assert (message.commentary, message.todos) == (meta["commentary"], meta["todos"])
 
 
@@ -2216,7 +2337,7 @@ async def test_a_cli_turn_saves_its_commentary_cut_at_the_tool_calls(wrapper_eng
     with Session(wrapper_engine) as session:
         conversation = session.get(AgentConversationModel, _CONV_ID)
         assert conversation is not None
-        assert conversation_detail(session, conversation).messages[-1].narration == meta["narration"]
+        assert conversation_detail(session, conversation, reader=None).messages[-1].narration == meta["narration"]
 
 
 async def test_a_stopped_turn_saves_only_its_reply_text(wrapper_engine: Engine) -> None:
@@ -4274,17 +4395,18 @@ async def test_a_chat_deleted_during_the_turns_setup_runs_no_agent(
     chat = running_chat
     command_tools = agent_mod.chat_command_tools
 
-    def delete_then_tools(*args: Any) -> Any:
+    def delete_then_tools(*args: Any, **options: Any) -> Any:
         """Delete the chat, then make the turn's command tools.
 
         Args:
             *args: The tools' arguments.
+            **options: The tools' options.
 
         Returns:
             The runner and its tools.
         """
         chat.delete_now()
-        return command_tools(*args)
+        return command_tools(*args, **options)
 
     monkeypatch.setattr(agent_mod, "chat_command_tools", delete_then_tools)
     await _finished(asyncio.create_task(chat.send("slow")))

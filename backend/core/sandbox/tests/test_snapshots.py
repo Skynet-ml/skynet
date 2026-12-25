@@ -419,7 +419,7 @@ async def test_setup_box_becomes_a_snapshot_with_the_run_expiry() -> None:
             The snapshot handle.
         """
         expirations.append(expiration)
-        return SimpleNamespace(id="snap-1", status="created", expires_at=1_000)
+        return SimpleNamespace(id="snap-1", status="created", expires_at=1_000, size_bytes=2_048)
 
     session.snapshot = snapshot
     built = await env.snapshot(run_deadline=DEADLINE, now=NOW)
@@ -461,7 +461,7 @@ async def _snapshotted_env_whose_settle_raises(log: list[str], error: Exception)
         Returns:
             The snapshot handle.
         """
-        return SimpleNamespace(id="snap-1", status="created", expires_at=1_000)
+        return SimpleNamespace(id="snap-1", status="created", expires_at=1_000, size_bytes=2_048)
 
     def settle() -> None:
         """Raise the settle error.
@@ -497,7 +497,7 @@ async def test_snapshotted_box_with_an_unstopped_receipt_closes_quietly(caplog: 
 
 async def test_snapshotted_box_still_raises_a_usage_anomaly(caplog: pytest.LogCaptureFixture) -> None:
     """Check that a pending usage anomaly of a snapshot builder, not a late receipt, still warns and raises."""
-    anomaly = UsagePendingError("Cloud sandbox transfer exceeded the admitted network allowance.")
+    anomaly = UsagePendingError("The cloud sandbox returned inconsistent session timestamps.")
     env = await _snapshotted_env_whose_settle_raises([], anomaly)
     with pytest.raises(UsagePendingError) as raised:
         await env.stop()
@@ -712,7 +712,7 @@ async def test_failed_bind_deletes_the_snapshot_and_keeps_an_unreadable_builder(
         Returns:
             The snapshot handle.
         """
-        return SimpleNamespace(id="snap-9", status="created", expires_at=1_000)
+        return SimpleNamespace(id="snap-9", status="created", expires_at=1_000, size_bytes=2_048)
 
     client.boxes[env.name].current_session.snapshot = snapshot
     with pytest.raises(RuntimeError):
@@ -882,7 +882,7 @@ async def _orphaned_env(
         Returns:
             The snapshot handle.
         """
-        return SimpleNamespace(id="snap-9", status="created", expires_at=1_000)
+        return SimpleNamespace(id="snap-9", status="created", expires_at=1_000, size_bytes=2_048)
 
     box.current_session.snapshot = snapshot
     with pytest.raises(RuntimeError):

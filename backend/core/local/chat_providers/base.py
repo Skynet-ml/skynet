@@ -16,6 +16,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
+# The longest time that a CLI may take until its list of commands or models counts as full. Each caller that waits
+# for such a list builds its own limit on this value, or it would end the read before the list is there.
+LIST_READY_SECONDS = 30.0
+# The limit of a caller that waits for such a list. The start of the CLI and its last requests also need time.
+LIST_READ_SECONDS = 2 * LIST_READY_SECONDS
+
 
 class ChatMode(enum.StrEnum):
     """T3 Code's four runtime modes. One mode drives native CLI approvals and Skynet tool approvals."""
@@ -54,6 +60,7 @@ InteractionMode = Literal["default", "plan"]
 PROVIDER_CAPABILITIES = frozenset(
     {
         "attachments",
+        "auto_review",
         "background_work",
         "effort",
         "fast_mode",
@@ -65,6 +72,7 @@ PROVIDER_CAPABILITIES = frozenset(
         "rollback",
         "steer",
         "stop_subagent",
+        "todo_list",
         "tool_search",
         "user_input",
     }
@@ -135,6 +143,22 @@ class TurnOptions:
     fast_mode: bool = False
 
 
+def turn_mode(mode: ChatMode, interaction_mode: InteractionMode) -> ChatMode:
+    """Return the runtime mode that a turn runs with.
+
+    A plan turn has Supervised permissions, the strictest ones, whatever the chat's own mode is: each command and
+    each edit then needs the user's approval. The chat's stored mode does not change, so its next turn has it again.
+
+    Args:
+        mode: The chat's mode.
+        interaction_mode: ``plan`` for a turn that asks for a plan only.
+
+    Returns:
+        The mode.
+    """
+    return ChatMode.SUPERVISED if interaction_mode == "plan" else mode
+
+
 @dataclass(frozen=True)
 class SessionConfig:
     """What a provider needs to open a chat session.
@@ -142,7 +166,7 @@ class SessionConfig:
     Attributes:
         model: The provider-local model id (the part after ``<provider>/``).
         cwd: The chat's folder: the picked folder, else the per-chat scratch folder.
-        mode: The T3 runtime mode.
+        mode: The T3 runtime mode. A ``plan`` turn always has the one of :func:`turn_mode`.
         mcp: Skynet's MCP server, added to the CLI's own MCP servers.
         system_prompt: Skynet's instructions, appended to the CLI's own prompt where the CLI allows it.
         command_note: What the main model must know beside a slash command, also part of ``system_prompt``. It
@@ -196,6 +220,10 @@ class SessionConfig:
     on_wake: Callable[[], asyncio.Task[None] | None] | None = field(default=None, compare=False)
     on_background_end: Callable[[list[BackgroundEnded | Notice]], None] | None = field(default=None, compare=False)
 
+    def __post_init__(self) -> None:
+        """Set the mode of :func:`turn_mode`. Every CLI turn has this config, so no provider can plan with more."""
+        object.__setattr__(self, "mode", turn_mode(self.mode, self.interaction_mode))
+
 
 @dataclass(frozen=True)
 class TextDelta:
@@ -224,6 +252,21 @@ class ReasoningDelta:
     replaces: str = ""
     parent_call_id: str | None = None
     type: Literal["reasoning_delta"] = "reasoning_delta"
+
+
+def unsent_text(text: str, sent: str) -> str:
+    """Return the part of a full text that its deltas did not send.
+
+    Args:
+        text: The full text.
+        sent: The deltas so far, joined.
+
+    Returns:
+        The rest of the text, or an empty string when the text does not start with ``sent``.
+    """
+    # A delta can end inside an emoji, and only the UTF-16 forms of the two texts then have the same start.
+    whole, start = (part.encode("utf-16-le", "surrogatepass") for part in (text, sent))
+    return whole[len(start) :].decode("utf-16-le", "surrogatepass") if whole.startswith(start) else ""
 
 
 def mcp_name(name: str) -> tuple[str, str]:
@@ -365,8 +408,7 @@ class PlanStep:
 class PlanUpdated:
     """The CLI's to-do list changed (Claude ``TodoWrite``, Codex ``turn/plan/updated``). Carries the whole list.
 
-    ``superseded`` is T3's plan status for a plan the CLI removed: the UI keeps
-    the last steps but shows the plan as no longer current.
+    ``superseded`` is T3's plan status for a plan the CLI removed: the UI hides it.
     """
 
     steps: tuple[PlanStep, ...]
@@ -442,6 +484,35 @@ COMMAND_NOTE_REFUSED = Notice(
 )
 
 
+# For a CLI that gave no command list, so Skynet cannot tell a command from plain text.
+COMMAND_LIST_MISSING = Notice(
+    "warning",
+    "This agent gave no command list, so it got your text as you typed it. It can read the text as a plain message.",
+)
+
+
+# For a command that opened a new session of the CLI: a command must be the whole message, so the chat's
+# earlier messages could not go with it.
+COMMAND_WITHOUT_HISTORY = Notice(
+    "info",
+    "The command ran in a new session, without the earlier messages of this chat. "
+    "The agent gets them with your next message.",
+)
+
+
+@dataclass(frozen=True)
+class CommandsListed:
+    """The CLI reported its slash commands: the whole list, in place of an earlier one.
+
+    ``rows`` are ``{name, description, hint, aliases}`` as the CLI wrote them, so they are untrusted text.
+    ``full`` is false when the CLI still loads some of its commands.
+    """
+
+    rows: tuple[dict[str, Any], ...]
+    full: bool = True
+    type: Literal["commands_listed"] = "commands_listed"
+
+
 @dataclass(frozen=True)
 class UsageLimitReached:
     """The account's plan limit blocks the turn. ``resets_at`` is in epoch seconds, when the CLI gives it."""
@@ -515,6 +586,8 @@ class TurnCompleted:
     the session has more prompts than the caller sent.
     ``signed_out`` marks an error for which the CLI's own typed code says that
     nobody is signed in. It is never read from the error text.
+    ``unknown_command`` is the typed name of a slash command that the CLI does not have. The
+    provider ended the turn before the text could go to the model as a plain message.
     """
 
     resume_id: str | None
@@ -523,6 +596,7 @@ class TurnCompleted:
     resume_failed: bool = False
     joined: bool = False
     signed_out: bool = False
+    unknown_command: str = ""
     type: Literal["turn_completed"] = "turn_completed"
 
 
@@ -547,6 +621,7 @@ ProviderEvent = (
     | SessionTitled
     | ToolsListed
     | GoalUpdated
+    | CommandsListed
     | TurnCompleted
 )
 

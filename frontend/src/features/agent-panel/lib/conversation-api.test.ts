@@ -33,6 +33,8 @@ registerHooks({
 
 const { deleteConversation, getSharedChat, toSummary } = await import("./conversation-api.ts");
 
+const { isGuestChat, watchGuestChats } = await import("./guest-chats.ts");
+
 const { BACKGROUND_WAKE } = await import("./screen-agent.ts");
 
 const ROW = {
@@ -62,6 +64,28 @@ test("toSummary reads a GitHub repository and a local folder as the chat's works
       .workspace,
     { provider: "local", repository: null, path: "/Users/me/ranker", branch: null },
   );
+});
+
+test("toSummary reads the repositories that the user added, only next to a GitHub repository (SKY-1409)", () => {
+  const extra_repositories = [
+    { repository: "acme/site", repo_branch: "dev" },
+    { repository: "Acme/Ranker", repo_branch: null },
+    { repository: " " },
+    null,
+  ];
+  const github = { repo_provider: "github", repository: "acme/ranker", repo_path: null };
+  assert.deepEqual(toSummary({ ...ROW, workspace: github, extra_repositories }).workspace?.extras, [
+    { repository: "acme/site", branch: "dev" },
+  ]);
+  const local = { repo_provider: "local", repository: null, repo_path: "/Users/me/ranker" };
+  assert.equal(toSummary({ ...ROW, workspace: local, extra_repositories }).workspace?.extras, undefined);
+  assert.equal(toSummary({ ...ROW, workspace: null, extra_repositories }).workspace, null);
+});
+
+test("toSummary reads the mark of a sandbox start, and an older server's row has none", () => {
+  assert.equal(toSummary({ ...ROW, start_mark: "7:ab" }).startMark, "7:ab");
+  assert.equal(toSummary({ ...ROW, start_mark: null }).startMark, null);
+  assert.equal(toSummary(ROW).startMark, null);
 });
 
 test("toSummary reads a missing, null or malformed workspace as no workspace", () => {
@@ -300,4 +324,68 @@ test("a loaded or shared chat notes its tool names under its own id only", async
   // An old chat's stored calls stay in its messages, where the panel reads their tools.
   assert.equal(detail?.messages[0]?.toolCalls?.[0]?.tool, "old_tools-a");
   assert.equal(shared?.conversation.messages[0]?.toolCalls?.[0]?.tool, "old_tools-b");
+});
+
+test("the saved start of a sandbox shows on the turn's reply, also when the turn has none", async () => {
+  const realFetch = globalThis.fetch;
+  const steps = [
+    { id: "repository", state: "done" },
+    { id: "setup", state: "failed", problem: "no such package" },
+  ];
+  const user = (content: string, start_steps: unknown = null) => ({
+    role: "user",
+    content,
+    start_steps,
+  });
+  const reply = { role: "assistant", content: "done" };
+  const shown = async (messages: unknown[]) => {
+    globalThis.fetch = async () => Response.json({ ...ROW, messages });
+    const { detail } = await loadConversation("c-steps");
+    return detail?.messages.map((m) => [m.role, m.content, m.startSteps]);
+  };
+  try {
+    assert.deepEqual(await shown([user("a", steps), reply]), [
+      ["user", "a", undefined],
+      ["assistant", "done", steps],
+    ]);
+    assert.deepEqual(await shown([user("a", steps)]), [
+      ["user", "a", undefined],
+      ["assistant", "", steps],
+    ]);
+    assert.deepEqual(await shown([user("a", steps), user("b"), reply]), [
+      ["user", "a", undefined],
+      ["assistant", "", steps],
+      ["user", "b", undefined],
+      ["assistant", "done", undefined],
+    ]);
+    for (const none of [null, [], "bad"]) {
+      assert.deepEqual(await shown([user("a", none)]), [["user", "a", undefined]]);
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a load tells a guest's chat from the reader's own", async () => {
+  const realFetch = globalThis.fetch;
+  let told = 0;
+  const stop = watchGuestChats(() => (told += 1));
+  const load = async (id: string, more: Record<string, unknown>) => {
+    globalThis.fetch = async () => Response.json({ ...ROW, messages: [], ...more });
+    await loadConversation(id);
+    return isGuestChat(id);
+  };
+  try {
+    assert.equal(isGuestChat("c-shared"), false);
+    assert.equal(await load("c-shared", { owned: false }), true);
+    assert.equal(told, 1);
+    assert.equal(await load("c-own", { owned: true }), false);
+    // An older server does not send the field.
+    assert.equal(await load("c-old", {}), false);
+    assert.equal(isGuestChat("c-shared"), true);
+    assert.equal(isGuestChat(null), false);
+  } finally {
+    stop();
+    globalThis.fetch = realFetch;
+  }
 });

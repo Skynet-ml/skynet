@@ -11,6 +11,7 @@ import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 
+import { visibleText } from "../lib/exact-value";
 import type { PendingApprovalPayload } from "../lib/types";
 
 interface SecretRequestCardProps {
@@ -44,7 +45,8 @@ export function SecretRequestCard({ payload, onResolve, className }: SecretReque
     // A card shown again after a failed confirm finds the value it saved.
     listSavedSecrets()
       .then((res) => {
-        const saved = res.secrets.find((secret) => secret.name === name);
+        // A network secret's value reaches no command, so it cannot answer this request.
+        const saved = res.secrets.find((secret) => secret.name === name && !secret.header);
         if (live && saved) setStoredHosts(saved.allowed_hosts ?? []);
       })
       .catch(() => {});
@@ -99,16 +101,16 @@ export function SecretRequestCard({ payload, onResolve, className }: SecretReque
           <div className="text-[0.875rem] font-semibold leading-tight text-foreground">
             {msg("agent.tool.request_secret.title")}
           </div>
-          <div className="text-[0.75rem] mt-1 leading-snug text-muted-foreground">{purpose}</div>
+          <div className="text-[0.75rem] mt-1 leading-snug text-muted-foreground">{visibleText(purpose)}</div>
         </div>
       </div>
 
       <div className="flex flex-col gap-2 px-4 py-3">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.75rem] text-muted-foreground">
           <code dir="ltr" className="rounded bg-muted px-1.5 py-0.5 font-mono text-foreground">
-            {name}
+            {visibleText(name)}
           </code>
-          <span>{host ? formatMsg("agent.secret_card.host", { host }) : msg("agent.secret_card.no_host")}</span>
+          <span>{host ? formatMsg("agent.secret_card.host", { host: visibleText(host) }) : msg("agent.secret_card.no_host")}</span>
         </div>
         {alreadySaved && <p className="text-[0.75rem] text-muted-foreground">{msg("agent.secret_card.already_saved")}</p>}
         <Input

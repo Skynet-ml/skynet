@@ -15,20 +15,34 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from ..api.errors import DomainError
 from ..brand import APP_NAME
 from ..storage.effect_store import StepEffects
 from .github import API_URL, PROVIDER, _headers
-from .github_repo import RepoFetchError, _git, git_auth_env, git_host
+from .github_repo import (
+    GITHUB_HOST,
+    RepoFetchError,
+    RepoGitError,
+    RepoShallowPushError,
+    _git,
+    failure_text,
+    fetch_trees,
+    git_auth_env,
+    git_host,
+    limited_git,
+    rate_limit_message,
+)
 from .repo_drafts import DraftFileError, write_to_checkout
 from .transport import get_json, request
 
@@ -39,6 +53,11 @@ CANDIDATE_PREFIX = "skynet/candidate-"
 BEST_BRANCH = "skynet/best"
 # Stricter than git's ref rules, so an id never needs escaping in a refspec.
 _REF_SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
+# Git names the HTTP status of a failed request; a failed connection has these words and no status.
+_GIT_HTTP_STATUS = re.compile(r"^(?:fatal|error): .*The requested URL returned error: (\d{3})", re.MULTILINE)
+_GIT_NO_ANSWER = re.compile(r"^(?:fatal: unable to access |error: RPC failed; curl )", re.MULTILINE)
+# Git goes on after a failed negotiation, so the words before this line never name the push's own failure.
+_GIT_PUSH_GOES_ON = re.compile(r"^warning: push negotiation failed; proceeding anyway with push$", re.MULTILINE)
 
 
 class RepoPublishError(RuntimeError):
@@ -47,6 +66,14 @@ class RepoPublishError(RuntimeError):
 
 class BranchConflictError(RepoPublishError):
     """The branch already holds other content, so a push would replace it."""
+
+
+class RefusedPathError(RepoPublishError):
+    """The push would change a file of the branch that the caller does not allow."""
+
+
+class BaseGoneError(RepoPublishError):
+    """No branch or other ref of the repository holds the commit that the patch was made against."""
 
 
 @dataclass(frozen=True)
@@ -94,7 +121,7 @@ def hardening_line(summary: HardeningSummary) -> str:
     return f"Metric survived {summary.attacks} {attacks}, {summary.exploits_fixed} {exploits} fixed"
 
 
-def _base_branch(token: str, repository: str, branch: str | None) -> str:
+def target_branch(token: str, repository: str, branch: str | None) -> str:
     """Return the branch the pull request targets.
 
     Args:
@@ -109,6 +136,64 @@ def _base_branch(token: str, repository: str, branch: str | None) -> str:
         return branch
     repo = get_json(f"{API_URL}/repos/{repository}", provider=PROVIDER, headers=_headers(token))
     return str(repo["default_branch"])
+
+
+def history_holds(token: str, repository: str, tip: str, commit: str) -> bool | None:
+    """Ask GitHub whether ``commit`` is ``tip`` or one of the commits before it.
+
+    Args:
+        token: GitHub token.
+        repository: ``owner/name``.
+        tip: The newest commit of a branch.
+        commit: The commit to look for.
+
+    Returns:
+        The answer, or None for a 404: GitHub gives it for two commits with no
+        common history, and also for a commit that it cannot find.
+
+    Raises:
+        RepoPublishError: When GitHub gives no answer.
+    """
+    # In this order the usual answer is short: a commit that the tip holds adds no commits and no files.
+    url = f"{API_URL}/repos/{repository}/compare/{tip}...{commit}"
+    try:
+        answer = get_json(url, provider=PROVIDER, headers=_headers(token))
+    except DomainError as error:
+        if error.code == "connectors.not_found":
+            return None
+        raise RepoPublishError("GitHub did not compare the commits.") from error
+    status = answer.get("status") if isinstance(answer, dict) else None
+    if status not in ("identical", "behind", "ahead", "diverged"):
+        raise RepoPublishError("GitHub did not compare the commits.")
+    return status in ("identical", "behind")
+
+
+def merge_base(token: str, repository: str, branch: str, commit: str) -> str:
+    """Ask GitHub for the newest commit that a branch and a commit share.
+
+    Args:
+        token: GitHub token.
+        repository: ``owner/name``.
+        branch: The branch.
+        commit: The commit.
+
+    Returns:
+        The shared commit.
+
+    Raises:
+        RepoPublishError: When there is none, or GitHub gives no answer.
+    """
+    pair = f"{quote(branch, safe='')}...{commit}"
+    try:
+        answer = get_json(f"{API_URL}/repos/{repository}/compare/{pair}", provider=PROVIDER, headers=_headers(token))
+    except DomainError as error:
+        refusal = f"GitHub could not compare {repository} with the branch '{branch}'."
+        raise RepoPublishError(failure_text(error, refusal, f"compare {repository}")) from error
+    shared = answer.get("merge_base_commit") if isinstance(answer, dict) else None
+    sha = shared.get("sha") if isinstance(shared, dict) else None
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise RepoPublishError("GitHub did not compare the commits.")
+    return sha
 
 
 def push_version(
@@ -205,6 +290,126 @@ def push_version(
         raise RepoPublishError(f"Could not push the branch: {error}") from error
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _push_failure(error: RepoFetchError) -> str:
+    """Explain a failed push of a chat's edits, and name a refusal only when GitHub's answer is one.
+
+    Args:
+        error: The failure of a git command.
+
+    Returns:
+        The message for the user; git's own words when they name neither a rate limit nor an outage.
+    """
+    detail = error.detail if isinstance(error, RepoGitError) else ""
+    detail = _GIT_PUSH_GOES_ON.split(detail)[-1]
+    status = int((_GIT_HTTP_STATUS.findall(detail) or ["0"])[-1])
+    # Without the status, these words can come from a path or a rule of the repository.
+    if status == 429 or (status == 403 and "secondary rate limit" in detail.lower()):
+        return rate_limit_message("GitHub")
+    if status >= 500 or (not status and _GIT_NO_ANSWER.search(detail)):
+        return "GitHub did not answer, so Skynet could not push the branch. Try again later."
+    return f"Could not push the branch: {error}"
+
+
+def push_edits(
+    repository: str,
+    commit: str,
+    patch: str,
+    branch: str,
+    message: str,
+    token: str | None,
+    *,
+    onto: str | None = None,
+    refuses: Callable[[str], bool] | None = None,
+    remote: str | None = None,
+) -> str:
+    """Commit a chat's patch on top of ``commit`` and push it to GitHub as a new branch, within fixed limits.
+
+    Unlike :func:`push_version`, this writes no file of the repository to the disk:
+    a small repository can hold any number of large files. Git reads only the folders
+    and the files that the patch changes, and sends only the new contents, also when
+    the base branch moved on. When the branch already holds the same content, nothing
+    is pushed.
+
+    Args:
+        repository: ``owner/name``.
+        commit: The commit that the patch was made against.
+        patch: ``git diff --binary`` output.
+        branch: The new branch's name.
+        message: The commit message.
+        token: GitHub token; ``None`` for a local remote.
+        onto: The commit that ``branch`` holds now. The branch then gets one more commit on top of it, with
+            ``commit`` plus ``patch`` as its content. ``None`` makes a new branch.
+        refuses: Tells whether a push onto ``onto`` may not add, change or delete the file at a path.
+        remote: Push URL override, used by tests with a local repository.
+
+    Returns:
+        The commit id on the branch.
+
+    Raises:
+        BranchConflictError: When the branch already holds other content, or no longer points to ``onto``.
+        RefusedPathError: When ``refuses`` names a file that differs between the branch and the new content.
+        BaseGoneError: When no ref of the repository holds ``commit`` now.
+        RepoPublishError: When the fetch, the patch or the push fails.
+    """
+    environment = {**os.environ, **git_auth_env(token)}
+    ref = f"refs/heads/{branch}"
+    with tempfile.TemporaryDirectory(prefix="app-edits-") as folder:
+        root = Path(folder)
+
+        def git(*arguments: str, stdin: bytes = b"", accept: tuple[int, ...] = (0,)) -> str:
+            """Run git in the temporary repository.
+
+            Args:
+                *arguments: Arguments after ``git``.
+                stdin: Standard input.
+                accept: The exit codes that are not failures.
+
+            Returns:
+                Its output.
+            """
+            return limited_git(list(arguments), root, environment, stdin=stdin, accept=accept).decode().strip()
+
+        try:
+            fetch_trees(root, remote or f"{GITHUB_HOST}/{repository}.git", commit, environment)
+            base = git("rev-parse", "FETCH_HEAD^{commit}")
+            git("read-tree", base)
+            # Without this, git makes one request for each changed file while it applies the patch.
+            if old := set(re.findall(r"^index ([0-9a-f]{40,64})\.\.", patch, re.MULTILINE)) - {"0" * len(base)}:
+                fetch = ("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--filter=blob:none")
+                git(*fetch, "--stdin", "origin", stdin="\n".join(sorted(old)).encode())
+            # Git exits with 1 when the patch does not apply, and then it changes nothing.
+            git("apply", "--cached", "--binary", "--whitespace=nowarn", "-", stdin=patch.encode(), accept=(0, 1))
+            # The contents of the other files are not here.
+            tree = git("write-tree", "--missing-ok")
+            if tree == git("rev-parse", f"{base}^{{tree}}"):
+                raise RepoPublishError("The change does not apply to the commit it started from.")
+            existing = dict(line.split("\t")[::-1] for line in git("ls-remote", "origin", ref).splitlines()).get(ref)
+            if onto is not None and existing != onto:
+                raise BranchConflictError(f"The branch '{branch}' changed on GitHub or is gone.")
+            if existing is not None:
+                git("fetch", "--quiet", "--depth", "1", "--filter=blob:none", "origin", ref)
+                if git("rev-parse", "FETCH_HEAD^{tree}") == tree:
+                    return existing
+                if onto is None:
+                    raise BranchConflictError(f"The branch '{branch}' already holds other content.")
+                if refuses is not None:
+                    # A rename shows as both of its paths.
+                    names = ("diff-tree", "-r", "-z", "--no-renames", "--name-only", "FETCH_HEAD^{tree}", tree)
+                    if refused := [path for path in git(*names).split("\0") if path and refuses(path)]:
+                        raise RefusedPathError(f"The push would change '{refused[0]}'.")
+            head = git(*COMMIT_AUTHOR, "commit-tree", tree, "-p", onto or base, "-m", message)
+            # A push knows only the branch tips of GitHub. When the base moved on, it would download each file of
+            # the repository and send it again, so git first asks whether GitHub has the base commit.
+            # The lease makes git refuse the push when someone else pushed to the branch since the check above.
+            lease = [f"--force-with-lease={ref}:{onto}"] if onto else []
+            git("-c", "push.negotiate=true", "push", "--quiet", *lease, "origin", f"{head}:{ref}")
+            return head
+        except RepoShallowPushError as error:
+            raise BaseGoneError("No branch on GitHub holds the commit that the edits started from.") from error
+        except RepoFetchError as error:
+            raise RepoPublishError(_push_failure(error)) from error
 
 
 def _effect_name(function: str, *arguments: str) -> str:
@@ -447,6 +652,35 @@ def _apply(workdir: Path, patch: str, version_id: str) -> None:
         raise RepoPublishError(f"Version {version_id} does not apply to the commit the run started from.")
 
 
+def find_open_pull_request(
+    token: str, repository: str, *, head: str, base_branch: str | None
+) -> PublishedChange | None:
+    """Look up the open pull request of a branch.
+
+    Args:
+        token: GitHub token with ``repo`` scope.
+        repository: ``owner/name``.
+        head: The pushed branch.
+        base_branch: Branch it merges into; ``None`` accepts every one.
+
+    Returns:
+        The pull request, or ``None`` when no open one exists.
+
+    Raises:
+        RepoPublishError: When GitHub refuses or does not answer the request.
+    """
+    params = {"head": f"{repository.split('/', 1)[0]}:{head}", "state": "open"}
+    if base_branch:
+        params["base"] = base_branch
+    url = f"{API_URL}/repos/{repository}/pulls"
+    try:
+        open_ones = get_json(url, provider=PROVIDER, headers=_headers(token), params=params)
+    except DomainError as error:
+        action = "list the open pull requests"
+        raise RepoPublishError(failure_text(error, f"GitHub refused to {action}.", action)) from error
+    return _published(head, open_ones[0]) if open_ones else None
+
+
 def open_pull_request(
     token: str,
     repository: str,
@@ -477,7 +711,7 @@ def open_pull_request(
         The opened or found pull request.
 
     Raises:
-        RepoPublishError: When GitHub refuses the request.
+        RepoPublishError: When GitHub refuses or does not answer the request.
     """
     if effects is not None:
         found = effects.once(
@@ -495,30 +729,24 @@ def open_pull_request(
             ),
         )
         return PublishedChange(**found)
-    url = f"{API_URL}/repos/{repository}/pulls"
-    owner = repository.split("/", 1)[0]
-    params = {"head": f"{owner}:{head}", "state": "open"}
-    if base_branch:
-        params["base"] = base_branch
-    try:
-        open_ones = get_json(url, provider=PROVIDER, headers=_headers(token), params=params)
-    except DomainError as error:
-        raise RepoPublishError("GitHub refused to list the open pull requests.") from error
-    if open_ones:
-        return _published(head, open_ones[0])
+    if (found := find_open_pull_request(token, repository, head=head, base_branch=base_branch)) is not None:
+        return found
     if hardening is not None:
         body = f"{body}\n\n{hardening_line(hardening)}" if body else hardening_line(hardening)
+    action = "open the pull request"
+    refusal = f"GitHub refused to {action}."
     try:
-        fields = {"title": title, "head": head, "base": _base_branch(token, repository, base_branch), "body": body}
+        url = f"{API_URL}/repos/{repository}/pulls"
+        fields = {"title": title, "head": head, "base": target_branch(token, repository, base_branch), "body": body}
         response = request("POST", url, provider=PROVIDER, headers=_headers(token), json={**fields, "draft": True})
     except DomainError as error:
         # Private repositories on free plans refuse drafts with a 422.
         if error.params.get("status_code") != 422:
-            raise RepoPublishError("GitHub refused to open the pull request.") from error
+            raise RepoPublishError(failure_text(error, refusal, action)) from error
         try:
             response = request("POST", url, provider=PROVIDER, headers=_headers(token), json=fields)
         except DomainError as retry_error:
-            raise RepoPublishError("GitHub refused to open the pull request.") from retry_error
+            raise RepoPublishError(failure_text(retry_error, refusal, action)) from retry_error
     return _published(head, response.json())
 
 

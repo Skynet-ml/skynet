@@ -51,7 +51,7 @@ import hashlib
 import json
 import secrets
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
@@ -65,9 +65,13 @@ from ..notifications.preferences import settings_from_row
 from ..sandbox.image_build import codebuild_client, stop_unfinished_builds
 from ..sandbox.image_registry import ImageRegistry, image_owner, image_registry
 from ..sandbox.vcr_copy import delete_copies
+from ..service_gateway.agents.chat_environment import stored_config
+from ..service_gateway.agents.web_skills import exported_files
 from ..storage import tree_purge
 from ..storage.artifacts import delete_artifact_rows
 from ..storage.models import (
+    AccountSkillDeletionModel,
+    AccountSkillModel,
     AgentCodeCallModel,
     AgentCodeStateModel,
     AgentConversationModel,
@@ -90,7 +94,9 @@ from ..storage.models import (
     BillingCustomerModel,
     BillingOpenRouterKeyModel,
     BillingProviderKeyModel,
+    ChatEnvironmentModel,
     ChatMediaModel,
+    ChatPullRequestModel,
     ChatShareGrantModel,
     ChatShareLinkModel,
     ContinuousCycleModel,
@@ -108,6 +114,7 @@ from ..storage.models import (
     JobEmbeddingModel,
     JobModel,
     McpAuthCodeModel,
+    McpCallApprovalModel,
     McpGrantModel,
     McpTokenModel,
     ModelPrivacyPreferenceModel,
@@ -254,6 +261,19 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
     mod_rows = session.scalars(
         select(UserModModel).where(UserModModel.username == username).order_by(UserModModel.name)
     )
+    environment_rows = session.scalars(
+        select(ChatEnvironmentModel)
+        .where(ChatEnvironmentModel.username == username)
+        .order_by(ChatEnvironmentModel.created_at)
+    )
+    skill_rows = session.scalars(
+        select(AccountSkillModel).where(AccountSkillModel.username == username).order_by(AccountSkillModel.name_key)
+    )
+    skill_deletion_rows = session.scalars(
+        select(AccountSkillDeletionModel)
+        .where(AccountSkillDeletionModel.username == username)
+        .order_by(AccountSkillDeletionModel.deleted_at)
+    )
     notification_row = session.get(NotificationPreferenceModel, username)
     notification_settings = settings_from_row(notification_row)
     notification_preferences = {
@@ -314,6 +334,11 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
             .where(AgentFeedbackReportModel.conversation_id == conversation.id)
             .order_by(AgentFeedbackReportModel.created_at)
         ).all()
+        pulls = session.scalars(
+            select(ChatPullRequestModel)
+            .where(ChatPullRequestModel.conversation_id == conversation.id)
+            .order_by(ChatPullRequestModel.created_at)
+        ).all()
         conversations_out.append(
             {
                 "id": conversation.id,
@@ -337,6 +362,17 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
                         "created_at": _iso(report.created_at),
                     }
                     for report in reports
+                ],
+                "pull_requests": [
+                    {
+                        "repository": pull.repository,
+                        "number": pull.number,
+                        "url": pull.url,
+                        "branch": pull.branch,
+                        "follow_up": pull.follow_up,
+                        "created_at": _iso(pull.created_at),
+                    }
+                    for pull in pulls
                 ],
             }
         )
@@ -703,6 +739,35 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
             }
             for mod in mod_rows
         ],
+        # The variables can hold a secret, so the export says only that there are some.
+        "chat_environments": [
+            {
+                "name": row.name,
+                "setup_script": row.setup_script,
+                "has_variables": row.variables is not None,
+                "allowed_hosts": row.allowed_hosts,
+                "image": row.image,
+                "dockerfile": row.dockerfile,
+                "repository_config": asdict(stored_config(row.repository_config)),
+                "created_at": _iso(row.created_at),
+                "archived_at": _iso(row.archived_at),
+            }
+            for row in environment_rows
+        ],
+        "skills": [
+            {
+                "name": row.name,
+                "description": row.description,
+                "enabled": row.enabled,
+                "files": exported_files(row.archive),
+                "created_at": _iso(row.created_at),
+                "updated_at": _iso(row.updated_at),
+            }
+            for row in skill_rows
+        ],
+        "skill_deletions": [
+            {"skill_id": row.skill_id, "deleted_at": _iso(row.deleted_at)} for row in skill_deletion_rows
+        ],
     }
 
 
@@ -715,6 +780,13 @@ class AccountRunsActiveError(Exception):
     run counts as in progress while its worker holds a live lease, because the
     worker stops its image build only later. A CodeBuild image build that is not
     complete also counts, because its worker can be dead (SKY-896).
+    """
+
+
+class AccountImageActiveError(Exception):
+    """Refuse an account deletion while an image of one of the account's chat sandboxes is built or copied (SKY-1406).
+
+    The late image would outlive the account in a registry, with no row that names it.
     """
 
 
@@ -754,6 +826,8 @@ def delete_account(
             one of the account's runs is not in a terminal status, or a worker
             still holds a live lease on it, or CodeBuild does not report one of
             the account's image builds as complete; nothing is deleted.
+        AccountImageActiveError: An image of a chat sandbox is built, copied or
+            not stored yet; nothing is deleted.
         ImageBuildError: A CodeBuild read or stop failed; nothing is deleted.
         ImageRegistryError: The user image registry or Vercel's registry
             refused to delete the account's repository, or the registry
@@ -928,6 +1002,10 @@ def delete_account(
     # API-token create takes a share lock on it, so it either commits before
     # the token sweep below or finds no account and adds no token (SKY-150).
     session.execute(select(UserModel.email).where(UserModel.email == username).with_for_update())
+    # A chat image commits its budget, then takes a share lock on this row before the provider call. It either
+    # shows here, or it waits for the deletion and finds no account (SKY-1406).
+    if BudgetService(engine=session.get_bind()).chat_image_active(username, session=session):
+        raise AccountImageActiveError
     # A worker writes the start of a run under this lock, so no start comes after this delete.
     _run_delete(delete(ScheduleRunModel).where(ScheduleRunModel.username == username))
     # A first provider sign-in adds its identity row and writes the user row
@@ -966,6 +1044,7 @@ def delete_account(
     deleted += len(mcp_grant_ids)
     if mcp_grant_ids:
         _run_delete(delete(McpTokenModel).where(McpTokenModel.grant_id.in_(mcp_grant_ids)))
+    _run_delete(delete(McpCallApprovalModel).where(McpCallApprovalModel.username == username))
     _run_delete(delete(BillingProviderKeyModel).where(BillingProviderKeyModel.username == username))
     _run_delete(delete(BillingOpenRouterKeyModel).where(BillingOpenRouterKeyModel.username == username))
     _run_delete(delete(UserQuotaOverrideModel).where(UserQuotaOverrideModel.username == username))
@@ -984,6 +1063,17 @@ def delete_account(
     _run_delete(delete(AgentEnginePreferenceModel).where(AgentEnginePreferenceModel.username == username))
     _run_delete(delete(AppThemePreferenceModel).where(AppThemePreferenceModel.username == username))
     _run_delete(delete(UserModModel).where(UserModModel.username == username))
+    _run_delete(delete(AccountSkillModel).where(AccountSkillModel.username == username))
+    _run_delete(delete(AccountSkillDeletionModel).where(AccountSkillDeletionModel.username == username))
+    # The saved sandbox files go after the commit, with the snapshots of the chats.
+    trees.snapshots.extend(
+        copy
+        for copy in session.scalars(
+            select(ChatEnvironmentModel.saved_copy).where(ChatEnvironmentModel.username == username)
+        )
+        if copy
+    )
+    _run_delete(delete(ChatEnvironmentModel).where(ChatEnvironmentModel.username == username))
 
     tombstone = _deletion_tombstone(username)
     _run_anonymize(update(TelemetryEventModel).where(TelemetryEventModel.username == username).values(username=None))

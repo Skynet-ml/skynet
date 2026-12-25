@@ -360,6 +360,21 @@ async def test_a_code_mode_session_goes_on_in_a_new_session_with_code_mode_off(
     assert "code_mode" not in stored
 
 
+async def test_a_plan_turn_of_an_auto_chat_keeps_the_session(monkeypatch: pytest.MonkeyPatch, chat: Path) -> None:
+    """The plan turn is Supervised, but it starts no code mode: the chat's next Auto turn could not resume it.
+
+    Args:
+        monkeypatch: Makes the CLI answer.
+        chat: The chat's folder.
+    """
+    monkeypatch.setenv("FAKE_KIND", "answer")
+    for interaction_mode in ("plan", "default"):
+        turn = _turn(chat, "hello", code_mode=True, mode=ChatMode.AUTO, interaction_mode=interaction_mode)
+        await asyncio.wait_for(turn, 20)
+    assert _log(chat, "start") == [None, "new-0"]
+    assert _ran(chat) == ("new-0", False)
+
+
 async def _end_kept() -> None:
     """End the kept CLIs, as an app restart does."""
     while kept_clis.kept:
@@ -391,7 +406,7 @@ _NOW = pytest.mark.parametrize(
 @_KEPT
 @_STARTED
 @_NOW
-@pytest.mark.parametrize("message", ["hello", "/Users/me/notes.txt is my file"], ids=["text", "path"])
+@pytest.mark.parametrize("message", ["hello", "/tmp/notes.txt is my file"], ids=["text", "path"])
 async def test_a_message_leaves_only_a_session_that_started_with_code_mode(
     monkeypatch: pytest.MonkeyPatch,
     chat: Path,
@@ -428,6 +443,33 @@ async def test_a_message_leaves_only_a_session_that_started_with_code_mode(
     assert _ran(chat) == (("new-1", False) if leaves else ("new-0", started))
     reuses = kept and started == on and mode is not ChatMode.AUTO
     assert _log(chat, "start") == [None, *([None] if leaves else [] if reuses else ["new-0"])]
+
+
+@pytest.mark.parametrize(
+    ("message", "leaves"),
+    [
+        ("hello", True),
+        ("/ review", True),
+        ("/tmp/notes.txt is my file", True),
+        ("/compact", False),
+        ("/git/commit now", False),
+        ("/tmp:commit", False),
+    ],
+)
+def test_a_command_never_leaves_a_code_mode_session(message: str, leaves: bool) -> None:
+    """A nested command stays too: a new session would run it without the chat's history.
+
+    Args:
+        message: The user's message.
+        leaves: Whether the message goes to a new session.
+    """
+    start = cli_turn.SessionStart("s", code_mode=True)
+    if leaves:
+        assert cli_turn._leaves_session(start, False, message, True)
+    else:
+        with pytest.raises(ServiceError) as caught:
+            cli_turn._leaves_session(start, False, message, True)
+        assert caught.value.code == "agent.cli.command_needs_code_mode"
 
 
 @_KEPT

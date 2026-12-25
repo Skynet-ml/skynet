@@ -153,6 +153,7 @@ class _Turn:
             subagents=SubagentRouting(catalog, route=route),
             turn_context=turn_context,
             late=late,
+            command_variables=True,
         )
 
 

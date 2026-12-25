@@ -98,6 +98,7 @@ from core.local.cli_catalog import (
     parse_claude_catalog,
     parse_claude_models,
 )
+from core.local.cli_commands import CliCommand, clean
 from core.local.cli_login_folders import claude_login_token
 
 logger = logging.getLogger(__name__)
@@ -853,6 +854,8 @@ def prompt_content(prompt: str, attachments: tuple[Attachment, ...]) -> list[dic
     return [*blocks, {"type": "text", "text": text}]
 
 
+# Where an organization's managed settings live on a Mac.
+_MANAGED_SETTINGS_DIR = Path("/Library/Application Support/ClaudeCode")
 # Claude Code keeps a project folder name up to this length as it is.
 _PROJECT_NAME_MAX = 200
 
@@ -1119,21 +1122,17 @@ def claude_settings(config: SessionConfig) -> dict[str, Any]:
         config: The session config.
 
     Returns:
-        The fast mode, thinking-summary and code mode settings.
+        The fast mode, thinking-summary, plan mode and code mode settings.
     """
+    code_mode = _code_mode(config)
     return {
         # Off is explicit, because the user's own settings can turn fast mode on.
         "fastMode": config.options.fast_mode,
         "showThinkingSummaries": True,
-        **(
-            {
-                "env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"},
-                # Plan mode uses the same classifier by default, and the model can enter plan mode by itself.
-                "useAutoModeDuringPlan": False,
-            }
-            if _code_mode(config)
-            else {}
-        ),
+        **({"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}} if code_mode else {}),
+        # Plan mode lets the classifier of Auto mode approve a command by default, and the user must approve each
+        # one. In code mode, the model can also enter plan mode by itself.
+        **({"useAutoModeDuringPlan": False} if code_mode or config.interaction_mode == "plan" else {}),
     }
 
 
@@ -2016,6 +2015,7 @@ class ClaudeCodeSession:
         self._spent_before: float | None = 0.0
         self._context_window: int | None = None
         self._full_access = False
+        self._planning = False
         self._session_id: str | None = None
         self._interrupted = False
         # A steer waits for the turn's own prompt, so the CLI reads the user's messages in order.
@@ -2089,8 +2089,8 @@ class ClaudeCodeSession:
             login_generation(self._account) if config.login_generation is None else config.login_generation
         )
         self._title_message = title_input(config.title_message)
-        # In a plan turn that the user chose, the CLI's asks still go to the user.
-        self._full_access = config.mode is ChatMode.FULL_ACCESS and config.interaction_mode != "plan"
+        self._full_access = config.mode is ChatMode.FULL_ACCESS
+        self._planning = config.interaction_mode == "plan"
         self._on_wake, self._on_background_end = config.on_wake, config.on_background_end
         self._away = config.wake
         binary = await asyncio.to_thread(find_claude)
@@ -3546,12 +3546,17 @@ class ClaudeCodeSession:
         )
         suggestions = request.get("permission_suggestions")
         once = False
-        if self._code_mode and isinstance(suggestions, list):
-            # "Allow for this chat" must not put a code mode session in auto mode, see ``_code_mode``.
+        if (self._code_mode or self._planning) and isinstance(suggestions, list):
+            # "Allow for this chat" must not put a code mode session in auto mode, see ``_code_mode``. In a plan
+            # turn, no other mode may take the place of plan mode.
             kept = [
                 item
                 for item in suggestions
-                if not (isinstance(item, dict) and item.get("type") == "setMode" and item.get("mode") == "auto")
+                if not (
+                    isinstance(item, dict)
+                    and item.get("type") == "setMode"
+                    and (self._planning or item.get("mode") == "auto")
+                )
             ]
             # An empty list means that the CLI suggests nothing, and then the answer allows the whole tool.
             once = bool(suggestions) and not kept
@@ -3809,15 +3814,113 @@ def _known_models() -> list[ClaudeModel]:
     ]
 
 
+def _auto_mode_disabled(folder: Mapping[str, str]) -> bool:
+    """Tell whether a Claude Code settings file of an account turns its auto mode off (T3 ``ClaudeModeAvailability``).
+
+    Args:
+        folder: The folder variable of the added account; empty for the first account.
+
+    Returns:
+        Whether the organization's settings or the account's settings hold ``disableAutoMode``.
+    """
+    config_dir = _config_dir({**claude_env(), **folder})
+    files = [
+        _MANAGED_SETTINGS_DIR / "managed-settings.json",
+        *sorted((_MANAGED_SETTINGS_DIR / "managed-settings.d").glob("*.json")),
+        config_dir / "remote-settings.json",
+        config_dir / "settings.json",
+    ]
+    for path in files:
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(document, dict):
+            continue
+        permissions = document.get("permissions")
+        nested = permissions.get("disableAutoMode") if isinstance(permissions, dict) else None
+        if "disable" in (document.get("disableAutoMode"), nested):
+            return True
+    return False
+
+
+def _is_internal(name: str) -> bool:
+    """Tell whether Claude Code lists a command that only a session of its own servers can run.
+
+    Args:
+        name: The command.
+
+    Returns:
+        Whether the menu must leave it out.
+    """
+    return name.startswith("__") or name == "workflow-launch-exec"
+
+
+async def _list_commands(folder: Path, env: Mapping[str, str]) -> list[CliCommand]:
+    """Ask Claude Code for its commands in a folder, with no prompt and so no model call.
+
+    The answer leaves out what only the terminal can run. It also has no MCP prompts, because the user's MCP
+    servers do not start for a list.
+
+    Args:
+        folder: The folder.
+        env: The account's folder variable.
+
+    Returns:
+        The commands.
+
+    Raises:
+        OSError: When Claude Code does not start or gives no list.
+    """
+    binary = find_claude()
+    if binary is None:
+        raise OSError("claude is not installed")
+    proc = await asyncio.create_subprocess_exec(
+        binary,
+        *CLAUDE_LIST_ARGS,
+        cwd=folder,
+        env={**claude_env(), **env},
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        start_new_session=True,
+        limit=_LINE_LIMIT,
+    )
+    assert proc.stdin is not None
+    assert proc.stdout is not None
+    try:
+        request = {"type": "control_request", "request_id": "commands", "request": {"subtype": "initialize"}}
+        proc.stdin.write(f"{json.dumps(request)}\n".encode())
+        await proc.stdin.drain()
+        async for line in proc.stdout:
+            if b'"control_response"' not in line:
+                continue
+            response = json.loads(line).get("response") or {}
+            commands = (response.get("response") or {}).get("commands")
+            if not isinstance(commands, list):
+                break
+            return clean(
+                {**command, "hint": command.get("argumentHint")}
+                for command in commands
+                if isinstance(command, dict) and not _is_internal(str(command.get("name")))
+            )
+        raise OSError("claude gave no command list")
+    finally:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        await proc.wait()
+
+
 class ClaudeCodeProviderFactory:
     """The module's ``PROVIDER``: finds ``claude``, lists its models and creates sessions."""
 
     provider_id = PROVIDER_ID
     label = "Claude Code"
     binary = "claude"
-    capabilities = frozenset(
+    _capabilities = frozenset(
         {
             "attachments",
+            "auto_review",
             "background_work",
             "effort",
             "fast_mode",
@@ -3828,10 +3931,27 @@ class ClaudeCodeProviderFactory:
             "rollback",
             "steer",
             "stop_subagent",
+            "todo_list",
             "tool_search",
             "user_input",
         }
     )
+
+    @property
+    def capabilities(self) -> frozenset[str]:
+        """The features for the first account."""
+        return self.account_capabilities({})
+
+    def account_capabilities(self, folder: Mapping[str, str]) -> frozenset[str]:
+        """Return the features, without the auto review when a settings file of the account turns it off.
+
+        Args:
+            folder: The folder variable of the added account; empty for the first account.
+
+        Returns:
+            The features.
+        """
+        return self._capabilities - {"auto_review"} if _auto_mode_disabled(folder) else self._capabilities
 
     def available(self) -> bool:
         """Return whether ``claude`` is on this host.
@@ -3873,6 +3993,18 @@ class ClaudeCodeProviderFactory:
             ProviderModel(id=row.id, label=row.label, efforts=row.efforts, fast=row.fast) for row in rows.values()
         ]
         return SignedOutModels(models) if signed_out else models
+
+    async def list_commands(self, env: Mapping[str, str]) -> list[CliCommand]:
+        """Return the CLI's slash commands, read in an empty folder so that no code of a project runs.
+
+        Args:
+            env: The account's folder variable.
+
+        Returns:
+            The commands.
+        """
+        with tempfile.TemporaryDirectory(prefix="skynet-claude-", ignore_cleanup_errors=True) as empty:
+            return await _list_commands(Path(empty), env)
 
     def create(self) -> ClaudeCodeSession:
         """Return a new session.

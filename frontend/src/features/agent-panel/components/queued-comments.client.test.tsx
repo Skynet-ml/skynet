@@ -100,6 +100,26 @@ void test("Enter saves the edit once, also with its blur", async () => {
   await view.done();
 });
 
+void test("a comment whose line changed comes first and says so", async () => {
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const comments = [COMMENT, { ...COMMENT, line: 9, changed: true }];
+  await React.act(async () =>
+    root.render(
+      <TooltipProvider>
+        <QueuedComments comments={comments} onOpen={() => {}} />
+      </TooltipProvider>,
+    ),
+  );
+  const rows = [...container.querySelectorAll("li")].map((row) => row.textContent ?? "");
+  assert.match(rows[0] ?? "", /:9.*Line changed/);
+  assert.doesNotMatch(rows[1] ?? "", /Line changed/);
+  const open = container.querySelector("li button")!;
+  assert.equal(open.getAttribute("aria-label"), "a.py:9, Line changed");
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
 void test("the open button's name is the visible file and line", async () => {
   const view = await mountEditor();
   const open = view.container.querySelector("li button")!;

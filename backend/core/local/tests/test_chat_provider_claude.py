@@ -522,6 +522,14 @@ elif scenario == "nested_only_auto":
     log("answer", read_answer())
     result()
     finish()
+elif scenario == "nested_modes":
+    ask_only("Bash", {"command": "ls"}, "repl_1", permission_suggestions=[
+        {"type": "setMode", "mode": "auto", "destination": "session"},
+        {"type": "setMode", "mode": "acceptEdits", "destination": "session"},
+        {"type": "addRules", "rules": [{"toolName": "Bash"}], "behavior": "allow", "destination": "session"}])
+    log("answer", read_answer())
+    result()
+    finish()
 elif scenario == "nested_auto":
     ask_only("Bash", {"command": "ls"}, "repl_1", permission_suggestions=[
         {"type": "setMode", "mode": "auto", "destination": "session"},
@@ -604,6 +612,7 @@ def fake_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # The test's own config folder, so no test reads the user's Claude Code sessions.
     env = {"PATH": os.environ["PATH"], "FAKE_LOG": str(log), "CLAUDE_CONFIG_DIR": str(tmp_path / "cfg")}
     monkeypatch.setattr(claude, "claude_env", lambda: env)
+    monkeypatch.setattr(claude, "_MANAGED_SETTINGS_DIR", tmp_path / "managed")
     return log
 
 
@@ -1410,11 +1419,13 @@ def test_a_tool_searchs_references_keep_their_tool_names() -> None:
     assert claude._tool_result_text([{"type": "text", "text": "a"}, {"type": "image"}]) == "a"
 
 
+@pytest.mark.usefixtures("fake_cli")
 def test_capabilities_declared() -> None:
     """The factory declares every optional feature this adapter implements."""
     assert claude.PROVIDER.capabilities == frozenset(
         {
             "attachments",
+            "auto_review",
             "background_work",
             "effort",
             "fast_mode",
@@ -1425,10 +1436,40 @@ def test_capabilities_declared() -> None:
             "rollback",
             "steer",
             "stop_subagent",
+            "todo_list",
             "tool_search",
             "user_input",
         }
     )
+
+
+@pytest.mark.usefixtures("fake_cli")
+@pytest.mark.parametrize(
+    ("file", "text", "offered"),
+    [
+        ("cfg/settings.json", '{"disableAutoMode": "disable"}', False),
+        ("cfg/settings.json", '{"permissions": {"disableAutoMode": "disable"}}', False),
+        ("cfg/remote-settings.json", '{"disableAutoMode": "disable"}', False),
+        ("managed/managed-settings.json", '{"permissions": {"disableAutoMode": "disable"}}', False),
+        ("managed/managed-settings.d/10-auto.json", '{"disableAutoMode": "disable"}', False),
+        ("cfg/settings.json", '{"permissions": {"defaultMode": "auto"}}', True),
+        ("cfg/settings.json", "[]", True),
+        ("cfg/settings.json", "not json", True),
+    ],
+)
+def test_a_settings_file_can_turn_the_auto_review_off(tmp_path: Path, file: str, text: str, offered: bool) -> None:
+    """``disableAutoMode`` in a user or organization file removes Auto-review, as in T3.
+
+    Args:
+        tmp_path: Holds the config folder and the organization's folder.
+        file: The settings file to write.
+        text: Its content.
+        offered: Whether Claude still has its auto review.
+    """
+    path = tmp_path / file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    assert ("auto_review" in claude.PROVIDER.capabilities) is offered
 
 
 @pytest.mark.parametrize(
@@ -1471,9 +1512,57 @@ async def test_turn_options_and_plan_argv(fake_cli: Path, tmp_path: Path) -> Non
     await session.close()
     argv = _log(fake_cli, "argv")[0]
     assert argv[argv.index("--effort") + 1] == "xhigh"
-    assert json.loads(argv[argv.index("--settings") + 1]) == {"fastMode": True, "showThinkingSummaries": True}
+    assert json.loads(argv[argv.index("--settings") + 1]) == {
+        "fastMode": True,
+        "showThinkingSummaries": True,
+        # The classifier of Auto mode would approve commands in place of the user.
+        "useAutoModeDuringPlan": False,
+    }
     assert argv[argv.index("--permission-mode") + 1] == "plan"
     assert "--allow-dangerously-skip-permissions" not in argv
+
+
+@pytest.mark.parametrize("typed", ["make a plan", "/think"])
+@pytest.mark.parametrize(
+    ("mode", "flag"),
+    [
+        (ChatMode.SUPERVISED, "default"),
+        (ChatMode.AUTO_ACCEPT_EDITS, "acceptEdits"),
+        (ChatMode.AUTO, "auto"),
+        (ChatMode.FULL_ACCESS, "bypassPermissions"),
+    ],
+)
+async def test_a_plan_turn_asks_the_user_and_the_next_turn_has_the_chats_mode(
+    fake_cli: Path, tmp_path: Path, mode: ChatMode, flag: str, typed: str
+) -> None:
+    """In a plan turn each command needs the user, and no answer can take the CLI out of plan mode.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        mode: The chat's mode.
+        flag: The permission mode of the chat's normal turn.
+        typed: The message of the plan turn.
+    """
+    session = claude.PROVIDER.create()
+    plan = _config(tmp_path, "nested_modes", mode=mode, interaction_mode="plan")
+    events = await _collect(session, plan, _answer(session, ApprovalDecision.ACCEPT_FOR_SESSION), typed)
+    await session.close()
+    assert len([event for event in events if isinstance(event, ApprovalRequested)]) == 1
+    [answer] = _log(fake_cli, "answer")
+    assert [item["type"] for item in answer["updatedPermissions"]] == ["addRules"]
+
+    _save_transcript(tmp_path, claude.project_folder_name(tmp_path))
+    session = claude.PROVIDER.create()
+    normal = _config(tmp_path, "nested_auto", mode=mode, resume_id="old-sess")
+    events = await _collect(session, normal, _answer(session, ApprovalDecision.ACCEPT))
+    await session.close()
+    asked = [event for event in events if isinstance(event, ApprovalRequested)]
+    assert len(asked) == (0 if mode is ChatMode.FULL_ACCESS else 1)
+    first, second = _log(fake_cli, "argv")
+    settings = [json.loads(argv[argv.index("--settings") + 1]) for argv in (first, second)]
+    assert [argv[argv.index("--permission-mode") + 1] for argv in (first, second)] == ["plan", flag]
+    assert [item.get("useAutoModeDuringPlan") for item in settings] == [False, None]
 
 
 @pytest.mark.parametrize("scoped", [[], [{"display_name": "Fable", "utilization": 40, "resets_at": None}]])
@@ -3834,9 +3923,9 @@ def test_auto_mode_never_turns_code_mode_on(tmp_path: Path, interaction_mode: st
         settings = claude.claude_settings(
             _config(tmp_path, "text", code_mode=True, mode=mode, interaction_mode=interaction_mode)
         )
-        assert settings == (
-            {"fastMode": False, "showThinkingSummaries": True} if mode is ChatMode.AUTO else _CODE_MODE_SETTINGS
-        )
+        # A plan turn is Supervised, so it asks for each call. ``cli_turn`` sends no code mode for an Auto chat's one.
+        off = mode is ChatMode.AUTO and interaction_mode == "default"
+        assert settings == ({"fastMode": False, "showThinkingSummaries": True} if off else _CODE_MODE_SETTINGS)
 
 
 def _answer(session: claude.ClaudeCodeSession, decision: ApprovalDecision) -> Any:

@@ -4,13 +4,16 @@
  * JITI_JSX=1 JITI_ALIAS='{"@/":"<abs>/src/","react-loading-skeleton/dist/skeleton.css":"<abs>/src/features/optimizations/components/__fixtures__/style-stub.ts"}' npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
+import { JSDOM } from "jsdom";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { toast } from "react-toastify";
 
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
 const { RunLifecycleNotice } = await import("./RunLifecycleNotice");
+const { StatusBadge } = await import("@/shared/ui/status-badge");
 
 const budget = (patch: Record<string, unknown> = {}) => ({
   id: "budget-1",
@@ -132,5 +135,102 @@ void describe("RunLifecycleNotice on a hosted run", () => {
     assert.match(html, /optimization\.budget_projected\.title/);
     assert.match(html, /optimization\.budget_projected\.body/);
     assert.match(html, /<form\b/);
+  });
+});
+
+void describe("RunLifecycleNotice after a sandbox traffic stop", () => {
+  const stops = [
+    ["sandbox_traffic", "used"],
+    ["sandbox_traffic_unmeasured", "unmeasured"],
+  ] as const;
+
+  void it("tells the true reason and gives no budget or funds advice", () => {
+    for (const [cause, reason] of stops) {
+      for (const uncapped of [false, true]) {
+        const html = renderNotice(
+          {
+            result_availability: "none",
+            execution_budget: budget({ uncapped }),
+            terminal_evidence: {
+              stop_cause: cause,
+              final_evaluation_reason: "budget_reached",
+              final_evaluation_completed: false,
+            },
+          },
+          { local: false },
+        );
+        assert.match(html, /optimization\.traffic_stop\.title/);
+        assert.match(html, new RegExp(`optimization\\.traffic_stop\\.${reason}`));
+        assert.match(html, /optimization\.traffic_stop\.no_result/);
+        assert.match(html, /optimization\.traffic_stop\.final_not_run/);
+        assert.doesNotMatch(html, /optimization\.(budget_|account_empty)/);
+        assert.doesNotMatch(html, /<form\b/);
+      }
+    }
+  });
+
+  void it("still says which version is saved", () => {
+    const html = renderNotice(
+      { execution_budget: budget(), terminal_evidence: { stop_cause: "sandbox_traffic" } },
+      { local: false },
+    );
+    assert.match(html, /optimization\.traffic_stop\.used/);
+    assert.match(html, /optimization\.budget_reached\.saved/);
+  });
+
+  void it("keeps the budget notice for a cause it does not know", () => {
+    const html = renderNotice(
+      { execution_budget: budget(), terminal_evidence: { stop_cause: "other" } },
+      { local: false },
+    );
+    assert.match(html, /optimization\.budget_reached\.title/);
+    assert.match(html, /<form\b/);
+  });
+
+  void it("shows the given label in the badge, not the status word", () => {
+    const html = renderToStaticMarkup(<StatusBadge status="stopped" label="Halted" />);
+    assert.match(html, /Halted/);
+    assert.doesNotMatch(renderToStaticMarkup(<StatusBadge status="stopped" />), /Halted/);
+  });
+
+  void it("names the traffic in the toast when a running run stops", async () => {
+    const dom = new JSDOM("<!doctype html><html><body></body></html>");
+    Object.assign(dom.window, {
+      __APP_MESSAGES__: {
+        "optimization.budget_stop.toast": "{title}. {result}",
+        "optimization.traffic_stop.title": "Halted",
+        "optimization.traffic_stop.used": "Traffic used",
+      },
+    });
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    const info = mock.method(toast, "info", () => "toast");
+    const { createRoot } = await import("react-dom/client");
+    const root = createRoot(dom.window.document.body);
+    const show = (job: Record<string, unknown>) =>
+      React.act(async () =>
+        root.render(<RunLifecycleNotice job={{ optimization_id: "run-1", ...job } as never} />),
+      );
+    try {
+      await show({ status: "running" });
+      await show({
+        status: "stopped",
+        stop_reason: "budget_reached",
+        terminal_evidence: { stop_cause: "sandbox_traffic" },
+      });
+      assert.deepEqual(
+        info.mock.calls.map((call) => (call.arguments as unknown[])[0]),
+        ["Halted. Traffic used"],
+      );
+    } finally {
+      await React.act(async () => root.unmount());
+      info.mock.restore();
+      for (const name of ["window", "document", "IS_REACT_ACT_ENVIRONMENT"])
+        Reflect.deleteProperty(globalThis, name);
+      dom.window.close();
+    }
   });
 });

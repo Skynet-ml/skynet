@@ -10,24 +10,31 @@ it stays out of process listings and error messages.
 from __future__ import annotations
 
 import base64
+import contextlib
 import os
 import re
 import shutil
+import signal
 import subprocess
+import sys
 import tarfile
+import tempfile
+import threading
 import zipfile
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Generator, Iterable, Mapping
+from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 from ..api.errors import DomainError
 from ..config import settings
+from ..local.folder_tree import FOLDER_ENTRIES_MAX
 from .github import API_URL, PROVIDER, _headers, _repo_url, _split_repo, app_install_url, oauth_app
-from .oauth import current_oauth_token
+from .oauth import current_oauth_token, refresh_outage
 from .repo_drafts import MAX_ARCHIVE_BYTES, DraftFileError, write_to_checkout
-from .transport import get_json, label
+from .transport import get_json, is_limited, label, no_answer
 from .vault import ConnectorVault
 
 GITHUB_HOST = "https://github.com"
@@ -40,6 +47,36 @@ GIT_HOSTS = {
 COMMIT_LIMIT = 20
 COMMIT_TITLE_MAX = 120
 _GIT_TIMEOUT_SECONDS = 900.0
+# A list of a commit's paths is small, and a person waits for it.
+_LIST_TIMEOUT_SECONDS = 60.0
+# Far above what FOLDER_ENTRIES_MAX normal paths need; a commit's own path lengths have no useful limit.
+_MAX_LIST_BYTES = 32 * 1024 * 1024
+# For each git process on data that a user controls. The backend has 3 GB, and a normal repository needs far less.
+_LIMITED_GIT_MEMORY_BYTES = 512 * 1024 * 1024
+_LIMITED_GIT_FILE_BYTES = 256 * 1024 * 1024
+_LIMITED_GIT_SLOTS = threading.BoundedSemaphore(2)
+_LIMITED_GIT_WAIT_SECONDS = 60.0
+_GIT_TURNS: set[str] = set()
+_GIT_TURNS_CHANGED = threading.Condition()
+# One thread and small windows keep git's use of address space near its use of memory. All objects stay in one pack,
+# so the file limit covers a whole fetch. Git's own maintenance would run on after the command, outside the slot.
+_LIMITED_GIT_SETTINGS = tuple(
+    part
+    for setting in (
+        "pack.threads=1",
+        "index.threads=1",
+        "core.packedGitWindowSize=16m",
+        "core.packedGitLimit=64m",
+        "core.deltaBaseCacheLimit=16m",
+        "fetch.unpackLimit=1",
+        "maintenance.auto=false",
+        "gc.auto=0",
+    )
+    for part in ("-c", setting)
+)
+_GIT_ERROR_BYTES = 64 * 1024
+# How git, its helpers and the loader say that a limit stopped them.
+_GIT_LIMIT_ERROR = re.compile(r"out of memory|cannot allocate memory|failed to map|file too large", re.IGNORECASE)
 _SUBMODULE_HOSTS = {"github": "github.com", "gitlab": "gitlab.com"}
 # A GitLab project sits under up to 21 group levels (a group and 20 ancestors); GitHub
 # paths are only owner/name.
@@ -63,23 +100,201 @@ class RepoContentError(RepoFetchError):
     """Git read the repository, but its content cannot become a snapshot, so sign-in advice does not apply."""
 
 
+class RepoTooLargeError(RepoFetchError):
+    """The repository needs more than Skynet's fixed limits, so the same commit fails each time."""
+
+
+class RepoGitError(RepoFetchError):
+    """A git command failed; ``detail`` is the end of what it wrote, which the message cuts to one line."""
+
+    def __init__(self, message: str, detail: str) -> None:
+        """Keep git's output beside the message.
+
+        Args:
+            message: The message for the user.
+            detail: The end of git's error output.
+        """
+        super().__init__(message)
+        self.detail = detail
+
+
+class RepoSlowError(RepoFetchError):
+    """Git reached its time limit."""
+
+
+class RepoShallowPushError(RepoFetchError):
+    """The server refused a push from a shallow copy, because none of its refs holds the parent commit."""
+
+
 class RepoSubmoduleError(RepoContentError):
     """A submodule is not a github.com repository of the run's owner, so a clone with the Mac's own git refuses it."""
 
 
-def rate_limit_message(host: str, anonymous: bool) -> str:
-    """Explain a spent rate limit, with the advice to connect only for a read without a token off the Mac.
+class NoToken(Enum):
+    """Why a read of a repository host has no token."""
+
+    ABSENT = "absent"
+    EXPIRED = "expired"
+    UNAVAILABLE = "unavailable"
+
+
+def no_token_reason(error: Exception | None) -> NoToken:
+    """Tell why the user's token did not load.
+
+    Args:
+        error: What the load raised; ``None`` when it found no connection.
+
+    Returns:
+        ``ABSENT`` without a connection, ``EXPIRED`` when only a new sign-in
+        helps, and ``UNAVAILABLE`` for each failure that says nothing about
+        the connection.
+    """
+    if isinstance(error, RepoFetchError):
+        error = error.__cause__ if isinstance(error.__cause__, Exception) else None
+    if error is None:
+        return NoToken.ABSENT
+    if isinstance(error, DomainError):
+        if error.code in ("connectors.not_connected", "connectors.mac_uses_git"):
+            return NoToken.ABSENT
+        if error.code in ("connectors.expired", "connectors.reconnect_required") and refresh_outage(error) is None:
+            return NoToken.EXPIRED
+    return NoToken.UNAVAILABLE
+
+
+@dataclass(frozen=True)
+class LoadedToken:
+    """The user's token for a repository host, or why there is none."""
+
+    token: str | None = field(repr=False)
+    failure: Exception | None = None
+
+    @property
+    def no_token(self) -> NoToken | None:
+        """Tell why there is no token.
+
+        Returns:
+            The reason, or ``None`` with a token.
+        """
+        return None if self.token else no_token_reason(self.failure)
+
+    def get(self) -> str | None:
+        """Return the token as the first load did.
+
+        Returns:
+            The token, or ``None`` without a connection.
+
+        Raises:
+            Exception: The failure of the first load.
+        """
+        if self.failure is not None:
+            raise self.failure
+        return self.token
+
+
+def load_token(load: Callable[[], str | None] | None) -> LoadedToken:
+    """Load a token for a read that also works without one.
+
+    Args:
+        load: Returns the token; ``None`` when the caller cannot supply one.
+
+    Returns:
+        The token, or why there is none.
+    """
+    if load is None:
+        return LoadedToken(None)
+    try:
+        return LoadedToken(load() or None)
+    except Exception as error:  # a vault or database failure must not stop the read of a public repository
+        return LoadedToken(None, error)
+
+
+def no_token_text(host: str, error: Exception | None) -> str:
+    """Explain why the user's token did not load, with the advice that helps.
 
     Args:
         host: The repository host's display name.
-        anonymous: Whether the read ran without a token.
+        error: What the load raised; ``None`` when it found no connection.
+
+    Returns:
+        The message for the user.
+    """
+    reason = no_token_reason(error)
+    if reason is NoToken.ABSENT:
+        return f"Connect {host}: this account has no {host} connection."
+    if reason is NoToken.EXPIRED:
+        return f"Reconnect {host}: your {host} connection no longer works."
+    unknown = f"Skynet could not load your {host} connection. Try again later."
+    if isinstance(error, RepoFetchError):
+        error = error.__cause__ if isinstance(error.__cause__, Exception) else error
+    if not isinstance(error, DomainError):
+        return unknown
+    return failure_text(refresh_outage(error) or error, unknown, f"renew your {host} connection", host=host)
+
+
+def public_only_text(host: str, no_token: NoToken) -> str:
+    """Explain that a read without a token reaches public repositories only.
+
+    Args:
+        host: The repository host's display name.
+        no_token: Why there is no token.
+
+    Returns:
+        The sentences for the run's owner.
+    """
+    if no_token is NoToken.ABSENT:
+        return (
+            f"Without a {host} connection, only a public repository can be read."
+            f" Connect {host} to optimize a private repository."
+        )
+    if no_token is NoToken.EXPIRED:
+        return (
+            f"Your {host} connection no longer works, so only a public repository can be read."
+            f" Reconnect {host} to optimize a private repository."
+        )
+    return (
+        f"Skynet could not load your {host} connection now, so only a public repository can be read. Try again later."
+    )
+
+
+def rate_limit_message(host: str, no_token: NoToken | None = None) -> str:
+    """Explain a spent rate limit, with the advice to connect only when that raises the limit, and never on the Mac.
+
+    Args:
+        host: The repository host's display name.
+        no_token: Why the read ran without a token; ``None`` with a token, or when the caller does not know.
 
     Returns:
         The message for the run's owner.
     """
     message = f"{host}'s rate limit is reached. Try again later."
     # The Mac cannot connect a host (SKY-1265), so that advice would lead nowhere.
-    return f"{message} Connect {host} to raise the limit." if anonymous and not settings.local_mode else message
+    if settings.local_mode:
+        return message
+    if no_token is NoToken.ABSENT:
+        return f"{message} Connect {host} to raise the limit."
+    if no_token is NoToken.EXPIRED:
+        return f"{message} Your {host} connection no longer works. Reconnect {host} to raise the limit."
+    return message
+
+
+def failure_text(
+    error: DomainError, refusal: str, action: str, *, no_token: NoToken | None = None, host: str = "GitHub"
+) -> str:
+    """Explain a failed call to a repository host, and name a refusal only when the host's answer is one.
+
+    Args:
+        error: The failure of the call.
+        refusal: The text when the host refused the request itself.
+        action: What Skynet could not do, for an outage; it follows "could not".
+        no_token: Why the call ran without a token; ``None`` with a token, or when the caller does not know.
+        host: The repository host's display name.
+
+    Returns:
+        The message for the user.
+    """
+    if is_limited(error):
+        return rate_limit_message(host, no_token)
+    return f"{host} did not answer, so Skynet could not {action}. Try again later." if no_answer(error) else refusal
 
 
 @dataclass(frozen=True)
@@ -115,8 +330,8 @@ def github_token(engine: Any, username: str) -> str:
         The bearer token, refreshed when an OAuth token went stale.
 
     Raises:
-        RepoFetchError: When GitHub is not connected or the link expired, and
-            always on the Mac (``local_mode``), which holds no GitHub token.
+        RepoFetchError: When GitHub is not connected, the link expired or
+            GitHub did not answer the refresh, and always on the Mac (``local_mode``), which holds no GitHub token.
     """
     if settings.local_mode:
         # The Mac uses its own git, gh or SSH, like Claude Code and Codex, and never a hosted token (SKY-1239).
@@ -124,7 +339,7 @@ def github_token(engine: Any, username: str) -> str:
     try:
         return current_oauth_token(oauth_app(), ConnectorVault(engine), username)
     except DomainError as error:
-        raise RepoFetchError("Connect GitHub again: the connection is missing or has expired.") from error
+        raise RepoFetchError(no_token_text("GitHub", error)) from error
 
 
 def resolve_commit(token: str | None, repository: str, branch: str | None) -> str:
@@ -140,9 +355,10 @@ def resolve_commit(token: str | None, repository: str, branch: str | None) -> st
         The 40-character commit id.
 
     Raises:
-        RepoRateLimitError: When GitHub's rate limit stops the lookup.
-        RepoFetchError: When GitHub refuses the lookup; a 404 for a GitHub
-            App user token carries the App install URL.
+        RepoRateLimitError: When GitHub's rate limit stops the lookup. The caller
+            knows why it has no token, so it adds the advice.
+        RepoFetchError: When GitHub refuses or does not answer the lookup; a
+            404 for a GitHub App user token carries the App install URL.
     """
     headers = _headers(token)
     try:
@@ -154,8 +370,10 @@ def resolve_commit(token: str | None, repository: str, branch: str | None) -> st
         return str(get_json(url, provider=PROVIDER, headers=headers)["sha"])
     except DomainError as error:
         if error.code == "connectors.rate_limited":
-            raise RepoRateLimitError(rate_limit_message("GitHub", not token)) from error
-        message = f"GitHub could not find {repository} at '{branch or 'its default branch'}'."
+            raise RepoRateLimitError(rate_limit_message("GitHub")) from error
+        verb = "refused to show" if error.code == "connectors.rejected" else "could not find"
+        refusal = f"GitHub {verb} {repository} at '{branch or 'its default branch'}'."
+        message = failure_text(error, refusal, f"read {repository}")
         install_url = app_install_url()
         # An App user token (``ghu_``) sees only the repositories the App is installed on,
         # so a 404 often means a missing install; other tokens see every repository they may read.
@@ -253,13 +471,14 @@ def git_auth_env(token: str | None, host: str = GITHUB_HOST, user: str = "x-acce
     return environment
 
 
-def _git(arguments: list[str], cwd: Path, environment: dict[str, str]) -> str:
+def _git(arguments: list[str], cwd: Path, environment: dict[str, str], timeout: float = _GIT_TIMEOUT_SECONDS) -> str:
     """Run one git command and return its output.
 
     Args:
         arguments: Arguments after ``git``.
         cwd: Working directory.
         environment: Extra environment, the auth header included.
+        timeout: The most seconds git may run.
 
     Returns:
         Standard output.
@@ -274,7 +493,7 @@ def _git(arguments: list[str], cwd: Path, environment: dict[str, str]) -> str:
             env={**os.environ, **environment},
             capture_output=True,
             text=True,
-            timeout=_GIT_TIMEOUT_SECONDS,
+            timeout=timeout,
             check=False,
         )
     except subprocess.TimeoutExpired as error:
@@ -283,6 +502,204 @@ def _git(arguments: list[str], cwd: Path, environment: dict[str, str]) -> str:
         detail = (result.stderr or result.stdout).strip().splitlines()
         raise RepoFetchError(f"git {arguments[0]} failed: {detail[-1] if detail else 'no output'}")
     return result.stdout
+
+
+@contextlib.contextmanager
+def git_turn(user: str) -> Generator[None]:
+    """Let one user run one :func:`limited_git` command at a time, so no user can hold every slot.
+
+    The wait for the turn holds no slot.
+
+    Args:
+        user: Whose data git reads.
+
+    Yields:
+        Nothing, while the user has the turn.
+
+    Raises:
+        RepoFetchError: When another chat of the user kept the turn for too long.
+    """
+    with _GIT_TURNS_CHANGED:
+        if not _GIT_TURNS_CHANGED.wait_for(lambda: user not in _GIT_TURNS, timeout=_LIMITED_GIT_WAIT_SECONDS):
+            raise RepoFetchError("Skynet is busy with another chat of yours. Try again in a minute.")
+        _GIT_TURNS.add(user)
+    try:
+        yield
+    finally:
+        with _GIT_TURNS_CHANGED:
+            _GIT_TURNS.discard(user)
+            _GIT_TURNS_CHANGED.notify_all()
+
+
+def limited_git(
+    arguments: list[str],
+    cwd: Path,
+    environment: Mapping[str, str],
+    *,
+    seconds: float | None = None,
+    limit: int | None = None,
+    entries: int | None = None,
+    stdin: bytes = b"",
+    accept: tuple[int, ...] = (0,),
+    cut: bool = False,
+) -> bytes:
+    """Run one git command on data that a user controls, within fixed limits.
+
+    A few hundred bytes of repository can make git hold gigabytes, fill the disk or
+    run for hours. The limits hold for git and for each process that it starts, and
+    only :data:`_LIMITED_GIT_SLOTS` commands run at a time in this process.
+
+    Args:
+        arguments: Arguments after ``git``.
+        cwd: Working directory.
+        environment: The whole environment of the command.
+        seconds: The most time it may run; ``None`` for :data:`_LIST_TIMEOUT_SECONDS`.
+        limit: The most bytes of output; ``None`` for :data:`_MAX_LIST_BYTES`.
+        entries: The most NUL characters of output, for a list; ``None`` for no limit.
+        stdin: Standard input.
+        accept: The exit codes that are not failures.
+        cut: Whether a longer output comes back as its first ``limit`` bytes and one more, not as an error.
+
+    Returns:
+        Standard output.
+
+    Raises:
+        RepoTooLargeError: When the command needs more memory, disk or output than the limits.
+        RepoSlowError: When it runs out of time.
+        RepoShallowPushError: When it is a push onto a commit that no ref of the server holds.
+        RepoFetchError: When it fails, or finds no free slot.
+    """
+    limit = _MAX_LIST_BYTES if limit is None else limit
+    name = next(part for part in arguments if part != "-c" and "=" not in part)
+    # The shell sets the limits, because Python code between fork and exec can hang a process with threads.
+    # macOS refuses an address space limit, and there the memory belongs to the user's own computer.
+    memory = f"ulimit -v {_LIMITED_GIT_MEMORY_BYTES // 1024} && " if sys.platform == "linux" else ""
+    # Without the signal, git names the file limit as its error; a killed child looks like a lost connection.
+    ignore = f"trap '' {signal.SIGXFSZ.value} && "
+    # The sh of macOS counts blocks of 1024 bytes; POSIX and the sh of Linux count 512.
+    blocks = _LIMITED_GIT_FILE_BYTES // (1024 if sys.platform == "darwin" else 512)
+    script = f'{ignore}{memory}ulimit -f {blocks} && exec "$@"'
+    command = ["/bin/sh", "-c", script, "sh", "git", *_LIMITED_GIT_SETTINGS, *arguments]
+    if not _LIMITED_GIT_SLOTS.acquire(timeout=_LIMITED_GIT_WAIT_SECONDS):
+        raise RepoFetchError("Skynet is busy with other repositories. Try again in a minute.")
+    output = bytearray()
+    ends = 0
+    expired = threading.Event()
+    too_long = False
+    try:
+        with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as errors:
+            source.write(stdin)
+            source.seek(0)
+            with subprocess.Popen(
+                command,
+                cwd=cwd,
+                env={**environment, "LC_ALL": "C"},
+                stdin=source,
+                stdout=subprocess.PIPE,
+                stderr=errors,
+                start_new_session=True,
+            ) as process:
+
+                def stop() -> None:
+                    """Stop git and each process that it started."""
+                    # macOS gives a permission error for a group that has only ended processes.
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.killpg(process.pid, signal.SIGKILL)
+
+                def expire() -> None:
+                    """Stop git at its time limit, which also ends the read below."""
+                    expired.set()
+                    stop()
+
+                timer = threading.Timer(_LIST_TIMEOUT_SECONDS if seconds is None else seconds, expire)
+                try:
+                    try:
+                        timer.start()
+                    except RuntimeError as error:
+                        # Nothing would end git at its time limit, so it does not run.
+                        raise RepoFetchError("Skynet is busy. Try again in a minute.") from error
+                    while process.stdout is not None and (chunk := process.stdout.read(64 * 1024)):
+                        output += chunk
+                        ends += chunk.count(b"\0")
+                        too_long = len(output) > limit or (entries is not None and ends > entries)
+                        if too_long:
+                            break
+                    else:
+                        process.wait()
+                finally:
+                    timer.cancel()
+                    stop()
+            errors.seek(max(0, errors.seek(0, os.SEEK_END) - _GIT_ERROR_BYTES))
+            detail = errors.read().decode("utf-8", "replace").strip()
+    finally:
+        _LIMITED_GIT_SLOTS.release()
+    if too_long:
+        if cut:
+            return bytes(output[: limit + 1])
+        raise RepoTooLargeError("The repository has too many files for this check.")
+    if expired.is_set():
+        raise RepoSlowError(f"git {name} ran out of time.")
+    if process.returncode and _GIT_LIMIT_ERROR.search(detail):
+        raise RepoTooLargeError("The repository is too large: git needs more memory or disk than Skynet allows.")
+    # Git gives the reason above its last line, which names only the server.
+    if process.returncode and name == "push" and "shallow update not allowed" in detail:
+        raise RepoShallowPushError("The server has no ref that holds the parent commit.")
+    if process.returncode not in accept:
+        raise RepoGitError(f"git {name} failed: {detail.splitlines()[-1] if detail else 'no output'}", detail)
+    return bytes(output)
+
+
+def fetch_trees(root: Path, remote: str, commit: str, environment: Mapping[str, str]) -> None:
+    """Fetch one commit and its folders, but no file contents, into a new repository.
+
+    Args:
+        root: An empty folder.
+        remote: The fetch URL.
+        commit: The commit id, which becomes ``FETCH_HEAD``.
+        environment: The whole environment of git, the auth header included.
+
+    Raises:
+        RepoFetchError: When the commit cannot be read, or is too large.
+    """
+    limited_git(["init", "--quiet", "--bare"], root, environment)
+    limited_git(["remote", "add", "origin", remote], root, environment)
+    fetch = ["fetch", "--quiet", "--depth", "1", "--filter=blob:none", "origin", commit]
+    limited_git(fetch, root, environment)
+
+
+def commit_files(
+    repository: str, commit: str, token: str | None, *, remote: str | None = None
+) -> dict[str, tuple[str, str]]:
+    """List what a GitHub commit holds, without its file contents.
+
+    Args:
+        repository: ``owner/name``.
+        commit: The commit id.
+        token: GitHub token; ``None`` for a public or local remote.
+        remote: Fetch URL override, used by tests with a local repository.
+
+    Returns:
+        Each file, link and submodule: its git mode and its git object id.
+
+    Raises:
+        RepoTooLargeError: When the commit lists too many files, or is too large for git's limits.
+        RepoFetchError: When the commit cannot be read.
+    """
+    environment = {**os.environ, **git_auth_env(token)}
+    with tempfile.TemporaryDirectory(prefix="app-commit-") as folder:
+        root = Path(folder)
+        fetch_trees(root, remote or f"{GITHUB_HOST}/{repository}.git", commit, environment)
+        # Bytes, because a path can hold any byte; the tar reader decodes its names in the same way.
+        listing = limited_git(
+            ["ls-tree", "-r", "-z", "--full-tree", "FETCH_HEAD"], root, environment, entries=FOLDER_ENTRIES_MAX
+        )
+    files: dict[str, tuple[str, str]] = {}
+    for row in listing.decode("utf-8", "surrogateescape").split("\0"):
+        if row:
+            meta, path = row.split("\t", 1)
+            mode, _, object_id = meta.split(" ")
+            files[path] = (mode, object_id)
+    return files
 
 
 def _uses_lfs(root: Path) -> bool:

@@ -29,6 +29,14 @@ test("each runner code maps to its own key", () => {
   assert.equal(new Set(keys).size, RUNNER_CODES.length);
 });
 
+test("a sandbox that stops on its traffic gets the sentence of that cause", () => {
+  assert.equal(hardeningErrorKey("sandbox_traffic"), "optimization.traffic_stop.used");
+  assert.equal(
+    hardeningErrorKey("sandbox_traffic_unmeasured"),
+    "optimization.traffic_stop.unmeasured",
+  );
+});
+
 test("any other error maps to the generic key", () => {
   for (const error of ["hardening.something_new", "RuntimeError", "", "toString", "__proto__"]) {
     assert.equal(hardeningErrorKey(error), HARDENING_ERROR_UNKNOWN_KEY);

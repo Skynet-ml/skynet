@@ -18,6 +18,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from ..billing.budgets import BudgetConflictError, BudgetNotFoundError, BudgetService
 from ..billing.operation_pricing import json_fingerprint
 from ..config import settings
+from .artifacts import make_storable
 from .models import JSON_STORE, Base, BillingProviderKeyModel, ExecutionBudgetModel, ExecutionOperationModel
 
 _COSMETIC_FIELDS = {
@@ -510,6 +511,8 @@ class PreflightStore:
         """
         if status not in {"succeeded", "failed", "pending"}:
             raise ValueError("Invalid setup outcome.")
+        # The metric's feedback can hold text that PostgreSQL refuses, and the paid check would stay running.
+        result = make_storable(result)
         with self._transaction() as session:
             owner = session.execute(
                 select(WizardPreflightModel.budget_id, WizardPreflightModel.username).where(

@@ -79,6 +79,7 @@ class _SwitchingChat(_WakingChat):
         self.folder = folder
         self.work = cli_accounts.add(_CLAUDE, "Work").id
         self.home = cli_accounts.add(_CLAUDE, "Home").id
+        self.routed: list[dict[str, str]] = []
 
     async def turn(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
         """Run a turn on the real provider, as the agent does.
@@ -90,6 +91,7 @@ class _SwitchingChat(_WakingChat):
             The turn's events.
         """
         events: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        self.routed.append(dict(kwargs["subagents"].accounts) if kwargs.get("subagents") else {})
         cid = kwargs["feedback_target"].conversation_id
         task = asyncio.create_task(
             cli_turn.run_host_cli_turn(
@@ -119,13 +121,16 @@ class _SwitchingChat(_WakingChat):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-    async def owe(self) -> kept_clis.KeptCli:
+    async def owe(self, **fields: Any) -> kept_clis.KeptCli:
         """Run the first turn on "Work" and end its background task.
+
+        Args:
+            **fields: More request fields.
 
         Returns:
             The kept CLI, which owes a reply.
         """
-        first = asyncio.create_task(self.send("one", conversation_id=None, cli_account=self.work))
+        first = asyncio.create_task(self.send("one", conversation_id=None, cli_account=self.work, **fields))
         await _until(lambda: self.fed.prompts() == 1)
         self.fed.feed(_INIT, _task_line("task_started"), _said("first"), _RESULT, _SUGGESTION)
         stream = await asyncio.wait_for(first, 10)
@@ -353,6 +358,21 @@ async def test_a_sign_out_before_a_turn_takes_the_due_reply_tells_that_it_is_los
     assert await _gone(old.proc.pid)
 
 
+async def test_a_reply_of_background_work_keeps_the_picked_subagent_accounts(switching: _SwitchingChat) -> None:
+    """The turn that the CLI starts itself pays its subagents from the accounts of the user's message.
+
+    Args:
+        switching: The chat.
+    """
+    picks = {"codex-cli": cli_accounts.add("codex-cli", "Work").id}
+    await switching.owe(subagent_accounts=picks)
+    await switching.begin_reply()
+    switching.fed.feed(_RESULT, _SUGGESTION, cli=0)
+    await _until(lambda: switching.rows()[-1:] == ["own"])
+    await switching.settle()
+    assert switching.routed == [picks, picks]
+
+
 async def test_a_message_after_a_stopped_switch_gives_the_due_reply_in_its_place(switching: _SwitchingChat) -> None:
     """The client sends its stopped message and not the reply before it; the new session gets both in order.
 
@@ -572,3 +592,62 @@ def test_a_subagent_call_lists_the_models_of_the_chats_codex_account(
         saved = {**body, "conversation_id": meta["conversation_id"], "cli_account": None}
         client.post("/optimizations/generalist-agent", json=saved)
     assert listed == [[(True, work)]] * (2 if chat == "saved" else 1)
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_a_codex_pick_reaches_the_subagents_of_a_claude_turn(
+    switching: _SwitchingChat,
+    client: TestClient,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    stored: bool,
+) -> None:
+    """The user picked a Codex account, and then tagged a Codex model in a message to Claude.
+
+    Args:
+        switching: Gives the local state.
+        client: The test client.
+        monkeypatch: Replaces the model list and the agent.
+        stored: Whether the chat is stored.
+    """
+    work = cli_accounts.add("codex-cli", "Work").id
+    asked: list[str | None] = []
+    routed: list[dict[str, str]] = []
+
+    async def menu(*_args: Any, codex_account: str | None = None, **_kwargs: Any) -> list[CatalogModel]:
+        """Record the account.
+
+        Args:
+            *_args: Unused.
+            codex_account: The account asked for.
+            **_kwargs: Unused.
+
+        Returns:
+            No model.
+        """
+        asked.append(codex_account)
+        return []
+
+    async def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Read the subagents' routing as a subagent call does.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's end.
+        """
+        routed.append(dict((await kwargs["subagents"].refresh()).accounts))
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": _PICK}}
+
+    monkeypatch.setattr(agent_mod, "local_menu_models", menu)
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    body = {
+        "user_message": "x",
+        "chat_history": [],
+        "wizard_state": {},
+        "model": _PICK,
+        "subagent_accounts": {"codex-cli": work},
+        "persist": stored,
+    }
+    client.post("/optimizations/generalist-agent", json=body)
+    assert (asked, routed) == ([work, work], [{"codex-cli": work}])

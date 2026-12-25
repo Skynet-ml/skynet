@@ -12,7 +12,7 @@ import httpx
 from .budgets import BudgetConflictError, BudgetError, BudgetService, OperationSnapshot
 from .operation_pricing import json_fingerprint
 from .runtime import UsagePendingError
-from .vercel_usage import _SCHEMA_URL, _SESSION_FIELDS, vercel_actual_usd, vercel_charge_policy
+from .vercel_usage import _SESSION_FIELDS, settlement_evidence, vercel_actual_usd, vercel_charge_policy
 
 
 @dataclass(frozen=True)
@@ -184,7 +184,7 @@ class VercelUsageReconciler:
             evidence_key=f"vercel-stop:{session_id}",
             actual_cents=charge.total,
             actual_wallet_cents=charge.wallet,
-            evidence={"provider": "vercel", "source": _SCHEMA_URL, "session": sanitized, "provider_usd": str(usd)},
+            evidence=settlement_evidence(sanitized, usd, prices),
         )
 
     def sweep(self, *, limit: int = 100, after_id: str | None = None) -> ReconciliationPage:

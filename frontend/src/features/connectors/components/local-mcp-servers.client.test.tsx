@@ -27,6 +27,10 @@ Object.assign(globalThis, {
   Text: dom.window.Text,
   NodeFilter: dom.window.NodeFilter,
   DocumentFragment: dom.window.DocumentFragment,
+  customElements: dom.window.customElements,
+  HTMLStyleElement: dom.window.HTMLStyleElement,
+  ShadowRoot: dom.window.ShadowRoot,
+  SVGElement: dom.window.SVGElement,
   Event: dom.window.Event,
   MouseEvent: dom.window.MouseEvent,
   KeyboardEvent: dom.window.KeyboardEvent,
@@ -61,7 +65,14 @@ dom.window.matchMedia = (query: string) => ({
   removeEventListener() {},
   dispatchEvent: () => true,
 });
-Object.assign(globalThis, { matchMedia: dom.window.matchMedia });
+// The provider-logo styles read these from the global scope when they load.
+Object.assign(globalThis, {
+  matchMedia: dom.window.matchMedia,
+  customElements: dom.window.customElements,
+  HTMLStyleElement: dom.window.HTMLStyleElement,
+  ShadowRoot: dom.window.ShadowRoot,
+  SVGElement: dom.window.SVGElement,
+});
 dom.window.HTMLElement.prototype.scrollIntoView = () => {};
 type TestWindow = { __APP_MESSAGES__: unknown; __APP_ENV__?: { localMode?: true } };
 const testWindow = dom.window as unknown as TestWindow;
@@ -116,6 +127,13 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (custom?.wait) await custom.wait;
   if (custom) return reply(custom.body, custom.status);
   if (call.method === "GET" && call.path === "/local/mcp/servers") return reply({ servers });
+  // No server has a logo, unless a test says so.
+  if (call.path.startsWith("/local/mcp/") && call.path.endsWith("/icon"))
+    return reply({ icon: null });
+  // This Mac has no linked account, so the account part of the list is empty.
+  if (call.path.endsWith("/mcp/connections/directory")) return reply({ presets: [] });
+  if (call.path.endsWith("/mcp/connections")) return reply({ connections: [] });
+  if (call.path.endsWith("/connectors")) return reply({ connectors: [] });
   throw new Error(`unexpected request ${call.method} ${call.path}`);
 }) as typeof fetch;
 
@@ -128,7 +146,8 @@ toast.error = ((content: unknown) => {
 
 const { createRoot } = await import("react-dom/client");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
-const { LocalMcpServers, RETRY_DELAYS_MS, SIGN_IN_POLL_MS } = await import("./LocalMcpServers");
+const { McpConnectionsList } = await import("./McpConnectionsList");
+const { RETRY_DELAYS_MS, SIGN_IN_POLL_MS } = await import("./LocalMcpServers");
 
 after(() => dom.window.close());
 
@@ -154,7 +173,7 @@ async function mount({ local = true } = {}) {
   await React.act(async () => {
     root.render(
       <TooltipProvider>
-        <LocalMcpServers />
+        <McpConnectionsList />
       </TooltipProvider>,
     );
   });
@@ -210,12 +229,15 @@ function field(id: string): HTMLElement {
   return el;
 }
 
+// antd's Modal module starts a timer of this length at each click.
+const MODAL_CLICK_MS = 100;
+
 /** Run `body` with each retry timer firing at once; return the delays it asked for. */
 async function withFastTimers(body: () => Promise<void>): Promise<number[]> {
   const delays: number[] = [];
   const realSetTimeout = globalThis.setTimeout;
   globalThis.setTimeout = ((fn: () => void, ms?: number) => {
-    if (ms) delays.push(ms);
+    if (ms && ms !== MODAL_CLICK_MS) delays.push(ms);
     return realSetTimeout(fn, 0);
   }) as typeof setTimeout;
   try {
@@ -252,10 +274,9 @@ function row(name: string): HTMLElement {
   return el;
 }
 
-void test("the web app shows no group and asks for no local server", async () => {
-  const container = await mount({ local: false });
-  assert.equal(container.textContent, "");
-  assert.equal(calls.length, 0);
+void test("the web app asks for no local server", async () => {
+  await mount({ local: false });
+  assert.ok(!calls.some((c) => c.path.startsWith("/local/mcp/")));
 });
 
 void test("the list shows each server with its status, command or URL, and error", async () => {
@@ -273,8 +294,11 @@ void test("the list shows each server with its status, command or URL, and error
     }),
     server({ name: "broken", status: "failed", error: "mcp_connection.exchange_failed" }),
     server({ name: "off", enabled: false, status: "disabled" }),
+    server({ name: "odd", args: ["/my files", "/a\u202eb", "--api-key", "fake-secret"] }),
   ];
   await mount();
+  assert.ok(row("odd").textContent?.includes('npx "/my files" "/a\\u{202e}b" --api-key •••'));
+  assert.doesNotMatch(document.body.innerHTML, /fake-secret/);
   assert.match(row("files").textContent ?? "", /Connected/);
   assert.match(row("files").textContent ?? "", /npx -y @acme\/files-mcp/);
   assert.match(row("notes").textContent ?? "", /Needs sign-in/);
@@ -291,6 +315,18 @@ void test("the list shows each server with its status, command or URL, and error
   assert.ok(!row("files").querySelector('[aria-label="Sign out of files"]'));
 });
 
+void test("each row shows the logo of its server, or a plug", async () => {
+  const icon = "data:image/png;base64,iVBORw0KGgo=";
+  servers = [server({ name: "with-logo" }), server({ name: "without-logo" })];
+  extra = (call) =>
+    call.path === "/local/mcp/servers/with-logo/icon" ? { body: { icon } } : undefined;
+  await mount();
+  await settle();
+  assert.equal(row("with-logo").querySelector("img")?.getAttribute("src"), icon);
+  assert.equal(row("without-logo").querySelector("img"), null);
+  assert.ok(row("without-logo").querySelector('svg[aria-hidden="true"]'));
+});
+
 void test("add a stdio server sends the command, arguments and variable names, then connects", async () => {
   const added = server({ status: null, tools: null });
   extra = (call) => {
@@ -301,7 +337,8 @@ void test("add a stdio server sends the command, arguments and variable names, t
     return undefined;
   };
   await mount();
-  await click(buttonByText("Add a local server"));
+  await click(buttonByText("Add a server"));
+  await click(radio(byLabel("Server type"), "Command"));
   await type(field("local-mcp-name"), "files");
   await type(field("local-mcp-command"), "npx");
   await type(field("local-mcp-args"), "-y\n@acme/files-mcp\n");
@@ -329,7 +366,8 @@ void test("add a stdio server sends the command, arguments and variable names, t
 
 void test("the add form takes only variable names, never a value", async () => {
   await mount();
-  await click(buttonByText("Add a local server"));
+  await click(buttonByText("Add a server"));
+  await click(radio(byLabel("Server type"), "Command"));
   await type(field("local-mcp-name"), "files");
   await type(field("local-mcp-command"), "npx");
   await type(field("local-mcp-env"), "FILES_TOKEN=secret-value");
@@ -342,7 +380,8 @@ void test("the add form takes only variable names, never a value", async () => {
 void test("the add form refuses a name that a server on this Mac already uses", async () => {
   servers = [server()];
   await mount();
-  await click(buttonByText("Add a local server"));
+  await click(buttonByText("Add a server"));
+  await click(radio(byLabel("Server type"), "Command"));
   await type(field("local-mcp-name"), "files");
   await type(field("local-mcp-command"), "npx");
   await click(buttonByText("Add"));
@@ -360,7 +399,7 @@ void test("a sign-in is read every few seconds, not with the retry backoff", asy
   servers = [waiting];
   let reads = 0;
   extra = (call) => {
-    if (call.method !== "GET") return undefined;
+    if (call.method !== "GET" || call.path !== "/local/mcp/servers") return undefined;
     reads += 1;
     // The load and two polls see the sign-in; the third poll sees it end.
     return reads <= 3 ? undefined : { body: { servers: [server({ ...NOTES })] } };
@@ -413,22 +452,21 @@ void test("add a URL server sends only the name and the URL", async () => {
     return undefined;
   };
   await mount();
-  await click(buttonByText("Add a local server"));
-  await click(radio(byLabel("Server type"), "URL"));
-  await type(field("local-mcp-name"), "notes");
-  await type(field("local-mcp-url"), "ftp://notes");
-  await click(buttonByText("Add"));
+  await click(buttonByText("Add a server"));
+  await type(field("mcp-custom-name"), "notes");
+  await type(field("mcp-custom-url"), "ftp://notes");
+  await click(buttonByText("Connect"));
   assert.equal(calls.filter((c) => c.method === "POST").length, 0);
   // The backend refuses any "@" before the host, also an empty user name.
-  await type(field("local-mcp-url"), "http://@localhost:3000/mcp");
-  await click(buttonByText("Add"));
+  await type(field("mcp-custom-url"), "http://@localhost:3000/mcp");
+  await click(buttonByText("Connect"));
   assert.equal(calls.filter((c) => c.method === "POST").length, 0);
   // The backend needs "//" before the host.
-  await type(field("local-mcp-url"), "http:localhost:3000/mcp");
-  await click(buttonByText("Add"));
+  await type(field("mcp-custom-url"), "http:localhost:3000/mcp");
+  await click(buttonByText("Connect"));
   assert.equal(calls.filter((c) => c.method === "POST").length, 0);
-  await type(field("local-mcp-url"), "http://localhost:3000/mcp");
-  await click(buttonByText("Add"));
+  await type(field("mcp-custom-url"), "http://localhost:3000/mcp");
+  await click(buttonByText("Connect"));
   assert.deepEqual(calls.find((c) => c.method === "POST")?.body, {
     name: "notes",
     type: "http",
@@ -453,22 +491,13 @@ void test("connect starts the sign-in, then reads the list until the sign-in end
     call.method === "POST" && call.path === "/local/mcp/servers/notes/connect"
       ? { body: { ...signIn, authorization_url: "https://auth.example.com/authorize" } }
       : undefined;
-  const delays: number[] = [];
-  const realSetTimeout = globalThis.setTimeout;
-  // Run each retry timer at once, and keep its delay.
-  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
-    if (ms) delays.push(ms);
-    return realSetTimeout(fn, 0);
-  }) as typeof setTimeout;
-  try {
+  const delays = await withFastTimers(async () => {
     await mount();
     servers = [{ ...signIn, status: "connected", tools: ["search"] }];
     await click(byLabel("Reconnect notes"));
     await React.act(flush);
     await React.act(flush);
-  } finally {
-    globalThis.setTimeout = realSetTimeout;
-  }
+  });
   assert.equal(calls.filter((c) => c.path === "/local/mcp/servers/notes/connect").length, 1);
   assert.equal(delays[0], RETRY_DELAYS_MS[0]);
   assert.match(row("notes").textContent ?? "", /Connected/);
@@ -480,19 +509,11 @@ void test("a server that does not answer retries with backoff, then stops", asyn
     call.method === "POST" && call.path === "/local/mcp/servers/files/connect"
       ? { body: server({ status: "failed", error: "mcp_connection.tools_unavailable" }) }
       : undefined;
-  const delays: number[] = [];
-  const realSetTimeout = globalThis.setTimeout;
-  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
-    if (ms) delays.push(ms);
-    return realSetTimeout(fn, 0);
-  }) as typeof setTimeout;
-  try {
+  const delays = await withFastTimers(async () => {
     await mount();
     await click(byLabel("Reconnect files"));
-    for (let i = 0; i < 20; i++) await React.act(flush);
-  } finally {
-    globalThis.setTimeout = realSetTimeout;
-  }
+    await settle();
+  });
   assert.deepEqual(delays, [...RETRY_DELAYS_MS]);
   assert.equal(
     calls.filter((c) => c.path === "/local/mcp/servers/files/connect").length,
@@ -544,7 +565,7 @@ void test("a request in flight at unmount starts no new timer", async () => {
   const held = deferred();
   let reads = 0;
   extra = (call) => {
-    if (call.method !== "GET") return undefined;
+    if (call.method !== "GET" || call.path !== "/local/mcp/servers") return undefined;
     reads += 1;
     // The first read loads the list; the second is the poll, held until after unmount.
     return reads === 2 ? { body: { servers }, wait: held.promise } : undefined;
@@ -604,7 +625,7 @@ void test("a sign-in poll changes only its own row", async () => {
   let reads = 0;
   extra = (call) => {
     if (call.method === "DELETE") return { status: 204, body: null };
-    if (call.method !== "GET") return undefined;
+    if (call.method !== "GET" || call.path !== "/local/mcp/servers") return undefined;
     reads += 1;
     // The second read is the poll; it answers with the old list after "files" is removed.
     return reads === 2
@@ -630,7 +651,7 @@ void test("a sign-in that runs at mount is followed until it ends", async () => 
   servers = [server({ ...NOTES, status: "needs_auth", tools: null, authorization_url: AUTH_URL })];
   let reads = 0;
   extra = (call) => {
-    if (call.method !== "GET") return undefined;
+    if (call.method !== "GET" || call.path !== "/local/mcp/servers") return undefined;
     reads += 1;
     return reads === 1 ? undefined : { body: { servers: [server({ ...NOTES })] } };
   };

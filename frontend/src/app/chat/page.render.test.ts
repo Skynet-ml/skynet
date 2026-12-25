@@ -19,7 +19,8 @@ void it("/chat client tests pass", () => {
     {
       cwd: frontend,
       encoding: "utf8",
-      timeout: 120_000,
+      // Only stops a hang: the tests took 69 s, and more than 120 s on a loaded computer.
+      timeout: 300_000,
       env: {
         ...process.env,
         NODE_TEST_CONTEXT: undefined,

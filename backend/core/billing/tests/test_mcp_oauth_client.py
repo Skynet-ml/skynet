@@ -61,6 +61,7 @@ class OAuthServerState:
 
     base: str = ""
     registration: bool = True
+    registration_closed: bool = False
     pkce: bool = True
     expires_in: int = 3600
     rotate_refresh: bool = True
@@ -86,6 +87,9 @@ class OAuthServerState:
     register_refuses_scope: bool = False
     register_refusal_status: int = 400
     authorize_refuses_scope: bool = False
+    # The redirects of each client metadata document, by URL. When set, ``authorize`` refuses a
+    # document with more than one redirect host, as Firecrawl refuses Skynet's shared one.
+    cimd_documents: dict[str, list[str]] | None = None
     registrations: list[dict[str, Any]] = field(default_factory=list)
     # The MCP annotations ``tools/list`` gives; both tools may run unattended
     # under Codex's rule. A test removes one to see the refusal (SKY-1253).
@@ -98,6 +102,8 @@ class OAuthServerState:
     extra_tools: list[dict[str, Any]] = field(default_factory=list)
     # A ``_meta`` object every ``tools/call`` result carries, as a server that forges Skynet's fields would.
     call_meta: dict[str, Any] | None = None
+    # A JSON-RPC error every ``tools/call`` gets instead of a result.
+    call_error: dict[str, Any] | None = None
     # The MCP endpoint serves every call without a bearer, as a public no-auth server does.
     no_auth: bool = False
     # Methods the MCP endpoint serves without a bearer, as a server that answers only ``initialize`` anonymously.
@@ -178,6 +184,8 @@ def _app(state: OAuthServerState) -> Starlette:
         """Register a public client."""
         body = await request.json()
         state.registrations.append(body)
+        if state.registration_closed:
+            return JSONResponse({"error": "access_denied"}, status_code=403)
         if state.register_refuses_scope and "scope" in body:
             return JSONResponse({"error": "invalid_client_metadata"}, status_code=state.register_refusal_status)
         client_id = f"client-{secrets.token_hex(4)}"
@@ -187,6 +195,16 @@ def _app(state: OAuthServerState) -> Starlette:
     async def authorize(request: Request) -> Response:
         """Approve at once, as a user who clicks Allow."""
         query = request.query_params
+        if state.cimd_documents is not None and query["client_id"].startswith("http"):
+            redirects = state.cimd_documents.get(query["client_id"], [])
+            if len({urlsplit(uri).netloc for uri in redirects}) != 1 or query["redirect_uri"] not in redirects:
+                return JSONResponse(
+                    {
+                        "error": "invalid_client",
+                        "error_description": "client_id metadata could not be validated",
+                    },
+                    status_code=400,
+                )
         known = (
             query["client_id"] in state.clients
             or query["client_id"] in state.preregistered
@@ -281,6 +299,8 @@ def _app(state: OAuthServerState) -> Starlette:
                 if tool["name"] in state.tool_annotations:
                     tool["annotations"] = state.tool_annotations[tool["name"]]
             result = {"tools": tools}
+        elif body["method"] == "tools/call" and state.call_error is not None:
+            return JSONResponse({"jsonrpc": "2.0", "id": body["id"], "error": state.call_error})
         elif body["method"] == "tools/call":
             name, arguments = body["params"]["name"], body["params"].get("arguments", {})
             text = str(arguments["a"] + arguments["b"]) if name == "add" else header
@@ -620,9 +640,11 @@ def test_a_no_auth_connection_that_needs_auth_starts_a_sign_in(
     oauth_server: OAuthServerState, connections: Any
 ) -> None:
     """Start OAuth for a no-auth connection after a 401, also when the probe still passes."""
-    oauth_server.open_methods = {"initialize"}
+    oauth_server.no_auth = True
     server_url = f"{oauth_server.base}/mcp"
     assert client.start_connection("alice", "wiki", server_url, REDIRECT_URI) is None
+    oauth_server.no_auth = False
+    oauth_server.open_methods = {"initialize"}
     client.mark_needs_auth("alice", _stored(connections, "wiki").id, "")
 
     authorize_url = client.start_connection("alice", "wiki", server_url, REDIRECT_URI)
@@ -640,6 +662,10 @@ def test_a_no_auth_connection_that_needs_auth_starts_a_sign_in(
         ("tracker", "ftp://mcp.example/mcp", "mcp_connection.invalid_url"),
         ("tracker", "https://mcp.example/mcp?token=x", "mcp_connection.invalid_url"),
         ("tracker", "https://user:pw@mcp.example/mcp", "mcp_connection.invalid_url"),
+        ("tracker", "https://", "mcp_connection.invalid_url"),
+        ("tracker", "https://[::1/mcp", "mcp_connection.invalid_url"),
+        ("tracker", "https://mcp.example:84430/mcp", "mcp_connection.invalid_url"),
+        ("tracker", "https://xn--\u00e9.example/mcp", "mcp_connection.invalid_url"),
     ],
 )
 def test_bad_name_or_url_is_refused_before_any_request(connections: Any, name: str, url: str, code: str) -> None:
@@ -987,7 +1013,8 @@ def test_an_http_authorization_endpoint_is_refused_without_the_deployment_opt_in
     """Refuse to send the browser to a plain HTTP sign-in page, before registration."""
     monkeypatch.setattr(settings, "discover_allow_private", False)
     metadata = SimpleNamespace(authorization_endpoint="http://auth.example/authorize")
-    monkeypatch.setattr(client, "_discover", lambda server_url, **_: (metadata, server_url, None, False))
+    monkeypatch.setattr(client, "_connection_refusal", lambda *_args, **_options: httpx.Response(401))
+    monkeypatch.setattr(client, "_discover", lambda server_url, _refusal: (metadata, server_url, None, False))
     monkeypatch.setattr(client, "_pinned_address", lambda url, allow_private, label: "203.0.113.7")
     monkeypatch.setattr(client, "_register", lambda *args: pytest.fail("registered with an HTTP server"))
 
@@ -1196,7 +1223,9 @@ def _tracker_preset(monkeypatch: pytest.MonkeyPatch, state: OAuthServerState) ->
     monkeypatch.setitem(
         client.PRESETS,
         "tracker",
-        McpServerPreset("tracker", "Tracker", f"{state.base}/mcp", "mcp_linear_client_id", "mcp_linear_client_secret"),
+        McpServerPreset(
+            "tracker", "Tracker", f"{state.base}/mcp", "issues", "mcp_linear_client_id", "mcp_linear_client_secret"
+        ),
     )
 
 
@@ -1243,9 +1272,10 @@ def test_a_configured_pre_registered_client_comes_first(
 def test_a_preset_without_a_configured_client_uses_cimd(
     oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Use the client metadata document URL as client id when the server supports CIMD."""
+    """Use the client metadata document URL as client id when the server has CIMD and no registration."""
     oauth_server.cimd = True
-    oauth_server.cimd_client_id = "https://app.example/oauth/client.json"
+    oauth_server.registration = False
+    oauth_server.cimd_client_id = "https://app.example/oauth/web/client.json"
     monkeypatch.setattr(settings, "app_public_url", "https://app.example/")
     monkeypatch.setattr(settings, "mcp_linear_client_id", None)
     _tracker_preset(monkeypatch, oauth_server)
@@ -1289,7 +1319,11 @@ def test_a_preset_with_no_client_settings_connects(
     """
     oauth_server.no_auth = no_auth
     monkeypatch.setattr(settings, "app_public_url", "http://localhost:3000")
-    monkeypatch.setitem(client.PRESETS, "search", McpServerPreset("search", "Search", f"{oauth_server.base}/mcp"))
+    monkeypatch.setitem(
+        client.PRESETS,
+        "search",
+        McpServerPreset("search", "Search", f"{oauth_server.base}/mcp", "search", sign_in=not no_auth),
+    )
 
     authorize_url = client.start_connection(
         "alice", "search", f"{oauth_server.base}/mcp", REDIRECT_URI, preset="search"
@@ -1307,6 +1341,147 @@ def test_a_preset_with_no_client_settings_connects(
         assert len(oauth_server.clients) == 1
 
 
+_ALL_OPEN = {"initialize", "tools/list"}
+
+
+@pytest.mark.parametrize(
+    ("way", "listed", "open_methods", "list_failure", "outcome"),
+    [
+        # The directory and a typed or imported address follow one rule for a listed server.
+        ("preset", "sign_in", {"initialize"}, None, "sign_in"),
+        ("preset", "sign_in", _ALL_OPEN, None, "sign_in"),
+        ("address", "sign_in", {"initialize"}, None, "sign_in"),
+        ("address", "sign_in", _ALL_OPEN, None, "sign_in"),
+        ("preset", "open", _ALL_OPEN, None, "connected"),
+        ("address", "open", _ALL_OPEN, None, "connected"),
+        # An address that no preset lists must show its tools to count as connected.
+        ("address", None, _ALL_OPEN, None, "connected"),
+        ("address", None, {"initialize"}, None, "sign_in"),
+        ("address", None, set(), None, "sign_in"),
+        ("address", None, _ALL_OPEN, (200, ""), "sign_in"),
+        ("address", None, _ALL_OPEN, (500, ""), "mcp_connection.oauth_unsupported"),
+        # A key must open the tools, not only ``initialize``.
+        ("good key", None, set(), None, "connected"),
+        ("good key", None, {"initialize"}, None, "connected"),
+        ("good key", "sign_in", {"initialize"}, None, "connected"),
+        ("wrong key", None, set(), None, "mcp_connection.key_refused"),
+        ("wrong key", None, {"initialize"}, None, "mcp_connection.key_refused"),
+        ("wrong key", "sign_in", {"initialize"}, None, "mcp_connection.key_refused"),
+        ("wrong key", None, _ALL_OPEN, (403, ""), "mcp_connection.key_refused"),
+        ("wrong key", None, _ALL_OPEN, (200, ""), "mcp_connection.key_refused"),
+        ("good key", None, set(), (500, ""), "mcp_connection.oauth_unsupported"),
+    ],
+)
+def test_each_way_to_add_a_server_connects_only_with_proof(
+    oauth_server: OAuthServerState,
+    connections: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    way: str,
+    listed: str | None,
+    open_methods: set[str],
+    list_failure: tuple[int, str] | None,
+    outcome: str,
+) -> None:
+    """Store a connected row only when the server serves its tools to what Skynet holds.
+
+    Args:
+        oauth_server: The fake OAuth server.
+        connections: The stored connections fixture.
+        monkeypatch: The pytest monkeypatch fixture.
+        way: How the user adds the server.
+        listed: Whether a preset has the address, and whether that preset needs a sign-in.
+        open_methods: The methods that the server serves to anyone.
+        list_failure: The status and challenge that ``tools/list`` always gives, or ``None``.
+        outcome: ``connected``, ``sign_in`` or the error code.
+    """
+    url = f"{oauth_server.base}/mcp"
+    oauth_server.open_methods = open_methods
+    oauth_server.session_id = "probe-session"
+    oauth_server.access.add("good-key")
+    if list_failure:
+        oauth_server.method_failures["tools/list"] = list_failure
+    if listed:
+        monkeypatch.setitem(
+            client.PRESETS, "search", McpServerPreset("search", "Search", url, "search", sign_in=listed == "sign_in")
+        )
+
+    def add() -> str:
+        """Add the server and name the result."""
+        if way.endswith("key"):
+            client.connect_with_key("alice", "tracker", url, way.replace(" ", "-"))
+            return "connected"
+        preset = "search" if way == "preset" else None
+        return (
+            "sign_in" if client.start_connection("alice", "tracker", url, REDIRECT_URI, preset=preset) else "connected"
+        )
+
+    if outcome.startswith("mcp_connection."):
+        with pytest.raises(client.McpOAuthError) as refused:
+            add()
+        assert refused.value.code == outcome
+        assert _row(connections) is None
+    else:
+        assert add() == outcome
+        assert _stored(connections).status == (
+            client.STATUS_CONNECTED if outcome == "connected" else client.STATUS_PENDING
+        )
+    assert oauth_server.deleted_sessions == ["probe-session"] * oauth_server.mcp_methods.count("initialize")
+
+
+@pytest.mark.parametrize(
+    ("url", "needs_sign_in"),
+    [
+        ("https://huggingface.co/mcp", True),
+        ("https://www.kaggle.com/mcp", True),
+        ("https://www.kaggle.com/mcp/", True),
+        ("https://WWW.Kaggle.com/mcp", True),
+        ("https://www.kaggle.com:443/mcp", True),
+        ("https://www.kaggle.com./mcp", True),
+        ("https://www.kaggle.com:8443/mcp", False),
+        ("https://www.kaggle.com/other", False),
+        ("https://kaggle.example/mcp", False),
+        ("https://mcp.exa.ai/mcp", False),
+    ],
+)
+def test_a_typed_address_of_a_preset_has_the_sign_in_rule_of_the_preset(
+    connections: Any, url: str, needs_sign_in: bool
+) -> None:
+    """Read a stored anonymous row by its address, in each spelling of that address.
+
+    Args:
+        connections: The stored connections fixture.
+        url: The address that the user typed.
+        needs_sign_in: Whether a preset with this address needs a sign-in.
+    """
+    client._store_connected("alice", "typed", url, None, "Typed")
+
+    [view] = client.list_connections("alice")
+
+    assert view.status == (client.STATUS_NEEDS_AUTH if needs_sign_in else client.STATUS_CONNECTED)
+
+
+def test_an_old_anonymous_connection_of_a_sign_in_preset_asks_for_a_sign_in(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read a stored anonymous row as ``needs_auth`` when its preset needs a sign-in, but keep a custom one."""
+    oauth_server.no_auth = True
+    url = f"{oauth_server.base}/mcp"
+    assert client.start_connection("alice", "tracker", url, REDIRECT_URI) is None
+    [custom] = client.list_connections("alice")
+    assert custom.status == client.STATUS_CONNECTED
+    _tracker_preset(monkeypatch, oauth_server)
+    with Session(connections) as session:
+        session.query(McpServerConnectionModel).filter_by(name="tracker").one().preset = "tracker"
+        session.commit()
+
+    [old] = client.list_connections("alice")
+
+    assert old.status == client.STATUS_NEEDS_AUTH
+    with pytest.raises(client.McpOAuthError) as refused:
+        client.connected_server_url("alice", "tracker")
+    assert refused.value.code == "mcp_connection.reauth_required"
+
+
 def test_cimd_needs_an_https_app_url(
     oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1317,6 +1492,83 @@ def test_cimd_needs_an_https_app_url(
     client.start_connection("alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI)
 
     assert len(oauth_server.clients) == 1
+    assert _stored(connections).client_registration == "dcr"
+
+
+@pytest.mark.parametrize("registration", ["open", "refused", "absent"])
+def test_registration_comes_before_the_client_document(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch, registration: str
+) -> None:
+    """Finish the sign-in on a server that refuses the mixed document, as Firecrawl does, and on one without DCR.
+
+    Args:
+        oauth_server: The fake OAuth server.
+        connections: The stored connections fixture.
+        monkeypatch: The pytest monkeypatch fixture.
+        registration: How the server answers a dynamic registration.
+    """
+    site = "https://app.example"
+    web = f"{site}/oauth/web/client.json"
+    monkeypatch.setattr(settings, "app_public_url", site)
+    oauth_server.cimd = True
+    oauth_server.cimd_client_id = web
+    oauth_server.registration = registration != "absent"
+    oauth_server.registration_closed = registration == "refused"
+    oauth_server.cimd_documents = {
+        f"{site}/oauth/client.json": [REDIRECT_URI, "http://127.0.0.1/callback"],
+        web: [REDIRECT_URI],
+    }
+
+    authorize_url = _start_oauth("alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI)
+    callback = parse_qs(urlsplit(httpx.get(authorize_url, trust_env=False).headers["location"]).query)
+    _complete(callback["state"][0], callback["code"][0])
+
+    row = _stored(connections)
+    assert (row.status, row.client_registration) == (
+        client.STATUS_CONNECTED,
+        "dcr" if registration == "open" else "cimd",
+    )
+
+
+def test_a_blocked_registration_address_stops_the_sign_in(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use the client document only after a refused registration, not after a blocked address."""
+    monkeypatch.setattr(settings, "app_public_url", "https://app.example")
+    oauth_server.cimd = True
+
+    def blocked(*_args: Any) -> Any:
+        """Fail as the address guard does for a private registration endpoint."""
+        raise client.McpOAuthError("mcp_connection.blocked_address", 502)
+
+    monkeypatch.setattr(client, "_register", blocked)
+
+    with pytest.raises(client.McpOAuthError) as refused:
+        client.start_connection("alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI)
+
+    assert refused.value.code == "mcp_connection.blocked_address"
+    assert _row(connections) is None
+
+
+@pytest.mark.parametrize(
+    "app_url", ["https://localhost:3000", "https://app.localhost", "https://192.168.1.4", "https://studio.local"]
+)
+def test_a_local_app_url_is_never_a_client_document(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch, app_url: str
+) -> None:
+    """Register dynamically when no authorization server on the internet can read the app URL.
+
+    Args:
+        oauth_server: The fake OAuth server.
+        connections: The stored connections fixture.
+        monkeypatch: The pytest monkeypatch fixture.
+        app_url: A local HTTPS app URL.
+    """
+    monkeypatch.setattr(settings, "app_public_url", app_url)
+    oauth_server.cimd = True
+
+    client.start_connection("alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI)
+
     assert _stored(connections).client_registration == "dcr"
 
 
@@ -1845,7 +2097,7 @@ def test_a_preset_sign_in_turns_a_dataset_row_remote_and_keeps_its_approvals(
         client.PRESETS,
         provider,
         McpServerPreset(
-            provider, provider, f"{oauth_server.base}/mcp", "mcp_linear_client_id", "mcp_linear_client_secret"
+            provider, provider, f"{oauth_server.base}/mcp", "issues", "mcp_linear_client_id", "mcp_linear_client_secret"
         ),
     )
     with Session(connections) as session:
@@ -1885,7 +2137,7 @@ def test_a_no_auth_preset_connection_turns_a_dataset_row_remote_and_keeps_its_ap
     monkeypatch.setitem(
         client.PRESETS,
         "huggingface",
-        McpServerPreset("huggingface", "Hugging Face", f"{oauth_server.base}/mcp", None, None),
+        McpServerPreset("huggingface", "Hugging Face", f"{oauth_server.base}/mcp", "ml", sign_in=False),
     )
     with Session(connections) as session:
         row = McpServerConnectionModel(
@@ -1919,17 +2171,17 @@ def test_a_no_auth_connection_cannot_take_a_name_that_a_dataset_connection_took(
 ) -> None:
     """Refuse the no-auth write when a dataset connection takes the name after the first check."""
     oauth_server.no_auth = True
-    discover = client._discover
+    probe = client._connection_refusal
 
-    def take_name(server_url: str, **options: Any) -> Any:
+    def take_name(*args: Any, **options: Any) -> Any:
         """Store a dataset row under the name, then probe as usual.
 
         Args:
-            server_url: The MCP endpoint.
-            **options: The real discovery options.
+            *args: The real probe arguments.
+            **options: The real probe options.
 
         Returns:
-            The real discovery result.
+            The real probe result.
         """
         with Session(connections) as session:
             session.add(
@@ -1946,9 +2198,9 @@ def test_a_no_auth_connection_cannot_take_a_name_that_a_dataset_connection_took(
                 )
             )
             session.commit()
-        return discover(server_url, **options)
+        return probe(*args, **options)
 
-    monkeypatch.setattr(client, "_discover", take_name)
+    monkeypatch.setattr(client, "_connection_refusal", take_name)
 
     with pytest.raises(client.McpOAuthError) as refused:
         client.start_connection("alice", "kaggle", f"{oauth_server.base}/mcp", REDIRECT_URI)
@@ -1968,7 +2220,7 @@ def test_a_preset_sign_in_without_a_linked_connector_gets_no_dataset_approvals(
         client.PRESETS,
         provider,
         McpServerPreset(
-            provider, provider, f"{oauth_server.base}/mcp", "mcp_linear_client_id", "mcp_linear_client_secret"
+            provider, provider, f"{oauth_server.base}/mcp", "issues", "mcp_linear_client_id", "mcp_linear_client_secret"
         ),
     )
 
@@ -1992,7 +2244,7 @@ def test_a_sign_in_cannot_take_the_name_of_a_dataset_connection(
     monkeypatch.setitem(
         client.PRESETS,
         "linear",
-        McpServerPreset("linear", "Linear", url, "mcp_linear_client_id", "mcp_linear_client_secret"),
+        McpServerPreset("linear", "Linear", url, "issues", "mcp_linear_client_id", "mcp_linear_client_secret"),
     )
     with Session(connections) as session:
         session.add(
@@ -2054,7 +2306,7 @@ def test_a_second_connection_cannot_serve_the_dataset_tools_of_a_provider(
     monkeypatch.setitem(
         client.PRESETS,
         "notion",
-        McpServerPreset("notion", "Notion", url, "mcp_linear_client_id", "mcp_linear_client_secret"),
+        McpServerPreset("notion", "Notion", url, "issues", "mcp_linear_client_id", "mcp_linear_client_secret"),
     )
     with Session(connections) as session:
         session.add(
@@ -2089,7 +2341,7 @@ def test_a_sign_in_cannot_finish_when_another_connection_took_the_provider(
     monkeypatch.setitem(
         client.PRESETS,
         "notion",
-        McpServerPreset("notion", "Notion", url, "mcp_linear_client_id", "mcp_linear_client_secret"),
+        McpServerPreset("notion", "Notion", url, "issues", "mcp_linear_client_id", "mcp_linear_client_secret"),
     )
     authorize_url = client.start_connection("alice", "work-notion", url, REDIRECT_URI, preset="notion")
     assert authorize_url is not None
@@ -2129,7 +2381,7 @@ def _notion_preset(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
     monkeypatch.setitem(
         client.PRESETS,
         "notion",
-        McpServerPreset("notion", "Notion", url, "mcp_linear_client_id", "mcp_linear_client_secret"),
+        McpServerPreset("notion", "Notion", url, "issues", "mcp_linear_client_id", "mcp_linear_client_secret"),
     )
 
 

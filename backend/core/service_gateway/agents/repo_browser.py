@@ -21,6 +21,7 @@ clean archive that the workspace unpacks at ``repo/``.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import logging
 import os
@@ -37,7 +38,15 @@ from urllib.parse import quote
 from ...api.errors import DomainError
 from ...config import settings
 from ...connectors import github, repo_hosts, transport
-from ...connectors.github_repo import RepoFetchError
+from ...connectors.github_repo import (
+    LoadedToken,
+    NoToken,
+    RepoFetchError,
+    commit_files,
+    failure_text,
+    git_turn,
+    load_token,
+)
 from ...connectors.repo_drafts import MAX_ARCHIVE_BYTES
 from ...local import git_access
 from ...local.folder_tree import (
@@ -72,6 +81,8 @@ LOCAL_FOLDER_READ_BYTES = 1024 * 1024 * 1024
 # A chat's checkout uses the same raw cap as a chat's folder copy, and the run's cap on the download.
 REPO_CHECKOUT_BYTES = LOCAL_FOLDER_READ_BYTES
 REPO_TARBALL_BYTES = MAX_ARCHIVE_BYTES
+# Linux makes no link with a longer target.
+_LINK_TARGET_BYTES = 4095
 
 # A read's result: the text, ``{"error": ...}`` when the read failed, or
 # ``{"note": ...}`` for an empty folder or a file this turn already read. The chat card reads the key, never the wording.
@@ -248,6 +259,7 @@ class RepoBrowser:
         entries: list[dict[str, Any]],
         truncated: bool,
         provider: str = github.PROVIDER,
+        no_token: NoToken | None = None,
     ) -> None:
         """Hold the repository, its tree and the caller's token.
 
@@ -260,12 +272,14 @@ class RepoBrowser:
             entries: The tree from the host.
             truncated: Whether the host cut the tree short.
             provider: The repository host.
+            no_token: Why ``token`` is ``None``.
         """
         self.repository = repository
         self.provider = provider
         self.branch = branch
         self.editable_paths = editable_paths
         self._token = token
+        self._no_token = no_token
         self._entries = entries
         self._truncated = truncated
         self._nodes = _build_nodes(entries)
@@ -381,7 +395,10 @@ class RepoBrowser:
             return run()
         except Exception as exc:  # a failed read is an observation, not a failed turn
             logger.info("Repository read failed for %s: %s", self.repository, exc)
-            return {"error": f"Could not read it: {exc}"}
+            text = f"Could not read it: {exc}"
+            if self.provider == github.PROVIDER and isinstance(exc, DomainError):
+                text = failure_text(exc, text, f"read {self.repository}", no_token=self._no_token)
+            return {"error": text}
 
     def file_text(self, path: str, limit: int) -> RepoRead:
         """Read one repository file whole, as the base text of an edit.
@@ -870,7 +887,7 @@ class RepoCheckoutError(RuntimeError):
         self.permanent = permanent
 
 
-def fetch_repo_tarball(token: str | None, repository: str, ref: str | None) -> bytes:
+def fetch_repo_tarball(token: str | None, repository: str, ref: str | None, no_token: NoToken | None = None) -> bytes:
     """Download one ref of a GitHub repository as a gzip tar archive.
 
     The download runs in the backend. GitHub redirects it to a signed
@@ -880,6 +897,7 @@ def fetch_repo_tarball(token: str | None, repository: str, ref: str | None) -> b
         token: The caller's GitHub token; None reads a public repository.
         repository: The repository as ``owner/name``.
         ref: The branch or commit; empty for the default branch.
+        no_token: Why ``token`` is None.
 
     Returns:
         The archive's bytes.
@@ -897,7 +915,10 @@ def fetch_repo_tarball(token: str | None, repository: str, ref: str | None) -> b
         )
     except DomainError as exc:
         # A 404 is not permanent: the ref can be pushed, or access granted, later in the chat.
-        raise RepoCheckoutError(f"GitHub did not send {repository} at {ref or 'its default branch'}.") from exc
+        wanted = f"{repository} at {ref or 'its default branch'}"
+        raise RepoCheckoutError(
+            failure_text(exc, f"GitHub did not send {wanted}.", f"download {wanted}", no_token=no_token)
+        ) from exc
     if truncated:
         raise RepoCheckoutError(
             f"{repository} is larger than {REPO_TARBALL_BYTES // 1024**2} MB compressed, "
@@ -907,7 +928,7 @@ def fetch_repo_tarball(token: str | None, repository: str, ref: str | None) -> b
     return data
 
 
-def checkout_tarball(data: bytes) -> bytes:
+def checkout_tarball(data: bytes, *, links: bool = False) -> bytes:
     """Make a clean archive of a GitHub tarball's files for the chat workspace.
 
     The archive's top folder (``<owner>-<repo>-<sha>/``) goes, so the files
@@ -917,6 +938,8 @@ def checkout_tarball(data: bytes) -> bytes:
 
     Args:
         data: The gzip tar archive from GitHub.
+        links: Whether symbolic links stay too, as they are. Only for an archive that
+            nothing outside a cloud sandbox unpacks, because a link can point anywhere.
 
     Returns:
         A gzip tar archive of the kept folders and files.
@@ -953,10 +976,16 @@ def checkout_tarball(data: bytes) -> bytes:
                 parts = PurePosixPath(member.name).parts
                 if len(parts) < 2 or member.name.startswith("/") or ".." in parts:
                     continue
-                if not (member.isdir() or member.isfile()):
+                if not (member.isdir() or member.isfile() or (links and member.issym())):
                     continue
                 info = tarfile.TarInfo("/".join(parts[1:]))
                 info.mtime = member.mtime
+                if member.issym():
+                    if len(member.linkname.encode("utf-8", "surrogateescape")) > _LINK_TARGET_BYTES:
+                        continue
+                    info.type, info.mode, info.linkname = tarfile.SYMTYPE, 0o777, member.linkname
+                    target.addfile(info)
+                    continue
                 if member.isdir():
                     info.type, info.mode = tarfile.DIRTYPE, 0o755
                     target.addfile(info)
@@ -969,7 +998,57 @@ def checkout_tarball(data: bytes) -> bytes:
     return out.getvalue()
 
 
-def checkout_fetcher(github_token: Callable[[], str | None] | None, repository: str, ref: str) -> Callable[[], bytes]:
+def checkout_gaps(archive: bytes, token: str | None, repository: str, commit: str, username: str) -> list[str]:
+    """List the paths where a checkout archive does not hold what its commit holds.
+
+    GitHub's archive has no submodules and no ``export-ignore`` files, and it
+    writes other bytes for ``export-subst`` and some line-ending rules. A
+    change on such a path does not apply to the commit.
+
+    Args:
+        archive: The archive from :func:`checkout_tarball` with its links.
+        token: The caller's GitHub token; None reads a public repository.
+        repository: The repository as ``owner/name``.
+        commit: The commit of the archive.
+        username: The chat's owner, who waits while another of their chats runs git.
+
+    Returns:
+        The paths that are missing or different, sorted.
+
+    Raises:
+        RepoFetchError: The commit cannot be read.
+    """
+    with git_turn(username):
+        tree = commit_files(repository, commit, token)
+    same: set[str] = set()
+    extra: set[str] = set()
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+        for member in tar:
+            if member.isdir():
+                continue
+            target = member.linkname.encode("utf-8", "surrogateescape") if member.issym() else None
+            # Git names a blob by this SHA-1; it protects nothing here.
+            digest = hashlib.sha1(
+                b"blob %d\0" % (member.size if target is None else len(target)), usedforsecurity=False
+            )
+            if target is not None:
+                digest.update(target)
+            elif (source := tar.extractfile(member)) is not None:
+                while chunk := source.read(1024**2):
+                    digest.update(chunk)
+            kind = "120000" if target is not None else "100755" if member.mode & 0o100 else "100644"
+            mode, object_id = tree.get(member.name, ("", ""))
+            # Very old commits have the mode 100664, which git reads as 100644.
+            if (mode.replace("100664", "100644"), object_id) == (kind, digest.hexdigest()):
+                same.add(member.name)
+            else:
+                extra.add(member.name)
+    return sorted((set(tree) | extra) - same)
+
+
+def checkout_fetcher(
+    github_token: Callable[[], str | None] | None, repository: str, ref: str, *, links: bool = False
+) -> Callable[[], bytes]:
     """Build the function that makes a chat's checkout archive of one GitHub ref.
 
     The token is read only when the function runs, in the backend, and goes
@@ -979,13 +1058,14 @@ def checkout_fetcher(github_token: Callable[[], str | None] | None, repository: 
         github_token: Returns the caller's GitHub token, or None; None when the caller cannot supply one.
         repository: The repository as ``owner/name``.
         ref: The branch or commit; empty for the default branch.
+        links: Whether the archive keeps symbolic links, see :func:`checkout_tarball`.
 
     Returns:
         A function that returns the archive from :func:`checkout_tarball`.
     """
 
     def fetch() -> bytes:
-        """Download the ref and keep only its folders and regular files.
+        """Download the ref and keep only its folders, regular files and wanted links.
 
         Returns:
             The archive for the chat workspace.
@@ -995,7 +1075,8 @@ def checkout_fetcher(github_token: Callable[[], str | None] | None, repository: 
         """
         mac_git = git_access.method_for(github.PROVIDER)
         if mac_git is None:
-            return checkout_tarball(fetch_repo_tarball(_checkout_token(github_token), repository, ref))
+            loaded = _checkout_token(github_token)
+            return checkout_tarball(fetch_repo_tarball(loaded.token, repository, ref, loaded.no_token), links=links)
         # The Mac app fetches with the Mac's own git access, never a Skynet token (SKY-1249).
         try:
             commit = git_access.pin(mac_git, repository, ref)
@@ -1004,27 +1085,24 @@ def checkout_fetcher(github_token: Callable[[], str | None] | None, repository: 
             raise RepoCheckoutError(str(exc), permanent=True) from exc
         except RepoFetchError as exc:
             raise RepoCheckoutError(str(exc)) from exc
-        return checkout_tarball(data)
+        return checkout_tarball(data, links=links)
 
     return fetch
 
 
-def _checkout_token(github_token: Callable[[], str | None] | None) -> str | None:
-    """Read the caller's GitHub token for a checkout, or None.
+def _checkout_token(github_token: Callable[[], str | None] | None) -> LoadedToken:
+    """Read the caller's GitHub token for a checkout, or why there is none.
 
     Args:
         github_token: Returns the caller's GitHub token, or None; None when the caller cannot supply one.
 
     Returns:
-        The token, or None when there is none or it cannot load.
+        The token, or the reason. GitHub serves a public repository without a token (SKY-568).
     """
-    if github_token is None:
-        return None
-    try:
-        return github_token() or None
-    except Exception as exc:  # GitHub serves a public repository without a token (SKY-568)
-        logger.info("Chat checkout cannot load the GitHub token: %s", type(exc).__name__)
-        return None
+    loaded = load_token(github_token)
+    if loaded.failure is not None:
+        logger.info("Chat checkout cannot load the GitHub token: %s", type(loaded.failure).__name__)
+    return loaded
 
 
 def checkout_commit(github_token: Callable[[], str | None] | None, repository: str, ref: str) -> str:
@@ -1043,7 +1121,7 @@ def checkout_commit(github_token: Callable[[], str | None] | None, repository: s
     try:
         if (mac_git := git_access.method_for(github.PROVIDER)) is not None:
             return git_access.pin(mac_git, repository, ref)
-        return repo_hosts.resolve_commit(github.PROVIDER, _checkout_token(github_token), repository, ref or None)
+        return repo_hosts.resolve_commit(github.PROVIDER, _checkout_token(github_token).token, repository, ref or None)
     except Exception as exc:  # the download then reports the failure in the command's note
         logger.info("Chat checkout cannot pin %s: %s", repository, type(exc).__name__)
         return ref

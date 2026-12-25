@@ -241,14 +241,14 @@ def test_resolve_commit_failure_is_a_fetch_error(monkeypatch: pytest.MonkeyPatch
 
 
 def test_resolve_commit_reports_the_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A 429 is a rate-limit error; only a read without a token advises to connect GitLab."""
+    """A 429 is a rate-limit error; the caller adds the advice to connect."""
     _serve(monkeypatch, lambda _r: httpx.Response(429, json={}))
     with pytest.raises(RepoRateLimitError) as anonymous:
         gitlab.resolve_commit(None, "team/bot", "dev")
     with pytest.raises(RepoRateLimitError) as linked:
         gitlab.resolve_commit("glpat", "team/bot", "dev")
 
-    assert str(anonymous.value) == "GitLab's rate limit is reached. Try again later. Connect GitLab to raise the limit."
+    assert str(anonymous.value) == "GitLab's rate limit is reached. Try again later."
     assert str(linked.value) == "GitLab's rate limit is reached. Try again later."
 
 

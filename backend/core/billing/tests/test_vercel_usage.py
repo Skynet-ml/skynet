@@ -262,12 +262,44 @@ def test_allowlisted_box_is_funded_for_its_transfer_cap_and_charged_per_byte() -
     assert moved - idle == Decimal("0.15")
 
 
-def test_transfer_beyond_the_admitted_cap_stays_pending() -> None:
-    """Never settle a networked box that moved more than its admission funded."""
+@pytest.mark.parametrize("reconciled", [False, True])
+@pytest.mark.parametrize("above", [0, 7_000_000])
+def test_transfer_above_the_reserve_is_stored_and_not_billed(
+    database: Engine, caplog: pytest.LogCaptureFixture, reconciled: bool, above: int
+) -> None:
+    """Both settlements charge the reserve, and store and log the bytes that Skynet pays."""
+    runtime = _runtime(database)
+    reservation = VercelUsageReservation(runtime, NETWORKED, operation_key="builder")
+    receipt = {**RECEIPT, "networkTransfer": {"ingress": SANDBOX_NETWORK_BYTES_CAP, "egress": above}}
+    if reconciled:
+        created = httpx.Response(200, json={"session": {**RECEIPT, "status": "running"}}, request=_create_request())
+        reservation.capture_response(created)
+        VercelUsageReconciler(runtime.service, lambda _id: receipt).reconcile(reservation.operation.id, "alice")
+    else:
+        stopped = httpx.Response(200, json={"session": receipt}, request=_create_request())
+        reservation.capture_response(stopped)
+        reservation.settle()
+    settled = runtime.service.get_operation(reservation.operation.id, "alice")
+    stored = runtime.service.get_reconciliation(reservation.operation.id, "alice").evidence[-1]
+    assert settled.state == "settled"
+    assert settled.actual_cents <= reservation.quote.maximum.total
+    assert stored.get("unbilled_network_bytes", 0) == above
+    assert ("above its reserve" in caplog.text) is (above > 0)
+
+
+def test_transfer_beyond_the_admitted_cap_is_never_billed() -> None:
+    """Settle a networked box at its reserve, whatever it moved."""
     snapshot = quote_vercel_sandbox(NETWORKED).price_snapshot
-    receipt = {**RECEIPT, "networkTransfer": {"ingress": SANDBOX_NETWORK_BYTES_CAP, "egress": 1}}
-    with pytest.raises(UsagePendingError, match="allowance"):
-        vercel_actual_usd(receipt, session_id="session-one", vcpus=2, price_snapshot=snapshot)
+    at_cap, above = (
+        vercel_actual_usd(
+            {**RECEIPT, "networkTransfer": {"ingress": SANDBOX_NETWORK_BYTES_CAP, "egress": egress}},
+            session_id="session-one",
+            vcpus=2,
+            price_snapshot=snapshot,
+        )
+        for egress in (0, 5 * SANDBOX_NETWORK_BYTES_CAP)
+    )
+    assert above == at_cap
 
 
 @pytest.mark.parametrize(

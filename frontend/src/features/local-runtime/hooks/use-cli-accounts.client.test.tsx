@@ -1415,7 +1415,7 @@ void test("the skills menu never shows another account's skills", async () => {
   let setAccount: (id: string | null) => void = () => {};
   function Probe() {
     const [account, set] = React.useState<string | null>("first");
-    const skills = useLocalSkills("/repo", account);
+    const skills = useLocalSkills("/repo", account, false);
     React.useEffect(() => {
       setAccount = set;
       shown = skills;

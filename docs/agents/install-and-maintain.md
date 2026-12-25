@@ -46,14 +46,15 @@ mv github-mcp-server ~/.local/bin/      # any folder on PATH
 - The Intel macOS checksum is
   `3c4b023b0d90bdc8f3a2ab63307ff55d293e98c27e733008eed0fa35aca55499`.
 - If the binaries are not on `PATH`, set `PI_BINARY` and `GITHUB_MCP_BINARY`
-  in `backend/.env` to their full paths. The real-Pi bridge test in
-  `test_pi_bridge.py` reads the same `PI_BINARY`.
+  in `backend/.env` to their full paths. The tests that run the real Pi
+  against a local fake model read the same `PI_BINARY`. Without Pi they skip.
 - Without `pi`, agent turns fail with a clear error. Without
   `github-mcp-server`, a setup turn with GitHub linked fails with a clear error.
 - The backend gives the server the user's GitHub token only in its
   environment. Never put a token on its command line.
 - When you change a version, change the pins here, in `backend/Dockerfile`,
-  and in `backend/core/service_gateway/agents/github_mcp.py` or
+  in the `skynet-ci` module (GitHub MCP server) or `desktop/pi` (Pi), and in
+  `backend/core/service_gateway/agents/github_mcp.py` or
   `backend/core/service_gateway/optimization/blackbox/harnesses/pi.py`.
 
 ## CI checks with Dagger
@@ -75,9 +76,16 @@ just ci                                # run every check, one line per check
   CI does not generate them. After a module change, run `dagger generate -y`
   and commit the result.
 - `just ci` calls `dagger call skynet-ci run-all`. All checks share one session,
-  so each dependency download runs once. The core shards, the gates and one
-  frontend check run at the same time. The frontend lint and the frontend unit
-  tests run last, one after the other.
+  so each dependency download runs once. The core shards, the PostgreSQL tests
+  and one more check run at the same time. The frontend lint and the frontend
+  unit tests run last, one after the other.
+- A test must not skip in a check because a tool or a database is missing. The
+  backend checks set `APP_TEST_STRICT_SKIPS`, so such a skip fails.
+  `backend/required_tests.py` lists the allowed skip reasons. Local runs without
+  the tool still skip.
+- `backend-postgres` runs each `core/` test file that names a `*TEST_DB_URL`
+  variable. A new variable needs a database in `POSTGRES_DATABASES` of the module
+  and a place in `DATABASE_VARIABLES` of `backend/required_tests.py`.
 - The checks use cache volumes for uv, npm and pip. The engine deletes them
   after each session when the Docker disk has less than 20% free space. Then
   the next session downloads all dependencies again.

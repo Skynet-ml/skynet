@@ -496,7 +496,10 @@ type BackgroundRow =
   | { kind: "shell"; id: string; state: BackgroundState; at: number; shell: BackgroundShell }
   | { kind: "optimization"; id: string; state: BackgroundState; at: number; run: ChatRun };
 
-function backgroundRows(source: SubagentsSource | null, runs: readonly ChatRun[]): BackgroundRow[] {
+function backgroundRows(
+  source: Pick<SubagentsSource, "items" | "shells"> | null,
+  runs: readonly ChatRun[],
+): BackgroundRow[] {
   const rows: BackgroundRow[] = [
     ...onePerHelper(source?.items ?? []).map((entry) => ({
       kind: "subagent" as const,
@@ -528,6 +531,15 @@ function useChatRuns(ctx: Pick<TabContext, "chatKey" | "background">): { runs: r
   const hosted = ctx.chatKey ? parseSourceKey(ctx.chatKey).source === "hosted" : false;
   const hostedRuns = useHostedChatRuns(hosted ? ctx.chatKey : null);
   return hosted ? { runs: hostedRuns, source: "hosted" } : { runs: ctx.background?.runs ?? [], source: "local" };
+}
+
+/** The subagents and commands that `turn` started and that run now, without optimization runs. */
+export function runningTasks(
+  source: Pick<SubagentsSource, "items" | "shells">,
+  turn: readonly AgentMessage[],
+): number {
+  const started = new Set(turn.flatMap((m) => (m.toolCalls ?? []).map((c) => c.id)));
+  return runningCount(backgroundRows(source, []).filter((row) => started.has(row.id)));
 }
 
 /**

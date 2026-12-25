@@ -43,6 +43,7 @@ from ..billing.protected_credentials import (
     resolve_repo_secrets,
 )
 from ..billing.runtime import PaidResult, UsagePendingError
+from ..billing.signals import BudgetReached
 from ..billing.vercel_usage import PACKAGE_REGISTRY_HOSTS, proposer_hosts
 from ..brand import APP_NAME
 from ..config import settings
@@ -57,6 +58,8 @@ from ..connectors.github_publish import (
     push_version,
 )
 from ..connectors.github_repo import (
+    LoadedToken,
+    NoToken,
     RepoContentError,
     RepoFetchError,
     RepoRateLimitError,
@@ -64,6 +67,8 @@ from ..connectors.github_repo import (
     clone_snapshot,
     fetch_snapshot,
     github_token,
+    public_only_text,
+    rate_limit_message,
     resolve_commit,
 )
 from ..connectors.repo_drafts import DraftFileError, apply_to_archive
@@ -77,7 +82,7 @@ from ..models.blackbox import (
 )
 from ..models.common import ModelConfig
 from ..models.hardening import HardeningJob, HardeningJobModel
-from ..sandbox.errors import SandboxInfraError, SandboxTransientError, sandbox_api_error
+from ..sandbox.errors import SandboxInfraError, SandboxTransientError, program_refused
 from ..sandbox.image_build import (
     CODEBUILD_PLATFORM,
     BuildLimits,
@@ -265,7 +270,8 @@ class StagedRepository:
         """Close the parent's scoring boxes; the gateway still stops any that fail to close."""
         scorers, self.scorers[:] = list(self.scorers), []
         for scorer in scorers:
-            with contextlib.suppress(Exception):
+            # The work is over, so a box stop here must not replace its result or skip the closes that follow.
+            with contextlib.suppress(Exception, BudgetReached):
                 scorer.close()
 
     def cleanup(self) -> None:
@@ -338,8 +344,8 @@ def hidden_path_labels(constraints: RepoConstraints | None) -> dict[str, str]:
     return {path: label for path, label in labels.items() if path in hidden}
 
 
-def _owner_token(engine: Any, username: str, provider: str) -> str | None:
-    """Return the owner's token for a repository host, or ``None`` without a usable connection.
+def _owner_token(engine: Any, username: str, provider: str) -> LoadedToken:
+    """Return the owner's token for a repository host, or why there is no usable connection.
 
     A public repository needs no connection (SKY-568), so a missing or expired
     one falls back to an anonymous read instead of stopping the run.
@@ -350,14 +356,14 @@ def _owner_token(engine: Any, username: str, provider: str) -> str | None:
         provider: The repository host.
 
     Returns:
-        The token, or ``None``.
+        The token, or the reason.
     """
     try:
         if provider == repo_hosts.DEFAULT_PROVIDER:
-            return github_token(engine, username)
-        return repo_hosts.host_token(engine, username, provider)
-    except RepoFetchError:
-        return None
+            return LoadedToken(github_token(engine, username))
+        return LoadedToken(repo_hosts.host_token(engine, username, provider))
+    except RepoFetchError as error:
+        return LoadedToken(None, error)
 
 
 def _mac_push(
@@ -393,25 +399,26 @@ def _mac_push(
         raise git_access.access_error(RepoFetchError(str(error)), mac_git) from error
 
 
-def _anonymous_fetch_error(error: RepoFetchError, provider: str) -> RepoFetchError:
+def _anonymous_fetch_error(error: RepoFetchError, provider: str, no_token: NoToken) -> RepoFetchError:
     """Explain that an anonymous read reaches public repositories only.
 
     Args:
         error: Why the anonymous lookup or clone failed.
         provider: The repository host.
+        no_token: Why the read was anonymous.
 
     Returns:
-        The error with the advice to connect the host, or on the Mac to give
-        its own git access to the host.
+        The error with the advice that fits the reason, or on the Mac to give
+        its own git access to the host. A rate limit stays one, because it
+        says nothing about whether the repository is public.
     """
     host = host_label(provider)
+    if isinstance(error, RepoRateLimitError):
+        return RepoRateLimitError(rate_limit_message(host, no_token))
     if settings.local_mode:
         # The Mac has no hosted token to fall back to, so only its own git access can reach a private repository.
         return RepoFetchError(f"{error} {repo_hosts.mac_advice(provider)}")
-    return RepoFetchError(
-        f"{error} Without a {host} connection, only a public repository can be read."
-        f" Connect {host} to optimize a private repository."
-    )
+    return RepoFetchError(f"{error} {public_only_text(host, no_token)}")
 
 
 def stage_repository(
@@ -491,7 +498,8 @@ def stage_repository(
         if mac_git is not None:
             commit = repo.get("commit") or git_access.resolve_commit(mac_git, repo["repository"], repo.get("branch"))
         else:
-            token = _owner_token(engine, username, provider)
+            loaded = _owner_token(engine, username, provider)
+            token = loaded.token
             try:
                 if provider == repo_hosts.DEFAULT_PROVIDER:
                     commit = repo.get("commit") or resolve_commit(token, repo["repository"], repo.get("branch"))
@@ -500,10 +508,9 @@ def stage_repository(
                         provider, token, repo["repository"], repo.get("branch")
                     )
             except RepoFetchError as error:
-                # A spent rate limit says nothing about whether the repository is public.
-                if token is not None or isinstance(error, RepoRateLimitError):
+                if loaded.no_token is None:
                     raise
-                raise _anonymous_fetch_error(error, provider) from error
+                raise _anonymous_fetch_error(error, provider, loaded.no_token) from error
         if moved := check_draft_base(bool(drafts), draft_base, commit, place=sandbox_place(settings.local_mode)):
             raise RepoGateError(moved)
     workdir = Path(tempfile.mkdtemp(prefix="app-repo-"))
@@ -538,9 +545,9 @@ def stage_repository(
             try:
                 snapshot = fetch_snapshot(repo["repository"], commit, token, workdir, **repo_hosts.git_kwargs(provider))
             except RepoFetchError as error:
-                if token is not None:
+                if loaded.no_token is None:
                     raise
-                raise _anonymous_fetch_error(error, provider) from error
+                raise _anonymous_fetch_error(error, provider, loaded.no_token) from error
         # The setup draft's files replace the commit's, so every box and the
         # draft's ascent.toml see the tree the user set up.
         try:
@@ -2611,6 +2618,13 @@ def _dockerfile_request(
     return request, f"[{role}] dockerfile '{dockerfile}'"
 
 
+# The sources whose Dockerfile is a text and not a repository file, with the name for errors.
+_TEXT_SOURCES = {
+    "apt": "the image with the setup's Debian packages",
+    "environment": "the Dockerfile of the chat's environment",
+}
+
+
 def _dockerfile_image(
     staged: StagedRepository,
     role: str,
@@ -2631,7 +2645,8 @@ def _dockerfile_image(
         staged: The staged tree.
         role: ``run`` or ``metric``.
         dockerfile: The Dockerfile's repository path, whose folder is the build context; for an
-            ``apt`` source, the generated Dockerfile text, built with an empty context (SKY-967).
+            ``apt`` source, the generated Dockerfile text, built with an empty context (SKY-967),
+            and for an ``environment`` source the text that the user wrote (SKY-1406).
         owner_id: Job identity naming the build operation.
         username: The run's owner.
         builder: The Dockerfile builder, or ``None``.
@@ -2639,7 +2654,7 @@ def _dockerfile_image(
         budget: The run's budget runtime, or ``None``.
         registry: The registry that must still hold a reused build, or ``None``.
         cancelled: Tells whether the run was cancelled, or ``None``.
-        source: ``dockerfile`` or ``apt``.
+        source: ``dockerfile``, ``apt`` or ``environment``.
 
     Returns:
         The box's image record: image, digest, source, input hash and build log reference.
@@ -2652,12 +2667,12 @@ def _dockerfile_image(
     """
     if builder is None:
         raise BoxImageError(DOCKERFILE_UNSUPPORTED.format(role=role))
-    if source == "apt":
-        context = staged.workdir / "image-context-apt"
+    if source in _TEXT_SOURCES:
+        context = staged.workdir / f"image-context-{source}"
         context.mkdir(parents=True, exist_ok=True)
         (context / "Dockerfile").write_text(dockerfile, encoding="utf-8")
         request = BuildRequest(context_dir=context, owner=image_owner(username), dockerfile="Dockerfile")
-        label = "the image with the setup's Debian packages"
+        label = _TEXT_SOURCES[source]
     else:
         request, label = _dockerfile_request(staged, role, dockerfile, username)
     kind = builder.kind
@@ -2745,6 +2760,63 @@ def _dockerfile_image(
         row_id=row_id,
     )
     return {"image": outcome.image, "digest": outcome.digest, **record, "build_log": f"image-build:{build_id}"}
+
+
+def chat_box_image(
+    archive: Path | None,
+    source: str,
+    value: str,
+    *,
+    owner_id: str,
+    username: str,
+    builder: ImageBuilder | None,
+    store: Any,
+    budget: Any,
+    registry: ImageRegistry | None,
+    copies: bool,
+    cancelled: Callable[[], bool] | None = None,
+) -> UserImage:
+    """Return the image of a chat sandbox on the image path of the runs (SKY-1406).
+
+    A chat has no hidden scoring files: the agent already reads the whole repository.
+
+    Args:
+        archive: The chat's packed repository, which is the context of a ``dockerfile`` source.
+        source: ``image`` for a reference, ``dockerfile`` for a repository path, ``environment`` for a text.
+        value: The reference, path or text.
+        owner_id: Identity that names the build operation.
+        username: The chat's owner.
+        builder: The Dockerfile builder, or ``None``.
+        store: Keeps the image builds.
+        budget: Pays for a build.
+        registry: The user image registry, or ``None``.
+        copies: Whether the provider starts each box from a copy of the image.
+        cancelled: Tells whether nobody waits any more.
+
+    Returns:
+        The image and its pull access.
+
+    Raises:
+        BoxImageError: When the image is not allowed or did not build.
+        ImageBuildCancelledError: When ``cancelled`` stopped the build.
+    """
+    if source != "image":
+        with tempfile.TemporaryDirectory(prefix="chat-image-") as folder:
+            snapshot = RepoSnapshot(commit="", archive=archive or Path(folder), readonly_paths=(), size_bytes=0)
+            value = _dockerfile_image(
+                StagedRepository(snapshot=snapshot, secrets={}, workdir=Path(folder)),
+                "run",
+                value,
+                owner_id=owner_id,
+                username=username,
+                builder=builder,
+                store=store,
+                budget=budget,
+                registry=registry,
+                cancelled=cancelled,
+                source=source,
+            )["image"]
+    return _user_image(registry, username, "run", value, copies=copies)
 
 
 def still_held(registry: ImageRegistry | None, builder: str, owner: str, image: str) -> bool:
@@ -2856,7 +2928,7 @@ def _check_box_image(
         except _NOT_IMAGE_ERRORS:
             raise
         except Exception as error:
-            if not _program_refused(error):
+            if not program_refused(error):
                 raise
             raise BoxImageError(
                 NO_SETPRIV.format(
@@ -2979,29 +3051,10 @@ def _run_root_probe(session: Any, role: str) -> Any:
         raise
     except Exception as error:
         # Only a refusal of the command itself says the image has no usable root.
-        if not _program_refused(error):
+        if not program_refused(error):
             raise
         logger.info("The image check box could not start a root command.", exc_info=True)
         return None
-
-
-def _program_refused(error: BaseException) -> bool:
-    """Tell whether the provider refused a command because the image lacks its program.
-
-    Vercel answers with a 400 ``executable_not_found`` error when the image has
-    no sudo (checked on a real box), and so also when it has no setpriv, the
-    first program of every box-user command. Other providers start commands with no such
-    program, and the bridge turns their refusals into ``ServiceError``, so they
-    have no image refusal to match.
-
-    Args:
-        error: The error that the command raised.
-
-    Returns:
-        ``True`` for Vercel's ``executable_not_found`` answer.
-    """
-    api = sandbox_api_error(error)
-    return getattr(api, "status_code", None) == 400 and getattr(api, "code", None) == "executable_not_found"
 
 
 def _unwritable_workdir(result: Any) -> str | None:

@@ -20,6 +20,8 @@ import type { PendingMessage } from "./steer-queue";
 interface PendingMessagesProps {
   sendNowReason?: string;
   paused: boolean;
+  /** The chat's model has no plan mode, so a plan message waits until the user sends it. */
+  noPlanMode?: boolean;
   streaming: boolean;
   queued: readonly PendingMessage[];
   steering: readonly PendingMessage[];
@@ -54,6 +56,7 @@ function IconAction({
 function PendingRow({
   item,
   steering,
+  noPlanMode,
   canPromote,
   onPromote,
   onEdit,
@@ -62,6 +65,7 @@ function PendingRow({
 }: {
   item: PendingMessage;
   steering: boolean;
+  noPlanMode: boolean;
   canPromote: boolean;
   onPromote: (id: string) => void;
   onEdit: (id: string) => void;
@@ -94,6 +98,10 @@ function PendingRow({
       {item.uncertain ? (
         <TooltipButton tooltip={msg("agent.pending.uncertain_description")} side="top">
           <button type="button" className="shrink-0 px-1.5 text-xs text-muted-foreground max-[400px]:max-w-16 max-[400px]:truncate">{msg("agent.pending.uncertain")}</button>
+        </TooltipButton>
+      ) : noPlanMode && item.mode === "plan" && !steering ? (
+        <TooltipButton tooltip={msg("agent.pending.no_plan_mode_description")} side="top">
+          <button type="button" className="shrink-0 px-1.5 text-xs text-muted-foreground max-[400px]:max-w-16 max-[400px]:truncate">{msg("agent.pending.no_plan_mode")}</button>
         </TooltipButton>
       ) : steering ? (
         <TooltipButton tooltip={msg("agent.pending.steering")} side="top">
@@ -142,7 +150,7 @@ function PendingSection({
   onReorder: (ids: string[]) => void;
   rowProps: Pick<
     React.ComponentProps<typeof PendingRow>,
-    "canPromote" | "onPromote" | "onEdit" | "onRemove"
+    "noPlanMode" | "canPromote" | "onPromote" | "onEdit" | "onRemove"
   >;
 }) {
   const [dragOrder, setDragOrder] = React.useState<string[] | null>(null);
@@ -179,6 +187,7 @@ function PendingSection({
 export function PendingMessages({
   sendNowReason,
   paused,
+  noPlanMode = false,
   streaming,
   queued,
   steering,
@@ -190,7 +199,7 @@ export function PendingMessages({
   onReorderSteering,
 }: PendingMessagesProps) {
   if (queued.length === 0 && steering.length === 0) return null;
-  const rowProps = { canPromote, onPromote, onEdit, onRemove };
+  const rowProps = { noPlanMode, canPromote, onPromote, onEdit, onRemove };
   return (
     <div
       aria-label={msg("agent.pending.list_label")}

@@ -1942,3 +1942,9 @@ def test_make_storable_cleans_only_what_no_store_can_hold() -> None:
     """A NUL goes and half a character becomes a question mark, in keys and at any depth."""
     dirty = {"a\x00": ["שלום\ud83d", {"\udc00": "x\x00y 😀"}], "n": 1}
     assert make_storable(dirty) == {"a": ["שלום?", {"?": "xy 😀"}], "n": 1}
+
+
+def test_make_storable_joins_a_split_pair() -> None:
+    """Two halves of one character, which a JSON column reads back as that character, do not become question marks."""
+    assert make_storable({"k": "a\ud83d\ude00b"}) == {"k": "a😀b"}
+    assert make_storable("\ud83d\ude00\x00\ud83d שלום") == "😀? שלום"

@@ -2,7 +2,7 @@
 
 ``POST /mcp/connections`` adds a connection from a preset or an HTTPS URL and
 returns the server's sign-in URL, or connects at once a server that needs no
-sign-in. The browser comes back to ``GET
+sign-in or that takes the access key in the request. The browser comes back to ``GET
 /mcp/connections/callback``, which has no Skynet session. It checks the state
 and the issuer, keeps the code on the server and sends the browser back to the
 web app or to the Mac app with a one-time completion handle (SKY-1232). The
@@ -40,6 +40,7 @@ from ...billing.mcp_oauth_client import (
     DEFAULT_MODE_KEY,
     KIND_DATASET,
     KIND_REMOTE,
+    REGISTRATION_KEY,
     STATUS_CONNECTED,
     STATUS_FAILED,
     STATUS_NEEDS_AUTH,
@@ -49,7 +50,9 @@ from ...billing.mcp_oauth_client import (
     access_token_and_url,
     authorize_connection,
     callback_client,
+    callback_error_key,
     complete_connection,
+    connect_with_key,
     connections_engine,
     disconnect,
     get_connection,
@@ -113,6 +116,7 @@ class McpDirectoryEntryResponse(BaseModel):
     name: str
     title: str
     url: str
+    category: str
     connected: bool
 
 
@@ -133,6 +137,7 @@ class McpConnectionResponse(BaseModel):
     tool_approvals: dict[str, str]
     kind: str
     preset: str | None
+    uses_key: bool
 
 
 # The caller's connections, by name.
@@ -142,7 +147,12 @@ class McpConnectionListResponse(BaseModel):
 
 # Add a connection from a preset, or from a name and an HTTPS MCP server URL.
 # A ``dataset`` preset is a dataset provider: it signs in with the provider's
-# own OAuth app, or links with ``credentials`` (SKY-1240).
+# own OAuth app, or links with ``credentials`` (SKY-1240). A typed URL with
+# ``credentials.token`` connects with that access key and no sign-in.
+# ``tool_approvals`` gives a new remote connection its first modes, so a server
+# that moves here from the Mac is never looser for a moment. ``*`` is the default.
+# ``must_be_new`` refuses a name that a connection has already, so that move never
+# changes a connection that the Mac did not know of. A ``dataset`` connection refuses both.
 class McpConnectionCreateRequest(BaseModel):
     preset: str | None = Field(default=None, max_length=40)
     name: str | None = Field(default=None, max_length=40)
@@ -151,6 +161,8 @@ class McpConnectionCreateRequest(BaseModel):
     client: ClientApp = CLIENT_WEB
     kind: Literal["remote", "dataset"] = "remote"
     credentials: dict[CredentialField, CredentialValue] | None = Field(default=None, max_length=20)
+    tool_approvals: dict[ToolName, ToolApproval] | None = Field(default=None, max_length=500)
+    must_be_new: bool = False
 
 
 # Start a new sign-in for a connection.
@@ -252,6 +264,7 @@ def _response(view: ConnectionView) -> McpConnectionResponse:
         tool_approvals=view.tool_approvals,
         kind=view.kind,
         preset=view.preset,
+        uses_key=view.client_registration == REGISTRATION_KEY,
     )
 
 
@@ -320,6 +333,8 @@ def _start(
     preset: str | None,
     title: str | None,
     client: str,
+    tool_approvals: dict[ToolName, ToolApproval] | None = None,
+    must_be_new: bool = False,
 ) -> McpConnectionStartResponse:
     """Start a sign-in and return the connection with its sign-in URL.
 
@@ -331,6 +346,8 @@ def _start(
         preset: Preset name, or ``None`` for a URL the user typed.
         title: Name the clients show, or ``None`` for the default.
         client: ``web``, ``mac`` or ``mac-staging``.
+        tool_approvals: The first tool modes of a new connection.
+        must_be_new: Refuse the name when any connection has it.
 
     Returns:
         The connection and the authorization URL, or no URL when the server needs no sign-in.
@@ -341,7 +358,15 @@ def _start(
     redirect_uri = str(request.url_for("mcp_connection_callback"))
     try:
         authorize_url = start_connection(
-            user.username, name, url, redirect_uri, preset=preset, title=title, client=client
+            user.username,
+            name,
+            url,
+            redirect_uri,
+            preset=preset,
+            title=title,
+            client=client,
+            tool_approvals=tool_approvals,
+            must_be_new=must_be_new,
         )
     except McpOAuthError as error:
         raise _http_error(error) from error
@@ -349,6 +374,39 @@ def _start(
     if view is None:
         raise DomainError("mcp_connection.not_found", status=404)
     return McpConnectionStartResponse(connection=_response(view), authorize_url=authorize_url)
+
+
+def _start_with_key(user: AuthenticatedUser, body: McpConnectionCreateRequest) -> McpConnectionStartResponse:
+    """Connect a typed server URL with the access key the user pasted.
+
+    Args:
+        user: The caller.
+        body: The name, the URL and ``credentials.token``. A preset signs in with OAuth and takes no key.
+
+    Returns:
+        The connected connection, with no sign-in URL.
+
+    Raises:
+        DomainError: The failure, with its key and status.
+    """
+    if body.preset is not None or not body.name or not body.url or body.credentials is None:
+        raise _http_error(McpOAuthError("mcp_connection.invalid_request", 422))
+    try:
+        connect_with_key(
+            user.username,
+            body.name,
+            body.url,
+            body.credentials.get("token", "").strip(),
+            title=body.title,
+            tool_approvals=body.tool_approvals,
+            must_be_new=body.must_be_new,
+        )
+    except McpOAuthError as error:
+        raise _http_error(error) from error
+    view = next((item for item in list_connections(user.username) if item.name == body.name), None)
+    if view is None:
+        raise DomainError("mcp_connection.not_found", status=404)
+    return McpConnectionStartResponse(connection=_response(view), authorize_url=None)
 
 
 def _serving(username: str, provider: str) -> ConnectionView:
@@ -550,7 +608,7 @@ def end_sign_in(
         code: Authorization code.
         state: The state from the start step.
         iss: The RFC 9207 issuer of the code, when the server sends one.
-        error: The server's error code when the user declined.
+        error: The server's error code when the user declined or the server refused.
 
     Returns:
         A redirect with ``authorized``, the connection id and the handle,
@@ -560,7 +618,7 @@ def end_sign_in(
     if error or not code or not state:
         declined = pending_connection_id(state or "")
         ids = {"connection": declined} if declined else {}
-        return _callback_redirect(client, STATUS_FAILED, error="mcp_connection.declined", **ids)
+        return _callback_redirect(client, STATUS_FAILED, error=callback_error_key(error), **ids)
     try:
         connection_id, handle = authorize_connection(state, code, iss)
     except McpOAuthError as failure:
@@ -632,7 +690,9 @@ def create_mcp_connections_router() -> APIRouter:
         }
         return McpDirectoryResponse(
             presets=[
-                McpDirectoryEntryResponse(name=p.name, title=p.title, url=p.url, connected=p.name in connected)
+                McpDirectoryEntryResponse(
+                    name=p.name, title=p.title, url=p.url, category=p.category, connected=p.name in connected
+                )
                 for p in PRESETS.values()
                 if preset_ready(p)
             ]
@@ -649,7 +709,7 @@ def create_mcp_connections_router() -> APIRouter:
         """Add a connection from a preset or an HTTPS URL and return its sign-in URL, if any.
 
         Args:
-            body: A preset, or a name and a server URL, and the client app.
+            body: A preset, or a name and a server URL with an optional access key, and the client app.
             request: Incoming request, for the callback URL.
             user: The caller.
 
@@ -658,10 +718,11 @@ def create_mcp_connections_router() -> APIRouter:
             connection and no URL when the server needs no sign-in.
 
         Raises:
-            DomainError: 422 for an unknown preset, a preset whose required
+            DomainError: 422 for an unknown preset, tool modes for a dataset, a preset whose required
                 OAuth client is not configured, a bad name or URL, or a URL
                 that resolves to a private or loopback address; 409 when the
-                server needs a pre-registered client, ``connectors.mac_uses_git``
+                server needs a pre-registered client or a connection has the name
+                of one that must be new, ``connectors.mac_uses_git``
                 for a repository host's dataset link on the Mac, or
                 ``mcp_connection.mac_uses_hosted`` for a remote server on the Mac;
                 502 when discovery fails.
@@ -669,6 +730,9 @@ def create_mcp_connections_router() -> APIRouter:
         if body.kind == KIND_DATASET:
             if body.preset not in DATASET_PROVIDERS:
                 raise _http_error(McpOAuthError("mcp_connection.invalid_preset", 422))
+            if body.tool_approvals is not None or body.must_be_new:
+                # A dataset link has no first modes and can replace a link; to drop either silently is not safe.
+                raise _http_error(McpOAuthError("mcp_connection.invalid_request", 422))
             # Before a pasted token is saved or a sign-in starts: the Mac keeps no repository host token.
             refuse_mac_repo_host(body.preset)
             if body.credentials is not None:
@@ -676,6 +740,8 @@ def create_mcp_connections_router() -> APIRouter:
                 return McpConnectionStartResponse(connection=_response(view), authorize_url=None)
             return _start_dataset(user, request, body.preset, body.client)
         _refuse_mac_remote()
+        if body.credentials is not None:
+            return _start_with_key(user, body)
         if body.preset is not None:
             preset = PRESETS.get(body.preset)
             if preset is None:
@@ -685,7 +751,17 @@ def create_mcp_connections_router() -> APIRouter:
             name, url = body.name, body.url
         else:
             raise _http_error(McpOAuthError("mcp_connection.invalid_request", 422))
-        return _start(user, request, name, url, preset=body.preset, title=body.title, client=body.client)
+        return _start(
+            user,
+            request,
+            name,
+            url,
+            preset=body.preset,
+            title=body.title,
+            client=body.client,
+            tool_approvals=body.tool_approvals,
+            must_be_new=body.must_be_new,
+        )
 
     @router.post(
         "/mcp/connections/{connection_id}/reconnect",
@@ -746,7 +822,7 @@ def create_mcp_connections_router() -> APIRouter:
             code: Authorization code.
             state: The state from the start step.
             iss: The RFC 9207 issuer of the code, when the server sends one.
-            error: The server's error code when the user declined.
+            error: The server's error code when the user declined or the server refused.
 
         Returns:
             A redirect with ``authorized``, the connection id and the handle,

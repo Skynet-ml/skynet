@@ -2,6 +2,7 @@ export {
   useLocalStatus,
   localAgentModel,
   localAgentEffort,
+  localTurnRow,
   hostCliCapabilities,
   hostCliChatModes,
   hostCliTurnModel,
@@ -16,6 +17,7 @@ export {
 export { useLocalSkills } from "./hooks/use-local-skills";
 export {
   MENU_GROUP_LABELS,
+  hostCliProvider,
   isHostCliModelId,
   menuModelGroup,
   modelMentions,
@@ -55,5 +57,7 @@ export {
   pickedCliAccount,
   skillsAccount,
   tellAccountsChanged,
+  turnAccount,
 } from "./lib/cli-accounts";
 export { PROVIDERS_CHANGED_EVENT } from "./lib/add-provider";
+export { useCliCommands } from "./hooks/use-cli-commands";

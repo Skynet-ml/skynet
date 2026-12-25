@@ -66,9 +66,12 @@ test("the bar under the box shows context, permissions and the model, in the set
     React,
     agent: { contextUsage: usage },
     contextCompact,
+    inPlanMode: false,
     trustMode: "auto",
     chatModes: [],
     setTrustMode: () => {},
+    autoReview: true,
+    availableChatModes: () => [],
     ChatContextUsage: (props: unknown) => {
       meterProps.push(props);
       return React.createElement("span", { "data-meter": "" });
@@ -83,6 +86,41 @@ test("the bar under the box shows context, permissions and the model, in the set
   );
   assert.deepEqual(meterProps, [{ usage, compact: contextCompact }]);
   assert.equal((meterProps[0] as { usage: unknown }).usage, usage, "the chat's own report");
+});
+
+test("the plain web chat, and no other chat, shows the cloud cost notice for its own workspace", () => {
+  const found: ts.JsxExpression[] = [];
+  const visit = (node: ts.Node) => {
+    if (ts.isJsxExpression(node) && node.getText(tree).includes("<CloudCostNotice")) found.push(node);
+    else ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  assert.equal(found.length, 1, "one cost notice");
+  const code = ts.transpileModule(`(${found[0].expression?.getText(tree)})`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
+  }).outputText;
+  const shownWorkspace = { repository: "acme/shop" };
+  const render = (webChat: boolean, setupChat: boolean) => {
+    const given: unknown[] = [];
+    const context: Record<string, unknown> = {
+      React,
+      webChat,
+      setupChat,
+      CHAT_COLUMN: "column",
+      agentConversationId: "chat-1",
+      shownWorkspace,
+      CloudCostNotice: (props: unknown) => {
+        given.push(props);
+        return null;
+      },
+    };
+    const slot = new Function(...Object.keys(context), `return ${code}`)(...Object.values(context));
+    renderToStaticMarkup(React.createElement(React.Fragment, null, slot));
+    return given;
+  };
+  assert.deepEqual(render(true, false), [{ chatId: "chat-1", workspace: shownWorkspace }]);
+  assert.deepEqual(render(true, true), []);
+  assert.deepEqual(render(false, false), []);
 });
 
 test("the composer gets the draft originals that Send sends, and none in a web chat", () => {

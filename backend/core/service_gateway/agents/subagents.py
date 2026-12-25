@@ -812,6 +812,8 @@ class SubagentRouting:
             which a call can continue. Only the turn's first routing holds them.
         notices: The subagent ends of earlier turns that the main agent did not
             get, oldest first. Also only in the first routing.
+        accounts: The user's account pick of each host CLI, by provider id. The chat's record holds the pick of
+            the CLI that runs the turn, but not yet the pick of another CLI.
     """
 
     catalog: SubagentCatalog
@@ -820,6 +822,7 @@ class SubagentRouting:
     refresh: Callable[[], Coroutine[Any, Any, SubagentRouting]] | None = None
     earlier: tuple[HelperTask, ...] = ()
     notices: tuple[SubagentNotice, ...] = ()
+    accounts: Mapping[str, str] = field(default_factory=dict)
 
     def report_of(self, helper: str) -> str | None:
         """Return the last report that a subagent of an earlier turn gave.

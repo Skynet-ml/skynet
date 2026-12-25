@@ -27,6 +27,22 @@ export interface AgentToolCall {
   userDeclined?: boolean;
 }
 
+export type StartStepId =
+  "repository" | "setup" | "sandbox" | "agent" | "traffic" | "traffic_unknown";
+export type StartStepState = "waiting" | "active" | "done" | "skipped" | "failed";
+
+/** One step of the first start of a web chat's sandbox. */
+export interface StartStep {
+  id: StartStepId;
+  state: StartStepState;
+  /** The setup script really runs now, so this start is a slow one. */
+  fresh?: boolean;
+  /** The sandbox starts from the files that an earlier setup saved. */
+  savedCopy?: boolean;
+  /** Why the step failed; a setup script's output. */
+  problem?: string;
+}
+
 export interface AgentMessage {
   role: "assistant" | "user";
   content: string;
@@ -37,6 +53,8 @@ export interface AgentMessage {
   stats?: TurnStats | null;
   /** A user turn the app sent on the user's behalf: the transcript shows no bubble for it. */
   hidden?: boolean;
+  /** A user message sent into a running turn: it starts no turn of its own. */
+  steer?: boolean;
   /** A user turn that a loop or a schedule started: the transcript labels it, and it is not the user's message. */
   scheduled?: { title: string };
   /** A user turn that the server refused for a scheduled run. It is the last message, and it goes before any later one. */
@@ -56,6 +74,8 @@ export interface AgentMessage {
   thinkingSegments?: readonly ThinkingSegment[];
   /** What the agent said it would do this turn, shown above its activity. */
   plan?: string | null;
+  /** How the start of the chat's sandbox goes. Only the chat's owner gets it from a saved chat. */
+  startSteps?: readonly StartStep[];
   /** When the message was sent, in epoch ms. Older saved messages have none. */
   createdAt?: number;
   /**
@@ -77,6 +97,11 @@ export interface AgentMessage {
   notices?: readonly ProviderNotice[];
   /** `plan` is a plan-mode turn's proposed plan, which the user can run. */
   proposedPlan?: boolean;
+  /**
+   * The mode a user message was sent in, only on this screen: `plan`, or either mode on a message
+   * that the server refused. A retry after an error keeps it.
+   */
+  interactionMode?: "default" | "plan";
 }
 
 /** A model or CLI that a message tags, so the chat's agent gives it a part of the work. */
@@ -106,6 +131,8 @@ export interface TodoStep {
 export interface TodoList {
   explanation: string;
   steps: TodoStep[];
+  /** The turn was stopped or failed, so its open steps stay on screen. */
+  cutShort?: boolean;
 }
 
 /** The CLI account that reached its usage limit, and the accounts that can continue the chat. */

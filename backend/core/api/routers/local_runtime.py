@@ -1,7 +1,8 @@
 """Report what the single-user Mac app needs on this machine. [INTERNAL]
 
-``GET /local/status``, ``GET /local/skills``, ``GET /local/host-cli/models``, the
-``/local/host-cli/providers`` routes (list, registry search, ``PUT`` and ``DELETE`` one)
+``GET /local/status``, ``GET /local/skills``, ``GET /local/host-cli/models``,
+``GET /local/host-cli/commands``, ``GET /local/host-cli/hooks``, the ``/local/host-cli/providers`` routes (list,
+registry search, ``PUT`` and ``DELETE`` one)
 and the git-access repository and branch lists exist only in local mode. Hosted
 deployments answer 404 and leave them out of the OpenAPI schema, so the public API
 contract is the same with or without local mode.
@@ -10,7 +11,9 @@ contract is the same with or without local mode.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
+from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -22,6 +25,7 @@ from ...connectors.github_repo import RepoFetchError
 from ...local import git_access, host_login
 from ...local.chat_providers import antigravity_sign_in, registry
 from ...local.cli_accounts import FIRST, AccountError, find, folder_env
+from ...local.cli_commands import hook_listing, listing
 from ...local.cli_probe import docker_status
 from ...local.picked_folders import is_picked
 from ...service_gateway.agents.skills import discover_skills
@@ -64,7 +68,8 @@ def create_local_runtime_router() -> APIRouter:
 
     Returns:
         A FastAPI ``APIRouter`` exposing ``GET /local/status``, ``GET /local/skills``,
-        ``GET /local/host-cli/models``, the ``/local/host-cli/providers`` routes,
+        ``GET /local/host-cli/models``, ``GET /local/host-cli/commands``,
+        ``GET /local/host-cli/hooks``, the ``/local/host-cli/providers`` routes,
         ``GET /local/git-access/repos`` and
         ``GET /local/git-access/branches``.
     """
@@ -157,6 +162,74 @@ def create_local_runtime_router() -> APIRouter:
         )
         failed = provider == "antigravity" and antigravity_sign_in.SIGN_IN.failed
         return {"models": models, "signed_out": signed_out, "failed": failed}
+
+    @router.get("/local/host-cli/commands", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def host_cli_commands(
+        user: AuthenticatedUserDep, provider: str, folder: str | None = None, account: str = FIRST
+    ) -> dict[str, Any]:
+        """List the ``/`` commands of the chat's CLI for the composer's menu.
+
+        Args:
+            user: The signed-in local user.
+            provider: The provider of the chat's model.
+            folder: The chat's folder, whose project commands join the list.
+            account: The chat's account of that CLI.
+
+        Returns:
+            ``{label, commands: [{name, description, hint, aliases}, ...], more}``, where ``label`` is the CLI's
+            name. ``more`` says that the CLI still loads some of its commands, so the client asks again soon.
+            No commands for an unknown provider, for an account that cannot be used, and while nothing is known. The
+            texts come from the CLI and from files of the folder, so a client shows them as text only. No CLI starts
+            in the folder for this list.
+
+        Raises:
+            DomainError: 403 ``local.folder_not_picked`` when the user did not pick the folder in the app.
+        """
+        if folder and not await asyncio.to_thread(is_picked, folder, settings.local_state_dir):
+            raise DomainError("local.folder_not_picked", status=403)
+        factory = registry.PROVIDERS.get(provider)
+        if factory is None:
+            return {"label": provider, "commands": [], "more": False}
+        try:
+            if account != FIRST:
+                # The id comes from the request, so only a listed account becomes a folder.
+                await asyncio.to_thread(find, provider, account)
+            env = folder_env(provider, account)
+        except AccountError:
+            return {"label": factory.label, "commands": [], "more": False}
+        commands, more = await listing(factory, Path(folder) if folder else None, env)
+        return {"label": factory.label, "commands": commands, "more": more}
+
+    @router.get("/local/host-cli/hooks", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def host_cli_hooks(
+        user: AuthenticatedUserDep, provider: str, folder: str, account: str = FIRST
+    ) -> dict[str, Any]:
+        """List the hooks of the chat's CLI for its folder, and start none of them.
+
+        Args:
+            user: The signed-in local user.
+            provider: The provider of the chat's model.
+            folder: The chat's folder.
+            account: The chat's account of that CLI.
+
+        Returns:
+            ``{hooks: [{event, matcher, runs, source, enabled}, ...], failed}``. ``failed`` says that the CLI
+            did not list its hooks. The texts come from files of the folder, so a client shows them as text only.
+
+        Raises:
+            DomainError: 403 ``local.folder_not_picked`` when the user did not pick the folder in the app.
+        """
+        if not await asyncio.to_thread(is_picked, folder, settings.local_state_dir):
+            raise DomainError("local.folder_not_picked", status=403)
+        factory = registry.PROVIDERS.get(provider)
+        hooks = None
+        if factory is not None:
+            # An account that cannot be used has no list.
+            with contextlib.suppress(AccountError):
+                if account != FIRST:
+                    await asyncio.to_thread(find, provider, account)
+                hooks = await hook_listing(factory, Path(folder), folder_env(provider, account))
+        return {"hooks": hooks or [], "failed": hooks is None}
 
     @router.delete(
         "/local/host-cli/antigravity/listing",

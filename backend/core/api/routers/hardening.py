@@ -39,6 +39,7 @@ from ...service_gateway.optimization.blackbox.hardening import (
     retry,
     stop,
 )
+from ...storage.artifacts import make_storable
 from ...worker.hardening_runner import finish_hardening_budget
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -87,16 +88,21 @@ def _require_model(model: str, *, role: str | None = None) -> None:
     require_known_model(model, role=role)
 
 
-def _store(row: HardeningJobModel, job: HardeningJob) -> None:
+def _store(row: HardeningJobModel, job: HardeningJob) -> HardeningJob:
     """Write a job into its row.
 
     Args:
         row: The row, changed in place.
         job: The job.
+
+    Returns:
+        The job as stored.
     """
-    row.job = job.model_dump(mode="json")
+    # A note or a scorer can hold a NUL or half a character, which PostgreSQL refuses.
+    row.job = make_storable(job.model_dump(mode="json"))
     row.status = job.status
     row.updated_at = datetime.now(UTC)
+    return HardeningJob.model_validate(row.job)
 
 
 def _stored_scorer(scorer: BlackboxScorer | None) -> dict[str, Any] | None:
@@ -165,7 +171,7 @@ def create_hardening_router(*, job_store) -> APIRouter:
                 raise DomainError("hardening.fix_checks_failed", status=409) from exc
             except HardeningStateError as exc:
                 raise DomainError("hardening.wrong_state", status=409) from exc
-            _store(row, job)
+            job = _store(row, job)
             # A clean stop or a rejected fix ends the job here, not in the
             # worker, so its budget hold closes here (SKY-369).
             if (
@@ -243,7 +249,7 @@ def create_hardening_router(*, job_store) -> APIRouter:
                 }
             )
             row = HardeningJobModel(id=job.id, username=user.username, draft_id=body.draft_id)
-            _store(row, job)
+            job = _store(row, job)
             row.created_at = row.updated_at
             session.add(row)
             try:
@@ -297,7 +303,10 @@ def create_hardening_router(*, job_store) -> APIRouter:
         with Session(job_store.engine) as session:
             row = session.scalars(
                 select(HardeningJobModel)
-                .where(HardeningJobModel.username == user.username, HardeningJobModel.draft_id == draft_id)
+                .where(
+                    HardeningJobModel.username == user.username,
+                    HardeningJobModel.draft_id == draft_id,
+                )
                 .order_by(HardeningJobModel.created_at.desc(), HardeningJobModel.id.desc())
                 .limit(1)
             ).first()

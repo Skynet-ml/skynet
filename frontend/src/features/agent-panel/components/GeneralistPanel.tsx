@@ -23,6 +23,7 @@ import {
   Gear,
   GitFork,
   Keyboard,
+  ListChecks,
   PencilSimple,
   Plus,
   Power,
@@ -31,6 +32,7 @@ import {
   SignIn,
   SignOut,
   Wallet,
+  X,
 } from "@/shared/ui/icons";
 import { msg } from "@/shared/lib/messages";
 
@@ -47,7 +49,7 @@ import { UserMessageRail } from "@/shared/ui/agent/user-message-rail";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
 import { useRewind } from "@/shared/ui/agent/use-rewind";
 import { UiActionsContext, type UiActions } from "@/shared/ui/agent/ui-block-view";
-import { Composer } from "@/shared/ui/agent/composer";
+import { Composer, type TypedText } from "@/shared/ui/agent/composer";
 import {
   NO_PARTS,
   asMessage,
@@ -65,6 +67,7 @@ import { ChatFileLinks } from "./chat-file-links";
 import {
   joinLineComments,
   lineCommentId,
+  splitLineComments,
   withLineComments,
   type LineComment,
 } from "@/shared/ui/agent/line-comments";
@@ -75,6 +78,7 @@ import {
   type ModelMenuHandle,
 } from "@/shared/ui/agent/composer-model-menu";
 import {
+  againCommands,
   labelsOnlyValue,
   resolveSlashOption,
   slashEfforts,
@@ -88,7 +92,11 @@ import { ChatHeader } from "./ChatHeader";
 import { CommandBox } from "./CommandBox";
 import { ChatShareDialog } from "./ChatShareDialog";
 import { cliEffort, liveEffort } from "@/shared/lib/effort-slider";
-import { cachedCatalog, getModelCatalog } from "@/shared/lib/model-catalog";
+import {
+  cachedCatalog,
+  getModelCatalog,
+  onByokModelCatalogChange,
+} from "@/shared/lib/model-catalog";
 import { effortLabel, effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
 import {
   modelDisplayName,
@@ -101,6 +109,7 @@ import { AskQuestions } from "@/shared/ui/agent/question-choices";
 import type { AgentMessage, AgentToolCall, AskAnswer, ModelTag } from "@/shared/ui/agent/types";
 import { tagsAfter } from "@/shared/ui/agent/model-tags";
 import { SubmitSplashOverlay, SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
+import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { cn } from "@/shared/lib/utils";
 import { SETUP_SUBMITTED_EVENT } from "@/shared/lib/setup-draft";
 import { sessionIdentity } from "@/shared/lib/session-identity";
@@ -111,16 +120,20 @@ import {
   cliAccountName,
   HOST_CLI_PROVIDERS,
   hostCliChatModes,
+  hostCliProvider,
   isHostCliModelId,
   listPickedCli,
+  localTurnRow,
   MENU_GROUP_LABELS,
   menuPickState,
   modelMentions,
   RETIRED_AUTO_MODEL,
   skillsAccount,
+  turnAccount,
   useChatCliAccount,
   useChatCliAccounts,
   useLocalAgentMenuModels,
+  useCliCommands,
   useLocalSkills,
 } from "@/features/local-runtime";
 import {
@@ -130,11 +143,14 @@ import {
   useSettingsActions,
   useUserPrefs,
 } from "@/features/settings";
+import { useBalance } from "@/features/billing";
+import { useLastCliUsage } from "@/features/local-usage";
 import { I18N_KEY } from "@/shared/lib/i18n";
 import { isColorTheme } from "@/shared/lib/color-theme";
 import { openPaneTab, paneTabAction, requestSetupLaunch, runInTerminal, setTerminalAccounts } from "@/features/artifacts";
 import {
   openSubagents,
+  runningTasks,
   publishSubagents,
   stableShellLister,
   worksInBackground,
@@ -145,22 +161,32 @@ import { isLocale } from "@/shared/lib/locale";
 import { useLocale } from "@/shared/providers/locale-provider";
 import { useColorTheme } from "@/shared/providers/theme-provider";
 
+import { useChatEnvironment } from "../hooks/use-chat-environment";
 import { isMarkedUnread, useConversationStore } from "../hooks/use-conversation-store";
 import { useFork } from "../hooks/use-fork";
 import { composeTurn } from "../hooks/compose-turn";
 import { useChatMedia } from "../hooks/use-chat-media";
 import { LOCAL_OWNER, useComposerDrafts, type ComposerDrafts } from "../hooks/use-composer-drafts";
 import { freeChatMediaUrls, resolveChatMediaUrl } from "../lib/chat-media";
+import { cliCommands, type CliCommandTexts } from "../lib/cli-commands";
 import { isCodeRun } from "../lib/code-run";
+import {
+  autoReviewAvailable,
+  savedKeyOf,
+  spentKeysAfterTurn,
+  type SpentKeys,
+} from "../lib/auto-review";
 import { latestCompactionIndex } from "../lib/compaction";
 import { rollbackRefused } from "../lib/edit-turn";
 import { chatNeedsUser, expandOnAttention } from "../lib/float-attention";
 import { forkPoints } from "../lib/fork";
+import { isGuestChat, watchGuestChats } from "../lib/guest-chats";
 import { modelChanges } from "../lib/model-changes";
 import { adoptPaneTabs } from "../lib/pane-tabs-api";
 import { railItemsOf } from "../lib/rail-items";
 import { sessionStats } from "../lib/session-stats";
 import { stableSubagentLister, subagentChildren } from "../lib/subagent-calls";
+import { listTurn } from "../lib/todo-view";
 import { noticeRecovered, noticesBeforeCalls } from "../lib/notice-order";
 import { CHAT_DELETED } from "../lib/pending-tool-calls";
 import { advanceInput, carriesPicks, shownInput, userInputAnswers, withCustomAnswer, withLatePicks } from "../lib/user-input";
@@ -170,23 +196,30 @@ import type { CompactBlock, ContextCompactControls } from "./ChatContextPopover"
 import { ChatContextUsage } from "./ChatContextUsage";
 import { QueuedComments } from "./QueuedComments";
 import { FOLDER_PICKED_EVENT } from "./FolderRequestCard";
+import { CloudCostNotice } from "./CloudCostNotice";
+import { PullRequestFollowUps } from "./PullRequestFollowUps";
+import { WorkspaceChanges } from "./WorkspaceChangesCard";
 import { WorkspaceChip } from "./WorkspaceChip";
-import { parseWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
+import { parseWorkspace, withExtras, workspaceKey, type ChatWorkspace } from "../lib/chat-workspace";
 import { CompactionHold, CompactionMarker, CompactionStatus } from "./CompactionRow";
 import { ChatGreeting } from "./ChatGreeting";
 import { useLinkedAccount } from "@/shared/hooks/use-linked-account";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { SessionStatsCard, useSessionCard } from "./SessionStatsCard";
+import { HooksCard } from "./HooksCard";
 import { HotkeysCard } from "./HotkeysCard";
 import {
   SCHEDULE_RUNNING_CODE,
   useGeneralistAgent,
   type SavedMessages,
   type SessionEventContext,
+  type UseGeneralistAgentArgs,
 } from "../hooks/use-generalist-agent";
 import { useGeneralistPanelState } from "../hooks/use-panel-state";
 import { useChatDeepLinks } from "../hooks/use-chat-deep-links";
 import {
+  useFollowStartSteps,
+  useOneReadAtATime,
   useReloadOnServerTurn,
   useResyncOnTurnEnd,
   useSeenOnLeave,
@@ -199,7 +232,7 @@ import {
 } from "../lib/conversation-api";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { useChatMode } from "../hooks/use-chat-mode";
-import { CHAT_MODE_HUE, supportedChatMode } from "@/shared/lib/chat-mode";
+import { availableChatModes, CHAT_MODE_HUE, effectiveChatMode, supportedChatMode } from "@/shared/lib/chat-mode";
 import { extractWizardPatch, useWizardStateOptional } from "../hooks/use-wizard-state";
 import {
   SCREEN_KICKOFF,
@@ -268,6 +301,7 @@ import {
   NoticeRow,
   RunPlanButton,
 } from "./CliTurnParts";
+import { StartSteps } from "./StartSteps";
 import { UserInputCard } from "./UserInputCard";
 import {
   DatasetUploadCard,
@@ -326,6 +360,46 @@ const CUSTOM_THEME_TOOLS: ReadonlySet<string> = new Set([
 const SUBMIT_TOOLS: ReadonlySet<string> = new Set(["submit_unified_run_optimize_post"]);
 const NO_COMMENTS: readonly LineComment[] = [];
 
+/** The words beside a CLI's commands, in the language on screen. */
+function cliCommandTexts(cli: string): CliCommandTexts {
+  // The isolates keep the names whole between right-to-left words.
+  const refusal = (key: "agent.slash.cli.terminal_only" | "agent.slash.cli.no_control") => (command: string) =>
+    formatMsg(key, { command: `\u2066/${command}\u2069`, cli: `\u2068${cli}\u2069` });
+  return {
+    described: {
+      compact: msg("agent.slash.compact"),
+      goal: msg("agent.slash.cli.goal"),
+      init: msg("agent.slash.cli.init"),
+      rename: msg("agent.slash.name"),
+      review: msg("agent.slash.cli.review"),
+    },
+    screens: {
+      fast: msg("agent.slash.model"),
+      usage: msg("settings.tab.usage"),
+      mcp: msg("connectors.mcp.heading"),
+      plan: msg("agent.slash.plan"),
+      changes: msg("agent.slash.changes"),
+      background: msg("agent.background.tab"),
+      terminal: msg("settings.terminal.title"),
+      theme: msg("settings.account.theme.title"),
+      sound: msg("settings.tab.notifications"),
+      providers: msg("settings.tab.providers"),
+      voice: msg("agent.composer.record"),
+      folder: msg("agent.slash.folder"),
+      hooks: msg("agent.slash.hooks"),
+      stop_terminals: msg("agent.slash.stop_terminals"),
+      delete: msg("agent.slash.delete"),
+    },
+    instead: {
+      permissions: msg("agent.slash.cli.permissions"),
+      attach: msg("agent.slash.cli.attach"),
+      rewind: msg("agent.slash.cli.rewind"),
+    },
+    terminalOnly: refusal("agent.slash.cli.terminal_only"),
+    noControl: refusal("agent.slash.cli.no_control"),
+  };
+}
+
 /**
  * Cut a slash-menu row label at 80 code points, so a surrogate pair is never
  * split. Typed text longer than the cut matches no row; the user picks it from the menu.
@@ -369,6 +443,8 @@ interface GeneralistPanelProps {
 export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const { panelDock, reportChats, reportWorkspace } = useGeneralistPanelState();
   const { mode: savedMode, setMode: setTrustMode } = useChatMode();
+  // Set below, where the model is known. The saved pick stays, so Auto comes back with its review.
+  const [autoReview, setAutoReview] = React.useState(true);
   const { updatePrefs } = useUserPrefs();
   const dir = getActiveDir();
 
@@ -636,11 +712,19 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     workspace: ChatWorkspace | null;
   } | null>(null);
   React.useEffect(() => {
-    environmentChangedRef.current = (id, workspace) => {
+    environmentChangedRef.current = (id, chosen) => {
+      // The agent chose the chat's own repository; the added ones stay.
+      const row = store.conversations.find((c) => c.id === id);
+      const workspace = withExtras(chosen, row?.workspace?.extras);
       store.noteWorkspace(id, workspace);
       setWorkspaceOverride({ id, workspace });
     };
   });
+  const environment = useChatEnvironment({
+    conversations: store.conversations,
+    save: store.setEnvironment,
+  });
+  const { adopt: adoptEnvironment, remember: rememberEnvironment, reset: resetEnvironment } = environment;
 
   const shownChatRef = React.useRef<string | null>(null);
   // The drafts follow the agent's chat, so the agent's callbacks reach them through a ref.
@@ -660,12 +744,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         setWorkspaceOverride({ id, workspace: draftWorkspaceRef.current });
         setDraftWorkspace(null);
       }
+      adoptEnvironment(id);
       // The user is actively in this conversation — every new turn is "seen"
       // by definition. Without this, the row would render as unread the
       // moment the server bumps its updated_at.
       store.markSeen(id);
     },
-    [store, keepSetupChat],
+    [store, keepSetupChat, adoptEnvironment],
   );
 
   // Chats whose turn followed one that the server ran by itself, so the chat on view may lack its reply.
@@ -674,15 +759,54 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     missedRepliesRef.current.add(id);
   }, []);
 
+  // The saved keys whose budget is used up. They serve every chat, so a chat change keeps the marks.
+  const [spentKeys, setSpentKeys] = React.useState<SpentKeys>(() => new Map());
+  // A turn can start before the last end renders, so it reads the marks here.
+  const spentKeysRef = React.useRef(spentKeys);
+  const markSpentKeys = React.useCallback((next: SpentKeys) => {
+    spentKeysRef.current = next;
+    setSpentKeys(next);
+  }, []);
+  const turnKeyRef = React.useRef<string | null>(null);
+  const keyChangesRef = React.useRef(0);
+  React.useEffect(
+    () =>
+      onByokModelCatalogChange(() => {
+        keyChangesRef.current += 1;
+        markSpentKeys(new Map());
+      }),
+    [markSpentKeys],
+  );
+  // Any chat can start a turn, so on the Mac the key comes from the turn's own side, not from the menu.
+  const trackTurnKey = React.useCallback<NonNullable<UseGeneralistAgentArgs["onTurnStart"]>>(
+    (source, model) => {
+      const web = source === "hosted";
+      const atStart = spentKeysRef.current;
+      const changes = keyChangesRef.current;
+      const key = isLocalMode()
+        ? localTurnRow(model, web).then((row) => savedKeyOf(row, web ? "web" : "local"))
+        : Promise.resolve(turnKeyRef.current);
+      return (code) =>
+        void key.then((ranOn) => {
+          // The turn ran on a key that the user replaced or removed since then.
+          if (changes !== keyChangesRef.current) return;
+          markSpentKeys(spentKeysAfterTurn(spentKeysRef.current, ranOn, code, atStart));
+        });
+    },
+    [markSpentKeys],
+  );
+
   const agent = useGeneralistAgent({
     wizardState: effectiveWizard,
-    trustMode: savedMode,
+    trustMode: effectiveChatMode(savedMode, autoReview),
     workspace: setupChat ? null : draftWorkspace,
+    environmentId: setupChat ? null : environment.draft,
     onToolEnd: handleToolEnd,
     onConversationMeta: handleConversationMeta,
     onAfterWake: noteMissedReply,
     onConversationTitle: store.applyTitle,
     onConversationTitleMissed: reloadTitleLater,
+    onTurnStart: trackTurnKey,
   });
   // Declared before the screen effect: a setup chat's server load reads it.
   const liveChatRef = React.useRef({
@@ -752,6 +876,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         if (!detail) return;
         agent.openConversation(id, hideKickoffs(detail.messages), { savedAt: detail.updatedAt });
         setWorkspaceOverride({ id, workspace: detail.workspace ?? null });
+        rememberEnvironment(id, detail.environmentId ?? null);
       } else {
         // The server may have run a turn of the kept chat while another chat showed.
         noteMissedReply(id);
@@ -759,14 +884,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       store.setActiveId(id);
       store.markSeen(id);
     },
-    [agent, store, noteMissedReply],
+    [agent, store, noteMissedReply, rememberEnvironment],
   );
 
   const handleNewConversation = React.useCallback(() => {
     agent.newSession();
     store.setActiveId(null);
     setDraftWorkspace(null);
-  }, [agent, store]);
+    resetEnvironment();
+  }, [agent, store, resetEnvironment]);
   const newChatFromLink = React.useCallback(
     (workspace: ChatWorkspace | null) => {
       handleNewConversation();
@@ -1033,6 +1159,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         : workspaceOverride?.id === agentConversationId
           ? workspaceOverride.workspace
           : null;
+  const guestChat = React.useSyncExternalStore(
+    watchGuestChats,
+    () => isGuestChat(agentConversationId),
+    () => false,
+  );
   const changeWorkspace = (workspace: ChatWorkspace | null) => {
     if (agentConversationId === null) {
       setDraftWorkspace(workspace);
@@ -1265,26 +1396,29 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         return detail && { messages: hideKickoffs(detail.messages), updatedAt: detail.updatedAt };
       });
       if (!taken) noteMissedReply(id);
+      return taken;
     },
     [reloadLiveChat, noteMissedReply],
   );
   const refusedForRun = agent.errorCode === SCHEDULE_RUNNING_CODE;
+  const readShownChat = useOneReadAtATime(reloadShownChat);
   useReloadOnServerTurn(
     shownChatId,
     activeBusy,
     store.serverActivity.busy,
     store.conversations,
     agent.savedAt,
-    reloadShownChat,
+    readShownChat,
     refusedForRun,
   );
+  useFollowStartSteps(shownChatId, activeBusy, store.conversations, readShownChat);
   // An error stays on view with its Retry, so the read waits for a turn that ends well. After a
   // refusal for a scheduled run, Retry needs the run's reply first.
   const turnFailed = Boolean(agent.error) && !refusedForRun;
   React.useEffect(() => {
     if (!shownChatId || activeBusy || compacting || turnFailed) return;
-    if (missedRepliesRef.current.delete(shownChatId)) void reloadShownChat(shownChatId);
-  }, [shownChatId, activeBusy, compacting, turnFailed, reloadShownChat]);
+    if (missedRepliesRef.current.delete(shownChatId)) void readShownChat(shownChatId);
+  }, [shownChatId, activeBusy, compacting, turnFailed, readShownChat]);
 
   // The sidebar's Chats view deletes through its own store. It asks first, so the
   // stream stops before the delete request, as a running turn would save to the chat.
@@ -1317,7 +1451,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     },
     (id) => holdsFilesRef.current(id) || Boolean(wizardCtx?.hasLineComments(id)),
   );
-  const { draftId, draft, setDraft, modelTags, modelParts, changeDraft, setDraftOf, hasDraft, fillChat } =
+  const { draftId, draft, setDraft, modelTags, modelParts, changeDraft, setDraftOf, hasDraft, fillChat, addToChat } =
     drafts;
   const { holdDraft } = drafts;
   const holdShownDraft = React.useCallback(() => holdDraft(draftId), [holdDraft, draftId]);
@@ -1376,6 +1510,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     show: showHotkeysCard,
     close: closeHotkeysCard,
   } = useSessionCard(chatView.key);
+  const {
+    open: hooksCardOpen,
+    show: showHooksCard,
+    close: closeHooksCard,
+  } = useSessionCard(chatView.key);
+  // The chat that `/delete` asks about, which stays the same when another chat comes on screen.
+  const [deletingChat, setDeletingChat] = React.useState<string | null>(null);
   const chatMedia = useChatMedia(draftId);
   const { forking, handleFork } = useFork({
     agent,
@@ -1534,6 +1675,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     () => (rewoundTo === null ? agent.messages : agent.messages.slice(0, rewoundTo)),
     [agent.messages, rewoundTo],
   );
+  const rewoundText =
+    rewoundTo === null ? null : splitPastes(splitLineComments(agent.messages[rewoundTo]!.content).rest).text;
   const railItems = React.useMemo(() => railItemsOf(shownMessages), [shownMessages]);
   const { editAndResend } = agent;
   const handleSubmit = React.useCallback(() => {
@@ -1803,15 +1946,26 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     picks: cliPicks,
   });
   const cliAccountRows = cliAccount?.rows;
+  const localFolder = shownWorkspace?.provider === "local" ? shownWorkspace.path : null;
+  const inPlanMode = agent.interactionMode === "plan" && Boolean(cliCaps?.has("plan_mode"));
   const localSkills = useLocalSkills(
     shownWorkspace?.provider === "local" ? shownWorkspace.path : null,
     skillsAccount(chatAccounts.data, localMenu.side === "local" ? (cliModel ?? agent.model) : null, cliPicks),
+    setupChat || guestChat,
   );
   const shownSkills = React.useMemo(() => localSkills ?? [], [localSkills]);
   // A mode that this CLI lacks shows, and runs, as its strictest one; the saved pick stays for the other CLIs.
-  const chatModes = hostCliChatModes(cliModel);
+  const chatModes = availableChatModes(autoReview, hostCliChatModes(cliModel));
   const trustMode = supportedChatMode(savedMode, chatModes);
   const hue = CHAT_MODE_HUE[trustMode];
+  const cliCommandList = useCliCommands(
+    cliProvider,
+    // The backend's name for the account of a CLI with one account.
+    cliAccount ? (cliAccount.current?.id ?? null) : "first",
+    shownWorkspace?.provider === "local" ? shownWorkspace.path : null,
+    // The model list reloads after an update too, and can bring the commands of its CLI.
+    React.useMemo(() => ({ activeBusy, models: localMenu.models }), [activeBusy, localMenu.models]),
+  );
   // T3 shows a subagent's Stop only where a stop can reach it. The server marks each such
   // subagent when it registers the stop, so a CLI or chat that cannot stop it shows no Stop.
   // A turn's own subagent stops only in the last turn; one that works on after its launch, at any time.
@@ -1962,6 +2116,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
 
   // A saved proposed plan gets T3 Code's action: the next turn carries it out.
   const lastMessage = agent.messages[agent.messages.length - 1];
+  const { setInteractionMode } = agent;
   const renderAfterContent = React.useCallback(
     (message: AgentMessage) => {
       const edits = inSetup ? renderEditedFiles(message) : null;
@@ -1975,7 +2130,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               {message === lastMessage && (
                 <RunPlanButton
                   disabled={activeBusy}
-                  onRun={() => sendWithPicks(joinWritten([PLAN_IMPLEMENTATION_PROMPT_PREFIX, byModel(plan)]))}
+                  onRun={() => {
+                    // In plan mode the CLI would only plan again.
+                    setInteractionMode("default");
+                    sendWithPicks(joinWritten([PLAN_IMPLEMENTATION_PROMPT_PREFIX, byModel(plan)]));
+                  }}
                 />
               )}
             </ProposedPlanCard>
@@ -1983,27 +2142,40 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         </>
       );
     },
-    [inSetup, renderEditedFiles, lastMessage, activeBusy, sendWithPicks],
+    [inSetup, renderEditedFiles, lastMessage, activeBusy, sendWithPicks, setInteractionMode],
   );
+  // A turn that another tab or the time before a reload started still runs on the server.
+  const chatWorks =
+    activeBusy || (shownChatId !== null && store.serverActivity.busy.has(shownChatId));
   const renderBeforeAnswer = React.useCallback(
     (message: AgentMessage) =>
-      hasCliTurnParts(message) ? (
-        <CliTurnParts
-          message={message}
-          streaming={message === lastMessage && activeBusy}
-          accounts={cliAccountRows}
-          onContinueWith={
-            // With another CLI's model chosen, the account would not take the message.
-            message === lastMessage && !activeBusy && message.notices?.some((n) => n.limit?.provider === cliProvider)
-              ? (limit, account) => {
-                  setCliAccount(limit.provider, account);
-                  agentSend(msg("cli_accounts.limit.message"));
-                }
-              : undefined
-          }
-        />
+      message.startSteps || hasCliTurnParts(message) ? (
+        <>
+          {message.startSteps && (
+            <StartSteps
+              steps={message.startSteps}
+              streaming={message === lastMessage && chatWorks}
+            />
+          )}
+          {hasCliTurnParts(message) && (
+            <CliTurnParts
+              message={message}
+              streaming={message === lastMessage && activeBusy}
+              accounts={cliAccountRows}
+              onContinueWith={
+                // With another CLI's model chosen, the account would not take the message.
+                message === lastMessage && !activeBusy && message.notices?.some((n) => n.limit?.provider === cliProvider)
+                  ? (limit, account) => {
+                      setCliAccount(limit.provider, account);
+                      agentSend(msg("cli_accounts.limit.message"));
+                    }
+                  : undefined
+              }
+            />
+          )}
+        </>
       ) : null,
-    [lastMessage, activeBusy, cliProvider, cliAccountRows, setCliAccount, agentSend],
+    [lastMessage, activeBusy, chatWorks, cliProvider, cliAccountRows, setCliAccount, agentSend],
   );
   const rollbackBlocked = rollbackRefused(cliCaps);
 
@@ -2058,6 +2230,30 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       (localMenu.allModels ?? localMenu.models)?.filter((m) => m.available !== false) ?? [],
     [localMenu.allModels, localMenu.models],
   );
+  // The model that the chip names runs the turn, so its source is the one that must pay for a review.
+  const { shown: shownBalance } = useBalance();
+  const cliUsage = useLastCliUsage();
+  const turnModel =
+    slashPick ??
+    menuDefaultModel(localMenu.models, localModels ? localAvailable : slashModels)?.value ??
+    null;
+  const turnRow = pickSource?.find((m) => m.value === turnModel);
+  const turnKey = savedKeyOf(turnRow, localMenu.side);
+  // A layout effect runs before the agent hook's effects, which start the queued turns.
+  React.useLayoutEffect(() => {
+    turnKeyRef.current = turnKey;
+  }, [turnKey]);
+  const canAutoReview = autoReviewAvailable({
+    cli: hostCliProvider(turnModel),
+    account: turnAccount(chatAccounts.data, turnModel, cliPicks),
+    capabilities: localMenu.capabilities?.get(turnModel ?? ""),
+    cliUsage,
+    row: turnRow,
+    balance: shownBalance,
+    keySpent: turnKey !== null && spentKeys.has(turnKey),
+    now: Date.now(),
+  });
+  if (canAutoReview !== autoReview) setAutoReview(canAutoReview);
   // /model offers what the model menu lists: its featured shortlist (the
   // first 50 when the catalog flags none) and a current pick outside it.
   const slashMenuModels = React.useMemo(() => {
@@ -2353,18 +2549,77 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       {localMenu.side === "local" && (
         <AddProviderDialog open={addingProvider} onOpenChange={setAddingProvider} />
       )}
+      <ConfirmDialog
+        open={deletingChat !== null}
+        onOpenChange={(open) => !open && setDeletingChat(null)}
+        variant="danger"
+        title={msg("auto.features.agent.panel.components.conversationdrawer.delete_title")}
+        description={msg("auto.features.agent.panel.components.conversationdrawer.delete_body")}
+        confirmLabel={msg("auto.features.agent.panel.components.conversationdrawer.delete")}
+        cancelLabel={msg("auto.features.agent.panel.components.conversationdrawer.cancel")}
+        onConfirm={() => void confirmDelete()}
+      />
     </>
   );
   const runSlash = React.useCallback(
-    (command: SlashCommand, arg: string, fromMenu: boolean) => {
-      switch (command.name) {
+    (command: SlashCommand, arg: string, fromMenu: boolean, typed: TypedText) => {
+      // A CLI's own name for a command ("/clear") runs the one of this app ("/new").
+      const name = command.as ?? command.name;
+      const unavailable = () =>
+        toast.error(formatMsg("agent.slash.unavailable", { command: `\u2066/${command.name}\u2069` }));
+      switch (name) {
+        case "plan":
+          setInteractionMode("plan");
+          return;
+        case "changes":
+        case "terminal":
+          if (!openPaneTab({ kind: name, ref: null, preview: false })) unavailable();
+          return;
+        case "background":
+          if (!openPaneTab({ kind: "subagents", ref: null, preview: false })) unavailable();
+          return;
+        case "theme":
+          openSettingsTo("account");
+          return;
+        case "sound":
+          openSettingsTo("notifications");
+          return;
+        case "providers":
+          openSettingsTo("providers");
+          return;
+        case "folder":
+          if (localFolder) toast.info(`\u2066${localFolder}\u2069`);
+          else unavailable();
+          return;
+        case "hooks":
+          if (localFolder) showHooksCard();
+          else unavailable();
+          return;
+        case "stop_terminals": {
+          // Only the terminals of this chat, and not its subagents.
+          const running = shellItems.filter((s) => s.state === "running" && s.canStop);
+          if (!running.length) toast.info(msg("agent.slash.no_terminals"));
+          for (const shell of running) void agentStopSubagent(shell.id);
+          return;
+        }
+        case "delete":
+          if (agent.conversationId) setDeletingChat(agent.conversationId);
+          else unavailable();
+          return;
+        case "fast":
+          requestAnimationFrame(() => modelMenuRef.current?.open("models"));
+          return;
+        case "usage":
+          openSettingsTo("usage");
+          return;
+        case "mcp":
+          openSettingsTo("connectors");
+          return;
         case "model":
         case "thinking": {
           if (!arg) {
             // After the slash menu's keypress, so the menu keeps the focus it takes.
-            requestAnimationFrame(() =>
-              modelMenuRef.current?.open(command.name === "model" ? "models" : "effort"),
-            );
+            requestAnimationFrame(() => modelMenuRef.current?.open(name === "model" ? "models" : "effort"));
             return;
           }
           const value = resolveSlashOption(arg, command.options ?? []);
@@ -2374,7 +2629,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
             );
             return;
           }
-          if (command.name === "thinking") {
+          if (name === "thinking") {
             agent.setReasoningEffort(value === "default" ? null : value);
             return;
           }
@@ -2396,6 +2651,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           return;
         }
         case "new":
+          // The CLIs drop this text; here it waits in the new chat.
+          if (typed.text) addToChat(null, typed);
           handleNewConversation();
           return;
         case "name":
@@ -2495,14 +2752,48 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       openSettingsTo,
       showSessionCard,
       showHotkeysCard,
+      showHooksCard,
       handlePickConversation,
       setupChat,
+      setInteractionMode,
+      localFolder,
+      shellItems,
+      agentStopSubagent,
+      addToChat,
     ],
   );
-  const slash = React.useMemo(
-    () => ({ commands: slashCommands, run: runSlash }),
-    [slashCommands, runSlash],
-  );
+  const confirmDelete = async () => {
+    const id = deletingChat;
+    setDeletingChat(null);
+    if (!id) return;
+    // As the sidebar's delete: the stream stops first, as a running turn would save to the chat.
+    window.dispatchEvent(new CustomEvent(CONVERSATION_DELETED_EVENT, { detail: id }));
+    if (await store.remove(id)) toast.success(msg("auto.features.agent.panel.components.conversationdrawer.deleted"));
+  };
+  const slash = React.useMemo(() => {
+    if (!cliProvider) return { commands: slashCommands, run: runSlash };
+    const cli = cliCommandList?.label ?? HOST_CLI_PROVIDERS[cliProvider] ?? cliProvider;
+    const rows = cliCommandList?.commands ?? [];
+    const listed = cliCommands(slashCommands, cliProvider, cli, rows, cliCommandTexts(cli));
+    const commands = rewoundText === null ? listed : againCommands(listed, rewoundText);
+    return {
+      // A CLI too old for plan mode refuses the turn, and as text "/plan" would only be a message.
+      commands: cliCaps?.has("plan_mode")
+        ? commands
+        : commands.map((c) =>
+            c.as === "plan"
+              ? {
+                  ...c,
+                  as: undefined,
+                  prefix: undefined,
+                  hidden: true,
+                  notice: formatMsg("agent.slash.unavailable", { command: `\u2066/${c.name}\u2069` }),
+                }
+              : c,
+          ),
+      run: runSlash,
+    };
+  }, [slashCommands, runSlash, cliProvider, cliCommandList, cliCaps, rewoundText]);
 
   const emptyState = (
     <ChatGreeting
@@ -2685,6 +2976,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                               />
                             )}
                             {hotkeysCardOpen && <HotkeysCard onClose={closeHotkeysCard} />}
+                            {hooksCardOpen && cliProvider && localFolder && (
+                              <HooksCard
+                                provider={cliProvider}
+                                folder={localFolder}
+                                account={cliAccount ? (cliAccount.current?.id ?? null) : "first"}
+                                onClose={closeHooksCard}
+                              />
+                            )}
                             {asked &&
                               !rewound &&
                               !streaming &&
@@ -2780,6 +3079,16 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         key={agent.conversationId ?? "new"}
         messages={agent.messages}
         streaming={streaming}
+        waiting={
+          agent.pendingApprovals.length > 0 ||
+          agent.pendingInputs.length > 0 ||
+          agent.compacting !== null
+        }
+        tasks={runningTasks(
+          { items: subagentItems, shells: shellItems },
+          listTurn(agent.messages),
+        )}
+        onOpenTasks={() => openSubagents(null)}
         className={CHAT_COLUMN}
       />
       {agent.conversationId && !setupChat && (
@@ -2791,6 +3100,41 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           className={CHAT_COLUMN}
         />
       )}
+      {webChat && !setupChat && (
+        <div className={CHAT_COLUMN}>
+          <CloudCostNotice key={agentConversationId} chatId={agentConversationId} workspace={shownWorkspace} />
+        </div>
+      )}
+      {webChat &&
+        !setupChat &&
+        agentConversationId !== null &&
+        shownWorkspace?.provider === "github" &&
+        shownWorkspace.repository && (
+          <div className={CHAT_COLUMN}>
+            <WorkspaceChanges
+              key={agentConversationId}
+              chatId={agentConversationId}
+              repositories={[
+                { repository: shownWorkspace.repository, branch: shownWorkspace.branch ?? null },
+                ...(shownWorkspace.extras ?? []),
+              ]}
+              busy={activeBusy}
+            />
+            {/* The switch approves pushes, and the web account link of the Mac app is closed for that. */}
+            {!isLocalMode() && (
+              <PullRequestFollowUps
+                key={`follow-up-${agentConversationId}`}
+                chatId={agentConversationId}
+                busy={activeBusy}
+                options={{
+                  model: savedModel ?? undefined,
+                  reasoning_effort: liveEffort(agent.reasoningEffort) ?? undefined,
+                  locale,
+                }}
+              />
+            )}
+          </div>
+        )}
       <Composer
         // Claude's composer dock: the chat column's box, with no rule above it.
         className={cn(CHAT_COLUMN, "border-t-0")}
@@ -2833,6 +3177,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         models={mentionModels}
         streaming={activeBusy}
         midTurn={midTurn}
+        noPlanMode={webChat || (cliCaps ? !cliCaps.has("plan_mode") : Boolean(cliModel) && !isHostCliModelId(cliModel))}
         acceptsMidTurn={acceptsMidTurn}
         slash={slash}
         suggest={{
@@ -2850,12 +3195,35 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               onChange={changeWorkspace}
               allowFolder={!webChat}
               chats={store.conversations}
+              // The Mac app's web account link is closed for environments, which hold the user's variables.
+              environment={
+                webChat && !isLocalMode()
+                  ? {
+                      value: environment.of(agentConversationId),
+                      onChange: (id) => environment.change(agentConversationId, id),
+                    }
+                  : undefined
+              }
             />
           )
         }
         barEnd={
           <>
             <ChatContextUsage usage={agent.contextUsage} compact={contextCompact} />
+            {inPlanMode && (
+              <TooltipButton tooltip={msg("agent.plan.leave")}>
+                <button
+                  type="button"
+                  aria-label={msg("agent.plan.leave")}
+                  onClick={() => setInteractionMode("default")}
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-accent/60 px-2 text-xs text-foreground transition-colors duration-150 hover:bg-accent [@media(hover:none)_and_(pointer:coarse)]:h-11"
+                >
+                  <ListChecks aria-hidden className="size-3.5" />
+                  {msg("agent.plan.mode")}
+                  <X aria-hidden className="size-3" />
+                </button>
+              </TooltipButton>
+            )}
             {/* Every agent screen, setup too: in Supervised mode the setup agent's file writes wait for approval. */}
             <ChatModeControl mode={trustMode} modes={chatModes} onChange={setTrustMode} />
             {modelMenuNode}

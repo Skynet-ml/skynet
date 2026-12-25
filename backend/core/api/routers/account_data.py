@@ -24,8 +24,14 @@ from ...local import app_terminal
 from ...sandbox.image_build import ImageBuildError
 from ...sandbox.image_registry import ImageRegistryError
 from ...service_gateway.agents.chat_stop import stop_deleted_chat
+from ...service_gateway.agents.chat_workspace import drop_snapshots
 from ...storage.tree_purge import TreePurgeError, delete_unused_packs
-from ..account_data_service import AccountRunsActiveError, delete_account, export_account
+from ..account_data_service import (
+    AccountImageActiveError,
+    AccountRunsActiveError,
+    delete_account,
+    export_account,
+)
 from ..account_export_formats import ExportFormat, render_export
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -146,6 +152,8 @@ def create_account_data_router(*, job_store) -> APIRouter:
                 summary = delete_account(session, user.username)
             except AccountRunsActiveError as exc:
                 raise DomainError("accounts.deletion_runs_active", status=409) from exc
+            except AccountImageActiveError as exc:
+                raise DomainError("accounts.deletion_image_active", status=409) from exc
             except TreePurgeError as exc:
                 logger.exception("Account deletion stopped: the tree packs of the account were not deleted")
                 raise DomainError("accounts.deletion_storage_unavailable", status=503) from exc
@@ -163,6 +171,7 @@ def create_account_data_router(*, job_store) -> APIRouter:
             stop_deleted_chat(conversation_id)
         # A new chat's shell has no saved chat until its first message.
         app_terminal.close_drafts(user.username)
+        drop_snapshots(summary.trees.snapshots)
         try:
             delete_unused_packs(job_store.engine, summary.trees)
         except TreePurgeError:

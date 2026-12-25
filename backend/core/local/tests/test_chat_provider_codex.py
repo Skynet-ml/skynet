@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import os
 import stat
@@ -49,6 +50,7 @@ from core.local.chat_providers.base import (
     UsageUpdated,
     UserInputRequested,
 )
+from core.local.cli_commands import CliHook
 
 # The fake replays the app-server's JSON lines as T3's generated schema and a live
 # codex-cli 0.177.4 session show them: no "jsonrpc" field, integer ids.
@@ -159,6 +161,12 @@ _FAKE = textwrap.dedent(
             note("item/started", item=retry)
             note("item/agentMessage/delta", itemId="m2", delta="Done")
             note("item/completed", item={**retry, "text": "Done"})
+            done()
+        elif scenario == "cut":
+            note("item/started", item={"id": "m1", "type": "agentMessage", "text": ""})
+            for delta in ("ok \\ud83d", "\\ude00"):
+                note("item/agentMessage/delta", itemId="m1", delta=delta)
+            note("item/completed", item={"id": "m1", "type": "agentMessage", "text": "ok \\U0001f600 the rest"})
             done()
         elif scenario == "failed":
             note("error", willRetry=False, error={"message": "stream closed", "additionalDetails": " quota "})
@@ -380,6 +388,25 @@ _FAKE = textwrap.dedent(
             send({"method": "item/completed", "params": {"threadId": T, "turnId": "turn_c",
                   "item": {"id": "k1", "type": "contextCompaction"}}})
             done(turn="turn_c")
+        elif method == "skills/list":
+            names = os.environ.get("FAKE_CODEX_SKILLS", "").split()
+            skills = [{"name": name, "description": f"Long text of {name}", "shortDescription": f"Runs {name}",
+                       "enabled": name != "off", "path": f"/skills/{name}/SKILL.md"} for name in names]
+            send({"id": rpc_id, "result": {"data": [{"cwd": message["params"]["cwds"][0], "errors": [],
+                                                     "skills": skills}]}})
+        elif method == "hooks/list":
+            hooks = json.loads(os.environ.get("FAKE_CODEX_HOOKS", "null"))
+            if hooks is None:
+                send({"id": rpc_id, "error": {"code": -32601, "message": "unknown method"}})
+            else:
+                send({"id": rpc_id, "result": {"data": [{"cwd": message["params"]["cwds"][0], "hooks": hooks,
+                                                         "warnings": [],
+                                                         "errors": json.loads(os.environ.get("FAKE_CODEX_HOOK_ERRORS", "[]"))}]}})
+        elif method == "review/start":
+            send({"id": rpc_id, "result": {"reviewThreadId": T, "turn": {"id": U, "status": "inProgress"}}})
+            note("item/completed", item={"id": "v1", "type": "exitedReviewMode", "review": "Two bugs."})
+            note("item/completed", item={"id": "v2", "type": "agentMessage", "text": "Two bugs."})
+            done()
         elif method == "thread/goal/get":
             send({"id": rpc_id, "result": {"goal": GOAL}})
         elif method == "thread/goal/set":
@@ -604,13 +631,14 @@ async def test_a_stop_during_the_setup_sends_no_prompt(tmp_path: Path, fake_code
     session = codex.CodexChatSession(str(fake_codex))
     ensure_thread = session._ensure_thread
 
-    async def stop_after_thread(config: SessionConfig) -> None:
+    async def stop_after_thread(config: SessionConfig, review: bool = False) -> None:
         """Take the user's Stop while the setup runs.
 
         Args:
             config: The session config.
+            review: Whether the turn is a review.
         """
-        await ensure_thread(config)
+        await ensure_thread(config, review)
         await session.interrupt()
 
     session._ensure_thread = stop_after_thread  # type: ignore[method-assign]
@@ -646,6 +674,22 @@ async def test_text_reasoning_and_tool_events(tmp_path: Path, fake_codex: Path) 
         ToolFinished("t1", "no runs"),
         TurnCompleted("thr_1"),
     ]
+
+
+async def test_the_rest_of_a_text_follows_a_cut_character(tmp_path: Path, fake_codex: Path) -> None:
+    """An emoji in two deltas is still the start of the final text, so the rest is sent (SM-j-3).
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _config(tmp_path, "cut"))
+    finally:
+        await session.close()
+    texts = [event.text for event in events if isinstance(event, TextDelta)]
+    assert ascii(texts) == ascii(["ok \ud83d", "\ude00", " the rest"])
 
 
 @pytest.mark.parametrize(
@@ -956,6 +1000,7 @@ def test_capabilities() -> None:
     """The factory declares every optional feature this module implements, and only known ones."""
     assert codex.PROVIDER.capabilities == {
         "attachments",
+        "auto_review",
         "effort",
         "fast_mode",
         "fork",
@@ -965,6 +1010,7 @@ def test_capabilities() -> None:
         "background_work",
         "steer",
         "stop_subagent",
+        "todo_list",
         "tool_search",
         "user_input",
     }
@@ -1306,7 +1352,375 @@ async def test_goal_commands(tmp_path: Path, fake_codex: Path) -> None:
     assert paused == [GoalUpdated("Ship it", "active"), GoalUpdated("Ship it", "paused"), TurnCompleted("thr_1")]
     assert cleared == [GoalUpdated("Ship it", "paused"), GoalUpdated("", "cleared"), TurnCompleted("thr_1")]
     assert none == [TextDelta("No goal is set.", "final"), TurnCompleted("thr_1")]
-    assert codex.goal_command("/goal x", (Attachment(tmp_path, "a", "text/plain"),)) is None
+
+
+def _skills_config(tmp_path: Path, names: str, **extra: Any) -> SessionConfig:
+    """Build a session config whose fake has skills.
+
+    Args:
+        tmp_path: The test's folder.
+        names: The names of the skills, with spaces between them.
+        **extra: Other ``SessionConfig`` fields.
+
+    Returns:
+        The config.
+    """
+    config = _config(tmp_path, "text", **extra)
+    return dataclasses.replace(config, env={**config.env, "FAKE_CODEX_SKILLS": names})
+
+
+async def test_the_command_list_has_the_built_ins_and_the_skills(tmp_path: Path, fake_codex: Path) -> None:
+    """The app-server lists skills only, so Skynet adds the built-ins it runs, and starts no thread for the list.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    env = _skills_config(tmp_path, "deploy off review").env
+    commands = await codex.CodexChatSession(str(fake_codex)).list_commands(tmp_path, env)
+    assert [(c.name, c.description) for c in commands] == [
+        ("compact", ""),
+        ("goal", ""),
+        ("review", ""),
+        ("init", ""),
+        ("deploy", "Runs deploy"),
+        ("$review", "Runs review"),
+    ]
+    assert _sent(tmp_path, "skills/list")["cwds"] == [str(tmp_path)]
+    methods = [m.get("method") for m in _log(tmp_path)]
+    assert "thread/start" not in methods
+    assert "turn/start" not in methods
+
+
+async def test_the_hooks_are_listed_as_text_and_none_starts(tmp_path: Path, fake_codex: Path) -> None:
+    """``hooks/list`` gives the folder's hooks. Codex starts outside the folder, with no thread that runs them.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    project = tmp_path / "project"
+    project.mkdir()
+    ran = tmp_path / "ran"
+    listed = [
+        {
+            "eventName": "preToolUse",
+            "matcher": "shell",
+            "handlerType": "command",
+            "command": f"touch {ran}\u202e\n  now",
+            "enabled": True,
+            "sourcePath": "/project/.codex/hooks.json",
+        },
+        {"eventName": "stop", "handlerType": "mcpTool", "server": "docs", "tool": "sync", "enabled": False},
+        {"eventName": "stop", "handlerType": "prompt", "matcher": None, "command": 7},
+        "no row",
+    ]
+    config = _config(tmp_path, "text")
+    env = {**config.env, "FAKE_CODEX_HOOKS": json.dumps(listed)}
+    hooks = await codex.CodexChatSession(str(fake_codex)).list_hooks(project, env)
+    assert hooks == [
+        CliHook("preToolUse", "shell", f"touch {ran} now", "/project/.codex/hooks.json", True),
+        CliHook("stop", "", "docs: sync", "", False),
+        CliHook("stop", "", "prompt", "", True),
+    ]
+    assert _sent(tmp_path, "hooks/list") == {"cwds": [str(project)]}
+    assert not {"thread/start", "thread/resume", "turn/start"} & {m.get("method") for m in _log(tmp_path)}
+    assert not ran.exists()
+    with pytest.raises(codex.CodexRpcError):
+        await codex.CodexChatSession(str(fake_codex)).list_hooks(project, config.env)
+
+
+async def test_a_hook_that_codex_does_not_trust_is_listed_as_not_enabled(tmp_path: Path, fake_codex: Path) -> None:
+    """Codex skips an ``untrusted`` or ``modified`` hook, also when its ``enabled`` is true.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    project = tmp_path / "project"
+    project.mkdir()
+    states = [("managed", True), ("trusted", True), ("untrusted", True), ("modified", True), ("trusted", False)]
+    row = {"eventName": "stop", "handlerType": "command"}
+    listed = [{**row, "command": trust, "enabled": enabled, "trustStatus": trust} for trust, enabled in states]
+    listed.append({**row, "command": "older Codex", "enabled": True})
+    env = {**_config(tmp_path, "text").env, "FAKE_CODEX_HOOKS": json.dumps(listed)}
+    hooks = await codex.CodexChatSession(str(fake_codex)).list_hooks(project, env)
+    assert [(hook.runs, hook.enabled) for hook in hooks] == [
+        ("managed", True),
+        ("trusted", True),
+        ("untrusted", False),
+        ("modified", False),
+        ("trusted", False),
+        ("older Codex", True),
+    ]
+
+
+async def test_a_hooks_file_that_codex_cannot_read_is_not_an_empty_list(tmp_path: Path, fake_codex: Path) -> None:
+    """Errors with no hook fail the list. Errors beside valid hooks keep those hooks.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    project = tmp_path / "project"
+    project.mkdir()
+    errors = json.dumps([{"path": "/project/.codex/hooks.json", "message": "invalid JSON"}])
+    env = {**_config(tmp_path, "text").env, "FAKE_CODEX_HOOK_ERRORS": errors}
+    with pytest.raises(codex.CodexRpcError):
+        await codex.CodexChatSession(str(fake_codex)).list_hooks(project, {**env, "FAKE_CODEX_HOOKS": "[]"})
+    valid = json.dumps([{"eventName": "stop", "handlerType": "command", "command": "ok", "enabled": True}])
+    hooks = await codex.CodexChatSession(str(fake_codex)).list_hooks(project, {**env, "FAKE_CODEX_HOOKS": valid})
+    assert hooks == [CliHook("stop", "", "ok", "", True)]
+
+
+async def test_the_hooks_list_starts_codex_outside_the_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A CLI can run what its own folder holds, so the project's path goes as data only.
+
+    Args:
+        tmp_path: The test's temporary folder, used as the project.
+        monkeypatch: Replaces the start of the process.
+    """
+    started: list[Path] = []
+
+    async def start(_self: codex.CodexChatSession, cwd: Path, _env: dict[str, str]) -> None:
+        """Record the working folder.
+
+        Args:
+            _self: The session.
+            cwd: The working folder.
+            _env: Unused.
+        """
+        started.append(cwd)
+
+    async def request(_self: codex.CodexChatSession, _method: str, _params: dict[str, Any]) -> dict[str, Any]:
+        """Answer with no hook.
+
+        Args:
+            _self: The session.
+            _method: Unused.
+            _params: Unused.
+
+        Returns:
+            An empty list.
+        """
+        return {"data": []}
+
+    monkeypatch.setattr(codex.CodexChatSession, "_start", start)
+    monkeypatch.setattr(codex.CodexChatSession, "_request", request)
+    assert await codex.CodexChatSession("fake").list_hooks(tmp_path, {}) == []
+    assert len(started) == 1
+    assert not started[0].is_relative_to(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("typed", "text", "name"),
+    [
+        ("/deploy to staging", "$deploy to staging", "deploy"),
+        ("/$review main", "$review main", "review"),
+    ],
+)
+async def test_a_typed_skill_goes_as_a_skill(
+    tmp_path: Path, fake_codex: Path, typed: str, text: str, name: str
+) -> None:
+    """Codex reads a skill from ``$name`` and knows no ``/name`` in a prompt; the skill can be new since the start.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        typed: The user's message.
+        text: The text that Codex gets.
+        name: The skill.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _skills_config(tmp_path, "deploy review", resume_id="thr_1"), prompt=typed)
+    finally:
+        await session.close()
+    assert events[-1] == TurnCompleted("thr_1")
+    assert _sent(tmp_path, "turn/start")["input"] == [
+        {"type": "text", "text": text, "text_elements": []},
+        {"type": "skill", "name": name, "path": f"/skills/{name}/SKILL.md"},
+    ]
+
+
+async def test_an_unknown_command_starts_no_turn_and_a_path_is_text(tmp_path: Path, fake_codex: Path) -> None:
+    """A command that Codex does not have never reaches the model; a path is an ordinary message.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _skills_config(tmp_path, "deploy"), prompt="/vim now")
+        assert events[-1] == TurnCompleted("thr_1", "error", unknown_command="vim")
+        assert "turn/start" not in [m.get("method") for m in _log(tmp_path)]
+        events = await _run(session, _skills_config(tmp_path, "deploy"), prompt="/usr/bin/env is missing")
+    finally:
+        await session.close()
+    assert events[-1] == TurnCompleted("thr_1")
+    assert _sent(tmp_path, "turn/start")["input"][0]["text"] == "/usr/bin/env is missing"
+
+
+@pytest.mark.parametrize(
+    ("typed", "target"),
+    [
+        ("/review", {"type": "uncommittedChanges"}),
+        ("/review only the tests", {"type": "custom", "instructions": "only the tests"}),
+    ],
+)
+async def test_review_runs_codex_own_review(
+    tmp_path: Path, fake_codex: Path, typed: str, target: dict[str, Any]
+) -> None:
+    """``/review`` starts ``review/start`` with the chat's permissions, and its text shows once.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        typed: The user's message.
+        target: What Codex reviews.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _config(tmp_path, "text"), prompt=typed)
+    finally:
+        await session.close()
+    assert events == [TextDelta("Two bugs.", "final"), TurnCompleted("thr_1")]
+    assert _sent(tmp_path, "review/start") == {"threadId": "thr_1", "target": target, "delivery": "inline"}
+    permissions = codex.load_permissions(ChatMode.SUPERVISED)
+    assert permissions.items() <= _sent(tmp_path, "thread/start").items()
+
+
+@pytest.mark.parametrize("resume_id", [None, "thr_1"])
+async def test_a_review_in_plan_mode_cannot_change_files(
+    tmp_path: Path, fake_codex: Path, resume_id: str | None
+) -> None:
+    """``review/start`` takes no plan mode, so the thread of a planning chat loads read-only, also in full access.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        resume_id: The thread that the turn continues, if any.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    config = _config(tmp_path, "text", mode=ChatMode.FULL_ACCESS, interaction_mode="plan", resume_id=resume_id)
+    try:
+        await _run(session, config, prompt="/review fix it")
+    finally:
+        await session.close()
+    loaded = _sent(tmp_path, "thread/resume" if resume_id else "thread/start")
+    assert codex.load_permissions(ChatMode.SUPERVISED).items() <= loaded.items()
+    # Full access answers Codex's own questions, so a command that asks to leave the sandbox must reach the user.
+    assert session._mode is ChatMode.SUPERVISED
+
+
+@pytest.mark.parametrize("mode", list(ChatMode))
+async def test_a_plan_turn_asks_the_user_and_the_next_turn_has_the_chats_mode(
+    tmp_path: Path, fake_codex: Path, mode: ChatMode
+) -> None:
+    """Full access answers Codex's questions itself, but not in a plan turn; the thread then gets its own mode back.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        mode: The chat's mode.
+    """
+    asked = []
+    for interaction_mode, resume_id in (("plan", None), ("default", "thr_1")):
+        session = codex.CodexChatSession(str(fake_codex))
+        config = _config(tmp_path, "approval", mode, interaction_mode=interaction_mode, resume_id=resume_id)
+        try:
+            events = await _run(session, config, ApprovalDecision.DECLINE)
+        finally:
+            await session.close()
+        asked.append(len([event for event in events if isinstance(event, ApprovalRequested)]))
+    assert asked[0] == 2
+    assert asked[1] == (0 if mode is ChatMode.FULL_ACCESS else 2)
+    plan, normal = [m["params"] for m in _log(tmp_path) if m.get("method") == "turn/start"]
+    assert codex.turn_permissions(ChatMode.SUPERVISED).items() <= plan.items()
+    assert codex.turn_permissions(mode).items() <= normal.items()
+    assert [turn["collaborationMode"]["mode"] for turn in (plan, normal)] == ["plan", "default"]
+    assert codex.load_permissions(mode).items() <= _sent(tmp_path, "thread/resume").items()
+
+
+@pytest.mark.parametrize("typed", ["/init", "/goal Ship it", "/deploy", "$deploy", "Look at this"])
+async def test_a_message_in_plan_mode_cannot_change_files(tmp_path: Path, fake_codex: Path, typed: str) -> None:
+    """Codex plans by instruction only, so each plan turn runs read-only, also in a chat with full access.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        typed: The user's message.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    config = _config(tmp_path, "text", mode=ChatMode.FULL_ACCESS, interaction_mode="plan")
+    config.env["FAKE_CODEX_SKILLS"] = "deploy"
+    try:
+        await _run(session, config, prompt=typed)
+    finally:
+        await session.close()
+    turn = _sent(tmp_path, "turn/start")
+    assert turn["collaborationMode"]["mode"] == "plan"
+    assert codex.turn_permissions(ChatMode.SUPERVISED).items() <= turn.items()
+    assert session._mode is ChatMode.SUPERVISED
+
+
+async def test_init_sends_the_task_of_the_terminal_command(tmp_path: Path, fake_codex: Path) -> None:
+    """``/init`` has no request in the protocol, so its task goes as a prompt with the user's words.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        await _run(session, _config(tmp_path, "text"), prompt="/init name the test command")
+    finally:
+        await session.close()
+    text = _sent(tmp_path, "turn/start")["input"][0]["text"]
+    assert "AGENTS.md" in text
+    assert text.endswith("name the test command")
+
+
+async def test_a_goal_with_a_file_gives_codex_the_file(tmp_path: Path, fake_codex: Path) -> None:
+    """A file with ``/goal`` once turned the command into plain text for the model.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    note = tmp_path / "note.txt"
+    note.write_text("x")
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        config = _config(tmp_path, "text", attachments=(Attachment(note, "note.txt", "text/plain"),))
+        await _run(session, config, prompt="/goal Ship it")
+    finally:
+        await session.close()
+    assert _sent(tmp_path, "thread/goal/set")["objective"] == "Ship it"
+    assert str(note) in json.dumps(_sent(tmp_path, "turn/start")["input"])
+
+
+@pytest.mark.parametrize(("resume_id", "method"), [("", "thread/start"), ("thr_1", "thread/resume")])
+async def test_a_review_reads_the_command_note_in_the_thread(
+    tmp_path: Path, fake_codex: Path, resume_id: str, method: str
+) -> None:
+    """``review/start`` has no field for the note, and its reviewer reads the thread's developer instructions.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        resume_id: The thread of the chat.
+        method: The request that loads the thread.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    config = _config(tmp_path, "text", system_prompt="rules\n\nask GPT", command_note="ask GPT", resume_id=resume_id)
+    try:
+        await _run(session, config, prompt="/review with GPT")
+    finally:
+        await session.close()
+    assert "ask GPT" in _sent(tmp_path, method)["developerInstructions"]
+    assert _sent(tmp_path, "review/start")["target"] == {"type": "custom", "instructions": "with GPT"}
 
 
 async def test_a_goal_turn_carries_the_command_note(tmp_path: Path, fake_codex: Path) -> None:

@@ -52,6 +52,9 @@ CHOICE_FILE = "cli-accounts.json"
 _SESSION_FILE = "cli-session.json"
 # In the choice file: the account of this CLI was in a damaged file, so the user must pick again.
 _LOST = ""
+# In the choice file, before a provider id: the user's pick for subagents. It is apart from the chat's own
+# account, whose change ends the CLI's session.
+_PICK = "subagent:"
 NAME_MAX_LENGTH = 64
 MAX_ACCOUNTS = 20
 _STATUS_SECONDS = 20.0
@@ -520,7 +523,8 @@ def _choices(chat_folder: Path) -> dict[str, str]:
         chat_folder: The chat's folder.
 
     Returns:
-        The account ids by provider id; :data:`_LOST` for a CLI whose choice was in a damaged file.
+        The account ids by provider id, :data:`_LOST` for a CLI whose choice was in a damaged file; and
+        the picks for subagents by :data:`_PICK` and provider id.
 
     Raises:
         AccountError: ``chat_unreadable``.
@@ -584,6 +588,59 @@ def remember(provider_id: str, account_id: str, chat_folder: Path | None) -> Non
         except OSError as error:
             raise AccountError("chat_unreadable") from error
     _write_choices(choices | {provider_id: account_id}, chat_folder)
+
+
+def keep_picks(picks: Mapping[str, str], chat_folder: Path) -> None:
+    """Keep the accounts that the user's latest message picked for subagents, for the chat's scheduled runs.
+
+    The picks replace those of the message before, so a message without picks takes them back.
+
+    Args:
+        picks: The account ids by provider id, as the message sent them.
+        chat_folder: The chat's folder.
+
+    Raises:
+        AccountError: ``chat_unreadable`` when a damaged file cannot be renamed.
+    """
+    wanted = {f"{_PICK}{provider_id}": picks[provider_id] for provider_id in VENDORS if provider_id in picks}
+    try:
+        choices = _choices(chat_folder)
+    except AccountError:
+        # The file holds no pick that a run can read, so there is nothing to take back.
+        if not wanted:
+            return
+        path = chat_folder / CHOICE_FILE
+        try:
+            path.rename(path.with_name(f"{path.stem}.damaged-{uuid.uuid4().hex}.json"))
+        except OSError as error:
+            raise AccountError("chat_unreadable") from error
+        choices = dict.fromkeys(VENDORS, _LOST)
+    kept = {key: value for key, value in choices.items() if not key.startswith(_PICK)} | wanted
+    if kept != choices:
+        _write_choices(kept, chat_folder)
+
+
+def subagent_picks(chat_folder: Path) -> dict[str, str]:
+    """Return the accounts of a scheduled run's subagents, as a message of the chat would send them.
+
+    Args:
+        chat_folder: The folder of the chat that holds the schedule.
+
+    Returns:
+        By provider id: the latest pick, else the account that the chat uses; ``""`` for one that cannot be
+        read, which starts no subagent. A CLI with neither is absent and uses the default.
+    """
+    found: dict[str, str] = {}
+    for provider_id in VENDORS:
+        try:
+            account_id = _choices(chat_folder).get(f"{_PICK}{provider_id}")
+            if account_id is None:
+                account_id = recorded(provider_id, chat_folder)
+        except AccountError:
+            account_id = _LOST
+        if account_id is not None:
+            found[provider_id] = account_id
+    return found
 
 
 def copy_choices(source: Path, target: Path) -> None:
@@ -650,6 +707,10 @@ def choose(
     """
     if provider_id not in VENDORS:
         return CliAccount(FIRST, provider_id, "", default=True)
+    # The composer sends an empty pick for a CLI whose account it does not know. It refuses the CLI's own
+    # turn itself, but it cannot see which CLI a subagent uses.
+    if subagent and requested == "":
+        raise AccountError("chat_unreadable")
     try:
         present = recorded(provider_id, chat_folder)
     except AccountError:

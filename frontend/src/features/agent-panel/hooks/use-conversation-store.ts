@@ -36,7 +36,8 @@ import {
   type ConversationSummary,
   type ListConversationsParams,
 } from "../lib/conversation-api";
-import type { ChatWorkspace } from "../lib/chat-workspace";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { rawExtras, workspaceKey, type ChatWorkspace } from "../lib/chat-workspace.ts";
 
 // The old browser-only read map; the server's ``last_seen_at`` replaces it.
 const LEGACY_LAST_SEEN_KEY = "app.agent.conversations.lastSeen";
@@ -158,6 +159,8 @@ export interface ConversationStoreState {
   togglePin: (id: string, pinned: boolean) => Promise<void>;
   /** Bind a chat to a repository or folder, or clear it with null. Resolves false when the save fails. */
   setWorkspace: (id: string, workspace: ChatWorkspace | null) => Promise<boolean>;
+  /** Set the environment of a web chat; null for the default one. Resolves false when the save failed. */
+  setEnvironment: (id: string, environmentId: string | null) => Promise<boolean>;
   /** Show a binding the server already saved (the agent's own change), with no save. */
   noteWorkspace: (id: string, workspace: ChatWorkspace | null) => void;
   remove: (id: string) => Promise<boolean>;
@@ -343,7 +346,19 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
       setConversations((rows) =>
         rows.map((row) => (row.id === id ? { ...row, workspace } : row)),
       );
-      const updated = await patchConversation(id, { workspace });
+      // Only the changed part goes to the server, so another tab's change of the other part stays.
+      const own = before?.workspace;
+      const sameOwn =
+        own &&
+        workspace &&
+        workspaceKey(own) === workspaceKey(workspace) &&
+        (own.branch ?? null) === (workspace.branch ?? null);
+      const updated = await patchConversation(id, {
+        ...(sameOwn ? {} : { workspace }),
+        ...(sameOwn || (!before && workspace?.extras)
+          ? { extra_repositories: rawExtras(workspace) }
+          : {}),
+      });
       if (updated) {
         applyPatch(updated);
         announce();
@@ -351,6 +366,26 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
         setConversations((rows) =>
           rows.map((row) => (row.id === id ? { ...row, workspace: before.workspace } : row)),
         );
+      }
+      return updated !== null;
+    },
+    [conversations, applyPatch, announce],
+  );
+
+  const setEnvironment = React.useCallback(
+    async (id: string, environmentId: string | null) => {
+      const before = conversations.find((row) => row.id === id);
+      const show = (shown: string | null | undefined) =>
+        setConversations((rows) =>
+          rows.map((row) => (row.id === id ? { ...row, environmentId: shown } : row)),
+        );
+      show(environmentId);
+      const updated = await patchConversation(id, { environment_id: environmentId });
+      if (updated) {
+        applyPatch(updated);
+        announce();
+      } else if (before) {
+        show(before.environmentId);
       }
       return updated !== null;
     },
@@ -475,6 +510,7 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
     rename,
     togglePin,
     setWorkspace,
+    setEnvironment,
     noteWorkspace,
     remove,
     upsertFromMeta,

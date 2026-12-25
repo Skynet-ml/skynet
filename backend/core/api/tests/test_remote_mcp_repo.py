@@ -30,7 +30,7 @@ from sqlalchemy.pool import StaticPool
 
 from ...billing.budgets import CHUNK_CENTS, BudgetConflictError
 from ...config import settings
-from ...connectors.github_repo import RepoFetchError
+from ...connectors.github_repo import LoadedToken, RepoFetchError
 from ...models.hardening import HardeningJobModel
 from ...service_gateway.agents.workspace_tools import ASCENT_TOML_EXAMPLE, METRIC_GUIDE
 from ...service_gateway.optimization.blackbox.repo_constraints import CONSTRAINTS_REQUIRED
@@ -76,7 +76,7 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> Any:
     _seed_token(engine, WRITE_TOKEN, "runs:read runs:write", "mg_write")
     calls: dict[str, Any] = {"submits": []}
     tree = {"entries": [{"path": "src", "type": "dir"}, {"path": "src/app.py", "type": "file"}], "truncated": False}
-    monkeypatch.setattr(remote_mcp_repo, "_github_token", lambda job_store, username: "gh")
+    monkeypatch.setattr(remote_mcp_repo, "_github_token", lambda job_store, username: LoadedToken("gh"))
     monkeypatch.setattr(remote_mcp_repo.github, "tree_entries", lambda token, name, ref: tree)
     # A Mac app test reads the same tree with the Mac's git.
     monkeypatch.setattr(remote_mcp_repo.git_access, "tree_entries", lambda method, name, ref: tree)
@@ -1959,7 +1959,9 @@ def _refuse_every_tree_read(monkeypatch: pytest.MonkeyPatch, host: str) -> None:
         host: The host's display name.
     """
     monkeypatch.setattr(settings, "local_mode", True)
-    monkeypatch.setattr(remote_mcp_repo, "_github_token", lambda job_store, username, provider="github": None)
+    monkeypatch.setattr(
+        remote_mcp_repo, "_github_token", lambda job_store, username, provider="github": LoadedToken(None)
+    )
 
     def refused(token: str | None, name: str, ref: str) -> dict[str, Any]:
         """Answer like a host that hides a private repository."""

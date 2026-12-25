@@ -44,6 +44,7 @@ import codecs
 import contextlib
 import dataclasses
 import functools
+import ipaddress
 import logging
 import math
 import posixpath
@@ -53,6 +54,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NoReturn
 
 import httpx
@@ -61,19 +63,21 @@ from core.billing.budgets import BudgetError
 from core.billing.model_mailbox import root_empty_command
 from core.billing.operation_pricing import json_fingerprint
 from core.billing.runtime import UsagePendingError
-from core.billing.signals import BudgetReached
+from core.billing.signals import TRAFFIC_UNMEASURED, TRAFFIC_USED, BudgetReached
 from core.billing.vercel_reconciliation import SessionNotFoundError, VercelSessionUsageClient, VercelUsageReconciler
 from core.billing.vercel_usage import (
     SANDBOX_NETWORK_BYTES_CAP,
     SessionNotStoppedError,
     VercelSnapshotReservation,
     VercelUsageReservation,
+    session_receipt,
+    transferred_bytes,
 )
 from core.config import settings
 
 from ..capabilities import VERCEL_CAPABILITIES, SandboxSpecError, resolve_resources, validate_spec
 from ..egress_record import LOG_BYTES, LOG_LINES, PROXY_SOURCE, READY_MARKER, VERCEL_SOURCE, box_secrets, record_calls
-from ..environment import JOB_TAG, ExecResult, NetworkPolicy, OutputSink, SandboxEnvironment
+from ..environment import JOB_TAG, ExecResult, NetworkPolicy, NetworkUse, OutputSink, SandboxEnvironment
 from ..errors import KillUnconfirmedError, SandboxFatalError, SandboxInfraError, SandboxRejectedError, StartTimeoutError
 from ..image_registry import COPY_TIMEOUT_SECONDS, ImageCopier
 from ..pacing import SYSTEM_CLOCK, Clock, ProviderAtCapacityError, ProviderPacing, create_with_capacity
@@ -99,6 +103,7 @@ try:
         NetworkPolicyMatcher,
         NetworkPolicyRequestMatcher,
         NetworkPolicyRule,
+        NetworkPolicySubnets,
         NetworkPolicyTransform,
         SandboxApiError,
         SandboxClient,
@@ -118,6 +123,7 @@ except ImportError:
     NetworkPolicyMatcher = None
     NetworkPolicyRequestMatcher = None
     NetworkPolicyRule = None
+    NetworkPolicySubnets = None
     NetworkPolicyTransform = None
     SandboxApiError = None
     SandboxClient = None
@@ -197,11 +203,32 @@ WAIT_ERROR_LIMIT = 20
 WAIT_BACKOFF = 0.5
 WAIT_BACKOFF_MAX = 5.0
 STOP_TIMEOUT = 60.0
+STOP_RETRY_DELAY = 1.0
+STOP_RETRY_MAX = 30.0
+# A teardown takes over an unconfirmed stop only this long, so a close never waits for the box's whole lifetime.
+TEARDOWN_STOP_WAIT = 60.0
 # Vercel's receipt of a snapshot builder can show the session running for a
 # while after the snapshot stopped it; the delete waits this long for it.
 BUILDER_RECEIPT_WAIT = 10.0
 BUILDER_RECEIPT_POLL = 1.0
 EXEC_ATTEMPTS = 3
+# Vercel cannot cap a box's transfer, so what a box moves in this time can pass its reserve; Skynet pays that.
+TRANSFER_POLL = 30.0
+# Vercel counts the transfer only after the stop, so a running box is measured at its outer interface.
+COUNTER_SCRIPT = "/bin/cat /proc/net/route /proc/net/dev"
+COUNTER_TIMEOUT = 10.0
+COUNTER_RETRY_DELAY = 2.0
+# A receipt this far above the box's own count needs a look: the box was very fast at its end, or its count was false.
+RECEIPT_GAP_BYTES = 500_000_000
+# The kernel's flag of a route that refuses its traffic.
+_ROUTE_REJECT = 0x0200
+TRANSFER_STOP = (
+    f"The sandbox used its {SANDBOX_NETWORK_BYTES_CAP // 10**9} GB of reserved network traffic, so the run stopped."
+    " The finished steps are saved."
+)
+UNMEASURED_STOP = (
+    "Skynet could not measure the network traffic of the sandbox, so the run stopped. The finished steps are saved."
+)
 SLICE_MS = 600_000
 RENEW_LEAD = 180.0
 FUND_MARGIN = 30.0
@@ -290,6 +317,13 @@ TAIL_SCRIPT = (
     'while [ $# -gt 0 ]; do tail -c +"$1" "$2" 2>/dev/null'
     f' | head -c {OUTPUT_POLL_MAX_BYTES} | base64 | tr -d "\\n"; echo; shift 2; done'
 )
+# One poll answers with base64 of at most two files; more text means that the box replaced a tool of the script.
+HELPER_OUTPUT_CHARS = 4 * OUTPUT_POLL_MAX_BYTES
+# The wrapper writes one number.
+EXIT_CODE_BYTES = 64
+# Holds the largest legitimate read, 16 MiB, on a slow link.
+LIMITED_READ_TIMEOUT = 300.0
+CUT_NOTE = "\n[Skynet read only the start of this output, because it is too large.]\n"
 _LIVE_STATUSES = frozenset({"pending", "running"})
 EGRESS_PREFIX = "/tmp/.app-egress-"
 EGRESS_PROXY_PORT = 18443
@@ -502,6 +536,51 @@ class _Command:
     process: Any = None
 
 
+def _outer_interfaces(routes: str) -> set[str]:
+    """Find the interfaces that lead out of a box.
+
+    Not only a default route leads out: two routes to half of all addresses each win over it, and so does a route to
+    any smaller public network. The bridges of Docker have private networks.
+
+    Args:
+        routes: The text of ``/proc/net/route``.
+
+    Returns:
+        The names of the interfaces with a route to public addresses.
+    """
+    names: set[str] = set()
+    for line in routes.splitlines():
+        row = line.split()
+        try:
+            # The kernel writes the address and the mask as numbers in the byte order of the CPU, which is little here.
+            address, mask = (ipaddress.IPv4Address(bytes.fromhex(row[at])[::-1]) for at in (1, 7))
+            network = ipaddress.IPv4Network((int(address), int(mask).bit_count()))
+            refused = int(row[3], 16) & _ROUTE_REJECT
+        except (IndexError, ValueError):
+            continue
+        if not refused and network.is_global and not network.is_multicast:
+            names.add(row[0])
+    return names
+
+
+def _interface_bytes(text: str) -> dict[str, tuple[int, int]]:
+    """Read the counters of ``/proc/net/dev``.
+
+    Args:
+        text: Its text; a line with no counters does not count.
+
+    Returns:
+        The received and the sent bytes of each interface, since the box started.
+    """
+    counts: dict[str, tuple[int, int]] = {}
+    for line in text.splitlines():
+        name, colon, rest = line.partition(":")
+        values = rest.split()
+        if colon and len(values) > 8 and values[0].isdecimal() and values[8].isdecimal():
+            counts[name.strip()] = (int(values[0]), int(values[8]))
+    return counts
+
+
 def _bash(args: Sequence[str], *, sudo: bool = False) -> tuple[str, list[str]]:
     """Make the program and arguments that start one box bash.
 
@@ -619,7 +698,7 @@ def _header_rules(path: str, headers: Mapping[str, str]) -> tuple[Any, ...]:
     return (NetworkPolicyRule(transform=transform, match=match),)
 
 
-def policy_confirmed(policy: NetworkPolicy, readback: Any | None) -> bool:
+def policy_confirmed(policy: NetworkPolicy, readback: Any | None, denied_subnets: Sequence[str] = ()) -> bool:
     """Check a policy readback against the policy that was sent.
 
     Any readback that does not prove the policy is rejected.
@@ -627,6 +706,7 @@ def policy_confirmed(policy: NetworkPolicy, readback: Any | None) -> bool:
     Args:
         policy: The policy that the provider must apply.
         readback: The ``NetworkPolicyReadback`` of the session, or ``None``.
+        denied_subnets: The address ranges that a policy with a network must also deny.
 
     Returns:
         True only when the readback proves the policy.
@@ -638,6 +718,8 @@ def policy_confirmed(policy: NetworkPolicy, readback: Any | None) -> bool:
     subnet_allow = subnets is not None and bool(subnets.allow)
     if policy.disabled:
         return readback.mode == "deny-all" or (readback.mode == "custom" and not domains and not subnet_allow)
+    if not set(denied_subnets) <= set((subnets.deny if subnets is not None else None) or ()):
+        return False
     if policy.allowed_hosts:
         return (
             readback.mode == "custom"
@@ -659,6 +741,45 @@ class _OutputTail:
     decoder: codecs.IncrementalDecoder = dataclasses.field(
         default_factory=lambda: codecs.getincrementaldecoder("utf-8")(errors="replace")
     )
+
+
+class _LimitedOutput:
+    """Take the log of a box command and keep only its start.
+
+    The SDK keeps a captured log whole. It writes to a stream event by event.
+    """
+
+    def __init__(self, limit: int) -> None:
+        """Start empty.
+
+        Args:
+            limit: The most characters to keep.
+        """
+        self._left = limit
+        self._parts: list[str] = []
+        self.cut = False
+
+    def write(self, text: str) -> int:
+        """Keep what still fits.
+
+        Args:
+            text: The next part of the log.
+
+        Returns:
+            The length of the part, as a text stream does.
+        """
+        if self._left and text:
+            self._parts.append(text[: self._left])
+        self.cut |= len(text) > self._left
+        self._left = max(0, self._left - len(text))
+        return len(text)
+
+    def flush(self) -> None:
+        """Do nothing: the SDK asks for this method."""
+
+    def text(self) -> str:
+        """Return the kept start of the log."""
+        return "".join(self._parts)
 
 
 async def _stop_poller(poller: asyncio.Future[None] | None) -> BaseException | None:
@@ -707,6 +828,10 @@ class VercelEnvironment(SandboxEnvironment):
         pull_credentials: tuple[str, str] | None = None,
         copy_image: ImageCopier | None = None,
         user_image_repository: str | None = None,
+        count_network: bool = False,
+        denied_subnets: Sequence[str] = (),
+        headers_in_snapshot: bool = False,
+        read_limit_bytes: int | None = None,
     ) -> None:
         """Check the spec and prepare the box without a network call.
 
@@ -733,6 +858,17 @@ class VercelEnvironment(SandboxEnvironment):
             copy_image: Copies the source image into Vercel's registry.
             user_image_repository: The owner's image repository (SKY-888).
                 A source image needs it and must lie under it.
+            count_network: Keep the provider's count of the transfer for
+                ``network_use``. A protected box settles its transfer itself.
+            denied_subnets: Address ranges that no policy of this box reaches,
+                also through an allowed host name that resolves into them.
+            headers_in_snapshot: Let a box with injected headers become a
+                snapshot. A host can echo a header value into the box's disk,
+                so set it only when the owner of the headers is the only one
+                who ever starts a box from that snapshot.
+            read_limit_bytes: The most bytes that the backend takes from one
+                file or output stream. A box whose user has root needs it,
+                because no limit inside that box holds. ``None`` reads all.
 
         Raises:
             SandboxSpecError: The spec is invalid, a protected box has no
@@ -782,16 +918,22 @@ class VercelEnvironment(SandboxEnvironment):
         self._session: Any | None = None
         self._create_dispatched = False
         self._renewer: asyncio.Task[None] | None = None
+        self._transfer_watch: asyncio.Task[None] | None = None
         self._billing_call: asyncio.Future[Any] | None = None
         self._starting: asyncio.Future[None] | None = None
         self._stop_task: asyncio.Future[None] | None = None
         self._settle_error: Exception | None = None
         self._halted = False
         self._funded_until: float | None = None
+        # The latest time at which Vercel itself ends the session, also after an extension that nothing confirmed.
+        self._ends_by = 0.0
+        self._stop_unconfirmed = False
         self._budget_stop: BudgetReached | None = None
         self.snapshot_id = snapshot_id
         self._snapshot_usage_factory = snapshot_usage_factory
         self._secret_exposed = False
+        self._headers_injected = False
+        self._headers_in_snapshot = headers_in_snapshot
         self._snapshotted = False
         self._snapshot_orphaned = False
         self._recorder = recorder
@@ -803,6 +945,17 @@ class VercelEnvironment(SandboxEnvironment):
         self._copy_image = copy_image
         self._user_image_repository = user_image_repository
         self._copied_image: str | None = None
+        self._count_network = count_network
+        # Only a box that had a network can owe transfer, so the stop of any other box waits for no receipt.
+        self._had_network = not self.spec.network_disabled
+        self._denied_subnets = tuple(denied_subnets)
+        self._read_limit = read_limit_bytes
+        self._transferred = 0
+        self._receipt_final = False
+        # The bytes in and out of each outer interface of the running box, and whether they stopped being a proof.
+        self._interfaces: dict[str, tuple[int, int]] = {}
+        self._unmeasured = False
+        self._count_checked = False
 
     @property
     def usage(self) -> Any | None:
@@ -872,6 +1025,148 @@ class VercelEnvironment(SandboxEnvironment):
         """
         if self._usage is not None:
             await asyncio.to_thread(self._usage.capture_response, response)
+        if (self._count_network or self._interfaces) and (receipt := session_receipt(response)) is not None:
+            self._check_count(receipt)
+            if self._count_network:
+                self._keep_receipt(receipt)
+
+    def _check_count(self, receipt: Mapping[str, Any]) -> None:
+        """Log a box whose final receipt is far above its own count. The receipt settles the cost in each case.
+
+        Args:
+            receipt: The usage fields of the box's session.
+        """
+        transferred = transferred_bytes(receipt)
+        if self._count_checked or receipt.get("status") != "stopped" or transferred is None:
+            return
+        self._count_checked = True
+        measured = self._measured_bytes()
+        if transferred - measured > RECEIPT_GAP_BYTES:
+            logger.warning(
+                "The final receipt of sandbox %s is far above its own count: %d and %d bytes.",
+                self.name,
+                transferred,
+                measured,
+            )
+
+    def _keep_receipt(self, receipt: Mapping[str, Any]) -> None:
+        """Keep the transfer of a session receipt; the count never goes down.
+
+        Args:
+            receipt: The usage fields of the box's session.
+        """
+        transferred = transferred_bytes(receipt)
+        if transferred is not None:
+            self._transferred = max(self._transferred, transferred)
+        self._receipt_final = receipt.get("status") == "stopped" and transferred is not None
+
+    def network_use(self) -> NetworkUse:
+        """Return the transfer that Vercel reported last, and what the box's own counters show.
+
+        Returns:
+            The transfer; final with the receipt of a stopped session, or after the box stopped without one. Then
+            the box's own count stands for the receipt that never came.
+        """
+        stopped = self._stop_task is not None and self._stop_task.done()
+        measured = self._measured_bytes()
+        transferred = self._transferred
+        if stopped and not self._receipt_final:
+            transferred = max(transferred, measured)
+        return NetworkUse(
+            transferred, final=self._receipt_final or stopped, measured=None if self._unmeasured else measured
+        )
+
+    def _measured_bytes(self) -> int:
+        """Return the bytes that the box's counters showed last, in both directions."""
+        return sum(received + sent for received, sent in self._interfaces.values())
+
+    async def read_network_use(self) -> None:
+        """Measure the transfer of the running box. Never raises an Exception."""
+        if self._count_network and self._session is not None and self._stop_task is None and not self._halted:
+            await self._measure(self._session)
+
+    async def _measure(self, session: Any) -> None:
+        """Read the kernel's traffic counters of the box as root. Never raises an Exception.
+
+        They count both directions from the start of the box, like the transfer that the user pays. Root in the box
+        can still falsify them; the agent's user becomes root through Docker.
+
+        Args:
+            session: The SDK runtime session.
+        """
+        if self._unmeasured:
+            return
+        problem = ""
+        for attempt in range(1, EXEC_ATTEMPTS + 1):
+            try:
+                if self._pacing is not None:
+                    await self._pacing.reads.acquire()
+                async with asyncio.timeout(COUNTER_TIMEOUT):
+                    done = await self._run_helper(
+                        session, *_bash([COUNTER_SCRIPT], sudo=True), sudo=True, kill_after=COUNTER_TIMEOUT
+                    )
+                if done.returncode == 0:
+                    problem = self._keep_counters(done.stdout)
+                    break
+                problem = f"exit {done.returncode}"
+            except Exception as error:
+                if _is_session_stopped(error) or _is_not_found(error):
+                    # A box that is gone moves nothing more, so its last count stays.
+                    return
+                problem = type(error).__name__
+            if attempt < EXEC_ATTEMPTS:
+                await self._clock.sleep(COUNTER_RETRY_DELAY)
+        if problem:
+            self._unmeasured = True
+            logger.warning("The network counters of sandbox %s cannot be used: %s", self.name, problem)
+
+    def _keep_counters(self, text: str) -> str:
+        """Take one read of the box's counters.
+
+        Args:
+            text: The routes and the counters.
+
+        Returns:
+            Why the read proves nothing, or an empty string.
+        """
+        counts = _interface_bytes(text)
+        # The read of the start decides which interfaces count: no command ran before it. A later way out through
+        # another interface moves bytes that nobody counts.
+        names = _outer_interfaces(text)
+        if not names or not names <= counts.keys():
+            return "no outer interface"
+        if self._interfaces and names != self._interfaces.keys():
+            return "the outer interfaces changed"
+        now = {name: counts[name] for name in names}
+        if any(new < old for name, last in self._interfaces.items() for new, old in zip(now[name], last, strict=True)):
+            return "a counter fell"
+        self._interfaces = now
+        return ""
+
+    async def _read_transfer(self) -> None:
+        """Read Vercel's count of a stopped session. Never raises an Exception."""
+        token = settings.vercel_token
+        if self._session is None or token is None:
+            return
+        try:
+            reader = VercelSessionUsageClient(token.get_secret_value(), str(settings.vercel_team_id))
+            receipt = await asyncio.to_thread(reader, self._session.id)
+            self._check_count(receipt)
+            self._keep_receipt(receipt)
+        except Exception as error:
+            logger.warning("Sandbox %s transfer was not read: %s", self.name, type(error).__name__)
+
+    async def _read_final_network_use(self) -> None:
+        """Wait a short time for the final receipt; call it before the destroy, which removes the receipt."""
+        if not self._count_network or not self._had_network or self._session is None:
+            return
+        deadline = self._clock.monotonic() + BUILDER_RECEIPT_WAIT
+        while not self._receipt_final and self._clock.monotonic() < deadline:
+            await self._read_transfer()
+            if not self._receipt_final:
+                await self._clock.sleep(BUILDER_RECEIPT_POLL)
+        if not self._receipt_final:
+            logger.warning("Sandbox %s has no final transfer receipt, so its last count is used.", self.name)
 
     def _first_ms(self) -> int:
         """Return the lifetime of the first create, in milliseconds.
@@ -979,14 +1274,19 @@ class VercelEnvironment(SandboxEnvironment):
         """
         rules = {
             host: tuple(rule for path, headers in prefixes.items() for rule in _header_rules(path, headers))
-            for host, prefixes in self.spec.inject_headers.items()
+            for host, prefixes in {**self.spec.inject_headers, **policy.inject_headers}.items()
         }
         if policy.disabled:
             return SdkNetworkPolicy.deny_all()
+        subnets = None
+        if self._denied_subnets:
+            subnets = NetworkPolicySubnets(deny=self._denied_subnets)  # ty: ignore[not-callable]
         if policy.allowed_hosts:
-            return SdkNetworkPolicy.custom(allow={host: rules.get(host, ()) for host in policy.allowed_hosts})
-        if rules:
-            return SdkNetworkPolicy.custom(allow={"*": (), **rules})
+            allow = {host: rules.get(host, ()) for host in policy.allowed_hosts}
+            return SdkNetworkPolicy.custom(allow=allow, subnets=subnets)
+        # allow_all() cannot carry denied subnets.
+        if rules or subnets:
+            return SdkNetworkPolicy.custom(allow={"*": (), **rules}, subnets=subnets)
         return SdkNetworkPolicy.allow_all() if update else None
 
     @contextlib.asynccontextmanager
@@ -1140,12 +1440,16 @@ class VercelEnvironment(SandboxEnvironment):
         except Exception as error:
             logger.warning("Could not record the egress requests of %s: %s", self.name, type(error).__name__)
 
-    async def _start(self) -> None:
-        """Copy a user image, make the client, then wait for capacity, reserve and create the box."""
+    async def prepare(self) -> None:
+        """Copy the user image, when the box needs a copy and has none yet."""
         # A snapshot already holds the image's files, so its box needs no copy.
         if self._source_image is not None and self.snapshot_id is None and self._copied_image is None:
             with self.timings.phase("copy"):
                 self._copied_image = await self._copy_source_image()
+
+    async def _start(self) -> None:
+        """Copy a user image, make the client, then wait for capacity, reserve and create the box."""
+        await self.prepare()
         with self.timings.phase("create"):
             if self._client is None:
                 self._client = self._client_factory(self._capture)
@@ -1225,14 +1529,107 @@ class VercelEnvironment(SandboxEnvironment):
         if session is None:
             raise SandboxInfraError("The Vercel sandbox has no running session.")
         self._session = session
+        self._ends_by = self._clock.monotonic() + first_ms / 1000
         if usage is not None:
             self._funded_until = self._clock.monotonic() + first_ms / 1000
             await self._billing(usage.confirm_created, session)
-        if (initial.disabled or initial.allowed_hosts) and not policy_confirmed(initial, session.network_policy):
+        must_confirm = initial.disabled or initial.allowed_hosts or self._denied_subnets
+        if must_confirm and not policy_confirmed(initial, session.network_policy, self._denied_subnets):
             raise SandboxInfraError("Vercel did not confirm the sandbox network policy.")
+        watched = usage is not None and bool(self.spec.allowed_hosts)
+        if watched or self._count_network:
+            # Before any command, which could change the routes. Also with no network, because one can open later.
+            await self._measure(session)
         whole_ms = math.ceil(self.spec.lifetime_seconds * 1000)
         if usage is not None and first_ms < whole_ms:
             self._renewer = asyncio.ensure_future(self._renew(usage, session, first_ms, whole_ms))
+        if watched:
+            self._transfer_watch = asyncio.ensure_future(self._watch_transfer(session))
+
+    async def _watch_transfer(self, session: Any) -> None:
+        """Stop the box when its transfer reaches the reserve, as a normal budget stop.
+
+        Args:
+            session: The runtime session to stop.
+        """
+        while not self._unmeasured and self._measured_bytes() < SANDBOX_NETWORK_BYTES_CAP:
+            await self._clock.sleep(TRANSFER_POLL)
+            # Also with a closed network: a connection from before the close stays open.
+            await self._measure(session)
+        logger.warning("Sandbox %s stopped at its reserved transfer: %d bytes.", self.name, self._measured_bytes())
+        self._budget_stop = (
+            BudgetReached(UNMEASURED_STOP, TRAFFIC_UNMEASURED)
+            if self._unmeasured
+            else BudgetReached(TRANSFER_STOP, TRAFFIC_USED)
+        )
+        self._halted = True
+        if self._renewer is not None:
+            # A billing call that runs is shielded, so it ends by itself and the teardown waits for it.
+            self._renewer.cancel()
+            await asyncio.wait([self._renewer])
+        await self._end_session(session, self._ends_by)
+
+    async def halt(self) -> None:
+        """End the session of a box that must not run on, and ask again until Vercel confirms or its lifetime ends."""
+        self._halted = True
+        if self._session is not None and self._stop_task is None:
+            await self._end_session(self._session, self._ends_by)
+
+    async def _end_session(self, session: Any, until: float) -> None:
+        """Stop a session, with its network closed while the stop fails. Never raises an Exception.
+
+        Args:
+            session: The runtime session to stop.
+            until: The clock time of the last try.
+        """
+        self._stop_unconfirmed = True
+        delay = STOP_RETRY_DELAY
+        while True:
+            try:
+                await asyncio.wait_for(session.stop(), min(STOP_TIMEOUT, max(1.0, until - self._clock.monotonic())))
+                break
+            except Exception as error:
+                if _is_session_stopped(error) or _is_not_found(error):
+                    break
+                logger.warning("Sandbox %s did not stop, trying again: %s", self.name, type(error).__name__)
+            policy = self.network_policy
+            if policy is None or not policy.disabled:
+                await self._close_halted_network(session)
+            left = until - self._clock.monotonic()
+            if left <= 0:
+                logger.error("Sandbox %s gave no confirmed stop before the last try.", self.name)
+                return
+            await self._clock.sleep(min(delay, left))
+            delay = min(delay * 2, STOP_RETRY_MAX)
+        self._stop_unconfirmed = False
+
+    async def _close_halted_network(self, session: Any) -> None:
+        """Block all egress of a session that does not stop. Never raises an Exception.
+
+        ``disable_network`` refuses a halted box, so this asks the session itself.
+
+        Args:
+            session: The runtime session.
+        """
+        closed = NetworkPolicy(disabled=True)
+        try:
+            async with asyncio.timeout(STOP_TIMEOUT), self._policy_lock:
+                self._network_policy = None
+                updated = await session.update_network_policy(self._sdk_policy(closed, update=True))
+                if policy_confirmed(closed, updated.network_policy, self._denied_subnets):
+                    self._network_policy = closed
+                    return
+            logger.warning("Sandbox %s did not confirm that its network is off.", self.name)
+        except Exception as error:
+            logger.warning("Sandbox %s keeps its network: %s", self.name, type(error).__name__)
+
+    async def _end_session_tasks(self) -> None:
+        """Cancel the renewer and the transfer watch, and wait until both ended."""
+        for task in (self._renewer, self._transfer_watch):
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(BaseException):
+                    await task
 
     async def _renew(self, usage: Any, session: Any, funded_ms: int, ceiling_ms: int) -> None:
         """Fund and extend the session one slice at a time.
@@ -1247,6 +1644,8 @@ class VercelEnvironment(SandboxEnvironment):
         while funded_ms < ceiling_ms:
             ends = started + funded_ms / 1000
             await self._clock.sleep(max(0.0, ends - RENEW_LEAD - self._clock.monotonic()))
+            if self._halted:
+                return
             target = min(funded_ms + SLICE_MS, ceiling_ms)
             deadline = time.monotonic() + max(0.0, ends - FUND_MARGIN - self._clock.monotonic())
             try:
@@ -1258,14 +1657,16 @@ class VercelEnvironment(SandboxEnvironment):
                 if isinstance(error, BudgetReached):
                     self._budget_stop = error
                 return
+            if self._halted:
+                return
+            self._ends_by = started + target / 1000
             try:
                 updated = await session.extend_execution_time_limit(timedelta(milliseconds=target - funded_ms))
                 await self._billing(usage.confirm_extended, updated)
             except Exception as error:
                 logger.warning("Sandbox %s extension was not confirmed: %s", self.name, type(error).__name__)
                 self._halted = True
-                with contextlib.suppress(Exception):
-                    await asyncio.wait_for(session.stop(), STOP_TIMEOUT)
+                await self._end_session(session, self._ends_by)
                 return
             funded_ms = target
             self._funded_until = started + funded_ms / 1000
@@ -1311,7 +1712,7 @@ class VercelEnvironment(SandboxEnvironment):
             await self._teardown(None)
 
     async def _teardown(self, error: BaseException | None) -> None:
-        """Stop the renewer and the box, settle the reservation and close the client.
+        """Stop the session tasks and the box, settle the reservation and close the client.
 
         Args:
             error: The start failure, or ``None`` for a normal stop.
@@ -1322,13 +1723,12 @@ class VercelEnvironment(SandboxEnvironment):
             self._starting.cancel()
             with contextlib.suppress(BaseException):
                 await self._starting
-        if self._renewer is not None:
-            self._renewer.cancel()
-            with contextlib.suppress(BaseException):
-                await self._renewer
+        await self._end_session_tasks()
         if self._billing_call is not None:
             with contextlib.suppress(BaseException):
                 await asyncio.shield(self._billing_call)
+        if self._stop_unconfirmed:
+            await self._end_session(self._session, min(self._ends_by, self._clock.monotonic() + TEARDOWN_STOP_WAIT))
         box = self._box
         if box is None and self._create_dispatched and self._client is not None:
             # The create may have reached Vercel before the error or cancel.
@@ -1347,8 +1747,11 @@ class VercelEnvironment(SandboxEnvironment):
                 await asyncio.wait_for(box.stop(), STOP_TIMEOUT)
             except Exception as stop_error:
                 logger.warning("Sandbox %s did not stop: %s", self.name, type(stop_error).__name__)
+            await self._read_final_network_use()
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(box.destroy(), STOP_TIMEOUT)
+        else:
+            await self._read_final_network_use()
         usage = self._usage
         if usage is not None:
             try:
@@ -1388,14 +1791,16 @@ class VercelEnvironment(SandboxEnvironment):
         Raises:
             SandboxInfraError: The box is not running, its session stopped, or
                 its funded lifetime is over.
-            BudgetReached: The funded lifetime is over because the budget
-                refused the next slice.
+            BudgetReached: The budget refused the next slice and the funded
+                lifetime is over, or the box used its reserved transfer.
         """
         if self._box is None or self._session is None or self._stop_task is not None or self._halted:
+            if self._halted and self._budget_stop is not None and self._stop_task is None:
+                raise BudgetReached(str(self._budget_stop), self._budget_stop.stop_cause)
             raise SandboxInfraError("The Vercel sandbox is not running.")
         if self._funded_until is not None and self._clock.monotonic() >= self._funded_until:
             if self._budget_stop is not None:
-                raise BudgetReached(str(self._budget_stop))
+                raise BudgetReached(str(self._budget_stop), self._budget_stop.stop_cause)
             raise SandboxInfraError("The Vercel sandbox has no funded lifetime left.")
         return self._session
 
@@ -1407,12 +1812,12 @@ class VercelEnvironment(SandboxEnvironment):
 
         Returns:
             The error to raise: a budget stop when the budget refused the next
-            slice, so Vercel ended the box at its funded limit (SKY-587), else
-            an infra error.
+            slice, so Vercel ended the box at its funded limit (SKY-587), or
+            when the box used its reserved transfer, else an infra error.
         """
         self._halted = True
         if self._budget_stop is not None:
-            return BudgetReached(str(self._budget_stop))
+            return BudgetReached(str(self._budget_stop), self._budget_stop.stop_cause)
         return SandboxInfraError(f"The Vercel sandbox session stopped: {type(error).__name__}")
 
     @contextlib.contextmanager
@@ -1538,8 +1943,8 @@ class VercelEnvironment(SandboxEnvironment):
             if sink_error is not None:
                 raise sink_error
             # Decode like the streaming decoder, so ``tail.emitted`` counts the same text.
-            stdout = await self._read_optional(session, out_path, errors="replace") or ""
-            stderr = await self._read_optional(session, err_path, errors="replace") or ""
+            stdout = await self._read_output(session, out_path)
+            stderr = await self._read_output(session, err_path)
             if sink is not None:
                 for tail, text in zip(tails, (stdout, stderr), strict=True):
                     if text[tail.emitted :]:
@@ -1624,10 +2029,10 @@ class VercelEnvironment(SandboxEnvironment):
                 # Not ``wait_for``: on 3.11 it swallows a cancel that lands as the
                 # read ends, and then ``_stop_poller`` waits forever.
                 async with asyncio.timeout(OUTPUT_POLL_TIMEOUT):
-                    completed = await session.run_process(
+                    completed = await self._run_helper(
+                        session,
                         *_bash([TAIL_SCRIPT, "tail", *pairs], sudo=sudo),
                         sudo=sudo,
-                        capture_output=True,
                         kill_after=OUTPUT_POLL_TIMEOUT,
                     )
                 if completed.returncode != 0:
@@ -1734,7 +2139,7 @@ class VercelEnvironment(SandboxEnvironment):
             The code, or ``None`` when the file is missing or unreadable.
         """
         try:
-            text = await self._read_optional(session, sentinel)
+            text = await self._read_optional(session, sentinel, most=EXIT_CODE_BYTES)
         except Exception:
             return None
         try:
@@ -1810,10 +2215,10 @@ class VercelEnvironment(SandboxEnvironment):
             return False
         try:
             async with asyncio.timeout(CANCEL_GRACE):
-                killed = await command.session.run_process(
+                killed = await self._run_helper(
+                    command.session,
                     *_bash([KILL_GROUP_SCRIPT, command.group], sudo=command.sudo),
                     sudo=command.sudo,
-                    capture_output=True,
                     kill_after=CANCEL_GRACE,
                 )
         except Exception as error:
@@ -1826,20 +2231,97 @@ class VercelEnvironment(SandboxEnvironment):
             logger.warning("Sandbox command group kill exited with %s.", killed.returncode)
         return killed.returncode == 0
 
-    async def _read_optional(self, session: Any, path: str, *, errors: str = "strict") -> str | None:
+    async def _run_helper(self, session: Any, *command: Any, **options: Any) -> Any:
+        """Run one short command of the provider itself, and take a limited log from a limited box.
+
+        Args:
+            session: The SDK runtime session.
+            command: The program and its arguments.
+            options: Other SDK arguments.
+
+        Returns:
+            The completed process with its ``returncode``, ``stdout`` and ``stderr``.
+
+        Raises:
+            SandboxRejectedError: The box answered with more than such a command can print.
+        """
+        if self._read_limit is None:
+            return await session.run_process(*command, capture_output=True, **options)
+        out, err = _LimitedOutput(HELPER_OUTPUT_CHARS), _LimitedOutput(HELPER_OUTPUT_CHARS)
+        done = await session.run_process(*command, stdout=out, stderr=err, **options)
+        if out.cut or err.cut:
+            raise SandboxRejectedError("A helper command in the sandbox gave too much output.")
+        return SimpleNamespace(returncode=done.returncode, stdout=out.text(), stderr=err.text())
+
+    async def _read_start(self, session: Any, path: str, most: int) -> tuple[bytes, bool] | None:
+        """Read the start of a file as a stream and leave the rest in the box.
+
+        Args:
+            session: The SDK runtime session.
+            path: The sandbox path.
+            most: The most bytes to take.
+
+        Returns:
+            The bytes and whether the file has more, or ``None`` when the file does not exist.
+
+        Raises:
+            SandboxInfraError: The session stopped, or the file gave no end in time.
+        """
+        with self._stop_guard():
+            try:
+                async with (
+                    asyncio.timeout(LIMITED_READ_TIMEOUT),
+                    session.fs.open(path, "rb", cwd=self._cwd(session)) as reader,
+                ):
+                    # One more byte tells a cut file from a full one.
+                    data = await reader.read(most + 1)
+            except SandboxPathNotFoundError:  # ty: ignore[invalid-exception-caught]
+                return None
+            except TimeoutError as error:
+                raise SandboxInfraError("A file read from the sandbox did not end in time.") from error
+        return data[:most], len(data) > most
+
+    async def _read_output(self, session: Any, path: str) -> str:
+        """Read one output file of a command, and mark an output that the limit cut.
+
+        Args:
+            session: The SDK runtime session.
+            path: The sandbox path.
+
+        Returns:
+            The text, empty when the file does not exist.
+        """
+        if self._read_limit is None:
+            return await self._read_optional(session, path, errors="replace") or ""
+        data, cut = await self._read_start(session, path, self._read_limit) or (b"", False)
+        return data.decode(errors="replace") + (CUT_NOTE if cut else "")
+
+    async def _read_optional(
+        self, session: Any, path: str, *, errors: str = "strict", most: int | None = None
+    ) -> str | None:
         """Read one text file when it exists.
 
         Args:
             session: The SDK runtime session.
             path: The sandbox path.
             errors: The UTF-8 decoding error policy.
+            most: A smaller limit than the box's, for a box that has one.
 
         Returns:
             The content, or ``None`` when the file does not exist.
 
         Raises:
             SandboxInfraError: The session stopped.
+            SandboxRejectedError: The file is larger than the limit of this box.
         """
+        if self._read_limit is not None:
+            limit = min(most or self._read_limit, self._read_limit)
+            read = await self._read_start(session, path, limit)
+            if read is None:
+                return None
+            if read[1]:
+                raise SandboxRejectedError(f"The sandbox file is larger than {limit} bytes.")
+            return read[0].decode(errors=errors)
         cwd = self._cwd(session)
         # The SDK runs ``fs.exists`` as a bare ``sh`` box command, found by a PATH
         # the version can control; ``read_text`` is an HTTP read with no box command.
@@ -1953,8 +2435,8 @@ class VercelEnvironment(SandboxEnvironment):
                 await self._pacing.reads.acquire()
             try:
                 async with asyncio.timeout(UPLOAD_KILL_AFTER + POLL_SLACK):
-                    done = await session.run_process(
-                        *_bash(args, sudo=sudo), cwd=cwd, sudo=sudo, capture_output=True, kill_after=UPLOAD_KILL_AFTER
+                    done = await self._run_helper(
+                        session, *_bash(args, sudo=sudo), cwd=cwd, sudo=sudo, kill_after=UPLOAD_KILL_AFTER
                     )
             except _CONNECT_ERRORS:
                 if attempt == EXEC_ATTEMPTS:
@@ -1996,9 +2478,14 @@ class VercelEnvironment(SandboxEnvironment):
                 prove the policy.
         """
         session = self._require_session()
+        # A host can send the header back and the box can write it to its disk. That stays true after the
+        # header is gone, and also when this call fails after the provider applied it.
+        if policy.inject_headers:
+            self._headers_injected = True
+        self._had_network = self._had_network or not policy.disabled
         with self._stop_guard():
             updated = await session.update_network_policy(self._sdk_policy(policy, update=True))
-        if not policy_confirmed(policy, updated.network_policy):
+        if not policy_confirmed(policy, updated.network_policy, self._denied_subnets):
             raise SandboxInfraError("Vercel did not confirm the sandbox network policy.")
 
     async def snapshot(self, *, run_deadline: datetime, now: datetime | None = None) -> BuiltSnapshot:
@@ -2015,12 +2502,15 @@ class VercelEnvironment(SandboxEnvironment):
             The snapshot that trial boxes start from.
 
         Raises:
-            SnapshotRefusedError: The box holds env values or injected headers.
+            SnapshotRefusedError: The box has or had env values, or injected headers without
+                ``headers_in_snapshot``.
             SandboxInfraError: The box is not running or the snapshot did not finish.
         """
-        refuse_secrets(self.spec)
+        refuse_secrets(dataclasses.replace(self.spec, inject_headers={}) if self._headers_in_snapshot else self.spec)
         if self._secret_exposed:
             raise SnapshotRefusedError("A box that ran a command with env values cannot become a snapshot.")
+        if self._headers_injected and not self._headers_in_snapshot:
+            raise SnapshotRefusedError("A box that had injected headers cannot become a snapshot.")
         session = self._require_session()
         now = now or datetime.now(run_deadline.tzinfo)
         expiration = snapshot_expiration(run_deadline, now)
@@ -2043,10 +2533,7 @@ class VercelEnvironment(SandboxEnvironment):
             )
         self._halted = True
         # The snapshot stops the session, so a renewer would fund time nobody uses.
-        if self._renewer is not None:
-            self._renewer.cancel()
-            with contextlib.suppress(BaseException):
-                await self._renewer
+        await self._end_session_tasks()
         try:
             with self.timings.phase("snapshot"), self._stop_guard():
                 async with asyncio.timeout(SNAPSHOT_TIMEOUT):
@@ -2079,6 +2566,7 @@ class VercelEnvironment(SandboxEnvironment):
             expires_at_ms=created.expires_at,
             reservation=reservation,
             builder_usage=self._usage,
+            size_bytes=created.size_bytes,
         )
 
     @classmethod

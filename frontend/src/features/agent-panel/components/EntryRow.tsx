@@ -8,7 +8,6 @@ import { cn } from "@/shared/lib/utils";
 
 import {
   ARG_LABELS,
-  CODE_KEYS,
   UUID_RE,
   formatValue,
   hasHebrewLabel,
@@ -37,26 +36,24 @@ function BooleanChip({ value }: { value: boolean }) {
 
 // A long list shows its first items until the reader asks for the rest.
 const MAX_ITEMS = 20;
-// A tidy row shows longer text as prose under its label.
+// A row shows longer text as prose under its label.
 const INLINE_CHARS = 120;
 
 /** One EntryRow for each entry: the first MAX_ITEMS, with a control for the rest. */
 export function FoldedRows({
   entries: all,
   labelClassName,
-  tidy = false,
 }: {
   entries: Array<[string, unknown]>;
   labelClassName?: string;
-  tidy?: boolean;
 }) {
   const [expanded, setExpanded] = React.useState(false);
-  const entries = tidy ? all.filter(([, v]) => !isBlank(v)) : all;
+  const entries = all.filter(([, v]) => !isBlank(v));
   const shown = expanded ? entries : entries.slice(0, MAX_ITEMS);
   return (
     <>
       {shown.map(([k, v]) => (
-        <EntryRow key={k} argKey={k} value={v} labelClassName={labelClassName} tidy={tidy} />
+        <EntryRow key={k} argKey={k} value={v} labelClassName={labelClassName} />
       ))}
       {entries.length > MAX_ITEMS && (
         <div className="flex">
@@ -78,14 +75,12 @@ function NestedRows({
   labelDir,
   entries,
   labelClassName,
-  tidy,
 }: {
   label: string;
   labelClass: string;
   labelDir: "ltr" | undefined;
   entries: Array<[string, unknown]>;
   labelClassName: string;
-  tidy: boolean;
 }) {
   return (
     <div className="min-w-0">
@@ -94,7 +89,7 @@ function NestedRows({
       </dt>
       <dd>
         <dl className="ms-2 space-y-1 border-s border-border/40 ps-2">
-          <FoldedRows entries={entries} labelClassName={labelClassName} tidy={tidy} />
+          <FoldedRows entries={entries} labelClassName={labelClassName} />
         </dl>
       </dd>
     </div>
@@ -106,36 +101,30 @@ interface EntryRowProps {
   value: unknown;
   /** Tailwind classes applied to the dt label (muted tone). */
   labelClassName?: string;
-  /**
-   * A finished call's row, easy to read: words for keys, prose for long text,
-   * rows for JSON text, and no empty values. An approval leaves it off, as it
-   * must show exactly what it asks for.
-   */
-  tidy?: boolean;
 }
 
 /**
- * One row inside an argument / result list. Handles three shapes:
- * code blocks (fenced <pre> with LTR bypass), nested objects (indented
- * sub-list), and scalar values (inline, wrapped). Shared by both the
- * pending approval card and the completed tool-call disclosure.
+ * One row inside an argument / result list of a finished call, easy to read:
+ * words for keys, prose for long text, rows for JSON text, and no empty values.
+ * Handles three shapes: code blocks (fenced <pre> with LTR bypass), nested
+ * objects (indented sub-list), and scalar values (inline, wrapped). An approval
+ * uses ExactRow, as it must show exactly what it asks for.
  */
 export function EntryRow({
   argKey,
   value: raw,
   labelClassName = "text-muted-foreground/70",
-  tidy = false,
 }: EntryRowProps) {
-  const value = tidy && typeof raw === "string" ? (parseJsonText(raw) ?? raw) : raw;
-  const isCode = tidy ? isCodeKey(argKey) : CODE_KEYS.has(argKey);
+  const value = typeof raw === "string" ? (parseJsonText(raw) ?? raw) : raw;
+  const isCode = isCodeKey(argKey);
   const hebrewLabel = hasHebrewLabel(argKey);
-  const label = ARG_LABELS[argKey] ?? (tidy ? humanizeKey(argKey) : argKey);
+  const label = ARG_LABELS[argKey] ?? humanizeKey(argKey);
   const labelDir = hebrewLabel ? undefined : "ltr";
   const labelFont = hebrewLabel || label !== argKey ? "" : "font-mono";
   const labelBase = cn("text-[0.6875rem]/[1.55]", labelFont, labelClassName);
   const valueClasses = "text-foreground/90 text-[0.6875rem]/[1.55]";
 
-  if (tidy && typeof value === "string" && !isCode && (value.length > INLINE_CHARS || value.includes("\n"))) {
+  if (typeof value === "string" && !isCode && (value.length > INLINE_CHARS || value.includes("\n"))) {
     return (
       <div className="min-w-0">
         <dt className={cn("mb-0.5", labelBase)} dir={labelDir}>
@@ -180,7 +169,7 @@ export function EntryRow({
         </div>
       );
     }
-    return <NestedRows label={label} labelClass={cn("mb-1", labelBase)} labelDir={labelDir} entries={objEntries} labelClassName={labelClassName} tidy={tidy} />;
+    return <NestedRows label={label} labelClass={cn("mb-1", labelBase)} labelDir={labelDir} entries={objEntries} labelClassName={labelClassName} />;
   }
 
   // A list of records reads as numbered nested rows, never as a JSON blob.
@@ -188,7 +177,7 @@ export function EntryRow({
     Array.isArray(value) &&
     value.some(
       (x) =>
-        isPlainObject(x) || Array.isArray(x) || (tidy && typeof x === "string" && x.length > INLINE_CHARS),
+        isPlainObject(x) || Array.isArray(x) || (typeof x === "string" && x.length > INLINE_CHARS),
     )
   ) {
     return (
@@ -198,7 +187,6 @@ export function EntryRow({
         labelDir={labelDir}
         entries={value.map((x, i) => [`${i + 1}`, x] as [string, unknown])}
         labelClassName={labelClassName}
-        tidy={tidy}
       />
     );
   }
@@ -230,7 +218,7 @@ export function EntryRow({
       <dd
         className={cn(
           valueClasses,
-          // A value wraps, never cuts: an approval shows all it asks for. A long one scrolls.
+          // A value wraps, never cuts. A long one scrolls.
           "min-w-0 flex-1 whitespace-pre-wrap break-words max-h-36 overflow-y-auto",
           useMono && "font-mono",
           isEmpty && "text-muted-foreground/60",

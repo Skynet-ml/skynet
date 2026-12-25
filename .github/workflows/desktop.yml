@@ -102,6 +102,24 @@ jobs:
             "$app/Resources/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js" --version)
           echo "pinned $pin, bundled $got"
           test "$got" = "$pin"
+      - name: Run a command in the bundled sandbox runtime
+        run: |
+          # The same call as the app's launcher (desktop/src/main/sandbox-runtime.ts).
+          app=$PWD/desktop/dist/mac-arm64/Skynet.app/Contents
+          work=$(mktemp -d "$RUNNER_TEMP/sandbox.XXXX")
+          mkdir "$work/in"
+          jq -n --arg dir "$work/in" '{network: {allowedDomains: [], deniedDomains: []},
+            filesystem: {denyRead: [], allowWrite: [$dir], denyWrite: []}}' > "$work/settings.json"
+          in_sandbox() {
+            ELECTRON_RUN_AS_NODE=1 "$app/Frameworks/Skynet Helper.app/Contents/MacOS/Skynet Helper" \
+              --import 'data:text/javascript,delete process.env.ELECTRON_RUN_AS_NODE;process.defaultApp=true' \
+              "$app/Resources/sandbox-runtime/node_modules/@anthropic-ai/sandbox-runtime/dist/cli.js" \
+              --settings "$work/settings.json" -- "$@"
+          }
+          in_sandbox /usr/bin/touch "$work/in/allowed"
+          test -e "$work/in/allowed"
+          if in_sandbox /usr/bin/touch "$work/denied"; then exit 1; fi
+          test ! -e "$work/denied"
       - name: Verify signatures
         run: |
           # The Electron binary already has a linker ad-hoc signature, so also check

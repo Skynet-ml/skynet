@@ -1,14 +1,16 @@
 "use client";
 
+import * as React from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
 import { CheckCircle } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-import type { AgentMessage, TodoList, TodoStep } from "@/shared/ui/agent/types";
+import { InlineMarkdown } from "@/shared/ui/agent/message-markdown";
+import type { AgentMessage, TodoStep } from "@/shared/ui/agent/types";
 
-import { todoAllDone, todoRowState, todoTitle, todoWindow } from "../lib/todo-view";
+import { planState, todoRowState, todoTitle, todoWindow } from "../lib/todo-view";
 
 const STATUS_KEYS = {
   pending: "agent.cli.todo_status.pending",
@@ -16,52 +18,6 @@ const STATUS_KEYS = {
   stopped: "agent.cli.todo_status.stopped",
   completed: "agent.cli.todo_status.completed",
 } as const;
-
-/** The chat's latest to-do list: each update replaces the last, live or saved. An empty list clears it. */
-function latestTodosAt(messages: readonly AgentMessage[]): { todos: TodoList; at: number } | null {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const todos = messages[i]?.todos;
-    if (todos) return todos.steps.length > 0 ? { todos, at: i } : null;
-  }
-  return null;
-}
-
-/** What the plan shows now, or null when it is hidden. */
-export interface PlanState {
-  todos: TodoList;
-  /** The list is from a turn before the user's latest message. */
-  stale: boolean;
-  /** The agent works on the list now: the running step spins. */
-  working: boolean;
-}
-
-/**
- * When Claude's plan under the latest message shows. While the agent works,
- * it shows the latest list; a list from before the user's latest message
- * shows with a note, unless every step is done. When the turn ends the plan
- * goes, unless the turn stopped with steps still open. Skynet has no flag for
- * a stopped turn, so open steps after the turn stand in for it.
- */
-export function planState(messages: readonly AgentMessage[], streaming: boolean): PlanState | null {
-  const found = latestTodosAt(messages);
-  if (!found) return null;
-  let lastUser = -1;
-  messages.forEach((m, i) => {
-    // The app writes the hidden rows, such as the start of a background work's reply.
-    if (m.role === "user" && !m.hidden) lastUser = i;
-  });
-  const thisTurn = found.at > lastUser;
-  const steps = found.todos.steps;
-  // Claude's app checks off a lone running last step when a turn ends
-  // normally, so a finished turn's list with only that step open counts as done.
-  const lastOpen = steps.at(-1)?.status === "in_progress" && todoAllDone(steps.slice(0, -1));
-  const allDone = todoAllDone(steps) || ((!streaming || !thisTurn) && lastOpen);
-  if (!streaming) {
-    return thisTurn && !allDone ? { todos: found.todos, stale: false, working: false } : null;
-  }
-  if (!thisTurn && allDone) return null;
-  return { todos: found.todos, stale: !thisTurn, working: true };
-}
 
 /**
  * Claude's plan for the turn, docked under the latest message and above the
@@ -72,15 +28,24 @@ export function planState(messages: readonly AgentMessage[], streaming: boolean)
 export function TodoProgressPanel({
   messages,
   streaming,
+  waiting = false,
+  tasks = 0,
+  onOpenTasks,
   className,
 }: {
   messages: readonly AgentMessage[];
   streaming: boolean;
+  /** The turn waits for the user or for a compaction, so no step spins. */
+  waiting?: boolean;
+  /** The subagents and commands of the list's turn that still run (see listTurn). */
+  tasks?: number;
+  onOpenTasks?: () => void;
   className?: string;
 }) {
   const reduce = useReducedMotion();
-  const plan = planState(messages, streaming);
+  const plan = planState(messages, streaming, tasks);
   const intro = plan?.todos.explanation.trim();
+  const introId = React.useId();
   return (
     <AnimatePresence initial={false}>
       {plan && (
@@ -93,20 +58,38 @@ export function TodoProgressPanel({
           transition={{ duration: 0.2, ease: "easeOut" }}
         >
           <section
-            aria-label={intro || msg("agent.cli.todos")}
+            aria-label={intro ? undefined : msg("agent.cli.todos")}
+            aria-labelledby={intro ? introId : undefined}
             className="mb-1.5 flex flex-col gap-3 rounded-lg border border-border/60 bg-background px-3 py-3"
             data-testid="todo-progress"
           >
             {intro && (
-              <h4 dir="auto" className="select-text text-sm font-medium text-foreground">
-                {intro}
+              <h4
+                id={introId}
+                dir="auto"
+                className="select-text text-sm font-medium text-foreground"
+              >
+                <InlineMarkdown content={intro} />
               </h4>
             )}
             <PlanSteps
               steps={plan.todos.steps}
               stale={plan.stale}
-              spin={plan.working && !plan.stale}
+              live={plan.working && !plan.stale}
+              waiting={waiting}
             />
+            {tasks > 0 && onOpenTasks && (
+              <button
+                type="button"
+                onClick={onOpenTasks}
+                className="flex w-fit cursor-pointer items-center gap-2 rounded text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <span className="flex w-4 justify-center">
+                  <Spinner className="size-3" />
+                </span>
+                {formatMsg("agent.cli.todos_running", { count: tasks })}
+              </button>
+            )}
           </section>
         </motion.div>
       )}
@@ -118,11 +101,13 @@ export function TodoProgressPanel({
 function PlanSteps({
   steps,
   stale,
-  spin,
+  live,
+  waiting,
 }: {
   steps: readonly TodoStep[];
   stale: boolean;
-  spin: boolean;
+  live: boolean;
+  waiting: boolean;
 }) {
   const view = todoWindow(steps);
   // The step that reads as current: the running ones, else the first open one.
@@ -150,9 +135,9 @@ function PlanSteps({
                 current ? "text-foreground" : "text-muted-foreground",
               )}
             >
-              <StepMark step={s} spin={spin} />
+              <StepMark step={s} live={live} waiting={waiting} />
               <span dir="auto" className="min-w-0 flex-1 wrap-anywhere">
-                {todoTitle(s)}
+                <InlineMarkdown content={todoTitle(s)} />
               </span>
             </li>
           );
@@ -167,22 +152,24 @@ function PlanSteps({
   );
 }
 
-/** A step's mark: a filled check when done, a spinner while it runs, a held mark when it stopped, else a ring. */
-function StepMark({ step, spin }: { step: TodoStep; spin: boolean }) {
-  const state = todoRowState(step, spin);
+/** A step's mark: a filled check when done, a spinner while it runs, dots while it waits or when it stopped, else a ring. */
+function StepMark({ step, live, waiting }: { step: TodoStep; live: boolean; waiting: boolean }) {
+  const state = todoRowState(step, live);
   return (
     <span className="flex h-5 w-4 shrink-0 items-center justify-center">
       {state === "completed" ? (
         <CheckCircle aria-hidden="true" weight="fill" className="size-4 text-muted-foreground" />
-      ) : state === "in_progress" ? (
+      ) : state === "in_progress" && !waiting ? (
         <Spinner className="size-3.5 text-foreground" />
-      ) : state === "stopped" ? (
+      ) : state !== "pending" ? (
         <span
           aria-hidden="true"
           data-step-held=""
-          className="flex size-3.5 items-center justify-center rounded-full border-[1.5px] border-current text-foreground"
+          className="flex size-3.5 items-center justify-center gap-0.5 text-foreground"
         >
-          <span className="size-1 rounded-full bg-current" />
+          <span className="size-[3px] rounded-full bg-current" />
+          <span className="size-[3px] rounded-full bg-current" />
+          <span className="size-[3px] rounded-full bg-current" />
         </span>
       ) : (
         <span

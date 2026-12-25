@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
+import tempfile
 import threading
+import time
 import zipfile
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,6 +38,7 @@ from ..github_repo import (
     RepoFetchError,
     RepoRateLimitError,
     RepoSubmoduleError,
+    RepoTooLargeError,
     clone_snapshot,
     commit_diff,
     commit_summary,
@@ -996,7 +1001,7 @@ def test_a_spent_rate_limit_is_not_a_refusal(status: int, headers: dict[str, str
 
 
 def test_resolve_commit_reports_the_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A spent rate limit says so, not that the repository is missing; only an anonymous read advises to connect."""
+    """A spent rate limit says so, not that the repository is missing; the caller adds the advice to connect."""
 
     def answer(request: httpx.Request) -> httpx.Response:
         """Answer like GitHub after the anonymous quota is spent."""
@@ -1009,7 +1014,7 @@ def test_resolve_commit_reports_the_rate_limit(monkeypatch: pytest.MonkeyPatch) 
     with pytest.raises(RepoRateLimitError) as linked:
         resolve_commit("gh-token", "acme/app", None)
 
-    assert str(anonymous.value) == "GitHub's rate limit is reached. Try again later. Connect GitHub to raise the limit."
+    assert str(anonymous.value) == "GitHub's rate limit is reached. Try again later."
     assert str(linked.value) == "GitHub's rate limit is reached. Try again later."
 
 
@@ -1143,7 +1148,7 @@ def test_an_expired_app_token_refreshes_with_its_refresh_token(
 def test_a_refused_refresh_token_marks_github_for_reconnect(
     monkeypatch: pytest.MonkeyPatch, vault: ConnectorVault
 ) -> None:
-    """GitHub's ``bad_refresh_token`` answer marks the connector invalid and asks the user to connect again."""
+    """GitHub's ``bad_refresh_token`` answer marks the connector invalid and asks the user to reconnect."""
     _save(vault, "ghu_old", "ghr_old", -timedelta(minutes=1))
 
     def refuse(*_args: Any, **_kwargs: Any) -> httpx.Response:
@@ -1152,7 +1157,7 @@ def test_a_refused_refresh_token_marks_github_for_reconnect(
 
     monkeypatch.setattr(oauth.httpx, "post", refuse)
 
-    with pytest.raises(RepoFetchError, match="Connect GitHub again"):
+    with pytest.raises(RepoFetchError, match=r"^Reconnect GitHub: "):
         github_token(object(), "alice")
     assert _status(vault) == "invalid"
     kept = vault.resolve("alice", "github")
@@ -1282,3 +1287,189 @@ def test_the_mac_never_reads_a_github_token_from_the_vault(monkeypatch: pytest.M
 
     assert "gh auth login" in str(raised.value)
     assert "github.com" in str(raised.value)
+
+
+def _nested_commit(root: Path, leaf: list[str], width: int, depth: int) -> tuple[Path, str]:
+    """Commit a tree whose folders all name the same subtree, so a tiny repository lists as a huge one.
+
+    Args:
+        root: Folder to create.
+        leaf: The files of the deepest folder; empty for an empty folder.
+        width: How many times each folder names the one below it.
+        depth: The number of folder levels.
+
+    Returns:
+        The repository and the commit.
+    """
+    repository, _ = _repository(root, {"seed": "x"})
+    blob = _git(repository, "rev-parse", "HEAD:seed")
+
+    def tree(rows: list[str]) -> str:
+        """Store one tree.
+
+        Args:
+            rows: Its entries, as ``git ls-tree`` prints them.
+
+        Returns:
+            Its object id.
+        """
+        made = subprocess.run(
+            [*_GIT, "mktree"], cwd=repository, input="".join(rows), check=True, capture_output=True, text=True
+        )
+        return made.stdout.strip()
+
+    node = tree([f"100644 blob {blob}\t{name}\n" for name in leaf])
+    for _ in range(depth):
+        node = tree([f"040000 tree {node}\td{index}\n" for index in range(width)])
+    return repository, _git(repository, "commit-tree", node, "-m", "nested")
+
+
+@pytest.mark.parametrize(
+    ("limit", "value"), [("FOLDER_ENTRIES_MAX", 999), ("_MAX_LIST_BYTES", 60_000)], ids=["entries", "bytes"]
+)
+def test_a_listing_that_grows_past_a_limit_stops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str, value: int
+) -> None:
+    """A tree that repeats lists 1000 files here; one more level each time gives gigabytes from a few KB."""
+    repository, commit = _nested_commit(tmp_path / "bomb", ["f"], 10, 3)
+    assert len(github_repo.commit_files("acme/app", commit, None, remote=repository.as_uri())) == 1000
+    monkeypatch.setattr(github_repo, limit, value, raising=False)
+    with pytest.raises(RepoFetchError, match="too many files"):
+        github_repo.commit_files("acme/app", commit, None, remote=repository.as_uri())
+
+
+def test_a_listing_without_output_stops_in_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Git prints nothing for empty folders, so only the clock can stop a walk through 2**28 of them."""
+    repository, commit = _nested_commit(tmp_path / "bomb", [], 2, 28)
+    monkeypatch.setattr(github_repo, "_LIST_TIMEOUT_SECONDS", 3.0)
+    with pytest.raises(RepoFetchError, match="ran out of time"):
+        github_repo.commit_files("acme/app", commit, None, remote=repository.as_uri())
+
+
+def test_a_failed_listing_is_not_an_empty_one(tmp_path: Path) -> None:
+    """An object that is no commit gives an error, not a commit without files."""
+    repository, _ = _repository(tmp_path / "app", {"a": "x"})
+    blob = _git(repository, "rev-parse", "HEAD:a")
+    with pytest.raises(RepoFetchError, match="ls-tree failed"):
+        github_repo.commit_files("acme/app", blob, None, remote=repository.as_uri())
+
+
+def test_git_that_writes_too_large_a_file_stops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The process that writes the pack is a child of git fetch, so the limit must reach it."""
+    names = {f"{hashlib.sha256(str(index).encode()).hexdigest()}/f": "x" for index in range(400)}
+    repository, commit = _repository(tmp_path / "app", names)
+    # Tests in another process use the common folder at the same time.
+    own = tmp_path / "temporary"
+    own.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(own))
+    assert len(github_repo.commit_files("acme/app", commit, None, remote=repository.as_uri())) == 400
+
+    monkeypatch.setattr(github_repo, "_LIMITED_GIT_FILE_BYTES", 8 * 1024)
+    with pytest.raises(RepoTooLargeError, match="more memory or disk"):
+        github_repo.commit_files("acme/app", commit, None, remote=repository.as_uri())
+    assert not list(own.iterdir())
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Only Linux enforces an address space limit.")
+def test_git_that_needs_too_much_memory_stops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tree of 94 MB is a small pack, and both git and a git that it starts hold all of it."""
+    repository, _ = _repository(tmp_path / "app", {"a": "x"})
+    rows = "".join(f"160000 commit {'1' * 40}\t{'n' * 200}{index:07d}\n" for index in range(400_000))
+    made = subprocess.run(
+        [*_GIT, "mktree", "--missing"], cwd=repository, input=rows, check=True, capture_output=True, text=True
+    )
+    tree = made.stdout.strip()
+    pack = subprocess.run(
+        [*_GIT, "pack-objects", "--stdout"],
+        cwd=repository,
+        input=f"{tree}\n".encode(),
+        check=True,
+        capture_output=True,
+    )
+    (tmp_path / "tree.pack").write_bytes(pack.stdout)
+    assert len(pack.stdout) < 10 * 1024 * 1024
+    commands = [["ls-tree", tree], ["-c", f"alias.child=!git index-pack '{tmp_path / 'tree.pack'}'", "child"]]
+    for command in reversed(commands):
+        github_repo.limited_git(command, repository, dict(os.environ), limit=200 * 1024 * 1024)
+
+    monkeypatch.setattr(github_repo, "_LIMITED_GIT_MEMORY_BYTES", 64 * 1024 * 1024)
+    for command in commands:
+        with pytest.raises(RepoTooLargeError, match="more memory or disk"):
+            github_repo.limited_git(command, repository, dict(os.environ), limit=200 * 1024 * 1024)
+
+
+def test_only_a_few_limited_git_processes_run_at_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A full set of slots gives a clear error that is not permanent, and an ended command frees its slot."""
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(github_repo, "_LIMITED_GIT_SLOTS", slots)
+    monkeypatch.setattr(github_repo, "_LIMITED_GIT_WAIT_SECONDS", 0.05)
+    with slots, pytest.raises(RepoFetchError, match="busy with other repositories") as raised:
+        github_repo.limited_git(["version"], tmp_path, dict(os.environ))
+    assert not isinstance(raised.value, RepoTooLargeError)
+
+    with pytest.raises(RepoFetchError, match="git rev-parse failed"):
+        github_repo.limited_git(["rev-parse", "HEAD"], tmp_path, {**os.environ, "GIT_DIR": str(tmp_path / "none")})
+    assert github_repo.limited_git(["version"], tmp_path, dict(os.environ)).startswith(b"git version")
+
+
+def test_one_user_never_holds_every_git_slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The second chat of one user waits without a slot, and the git command of another user runs."""
+    monkeypatch.setattr(github_repo, "_LIMITED_GIT_WAIT_SECONDS", 0.2)
+    marks = [tmp_path / "one", tmp_path / "two"]
+
+    def slow(mark: Path) -> None:
+        """Run a long command for the first user.
+
+        Args:
+            mark: The file that shows that it runs.
+        """
+        with contextlib.suppress(RepoFetchError), github_repo.git_turn("alice"):
+            alias = f"alias.wait=!touch '{mark}'; sleep 3"
+            github_repo.limited_git(["-c", alias, "wait"], tmp_path, dict(os.environ))
+
+    threads = [threading.Thread(target=slow, args=(mark,)) for mark in marks]
+    for thread in threads:
+        thread.start()
+    ends = time.monotonic() + 10
+    while not any(mark.exists() for mark in marks) and time.monotonic() < ends:
+        time.sleep(0.02)
+    with github_repo.git_turn("bob"):
+        assert github_repo.limited_git(["version"], tmp_path, dict(os.environ)).startswith(b"git version")
+    with pytest.raises(RepoFetchError, match="another chat"), github_repo.git_turn("alice"):
+        pass
+    for thread in threads:
+        thread.join()
+    assert sum(mark.exists() for mark in marks) == 1
+    with github_repo.git_turn("alice"):
+        pass
+
+
+def test_git_does_not_run_without_its_time_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A git whose timer cannot start is stopped at once, because nothing would end it later."""
+    monkeypatch.setattr(threading.Timer, "start", _no_thread)
+    begin = time.monotonic()
+    with pytest.raises(RepoFetchError, match="Try again"):
+        github_repo.limited_git(["-c", "alias.wait=!sleep 5", "wait"], tmp_path, dict(os.environ))
+    assert time.monotonic() - begin < 4
+
+
+def _no_thread(_timer: threading.Timer) -> None:
+    """Fail as a process at its thread limit does.
+
+    Args:
+        _timer: The timer.
+
+    Raises:
+        RuntimeError: Always.
+    """
+    raise RuntimeError("can't start new thread")
+
+
+def test_a_stopped_git_leaves_no_child(tmp_path: Path) -> None:
+    """The time limit ends the processes that git started too."""
+    late = tmp_path / "late"
+    alias = f"alias.wait=!(sleep 2; touch '{late}') & wait"
+    with pytest.raises(RepoFetchError, match="ran out of time"):
+        github_repo.limited_git(["-c", alias, "wait"], tmp_path, dict(os.environ), seconds=0.5)
+    time.sleep(2)
+    assert not late.exists()

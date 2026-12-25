@@ -59,7 +59,7 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
 const { createRoot } = await import("react-dom/client");
 const { ToolCallRow } = await import("./ToolCallRow");
 const { msg } = await import("@/shared/lib/messages");
-const { EntryRow } = await import("./EntryRow");
+const { ExactRow } = await import("./ExactRow");
 const { SubagentItemsContext } = await import("./AgentToolBody");
 const { listBackgroundShells } = await import("@/features/artifacts/lib/background-tasks");
 
@@ -253,7 +253,7 @@ void test("a nested value in an approval row wraps in full, never cuts", async (
   const long = `start ${"word ".repeat(80)}end`;
   const view = await mount(
     <dl>
-      <EntryRow argKey="change" value={{ message: long }} />
+      <ExactRow argKey="change" value={{ message: long }} />
     </dl>,
   );
   const dd = [...view.container.querySelectorAll("dd")].find((d) => d.textContent === long);
@@ -1143,6 +1143,23 @@ void test("a command shows once; a described command still shows in the details"
     assert.ok(live.container.querySelector("[data-testid=tool-command]")?.textContent?.includes(`$ ${command}`), reason);
     await live.unmount();
   }
+});
+
+void test("a command that asks for more than the sandbox gives says so, also when its line shows the command", async () => {
+  const access = (over: Record<string, unknown>) =>
+    named("exec_command", "npm test", { arguments: { cmd: "npm test", ...over } }, "running");
+  for (const [over, text] of [
+    [{ unsandboxed: true }, msg("agent.tool.command.unsandboxed")],
+    [{ allowed_domains: ["github.com"] }, "github.com"],
+  ] as const) {
+    const view = await open(access(over));
+    assert.ok(view.container.querySelector("[data-testid=command-access]")?.textContent?.includes(text), text);
+    assert.equal(times(view, "npm test"), 1, view.container.textContent ?? "");
+    await view.unmount();
+  }
+  const plain = await mount(<ToolCallRow call={access({})} />);
+  assert.equal(plain.container.querySelector("[data-testid=command-access]"), null);
+  await plain.unmount();
 });
 
 void test("a running row that opens does not repeat its line", async () => {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from pathlib import Path
 
@@ -28,8 +29,13 @@ def _provider(prompt_capabilities: dict[str, bool] | None = None) -> antigravity
 
 
 def test_capabilities() -> None:
-    """agy adds effort and steer to the ACP base capabilities."""
-    assert antigravity.PROVIDER.capabilities == AcpChatProvider.capabilities | {"effort", "steer"}
+    """agy adds its own review, effort and steer to the ACP base capabilities."""
+    assert antigravity.PROVIDER.capabilities == AcpChatProvider.capabilities | {
+        "todo_list",
+        "auto_review",
+        "effort",
+        "steer",
+    }
 
 
 def test_update_steps_is_the_plan_and_subagent_titles() -> None:
@@ -164,3 +170,57 @@ def test_auto_accept_edits_asks_for_a_run_title_that_another_server_could_write(
     session._mcp_name = "skynet"
     params = {"toolCall": {"title": "Run mcp_skynet_exec_command", "kind": "other"}, "options": []}
     assert session.disposition(ChatMode.AUTO_ACCEPT_EDITS, tmp_path, params) != "allow"
+
+
+@pytest.mark.parametrize(
+    ("tool_call", "expected"),
+    [
+        ({"title": "Read a", "kind": "read"}, "ask"),
+        ({"title": "Run ls", "kind": "execute"}, "ask"),
+        ({"title": "MCP Tool list_jobs", "rawInput": {"ServerName": "skynet", "ToolName": "list_jobs"}}, "allow"),
+    ],
+    ids=["read", "command", "skynet-tool"],
+)
+def test_auto_asks_for_what_agys_own_review_passes_on(
+    tmp_path: Path, tool_call: dict[str, object], expected: str
+) -> None:
+    """In Auto agy reviews its own calls, so the user answers each request that still comes.
+
+    Args:
+        tmp_path: The chat folder.
+        tool_call: The ACP tool call.
+        expected: The expected answer.
+    """
+    session = antigravity.AntigravityChatProvider()
+    session._mcp_name = "skynet"
+    assert session.disposition(ChatMode.AUTO, tmp_path, {"toolCall": tool_call, "options": []}) == expected
+
+
+@pytest.mark.parametrize(("offered", "sent"), [(["default", "auto"], ["auto"]), (["default"], [])])
+def test_auto_selects_agys_own_auto_mode_only_when_it_offers_it(
+    monkeypatch: pytest.MonkeyPatch, offered: list[str], sent: list[str]
+) -> None:
+    """Auto turns agy's own review on; an agy without it stays in ``default``, where it asks.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+        offered: The modes that agy offers.
+        sent: The modes that Skynet must set.
+    """
+    provider = _provider()
+    values = [{"value": value} for value in offered]
+    provider._config_options = [{"id": "mode", "type": "select", "currentValue": "default", "options": values}]
+    calls: list[str] = []
+
+    async def set_config(_config_id: str, value: str) -> None:
+        """Record the mode that Skynet sets.
+
+        Args:
+            _config_id: The option id.
+            value: The mode.
+        """
+        calls.append(value)
+
+    monkeypatch.setattr(provider, "_set_config", set_config)
+    asyncio.run(provider.apply_mode(ChatMode.AUTO))
+    assert calls == sent

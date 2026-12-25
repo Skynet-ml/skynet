@@ -870,6 +870,7 @@ async def _update_acp(factory: acp_registry.RegistryProviderFactory) -> dict[str
     Returns:
         The final ``status``, ``version`` and ``reason``.
     """
+    before = await asyncio.to_thread(factory.installed)
     try:
         async with asyncio.timeout(_UPDATE_SECONDS):
             await factory.install()
@@ -879,6 +880,9 @@ async def _update_acp(factory: acp_registry.RegistryProviderFactory) -> dict[str
         return {"status": "error", "reason": _reason(str(exc))}
     agent = factory.agent()
     installed = await asyncio.to_thread(factory.installed)
+    if installed and not before:
+        # An open chat's agent still runs the old version.
+        await kept_clis.retire_provider(factory.provider_id)
     return {"status": "updated" if installed else "unchanged", "version": agent["version"] if agent else None}
 
 

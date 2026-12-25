@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sys
 import threading
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
@@ -96,7 +97,6 @@ from core.service_gateway.agents.generalist import (
     chat_instructions,
     fallback_summary,
     note_sample_language,
-    plan_tool,
     scope_wizard_tool,
     screen_fields,
     screen_nav_tools,
@@ -1040,6 +1040,7 @@ async def test_screen_turn_prompt_carries_the_complete_rule(
         emit=lambda event: None,
         lm=lm,
         reply_language="English",
+        command_variables=True,
     )
 
     system = _flat(lm.requests[0]["messages"][0]["content"])
@@ -1192,7 +1193,6 @@ def test_system_prompt_names_only_real_tools() -> None:
         "row_count",
         "setup_in_progress",
         "setup_incomplete",
-        "share_plan",
         "shinka_evolve",
         "user_message",
         "wizard_code_assist",
@@ -2619,10 +2619,15 @@ async def test_ask_mode_shows_no_card_for_a_screen_move_the_tool_refuses(
 
 
 class _CountingReviewer:
-    """Stand in for the paid auto-review and record each tool it reviews."""
+    """Stand in for the auto-review and record each tool it reviews."""
 
-    def __init__(self) -> None:
-        """Start with no reviews."""
+    def __init__(self, keeps_prompts: bool = False) -> None:
+        """Start with no reviews.
+
+        Args:
+            keeps_prompts: Whether Mac commands and secret changes still ask the user.
+        """
+        self.keeps_prompts = keeps_prompts
         self.reviewed: list[str] = []
 
     async def review(self, tool: str, arguments: dict[str, Any]) -> None:
@@ -2731,6 +2736,7 @@ async def test_a_screen_chat_gates_its_setup_tools_by_the_trust_mode(monkeypatch
         emit=lambda _event: None,
         lm=lm,
         reply_language="English",
+        command_variables=True,
     )
 
     assert "update_wizard_state" in rules
@@ -2786,6 +2792,7 @@ async def test_a_cli_turn_the_user_cancelled_ends_with_no_error(
         lm=_ScriptedLM([]),
         reply_language="English",
         cli_model="claude-code/sonnet",
+        command_variables=True,
     )
 
     assert reply == ""
@@ -2860,6 +2867,7 @@ async def test_a_cli_turn_offers_the_subagent_tool_and_the_clis_own_subagents_do
         cli_model="claude-code/sonnet",
         subagents=SubagentRouting(catalog, route=route),
         subagent_lm=lambda config: None,
+        command_variables=True,
     )
 
     assert SUBAGENT_TOOL in seen["tools"]
@@ -2927,6 +2935,7 @@ async def test_the_users_instructions_reach_the_chat_and_no_setup_screen(
         reply_language="English",
         cli_model="claude-code/sonnet",
         custom_instructions=text,
+        command_variables=True,
     )
 
     assert len(prompts) == 2
@@ -3024,6 +3033,7 @@ async def test_a_subagent_that_skynet_starts_gets_the_users_instructions_once(
         custom_instructions="Always answer in haiku.",
         subagents=SubagentRouting(catalog, route=route),
         subagent_lm=lambda config: None,
+        command_variables=True,
     )
 
     # The helper id follows the report, so that the agent can continue the subagent.
@@ -3102,6 +3112,7 @@ async def test_a_claude_turn_with_an_unreadable_account_loads_no_skills(
         lm=None,
         reply_language="English",
         cli_model="claude-code/sonnet",
+        command_variables=True,
     )
 
     assert asked == []
@@ -3164,6 +3175,7 @@ async def test_a_cli_that_loads_the_users_skills_gets_no_second_listing(
         lm=None,
         reply_language="English",
         cli_model=cli_model,
+        command_variables=True,
     )
 
     assert ("tidy-desk" in seen["parent"]) is listed
@@ -3179,6 +3191,7 @@ async def test_a_cli_that_loads_the_users_skills_gets_no_second_listing(
         ("> \u2063Which?\u2064\n\u2063Lint\u2064, $deploy", True),
         ("> \u2063Run $deploy?\u2064\nNo", False),
         ("> \u2063Which?\u2064\n\u2063$deploy\u2064", False),
+        ("> \u2063Which?\u2064\n\u2063&#36;deploy &dollar;deploy\u2064", False),
         ("> \u2063Which?\u2064\n\u2063$deploy\u2064, and hurry", False),
         ('User has answered your questions: "\u2063$deploy?\u2064"="\u2063No\u2064".', False),
         ("PLEASE IMPLEMENT THIS PLAN:\n\u2063Run $deploy\u2064", False),
@@ -3243,6 +3256,7 @@ async def test_only_the_users_own_skill_name_loads_a_skill(
         lm=lm,
         reply_language="English",
         cli_model=cli_model,
+        command_variables=True,
     )
 
     sent = seen[0] if lm is None else json.dumps(lm.requests[0]["messages"])
@@ -3396,6 +3410,7 @@ async def test_a_wake_turn_declines_at_once_all_that_waits_for_the_user(
             cli_settings=cli_turn_module.CliTurnSettings(wake=True),
             subagents=SubagentRouting(catalog, route=cast(Any, None), hold=cast(Any, None)),
             subagent_lm=lambda config: None,
+            command_variables=True,
         ),
         20,
     )
@@ -3423,6 +3438,7 @@ async def _run_cli_subagent(
     chat: FeedbackTarget | None = None,
     state_file: Path | None = None,
     cli_settings: cli_turn_module.CliTurnSettings | None = None,
+    accounts: dict[str, str] | None = None,
 ) -> str:
     """Run a Mac app turn whose parent CLI starts one subagent on a host CLI model.
 
@@ -3438,6 +3454,7 @@ async def _run_cli_subagent(
         chat: The stored chat, whose own scratch folder the turns then use, or ``None``.
         state_file: The session file of the replaced folder pick, when there is no ``chat``.
         cli_settings: The parent turn's picks, or ``None``.
+        accounts: The user's account pick of each CLI, or ``None``.
 
     Returns:
         The parent's reply: the subagent's report.
@@ -3510,10 +3527,11 @@ async def _run_cli_subagent(
         lm=None,
         reply_language="English",
         cli_model="claude-code/sonnet",
-        subagents=SubagentRouting(catalog, route=route, hold=hold),
+        subagents=SubagentRouting(catalog, route=route, hold=hold, accounts=accounts or {}),
         subagent_lm=lambda config: None,
         feedback_target=chat,
         cli_settings=cli_settings,
+        command_variables=True,
     )
 
 
@@ -3672,20 +3690,35 @@ async def test_a_cli_subagent_runs_as_a_child_cli_turn_with_no_hold_and_no_sessi
 
 
 @pytest.mark.parametrize(
-    ("model", "stored", "account"),
-    [("claude-code/opus", False, "work"), ("codex-cli/gpt-5", False, None), ("claude-code/opus", True, None)],
-    ids=["same-cli", "other-cli", "stored-chat"],
+    ("model", "stored", "picks", "account"),
+    [
+        ("claude-code/opus", False, {}, "work"),
+        ("codex-cli/gpt-5", False, {}, None),
+        ("claude-code/opus", True, {"claude-code": "work"}, None),
+        ("codex-cli/gpt-5", False, {"codex-cli": "team"}, "team"),
+        ("codex-cli/gpt-5", True, {"codex-cli": "team"}, "team"),
+        ("codex-cli/gpt-5", True, {"codex-cli": ""}, ""),
+    ],
+    ids=["same-cli", "other-cli", "stored-chat", "other-cli-pick", "other-cli-pick-stored", "other-cli-unknown"],
 )
 async def test_a_cli_subagent_uses_the_account_of_its_chat(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, model: str, stored: bool, account: str | None
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    model: str,
+    stored: bool,
+    picks: dict[str, str],
+    account: str | None,
 ) -> None:
     """A subagent on the parent's CLI takes the parent's account: from the chat's record, else from the pick.
+
+    The chat's record does not hold a pick for another CLI yet, so that pick goes to the subagent.
 
     Args:
         monkeypatch: Replaces the MCP session and the CLI turn.
         tmp_path: The CLI turns' folder.
         model: The subagent's model.
         stored: Whether the chat is stored, so its folder holds the account.
+        picks: The user's account pick of each CLI.
         account: The pick that the child turn must get.
     """
     seen: dict[str, Any] = {}
@@ -3711,6 +3744,7 @@ async def test_a_cli_subagent_uses_the_account_of_its_chat(
         model=model,
         state_file=chat / "cli-session.json" if stored else None,
         cli_settings=cli_turn_module.CliTurnSettings(account="work"),
+        accounts=picks,
     )
 
     assert reply.startswith("child report")
@@ -3951,6 +3985,7 @@ async def test_a_cli_slash_command_leaves_the_job_notices_for_the_next_turn(
         lm=_ScriptedLM([]),
         reply_language="English",
         cli_model="claude-code/sonnet",
+        command_variables=True,
     )
 
     assert bool(taken) is takes_notices
@@ -4042,6 +4077,7 @@ async def test_every_agent_path_gets_the_same_skynet_tools(
         cli_model="claude-code/sonnet" if path == "cli" else None,
         byok=path == "byok",
         feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
+        command_variables=True,
     )
 
     assert set(skynet) <= seen["tools"]
@@ -4096,6 +4132,27 @@ async def _pending_or_result(
             return pending
         await asyncio.sleep(0.01)
     raise AssertionError("the call neither ran nor asked")
+
+
+@pytest.mark.parametrize("name", ["repository_mcp_tools", "repository_mcp_call"])
+async def test_the_repositorys_mcp_tools_use_the_approvals_and_the_auto_review(name: str) -> None:
+    """They ask as a command does, Auto-review sees each call, and no "allow for this chat" covers them.
+
+    Args:
+        name: The tool.
+    """
+    kwargs = {"server": "docs", "tool": "delete_page", "arguments": {"id": 1}} if name.endswith("call") else {}
+    flag = _TurnAuthoringFlag()
+    flag.chat_allowed = {name}
+    for mode in cast("tuple[TrustMode, ...]", ("supervised", "auto_accept_edits")):
+        pending = await _pending_or_result(name, mode, flag, **kwargs)
+        assert isinstance(pending, dict)
+        assert pending["chat_rule"] is False
+    assert await _pending_or_result(name, "full_access", flag, **kwargs) == "ran"
+    reviewer = _CountingReviewer()
+    flag.auto_review = cast(Any, reviewer)
+    assert isinstance(await _pending_or_result(name, "auto", flag, **kwargs), dict)
+    assert reviewer.reviewed == [name]
 
 
 async def test_use_folder_asks_in_every_trust_mode_and_no_chat_rule_covers_it(tmp_path: Path) -> None:
@@ -4192,10 +4249,10 @@ async def test_a_chat_rule_covers_an_import_only_while_its_read_tool_is_auto() -
 
 
 async def test_auto_safe_with_no_review_asks_for_host_commands_and_secret_changes() -> None:
-    """With no auto-review (the Mac app, BYOK), Auto-safe asks for a Mac command or a secret change.
+    """With no auto-review, or one that keeps the prompts, Auto asks for a Mac command or a secret change.
 
     The Mac host shell adds exec_command and write_stdin for its turn. A web
-    chat's sandboxed command still runs with no card, and a turn with a review
+    chat's sandboxed command still runs with no card, and a managed web turn
     sends these tools to the review.
     """
     calls: dict[str, dict[str, Any]] = {
@@ -4224,6 +4281,50 @@ async def test_auto_safe_with_no_review_asks_for_host_commands_and_secret_change
         flag.auto_review = cast(Any, reviewer)
         assert isinstance(await _pending_or_result(name, "auto", flag, **kwargs), dict)
         assert reviewer.reviewed == [name]
+        # A BYOK or Mac turn has a review too, and it never takes the place of this prompt.
+        reviewer = _CountingReviewer(keeps_prompts=True)
+        flag.auto_review = cast(Any, reviewer)
+        pending = await _pending_or_result(name, "auto", flag, **kwargs)
+        assert isinstance(pending, dict), name
+        assert "auto_review" not in pending
+        assert reviewer.reviewed == []
+
+
+async def test_a_command_that_the_sandbox_guards_asks_nothing() -> None:
+    """The sandbox takes the place of the card for its own commands only, and never for the auto-review."""
+    asked: list[dict[str, Any]] = []
+
+    def sandboxed(arguments: dict[str, Any]) -> bool:
+        """Accept every command but one.
+
+        Args:
+            arguments: The call's arguments.
+        """
+        asked.append(arguments)
+        return arguments["cmd"] == "ls"
+
+    flag = _TurnAuthoringFlag()
+    flag.no_chat_rule |= {"exec_command", "write_stdin"}
+    flag.ask_without_review |= {"exec_command", "write_stdin"}
+    modes: tuple[TrustMode, ...] = ("supervised", "auto_accept_edits", "auto")
+    for mode in modes:
+        flag.runs_in_sandbox = None
+        assert isinstance(await _pending_or_result("exec_command", mode, flag, cmd="ls"), dict), mode
+        flag.runs_in_sandbox = sandboxed
+        assert await _pending_or_result("exec_command", mode, flag, cmd="ls") == "ran", mode
+        assert isinstance(await _pending_or_result("exec_command", mode, flag, cmd="other"), dict), mode
+        assert isinstance(await _pending_or_result("write_stdin", mode, flag, session_id=1, chars="y"), dict), mode
+    assert isinstance(await _pending_or_result("save_secret_from_command", "supervised", flag, command="ls"), dict)
+    assert [arguments["cmd"] for arguments in asked] == ["ls", "other"] * 3
+    # A turn that began by itself declines a call that asks, so a call that asks nothing runs.
+    flag.away = True
+    assert await _pending_or_result("exec_command", "supervised", flag, cmd="ls") == "ran"
+    assert await _pending_or_result("exec_command", "supervised", flag, cmd="other") == generalist_module.USER_AWAY
+    flag.away = False
+    reviewer = _CountingReviewer()
+    flag.auto_review = cast(Any, reviewer)
+    assert isinstance(await _pending_or_result("exec_command", "auto", flag, cmd="ls"), dict)
+    assert reviewer.reviewed == ["exec_command"]
 
 
 async def test_set_secret_hosts_asks_in_yolo_only_when_it_adds_a_host() -> None:
@@ -5001,6 +5102,7 @@ async def test_turn_replays_history_natively_and_streams_the_submit(monkeypatch:
         emit=events.append,
         lm=lm,
         reply_language="Hebrew",
+        command_variables=True,
     )
 
     assert reply == "הנה המודלים"
@@ -5016,7 +5118,6 @@ async def test_turn_replays_history_natively_and_streams_the_submit(monkeypatch:
         "search_docs",
         "request_secret",
         "ask_user",
-        "share_plan",
         "TodoWrite",
         "submit",
     ]
@@ -5029,7 +5130,6 @@ async def test_turn_replays_history_natively_and_streams_the_submit(monkeypatch:
         "list_models_for_agent",
         "request_secret",
         "search_docs",
-        "share_plan",
     ]
     assert [e["event"] for e in events if e["event"] in ("tool_start", "tool_end")] == ["tool_start", "tool_end"]
     # One clear per loop step, so a pending row whose call never ran is dropped.
@@ -5098,6 +5198,7 @@ async def test_attached_images_reach_the_model_in_the_new_user_message(monkeypat
         lm=lm,
         reply_language="English",
         images=[png],
+        command_variables=True,
     )
 
     assert reply == "ok"
@@ -5132,6 +5233,7 @@ async def test_turn_that_never_answers_raises_instead_of_an_empty_reply(monkeypa
             emit=lambda event: None,
             lm=lm,
             reply_language="English",
+            command_variables=True,
         )
     assert lm.requests
 
@@ -5172,6 +5274,7 @@ async def test_turn_answers_from_the_docs_tool(monkeypatch: pytest.MonkeyPatch, 
         emit=events.append,
         lm=lm,
         reply_language="English",
+        command_variables=True,
     )
 
     assert reply == "See [Limits](/docs/limits)."
@@ -5217,6 +5320,7 @@ async def test_stored_chat_turn_offers_send_feedback_and_stores_one_report(monke
         lm=lm,
         reply_language="English",
         feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
+        command_variables=True,
     )
 
     assert reply == "I sent your feedback."
@@ -5233,10 +5337,38 @@ async def test_stored_chat_turn_offers_send_feedback_and_stores_one_report(monke
     )
 
 
+@pytest.mark.parametrize(
+    ("sandbox", "runtime", "plan", "asks"),
+    [
+        (False, False, False, True),
+        (False, True, False, True),
+        (True, False, False, True),
+        (None, False, False, True),
+        pytest.param(None, True, False, True, marks=pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")),
+        pytest.param(True, True, False, False, marks=pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")),
+        pytest.param(True, True, True, True, marks=pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")),
+    ],
+)
 async def test_a_mac_chat_on_a_picked_folder_asks_then_runs_a_host_command(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sandbox: bool | None, runtime: bool, plan: bool, asks: bool
 ) -> None:
-    """A Mac plain chat runs exec_command in the picked folder after an Ask-mode card, and streams its output."""
+    """A Mac plain chat runs exec_command in the picked folder after an Ask-mode card, and streams its output.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+        tmp_path: Pytest's temporary directory.
+        sandbox: Whether the command sandbox is on. ``None``, an unknown setting, has it and still asks.
+        runtime: Whether the app has a sandbox runtime, here a fake. Without one, a sandboxed command must not run.
+        plan: Whether the turn is in plan mode, which gets no new rights from the sandbox.
+        asks: Whether the command shows its card.
+    """
+    monkeypatch.delenv("APP_SANDBOX_RUNTIME", raising=False)
+    if runtime:
+        launcher = tmp_path / "fake-runtime"
+        launcher.write_text('#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n')
+        launcher.chmod(0o755)
+        monkeypatch.setenv("APP_SANDBOX_RUNTIME", str(launcher))
+        monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setenv("SHELL", "/bin/sh")
     (tmp_path / "marker.txt").write_text("here")
@@ -5274,19 +5406,30 @@ async def test_a_mac_chat_on_a_picked_folder_asks_then_runs_a_host_command(
             lm=lm,
             reply_language="English",
             feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
+            command_sandbox=sandbox,
+            cli_settings=cli_turn_module.CliTurnSettings(interaction_mode="plan") if plan else None,
+            command_variables=True,
         )
     )
+    pending = None
     for _ in range(500):
         await asyncio.sleep(0.01)
-        if pending := next((e for e in events if e["event"] == "pending_approval"), None):
+        if turn.done() or (pending := next((e for e in events if e["event"] == "pending_approval"), None)):
             break
-    assert pending is not None
-    assert pending["data"]["tool"] == "exec_command"
-    assert registry.resolve(pending["data"]["id"], True) is True
+    assert (pending is not None) is asks
+    if pending is not None:
+        assert pending["data"]["tool"] == "exec_command"
+        assert registry.resolve(pending["data"]["id"], True) is True
 
     assert await turn == "Done."
     assert {"exec_command", "write_stdin"} <= set(events[0]["data"]["allowed_tools"])
+    system = lm.requests[0]["messages"][0]["content"]
+    assert (generalist_module.COMMAND_SANDBOX_PROMPT in system) is (sandbox is not False)
     [end] = [e["data"] for e in events if e["event"] == "tool_end" and e["data"]["tool"] == "exec_command"]
+    if sandbox is not False and not runtime:
+        assert "the command sandbox cannot start" in end["result"]
+        assert "marker.txt" not in end["result"]
+        return
     assert end["status"] == "ok"
     assert "Process exited with code 0" in end["result"]
     assert "marker.txt" in end["result"]
@@ -5352,6 +5495,7 @@ async def test_a_mac_chat_turn_starts_with_what_changed_in_the_browser(
         lm=lm,
         reply_language="English",
         feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
+        command_variables=True,
     )
     assert asked == [(str(tmp_path), "c1")]
     prompt = str(lm.requests[0]["messages"])
@@ -5409,6 +5553,7 @@ async def test_a_mac_chat_with_no_folder_gets_the_folder_tools_and_a_shell_only_
         reply_language="English",
         feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
         file_tools=[_make_fake_tool("exec_command")] if attached else None,
+        command_variables=True,
     )
 
     assert reply == "Pick a folder."
@@ -5471,6 +5616,7 @@ async def test_a_mac_chat_on_a_picked_folder_can_move_to_a_new_folder_by_path(
         reply_language="English",
         feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
         change_environment=lambda raw: {"workspace": raw},
+        command_variables=True,
     )
 
     allowed = set(events[0]["data"]["allowed_tools"])
@@ -5544,6 +5690,7 @@ async def test_use_folder_asks_in_ask_mode_then_records_and_binds_the_folder(
             reply_language="English",
             feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
             change_environment=change,
+            command_variables=True,
         )
     )
     for _ in range(500):
@@ -5604,12 +5751,13 @@ def _linked_chat(monkeypatch: pytest.MonkeyPatch, imported: list[str] | None = N
         imported.append(ref)
         return {"status": "queued", "tab": {"kind": "data", "ref": "ds1", "preview": True}}
 
-    async def toolset(engine: Any, username: str) -> mcp_connector_tools.ConnectorToolset:
+    async def toolset(engine: Any, username: str, conversation_id: str) -> mcp_connector_tools.ConnectorToolset:
         """Return the Hugging Face browse and import tools, both in ``auto`` mode.
 
         Args:
             engine: Ignored.
             username: Ignored.
+            conversation_id: Ignored.
 
         Returns:
             The toolset.
@@ -5669,6 +5817,7 @@ async def _linked_turn(
         lm=_ScriptedLM(script),
         reply_language="English",
         feedback_target=target,
+        command_variables=True,
     )
 
 
@@ -5717,7 +5866,7 @@ async def test_every_chat_screen_gets_the_account_mcp_connector_tools(
 ) -> None:
     """The plain chat and a wizard screen chat both get the account's connector tools; ``auto`` runs unasked (SKY-1242)."""
     target = _linked_chat(monkeypatch)
-    seen: list[tuple[Any, str]] = []
+    seen: list[tuple[Any, str, str]] = []
 
     async def list_issues() -> str:
         """Answer as a connector tool.
@@ -5727,17 +5876,18 @@ async def test_every_chat_screen_gets_the_account_mcp_connector_tools(
         """
         return "SKY-1"
 
-    async def toolset(engine: Any, username: str) -> mcp_connector_tools.ConnectorToolset:
+    async def toolset(engine: Any, username: str, conversation_id: str) -> mcp_connector_tools.ConnectorToolset:
         """Return one ``auto`` connector tool.
 
         Args:
             engine: The chat's engine.
             username: The chat's owner.
+            conversation_id: The chat's id.
 
         Returns:
             The toolset.
         """
-        seen.append((engine, username))
+        seen.append((engine, username, conversation_id))
         tool = dspy.Tool(func=list_issues, name="linear__list_issues", desc="List issues.", args={})
         return mcp_connector_tools.ConnectorToolset([tool], {"linear__list_issues": "auto"})
 
@@ -5751,13 +5901,46 @@ async def test_every_chat_screen_gets_the_account_mcp_connector_tools(
         wizard_state=wizard_state,
     )
 
-    assert seen == [(target.engine, "bob")]
+    assert seen == [(target.engine, "bob", target.conversation_id)]
     allowed = events[0]["data"]["allowed_tools"]
     assert len(allowed) == len(set(allowed))
     assert [name for name in allowed if "__" in name] == ["linear__list_issues"]
     assert not [e for e in events if e["event"] == "pending_approval"]
     ends = [e["data"] for e in events if e["event"] == "tool_end"]
     assert [(e["tool"], e["status"], e["result"]) for e in ends] == [("linear__list_issues", "ok", "SKY-1")]
+
+
+@pytest.mark.asyncio
+async def test_connector_toolset_closes_when_the_turn_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A turn stops the servers of this Mac that it started."""
+    target = _linked_chat(monkeypatch)
+    closed: list[bool] = []
+
+    class Toolset(mcp_connector_tools.ConnectorToolset):
+        """A toolset that records its close."""
+
+        def close(self) -> None:
+            """Record the close."""
+            closed.append(True)
+
+    async def toolset(engine: Any, username: str, conversation_id: str) -> mcp_connector_tools.ConnectorToolset:
+        """Return the recording toolset.
+
+        Args:
+            engine: Ignored.
+            username: Ignored.
+            conversation_id: Ignored.
+
+        Returns:
+            The toolset.
+        """
+        return Toolset()
+
+    monkeypatch.setattr(generalist_module, "account_connector_tools", toolset)
+
+    await _linked_turn(target, [("submit", {"assistant_message": "Done."})], [])
+
+    assert closed == [True]
 
 
 @pytest.mark.asyncio
@@ -5842,6 +6025,7 @@ async def test_chat_without_a_screen_asks_with_choices(monkeypatch: pytest.Monke
         emit=events.append,
         lm=lm,
         reply_language="English",
+        command_variables=True,
     )
 
     assert reply == "What next?"
@@ -5862,30 +6046,6 @@ async def test_chat_without_a_screen_asks_with_choices(monkeypatch: pytest.Monke
             }
         ]
     }
-
-
-def test_share_plan_streams_a_plan_event_and_no_tool_row() -> None:
-    """The plan reaches the panel as its own event, trimmed to one line."""
-    events: list[dict] = []
-    tool = plan_tool(events.append)
-
-    assert tool.func(plan="   ").startswith("Empty plan")
-    result = tool.func(plan="  I'll fill the inputs,\n then move on.  ")
-
-    assert events == [{"event": "plan", "data": {"text": "I'll fill the inputs, then move on."}}]
-    assert "Carry it out" in result
-
-
-def test_share_plan_keeps_the_first_plan_of_a_turn() -> None:
-    """A second plan in one turn is refused, so the shown plan never changes mid-turn."""
-    events: list[dict] = []
-    tool = plan_tool(events.append)
-
-    tool.func(plan="Fill the inputs.")
-    second = tool.func(plan="Actually, pick the optimizer.")
-
-    assert [e["data"]["text"] for e in events] == ["Fill the inputs."]
-    assert "already shown" in second
 
 
 @pytest.mark.parametrize(
@@ -6168,7 +6328,12 @@ async def test_turn_meters_the_summary_model_once_per_long_stretch(monkeypatch: 
     events = [
         ev
         async for ev in generalist_module.run_generalist_agent(
-            wizard_state=WizardState(), chat_history=[], user_message="go", locale="en", usage_sink=sink
+            wizard_state=WizardState(),
+            chat_history=[],
+            user_message="go",
+            locale="en",
+            usage_sink=sink,
+            command_variables=True,
         )
     ]
 
@@ -6498,6 +6663,30 @@ def test_chat_replay_drops_turn_checks() -> None:
     )
     names = [call.name for event in history.messages for call in getattr(event.get("tool_calls"), "tool_calls", [])]
     assert names == ["submit"]
+
+
+@pytest.mark.parametrize("tool", ["TodoWrite", "share_plan"])
+def test_chat_replay_drops_list_calls(tool: str) -> None:
+    """An old list call never replays: the app gives the model its open list, and ``share_plan`` is gone.
+
+    Args:
+        tool: The tool of the stored call.
+    """
+    history = _history_from_chat(
+        [
+            {"role": "user", "content": "hi"},
+            {
+                "role": "assistant",
+                "content": "Done.",
+                "tools": [
+                    {"tool": tool, "status": "done", "result": "ok"},
+                    {"tool": "read_file", "status": "done", "result": "ok"},
+                ],
+            },
+        ]
+    )
+    names = [call.name for event in history.messages for call in getattr(event.get("tool_calls"), "tool_calls", [])]
+    assert names == ["read_file", "submit"]
 
 
 @pytest.mark.asyncio
@@ -7113,6 +7302,7 @@ async def _artifact_turn(
         lm=lm,
         reply_language="English",
         feedback_target=target,
+        command_variables=True,
     )
     engine.dispose()
     return lm, seen, events

@@ -8,6 +8,7 @@
 
 import {
   Bell,
+  BookOpenText,
   BracketsCurly,
   ChartBar,
   ChatText,
@@ -42,6 +43,7 @@ const SETTINGS_TAB_ORDER = [
   "wizard",
   "chat",
   "code",
+  "skills",
   "providers",
   "connectors",
   "secrets",
@@ -141,7 +143,11 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "settings.chat.inline_code",
       "settings.chat.instructions",
     ],
-    macRowKeys: ["settings.chat.links", "settings.chat.browser_home"],
+    macRowKeys: [
+      "settings.chat.links",
+      "settings.chat.browser_home",
+      "settings.agent.command_sandbox.label",
+    ],
     group: "workflows",
   },
   code: {
@@ -161,6 +167,15 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "settings.terminal.scrollback",
       "settings.terminal.copy",
     ],
+    group: "workflows",
+  },
+  skills: {
+    icon: BookOpenText,
+    labelKey: "settings.tab.skills",
+    keywordsKey: "app.shell.search.kw.skills",
+    rowKeys: [],
+    webRowKeys: ["settings.skills.title"],
+    macRowKeys: ["settings.skills.sync.label", "settings.skills.sync.copies"],
     group: "workflows",
   },
   mods: {
@@ -242,8 +257,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     icon: HardDrives,
     labelKey: "settings.tab.connectors",
     keywordsKey: "app.shell.search.kw.connectors",
-    macRowKeys: ["connectors.tabs.remote", "connectors.tabs.local"],
-    webRowKeys: ["connectors.mcp.heading"],
+    rowKeys: ["connectors.mcp.heading"],
     group: "integrations",
   },
   secrets: {

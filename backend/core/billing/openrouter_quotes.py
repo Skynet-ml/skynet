@@ -164,6 +164,21 @@ def _check_text_request(body: Mapping[str, Any]) -> int:
     return image_count
 
 
+def request_content(body: Any) -> bytes:
+    """Encode a provider request body with the bytes httpx builds for ``json=``.
+
+    Args:
+        body: The JSON body.
+
+    Returns:
+        The UTF-8 body.
+    """
+    # A model can answer with half a character, and the next call sends that
+    # answer back as history. httpx refuses the whole call then, so it goes
+    # out as "?".
+    return json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8", "replace")
+
+
 def _input_bound(body: Mapping[str, Any], image_count: int) -> int:
     """Bound the prompt tokens a request can bill by its own serialized size.
 
@@ -174,7 +189,7 @@ def _input_bound(body: Mapping[str, Any], image_count: int) -> int:
     Returns:
         Upper bound on billed prompt tokens, before the endpoint context caps it.
     """
-    size = len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    size = len(request_content(body))
     return size + _WRAPPER_ALLOWANCE_TOKENS + image_count * _IMAGE_INPUT_TOKENS
 
 

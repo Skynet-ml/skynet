@@ -10,13 +10,17 @@ import { FileCode, PencilSimple, Plug, TerminalWindow } from "@/shared/ui/icons"
 
 import { ApprovalChoices, type Option } from "./ApprovalChoices";
 import { ApprovalShell, SEVERITY_STYLES } from "./ApprovalShell";
+import { McpCallNames } from "./McpCallNames";
 import { ScriptRequest, withoutScript } from "./ScriptRequest";
 import { AutoReviewDeniedRow } from "./AutoReviewDeniedRow";
+import { CommandAccess } from "./CommandAccess";
 import { FolderAccessCard } from "./FolderRequestCard";
+import { PullRequestDetails } from "./PullRequestDetails";
 import { nextText, repeatText } from "./ScheduleItem";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { useWizardStateOptional, type SetupSummary } from "../hooks/use-wizard-state";
-import { approvalTitle, getToolMeta } from "../lib/tool-meta";
+import { visibleText } from "../lib/exact-value";
+import { getApprovalTitle, getToolMeta } from "../lib/tool-meta";
 import type {
   ApprovalChoice,
   ApprovalKind,
@@ -68,7 +72,7 @@ function LaunchSetupSummary({ summary }: { summary: SetupSummary }) {
   return (
     <div className="mb-1.5 flex flex-col gap-0.5 px-2 pt-1 text-[0.75rem]">
       {summary.title && (
-        <span dir={titleDir(summary.title)} className="truncate font-medium text-foreground">
+        <span dir={titleDir(summary.title)} className="break-words font-medium text-foreground">
           {summary.title}
         </span>
       )}
@@ -156,26 +160,58 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
   const meta = getToolMeta(payload.tool);
   const summary = useWizardStateOptional()?.setupSummary ?? null;
   // The CLI's detail (the command, the files) shows above the answers, as T3 Code shows it, so
-  // nobody approves a command they did not see. An argument that repeats it, or the reason, is
-  // not listed again in the details.
+  // nobody approves a command they did not see. An argument that repeats it, or the reason, word
+  // for word is not listed again in the details.
   const detailKey = payload.detail ? (payload.kind ?? "detail") : null;
   const shownReason = Boolean(payload.reason?.trim());
-  const entries: Array<[string, unknown]> = withoutScript(payload).filter(
-    ([key]) => key !== detailKey && !(shownReason && key === "reason"),
+  const pull = payload.pull_request;
+  // A pull request's own details show its title and body with hidden characters made visible.
+  const entries = (pull ? [] : withoutScript(payload)).filter(
+    ([key, value]) =>
+      !(key === detailKey && value === payload.detail) &&
+      !(shownReason && key === "reason" && value === payload.reason),
   );
   const writes = payload.kind === "command" || payload.kind === "file_change";
   const severity = writes && meta.severity === "info" ? "warning" : meta.severity;
   return (
     <ApprovalShell
       icon={(payload.kind && KIND_ICONS[payload.kind]) || meta.icon}
-      title={payload.title || (payload.kind ? KIND_TITLES[payload.kind]() : approvalTitle(payload.tool))}
+      title={payload.title || (payload.kind ? KIND_TITLES[payload.kind]() : getApprovalTitle(payload.tool))}
       entries={entries}
       styles={SEVERITY_STYLES[severity]}
       className={className}
     >
       {payload.tool === "launch_optimization" && summary && <LaunchSetupSummary summary={summary} />}
       <ScriptRequest payload={payload} />
+      <McpCallNames payload={payload} />
       {payload.schedule && <ScheduleSummary schedule={payload.schedule} />}
+      {payload.tool === "open_draft_pull_request" && (
+        <p className="mb-1.5 px-2 pt-1 text-[0.75rem] text-foreground" data-testid="approval-push-warning">
+          {msg("agent.approval.push_runs_ci")}
+        </p>
+      )}
+      {payload.tool === "allow_network_host" && (
+        <div
+          className="mb-1.5 flex flex-col gap-1 px-2 pt-1 text-[0.75rem] text-foreground"
+          data-testid="approval-network-host"
+        >
+          <code dir="ltr" className="self-start font-mono wrap-anywhere">
+            {String(payload.arguments?.host ?? "")}
+          </code>
+          <p dir="auto" className="wrap-anywhere">
+            {formatMsg("agent.tool.allow_network_host.scope", {
+              name: String(payload.arguments?.environment ?? ""),
+            })}
+          </p>
+          {payload.arguments?.reason ? (
+            <p dir="auto" className="text-muted-foreground wrap-anywhere">
+              {String(payload.arguments.reason)}
+            </p>
+          ) : null}
+        </div>
+      )}
+      {pull && <PullRequestDetails pull={pull} />}
+      {payload.tool === "exec_command" && <CommandAccess args={payload.arguments} />}
       {payload.detail &&
         (payload.kind === "command" ? (
           // T3 keeps a long detail in a box that scrolls, and the keyboard can reach it.
@@ -185,7 +221,7 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
             className="mb-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 px-2 py-1 font-mono text-[0.75rem] text-foreground"
             data-testid="approval-detail"
           >
-            {payload.detail}
+            {visibleText(payload.detail)}
           </pre>
         ) : (
           // Codex sends a file change or a permission request as one line for each item.
@@ -195,16 +231,16 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
             className="mb-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-all px-2 pt-1 text-[0.75rem] text-foreground"
             data-testid="approval-detail"
           >
-            {payload.detail}
+            {visibleText(payload.detail)}
           </div>
         ))}
-      {shownReason && (
+      {payload.reason && shownReason && (
         <p
           dir="auto"
-          className="mb-1.5 px-2 pt-1 text-[0.75rem] text-muted-foreground"
+          className="mb-1.5 whitespace-pre-wrap break-words px-2 pt-1 text-[0.75rem] text-muted-foreground"
           data-testid="approval-reason"
         >
-          {payload.reason}
+          {visibleText(payload.reason)}
         </p>
       )}
       {/* A CLI that cannot remember the choice for the chat gets no "for this chat" answer. */}

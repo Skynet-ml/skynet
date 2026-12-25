@@ -20,6 +20,7 @@ from starlette.requests import Request
 
 from core.api.routers.artifacts import ArtifactCreateRequest, ArtifactRewriteRequest, ArtifactUpdateRequest
 from core.api.tests.turn_ends import quiet_background
+from core.billing.signals import TRAFFIC_USED, BudgetReached
 from core.service_gateway.agents import generalist, pi_bridge
 from core.service_gateway.agents.pi_bridge import (
     ALLOWED_EXTENSIONS,
@@ -45,13 +46,15 @@ class _BudgetStopError(Exception):
 class _Handlers:
     """Scripted turn handlers that record what Pi asked for."""
 
-    def __init__(self, *, fail: Exception | None = None) -> None:
+    def __init__(self, *, fail: BaseException | None = None, tool_fail: BaseException | None = None) -> None:
         """Set up the script.
 
         Args:
             fail: An error the model relay raises, or ``None``.
+            tool_fail: An error each tool call raises, or ``None``.
         """
         self.fail = fail
+        self.tool_fail = tool_fail
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.bodies: list[dict[str, Any]] = []
 
@@ -72,8 +75,13 @@ class _Handlers:
 
         Returns:
             An error for ``broken``, a terminal result for ``submit``, else text.
+
+        Raises:
+            BaseException: The scripted failure.
         """
         self.calls.append((name, args))
+        if self.tool_fail is not None:
+            raise self.tool_fail
         if name == "broken":
             return ToolOutcome("Execution error in broken: boom", is_error=True)
         return ToolOutcome(f"x={args.get('q')}", terminate=name == "submit")
@@ -339,11 +347,12 @@ async def test_a_stream_dropped_between_chunks_closes_the_model_call() -> None:
     assert closed.is_set()
 
 
-def _complete_stream(handlers: Any) -> Any:
+def _complete_stream(handlers: Any, app: _BridgeApp | None = None) -> Any:
     """Open the model relay's response stream for one request, with no server.
 
     Args:
         handlers: The turn handlers.
+        app: The turn's endpoints, or None for new ones.
 
     Returns:
         The response body iterator.
@@ -370,7 +379,7 @@ def _complete_stream(handlers: Any) -> Any:
         Returns:
             The body iterator.
         """
-        response = await _BridgeApp(handlers, _TOKEN)._complete(Request(scope, receive))
+        response = await (app or _BridgeApp(handlers, _TOKEN))._complete(Request(scope, receive))
         return cast(Any, response).body_iterator
 
     return open_stream()
@@ -956,6 +965,105 @@ async def test_run_turn_re_raises_a_relay_failure_as_itself(tmp_path: Path) -> N
     assert caught.value is stop
 
 
+@pytest.mark.parametrize("cause", [TRAFFIC_USED, None])
+@pytest.mark.parametrize("place", ["model", "tool"])
+async def test_run_turn_re_raises_a_stop_and_does_no_more_work(tmp_path: Path, place: str, cause: str | None) -> None:
+    """A stop is no ``Exception``, and it must still end the turn with its cause."""
+    binary, _ = _fake_pi(tmp_path)
+    stop = BudgetReached("stopped", cause)
+    handlers = _Handlers(fail=stop) if place == "model" else _Handlers(tool_fail=stop)
+    with pytest.raises(BudgetReached) as caught:
+        await run_pi_turn(binary=binary, handlers=handlers, translator=_translator([]), prompt="q")
+    assert caught.value is stop
+    assert (len(handlers.bodies), len(handlers.calls)) in ({(1, 0), (1, 1)} if place == "model" else {(1, 1)})
+
+
+async def test_a_stop_goes_before_an_earlier_failure() -> None:
+    """The caller must hear the stop, because an ordinary failure lets it go on with paid work."""
+    app = _BridgeApp(_Handlers(fail=RuntimeError("provider down")), _TOKEN)
+    stop = BudgetReached("stopped", TRAFFIC_USED)
+    async with _client(app) as client:
+        await client.post("/v1/chat/completions", json={})
+        app._handlers = _Handlers(tool_fail=stop)
+        reply = await client.post("/call", json={"tool": "get_x", "args": {}})
+        app._handlers = _Handlers(tool_fail=RuntimeError("boom"))
+        await client.post("/call", json={"tool": "get_x", "args": {}})
+    assert reply.json()["ok"] is False
+    assert app.failure is stop
+
+
+def _leave_during_the_call(script: Path) -> None:
+    """Make the scripted Pi exit one second after it starts its tool call.
+
+    Args:
+        script: The scripted Pi.
+    """
+    leave = 'import threading; threading.Timer(1.0, os._exit, (3,)).start()\ncall("/call"'
+    script.write_text(script.read_text().replace('call("/call"', leave))
+
+
+async def test_a_stop_of_a_tool_that_the_turn_leaves_is_kept(tmp_path: Path) -> None:
+    """Pi can exit while a tool runs, and the stop that the tool raises then still ends the turn."""
+    binary, _ = _fake_pi(tmp_path)
+    _leave_during_the_call(Path(binary))
+    stop = BudgetReached("stopped", TRAFFIC_USED)
+
+    class _Slow(_Handlers):
+        """Handlers whose tool stops only when the turn cancels it."""
+
+        async def call_tool(self, name: str, args: dict[str, Any]) -> ToolOutcome:
+            """Wait for the cancel, then stop.
+
+            Args:
+                name: The tool name.
+                args: The call's arguments.
+
+            Raises:
+                BudgetReached: Always.
+            """
+            try:
+                await anyio.sleep(60)
+            finally:
+                raise stop
+
+    with pytest.raises(BudgetReached) as caught:
+        await run_pi_turn(binary=binary, handlers=_Slow(), translator=_translator([]), prompt="q")
+    assert caught.value is stop
+
+
+async def test_a_dropped_model_stream_keeps_a_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read that stops on its cancel ends the turn, although nobody reads the stream any more."""
+    monkeypatch.setattr(pi_bridge, "_KEEPALIVE_SECONDS", 0.01)
+    stop = BudgetReached("stopped", TRAFFIC_USED)
+
+    class _Stopping(_Handlers):
+        """Handlers whose model call stops only when it is cancelled."""
+
+        async def complete(self, body: dict[str, Any]) -> AsyncIterator[str]:
+            """Wait for the cancel, then stop.
+
+            Args:
+                body: Pi's request.
+
+            Yields:
+                Nothing.
+
+            Raises:
+                BudgetReached: Always.
+            """
+            try:
+                await anyio.sleep(60)
+                yield ""
+            finally:
+                raise stop
+
+    app = _BridgeApp(_Stopping(), _TOKEN)
+    stream = await _complete_stream(app._handlers, app)
+    assert await anext(stream) == b": keepalive\n\n"
+    await stream.aclose()
+    assert app.failure is stop
+
+
 async def test_run_turn_reports_a_rejected_prompt_and_an_early_exit(tmp_path: Path) -> None:
     """Pi refusing the prompt, or exiting before it settles, fails the turn with a bridge error."""
     binary, _ = _fake_pi(tmp_path, prompt_ok=False)
@@ -1113,3 +1221,13 @@ async def test_a_turn_waits_for_its_last_read_of_pi_to_stop(caplog: pytest.LogCa
         await pi_bridge._drive(pi, app, _translator([]), "go")
         assert stopped == [True]
         expected.append("A task that nobody waits for any more failed")
+
+
+async def test_a_tool_gets_no_half_character_from_the_model() -> None:
+    """Pi sends half a character of the model's arguments as an ASCII escape, which reads back as a half (SM-i-2)."""
+    handlers = _Handlers()
+    args = {"q": "a \ud83d", "k\ud83d": ["\ud83d\ude00"]}
+    async with _client(_BridgeApp(handlers, _TOKEN)) as client:
+        body = json.dumps({"tool": "get_x", "args": args})
+        assert (await client.post("/call", content=body)).status_code == 200
+    assert handlers.calls == [("get_x", {"q": "a ?", "k?": ["😀"]})]

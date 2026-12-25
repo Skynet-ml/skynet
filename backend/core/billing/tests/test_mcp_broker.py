@@ -3,16 +3,26 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import datetime as dt
+import ipaddress
 import json
 import socket
+import ssl
+import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from mcp import types
+from mcp.shared.exceptions import McpError
 
 from core.billing import mcp_broker
 from core.billing.signals import BudgetReached
@@ -419,6 +429,432 @@ def test_only_the_allowed_methods_pass_before_any_work(remote: list[httpx.Reques
 
     assert admissions == []
     assert remote == []
+
+
+def _answering(
+    monkeypatch: pytest.MonkeyPatch,
+    call: Callable[[Any], httpx.Response],
+    stream: int = 405,
+    initialized: int = 202,
+    later_lists: int = 200,
+    stream_body: Any = None,
+    initialize: int = 200,
+) -> tuple[mcp_broker.McpToolsBroker, list[str]]:
+    """Build a broker against a server with a chosen answer to the tool call.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+        call: Builds the answer to ``tools/call`` from the request id.
+        stream: The status of the session's event stream.
+        initialized: The status of the ``notifications/initialized`` answer.
+        later_lists: The status of a ``tools/list`` that follows the call.
+        stream_body: The JSON body of the event stream's answer.
+        initialize: The status of the ``initialize`` answer.
+
+    Returns:
+        The broker, and the methods that reached the server in order.
+    """
+    seen: list[str] = []
+    streamed = asyncio.Event()
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        """Answer one request; the call waits until the event stream got its answer."""
+        if request.method != "POST":
+            seen.append(request.method)
+            streamed.set()
+            return httpx.Response(stream if request.method == "GET" else 200, json=stream_body)
+        body = json.loads(request.content)
+        method = body["method"]
+        seen.append(method)
+        if method == "notifications/initialized":
+            return httpx.Response(initialized)
+        if method == "initialize" and initialize != 200:
+            return httpx.Response(initialize)
+        result: dict[str, Any] = {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}
+        if method == "initialize":
+            result = {
+                "protocolVersion": types.LATEST_PROTOCOL_VERSION,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "answering", "version": "1"},
+            }
+        elif method == "tools/call":
+            await asyncio.wait_for(streamed.wait(), 5)
+            return call(body["id"])
+        elif "tools/call" in seen and later_lists != 200:
+            return httpx.Response(later_lists)
+        answer = {"jsonrpc": "2.0", "id": body["id"], "result": result}
+        return httpx.Response(200, headers={"mcp-session-id": "s-1"}, json=answer)
+
+    monkeypatch.setattr(
+        mcp_broker.socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("8.8.8.8", 443))],
+    )
+    monkeypatch.setattr(mcp_broker.httpx, "AsyncHTTPTransport", lambda **_kwargs: httpx.MockTransport(respond))
+    broker = mcp_broker.McpToolsBroker(
+        "https://tools.example/mcp", check_admission=lambda: None, token_source=lambda: "parent-only-secret"
+    )
+    return broker, seen
+
+
+_CALL = {"name": "echo", "arguments": {"value": "x"}}
+
+
+@pytest.mark.parametrize(
+    ("servers", "expected"),
+    [
+        ({"stream": 401}, mcp_broker.McpNoAnswerError),
+        ({"stream": 403}, mcp_broker.McpNoAnswerError),
+        ({"call": lambda _id: httpx.Response(401)}, mcp_broker.McpEndpointAuthError),
+        ({"stream": 401, "call": lambda _id: httpx.Response(403)}, mcp_broker.McpEndpointAuthError),
+        ({"initialized": 401}, mcp_broker.McpEndpointAuthError),
+        ({"initialize": 401}, mcp_broker.McpEndpointAuthError),
+    ],
+    ids=["stream-401", "stream-403", "call-401", "stream-and-call", "before-the-call", "initialize-401"],
+)
+def test_after_a_call_left_only_its_own_refusal_reads_as_a_refused_sign_in(
+    monkeypatch: pytest.MonkeyPatch, servers: dict[str, Any], expected: type[Exception]
+) -> None:
+    """A 401 to another request of the session says nothing about a call that may have run."""
+    page = {"call": lambda _id: httpx.Response(200, headers={"Content-Type": "text/html"}, text="<html></html>")}
+    options: dict[str, Any] = {**page, **servers}
+    broker, seen = _answering(monkeypatch, **options)
+    # The SDK gives no answer for an HTML page, so the call waits for its read timeout.
+    monkeypatch.setattr(mcp_broker, "RESPONSE_TIMEOUT_SECONDS", 2)
+    # Without the roster the call is the first request of its own session.
+    broker._tool_names = {"echo"}
+
+    with pytest.raises(ValueError) as raised:
+        broker._run_request("tools/call", _CALL)
+
+    assert type(raised.value) is expected
+    assert seen.count("tools/call") == (0 if servers.keys() & {"initialize", "initialized"} else 1)
+
+
+@pytest.mark.parametrize(("initialized", "left"), [(500, False), (202, True)], ids=["handshake", "call"])
+def test_a_failure_says_if_the_call_left(monkeypatch: pytest.MonkeyPatch, initialized: int, left: bool) -> None:
+    """A server that fails at the handshake never got the call."""
+    broker, seen = _answering(monkeypatch, lambda _id: httpx.Response(500), initialized=initialized)
+    broker._tool_names = {"echo"}
+
+    with pytest.raises(mcp_broker.McpNoAnswerError) as raised:
+        broker._run_request("tools/call", _CALL)
+
+    assert raised.value.sent is left
+    assert ("tools/call" in seen) is left
+
+
+def _tls_contexts(folder: Path) -> tuple[ssl.SSLContext, ssl.SSLContext]:
+    """Make a throwaway certificate for 127.0.0.1.
+
+    Args:
+        folder: Where the certificate and its key go.
+
+    Returns:
+        The server's context, and a client's context that trusts only it.
+    """
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "test server")])
+    now = dt.datetime.now(dt.UTC)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(days=1))
+        .not_valid_after(now + dt.timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), False)
+        .sign(key, hashes.SHA256())
+    )
+    pem = folder / "server.pem"
+    pem.write_bytes(
+        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+        + certificate.public_bytes(serialization.Encoding.PEM)
+    )
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.load_cert_chain(pem)
+    return server, ssl.create_default_context(cafile=str(pem))
+
+
+def _read_method(connection: socket.socket) -> str:
+    """Read one HTTP request from a socket.
+
+    Args:
+        connection: The accepted connection.
+
+    Returns:
+        The request's JSON-RPC method, or its HTTP method when it has no body.
+    """
+    with connection.makefile("rb") as reader:
+        verb = reader.readline().split(b" ")[0].decode()
+        length = 0
+        while (line := reader.readline().strip()) != b"":
+            if line.lower().startswith(b"content-length:"):
+                length = int(line.split(b":")[1])
+        return json.loads(reader.read(length))["method"] if length else verb
+
+
+@pytest.fixture
+def ending_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], tuple[str, list[str]]]]:
+    """Start a real server that finishes the handshake and then fails the tool call in a chosen way."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    released = threading.Event()
+    threads: list[threading.Thread] = []
+
+    def start(ending: str) -> tuple[str, list[str]]:
+        """Serve one session.
+
+        Args:
+            ending: How the server fails the call.
+
+        Returns:
+            The server's url, and the methods that it read in order.
+        """
+        tls = ending.startswith("tls")
+        port = listener.getsockname()[1]
+        seen: list[str] = []
+        server, client = _tls_contexts(tmp_path) if tls else (None, None)
+        if client is not None:
+            original = httpx.AsyncHTTPTransport
+            monkeypatch.setattr(
+                mcp_broker.httpx, "AsyncHTTPTransport", lambda **options: original(verify=client, **options)
+            )
+
+        def serve() -> None:
+            """Answer the handshake, then end the call."""
+            for step in ("initialize", "notifications/initialized", "tools/call"):
+                connection = listener.accept()[0]
+                if step == "tools/call" and tls:
+                    if ending == "tls-stalled":
+                        released.wait(20)
+                    connection.close()
+                    return
+                if server is not None:
+                    connection = server.wrap_socket(connection, server_side=True)
+                seen.append(_read_method(connection))
+                if step == "tools/call":
+                    if ending == "unanswered":
+                        released.wait(20)
+                    connection.close()
+                    return
+                if step == "notifications/initialized" and ending == "refused":
+                    listener.close()
+                result = {
+                    "protocolVersion": types.LATEST_PROTOCOL_VERSION,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "ending", "version": "1"},
+                }
+                body = json.dumps({"jsonrpc": "2.0", "id": 0, "result": result}) if step == "initialize" else ""
+                connection.sendall(
+                    f"HTTP/1.1 {200 if body else 202} OK\r\nContent-Type: application/json\r\n"
+                    f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+                    f"{body}".encode()
+                )
+                connection.close()
+                if step == "notifications/initialized" and ending == "refused":
+                    return
+
+        thread = threading.Thread(target=serve, daemon=True)
+        threads.append(thread)
+        thread.start()
+        return f"http{'s' if tls else ''}://127.0.0.1:{port}/mcp", seen
+
+    yield start
+    released.set()
+    for thread in threads:
+        thread.join(5)
+    listener.close()
+
+
+@pytest.mark.parametrize(
+    ("ending", "left"),
+    [
+        ("refused", False),
+        ("tls-cut", False),
+        ("tls-stalled", False),
+        ("closed", True),
+        ("unanswered", True),
+    ],
+)
+def test_a_call_left_only_when_its_connection_was_ready(
+    ending_server: Callable[[str], tuple[str, list[str]]], ending: str, left: bool
+) -> None:
+    """A failed connection proves that nothing ran, for the user's text and for the meter."""
+    url, seen = ending_server(ending)
+    broker = mcp_broker.McpToolsBroker(url, check_admission=lambda: None, allow_private=True)
+    call = mcp_broker.ToolCall(
+        lambda call: broker._run_request("tools/call", _CALL, call, expires=time.monotonic() + 2)
+    )
+
+    with pytest.raises(mcp_broker.McpNoAnswerError) as raised:
+        call()
+
+    assert seen == ["initialize", "notifications/initialized", *(["tools/call"] if left else [])]
+    assert raised.value.sent is left
+    assert call.sent is left
+
+
+@pytest.mark.parametrize("hosted_proxy", [False, True], ids=["direct", "proxy"])
+@pytest.mark.parametrize(
+    ("stream", "tls"),
+    [(401, False), (403, False), (401, True), (429, False)],
+    ids=["401-refused", "403-refused", "401-tls", "busy-refused"],
+)
+def test_a_refused_stream_does_not_explain_a_failed_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stream: int, tls: bool, hosted_proxy: bool
+) -> None:
+    """The session's POST requests worked, so the user does not have to sign in again."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    listener.settimeout(10)
+    port = listener.getsockname()[1]
+    seen: list[str] = []
+    server, client = _tls_contexts(tmp_path) if tls else (None, None)
+    if client is not None:
+        original = httpx.AsyncHTTPTransport
+        monkeypatch.setattr(
+            mcp_broker.httpx, "AsyncHTTPTransport", lambda **options: original(verify=client, **options)
+        )
+
+    def read() -> tuple[str, socket.socket]:
+        """Accept one connection and read its request."""
+        connection = listener.accept()[0]
+        connection.settimeout(10)
+        if server is not None:
+            connection = server.wrap_socket(connection, server_side=True)
+        seen.append(_read_method(connection))
+        return seen[-1], connection
+
+    def answer(connection: socket.socket, status: int, body: str = "") -> None:
+        """Answer one request, and wait until the client closed the connection."""
+        connection.sendall(
+            f"HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nmcp-session-id: s-1\r\n"
+            f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n{body}".encode()
+        )
+        with contextlib.suppress(OSError):
+            connection.recv(1)
+        connection.close()
+
+    def serve() -> None:
+        """Answer the handshake and the stream, then fail the call's connection."""
+        result = {
+            "protocolVersion": types.LATEST_PROTOCOL_VERSION,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "refusing", "version": "1"},
+        }
+        answer(read()[1], 200, json.dumps({"jsonrpc": "2.0", "id": 0, "result": result}))
+        opened = dict([read(), read()])
+        busy = {"code": -32004, "message": "Busy.", "data": {"skynet_origin": "not_sent"}}
+        # The stream's refusal arrives before the call starts.
+        answer(opened["GET"], stream, json.dumps({"jsonrpc": "2.0", "id": None, "error": busy}))
+        if not tls:
+            listener.close()
+        answer(opened["notifications/initialized"], 202)
+        if tls:
+            listener.accept()[0].close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    broker = mcp_broker.McpToolsBroker(
+        f"http{'s' if tls else ''}://127.0.0.1:{port}/mcp",
+        check_admission=lambda: None,
+        allow_private=True,
+        token_source=lambda: "parent-only-secret",
+    )
+    broker.hosted_proxy = hosted_proxy
+
+    with pytest.raises(ValueError) as raised:
+        broker._run_request("tools/call", _CALL)
+    thread.join(15)
+    listener.close()
+
+    assert not thread.is_alive()
+    assert sorted(seen) == ["GET", "initialize", "notifications/initialized"]
+    assert type(raised.value) is mcp_broker.McpNoAnswerError
+    assert raised.value.sent is False
+
+
+def test_nothing_after_a_call_can_lose_its_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The broker sends no request that could fail between the tool's result and the caller."""
+    result = {"content": [{"type": "text", "text": "created"}], "isError": False}
+    broker, seen = _answering(
+        monkeypatch,
+        lambda identity: httpx.Response(200, json={"jsonrpc": "2.0", "id": identity, "result": result}),
+        later_lists=401,
+    )
+    broker._tool_names = {"echo"}
+
+    assert broker._run_request("tools/call", _CALL)["content"][0]["text"] == "created"
+    assert "tools/list" not in seen
+
+
+@pytest.mark.parametrize(
+    ("message", "words"),
+    [
+        ("field title is required", "field title is required"),
+        ("bad token parent-only-secret", "bad token [REDACTED]"),
+        ("bad token parent-only\u200b-secret", "bad token [REDACTED]"),
+        ("sent Authorization: Bearer abcdef123456 here", "sent Authorization: Bearer [REDACTED] here"),
+        ("mac skyl_at_abc-DEF_1", "mac [REDACTED]"),
+        ('a "quoted"\n\tline\u202e end\x00', "a 'quoted' line end"),
+        ("x" * 400, "x" * 300 + "…"),
+    ],
+    ids=["plain", "token", "split-token", "bearer", "desktop-token", "control", "long"],
+)
+def test_a_server_error_keeps_its_own_safe_words(monkeypatch: pytest.MonkeyPatch, message: str, words: str) -> None:
+    """The caller reads why the server refused, with no credential and no hidden character."""
+    error = {"code": -32602, "message": message}
+    broker, _ = _answering(
+        monkeypatch, lambda identity: httpx.Response(200, json={"jsonrpc": "2.0", "id": identity, "error": error})
+    )
+
+    with pytest.raises(mcp_broker.McpServerError) as raised:
+        broker._run_request("tools/call", _CALL)
+
+    assert raised.value.words == words
+    assert str(raised.value).split("\n")[1:] == [words]
+
+
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        (408, "Timed out while waiting for response to CallToolRequest. Waited 1.0 seconds."),
+        (32600, "Session terminated"),
+        (-32000, "Connection closed"),
+        (-32602, " \u200b"),
+    ],
+    ids=["timeout", "gone", "closed", "blank"],
+)
+def test_an_error_that_the_server_did_not_word_is_no_answer(code: int, message: str) -> None:
+    """The SDK's own errors are never quoted as the server's words."""
+    assert mcp_broker.server_words(McpError(types.ErrorData(code=code, message=message)), ()) == ""
+
+
+@pytest.mark.parametrize("origin", ["not_sent", "no_answer"])
+def test_a_server_cannot_forge_the_proxys_origin_mark(monkeypatch: pytest.MonkeyPatch, origin: str) -> None:
+    """Only a broker to the hosted proxy reads the mark, so a server's error stays the server's."""
+    error = {"code": -32603, "message": "nothing happened", "data": {"skynet_origin": origin}}
+    broker, _ = _answering(
+        monkeypatch, lambda identity: httpx.Response(200, json={"jsonrpc": "2.0", "id": identity, "error": error})
+    )
+
+    with pytest.raises(mcp_broker.McpServerError) as raised:
+        broker._run_request("tools/call", _CALL)
+
+    assert raised.value.words == "nothing happened"
+
+
+def test_a_mark_on_another_request_says_nothing_about_the_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The proxy was too busy for the event stream, but the call left and got no readable answer."""
+    busy = {"jsonrpc": "2.0", "id": None, "error": {"code": -32004, "message": "Busy.", "data": {}}}
+    busy["error"]["data"] = {"skynet_origin": "not_sent"}
+    broker, _ = _answering(monkeypatch, lambda identity: httpx.Response(502), stream=429, stream_body=busy)
+    broker.hosted_proxy = True
+
+    with pytest.raises(mcp_broker.McpNoAnswerError) as raised:
+        broker._run_request("tools/call", _CALL)
+
+    assert raised.value.sent
 
 
 def test_a_tool_call_shares_one_deadline_with_its_roster_listing(

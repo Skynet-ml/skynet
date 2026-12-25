@@ -6,11 +6,15 @@ import asyncio
 import json
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from core.billing.signals import TRAFFIC_USED, BudgetReached
 from core.models.hardening import HardeningSession
+from core.service_gateway.agents.pi_bridge import run_pi_turn
+from core.service_gateway.tests.test_pi_bridge import _fake_pi
 from core.worker import hardening_sessions as hs
 
 
@@ -598,3 +602,279 @@ def test_a_failed_live_write_does_not_stop_the_round() -> None:
 
     assert [s.status for s in outcome.sessions] == ["done"]
     assert len(outcome.candidates) == 1
+
+
+@pytest.mark.parametrize(("cause", "error"), [(TRAFFIC_USED, TRAFFIC_USED), (None, "BudgetReached")])
+def test_a_box_stop_ends_the_round_and_keeps_every_session(cause: str | None, error: str) -> None:
+    """A box stop fails its session, stops the other one, and the outcome holds the stop (SKY-1408).
+
+    Args:
+        cause: The stop's cause other than the budget, if any.
+        error: What the stopped session must show.
+    """
+    stop = BudgetReached("The box stopped.", cause)
+    stopped = threading.Event()
+    asked: list[str] = []
+
+    def ask(messages: list[dict[str, Any]], tools: Any, limit: int) -> dict[str, Any]:
+        """Ask for a metric run in the first session, and hold the second one until the box stopped.
+
+        Args:
+            messages: The session's messages.
+            tools: The tools.
+            limit: The answer limit.
+
+        Returns:
+            A metric run.
+        """
+        asked.append(messages[0]["content"])
+        if messages[0]["content"] == "two":
+            assert stopped.wait(5)
+        return _call(hs.RUN_METRIC_TOOL, patch_diff="+x")
+
+    def scorer_for(index: int) -> Any:
+        """Give the first session a box that stops.
+
+        Args:
+            index: The 1-based session.
+
+        Returns:
+            The scorer.
+        """
+
+        def score(patch: str) -> dict[str, Any]:
+            """Stop as a box at its reserve does.
+
+            Args:
+                patch: The patch.
+
+            Returns:
+                The second session's score.
+
+            Raises:
+                BudgetReached: In the first session.
+            """
+            if index == 1:
+                raise stop
+            return {"score": 1.0}
+
+        return score
+
+    def on_live(sessions: list[HardeningSession]) -> None:
+        """Release the second session once the first one ended.
+
+        Args:
+            sessions: The live sessions.
+        """
+        if sessions[0].status == "failed":
+            stopped.set()
+
+    outcome = hs.run_sessions(
+        ["one", "two"],
+        prompt_for=lambda brief: brief,
+        ask=ask,
+        scorer_for=scorer_for,
+        model="m",
+        pi_binary="pi",
+        should_stop=lambda: False,
+        on_live=on_live,
+        run_turn=_fake_turn,
+    )
+
+    assert outcome.stop is stop
+    assert [(s.status, s.error) for s in outcome.sessions] == [("failed", error), ("done", None)]
+    assert asked.count("two") == 1
+    call = outcome.sessions[0].transcript[0]["toolCalls"][0]
+    assert call["status"] == "error"
+    assert call["endedAt"] is not None
+
+
+@pytest.mark.parametrize("cause", [TRAFFIC_USED, None])
+def test_a_box_stop_ends_a_session_that_pi_drives(tmp_path: Path, cause: str | None) -> None:
+    """Through the real Pi bridge, a box stop ends the session: no later metric run and no claim (SKY-1408).
+
+    Args:
+        tmp_path: Holds the scripted Pi.
+        cause: The stop's cause other than the budget, if any.
+    """
+    binary, _ = _fake_pi(tmp_path)
+    script = Path(binary)
+    step = 'call("/v1/chat/completions", {"messages": []})\ncall("/call", {"tool": "run_metric", "args": {"patch_diff": "+x"}})\n'
+    source = script.read_text()
+    first = 'call("/call", {"tool": specs[0]["name"], "args": {"q": "a"}})\n'
+    assert first in source
+    script.write_text(source.replace(first, first.replace('"q": "a"', '"patch_diff": "+x"') + step * 2))
+    stop = BudgetReached("The box stopped.", cause)
+    asked: list[int] = []
+    runs: list[str] = []
+
+    def ask(messages: list[dict[str, Any]], tools: Any, limit: int) -> dict[str, Any]:
+        """Ask for a metric run on each step.
+
+        Args:
+            messages: The session's messages.
+            tools: The tools.
+            limit: The answer limit.
+
+        Returns:
+            A metric run.
+        """
+        asked.append(len(messages))
+        return _call(hs.RUN_METRIC_TOOL, patch_diff="+x")
+
+    def score(patch: str) -> dict[str, Any]:
+        """Stop as a box at its reserve does.
+
+        Args:
+            patch: The patch.
+
+        Raises:
+            BudgetReached: Always.
+        """
+        runs.append(patch)
+        raise stop
+
+    outcome = hs.run_sessions(
+        ["one"],
+        prompt_for=lambda brief: brief,
+        ask=ask,
+        scorer_for=lambda index: score,
+        model="m",
+        pi_binary=binary,
+        should_stop=lambda: False,
+        on_live=lambda sessions: None,
+    )
+
+    assert outcome.stop is stop
+    assert [s.status for s in outcome.sessions] == ["failed"]
+    assert (runs, asked) == (["+x"], [1])
+
+
+@pytest.mark.parametrize("place", ["metric", "model"])
+def test_a_box_stop_after_pi_left_still_ends_the_round(tmp_path: Path, place: str) -> None:
+    """Pi can exit while a worker thread still runs, and the stop of that thread ends the round (SKY-1408).
+
+    Args:
+        tmp_path: Holds the two scripted Pis.
+        place: Which work of the first session stops after its Pi left.
+    """
+    binaries = []
+    for name in ("leaves", "stays"):
+        folder = tmp_path / name
+        folder.mkdir()
+        binary, _ = _fake_pi(folder)
+        source = Path(binary).read_text()
+        assert '"q": "a"' in source
+        Path(binary).write_text(source.replace('"q": "a"', '"patch_diff": "+x"'))
+        binaries.append(binary)
+    busy = tmp_path / "busy"
+    first = "command = json.loads(sys.stdin.readline())\n"
+    leave = (
+        "import threading, time\n"
+        "def leave():\n"
+        f"    while not os.path.exists({str(busy)!r}):\n"
+        "        time.sleep(0.01)\n"
+        "    os._exit(3)\n"
+        "threading.Thread(target=leave, daemon=True).start()\n"
+    )
+    source = Path(binaries[0]).read_text()
+    assert first in source
+    Path(binaries[0]).write_text(source.replace(first, leave + first))
+    stop = BudgetReached("The box stopped.", TRAFFIC_USED)
+    left, ended = threading.Event(), threading.Event()
+    runs: list[int] = []
+
+    def stop_after_pi_left() -> None:
+        """Let Pi exit, wait until its turn ended, then stop.
+
+        Raises:
+            BudgetReached: Always.
+        """
+        busy.touch()
+        assert left.wait(20)
+        raise stop
+
+    async def run_turn(*, handlers: hs.AttackSession, binary: str, **kwargs: Any) -> None:
+        """Run the real bridge, with the Pi that leaves for the first session.
+
+        Args:
+            handlers: The session.
+            binary: Ignored.
+            **kwargs: The other arguments of the bridge.
+        """
+        index = handlers.record.index
+        try:
+            await run_pi_turn(binary=binaries[index - 1], handlers=handlers, **kwargs)
+        finally:
+            if index == 1:
+                left.set()
+
+    def ask(messages: list[dict[str, Any]], tools: Any, limit: int) -> dict[str, Any]:
+        """Ask for a metric run, in the second session only after the first one ended.
+
+        Args:
+            messages: The session's messages.
+            tools: The tools.
+            limit: The answer limit.
+
+        Returns:
+            A metric run.
+        """
+        if messages[0]["content"] == "two":
+            assert ended.wait(20)
+        elif place == "model":
+            stop_after_pi_left()
+        return _call(hs.RUN_METRIC_TOOL, patch_diff="+x")
+
+    def scorer_for(index: int) -> hs.Score:
+        """Give the first session a box that stops after its Pi left.
+
+        Args:
+            index: The 1-based session.
+
+        Returns:
+            The scorer.
+        """
+
+        def score(patch: str) -> dict[str, Any]:
+            """Record the run, and stop in the first session.
+
+            Args:
+                patch: The patch.
+
+            Returns:
+                The second session's score.
+            """
+            runs.append(index)
+            if index == 1:
+                stop_after_pi_left()
+            return {"score": 1.0}
+
+        return score
+
+    def on_live(sessions: list[HardeningSession]) -> None:
+        """Release the second session once the first one ended.
+
+        Args:
+            sessions: The live sessions.
+        """
+        if sessions[0].status == "failed":
+            ended.set()
+
+    outcome = hs.run_sessions(
+        ["one", "two"],
+        prompt_for=lambda brief: brief,
+        ask=ask,
+        scorer_for=scorer_for,
+        model="m",
+        pi_binary="pi",
+        should_stop=lambda: False,
+        on_live=on_live,
+        run_turn=run_turn,
+    )
+
+    assert left.is_set()
+    assert ended.is_set()
+    assert outcome.sessions[0].status == "failed"
+    assert runs == ([1] if place == "metric" else [])
+    assert outcome.stop is stop

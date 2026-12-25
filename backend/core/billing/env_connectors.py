@@ -24,6 +24,8 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, quote_plus, unquote_plus, urlsplit
 
+import httpcore
+
 from ..config import settings
 from ..models.blackbox import secret_host_matches
 from .credential_safety import DESKTOP_LINK_TOKEN_RE, REDACTED_CREDENTIAL, credential_fragments
@@ -539,6 +541,35 @@ def _misplaced_secret(url: str, body: bytes, names: Collection[str]) -> str | No
     return None
 
 
+class SendTrace:
+    """Tell whether any byte of a relay request may have left; used as the httpx ``trace`` extension."""
+
+    def __init__(self) -> None:
+        """Start with nothing sent."""
+        self.sent = False
+        self._sent_before = False
+
+    def __call__(self, event: str, info: Mapping[str, Any]) -> None:
+        """Follow one httpcore event.
+
+        Args:
+            event: httpcore trace event name.
+            info: Event details; ``exception`` holds the error of a failed step.
+        """
+        if event.startswith("connection.") or ".response_closed." in event:
+            # Dial, TLS handshake and cleanup carry no request byte. A later connection never clears an earlier send.
+            return
+        if event.endswith(".send_request_headers.started"):
+            self._sent_before = self.sent
+        if event.endswith(".send_request_headers.failed") and isinstance(
+            info.get("exception"), httpcore.LocalProtocolError
+        ):
+            # h11 refuses an illegal header before it writes the first byte.
+            self.sent = self._sent_before
+            return
+        self.sent = True
+
+
 def relay_request(
     *,
     url: str,
@@ -554,6 +585,7 @@ def relay_request(
     kind: str = "host",
     target: str = "",
     record_secrets: Collection[str] = (),
+    trace: SendTrace | None = None,
 ) -> bytes | Generator[bytes, None, None]:
     """Send one ``[services]`` or MCP http request with its secrets filled in (E49-E53).
 
@@ -587,6 +619,9 @@ def relay_request(
         record_secrets: More values the record must mask, such as the box's
             model route key. The relay does not fill them or mask them in the
             answer.
+        trace: The trace that ``send`` gives to its http client. A managed
+            call that fails before any request byte left is then free.
+            Without it, every failed send counts as sent and is charged.
 
     Returns:
         The answer body without any filled secret value: whole, or, when
@@ -642,7 +677,9 @@ def relay_request(
         )
 
     try:
-        answer = _relay(url, headers, body, user_secrets, bindings, secret_hosts, allowed_hosts, send, runtime, state)
+        answer = _relay(
+            url, headers, body, user_secrets, bindings, secret_hosts, allowed_hosts, send, runtime, state, trace
+        )
     except BaseException as error:  # a worker stop or cancel must still leave the call in the record
         record(error)
         raise
@@ -697,6 +734,7 @@ def _relay(
     send: Callable[[str, dict[str, str], bytes], bytes | Iterator[bytes]],
     runtime: BudgetRuntime | None,
     state: _RelayState,
+    trace: SendTrace | None,
 ) -> bytes | Generator[bytes, None, None]:
     """Fill, check, meter and send one relay call; see :func:`relay_request`.
 
@@ -711,6 +749,7 @@ def _relay(
         send: Sends the filled request and returns the answer body, whole or streamed.
         runtime: The run budget; required when a managed secret is used.
         state: Gets the filled secrets, whether the call was sent, and its cost.
+        trace: Tells whether a failed send left; None counts it as sent.
 
     Returns:
         The answer body without any filled secret value, whole or streamed.
@@ -763,7 +802,14 @@ def _relay(
                 The raw answer, wrapped for the meter.
             """
             progress.sent = state.sent = True
-            answer = send(url, filled, body)
+            try:
+                answer = send(url, filled, body)
+            except BaseException:
+                if trace is not None and not trace.sent:
+                    # The meter releases an unsent call's hold. The record still says "failed", because no check refused it.
+                    progress.sent = False
+                    state.cost_usd = None
+                raise
             # The meter settles one whole answer, so a managed call is never streamed.
             return {"body": answer if isinstance(answer, bytes) else b"".join(answer)}
 

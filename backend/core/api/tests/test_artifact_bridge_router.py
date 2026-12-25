@@ -489,6 +489,7 @@ class _Provider:
         self.posts: list[httpx.Request] = []
         self.timeouts: list[float | None] = []
         self.catalog: httpx.Response | None = None
+        self.content = "spam"
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         """Answer one request.
@@ -504,12 +505,16 @@ class _Provider:
         self.posts.append(request)
         return httpx.Response(
             200,
-            json={
-                "id": "gen-synthetic",
-                "model": "fixture/text",
-                "choices": [{"message": {"role": "assistant", "content": "spam"}}],
-                "usage": {"prompt_tokens": 8, "completion_tokens": 2, "cost": "0.004"},
-            },
+            # ``json=`` refuses half a character; a real provider sends the escape.
+            content=json.dumps(
+                {
+                    "id": "gen-synthetic",
+                    "model": "fixture/text",
+                    "choices": [{"message": {"role": "assistant", "content": self.content}}],
+                    "usage": {"prompt_tokens": 8, "completion_tokens": 2, "cost": "0.004"},
+                }
+            ),
+            headers={"Content-Type": "application/json"},
         )
 
 
@@ -610,6 +615,23 @@ def test_after_the_cap_is_set_the_call_runs_and_its_cost_is_metered(harness: _Ha
     assert response.json() == {"text": "spam", "spent_cents": 1, "cap_cents": 500}
     assert len(model.posts) == 1
     assert model.posts[0].headers["authorization"] == "Bearer synthetic-platform-key"
+
+
+@pytest.mark.parametrize(
+    ("answer", "text"),
+    [("ok 😀\ud83d.", "ok 😀?."), ("ok\x00.", "ok."), ("שלום 😀", "שלום 😀")],
+    ids=["half", "nul", "good"],
+)
+def test_a_paid_answer_with_broken_text_still_reaches_the_app(
+    harness: _Harness, model: _Provider, answer: str, text: str
+) -> None:
+    """The user paid for the answer, so half a character in it must not turn it into an error (SM-g-1)."""
+    model.content = answer
+    artifact_id = harness.artifact()
+    harness.client.put(f"/artifacts/{artifact_id}/bridge/budget", json={"cap_cents": 500})
+    response = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL)
+    assert (response.status_code, response.json()) == (200, {"text": text, "spent_cents": 1, "cap_cents": 500})
+    assert len(model.posts) == 1
 
 
 def test_the_cap_stops_the_call_and_a_raise_lets_it_run(harness: _Harness, model: _Provider) -> None:

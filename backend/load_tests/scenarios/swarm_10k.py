@@ -140,6 +140,7 @@ from core.storage.models import AgentStepModel, Base, JobModel, StoragePackModel
 from core.storage.object_store import LocalObjectStore, S3ObjectStore
 from core.storage.step_log_store import StepLogStore
 
+from ..lib.local_database import LOOPBACK_HOSTS, foreign_database_targets
 from ..lib.metrics import ScenarioMetrics, ScenarioResult
 from ..lib.reporter import print_result
 
@@ -169,7 +170,6 @@ DEFAULT_FLUSH_MAX_BYTES = Settings.model_fields["step_log_flush_max_bytes"].defa
 # A reference shape run (reference_shapes.py, 2 rounds) commits 8 steps and opens 6 boxes: the seed's
 # command and metric, and a command and a metric after each of the 2 model steps.
 REFERENCE_BOX_STEPS_PER_STEP = 6 / 8
-LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 # The only libpq query keys the swarm database URL may carry: none of them can change the host.
 DB_QUERY_KEYS = frozenset({"sslmode", "connect_timeout", "application_name"})
 # A loopback server can be a port-forward to a remote database, or the local dev database. The swarm creates
@@ -366,19 +366,13 @@ def _check_db_url(url: str | None) -> None:
     if url is None:
         return
     parsed = make_url(url)
-    # libpq takes the host from query keys (host, hostaddr, service, a nested dsn) before the URL host, so a
-    # local URL host proves nothing unless every other query key is refused.
+    # The swarm also refuses a Unix socket, which has no address for ``_check_server_addr``, and a host in the query.
     unknown = {key.lower() for key in parsed.query} - DB_QUERY_KEYS
     if unknown or parsed.host not in LOOPBACK_HOSTS:
         raise RuntimeError(f"LOAD_TEST_SWARM_DB_URL must name a database on {sorted(LOOPBACK_HOSTS)}")
-    # PGHOSTADDR overrides the URL host, and a service file can set hostaddr; PGHOST is safe only when local.
-    redirects = [
-        name
-        for name in ("PGHOST", "PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE")
-        if os.environ.get(name, "").strip() and not (name == "PGHOST" and os.environ[name].strip() in LOOPBACK_HOSTS)
-    ]
-    if redirects:
-        raise RuntimeError(f"LOAD_TEST_SWARM_DB_URL is refused while {redirects} are set: unset them")
+    foreign = foreign_database_targets(url)
+    if foreign:
+        raise RuntimeError(f"LOAD_TEST_SWARM_DB_URL is refused, because these are not local: {foreign}")
 
 
 def _check_server_addr(engine: Engine) -> None:

@@ -10,22 +10,26 @@ frontmatter. The first source wins a name clash.
 
 The system prompt lists each skill as ``- name: description``. The ``Skill``
 tool returns the skill body with its arguments filled in, as Claude Code
-sends it. Skills load only in local mode: a hosted server must never read its
-own home folder as if it were the user's.
+sends it. :func:`discover_skills` is for local mode only: a hosted server must
+never read its own home folder as if it were the user's. ``web_skills`` finds
+the skills of a hosted chat.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
+from itertools import groupby
+from pathlib import Path, PurePath
 from typing import Any
 
 import dspy
 import yaml
+from markdown_it import MarkdownIt
 
 SKILL_TOOL = "Skill"
 SKILL_FILE = "SKILL.md"
@@ -37,14 +41,52 @@ MAX_DESCRIPTION_CHARS = 1536
 # Claude Code keeps the whole listing near this many characters.
 LISTING_BUDGET_CHARS = 8000
 FALLBACK_DESCRIPTION_CHARS = 100
+# Skill text can come from a repository or an upload, so reading it needs bounds.
+MAX_FRONTMATTER_CHARS = 64_000
+MAX_FRONTMATTER_DEPTH = 32
+MAX_ARGUMENT_NAMES = 100
+MAX_FILLED_CHARS = 4_000_000
 LISTING_HEADER = "The following skills are available for use with the Skill tool:"
 _PLUGIN_NAME_RE = re.compile(r"[^a-zA-Z0-9._-]")
-_FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.DOTALL)
+# The first line takes no newline in its spaces: with one, a file of blank lines takes quadratic time.
+_FRONTMATTER_RE = re.compile(r"\A---[^\S\n]*\n(?:(.*?)\n)?---\s*(?:\n|\Z)", re.DOTALL)
+_FRONTMATTER_START_RE = re.compile(r"[\s\ufeff]*---")
+# The fields that keep a skill from the model, each with the values that clearly do not.
+_HIDING_FIELDS = {
+    "disable-model-invocation": r"no|off|false|'false'|\"false\"",
+    "paths": r"\[\s*\]|null|~",
+}
+_UNSTORABLE_RE = re.compile(r"[\x00\ud800-\udfff]")
+# The chat shows these parts of a message as cards, not as text.
+_CARDS = ("pasted_text", "attached_file", "line_comment")
+_CARD_TAG_RE = re.compile(rf"<({'|'.join(_CARDS)})\b[^<>]*>|</({'|'.join(_CARDS)})>")
+# The two join rules join text pieces two at a time, which takes quadratic memory or time. `_prose` joins them once.
+# The image rule parses a label again at each level of nested images. Without it an image reads as a link, and a
+# mention counts in neither.
+_MARKDOWN = (
+    MarkdownIt("commonmark").enable(["table", "strikethrough"]).disable(["fragments_join", "text_join", "image"])
+)
+# The API sets no length limit on a message, and the parse of hostile text takes quadratic time: 100,000
+# characters of `<!--` take 25 seconds.
+_PROSE_LIMIT = 10_000
+# An escape or an HTML entity that a cut left open.
+_OPEN_ESCAPE_RE = re.compile(r"(?:\\|&#?\w{0,40})\Z")
+# Text that can start a code span, a link or an HTML tag. The parser leaves it as text when nothing closes it.
+_OPEN_MARK_RE = re.compile(r"[`\[<]")
+# The start of a link definition, up to its title or the end of the block. The label can still be open. The address
+# follows the parser: `\>` does not end `<...>`, and a backslash takes a tab into the address.
+_DEFINITION_RE = re.compile(
+    r"""\[(?:\\.|[^\\\[\]])*+(?:\\?\Z|\]:[ \t\n]*+(?:<(?:\\.|[^\\<>\n])*+>?|(?!<)(?:\\[^ \n]|[^ \t\n])*+)[ \t\n]*+(?:["'(]|\Z))""",
+    re.DOTALL,
+)
+# Text that reads differently in a table header: a cell end, a code span, or HTML at the start of the line.
+_TABLE_MARK_RE = re.compile(r"[|`]|\A[^\w$]*<")
+# A `*`, `~` or `_` that can start or end emphasis. A `_` between two letters cannot.
+_EMPHASIS_MARK_RE = re.compile(r"[*~]|(?<![^\W_])_|_(?![^\W_])")
+_EMPHASIS = {f"{name}_{side}" for name in ("em", "strong", "s") for side in ("open", "close")}
 _OVERRIDE_OFF = "off"
 _OVERRIDE_NAME_ONLY = "name-only"
 _OVERRIDE_USER_ONLY = "user-invocable-only"
-# A skill the user picks from the composer's @ menu arrives as `$name`, as in Codex.
-_MENTION_RE = re.compile(r"(?<![\w$])\$([A-Za-z0-9_][A-Za-z0-9_:.-]*)")
 
 
 @dataclass(frozen=True)
@@ -64,7 +106,7 @@ class Skill:
 
     name: str
     description: str
-    path: Path
+    path: PurePath
     body: str
     arguments: tuple[str, ...] = ()
     model_invocable: bool = True
@@ -72,9 +114,49 @@ class Skill:
     conditional: bool = False
 
     @property
-    def base_dir(self) -> Path:
+    def base_dir(self) -> PurePath:
         """Return the folder that holds the skill."""
         return self.path.parent
+
+
+class _FrontmatterLoader(yaml.SafeLoader):
+    """Load frontmatter with no aliases and little nesting.
+
+    A few hundred bytes of nested aliases or merge keys grow to gigabytes, and
+    deep nesting ends in a ``RecursionError``.
+    """
+
+    def __init__(self, stream: str) -> None:
+        """Start at the top level.
+
+        Args:
+            stream: The YAML text.
+        """
+        super().__init__(stream)
+        self._depth = 0
+
+    def compose_node(self, parent: yaml.Node | None, index: Any) -> yaml.Node | None:
+        """Compose one node, unless it is an alias or too deep.
+
+        Args:
+            parent: The node that holds it.
+            index: Its place in the parent.
+
+        Returns:
+            The node.
+
+        Raises:
+            yaml.YAMLError: The node is an alias or is nested too deep.
+        """
+        if self.check_event(yaml.AliasEvent):
+            raise yaml.YAMLError("Frontmatter aliases are not supported.")
+        if self._depth >= MAX_FRONTMATTER_DEPTH:
+            raise yaml.YAMLError("The frontmatter is nested too deep.")
+        self._depth += 1
+        try:
+            return super().compose_node(parent, index)
+        finally:
+            self._depth -= 1
 
 
 @dataclass
@@ -125,6 +207,28 @@ def _merged_settings(config_dir: Path, project_dirs: Iterable[Path]) -> dict[str
     return merged
 
 
+def _hiding_fields(block: str) -> dict[str, Any]:
+    """Find the fields that hide a skill in frontmatter that is not valid YAML.
+
+    Many real files have such frontmatter, for example ``argument-hint: [a] [b]``, so that alone
+    hides nothing. A hiding field counts unless its value is a clear "no".
+
+    Args:
+        block: The text of the frontmatter.
+
+    Returns:
+        ``True`` for each field that hides the skill.
+    """
+    return {
+        name: True
+        for name, clear in _HIDING_FIELDS.items()
+        for value in re.findall(
+            rf"""(?:\A|[\r\n\x85\u2028\u2029{{,])[ \t]*["']?{name}["']?[ \t]*:([^\r\n\x85\u2028\u2029]*)""", block
+        )
+        if not re.fullmatch(rf"\s+(?:{clear})\s*(?:\s#.*)?", value, re.IGNORECASE)
+    }
+
+
 def _split_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     """Split a skill file into its frontmatter and body.
 
@@ -132,17 +236,28 @@ def _split_frontmatter(text: str) -> tuple[dict[str, Any], str]:
         text: The whole file.
 
     Returns:
-        The frontmatter fields (``{}`` when absent or broken) and the body.
+        The frontmatter fields and the body. Frontmatter that cannot be read gives only the
+        fields that hide the skill.
     """
+    text = text.removeprefix("\ufeff")
     match = _FRONTMATTER_RE.match(text)
     if match is None:
-        return {}, text
+        return (_hiding_fields(text) if _FRONTMATTER_START_RE.match(text) else {}), text
+    body = text[match.end() :]
+    block = match.group(1) or ""
+    if len(block) > MAX_FRONTMATTER_CHARS:
+        return _hiding_fields(block), body
     try:
-        fields = yaml.safe_load(match.group(1))
-    except yaml.YAMLError:
-        # Claude Code still loads a skill whose frontmatter does not parse, with no fields.
-        fields = None
-    return (fields if isinstance(fields, dict) else {}), text[match.end() :]
+        fields = yaml.load(block, Loader=_FrontmatterLoader)
+        # A very long number loads but has no text, at any depth.
+        str(fields)
+    except Exception:
+        # The YAML constructors raise almost any error for a wrong value: IndexError, KeyError,
+        # AttributeError and TypeError too. One bad file must not break the list or the turn.
+        return _hiding_fields(block), body
+    if fields is None:
+        return {}, body
+    return (fields if isinstance(fields, dict) else _hiding_fields(block)), body
 
 
 def _fallback_description(body: str) -> str:
@@ -152,13 +267,26 @@ def _fallback_description(body: str) -> str:
         body: The skill body.
 
     Returns:
-        The line without leading ``#`` marks, cut to 100 characters.
+        The line without leading ``#`` marks, cut to 100 characters. A line of dashes does not count.
     """
     for line in body.splitlines():
-        line = line.strip().lstrip("#").strip()
-        if line:
+        line = line.strip("\ufeff \t").lstrip("#").strip()
+        if line.strip("-"):
             return line[:FALLBACK_DESCRIPTION_CHARS]
     return ""
+
+
+def frontmatter_name(text: str) -> str:
+    """Read the ``name`` field of a skill file.
+
+    Args:
+        text: The file text.
+
+    Returns:
+        The name, or an empty string without one.
+    """
+    fields = _split_frontmatter(text)[0]
+    return str(fields.get("name") or "").strip()
 
 
 def _argument_names(value: Any) -> tuple[str, ...]:
@@ -168,13 +296,13 @@ def _argument_names(value: Any) -> tuple[str, ...]:
         value: A list of names, a list of ``{name}`` dicts, or a space-separated string.
 
     Returns:
-        The argument names in order.
+        The argument names in order, at most ``MAX_ARGUMENT_NAMES``.
     """
     if isinstance(value, str):
-        return tuple(value.split())
+        return tuple(value.split()[:MAX_ARGUMENT_NAMES])
     if isinstance(value, list):
         names = [item.get("name") if isinstance(item, dict) else item for item in value]
-        return tuple(str(name) for name in names if name)
+        return tuple(str(name) for name in names if name)[:MAX_ARGUMENT_NAMES]
     return ()
 
 
@@ -198,17 +326,36 @@ def _load_skill(name: str, path: Path, overrides: Mapping[str, Any]) -> Skill | 
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return None
+    return parse_skill(name, path, text, override)
+
+
+def parse_skill(name: str, path: PurePath, text: str, override: Any = None) -> Skill:
+    """Read the text of one skill file.
+
+    Args:
+        name: The invoke name.
+        path: Where the file is, on this machine or in the chat's sandbox.
+        text: The file text.
+        override: Its ``skillOverrides`` value.
+
+    Returns:
+        The skill.
+    """
     fields, body = _split_frontmatter(text)
     description = str(fields.get("description") or "").strip() or _fallback_description(body)
     if when := str(fields.get("when_to_use") or "").strip():
         description = f"{description} - {when}" if description else when
+    # A YAML escape can write a NUL or half a character, which no request or table can hold.
+    description = _UNSTORABLE_RE.sub("", description)
     return Skill(
         name=name,
         description=description,
         path=path,
         body=body,
         arguments=_argument_names(fields.get("arguments")),
-        model_invocable=fields.get("disable-model-invocation") is not True and override != _OVERRIDE_USER_ONLY,
+        # A quoted "true" is text, so only a clear "no" lets the model start the skill.
+        model_invocable=str(fields.get("disable-model-invocation") or False).strip().lower() == "false"
+        and override != _OVERRIDE_USER_ONLY,
         name_only=override == _OVERRIDE_NAME_ONLY,
         conditional=bool(fields.get("paths")),
     )
@@ -627,18 +774,29 @@ def _fill_arguments(body: str, args: str, names: tuple[str, ...]) -> str:
         The body with ``$ARGUMENTS``, ``$ARGUMENTS[n]``, ``$n`` and ``$<name>`` filled in, or
         with ``ARGUMENTS: <args>`` appended when it has no placeholder.
     """
+    if body.count("$") * len(args) > MAX_FILLED_CHARS:
+        return f"{body}\nARGUMENTS: {args}"
     parts = args.split()
-    filled = re.sub(
-        r"\$ARGUMENTS\[(\d+)\]",
-        lambda match: parts[int(match.group(1))] if int(match.group(1)) < len(parts) else "",
-        body,
-    )
-    filled = filled.replace("$ARGUMENTS", args)
-    filled = re.sub(
-        r"\$(\d+)\b", lambda match: parts[int(match.group(1))] if int(match.group(1)) < len(parts) else "", filled
-    )
-    for index, name in enumerate(names):
-        filled = re.sub(rf"\${re.escape(name)}\b", parts[index] if index < len(parts) else "", filled)
+    named = {name: str(index) for index, name in reversed(list(enumerate(names)))}
+
+    def fill(match: re.Match[str]) -> str:
+        """Give the text for one placeholder.
+
+        Args:
+            match: The placeholder.
+
+        Returns:
+            Its argument, or an empty string when the call has none.
+        """
+        if match.group() == "$ARGUMENTS":
+            return args
+        index = match.group("index") or match.group("number") or named[match.group("name")]
+        return parts[int(index)] if len(index) < 9 and int(index) < len(parts) else ""
+
+    # One pass: text from an argument is never read as a placeholder again.
+    choices = "|".join(re.escape(name) for name in sorted(named, key=len, reverse=True)) or r"(?!)"
+    pattern = rf"\$ARGUMENTS\[(?P<index>\d+)\]|\$ARGUMENTS|\$(?P<number>\d+)\b|\$(?P<name>{choices})\b"
+    filled = re.sub(pattern, fill, body)
     if filled == body and args:
         filled = f"{body}\nARGUMENTS: {args}"
     return filled
@@ -659,24 +817,142 @@ def skill_text(skill: Skill, args: str, session_id: str) -> str:
     return f"Base directory for this skill: {skill.base_dir}\n\n{_fill_arguments(body, args.strip(), skill.arguments)}"
 
 
+def _without_cards(message: str) -> str:
+    """Remove the pastes, files and line comments from a message, in linear time.
+
+    Args:
+        message: The message.
+
+    Returns:
+        The rest of the message. A tag that nothing closes stays as text.
+    """
+    last_close = {name: message.rfind(f"</{name}>") for name in _CARDS}
+    kept, start, card = [], 0, ""
+    for tag in _CARD_TAG_RE.finditer(message):
+        opens, closes = tag.groups()
+        if opens and not card and tag.end() <= last_close[opens]:
+            kept.append(message[start : tag.start()])
+            card = opens
+        elif card and closes == card:
+            start, card = tag.end(), ""
+    return "\n\n".join([*kept, message[start:]])
+
+
+def _prose(text: str, longest_name: int) -> list[tuple[str, int]]:
+    """Take the pieces of a message that the chat shows as text, without code, links and cards.
+
+    Args:
+        text: The Markdown message without its cards.
+        longest_name: The length of the longest skill name.
+
+    Returns:
+        The pieces in order, from the first ``_PROSE_LIMIT`` characters, each with the index where a name must end
+        to count. The chat shows HTML as text, so it counts. After a cut, no name counts that follows an open mark
+        in its block, which later text can close. No name counts that the text after the cut can continue.
+    """
+    cut = len(text) > _PROSE_LIMIT
+    if cut:
+        # The next line can make the last line a table header, which splits its code and HTML in another way. So
+        # the cut moves back over a started `-|-` line, and to the first mark in the line that is then the last.
+        text = _OPEN_ESCAPE_RE.sub("", text[:_PROSE_LIMIT]).rstrip("-:|> \t\r\n")
+        line = max(text.rfind("\n"), text.rfind("\r")) + 1
+        if mark := _TABLE_MARK_RE.search(text[line:]):
+            text = text[: line + mark.start()].rstrip("-:|> \t\r\n")
+    # An open mark can also take the end of an emphasis, so after a cut the `*` and `_` stay in the text.
+    as_text = {"text", "text_special", *(_EMPHASIS if cut else ())}
+    pieces = []
+    lines = re.split(r"\r\n?|\n", text)
+    ends = set()
+    open_until = 0
+    if cut:
+        env = {}
+        _MARKDOWN.block.parse("\n".join(lines), _MARKDOWN, env, [])
+        maps = [found["map"] for found in [*env.get("references", {}).values(), *env.get("duplicate_refs", [])]]
+        ends = {end for _, end in maps}
+        # Text after the cut can undo a link definition in the last line. It must not make links in the text before.
+        text = "\n".join(lines[: min((start for start, end in maps if end == len(lines)), default=len(lines))])
+    for block in _MARKDOWN.parse(text, {}):
+        start = block.map[0] if block.map else 0
+        # The cut can hide the end of a link definition, or of its title on the next line. Its text is no prose, and
+        # it can take each line up to an empty one, also lines that are other blocks here.
+        if (
+            cut
+            and block.type == "inline"
+            and start >= open_until
+            and (_DEFINITION_RE.match(block.content) or (block.content.startswith(('"', "'", "(")) and start in ends))
+        ):
+            open_until = next((n for n in range(start, len(lines)) if not lines[n].strip(" \t")), len(lines))
+        in_definition = start < open_until
+        if block.type == "html_block":
+            pieces.append((block.content, 0 if in_definition else len(block.content)))
+        in_link = after_link = False
+        in_mark = in_definition
+        for kind, tokens in groupby(
+            block.children or [], lambda token: "text" if token.type in as_text else token.type
+        ):
+            if kind in ("link_open", "link_close"):
+                in_link = kind == "link_open"
+                # The cut can hide the `)` of `[r](u)`, whose `[r]` is then a link of its own.
+                after_link = cut and not in_link
+            elif kind in ("text", "html_inline"):
+                piece = "".join(token.content or token.markup for token in tokens)
+                in_mark = in_mark or (after_link and piece.startswith("("))
+                after_link = False
+                end = 0 if in_mark else len(piece)
+                if cut and kind == "text" and (mark := _OPEN_MARK_RE.search(piece)):
+                    end = min(end, mark.start())
+                    in_mark = True
+                if not in_link:
+                    pieces.append((piece, end))
+    if cut and pieces:
+        piece, end = pieces[-1]
+        pieces[-1] = (piece, min(end, len(piece.rstrip(".:\\")) - longest_name - 1))
+    return pieces
+
+
 def mentioned_skills(message: str, skills: Iterable[Skill]) -> list[Skill]:
     """Find the skills the user named as ``$name`` in a message.
+
+    The chat shows the same names as tokens: ``skill-mentions.ts`` has the same rule, and
+    ``skill_mention_cases.json`` holds the cases that both sides test.
 
     Args:
         message: The user's message.
         skills: Every found skill; a user may name one the model may not call.
 
     Returns:
-        Each named skill once, in message order.
+        Each named skill once, in message order. The skills from a message over ``_PROSE_LIMIT`` are a subset of
+        the skills that the same message names without the limit.
     """
     by_name = {skill.name: skill for skill in skills}
-    picked: dict[str, Skill] = {}
-    for match in _MENTION_RE.finditer(message):
-        # A name can end a sentence, so a trailing period is not part of it.
-        name = match.group(1).rstrip(".:")
-        if name in by_name:
-            picked.setdefault(name, by_name[name])
-    return list(picked.values())
+    # An HTML entity can write the `$`.
+    if not by_name or not ("$" in message or "&" in message):
+        return []
+    # A skill picked from the composer's @ menu arrives as `$name`, as in Codex. A name can hold any letter and
+    # a space, and it can end a sentence. Japanese and similar text puts no space after a name, so there an
+    # ASCII name ends at the first other letter, and no space is needed before the `$`. A web address comes
+    # first in the pattern, so a `$name` in it is skipped.
+    names = "|".join(
+        re.escape(name) + (r"(?![.:]*[A-Za-z0-9_-])" if name[-1:].isascii() else r"(?![\w-]|[.:]+\w)")
+        for name in sorted(by_name, key=len, reverse=True)
+    )
+    mention = re.compile(rf"(?:[Hh][Tt]{{2}}[Pp][Ss]?://|[Ww]{{3}}\.)[^\s<]*|(?<![A-Za-z0-9_$])\$({names})")
+    text = _without_cards(message)
+    cut = len(text) > _PROSE_LIMIT
+    found = []
+    for piece, end in _prose(text, max(map(len, by_name))):
+        for match in mention.finditer(piece):
+            name = match[1]
+            if not name or match.end() > end:
+                continue
+            # After a cut, emphasis and links are not sure. One can split this name, or hide a longer name here.
+            longer = [other for other in by_name if other != name and other.startswith(name)] if cut else []
+            if cut and _EMPHASIS_MARK_RE.search(name):
+                continue
+            if any(_OPEN_MARK_RE.search(other) or piece.startswith(other, match.start(1)) for other in longer):
+                continue
+            found.append(name)
+    return [by_name[name] for name in dict.fromkeys(found)]
 
 
 def mentions_prompt(skills: Iterable[Skill], session_id: str) -> str | None:
@@ -696,12 +972,15 @@ def mentions_prompt(skills: Iterable[Skill], session_id: str) -> str | None:
     return "\n\n".join([header, *parts])
 
 
-def skill_tool(skills: Iterable[Skill], session_id: str) -> dspy.Tool:
+def skill_tool(
+    skills: Iterable[Skill], session_id: str, load: Callable[[Skill], Skill | None] | None = None
+) -> dspy.Tool:
     """Build the ``Skill`` tool over the listed skills.
 
     Args:
         skills: The skills the model may call.
         session_id: The chat id.
+        load: Reads a skill again when it is called; ``None`` from it means that the skill is gone or off now.
 
     Returns:
         The unwrapped tool.
@@ -720,6 +999,8 @@ def skill_tool(skills: Iterable[Skill], session_id: str) -> dspy.Tool:
         """
         name = skill.strip().lstrip("/")
         found = by_name.get(name)
+        if found is not None and load is not None:
+            found = await asyncio.to_thread(load, found)
         if found is None:
             return {"error": f"Unknown skill: {name}. Use a name from the skill list."}
         return {"result": f"Launching skill: {name}", "instructions": skill_text(found, args or "", session_id)}

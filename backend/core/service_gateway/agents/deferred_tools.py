@@ -30,7 +30,6 @@ _SELECT = "select:"
 CORE_TOOLS = frozenset(
     {
         "ask_user",
-        "share_plan",
         "set_environment",
         "use_folder",
         "request_access",
@@ -42,6 +41,8 @@ CORE_TOOLS = frozenset(
         "exec_command",
         "write_stdin",
         "stop_command",
+        "repository_mcp_tools",
+        "repository_mcp_call",
         "apply_patch",
         "read_repo_file",
         "list_repo_folder",

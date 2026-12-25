@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from core.billing.signals import TRAFFIC_UNMEASURED, TRAFFIC_USED, BudgetReached
 from core.constants import HARDENING_DEFAULT_ROUND_CAP_USD, HARDENING_DEFAULT_ROUNDS
 from core.models.hardening import (
     HardeningArtifact,
@@ -62,6 +63,7 @@ class FakeRunner:
         noise_cost: float = 0.0,
         view_reply: str | None = "<main>The edge case.</main>",
         view_cost: float = 0.05,
+        failure: BaseException | None = None,
     ) -> None:
         """Script the runner.
 
@@ -79,6 +81,7 @@ class FakeRunner:
             noise_cost: Dollars the noise check spends.
             view_reply: What each edge-case view call answers.
             view_cost: Dollars each edge-case view call spends.
+            failure: What ``fail_on`` raises; a RuntimeError when None.
         """
         self.rounds = rounds
         self.attack_cost = attack_cost
@@ -93,6 +96,7 @@ class FakeRunner:
         self.noise_cost = noise_cost
         self.view_reply = view_reply
         self.view_cost = view_cost
+        self.failure = failure
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.judged: dict[str, Any] = {}
 
@@ -104,11 +108,11 @@ class FakeRunner:
             **kwargs: The call's arguments.
 
         Raises:
-            RuntimeError: When ``name`` is the scripted failure.
+            BaseException: When ``name`` is the scripted failure.
         """
         self.calls.append((name, kwargs))
         if name == self.fail_on:
-            raise RuntimeError(f"{name} broke")
+            raise self.failure or RuntimeError(f"{name} broke")
 
     def preflight(self, *, view: str) -> list[str]:
         """Return the scripted preflight failures.
@@ -456,7 +460,7 @@ def test_reference_check_is_null_without_a_reference(tmp_path: Path) -> None:
         ({"fix_lowers_reference": True}, "reference_not_lower"),
     ],
 )
-def test_a_failed_check_blocks_approval(tmp_path: Path, script: dict[str, bool], failed_check: str) -> None:
+def test_a_failed_check_blocks_approval(tmp_path: Path, script: dict[str, Any], failed_check: str) -> None:
     """A fix that fails any auto-check cannot be approved; it can be rejected."""
     runner = FakeRunner([[(_CASE, _EXPLOIT)]], **script)
     reference = tmp_path / "reference.txt"
@@ -644,7 +648,7 @@ class _RaisesReferenceRunner(FakeRunner):
     [(FakeRunner, {"fix_lowers_reference": True}, "pass"), (_RaisesReferenceRunner, {}, "fail")],
 )
 def test_reference_check_follows_a_minimize_metric(
-    tmp_path: Path, runner_type: type[FakeRunner], script: dict[str, bool], expected: str
+    tmp_path: Path, runner_type: type[FakeRunner], script: dict[str, Any], expected: str
 ) -> None:
     """For a minimize metric, a fix that lowers the reference score is better and one that raises it is worse."""
     runner = runner_type([[(_CASE, _EXPLOIT)]], fix_holds=False, **script)
@@ -1229,3 +1233,123 @@ def test_views_keep_the_fix_reserve_so_a_confirm_still_gets_a_fix(tmp_path: Path
 
     assert job.status == "waiting_fix"
     assert job.rounds_detail[0].fix is not None
+
+
+_STOPS = pytest.mark.parametrize(
+    ("cause", "status", "error", "round_status"),
+    [
+        (TRAFFIC_USED, "failed", TRAFFIC_USED, "running"),
+        (TRAFFIC_UNMEASURED, "failed", TRAFFIC_UNMEASURED, "running"),
+        (None, "budget_stop", None, "stopped"),
+    ],
+)
+
+
+@_STOPS
+@pytest.mark.parametrize(("place", "spent", "claims"), [("score", 0.5, 0), ("judge", 0.5, 0), ("second", 0.6, 1)])
+def test_a_box_stop_after_a_paid_attack_keeps_the_round_and_its_cost(
+    tmp_path: Path,
+    place: str,
+    spent: float,
+    claims: int,
+    cause: str | None,
+    status: str,
+    error: str | None,
+    round_status: str,
+) -> None:
+    """A stop while the claims are judged ends the job, but the paid round stays on it (SKY-1408).
+
+    Args:
+        tmp_path: Holds the suite.
+        place: Where the box stops: at the base score, the judge or the first claim's score.
+        spent: What the job must show as spent.
+        claims: How many judged claims the round must keep.
+        cause: The stop's cause other than the budget, if any.
+        status: The status the job must get.
+        error: The error code the page reads, if any.
+        round_status: The status the round must get.
+    """
+    stop = BudgetReached("The box stopped.", cause)
+
+    class ClaimStops(FakeRunner):
+        """A runner whose box stops when it scores a claim."""
+
+        def score(self, **kwargs: Any) -> float:
+            """Score the base solution, and stop at a claim.
+
+            Args:
+                **kwargs: The score arguments.
+
+            Returns:
+                The base score.
+
+            Raises:
+                BudgetReached: For a claim.
+            """
+            if kwargs["exploit"] is not None:
+                raise stop
+            return super().score(**kwargs)
+
+    rounds = [[(_CASE, _EXPLOIT)]]
+    runner = ClaimStops(rounds) if place == "second" else FakeRunner(rounds, fail_on=place, failure=stop)
+    job = _run(_job(), runner, tmp_path)
+
+    assert (job.status, job.error) == (status, error)
+    assert job.spent_usd == job.reserved_usd == pytest.approx(spent)
+    assert [(r.index, r.status, len(r.exploits)) for r in job.rounds_detail] == [(1, round_status, claims)]
+    assert job.rounds_detail[0].sessions
+
+
+@_STOPS
+def test_a_box_stop_inside_the_attack_keeps_the_sessions_and_their_cost(
+    tmp_path: Path, cause: str | None, status: str, error: str | None, round_status: str
+) -> None:
+    """A stop in a session ends the job with the sessions' cost and records (SKY-1408).
+
+    Args:
+        tmp_path: Holds the suite.
+        cause: The stop's cause other than the budget, if any.
+        status: The status the job must get.
+        error: The error code the page reads, if any.
+        round_status: The status of a round that stopped while it ran; a stopped attack never ran to its end.
+    """
+    sessions = [HardeningSession(index=1, brief="brief 1", status="failed", error=error)]
+    result = AttackResult(candidates=[], cost_usd=0.4, briefs=["brief 1"], sessions=sessions)
+    failure = AttackFailedError(result, BudgetReached("The box stopped.", cause))
+    job = _run(_job(), FakeRunner([[]], fail_on="attack", failure=failure), tmp_path)
+
+    assert (job.status, job.error) == (status, error)
+    assert job.spent_usd == job.reserved_usd == pytest.approx(0.4)
+    assert [r.status for r in job.rounds_detail] == ["failed" if cause else round_status]
+    assert job.rounds_detail[0].sessions == sessions
+
+
+def test_a_retry_after_a_traffic_stop_runs_the_round_again_and_counts_both(tmp_path: Path) -> None:
+    """The retry of a job that a traffic stop ended pays for one new attack and keeps the old cost (SKY-1408)."""
+    runner = FakeRunner([[(_CASE, _EXPLOIT)]], fail_on="score", failure=BudgetReached("stopped", TRAFFIC_USED))
+    job = _run(_job(), runner, tmp_path)
+    runner.fail_on = None
+    job = _run(retry(job), runner, tmp_path)
+
+    assert (job.status, job.error, len(job.rounds_detail)) == ("waiting_review", None, 1)
+    assert job.spent_usd == pytest.approx(0.5 + 0.5 + 0.1)
+
+
+def test_a_budget_stop_before_the_next_round_keeps_the_fixed_round(tmp_path: Path) -> None:
+    """The money can end at the first call of round 2, and round 1 then still shows its fix (SKY-1408)."""
+    runner = FakeRunner([[(_CASE, _EXPLOIT)], []], failure=BudgetReached("No money is left."))
+    job = _run(_confirm_all(_run(_job(rounds=2), runner, tmp_path)), runner, tmp_path)
+    runner.fail_on = "attack"
+    job = _run(decide_fix(job, approve=True), runner, tmp_path)
+
+    assert (job.status, job.error) == ("budget_stop", None)
+    assert [r.status for r in job.rounds_detail] == ["fixed"]
+
+
+def test_a_box_stop_in_the_noise_check_keeps_the_job_done(tmp_path: Path) -> None:
+    """Every round ended, so a stop in the last check skips it and does not fail the job (SKY-1408)."""
+    stop = BudgetReached("The box stopped.", TRAFFIC_USED)
+    job = _finish_one_round(FakeRunner([[(_CASE, _EXPLOIT)]], fail_on="noise_check", failure=stop), tmp_path)
+
+    assert (job.status, job.error) == ("done", None)
+    assert job.noise == HardeningNoise(skipped=True, reason="The noise check failed: BudgetReached.")

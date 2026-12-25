@@ -239,6 +239,7 @@ def test_add_callback_list_and_delete(api: TestClient, oauth_server: OAuthServer
         "tool_approvals",
         "kind",
         "preset",
+        "uses_key",
     }
     assert (item["kind"], item["preset"]) == ("remote", None)
     assert (item["id"], item["status"], item["enabled"]) == (connection["id"], "connected", True)
@@ -250,6 +251,76 @@ def test_add_callback_list_and_delete(api: TestClient, oauth_server: OAuthServer
     assert api.get("/mcp/connections").json() == {"connections": []}
     gone = api.delete(f"/mcp/connections/{connection['id']}")
     assert (gone.status_code, gone.json()["code"]) == (404, "mcp_connection.not_found")
+
+
+@pytest.mark.parametrize("no_auth", [True, False])
+def test_a_new_connection_takes_the_tool_modes_of_the_request(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    no_auth: bool,
+) -> None:
+    """Keep the modes of a server that moves from the Mac, with and without a sign-in, before and after it."""
+    oauth_server.no_auth = no_auth
+    modes = {"*": "prompt", "add": "approve", "whoami": "auto"}
+
+    added = _add(api, oauth_server, tool_approvals=modes)
+
+    assert (added["authorize_url"] is None, added["connection"]["tool_approvals"]) == (no_auth, modes)
+    if not no_auth:
+        _sign_in(api, added["authorize_url"])
+    [item] = api.get("/mcp/connections").json()["connections"]
+    assert (item["status"], item["tool_approvals"]) == ("connected", modes)
+
+
+def test_a_connection_with_an_access_key_takes_the_tool_modes_of_the_request(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+) -> None:
+    """Do not drop the modes for a key; a second add with a new key keeps what the connection has."""
+    oauth_server.access |= {"key-1", "key-2"}
+    modes = {"*": "prompt", "add": "approve"}
+
+    added = _add(api, oauth_server, credentials={"token": "key-1"}, tool_approvals=modes)
+    again = _add(api, oauth_server, credentials={"token": "key-2"}, tool_approvals={"*": "auto", "add": "auto"})
+
+    assert added["connection"]["tool_approvals"] == again["connection"]["tool_approvals"] == modes
+
+
+@pytest.mark.parametrize("no_auth", [True, False])
+def test_a_request_without_a_default_mode_keeps_the_usual_one(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    no_auth: bool,
+) -> None:
+    """Change only the modes that the request names."""
+    oauth_server.no_auth = no_auth
+    added = _add(api, oauth_server, tool_approvals={"add": "approve"})
+    assert added["connection"]["tool_approvals"] == {"*": "auto", "add": "approve"}
+
+
+@pytest.mark.parametrize("no_auth", [True, False])
+def test_an_add_does_not_change_the_tool_modes_of_a_known_connection(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    no_auth: bool,
+) -> None:
+    """A second add must not loosen what the user set on the connection."""
+    oauth_server.no_auth = no_auth
+    first = _add(api, oauth_server, tool_approvals={"*": "prompt", "add": "approve"})["connection"]
+    second = _add(api, oauth_server, tool_approvals={"*": "auto", "add": "auto"})["connection"]
+    assert (second["id"], second["tool_approvals"]) == (first["id"], {"*": "prompt", "add": "approve"})
+
+
+@pytest.mark.parametrize("modes", [{"add": "always"}, {"": "prompt"}, {f"t{index}": "prompt" for index in range(501)}])
+def test_a_bad_tool_mode_adds_no_connection(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    modes: dict[str, str],
+) -> None:
+    """Refuse an unknown mode, a tool with no name and too many tools before any write."""
+    body = {"name": "tracker", "url": f"{oauth_server.base}/mcp", "tool_approvals": modes}
+    assert api.post("/mcp/connections", json=body).status_code == 422
+    assert api.get("/mcp/connections").json()["connections"] == []
 
 
 def test_directory_marks_connected_presets(
@@ -277,7 +348,100 @@ def test_directory_marks_connected_presets(
     assert after == {name: name == "tracker" for name in ready}
 
 
-@pytest.mark.parametrize("name", ["github", "bigquery", "google_drive"])
+def test_directory_names_the_category_of_each_preset(api: TestClient) -> None:
+    """Give every directory entry its category, so the client can group and search the list."""
+    listed = api.get("/mcp/connections/directory").json()["presets"]
+
+    assert {preset["name"]: preset["category"] for preset in listed} == {
+        name: preset.category for name, preset in PRESETS.items() if preset_ready(preset)
+    }
+
+
+def test_an_access_key_connects_a_server_with_no_sign_in(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+) -> None:
+    """Check the key with the server, store it, send it on each call and never return it."""
+    oauth_server.access.add("key-1")
+
+    added = _add(api, oauth_server, credentials={"token": " key-1 "})
+
+    assert added["authorize_url"] is None
+    assert (added["connection"]["status"], added["connection"]["uses_key"]) == ("connected", True)
+    assert oauth_server.mcp_auth[0] == "Bearer key-1"
+    listed = api.get(f"/mcp/connections/{added['connection']['id']}/tools")
+    assert listed.status_code == 200, listed.text
+    assert oauth_server.mcp_auth[-1] == "Bearer key-1"
+    assert "key-1" not in api.get("/mcp/connections").text + str(added) + listed.text
+
+
+@pytest.mark.parametrize("key", ["wrong-key", "two words", "line\nbreak", "", "\u05de\u05e4\u05ea\u05d7"])
+def test_a_refused_access_key_is_not_stored_or_shown(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    key: str,
+) -> None:
+    """Refuse a key that the server or the header format does not accept, and keep no row for it."""
+    answer = api.post(
+        "/mcp/connections",
+        json={"name": "tracker", "url": f"{oauth_server.base}/mcp", "credentials": {"token": key}},
+    )
+
+    assert (answer.status_code, answer.json()["code"]) == (422, "mcp_connection.key_refused")
+    assert not key or key not in answer.text
+    assert api.get("/mcp/connections").json()["connections"] == []
+
+
+def test_a_new_access_key_replaces_a_refused_one(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+) -> None:
+    """Ask for auth when the server stops taking the key, then connect the same row again with a new key."""
+    oauth_server.access.add("key-1")
+    connection_id = _add(api, oauth_server, credentials={"token": "key-1"})["connection"]["id"]
+    oauth_server.access.clear()
+    refused = api.get(f"/mcp/connections/{connection_id}/tools")
+    assert (refused.status_code, refused.json()["code"]) == (409, "mcp_connection.needs_auth")
+    assert api.get("/mcp/connections").json()["connections"][0]["uses_key"] is True
+
+    oauth_server.access.add("key-2")
+    again = _add(api, oauth_server, credentials={"token": "key-2"})["connection"]
+
+    assert (again["id"], again["status"], again["last_error"]) == (connection_id, "connected", None)
+    assert api.get(f"/mcp/connections/{connection_id}/tools").status_code == 200
+
+
+def test_an_access_key_never_goes_to_a_private_address(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Apply the address guard before the key leaves Skynet."""
+    monkeypatch.setattr(settings, "discover_allow_private", False)
+
+    answer = api.post(
+        "/mcp/connections",
+        json={"name": "tracker", "url": "https://127.0.0.1/mcp", "credentials": {"token": "key-1"}},
+    )
+
+    assert (answer.status_code, answer.json()["code"]) == (422, "mcp_connection.blocked_address")
+    assert oauth_server.mcp_auth == []
+
+
+def test_an_access_key_is_refused_for_a_preset(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Do not drop a key silently: a preset signs in with OAuth."""
+    _tracker_preset(monkeypatch, oauth_server)
+
+    answer = api.post("/mcp/connections", json={"preset": "tracker", "credentials": {"token": "key-1"}})
+
+    assert (answer.status_code, answer.json()["code"]) == (422, "mcp_connection.invalid_request")
+
+
+@pytest.mark.parametrize("name", [name for name, preset in PRESETS.items() if preset.requires_client])
 def test_a_preset_without_its_required_client_is_hidden_and_refused(
     api: TestClient, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
@@ -309,6 +473,12 @@ def test_the_data_source_presets_use_the_vendor_servers() -> None:
         "github",
         "bigquery",
         "google_drive",
+        "asana",
+        "slack",
+        "hubspot",
+        "box",
+        "dropbox",
+        "canva",
     }
 
 
@@ -565,6 +735,32 @@ def test_callback_needs_the_issuer_when_the_server_promises_it(
     assert oauth_server.token_forms == []
 
 
+@pytest.mark.parametrize(
+    ("provider_error", "expected"),
+    [
+        ("invalid_client", "mcp_connection.request_refused"),
+        ("unauthorized_client", "mcp_connection.request_refused"),
+        ("invalid_request", "mcp_connection.request_refused"),
+        ("a-code-of-the-vendor", "mcp_connection.request_refused"),
+        ("server_error", "mcp_connection.exchange_failed"),
+        ("temporarily_unavailable", "mcp_connection.exchange_failed"),
+    ],
+)
+def test_callback_names_a_server_refusal_apart_from_a_decline(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    provider_error: str,
+    expected: str,
+) -> None:
+    """A refusal by the authorization server is not shown as the user's own decline."""
+    added = _add(api, oauth_server)
+    state = _approve(added["authorize_url"])["state"]
+    answer = api.get("/mcp/connections/callback", params={"error": provider_error, "state": state})
+    query = _web_query(answer)
+    assert (query["error"], query["connection"]) == (expected, added["connection"]["id"])
+    assert provider_error not in answer.headers["location"]
+
+
 @pytest.mark.parametrize("client", ["web", "mac"])
 @pytest.mark.parametrize("answer", [{"error": "access_denied"}, {}], ids=["denied", "no_code"])
 def test_declined_callback_names_the_connection_of_a_known_state(
@@ -677,16 +873,16 @@ def test_a_retired_preset_row_reconnects_as_a_custom_server(
     connection_id = _connect(api, oauth_server)
     with Session(connections) as session:
         row = session.query(McpServerConnectionModel).filter_by(id=connection_id).one()
-        row.preset = "parallel"
+        row.preset = "retired"
         session.commit()
-    assert "parallel" not in PRESETS
+    assert "retired" not in PRESETS
 
     answer = api.post(f"/mcp/connections/{connection_id}/reconnect")
 
     assert answer.status_code == 200
     assert answer.json()["connection"]["id"] == connection_id
     assert answer.json()["authorize_url"].startswith(oauth_server.base)
-    added = api.post("/mcp/connections", json={"preset": "parallel"})
+    added = api.post("/mcp/connections", json={"preset": "retired"})
     assert (added.status_code, added.json()["code"]) == (422, "mcp_connection.invalid_preset")
 
 
@@ -891,8 +1087,10 @@ def test_reconnect_signs_in_after_a_401_when_initialize_needs_no_auth(
     oauth_server: OAuthServerState,  # noqa: F811
 ) -> None:
     """Start OAuth on reconnect after a tools call got a 401, and do not loop back to no auth."""
-    oauth_server.open_methods = {"initialize"}
+    oauth_server.no_auth = True
     connection_id = _add(api, oauth_server)["connection"]["id"]
+    oauth_server.no_auth = False
+    oauth_server.open_methods = {"initialize"}
     refused = api.get(f"/mcp/connections/{connection_id}/tools")
     assert (refused.status_code, refused.json()["code"]) == (409, "mcp_connection.needs_auth")
 
@@ -963,9 +1161,11 @@ def test_the_proxy_asks_a_no_auth_connection_to_sign_in_after_a_refusal(
     app = _app()
     app.include_router(mcp_proxy.create_mcp_proxy_router())
     api = TestClient(app, follow_redirects=False)
+    oauth_server.no_auth = True
+    connection_id = _add(api, oauth_server)["connection"]["id"]
+    oauth_server.no_auth = False
     oauth_server.open_methods = open_methods
     oauth_server.method_failures = failures
-    connection_id = _add(api, oauth_server)["connection"]["id"]
 
     answer = api.post(f"/v1/mcp/{connection_id}", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
 
@@ -1136,3 +1336,104 @@ def test_an_unknown_or_foreign_id_is_not_found(
     [item] = api.get("/mcp/connections").json()["connections"]
     assert (item["enabled"], item["status"]) == (True, "connected")
     assert bob.get("/mcp/connections").json() == {"connections": []}
+
+
+@pytest.mark.parametrize("held", ["connected", "pending"])
+@pytest.mark.parametrize("credentials", [None, {"token": "key-1"}])
+def test_an_add_that_must_be_new_changes_no_known_connection(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    credentials: dict[str, str] | None,
+    held: str,
+) -> None:
+    """Refuse the name before the server is asked, so a move from the Mac takes over no connection."""
+    oauth_server.access.add("key-1")
+    first = _add(api, oauth_server, tool_approvals={"add": "approve"})
+    if held == "connected":
+        _sign_in(api, first["authorize_url"])
+    before = api.get("/mcp/connections").json()
+
+    asked = (len(oauth_server.registrations), len(oauth_server.mcp_methods))
+    body = {"name": "tracker", "url": f"{oauth_server.base}/mcp", "must_be_new": True, "credentials": credentials}
+    refused = api.post("/mcp/connections", json=body)
+
+    assert (refused.status_code, refused.json()["code"]) == (409, "mcp_connection.name_reserved")
+    assert api.get("/mcp/connections").json() == before
+    assert (len(oauth_server.registrations), len(oauth_server.mcp_methods)) == asked
+
+
+@pytest.mark.parametrize("way", ["sign-in", "no-auth", "key"])
+def test_an_add_that_must_be_new_loses_to_one_that_came_first(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    way: str,
+) -> None:
+    """Check the name again when the row is written: another device can add it while the server answers."""
+    oauth_server.no_auth = way == "no-auth"
+    oauth_server.access.add("key-1")
+    probe = mcp_oauth_client._connection_refusal
+    first: list[dict[str, Any]] = []
+
+    def add_meanwhile(*args: Any, **kwargs: Any) -> Any:
+        """Add the same name from another device, then ask the server.
+
+        Args:
+            *args: The arguments of the probe.
+            **kwargs: The keyword arguments of the probe.
+
+        Returns:
+            The answer of the probe.
+        """
+        monkeypatch.setattr(mcp_oauth_client, "_connection_refusal", probe)
+        first.append(_add(api, oauth_server, tool_approvals={"add": "approve"})["connection"])
+        return probe(*args, **kwargs)
+
+    monkeypatch.setattr(mcp_oauth_client, "_connection_refusal", add_meanwhile)
+    body: dict[str, Any] = {"name": "tracker", "url": f"{oauth_server.base}/mcp", "must_be_new": True}
+    if way == "key":
+        body["credentials"] = {"token": "key-1"}
+    refused = api.post("/mcp/connections", json=body)
+
+    assert (refused.status_code, refused.json()["code"]) == (409, "mcp_connection.name_reserved")
+    assert api.get("/mcp/connections").json()["connections"] == first
+
+
+def test_a_sign_in_that_must_be_new_reads_the_name_under_the_lock(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Let another device that holds the user's lock add the name first; the sign-in then sees it and refuses."""
+    lock = mcp_oauth_client.lock_user_connections
+    first: list[dict[str, Any]] = []
+
+    def add_first(session: Any, username: str) -> None:
+        """Add the same name from another device, then take the lock.
+
+        Args:
+            session: The transaction.
+            username: The owner.
+        """
+        monkeypatch.setattr(mcp_oauth_client, "lock_user_connections", lock)
+        first.append(_add(api, oauth_server)["connection"])
+        lock(session, username)
+
+    monkeypatch.setattr(mcp_oauth_client, "lock_user_connections", add_first)
+    body = {"name": "tracker", "url": f"{oauth_server.base}/mcp", "must_be_new": True}
+    refused = api.post("/mcp/connections", json=body)
+
+    assert (refused.status_code, refused.json()["code"]) == (409, "mcp_connection.name_reserved")
+    assert api.get("/mcp/connections").json()["connections"] == first
+
+
+@pytest.mark.parametrize("no_auth", [True, False])
+def test_an_add_that_must_be_new_adds_a_free_name(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    no_auth: bool,
+) -> None:
+    """Work as any other add when no connection has the name."""
+    oauth_server.no_auth = no_auth
+    added = _add(api, oauth_server, must_be_new=True)
+    assert (added["authorize_url"] is None) == no_auth

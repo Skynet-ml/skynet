@@ -17,7 +17,7 @@ import logging
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import TracebackType
 from typing import ClassVar, TypeVar
 
@@ -73,10 +73,25 @@ class NetworkPolicy:
     """Describe the egress policy of a running sandbox.
 
     An empty ``allowed_hosts`` with ``disabled=False`` means open egress.
+    ``inject_headers`` has the shape of ``SandboxSpec.inject_headers`` and adds
+    to it. The repr leaves it out, because its values are secrets.
     """
 
     disabled: bool = False
     allowed_hosts: tuple[str, ...] = ()
+    inject_headers: Mapping[str, Mapping[str, Mapping[str, str]]] = field(default_factory=dict, repr=False, hash=False)
+
+
+@dataclass(frozen=True)
+class NetworkUse:
+    """The network transfer of one sandbox, as its provider counts it."""
+
+    transferred: int = 0
+    # False while the sandbox can still send and receive.
+    final: bool = True
+    # What the running sandbox's own counters show, for a provider that counts only after the stop. It can stop a
+    # sandbox at its limit. None means that nobody knows the traffic, which is never the same as 0.
+    measured: int | None = 0
 
 
 class SandboxEnvironment(ABC):
@@ -107,6 +122,13 @@ class SandboxEnvironment(ABC):
         # calls can leave a cache that differs from the provider state.
         self._policy_lock = asyncio.Lock()
 
+    async def prepare(self) -> None:  # noqa: B027 - most providers have nothing to prepare
+        """Do the slow work that needs no sandbox, such as an image copy.
+
+        :meth:`start` does it too, so only a caller that takes funds for the
+        sandbox's time between the two calls this method.
+        """
+
     @abstractmethod
     async def start(self) -> None:
         """Create the sandbox and make it ready for commands."""
@@ -114,6 +136,20 @@ class SandboxEnvironment(ABC):
     @abstractmethod
     async def stop(self) -> None:
         """Stop the sandbox. Do nothing when it is not running."""
+
+    async def halt(self) -> None:  # noqa: B027 - `stop` is enough for a provider with no transfer to pay
+        """End the work of a sandbox that must not run on, before ``stop``; can last as long as the sandbox."""
+
+    def network_use(self) -> NetworkUse:
+        """Return the transfer that the provider reported last.
+
+        Returns:
+            The transfer; 0 for a provider that reports none.
+        """
+        return NetworkUse()
+
+    async def read_network_use(self) -> None:  # noqa: B027 - most providers have nothing to read
+        """Ask the provider for the transfer so far. Never raises an Exception."""
 
     @abstractmethod
     async def exec(
@@ -194,10 +230,11 @@ class SandboxEnvironment(ABC):
             SandboxSpecError: The policy is contradictory, or the provider
                 cannot apply it or cannot change policies after start.
         """
-        if policy.disabled and policy.allowed_hosts:
+        if policy.disabled and (policy.allowed_hosts or policy.inject_headers):
             raise SandboxSpecError("A sandbox with no network cannot allow hosts.")
         # An empty allowlist means open egress, which reaches every injection host.
-        if policy.allowed_hosts and not set(self.spec.inject_headers) <= set(policy.allowed_hosts):
+        header_hosts = {*self.spec.inject_headers, *policy.inject_headers}
+        if policy.allowed_hosts and not header_hosts <= set(policy.allowed_hosts):
             raise SandboxSpecError("The policy must keep every host that receives injected headers.")
         async with self._policy_lock:
             if policy == self._network_policy:
@@ -205,6 +242,8 @@ class SandboxEnvironment(ABC):
             caps = self.capabilities
             if not caps.dynamic_network_policy:
                 raise SandboxSpecError(f"The {caps.name} sandbox cannot change its network policy after start.")
+            if policy.inject_headers and not caps.injects_headers:
+                raise SandboxSpecError(f"The {caps.name} sandbox cannot inject headers.")
             mode = network_mode(disabled=policy.disabled, allowed_hosts=policy.allowed_hosts)
             if mode not in caps.network_modes:
                 raise SandboxSpecError(f"The {caps.name} sandbox does not support the {mode.value} network mode.")

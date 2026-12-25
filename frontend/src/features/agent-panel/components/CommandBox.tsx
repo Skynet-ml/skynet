@@ -51,12 +51,15 @@ export function CommandBox({
   exitCode,
   isError = false,
   commandShown = false,
+  access,
 }: {
   command: string;
   output: string;
   exitCode: number | null;
   isError?: boolean;
   commandShown?: boolean;
+  /** What the command asked for beyond the command sandbox, above its output. */
+  access?: React.ReactNode;
 }) {
   const [expanded, setExpanded] = React.useState(false);
   const copyCommand = (
@@ -100,6 +103,7 @@ export function CommandBox({
           {copyCommand}
         </div>
       )}
+      {access}
       {output && (
         <div className="group/output relative border-t border-border/40" dir="ltr">
           <OutputBox

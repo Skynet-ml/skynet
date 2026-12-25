@@ -16,6 +16,7 @@ from dagger_clients.core import (
     Directory,
     File,
     ReturnType,
+    Service,
     Workspace,
     core,
 )
@@ -24,7 +25,22 @@ from .causes import cause_lines, describe, failure_lines
 
 PYTHON_IMAGE = "ghcr.io/astral-sh/uv:0.13.11-python3.12-trixie-slim"
 NODE_IMAGE = "node:22-bookworm-slim"
-POSTGRES_IMAGE = "postgres:16-alpine"
+# PostgreSQL 16 with the vector extension, as in backend/docker-compose.yml.
+POSTGRES_IMAGE = "pgvector/pgvector:pg16"
+# One database for each test variable. Each PostgreSQL server has all of them.
+POSTGRES_DATABASES = {
+    "APP_BUDGET_TEST_DB_URL": "budget",
+    "APP_DESKTOP_LINK_TEST_DB_URL": "desktop_link",
+    "APP_TEST_DB_URL": "main",
+    "APP_TEST_SHARD_DB_URL": "shard",
+    "SKYNET_SCHEDULE_TEST_DB_URL": "schedule",
+}
+# The same version and checksums as backend/Dockerfile. A module test compares them.
+GITHUB_MCP_VERSION = "2.1.0"
+GITHUB_MCP_SHA256 = {
+    "x86_64": "a442f9db287cea01008bcb55fe6bc0292270301046c3edbd1a8b22d6e4157b2b",
+    "arm64": "34d5a268f65cd1e9b7107fa976f3571ccd575f9df00cec489fec79a039923a22",
+}
 CORE_SHARD_COUNT = 6
 # xdist workers per core shard. All six shards share one engine VM (11 CPUs,
 # 18 GB on the CI Mac). A worker grows to about 1 GB. "auto" started one worker
@@ -32,8 +48,9 @@ CORE_SHARD_COUNT = 6
 # (SKY-1351). Four and two per shard still did. One per shard keeps the six
 # shards parallel with memory to spare.
 CORE_SHARD_WORKERS = 1
-# Checks that run_all runs at the same time: the six core shards, the backend
-# gates and one frontend check. More checks fill the memory of the engine VM.
+# Checks that run_all runs at the same time: the six core shards, the
+# PostgreSQL tests and one more check. More checks fill the memory of the
+# engine VM.
 RUN_ALL_PARALLEL = 8
 
 SOURCE_EXCLUDE = [
@@ -58,6 +75,50 @@ SOURCE_EXCLUDE = [
     "**/id_rsa*",
     "**/*credentials*.json",
 ]
+
+# The tests that only root can run. The core shards run all other core tests.
+ROOT_TESTS = [
+    "core/billing/tests/test_model_gateway_transport.py::test_the_root_cleanup_leaves_a_folder_that_another_user_owns_alone",
+    "core/sandbox/tests/test_provider_ec2.py::test_an_upload_refuses_a_stage_folder_swapped_before_the_cd",
+    "core/worker/tests/test_repo_staging.py::test_the_path_script_refuses_an_environment_d_that_the_box_user_could_change",
+]
+
+
+def _install_github_mcp() -> str:
+    """Return the shell command that installs github-mcp-server, as backend/Dockerfile does."""
+    archive = "/tmp/github-mcp-server.tar.gz"
+    return (
+        "set -e\n"
+        'case "$(dpkg --print-architecture)" in\n'
+        f"amd64) arch=x86_64; sha={GITHUB_MCP_SHA256['x86_64']} ;;\n"
+        f"arm64) arch=arm64; sha={GITHUB_MCP_SHA256['arm64']} ;;\n"
+        "*) echo 'unsupported arch for github-mcp-server' >&2; exit 1 ;;\n"
+        "esac\n"
+        "curl -fsSL --retry 10 --retry-all-errors --retry-delay 2"
+        f' "https://github.com/github/github-mcp-server/releases/download/v{GITHUB_MCP_VERSION}/github-mcp-server_Linux_$arch.tar.gz"'
+        f" -o {archive}\n"
+        f'echo "$sha  {archive}" | sha256sum -c -\n'
+        f"tar --no-same-owner -xzf {archive} -C /usr/local/bin github-mcp-server\n"
+        f"rm {archive}\n"
+        "chmod 0755 /usr/local/bin/github-mcp-server\n"
+    )
+
+
+async def _sync_all(*containers: Container) -> None:
+    """Run containers at the same time, so that one failure does not hide or stop the others.
+
+    Args:
+        containers: The containers to run.
+
+    Raises:
+        RuntimeError: One or more of the containers failed.
+    """
+    results = await asyncio.gather(
+        *(container.sync() for container in containers), return_exceptions=True
+    )
+    errors = [result for result in results if isinstance(result, BaseException)]
+    if errors:
+        raise RuntimeError("\n".join(describe(error) for error in errors))
 
 
 @object_type
@@ -93,7 +154,7 @@ class SkynetCi:
                 [
                     "sh",
                     "-c",
-                    "apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl git git-lfs jq procps",
+                    "apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl git git-lfs jq procps zsh",
                 ]
             )
             # The GitHub runner has curl and /usr/bin/python3. Some core tests
@@ -112,6 +173,10 @@ class SkynetCi:
                 "/usr/local/bin/node",
                 core().container().from_(NODE_IMAGE).file("/usr/local/bin/node"),
             )
+            # The Pi tests run this Pi against a local fake model (SKY-1437).
+            .with_directory("/opt/pi", self._pi())
+            .with_env_variable("PI_BINARY", "/opt/pi/node_modules/.bin/pi")
+            .with_exec(["sh", "-c", _install_github_mcp()])
             .with_mounted_cache("/root/.cache/uv", core().cache_volume("skynet-uv"))
             .with_env_variable("UV_LINK_MODE", "copy")
             .with_env_variable("UV_PYTHON_DOWNLOADS", "never")
@@ -126,10 +191,40 @@ class SkynetCi:
             .with_exec(["uv", "sync", "--extra", "dev", "--frozen"])
         )
 
-    def _frontend(self) -> Container:
-        """Return a Node 22 container with the frontend installed by npm ci."""
-        frontend = self.source.directory("frontend")
+    def _pi(self) -> Directory:
+        """Install the pinned Pi of the Mac app, as desktop/scripts/bundle-resources.mjs does."""
         return (
+            core()
+            .container()
+            .from_(NODE_IMAGE)
+            .with_mounted_cache("/root/.npm", core().cache_volume("skynet-npm"))
+            .with_workdir("/opt/pi")
+            .with_directory("/opt/pi", self.source.directory("desktop/pi"))
+            .with_exec(
+                [
+                    "npm",
+                    "ci",
+                    "--omit=dev",
+                    "--ignore-scripts",
+                    "--no-audit",
+                    "--no-fund",
+                ]
+            )
+            .directory("/opt/pi")
+        )
+
+    def _frontend(self, *, desktop: bool = False) -> Container:
+        """Return a Node 22 container with the frontend installed by npm ci.
+
+        Args:
+            desktop: Also install the desktop app, whose tests use the
+                frontend's jsdom.
+
+        Returns:
+            The container with the source, in the desktop or the frontend folder.
+        """
+        frontend = self.source.directory("frontend")
+        installed = (
             core()
             .container()
             .from_(NODE_IMAGE)
@@ -140,8 +235,28 @@ class SkynetCi:
                 "/src/frontend/package-lock.json", frontend.file("package-lock.json")
             )
             .with_exec(["npm", "ci", "--no-audit", "--no-fund"])
-            .with_directory("/src", self.source)
         )
+        if desktop:
+            package = self.source.directory("desktop")
+            installed = (
+                installed.with_workdir("/src/desktop")
+                # The tests start the real zsh and ps.
+                .with_exec(
+                    [
+                        "sh",
+                        "-c",
+                        "apt-get update -qq && apt-get install -y -qq --no-install-recommends procps zsh"
+                        " && rm -rf /var/lib/apt/lists/*",
+                    ]
+                )
+                .with_file("/src/desktop/package.json", package.file("package.json"))
+                .with_file(
+                    "/src/desktop/package-lock.json", package.file("package-lock.json")
+                )
+                # The tests replace Electron with a fake, so its download is waste.
+                .with_exec(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+            )
+        return installed.with_directory("/src", self.source)
 
     def _core_shard(self, shard: int) -> Container:
         """Run one shard of the credential-free core suite.
@@ -163,6 +278,9 @@ class SkynetCi:
             .with_env_variable("UV_NO_SYNC", "1")
             .with_env_variable("SKYNET_TEST_SHARD", f"{shard}/{CORE_SHARD_COUNT}")
             .with_env_variable("SKYNET_TEST_DISPATCHED_OUT", f"dispatched-{shard}.txt")
+            # A test that skips because a tool is missing fails the shard. Only
+            # the tests of backend_postgres may skip here.
+            .with_env_variable("APP_TEST_STRICT_SKIPS", "core")
             # A failed exec has no output to read and is not cached. ANY accepts
             # exit codes 0-127 and 192-255, so summary reads the failed tests
             # from the same cached exec and _check_core_shard fails the check.
@@ -288,36 +406,11 @@ class SkynetCi:
     @function
     @check
     async def backend_gates(self) -> None:
-        """Run ruff, ty, the terraform script tests, requirements sync, Postgres, .agents, SLO and module tests.
+        """Run ruff, ty, the terraform script tests, requirements sync, .agents, unit, root-only and module tests.
 
         Raises:
             RuntimeError: One or more of the gates failed.
         """
-        postgres = (
-            core()
-            .container()
-            .from_(POSTGRES_IMAGE)
-            .with_env_variable("POSTGRES_USER", "budget_test")
-            .with_env_variable("POSTGRES_PASSWORD", "budget_test")
-            .with_env_variable("POSTGRES_DB", "budget_test")
-            .with_exposed_port(5432)
-            # The database lives for one check, so it needs no crash safety.
-            # The small WAL limit saves up to 1 GB of engine disk.
-            .as_service(
-                args=[
-                    "postgres",
-                    "-c",
-                    "fsync=off",
-                    "-c",
-                    "synchronous_commit=off",
-                    "-c",
-                    "full_page_writes=off",
-                    "-c",
-                    "max_wal_size=128MB",
-                ],
-                use_entrypoint=True,
-            )
-        )
         # requirements.txt is the pip install path's copy of uv.lock. When only
         # one of the two moves, the pip-path image ships a dependency set that
         # CI never tested (starlette and stripe both drifted that way). Compare
@@ -374,78 +467,128 @@ class SkynetCi:
                 ]
             )
         )
-        # The suites use the same server, so they run one after the other.
-        postgres_tests = (
-            backend.with_service_binding("postgres", postgres)
-            .with_env_variable(
-                "SKYNET_BUDGET_TEST_DB_URL",
-                "postgresql+psycopg2://budget_test:budget_test@postgres:5432/budget_test",
-            )
+        other_tests = (
+            backend.with_env_variable("APP_TEST_STRICT_SKIPS", "all")
+            .with_exec(["uv", "run", "pytest", "../.agents", "-q"])
             .with_exec(
                 [
                     "uv",
                     "run",
                     "pytest",
-                    "core/billing/tests/test_budgets_postgres.py",
-                    "core/api/tests/test_run_sync_postgres.py",
-                    "core/storage/tests/test_code_state_postgres.py",
+                    "tests/unit",
+                    "tests/test_worker_main.py",
                     "-q",
+                    "-rs",
                 ]
             )
-            # The core shards set no APP_TEST_DB_URL, so these store tests skip
-            # there (SKY-445). The budget tests above use their own schemas, so
-            # the store tests share the database. grep picks up new store tests.
-            .with_env_variable(
-                "APP_TEST_DB_URL",
-                "postgresql://budget_test:budget_test@postgres:5432/budget_test",
-            )
-            .with_exec(
-                [
-                    "bash",
-                    "-c",
-                    "set -euo pipefail\n"
-                    "files=$(grep -rl --include='test_*.py' APP_TEST_DB_URL core | sort)\n"
-                    'test -n "$files"\n'
-                    "uv run pytest $files -q -rs",
-                ]
-            )
-            # The schedule tests skip in the core shards too. They need a second
-            # database, and "postgres" exists in every PostgreSQL server.
-            .with_env_variable(
-                "SKYNET_SCHEDULE_TEST_DB_URL",
-                "postgresql+psycopg2://budget_test:budget_test@postgres:5432/postgres",
-            )
-            .with_exec(
-                [
-                    "bash",
-                    "-c",
-                    "set -euo pipefail\n"
-                    "files=$(grep -rl --include='test_*.py' SKYNET_SCHEDULE_TEST_DB_URL core | sort)\n"
-                    'test -n "$files"\n'
-                    "uv run pytest $files -q -rs",
-                ]
-            )
-        )
-        other_tests = (
-            backend.with_exec(["uv", "run", "pytest", "../.agents", "-q"])
-            .with_exec(
-                ["uv", "run", "pytest", "tests/unit/test_load_test_slo.py", "-q"]
-            )
+            # The core shards run as a normal user, and these tests give files
+            # to another user, so they skip there.
+            .with_exec(["uv", "run", "pytest", *ROOT_TESTS, "-q", "-rs"])
             # The source has no .dagger folder, so that a module change does not
             # run the core shards again. The module's tests come from the module.
             .with_directory("/skynet-ci", core().current_module().source())
             .with_exec(["uv", "run", "pytest", "/skynet-ci/tests", "-q"])
         )
-        # Wait for all three, so that one failure does not hide or stop the others.
-        results = await asyncio.gather(
-            static.sync(),
-            postgres_tests.sync(),
-            other_tests.sync(),
-            return_exceptions=True,
+        # Wait for both, so that one failure does not hide or stop the other.
+        await _sync_all(static, other_tests)
+
+    def _postgres(self, group: str) -> Service:
+        """Return a PostgreSQL server with the test databases.
+
+        Args:
+            group: The name of the test group. Dagger starts one server for
+                equal definitions, so the name gives each group its own.
+
+        Returns:
+            The server, on port 5432.
+        """
+        databases = "".join(
+            f"CREATE DATABASE {name} ENCODING 'UTF8' TEMPLATE template0;\n"
+            f"\\connect {name}\n"
+            "CREATE EXTENSION vector;\n"
+            for name in POSTGRES_DATABASES.values()
         )
-        errors = [result for result in results if isinstance(result, BaseException)]
-        if errors:
-            raise RuntimeError("\n".join(describe(error) for error in errors))
+        return (
+            core()
+            .container()
+            .from_(POSTGRES_IMAGE)
+            .with_env_variable("SKYNET_TEST_GROUP", group)
+            .with_env_variable("POSTGRES_USER", "test")
+            .with_env_variable("POSTGRES_PASSWORD", "test")
+            .with_new_file("/docker-entrypoint-initdb.d/databases.sql", databases)
+            .with_exposed_port(5432)
+            # The database lives for one check, so it needs no crash safety.
+            # The small WAL limit saves up to 1 GB of engine disk.
+            .as_service(
+                args=[
+                    "postgres",
+                    "-c",
+                    "fsync=off",
+                    "-c",
+                    "synchronous_commit=off",
+                    "-c",
+                    "full_page_writes=off",
+                    "-c",
+                    "max_wal_size=128MB",
+                ],
+                use_entrypoint=True,
+            )
+        )
+
+    def _postgres_tests(self, group: str, files: str) -> Container:
+        """Run core test files with a PostgreSQL server of their own.
+
+        Args:
+            group: The name of the test group.
+            files: A shell command that prints the test files.
+
+        Returns:
+            The container after pytest ran.
+        """
+        tests = (
+            self._backend()
+            .with_service_binding("postgres", self._postgres(group))
+            .with_env_variable("APP_TEST_STRICT_SKIPS", "all")
+            # Some tests create their own database, and only on a local server
+            # or on this throwaway one.
+            .with_env_variable("APP_TEST_DB_DISPOSABLE_HOST", "postgres")
+        )
+        for variable, database in POSTGRES_DATABASES.items():
+            tests = tests.with_env_variable(
+                variable, f"postgresql+psycopg2://test:test@postgres:5432/{database}"
+            )
+        return tests.with_exec(
+            [
+                "bash",
+                "-c",
+                "set -euo pipefail\n"
+                f"files=$({files} | sort)\n"
+                'test -n "$files"\n'
+                "uv run pytest $files -q -rs",
+            ]
+        )
+
+    @function
+    @check
+    async def backend_postgres(self) -> None:
+        """Run each core test file that names a test database, in two groups with one server each.
+
+        The core shards have no database, so these tests skip there. grep picks
+        up new files. backend/required_tests.py fails a database test that this
+        grep does not find.
+
+        Raises:
+            RuntimeError: One or both of the groups failed.
+        """
+        find = "grep -rl --include='test_*.py'"
+        schedule = f"{find} SKYNET_SCHEDULE_TEST_DB_URL core"
+        await _sync_all(
+            # The schedule tests take about as long as all others.
+            self._postgres_tests("schedule", schedule),
+            self._postgres_tests(
+                "other", f"{find} TEST_DB_URL core | grep -vxFf <({schedule})"
+            ),
+        )
 
     def _collected(self) -> Container:
         """Collect the full core suite without a shard filter."""
@@ -531,9 +674,12 @@ class SkynetCi:
             self.backend_core_3,
             self.backend_core_4,
             self.backend_core_5,
-            self.backend_gates,
+            self.backend_postgres,
             self.frontend_build,
+            self.backend_gates,
+            self.desktop_unit,
             self.frontend_typecheck,
+            self.usercontent_browser,
             self.backend_shard_coverage,
             self.locale_drift,
             self.backend_run_once,
@@ -608,8 +754,70 @@ class SkynetCi:
     @function
     @check
     async def frontend_unit(self) -> None:
-        """Run the frontend unit tests."""
+        """Run the frontend unit tests. ``usercontent_browser`` runs the three that skip here."""
         await self._frontend().with_exec(["npm", "run", "test:unit"]).sync()
+
+    @function
+    @check
+    async def desktop_unit(self) -> None:
+        """Run the TypeScript check and the unit tests of the Mac app.
+
+        They need no Mac: only the app build and its signature do. The tests of
+        macOS commands skip here.
+        """
+        await (
+            self._frontend(desktop=True)
+            # vitest writes its cache in node_modules.
+            .with_exec(["chown", "node", "node_modules"])
+            # One test skips as root, because a file mode does not bind root.
+            .with_user("node")
+            .with_env_variable("HOME", "/home/node")
+            .with_exec(["npm", "run", "typecheck"])
+            .with_exec(["npm", "test"])
+            .sync()
+        )
+
+    @function
+    @check
+    async def usercontent_browser(self) -> None:
+        """Attack the user content host page in a real Chromium. The page needs no npm packages."""
+        await (
+            core()
+            .container()
+            .from_(NODE_IMAGE)
+            .with_exec(
+                [
+                    "sh",
+                    "-c",
+                    "apt-get update -qq && apt-get install -y -qq --no-install-recommends chromium"
+                    " && rm -rf /var/lib/apt/lists/*",
+                ]
+            )
+            # Chromium has no sandbox of its own in a container.
+            .with_new_file(
+                "/usr/local/bin/chromium-ci",
+                '#!/bin/sh\nexec /usr/bin/chromium --no-sandbox --disable-dev-shm-usage "$@"\n',
+                permissions=0o755,
+            )
+            .with_env_variable("CHROME_BIN", "/usr/local/bin/chromium-ci")
+            .with_directory("/src/usercontent", self.source.directory("usercontent"))
+            .with_workdir("/src/usercontent")
+            .with_user("node")
+            .with_env_variable("HOME", "/home/node")
+            # A test that skips proves nothing here, so it fails the check.
+            .with_exec(
+                [
+                    "bash",
+                    "-c",
+                    "set -o pipefail\n"
+                    "node --test --test-reporter=tap webrtc.browser.test.mjs | tee /tmp/tap\n"
+                    "code=$?\n"
+                    "grep -qx '# skipped 0' /tmp/tap || { echo 'A browser test skipped: is CHROME_BIN set?' >&2; exit 1; }\n"
+                    'exit "$code"',
+                ]
+            )
+            .sync()
+        )
 
     @function
     @check

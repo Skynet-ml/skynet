@@ -13,20 +13,21 @@ import sys
 import tarfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from functools import partial, partialmethod
 from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session
 
 from core.api.tests.turn_ends import quiet_background
-from core.billing.pricing import cents_for_usage
 from core.billing.vercel_usage import sandbox_hold_cents
 from core.sandbox.environment import ExecResult
+from core.sandbox.errors import KillUnconfirmedError
 from core.service_gateway.agents import attachment_sandbox as module
-from core.service_gateway.agents import repo_browser
+from core.service_gateway.agents import local_command_runner, repo_browser
 from core.service_gateway.agents.attachment_sandbox import (
     EXEC_COMMAND_TOOL,
     WRITE_STDIN_TOOL,
@@ -37,11 +38,23 @@ from core.service_gateway.agents.attachment_sandbox import (
     command_tools,
     rewrite_paths,
 )
+from core.service_gateway.agents.chat_box_hold import BoxHold
+from core.service_gateway.agents.chat_workspace import IDLE_CLOSE_SECONDS, DurableCopy
 from core.service_gateway.agents.generalist import (
     ApprovalRegistry,
     _needs_approval,
     _wrap_tool_with_approval,
     chat_rule_allowed,
+)
+from core.service_gateway.agents.local_command_runner import LOST_APP_CLOSED, STOPPED_BY_USER
+from core.service_gateway.tests.chat_repo_rig import RepoChat
+from core.service_gateway.tests.chat_shell_box import (
+    ShellBox,
+    chat_database,
+    fund,
+    no_thread,
+    open_holds,
+    wallet_charges,
 )
 from core.storage.models import Base, ChatMediaModel
 
@@ -64,6 +77,9 @@ class FakeBox:
         self.archives: list[bytes] = []
         self.gate: asyncio.Event | None = None
         self.dead = False
+
+    async def prepare(self) -> None:
+        """Do nothing, because this box has no image to copy."""
 
     async def start(self) -> None:
         """Mark the box as started."""
@@ -140,13 +156,16 @@ class Clock:
         return self.now
 
 
-def make_runner(files: list[ChatFile], boxes: list[FakeBox], clock: Clock) -> SandboxCommandRunner:
+def make_runner(
+    files: list[ChatFile], boxes: list[FakeBox], clock: Clock, engine: Engine | None = None
+) -> SandboxCommandRunner:
     """Build a runner on fake boxes and a fixed file list.
 
     Args:
         files: The chat's files.
         boxes: Takes each box the runner opens.
         clock: The test clock.
+        engine: The database with the owner's wallet; None for a box that nobody pays for.
 
     Returns:
         The runner.
@@ -176,7 +195,24 @@ def make_runner(files: list[ChatFile], boxes: list[FakeBox], clock: Clock) -> Sa
         boxes.append(box)
         return box
 
-    return SandboxCommandRunner("chat-1", load, environment_factory=factory, clock=clock)
+    hold = None if engine is None else partial(BoxHold, engine, "alice", 2)
+    return SandboxCommandRunner("chat-1", load, environment_factory=factory, clock=clock, hold=hold)
+
+
+@pytest.fixture
+def wallet(tmp_path: Path) -> Iterator[Engine]:
+    """Give a database where ``alice`` has a wallet with credit.
+
+    Args:
+        tmp_path: The test's folder.
+
+    Yields:
+        The engine.
+    """
+    engine = chat_database(tmp_path)
+    fund(engine, 100_000)
+    yield engine
+    engine.dispose()
 
 
 def test_attachment_path_and_rewrite() -> None:
@@ -196,14 +232,14 @@ def test_box_opens_on_first_command_and_copies_files() -> None:
     boxes: list[FakeBox] = []
     runner = make_runner(files, boxes, Clock())
     assert boxes == []
-    result = runner.exec_command("cat attachments/m1/a.csv")
+    result = runner.exec_command("cat attachments/m1/a.csv", variables=True)
     assert len(boxes) == 1
     assert boxes[0].started
     assert boxes[0].written == {"attachments/m1/a.csv": b"x,y\n1,2\n"}
     assert "Process exited with code 0" in result
     assert "ran: cat attachments/m1/a.csv" in result
     files.append(ChatFile("m2", "b.txt", b"hi"))
-    runner.exec_command("ls")
+    runner.exec_command("ls", variables=True)
     assert len(boxes) == 1
     assert set(boxes[0].written) == {"attachments/m1/a.csv", "attachments/m2/b.txt"}
     copies = [c for c in boxes[0].commands if "base64 -d" in c]
@@ -217,12 +253,12 @@ def test_file_that_left_the_chat_leaves_the_box() -> None:
     files = [ChatFile("m1", "a.txt", b"a"), ChatFile("m2", "b.txt", b"b")]
     boxes: list[FakeBox] = []
     runner = make_runner(files, boxes, Clock())
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     del files[0]
-    runner.exec_command("ls")
+    runner.exec_command("ls", variables=True)
     assert set(boxes[0].written) == {"attachments/m2/b.txt"}
     assert "rm -rf attachments/m1" in boxes[0].commands
-    runner.exec_command("ls")
+    runner.exec_command("ls", variables=True)
     assert boxes[0].commands.count("rm -rf attachments/m1") == 1
     runner.close()
 
@@ -234,10 +270,10 @@ def test_file_that_left_the_chat_leaves_the_mac_workspace(tmp_path: Path) -> Non
     runner = module._LocalFilesRunner(
         workspace, lambda skip: ({f.id for f in files}, [f for f in files if f.id not in skip])
     )
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert (workspace / "attachments" / "m1" / "a.txt").exists()
     del files[0]
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert not (workspace / "attachments" / "m1").exists()
     assert (workspace / "attachments" / "m2" / "b.txt").read_bytes() == b"b"
     runner.close()
@@ -249,7 +285,7 @@ def test_large_file_goes_in_parts(monkeypatch: pytest.MonkeyPatch) -> None:
     data = bytes(range(256)) * 4
     boxes: list[FakeBox] = []
     runner = make_runner([ChatFile("m1", "blob.bin", data)], boxes, Clock())
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert len([k for k in boxes[0].files if k.startswith(".skynet-upload/m1.")]) > 1
     assert boxes[0].written["attachments/m1/blob.bin"] == data
     runner.close()
@@ -263,14 +299,14 @@ def test_workdir_runs_in_folder_and_must_stay_inside(tmp_path: Path) -> None:
     """
     boxes: list[FakeBox] = []
     runner = make_runner([], boxes, Clock())
-    assert "must stay inside" in runner.exec_command("ls", workdir="../x")
-    assert "must stay inside" in runner.exec_command("ls", workdir="/etc")
+    assert "must stay inside" in runner.exec_command("ls", workdir="../x", variables=True)
+    assert "must stay inside" in runner.exec_command("ls", workdir="/etc", variables=True)
     assert boxes == []
-    runner.exec_command("ls", workdir="attachments/m 1")
+    runner.exec_command("ls", workdir="attachments/m 1", variables=True)
     assert boxes[0].commands[-1] == "cd -- 'attachments/m 1' && {\nls\n}"
-    runner.exec_command("ls", workdir="..data")
+    runner.exec_command("ls", workdir="..data", variables=True)
     assert boxes[0].commands[-1] == "cd -- ..data && {\nls\n}"
-    runner.exec_command("echo one; echo two || echo three", workdir="missing")
+    runner.exec_command("echo one; echo two || echo three", workdir="missing", variables=True)
     shell = subprocess.run(
         ["sh", "-c", boxes[0].commands[-1]], cwd=tmp_path, capture_output=True, text=True, check=False
     )
@@ -283,10 +319,10 @@ def test_running_command_gives_session_and_more_output() -> None:
     """Check that a slow command returns a session and that empty chars read on."""
     boxes: list[FakeBox] = []
     runner = make_runner([], boxes, Clock())
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     gate = asyncio.Event()
     boxes[0].gate = gate
-    first = runner.exec_command("sleep 5", yield_time_ms=50)
+    first = runner.exec_command("sleep 5", yield_time_ms=50, variables=True)
     assert "Process running with session ID" in first
     session_id = int(first.split("session ID ")[1].split()[0])
     refused = runner.write_stdin(session_id, chars="y\n")
@@ -320,39 +356,38 @@ def _cents(seconds: float) -> int:
     return math.ceil(sandbox_hold_cents(lifetime_ms=int(seconds * 1000), vcpus=2))
 
 
-def test_charge_counts_live_time_once_per_box() -> None:
+def test_charge_counts_live_time_once_per_box(wallet: Engine) -> None:
     """Check that each charge takes only the new cents and the creation cost once."""
     clock = Clock()
     boxes: list[FakeBox] = []
-    runner = make_runner([], boxes, clock)
+    runner = make_runner([], boxes, clock, wallet)
     assert runner.take_charge_cents() == 0
-    runner.exec_command("true")
-    clock.now = 600
+    runner.exec_command("true", variables=True)
+    clock.now = 100
     first = runner.take_charge_cents()
-    assert first == _cents(600)
-    clock.now = 1800
+    assert first == _cents(100)
+    clock.now = 280
     second = runner.take_charge_cents()
-    assert second == _cents(1800) - _cents(600)
+    assert second == _cents(280) - _cents(100)
     assert runner.take_charge_cents() == 0
-    runner.owe_back(5)
-    assert runner.take_charge_cents() == 5
     runner.close()
 
 
-def test_box_reopens_near_its_end_and_keeps_old_cents() -> None:
+def test_box_reopens_near_its_end_and_keeps_old_cents(wallet: Engine) -> None:
     """Check that a box near its lifetime end closes and the next command opens a new one."""
     clock = Clock()
     boxes: list[FakeBox] = []
     files = [ChatFile("m1", "a.txt", b"a")]
-    runner = make_runner(files, boxes, clock)
+    runner = make_runner(files, boxes, clock, wallet)
     lifetime = module.sandbox_lifetime_seconds()
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     clock.now = lifetime - 60
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert len(boxes) == 2
     assert boxes[0].stopped
     assert boxes[1].written == {"attachments/m1/a.txt": b"a"}
     clock.now = lifetime
+    # No timer ran in this test, so the end of the first box takes the time after its first interval too.
     assert runner.take_charge_cents() == _cents(lifetime - 60) + _cents(60)
     runner.close()
 
@@ -363,9 +398,9 @@ def test_box_opens_again_before_a_command_could_outlive_it() -> None:
     boxes: list[FakeBox] = []
     runner = make_runner([], boxes, clock)
     lifetime = module.sandbox_lifetime_seconds()
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     clock.now = lifetime - module.COMMAND_TIMEOUT_SECONDS + 1
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert len(boxes) == 2
     runner.close()
 
@@ -374,9 +409,9 @@ def test_closed_runner_opens_no_new_box() -> None:
     """Check that a turn still running after its chat is deleted cannot open a box nobody stops."""
     boxes: list[FakeBox] = []
     runner = make_runner([ChatFile("m1", "a.txt", b"a")], boxes, Clock())
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     runner.close()
-    result = runner.exec_command("true")
+    result = runner.exec_command("true", variables=True)
     assert result.startswith("Error: this chat was deleted")
     assert len(boxes) == 1
     assert boxes[0].stopped
@@ -387,7 +422,7 @@ def test_closed_mac_runner_writes_no_files_again(tmp_path: Path) -> None:
     workspace = tmp_path / "ws"
     runner = module._LocalFilesRunner(workspace, lambda skip: ({"m1"}, [ChatFile("m1", "a.txt", b"a")]))
     runner.close()
-    assert runner.exec_command("true").startswith("Error: this chat was deleted")
+    assert runner.exec_command("true", variables=True).startswith("Error: this chat was deleted")
     assert not (workspace / "attachments").exists()
 
 
@@ -417,22 +452,22 @@ def test_file_loader_reads_one_file_at_a_time(tmp_path: Path) -> None:
     engine.dispose()
 
 
-def test_dead_box_reopens_and_keeps_its_cents() -> None:
+def test_dead_box_reopens_and_keeps_its_cents(wallet: Engine) -> None:
     """Check that a box that stopped early is dropped, and the next command opens a new one."""
     clock = Clock()
     boxes: list[FakeBox] = []
     files = [ChatFile("m1", "a.txt", b"a")]
-    runner = make_runner(files, boxes, clock)
-    runner.exec_command("true")
+    runner = make_runner(files, boxes, clock, wallet)
+    runner.exec_command("true", variables=True)
     clock.now = 300
     boxes[0].dead = True
-    assert "The command failed in the workspace" in runner.exec_command("true")
+    assert "The command failed in the workspace" in runner.exec_command("true", variables=True)
     deadline = time.monotonic() + 5
     while not boxes[0].stopped and time.monotonic() < deadline:
         time.sleep(0.01)
     assert boxes[0].stopped
     clock.now = 900
-    assert "ran: true" in runner.exec_command("true")
+    assert "ran: true" in runner.exec_command("true", variables=True)
     assert len(boxes) == 2
     assert boxes[1].written == {"attachments/m1/a.txt": b"a"}
     clock.now = 1000
@@ -501,7 +536,7 @@ def test_a_turn_after_a_mac_chat_delete_leaves_no_workspace(monkeypatch: pytest.
     assert (module.local_workspace("chat-1") / "attachments" / "m1" / "a.txt").exists()
     _stop_and_wait("chat-1")
     module.write_local_chat_files(None, "alice@example.com", "chat-1")
-    result = module.chat_runner(None, "alice@example.com", "chat-1").exec_command("true")
+    result = module.chat_runner(None, "alice@example.com", "chat-1").exec_command("true", variables=True)
     assert "this chat was deleted" in result
     assert not module.local_workspace("chat-1").exists()
     assert module._RUNNERS == {}
@@ -512,24 +547,26 @@ def test_a_turn_after_a_web_chat_delete_opens_no_box(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(module.settings, "local_mode", False)
     monkeypatch.setattr(module, "_RUNNERS", {})
     boxes: list[FakeBox] = []
-    monkeypatch.setattr(module, "SandboxCommandRunner", lambda *_args: make_runner([], boxes, Clock()))
-    module.chat_runner(None, "alice@example.com", "chat-1").exec_command("true")
+    monkeypatch.setattr(module, "SandboxCommandRunner", lambda *_args, **_kwargs: make_runner([], boxes, Clock()))
+    module.chat_runner(None, "alice@example.com", "chat-1").exec_command("true", variables=True)
     assert len(boxes) == 1
     _stop_and_wait("chat-1")
-    result = module.chat_runner(None, "alice@example.com", "chat-1").exec_command("true")
+    result = module.chat_runner(None, "alice@example.com", "chat-1").exec_command("true", variables=True)
     assert "this chat was deleted" in result
     assert len(boxes) == 1
     assert module._RUNNERS == {}
 
 
-def test_web_runner_unused_for_a_lifetime_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Check that a web chat's runner leaves memory and stops its box after a whole idle lifetime."""
+@pytest.mark.parametrize("refused", ["", "chat-sandbox-sweep"])
+def test_web_runner_unused_for_a_lifetime_is_closed(monkeypatch: pytest.MonkeyPatch, refused: str) -> None:
+    """Check that a web chat's runner leaves memory and stops its box after a lifetime, also when no thread starts."""
+    no_thread(monkeypatch, refused)
     monkeypatch.setattr(module.settings, "local_mode", False)
     monkeypatch.setattr(module, "_RUNNERS", {})
     monkeypatch.setattr(module, "_RUNNERS_USED", {})
     boxes: list[FakeBox] = []
     old = make_runner([], boxes, Clock())
-    old.exec_command("true")
+    old.exec_command("true", variables=True)
     module._RUNNERS["old"] = old
     module._RUNNERS_USED["old"] = time.monotonic() - module.sandbox_lifetime_seconds() - 1
     module._RUNNERS["recent"] = recent = make_runner([], [], Clock())
@@ -568,7 +605,7 @@ def test_a_transfer_stop_keeps_the_new_owners_runner(monkeypatch: pytest.MonkeyP
     assert module._RUNNER_OWNERS["chat-1"] == "bob"
     boxes: list[FakeBox] = []
     old = make_runner([], boxes, Clock())
-    old.exec_command("true")
+    old.exec_command("true", variables=True)
     module._RUNNERS["chat-1"] = old
     module._RUNNER_OWNERS["chat-1"] = "alice"
     stopping = module.stop_chat_runner("chat-1", "alice")
@@ -582,90 +619,30 @@ def test_stop_chat_runner_closes_the_box(monkeypatch: pytest.MonkeyPatch) -> Non
     """Check that stopping a chat's runner stops its box and forgets it."""
     boxes: list[FakeBox] = []
     runner = make_runner([], boxes, Clock())
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     monkeypatch.setitem(module._RUNNERS, "chat-1", runner)
     _stop_and_wait("chat-1")
     assert "chat-1" not in module._RUNNERS
     assert boxes[0].stopped
 
 
-def test_a_chat_deleted_mid_turn_still_charges_the_turn(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Check that a box closed by a chat delete keeps its live time for the turn's charge."""
+def test_a_chat_deleted_mid_turn_still_charges_the_turn(monkeypatch: pytest.MonkeyPatch, wallet: Engine) -> None:
+    """Check that a box closed by a chat delete keeps its live time for the turn's cost."""
     clock = Clock()
-    runner = make_runner([], [], clock)
-    runner.exec_command("true")
-    clock.now = 600
+    runner = make_runner([], [], clock, wallet)
+    runner.exec_command("true", variables=True)
+    clock.now = 200
     monkeypatch.setitem(module._RUNNERS, "chat-1", runner)
     _stop_and_wait("chat-1")
     clock.now = 900
-    assert runner.take_charge_cents() == _cents(600)
-    assert runner.take_charge_cents() == 0
+    assert module.charge_chat_sandbox(runner) == _cents(200)
+    assert module.charge_chat_sandbox(runner) == 0
+    assert sum(wallet_charges(wallet)) == _cents(200)
 
 
-def test_charge_debits_exact_cents(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Check that the debit asks for the owed cents and gives them back on failure."""
-    clock = Clock()
-    runner = make_runner([], [], clock)
-    runner.exec_command("true")
-    clock.now = 600
-    calls: list[dict[str, Any]] = []
-
-    class Billing:
-        """Record a debit and price it with the billing code that ``debit_run`` uses."""
-
-        def __init__(self, engine: Any) -> None:
-            """Keep nothing.
-
-            Args:
-                engine: Not used.
-            """
-
-        def debit_run(self, username: str, usages: list[Any], **kwargs: Any) -> int:
-            """Record the debit.
-
-            Args:
-                username: The owner.
-                usages: The usages.
-                **kwargs: The debit options.
-
-            Returns:
-                The charged cents.
-            """
-            calls.append({"username": username, **kwargs})
-            return cents_for_usage(usages)
-
-    monkeypatch.setattr(module, "StripeBillingService", Billing)
-    charged = module.charge_chat_sandbox(object(), "ann", runner, settlement_key="k1")
-    assert charged == _cents(600)
-    for owed in (1, 2, 7, 99, 1000, 123457):
-        monkeypatch.setattr(runner, "take_charge_cents", lambda owed=owed: owed)
-        assert module.charge_chat_sandbox(object(), "ann", runner, settlement_key="k") == owed
-    monkeypatch.undo()
-    monkeypatch.setattr(module, "StripeBillingService", Billing)
-    assert calls[0]["settlement_key"] == "k1"
-    assert calls[0]["token_source"] == "managed"
-
-    class Broken(Billing):
-        """Fail every debit."""
-
-        def debit_run(self, username: str, usages: list[Any], **kwargs: Any) -> int:
-            """Fail.
-
-            Args:
-                username: The owner.
-                usages: The usages.
-                **kwargs: The debit options.
-
-            Raises:
-                RuntimeError: Always.
-            """
-            raise RuntimeError("down")
-
-    clock.now = 1200
-    monkeypatch.setattr(module, "StripeBillingService", Broken)
-    assert module.charge_chat_sandbox(object(), "ann", runner, settlement_key="k2") == 0
-    assert runner.take_charge_cents() == _cents(1200) - _cents(600)
-    runner.close()
+def test_a_runner_without_a_box_costs_nothing(tmp_path: Path) -> None:
+    """Check that the Mac app's runner, which has no cloud sandbox, has no charge."""
+    assert module.charge_chat_sandbox(module._LocalFilesRunner(tmp_path, lambda skip: (set(), []))) == 0
 
 
 def test_commands_ask_only_in_ask_mode() -> None:
@@ -702,9 +679,9 @@ def test_failed_start_stops_the_box() -> None:
         return box
 
     runner._factory = factory
-    assert runner.exec_command("true").startswith("Error: the file workspace did not open")
+    assert runner.exec_command("true", variables=True).startswith("Error: the file workspace did not open")
     assert boxes[0].stopped
-    assert "ran: true" in runner.exec_command("true")
+    assert "ran: true" in runner.exec_command("true", variables=True)
     assert len(boxes) == 2
     runner.close()
 
@@ -726,7 +703,7 @@ def test_close_before_the_command_is_sent_sends_nothing(monkeypatch: pytest.Monk
         return session
 
     monkeypatch.setattr(runner, "open", open_then_close)
-    result = runner.exec_command("echo hi")
+    result = runner.exec_command("echo hi", variables=True)
     assert "the file workspace closed before the command started" in result
     assert "echo hi" not in boxes[0].commands
     assert boxes[0].stopped
@@ -740,12 +717,12 @@ def test_mac_removal_never_leaves_the_workspace(tmp_path: Path) -> None:
     runner = module._LocalFilesRunner(
         workspace, lambda skip: ({f.id for f in files}, [f for f in files if f.id not in skip])
     )
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     (outside / "m1").mkdir(parents=True)
     shutil.rmtree(workspace / "attachments")
     (workspace / "attachments").symlink_to(outside)
     files.clear()
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert (outside / "m1").is_dir()
     runner.close()
 
@@ -775,21 +752,22 @@ def test_mac_close_during_the_file_copy_ends_the_new_command(tmp_path: Path) -> 
     started: list[Any] = []
     start = runner.start
 
-    def record(cmd: str, workdir: str | None = None) -> Any:
+    def record(cmd: str, workdir: str | None = None, wrap: Any = None) -> Any:
         """Start the command and keep its session.
 
         Args:
             cmd: The shell command.
             workdir: The directory to run in.
+            wrap: The change to the command line, if any.
 
         Returns:
             The session.
         """
-        started.append(start(cmd, workdir))
+        started.append(start(cmd, workdir, wrap))
         return started[-1]
 
     runner.start = record  # type: ignore[method-assign]
-    runner.exec_command("sleep 30", yield_time_ms=250)
+    runner.exec_command("sleep 30", yield_time_ms=250, variables=True)
     closer[0].join(timeout=10)
     assert not closer[0].is_alive()
     assert started[0].process.wait(timeout=5) != 0
@@ -819,10 +797,10 @@ def test_a_file_that_cannot_be_copied_leaves_the_others_working() -> None:
         put(env, file)
 
     runner._put = put_or_fail  # type: ignore[method-assign]
-    assert "ran: ls" in runner.exec_command("ls")
+    assert "ran: ls" in runner.exec_command("ls", variables=True)
     assert set(boxes[0].written) == {"attachments/m2/b.txt"}
     assert "rm -rf .skynet-upload/bad.* attachments/bad" in boxes[0].commands
-    runner.exec_command("ls")
+    runner.exec_command("ls", variables=True)
     assert tried == ["bad", "m2"]
     runner.close()
 
@@ -832,7 +810,7 @@ def test_a_failed_removal_closes_the_box() -> None:
     files = [ChatFile("m1", "a.txt", b"a"), ChatFile("m2", "b.txt", b"b")]
     boxes: list[FakeBox] = []
     runner = make_runner(files, boxes, Clock())
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     exec_ = boxes[0].exec
 
     async def fail_rm(command: str, **kwargs: Any) -> ExecResult:
@@ -851,9 +829,9 @@ def test_a_failed_removal_closes_the_box() -> None:
 
     boxes[0].exec = fail_rm  # type: ignore[method-assign]
     del files[0]
-    assert "did not open" in runner.exec_command("ls")
+    assert "did not open" in runner.exec_command("ls", variables=True)
     assert boxes[0].stopped
-    assert "ran: ls" in runner.exec_command("ls")
+    assert "ran: ls" in runner.exec_command("ls", variables=True)
     assert set(boxes[1].written) == {"attachments/m2/b.txt"}
     runner.close()
 
@@ -869,7 +847,7 @@ def test_mac_restart_writes_a_file_whose_folder_is_empty(tmp_path: Path) -> None
     runner = module._LocalFilesRunner(
         workspace, lambda skip: ({f.id for f in files}, [f for f in files if f.id not in skip])
     )
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert (workspace / "attachments" / "m1" / "a.txt").read_bytes() == b"a"
     assert (workspace / "attachments" / "m2" / "b.txt").read_bytes() == b"b"
     runner.close()
@@ -880,14 +858,14 @@ def test_a_running_command_keeps_its_box_until_near_its_end() -> None:
     clock = Clock()
     boxes: list[FakeBox] = []
     runner = make_runner([], boxes, clock)
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     boxes[0].gate = asyncio.Event()
-    runner.exec_command("sleep 600", yield_time_ms=0)
+    runner.exec_command("sleep 600", yield_time_ms=0, variables=True)
     clock.now = runner._reopen_after
-    runner.exec_command("ls", yield_time_ms=0)
+    runner.exec_command("ls", yield_time_ms=0, variables=True)
     assert len(boxes) == 1
     clock.now = runner._reopen_by
-    runner.exec_command("ls", yield_time_ms=0)
+    runner.exec_command("ls", yield_time_ms=0, variables=True)
     assert len(boxes) == 2
     assert boxes[0].stopped
     runner.close()
@@ -909,10 +887,10 @@ def test_mac_restart_still_removes_files_that_left_the_chat(tmp_path: Path) -> N
         """
         return {f.id for f in files}, [f for f in files if f.id not in skip]
 
-    module._LocalFilesRunner(workspace, load).exec_command("true")
+    module._LocalFilesRunner(workspace, load).exec_command("true", variables=True)
     assert (workspace / "attachments" / "m1" / "a.txt").exists()
     files.clear()
-    module._LocalFilesRunner(workspace, load).exec_command("true")
+    module._LocalFilesRunner(workspace, load).exec_command("true", variables=True)
     assert not (workspace / "attachments" / "m1").exists()
 
 
@@ -929,6 +907,8 @@ class _EchoRunner:
         workdir: str | None = None,
         yield_time_ms: int | None = None,
         max_output_tokens: int | None = None,
+        *,
+        variables: bool = True,
     ) -> str:
         """Record the thread and echo the command.
 
@@ -937,6 +917,7 @@ class _EchoRunner:
             workdir: Not used.
             yield_time_ms: Not used.
             max_output_tokens: Not used.
+            variables: Not used.
 
         Returns:
             A text that names the command.
@@ -985,7 +966,7 @@ def test_command_tools_run_through_the_approval_wrapper() -> None:
                 emit=events.append,
                 outer_loop=asyncio.get_running_loop(),
             )
-            for tool in command_tools(runner)  # type: ignore[arg-type]
+            for tool in command_tools(runner, variables=True)  # type: ignore[arg-type]
         ]
         results = [
             await asyncio.to_thread(tools[0].func, cmd="echo hi"),
@@ -1039,7 +1020,7 @@ def test_web_command_output_streams_between_tool_start_and_tool_end() -> None:
                 emit=lambda event: events.append((time.monotonic(), event)),
                 outer_loop=asyncio.get_running_loop(),
             )
-            for tool in command_tools(runner)
+            for tool in command_tools(runner, variables=True)
         ]
         result = await asyncio.to_thread(tool.func, cmd="slow", yield_time_ms=5000)
         return result, events, time.monotonic()
@@ -1128,24 +1109,25 @@ def test_the_first_command_finds_the_checkout_and_the_token_never_enters_the_box
     specs: list[Any] = []
     boxes: list[FakeBox] = []
 
-    def create_environment(_kind: str, spec: Any) -> FakeBox:
+    def create_environment(_kind: str, spec: Any, **options: Any) -> FakeBox:
         """Record the box's spec and open a fake box.
 
         Args:
             _kind: The provider.
             spec: The box's spec, with its env.
+            options: The provider options.
 
         Returns:
             The box.
         """
-        specs.append(spec)
+        specs.append((spec, options))
         boxes.append(FakeBox())
         return boxes[-1]
 
     monkeypatch.setattr(module, "create_environment", create_environment)
     runner = SandboxCommandRunner("chat-1", lambda skip: (set(), []))
     _set_repo(runner, "main")
-    result = runner.exec_command("cat repo/README.md")
+    result = runner.exec_command("cat repo/README.md", variables=True)
     assert "ran: cat repo/README.md" in result
     assert boxes[0].written == {"repo/README.md": b"hello"}
     assert boxes[0].commands.index(next(c for c in boxes[0].commands if "tar -xzf" in c)) == 0
@@ -1167,18 +1149,18 @@ def test_an_oversize_repository_gives_a_clear_error_and_no_partial_copy(
     boxes: list[FakeBox] = []
     runner = make_runner([], boxes, Clock())
     _set_repo(runner, "main")
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert boxes[0].written == {"repo/README.md": b"hello"}
     github["refs"]["big"] = {"a.bin": b"a" * 600, "b.bin": b"b" * 600}
     monkeypatch.setattr(repo_browser, "REPO_CHECKOUT_BYTES", 1000)
     _set_repo(runner, "big")
-    result = runner.exec_command("ls repo")
+    result = runner.exec_command("ls repo", variables=True)
     assert result.startswith("Note: the repository checkout is not in the workspace at repo/:")
     assert "too large for the chat workspace" in result
     assert boxes[0].written == {}
     assert len(boxes[0].archives) == 1
     assert not [k for k in boxes[0].files if k.startswith(".skynet-upload/repo.")]
-    assert "Note:" not in runner.exec_command("ls repo")
+    assert "Note:" not in runner.exec_command("ls repo", variables=True)
     assert len(github["calls"]) == 2
     runner.close()
 
@@ -1198,7 +1180,7 @@ def test_a_failed_download_shows_no_detail_from_github(monkeypatch: pytest.Monke
     boxes: list[FakeBox] = []
     runner = make_runner([], boxes, Clock())
     _set_repo(runner, "gone")
-    result = runner.exec_command("ls")
+    result = runner.exec_command("ls", variables=True)
     assert "GitHub did not send acme/shop at gone." in result
     assert "ran: ls" in result
     assert not any(k.startswith("repo/") for k in boxes[0].written)
@@ -1211,12 +1193,12 @@ def test_a_reopened_box_gets_the_checkout_again(github: dict[str, Any]) -> None:
     boxes: list[FakeBox] = []
     runner = make_runner([], boxes, clock)
     _set_repo(runner, "main")
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     _set_repo(runner, "main")
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert len(github["calls"]) == 1
     clock.now = runner._reopen_after + 1
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert len(boxes) == 2
     assert boxes[1].written == {"repo/README.md": b"hello"}
     assert len(github["calls"]) == 2
@@ -1229,9 +1211,9 @@ def test_a_new_ref_replaces_the_checkout(github: dict[str, Any]) -> None:
     boxes: list[FakeBox] = []
     runner = make_runner([ChatFile("m1", "a.txt", b"a")], boxes, Clock())
     _set_repo(runner, "main")
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     _set_repo(runner, "dev")
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert boxes[0].written == {"attachments/m1/a.txt": b"a", "repo/src/app.py": b"print(1)"}
     assert github["calls"][-1][0].endswith("/tarball/dev")
     runner.close()
@@ -1245,14 +1227,14 @@ def test_the_mac_workspace_gets_the_checkout_at_repo(tmp_path: Path, github: dic
     (outside / "keep.txt").write_text("keep")
     runner = module._LocalFilesRunner(workspace, lambda skip: (set(), []))
     _set_repo(runner, "main")
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert (workspace / "repo" / "README.md").read_bytes() == b"hello"
     shutil.rmtree(workspace / "repo")
     # A command can put a link at repo/; the next checkout replaces the link, not the folder it names.
     (workspace / "repo").symlink_to(outside)
     github["refs"]["dev"] = {"src/app.py": b"print(1)"}
     _set_repo(runner, "dev")
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert not (workspace / "repo").is_symlink()
     assert sorted(p.name for p in (workspace / "repo").rglob("*")) == ["app.py", "src"]
     assert (outside / "keep.txt").read_text() == "keep"
@@ -1287,7 +1269,7 @@ def test_the_mac_checkout_unpacks_outside_the_workspace_and_never_follows_a_race
     monkeypatch.setattr(tarfile.TarFile, "extractall", spy_extract)
     monkeypatch.setattr(module, "_remove_repo_at", race_a_link)
     _set_repo(runner, "main")
-    result = runner.exec_command("true")
+    result = runner.exec_command("true", variables=True)
     [(folder, mode)] = unpacked
     assert folder.parent == tmp_path
     assert mode == 0o700
@@ -1299,7 +1281,7 @@ def test_the_mac_checkout_unpacks_outside_the_workspace_and_never_follows_a_race
     assert not [p.name for p in tmp_path.iterdir() if p.name.startswith(".skynet-repo")]
     monkeypatch.setattr(module, "_remove_repo_at", remove)
     _set_repo(runner, "main")
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert (workspace / "repo" / "README.md").read_bytes() == b"hello"
     runner.close()
 
@@ -1311,11 +1293,11 @@ def test_an_oversize_repository_leaves_no_mac_checkout(
     workspace = tmp_path / "ws"
     runner = module._LocalFilesRunner(workspace, lambda skip: (set(), []))
     _set_repo(runner, "main")
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     github["refs"]["big"] = {"a.bin": b"a" * 2000}
     monkeypatch.setattr(repo_browser, "REPO_CHECKOUT_BYTES", 1000)
     _set_repo(runner, "big")
-    result = runner.exec_command("true")
+    result = runner.exec_command("true", variables=True)
     assert "too large for the chat workspace" in result
     assert not [p.name for p in workspace.iterdir() if p.name == "repo"]
     assert not [p.name for p in tmp_path.iterdir() if p.name.startswith(".skynet-repo")]
@@ -1327,9 +1309,9 @@ def test_a_sandboxed_mac_command_reads_the_checkout(tmp_path: Path, github: dict
     """Check that the first Seatbelt command reads the checkout, and its writes still stay in the workspace."""
     runner = module._LocalFilesRunner(tmp_path / "ws", lambda skip: (set(), []))
     _set_repo(runner, "main")
-    assert "hello" in runner.exec_command("cat repo/README.md", yield_time_ms=5000)
+    assert "hello" in runner.exec_command("cat repo/README.md", yield_time_ms=5000, variables=True)
     outside = tmp_path / "outside.txt"
-    runner.exec_command(f"echo x > {outside}", yield_time_ms=5000)
+    runner.exec_command(f"echo x > {outside}", yield_time_ms=5000, variables=True)
     assert not outside.exists()
     runner.close()
 
@@ -1340,14 +1322,14 @@ def test_a_cleared_repository_leaves_the_box_and_a_new_box_does_not_download_it(
     boxes: list[FakeBox] = []
     runner = make_runner([ChatFile("m1", "a.txt", b"a")], boxes, clock)
     _set_repo(runner, "main")
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert "repo/README.md" in boxes[0].written
     runner.set_repo(None, None)
-    result = runner.exec_command("ls")
+    result = runner.exec_command("ls", variables=True)
     assert "Note:" not in result
     assert boxes[0].written == {"attachments/m1/a.txt": b"a"}
     clock.now = runner._reopen_after + 1
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert len(boxes) == 2
     assert boxes[1].written == {"attachments/m1/a.txt": b"a"}
     assert len(github["calls"]) == 1
@@ -1359,13 +1341,13 @@ def test_a_cleared_repository_leaves_the_mac_workspace(tmp_path: Path, github: d
     workspace = tmp_path / "ws"
     runner = module._LocalFilesRunner(workspace, lambda skip: (set(), []))
     _set_repo(runner, "main")
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert (workspace / "repo" / "README.md").exists()
     runner.set_repo(None, None)
-    assert "Note:" not in runner.exec_command("true")
+    assert "Note:" not in runner.exec_command("true", variables=True)
     assert not (workspace / "repo").exists()
     assert not (workspace / ".skynet-checkout").exists()
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert len(github["calls"]) == 1
     runner.close()
 
@@ -1375,11 +1357,11 @@ def test_a_mac_workspace_from_before_a_restart_loses_its_old_checkout(tmp_path: 
     workspace = tmp_path / "ws"
     old = module._LocalFilesRunner(workspace, lambda skip: (set(), []))
     _set_repo(old, "main")
-    old.exec_command("true")
+    old.exec_command("true", variables=True)
     assert (workspace / "repo").is_dir()
     runner = module._LocalFilesRunner(workspace, lambda skip: (set(), []))
     runner.set_repo(None, None)
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert not (workspace / "repo").exists()
     runner.close()
 
@@ -1391,7 +1373,7 @@ def test_a_mac_restart_keeps_a_repo_folder_the_agent_made(tmp_path: Path) -> Non
     (workspace / "repo" / "mine.txt").write_text("mine")
     runner = module._LocalFilesRunner(workspace, lambda skip: (set(), []))
     runner.set_repo(None, None)
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert (workspace / "repo" / "mine.txt").read_text() == "mine"
     runner.close()
 
@@ -1404,16 +1386,16 @@ def test_a_ref_too_large_is_not_downloaded_again(monkeypatch: pytest.MonkeyPatch
     github["refs"]["big"] = {"a.bin": b"a" * 20_000}
     monkeypatch.setattr(repo_browser, "REPO_CHECKOUT_BYTES", 10_000)
     _set_repo(runner, "big")
-    assert "too large for the chat workspace" in runner.exec_command("true")
+    assert "too large for the chat workspace" in runner.exec_command("true", variables=True)
     _set_repo(runner, "big")
-    assert "too large for the chat workspace" in runner.exec_command("true")
+    assert "too large for the chat workspace" in runner.exec_command("true", variables=True)
     clock.now = runner._reopen_after + 1
     _set_repo(runner, "big")
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert len(boxes) == 2
     assert len(github["calls"]) == 1
     _set_repo(runner, "main")
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert boxes[1].written == {"repo/README.md": b"hello"}
     runner.close()
 
@@ -1425,10 +1407,10 @@ def test_a_new_repository_drops_the_old_refusal_note(monkeypatch: pytest.MonkeyP
     github["refs"]["big"] = {"a.bin": b"a" * 20_000}
     monkeypatch.setattr(repo_browser, "REPO_CHECKOUT_BYTES", 10_000)
     _set_repo(runner, "big")
-    assert "too large for the chat workspace" in runner.exec_command("true")
+    assert "too large for the chat workspace" in runner.exec_command("true", variables=True)
     _set_repo(runner, "big")
     _set_repo(runner, "main")
-    assert "Note:" not in runner.exec_command("true")
+    assert "Note:" not in runner.exec_command("true", variables=True)
     assert boxes[0].written == {"repo/README.md": b"hello"}
     runner.close()
 
@@ -1456,11 +1438,13 @@ def test_a_short_outage_is_tried_again_next_turn(monkeypatch: pytest.MonkeyPatch
     boxes: list[FakeBox] = []
     runner = make_runner([], boxes, Clock())
     _set_repo(runner, "main")
-    assert "GitHub did not send" in runner.exec_command("true")
-    runner.exec_command("true")
+    assert "GitHub did not answer, so Skynet could not download acme/shop at main." in runner.exec_command(
+        "true", variables=True
+    )
+    runner.exec_command("true", variables=True)
     assert len(github["calls"]) == 1
     _set_repo(runner, "main")
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert boxes[0].written == {"repo/README.md": b"hello"}
     assert len(github["calls"]) == 2
     runner.close()
@@ -1487,8 +1471,8 @@ def test_a_missing_ref_is_tried_again_each_turn(monkeypatch: pytest.MonkeyPatch,
     runner = make_runner([], [], Clock())
     for _ in range(2):
         runner.set_repo("acme/shop@gone", repo_browser.checkout_fetcher(lambda: token, "acme/shop", "gone"))
-        assert "GitHub did not send acme/shop at gone." in runner.exec_command("true")
-        runner.exec_command("true")
+        assert "GitHub did not send acme/shop at gone." in runner.exec_command("true", variables=True)
+        runner.exec_command("true", variables=True)
     assert len(calls) == 2
     runner.close()
 
@@ -1513,7 +1497,7 @@ def test_the_checkout_downloads_before_the_box_starts(monkeypatch: pytest.Monkey
 
     runner = SandboxCommandRunner("chat-1", lambda skip: (set(), []), environment_factory=factory, clock=Clock())
     _set_repo(runner, "main")
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert seen == [1]
     assert boxes[0].written == {"repo/README.md": b"hello"}
     runner.close()
@@ -1543,7 +1527,7 @@ def test_a_large_checkout_uploads_in_parts_that_decode_as_one(
 
     monkeypatch.setattr(FakeBox, "upload_files", counted)
     _set_repo(runner, "main")
-    runner.exec_command("true")
+    runner.exec_command("true", variables=True)
     assert len(uploads) > 1
     assert max(uploads) <= 64
     assert boxes[0].written == {"repo/blob.bin": payload}
@@ -1579,5 +1563,176 @@ async def test_a_box_command_that_fails_is_logged_once(caplog: pytest.LogCapture
 
     env: Any = None
     async with quiet_background(caplog) as errors:
-        await module._BoxCall(env, module.CommandSession(1)).run(work)
+        session = module.CommandSession(1)
+        await module._BoxCall(env, session, module._CommandOutput(session, tuple)).run(work)
         errors.append("A task that nobody waits for any more failed")
+
+
+_SHELL_EXEC = ShellBox.exec
+
+
+async def _stay(box: ShellBox, command: str, *, confirms: bool, **options: Any) -> ExecResult:
+    """Run a command that writes a file and then stays until its stop.
+
+    Args:
+        box: The box.
+        command: The command.
+        confirms: Whether the workspace proves the kill.
+        **options: The other options of the call.
+
+    Returns:
+        The result of a shorter command.
+    """
+    result = await _SHELL_EXEC(box, command.replace("sleep 300", "true"), **options)
+    if "sleep 300" in command:
+        try:
+            await asyncio.sleep(300)
+        except asyncio.CancelledError as cancelled:
+            raise cancelled from (None if confirms else KillUnconfirmedError("no answer"))
+    return result
+
+
+@pytest.fixture
+def staying(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[bool], tuple[RepoChat, Any]]:
+    """Give a way to start a command that stays in a chat with a saved repository copy.
+
+    Args:
+        tmp_path: Holds the chat.
+        monkeypatch: Replaces the box's command call.
+
+    Returns:
+        Takes whether the kill is confirmed, and gives the chat and the running command's session.
+    """
+
+    def start(confirms: bool) -> tuple[RepoChat, Any]:
+        """Start the command and wait until its file is there."""
+        monkeypatch.setattr(ShellBox, "exec", partialmethod(_stay, confirms=confirms))
+        chat = RepoChat(tmp_path, monkeypatch)
+        chat.runner.exec_command("echo new > repo/new.txt; sleep 300", None, 250, variables=True)
+        _until((chat.boxes[0].root / "repo/new.txt").exists)
+        return chat, chat.runner.held()[0]
+
+    return start
+
+
+def _until(done: Callable[[], bool]) -> None:
+    """Wait at most ten seconds.
+
+    Args:
+        done: Whether the wait is over.
+    """
+    end = time.monotonic() + 10
+    while not done():
+        assert time.monotonic() < end, "the wait ran out"
+        time.sleep(0.02)
+
+
+def test_an_unconfirmed_kill_with_a_saved_copy_runs_on_until_its_box_stops(
+    staying: Callable[[bool], tuple[RepoChat, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check that the stop is not reported, the last files are saved, and the box is paid once."""
+    monkeypatch.setattr(local_command_runner, "_STOP_WAIT_SECONDS", 0.3)
+    chat, session = staying(False)
+
+    assert not chat.runner.stop_and_wait(session, STOPPED_BY_USER)
+    _until(lambda: not chat.runner._busy())
+    assert not session.done
+    assert len(chat.open_boxes) == 1
+
+    # The second stop closes the box, which is what ends the command.
+    chat.now += 60
+    chat.runner.stop(session, STOPPED_BY_USER)
+    _until(lambda: session.done and not chat.open_boxes)
+    assert session.end()["backgroundEnd"] == "cancelled"
+    assert chat.runner._calls == {}
+    _until(lambda: open_holds(chat.engine) == 0)
+    paid = wallet_charges(chat.engine)
+    after = chat.run("cat repo/new.txt")
+    assert "new" in after
+    assert "result is unknown" not in after
+    assert wallet_charges(chat.engine)[: len(paid)] == paid
+
+
+def test_an_unconfirmed_kill_does_not_keep_an_idle_box_open(
+    staying: Callable[[bool], tuple[RepoChat, Any]],
+) -> None:
+    """Check that a box is not paid for its whole lifetime because one kill had no proof."""
+    chat, session = staying(False)
+    chat.runner.stop(session, STOPPED_BY_USER)
+    _until(lambda: not chat.runner._busy())
+    chat.advance(IDLE_CLOSE_SECONDS + 120)
+    assert chat.open_boxes == []
+    assert session.done
+    assert chat.runner._calls == {}
+
+
+def test_a_confirmed_stop_saves_the_files_of_the_command(staying: Callable[[bool], tuple[RepoChat, Any]]) -> None:
+    """Check that a stopped command's files are saved, and that the next box does not call it lost."""
+    chat, session = staying(True)
+    assert chat.runner.stop_and_wait(session, STOPPED_BY_USER)
+    assert session.end()["backgroundEnd"] == "cancelled"
+    _until(lambda: chat.runner._calls == {})
+    chat.boxes[0].lost = True
+    after = chat.run("true") + chat.run("cat repo/new.txt")
+    assert len(chat.boxes) == 2
+    assert "new" in after
+    assert "result is unknown" not in after
+
+
+def test_a_shutdown_ends_a_running_command_and_tells_the_next_process(
+    staying: Callable[[bool], tuple[RepoChat, Any]],
+) -> None:
+    """Check the reason of the end, the one settle of the box, and the note in the next backend process."""
+    chat, session = staying(True)
+    chat.now += 60
+    chat.runner.shutdown()
+    assert chat.open_boxes == []
+    _until(lambda: session.done)
+    assert (session.end()["backgroundEnd"], session.reason) == ("lost", LOST_APP_CLOSED)
+    assert chat.runner._calls == {}
+    assert open_holds(chat.engine) == 0
+    chat.runner = chat.open_runner()
+    chat.select("dev")
+    assert "their result is unknown" in chat.run("true")
+
+
+@pytest.mark.parametrize("saving", [False, True])
+def test_the_exit_waits_until_the_end_of_a_command_is_stored(
+    staying: Callable[[bool], tuple[RepoChat, Any]], monkeypatch: pytest.MonkeyPatch, saving: bool
+) -> None:
+    """Check that no thread that the process exit cuts holds the end, also while the command's files are saved.
+
+    Args:
+        staying: Starts a command that runs until its stop.
+        monkeypatch: Pytest's patcher.
+        saving: Whether the command ended by itself and its files are being saved at the exit.
+    """
+    chat, session = staying(True)
+    if saving:
+        chat.runner.stop_and_wait(session, STOPPED_BY_USER)
+        _until(lambda: chat.runner._calls == {})
+        save = DurableCopy.save
+
+        def slow_save(copy: DurableCopy, **options: Any) -> None:
+            """Save the files late."""
+            time.sleep(0.5)
+            save(copy, **options)
+
+        monkeypatch.setattr(DurableCopy, "save", slow_save)
+        chat.runner.exec_command("sleep 0.6", None, 250, variables=True)
+        session = chat.runner.held()[-1]
+        _until(lambda: any(call.saving for call in chat.runner._calls.values()))
+    assert session.left_running
+    session.call_id = "call-1"
+    ends: dict[str, dict[str, Any]] = {}
+
+    def slow_store(call_id: str, end: dict[str, Any]) -> bool:
+        """Store an end after a slow database answer."""
+        time.sleep(0.5)
+        ends[call_id] = end
+        return True
+
+    chat.runner.save_end = slow_store
+    monkeypatch.setattr(module, "_RUNNERS", {"chat-1": chat.runner})
+    module.close_all_chat_boxes()
+    assert (ends["call-1"]["backgroundEnd"], ends["call-1"]["backgroundReason"]) == ("lost", LOST_APP_CLOSED)

@@ -445,6 +445,37 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     severity: "info",
     icon: Key,
   },
+  // Asks in every chat mode; its card shows the exact change.
+  open_draft_pull_request: {
+    title: () => msg("agent.tool.open_draft_pull_request.title"),
+    description: () => msg("agent.tool.open_draft_pull_request.description"),
+    confirmLabel: () => msg("agent.tool.open_draft_pull_request.confirm"),
+    severity: "warning",
+    icon: GitBranch,
+  },
+  // Asks in every chat mode; its card names the host and the environment.
+  allow_network_host: {
+    title: () => msg("agent.tool.allow_network_host.title"),
+    description: () => msg("agent.tool.allow_network_host.description"),
+    confirmLabel: () => msg("agent.tool.allow_network_host.confirm"),
+    severity: "warning",
+    icon: Globe,
+  },
+  // The MCP servers of the repository's .mcp.json run in the chat's sandbox.
+  repository_mcp_tools: {
+    title: () => msg("agent.tool.repository_mcp_tools.title"),
+    description: () => msg("agent.tool.repository_mcp_tools.description"),
+    confirmLabel: () => msg("agent.tool.repository_mcp_tools.confirm"),
+    severity: "warning",
+    icon: Plug,
+  },
+  repository_mcp_call: {
+    title: () => msg("agent.tool.repository_mcp_call.title"),
+    description: () => msg("agent.tool.repository_mcp_call.description"),
+    confirmLabel: () => msg("agent.tool.repository_mcp_call.confirm"),
+    severity: "warning",
+    icon: Plug,
+  },
   // FolderAccessCard draws this one; each folder asks on its own, so it has no chat rule.
   use_folder: {
     title: () => msg("agent.tool.use_folder.title"),
@@ -620,6 +651,7 @@ const TOOL_TITLES: Record<string, LocaleString> = {
   artifact_job_notice: () => msg("artifacts.job.notice_title"),
   // The agent's to-do list; its card shows the list, this row marks each update.
   TodoWrite: () => msg("agent.tool.todo_write.title"),
+  push_pull_request_fix: () => msg("agent.tool.push_pull_request_fix.title"),
   // The Mac app's built-in browser (browser_tools.py).
   navigate: () => msg("agent.tool.browser.navigate.title"),
   read_page: () => msg("agent.tool.browser.read_page.title"),
@@ -982,11 +1014,6 @@ export function nativeToolVerb(tool: string): NativeTool["verb"] {
   return nativeTool(tool)?.verb;
 }
 
-/** The title of a tool's approval card. A script did not run yet, so its row's "Ran code" is wrong here. */
-export function approvalTitle(tool: string): string {
-  return tool === "run_code" ? msg("agent.code_run.title") : getToolMeta(tool).title;
-}
-
 export function getToolMeta(tool: string): ToolMeta {
   const def = TOOL_META[tool];
   if (def) return resolveMeta(def);
@@ -1000,6 +1027,13 @@ export function getToolMeta(tool: string): ToolMeta {
   // A tool with a row title keeps it on its approval card instead of the generic "Tool action".
   const title = TOOL_TITLES[tool];
   return { ...resolveMeta(DEFAULT_META), icon, ...(title ? { title: title() } : {}) };
+}
+
+/** The title of a tool's approval card. A tool with no title of its own shows its exact name. */
+export function getApprovalTitle(tool: string): string {
+  // A script did not run yet, so its row's "Ran code" is wrong here.
+  if (tool === "run_code") return msg("agent.code_run.title");
+  return TOOL_META[tool]?.title() ?? TOOL_TITLES[tool]?.() ?? tool;
 }
 
 // A row title in TOOL_TITLES wins over the approval title, so a screen move's
@@ -1053,7 +1087,7 @@ export function toolInText(
   if (marked ? CODE_WORDS.has(name) : !/[_-]|[a-z][A-Z]/.test(name)) return null;
   const title =
     tool === "run_code"
-      ? approvalTitle(tool)
+      ? getApprovalTitle(tool)
       : RECEIPT_TOOLS.has(tool)
         ? prettifyToolName(tool)
         : (TOOL_META[tool]?.title() ?? getToolTitle(tool));

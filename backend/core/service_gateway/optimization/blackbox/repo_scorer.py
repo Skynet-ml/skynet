@@ -82,13 +82,13 @@ import httpx
 import openascent
 
 from ....billing.budgets import BudgetError, BudgetInsufficientError
-from ....billing.env_connectors import _DECODE_PASSES, _misplaced_secret, relay_request
+from ....billing.env_connectors import _DECODE_PASSES, SendTrace, _misplaced_secret, relay_request
 from ....billing.mcp_broker import _pinned_address, _PinnedTransport
 from ....billing.model_dispatch import ModelHTTPResult
 from ....billing.model_gateway import _tool_target
 from ....billing.operation_pricing import UnpricedOperationError
 from ....billing.runtime import BudgetRuntime, UsagePendingError
-from ....billing.signals import BudgetReached
+from ....billing.signals import STOP_CAUSE, BudgetReached
 from ....billing.usage_tags import LANE_KEY, box_tag, current_tags
 from ....sandbox import SandboxSpecError
 from ....sandbox.errors import is_temporary_provider_error
@@ -623,10 +623,10 @@ class RepoScorer:
                     timeout_seconds=self._timeout_seconds,
                     on_output=relay.output if relay is not None else sandbox_log.ignore_output,
                 )
+        # First the parent's own stop: only it has the true cause, and the metric can hang or exit after it.
+        _raise_control({"control": relay.first_control() if relay is not None else None}, trusted=True)
         # Before the timeout: a lost answer leaves the scorer waiting until its timeout.
         if relay is not None and relay.unchecked:
-            # A budget stop whose answer was lost still stops the run.
-            _raise_control({"control": relay.first_control()})
             if self.raw_provider_errors and relay.failure is not None and is_temporary_provider_error(relay.failure):
                 raise relay.failure
             raise RepoScoreError("A stage answer could not be delivered, so the version has no score.")
@@ -644,7 +644,6 @@ class RepoScorer:
             raise RepoScoreError(f"The scorer did not finish (exit {result.exit_code}).")
         output = json.loads(redact(text, secrets))
         _raise_control(output)
-        _raise_control({"control": relay.first_control() if relay is not None else None})
         if output.get("error"):
             logger.warning("Repository scorer raised: %s", output["error"])
             if output.get("cause") in _COMMAND_FAILED:
@@ -771,6 +770,8 @@ class RepoScorer:
                     sudo=getattr(session, "root_has_capabilities", True),
                 )
         self._check_changes(relay, secrets, candidate)
+        # Before the result, because the version can end its own supervisor after the stop.
+        _raise_control({"control": relay.first_control() if relay is not None else None}, trusted=True)
         try:
             ran = json.loads(frames[0]) if len(frames) == 1 else None
         except ValueError:
@@ -788,7 +789,6 @@ class RepoScorer:
                 redact((result.stderr or result.stdout)[-2_000:], secrets),
             )
             raise RepoScoreError("The [run] supervisor did not finish cleanly, so the version has no score.")
-        _raise_control({"control": relay.control if relay is not None else None})
         return ran
 
     def _check_changes(self, relay: _StageRelay | None, secrets: list[str], candidate: CandidateBox) -> None:
@@ -820,7 +820,7 @@ class RepoScorer:
             raise RepoScoreError(judge.blocked([reason]) if judge is not None else reason)
         if unchecked:
             # A budget stop whose answer was lost still stops the run; a protected change still wins.
-            _raise_control({"control": relay.first_control()})
+            _raise_control({"control": relay.first_control()}, trusted=True)
             if self.raw_provider_errors and relay.failure is not None and is_temporary_provider_error(relay.failure):
                 raise relay.failure
             raise RepoScoreError("A relay answer could not be checked or delivered, so the version has no score.")
@@ -1281,11 +1281,10 @@ def _control_answer(error: BaseException) -> dict[str, Any] | None:
         code = "usage_pending"
     else:
         return None
-    return {
-        "status": 503,
-        "error": f"The run's budget stopped the request: {code}.",
-        "control": {"code": code, "message": str(error)},
-    }
+    control = {"code": code, "message": str(error)}
+    if isinstance(error, BudgetReached) and error.stop_cause:
+        control[STOP_CAUSE] = error.stop_cause
+    return {"status": 503, "error": f"The run's budget stopped the request: {code}.", "control": control}
 
 
 def _decoded(path: str) -> str:
@@ -1874,7 +1873,7 @@ class _StageRelay:
         self._answer(identity, response)
 
     def _stopped(self, error: BaseException) -> dict[str, Any] | None:
-        """Keep the first budget stop of a service or MCP call and return its answer.
+        """Keep the first budget stop of a stage, service or MCP call and return its answer.
 
         Args:
             error: The exception the call raised.
@@ -1955,6 +1954,7 @@ class _StageRelay:
         body = base64.b64decode(frame.get("body") or "", validate=True)
         record_target = _tool_target(server, origin, _json_object(body)) if server else ""
         status: list[int] = []
+        trace = SendTrace()
 
         def send(address: str, filled: dict[str, str], content: bytes) -> bytes | Generator[bytes, None, None]:
             """Send the filled request once and return its header lines and body together.
@@ -1989,7 +1989,13 @@ class _StageRelay:
                     )
                 )
                 response = stack.enter_context(
-                    client.stream(method, address, headers=[*guest, *filled.items()], content=content)
+                    client.stream(
+                        method,
+                        address,
+                        headers=[*guest, *filled.items()],
+                        content=content,
+                        extensions={"trace": trace},
+                    )
                 )
                 head = (
                     b"".join(
@@ -2032,6 +2038,7 @@ class _StageRelay:
                 target=record_target,
                 # Box code can put its model route key into a tool call or a request body (SKY-637).
                 record_secrets=self._stage_secrets,
+                trace=trace,
             )
         except _AnswerTooLargeError:
             return {"status": 502, "error": f"{label} answered with more than 4 MiB."}
@@ -2077,17 +2084,13 @@ class _StageRelay:
         started = self._recorder.start() if self._recorder is not None else None
         try:
             response = self._run(name, identity, value)
-        except BudgetReached as error:
-            response = {"control": {"code": "budget_reached", "message": str(error)}}
-        except BudgetInsufficientError as error:
-            response = {"control": {"code": "budget_insufficient", "message": str(error)}}
-        except UnpricedOperationError as error:
-            response = {"control": {"code": "unpriced_operation", "message": str(error)}}
-        except (BudgetError, UsagePendingError) as error:
-            response = {"control": {"code": "usage_pending", "message": str(error)}}
-        except Exception as error:
-            logger.warning("Stage %s call failed in the parent: %s", name, error)
-            response = {"error": f"Stage {name!r} could not run."}
+        except (BudgetReached, Exception) as error:
+            stopped = self._stopped(error)
+            if stopped is None:
+                logger.warning("Stage %s call failed in the parent: %s", name, error)
+                response = {"error": f"Stage {name!r} could not run."}
+            else:
+                response = {"control": stopped["control"]}
         self._record_stage(started, name, value, response)
         self._answer(identity, response)
 

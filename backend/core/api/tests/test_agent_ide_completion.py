@@ -163,6 +163,22 @@ def test_managed_call_reserves_then_settles_on_the_wallet(ide: SimpleNamespace) 
     assert operation.actual_wallet_units > 0
 
 
+def test_paid_answer_with_half_a_character_reaches_the_editor(ide: SimpleNamespace) -> None:
+    """The user paid for the answer, so half a character in it must not turn it into an error (SM-h-2).
+
+    Args:
+        ide: The router fixture.
+    """
+    _sign_in(ide)
+    ide.reply = _reply(
+        '{"completion": "a\\ud83d", "next_edit": {"after": "b\\udc4b", "lines": ["\\ud83d\\udc4b", "c\\ud83d"]}}'
+    )
+    response = ide.client.post("/agent-ide/completions", json=REQUEST)
+    assert response.status_code == 200, response.text
+    assert response.json() == {"completion": "a?", "next_edit": {"after": "b?", "lines": ["\U0001f44b", "c?"]}}
+    assert _operation(ide)[1].state == "settled"
+
+
 def test_empty_wallet_blocks_the_provider_call(ide: SimpleNamespace) -> None:
     """Refuse a platform-key call before the provider sees it when the wallet is empty.
 

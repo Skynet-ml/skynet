@@ -23,7 +23,7 @@ from cryptography.fernet import InvalidToken
 
 from ..api.errors import DomainError
 from ..config import settings
-from .transport import label
+from .transport import label, no_answer, raise_for_status
 from .vault import ConnectorSecret, vault_cipher
 
 if TYPE_CHECKING:
@@ -225,8 +225,10 @@ def _token_request(app: OAuthApp, form: dict[str, str]) -> TokenSet:
             response = httpx.post(app.token_url, data=form, headers={"Accept": "application/json"}, timeout=API_TIMEOUT)
     except httpx.HTTPError as exc:
         raise DomainError("connectors.unreachable", status=502, provider=label(app.provider)) from exc
-    if response.status_code >= 400:
-        raise DomainError("connectors.oauth_failed", status=400, provider=label(app.provider))
+    try:
+        raise_for_status(response, app.provider)
+    except DomainError as exc:
+        raise DomainError("connectors.oauth_failed", status=400, provider=label(app.provider)) from exc
     body: dict[str, Any] = response.json()
     access = body.get("access_token")
     # GitHub answers 200 with an ``error`` field when the code is bad.
@@ -271,6 +273,21 @@ def refresh_tokens(app: OAuthApp, refresh_token: str) -> TokenSet:
         The issued tokens.
     """
     return _token_request(app, {"grant_type": "refresh_token", "refresh_token": refresh_token})
+
+
+def refresh_outage(error: DomainError) -> DomainError | None:
+    """Find the outage or rate limit that stopped a token refresh.
+
+    Args:
+        error: What :func:`current_oauth_token` raised.
+
+    Returns:
+        The provider's failure, or ``None`` when the link itself is missing, expired or refused.
+    """
+    cause = error.__cause__
+    if isinstance(cause, DomainError) and cause.code == "connectors.oauth_failed":
+        cause = cause.__cause__
+    return cause if isinstance(cause, DomainError) and no_answer(cause) else None
 
 
 def _usable(secret: ConnectorSecret) -> bool:

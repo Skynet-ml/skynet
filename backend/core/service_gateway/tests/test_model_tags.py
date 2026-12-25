@@ -1057,6 +1057,7 @@ async def _tagged_turn(
         custom_instructions=custom_instructions,
         feedback_target=target,
         code_mode=code_mode,
+        command_variables=True,
     )
     return seen
 

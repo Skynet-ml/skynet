@@ -1498,6 +1498,7 @@ async def test_a_failing_context_report_does_not_hide_the_turns_own_error(monkey
             emit=lambda event: None,
             lm=_ScriptedLM([""]),
             reply_language="English",
+            command_variables=True,
         )
 
 
@@ -1562,6 +1563,8 @@ async def test_a_stopped_pi_turn_still_emits_its_last_context_measure(monkeypatc
             lm=_ScriptedLM([""]),
             reply_language="English",
             context_window=100_000,
+            todo_counts={"write": 2, "reminder": 5},
+            command_variables=True,
         )
     )
     await asyncio.wait_for(called.wait(), timeout=5)
@@ -1574,6 +1577,8 @@ async def test_a_stopped_pi_turn_still_emits_its_last_context_measure(monkeypatc
     assert events[-2]["data"]["used_tokens"] == 1_200
     assert events[-2]["data"]["context_window"] == 100_000
     assert turn_context.state == events[-1]["data"]
+    # The next turn counts on from here to the to-do list's next reminder.
+    assert events[-1]["data"]["todo"] == {"write": 2, "reminder": 5}
 
 
 async def test_a_stop_during_an_approval_poll_timeout_ends_the_turn(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1605,7 +1610,12 @@ async def test_a_stop_during_an_approval_poll_timeout_ends_the_turn(monkeypatch:
 
     monkeypatch.setattr(generalist, "_drive_generalist_agent", drive)
     stream = generalist.run_generalist_agent(
-        wizard_state={}, chat_history=[], user_message="hi", approval_registry=registry, turn_context=turn_context
+        wizard_state={},
+        chat_history=[],
+        user_message="hi",
+        approval_registry=registry,
+        turn_context=turn_context,
+        command_variables=True,
     )
     assert (await anext(stream))["event"] == "message_patch"
     task = turn_context.task

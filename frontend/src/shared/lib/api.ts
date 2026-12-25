@@ -1213,6 +1213,97 @@ export function unlinkLocalHostedLink() {
   return request<{ hosted_revoked: boolean }>("/local/hosted-link/unlink", { method: "POST" });
 }
 
+/** One side of the skills sync. */
+type SkillsSyncSide = "mac" | "web";
+
+/** A version from the account that needs an approval before it comes to this Mac. */
+export type LocalSkillVersion = {
+  id: string;
+  name: string;
+  digest: string;
+  /** Who wrote it: "mac", "this_mac", "api_token" or "unknown". */
+  source: string;
+  /** The digest of the files it replaces on this Mac: "" without them, null when an item such as a link is in the way. */
+  replaces: string | null;
+};
+
+/** The skills sync of this Mac (SKY-1407), as the local API reports it. */
+export type LocalSkillsSync = {
+  /** The kept copies stay while the sync is off. One that is not `trusted` came from another device and needs an approval of its digest. */
+  copies: Array<
+    { side: SkillsSyncSide; kept_at: string } & (
+      | { id: string; name: string; trusted: true }
+      | (LocalSkillVersion & { trusted: false })
+    )
+  >;
+} & (
+  | {
+      on: false;
+      /** This Mac holds kept copies, but the linked account is not proven to be the one that made them. */
+      copies_hidden: boolean;
+    }
+  | {
+      on: true;
+      syncing: boolean;
+      synced_at: string | null;
+      error: "offline" | "failed" | "folder" | null;
+      /** Versions that wait for the user: a possible secret on this Mac, or another device's change. */
+      waiting: Array<
+        { name: string; digest: string; side: "mac" } | (LocalSkillVersion & { side: "web" })
+      >;
+      skipped: Array<{ name: string; reason: string }>;
+    }
+);
+
+/** Read the state of the skills sync. */
+export function getLocalSkillsSync() {
+  return request<LocalSkillsSync>("/local/skills-sync");
+}
+
+/** List the skills that the first sync sends to the account; `secret` marks a possible key. */
+export function previewLocalSkillsSync() {
+  return request<{
+    send: Array<{ name: string; digest: string; secret: boolean }>;
+    skipped: Array<{ name: string; reason: string }>;
+  }>("/local/skills-sync/preview");
+}
+
+/**
+ * Read how one exact version differs from this Mac. `text` is null for a removed file and for a
+ * file that is not text, `cut` marks a text that is longer, and `runs` a file that can run.
+ */
+export function getLocalSkillVersionFiles(id: string, digest: string) {
+  return request<{
+    replaces: string | null;
+    files: Array<{
+      path: string;
+      change: "added" | "changed" | "removed";
+      text: string | null;
+      cut: boolean;
+      runs: boolean;
+    }>;
+  }>(`/local/skills-sync/files/${encodeURIComponent(id)}?digest=${encodeURIComponent(digest)}`);
+}
+
+/** Turn the skills sync on or off, or approve the exact versions that wait. */
+export function updateLocalSkillsSync(
+  on: boolean,
+  approved: Array<{ name: string; digest: string; side: SkillsSyncSide }> = [],
+) {
+  return request<LocalSkillsSync>("/local/skills-sync", {
+    method: "PUT",
+    body: JSON.stringify({ on, approved }),
+  });
+}
+
+/** Put a kept copy of a skill back; `approved` is the digest that the user agreed to add to this Mac. */
+export function restoreLocalSkillCopy(id: string, approved?: string) {
+  return request<LocalSkillsSync>(
+    `/local/skills-sync/copies/${encodeURIComponent(id)}/restore`,
+    { method: "POST", body: JSON.stringify({ approved }) },
+  );
+}
+
 /**
  * Lease the queued macOS notifications in the UI locale. A lease that is not
  * confirmed runs out, and the server hands those notifications out again.
@@ -1238,6 +1329,8 @@ interface NotificationFacts {
   score?: number | null;
   /** A finished run whose final version has no score (SKY-751). */
   no_score?: boolean | null;
+  /** Why a stopped run ended when its own budget is not the reason (SKY-1408). */
+  stop_cause?: string | null;
   /** Score change versus the run's baseline. */
   delta?: number | null;
   /** Dollars spent. */
@@ -1503,6 +1596,43 @@ export function deleteMod(name: string) {
     method: "POST",
     body: JSON.stringify({ name }),
   });
+}
+
+/** One skill of the account, without its files (SKY-1404). */
+export interface AccountSkill {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  /** False when the agent loads the skill only after the user types `$name`. */
+  listed: boolean;
+}
+
+/** List the skills of the account, by name. */
+export function listAccountSkills() {
+  return request<{ skills: AccountSkill[] }>("/agent/skills");
+}
+
+/** Add one skill from its files; each path starts with the skill's folder, or is `SKILL.md`. */
+export function addAccountSkill(files: ReadonlyArray<{ path: string; file: File }>) {
+  const body = new FormData();
+  for (const { file } of files) body.append("files", file);
+  // A multipart filename keeps only its last part, so the paths go apart.
+  body.append("paths", JSON.stringify(files.map(({ path }) => path)));
+  return request<AccountSkill>("/agent/skills", { method: "POST", body });
+}
+
+/** Turn a skill on or off. */
+export function setAccountSkillEnabled(id: string, enabled: boolean) {
+  return request<AccountSkill>(`/agent/skills/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+/** Delete a skill with its files. */
+export function deleteAccountSkill(id: string) {
+  return request<void>(`/agent/skills/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
 /** How one BYOK key routes a run (SKY-959, SKY-960). */
@@ -2034,6 +2164,8 @@ export interface SavedSecret {
   name: string;
   /** The only hosts a run may send this secret to. The server enforces the list; empty means no host. */
   allowed_hosts: string[];
+  /** A network secret's header: only the network of a web chat's sandbox adds it, and no run can use the secret. */
+  header: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -2052,12 +2184,18 @@ function announceSavedSecretsChange(): void {
 /**
  * Save a secret under `name`, replacing the value and hosts of one already
  * saved under it. `allowedHosts` are the hosts the user approves; a run may
- * send the secret to no other host.
+ * send the secret to no other host. A `header` makes it a network secret;
+ * without one the saved secret has no header.
  */
-export async function saveSecret(name: string, value: string, allowedHosts: string[]) {
+export async function saveSecret(
+  name: string,
+  value: string,
+  allowedHosts: string[],
+  header?: string,
+) {
   const saved = await request<SavedSecret>("/secrets", {
     method: "PUT",
-    body: JSON.stringify({ name, value, allowed_hosts: allowedHosts }),
+    body: JSON.stringify({ name, value, allowed_hosts: allowedHosts, ...(header ? { header } : {}) }),
   });
   announceSavedSecretsChange();
   return saved;
@@ -2306,6 +2444,156 @@ export async function listGithubBranches(repo: string, host: RepoHost = "github"
 /** The picker list path; only the Mac app lists GitHub with its own git. */
 function pickerPath(list: "repos" | "branches", host: RepoHost) {
   return gitPickerPath(list, host, isLocalMode());
+}
+
+/** What a web chat loads from its repository. Hooks and MCP servers run code from it. */
+export interface ChatRepositoryConfig {
+  instructions: boolean;
+  skills: boolean;
+  hooks: boolean;
+  mcp_servers: boolean;
+}
+
+/** What a web chat's sandbox starts with (SKY-1406). */
+export interface ChatEnvironmentBody {
+  name: string;
+  setup_script: string;
+  /** The variables as `.env` text. */
+  variables: string;
+  network_level: "none" | "limited" | "full";
+  /** The user's own hosts; only the level `limited` uses them. */
+  allowed_hosts: string[];
+  /** Whether `limited` also allows the package and container registries. */
+  allow_package_managers: boolean;
+  image: string | null;
+  dockerfile: string | null;
+  repository_config: ChatRepositoryConfig;
+}
+
+export interface ChatEnvironment extends ChatEnvironmentBody {
+  id: string;
+  is_default: boolean;
+  /** When the files after the setup were saved; null when no copy can start a chat. */
+  saved_at: string | null;
+  setup: {
+    state: "running" | "done" | "failed" | "stopped";
+    reason: string | null;
+    output: string;
+    at: string;
+  } | null;
+}
+
+const CHAT_ENVIRONMENTS_PATH = "/agent/environments";
+
+/** List the user's environments, the default one included. */
+export async function listChatEnvironments(signal?: AbortSignal): Promise<ChatEnvironment[]> {
+  const list = await request<{ environments: ChatEnvironment[] }>(CHAT_ENVIRONMENTS_PATH, { signal });
+  return list.environments;
+}
+
+/** Create an environment, or replace the one with this id. */
+export async function saveChatEnvironment(id: string | null, body: ChatEnvironmentBody) {
+  const path = id ? `${CHAT_ENVIRONMENTS_PATH}/${encodeURIComponent(id)}` : CHAT_ENVIRONMENTS_PATH;
+  return request<ChatEnvironment>(path, { method: id ? "PUT" : "POST", body: JSON.stringify(body) });
+}
+
+/** Take an environment out of the list. Chats that use it go on. */
+export async function archiveChatEnvironment(id: string) {
+  return request<void>(`${CHAT_ENVIRONMENTS_PATH}/${encodeURIComponent(id)}/archive`, { method: "POST" });
+}
+
+/** Start only the setup of an environment, to test it. The list shows how it goes. */
+export async function runChatEnvironmentSetup(id: string) {
+  return request<ChatEnvironment>(`${CHAT_ENVIRONMENTS_PATH}/${encodeURIComponent(id)}/setup`, { method: "POST" });
+}
+
+/** One changed file of a web chat's repository copy (SKY-1409). */
+export interface ChatChangedFile {
+  path: string;
+  /** Its path before a rename. */
+  old_path: string | null;
+  change: "added" | "edited" | "removed" | "renamed";
+  /** Null when the file is too large to compare. */
+  added: number | null;
+  removed: number | null;
+  /** Why there are no lines to show. */
+  note: "too_large" | "binary" | "link" | "mode" | null;
+  /** Some changed lines are left out. */
+  cut: boolean;
+  /** Neighboring lines; the first character of a line is " ", "+" or "-", as in git's patch. */
+  hunks: Array<{ old_start: number; new_start: number; lines: string[] }>;
+}
+
+/** What a web chat changed since its copy left its branch. */
+export interface ChatChanges {
+  repository: string | null;
+  /** The repository's folder in the sandbox. */
+  folder: string;
+  /** The chat's branch; null is the default branch. */
+  branch: string | null;
+  commit: string | null;
+  /** All changed files; `files` holds only the first ones. */
+  file_count: number;
+  added: number;
+  removed: number;
+  /** Changed files that are in no total. */
+  uncounted: number;
+  max_files: number;
+  max_lines: number;
+  files: ChatChangedFile[];
+}
+
+/** Compare the chat's copy of `repository` with its own branch, or with the branch `against`. */
+export function getChatChanges(
+  chatId: string,
+  repository: string,
+  against: string,
+  source: ApiSource,
+  signal?: AbortSignal,
+) {
+  const query = new URLSearchParams({ repository, ...(against ? { against } : {}) });
+  return request<ChatChanges>(
+    `/agent/conversations/${encodeURIComponent(chatId)}/changes?${query}`,
+    { signal },
+    source,
+  );
+}
+
+/** A pull request that a web chat opened. */
+export interface ChatPullRequest {
+  id: string;
+  repository: string;
+  number: number;
+  url: string;
+  branch: string;
+  /** Whether failed checks and review comments start turns that push to `branch`. */
+  follow_up: boolean;
+  /** Why Skynet turned follow-up off, or null. */
+  stopped: string | null;
+}
+
+/** What the follow-up turns of a pull request run with. */
+export interface FollowUpOptions {
+  model?: string;
+  reasoning_effort?: string;
+  locale: string;
+}
+
+/** List the pull requests that the chat opened, the newest first. */
+export function getChatPullRequests(chatId: string, signal?: AbortSignal) {
+  return request<{ items: ChatPullRequest[] }>(
+    `/agent/conversations/${encodeURIComponent(chatId)}/pull-requests`,
+    { signal },
+  );
+}
+
+/** Turn follow-up on, which approves later pushes to the pull request's branch, or off. */
+export function setPullRequestFollowUp(id: string, followUp: boolean, options: FollowUpOptions) {
+  return request<ChatPullRequest>(`/agent/pull-requests/${encodeURIComponent(id)}/follow-up`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ follow_up: followUp, ...options }),
+  });
 }
 
 /** One recent commit of a repository branch, for the commit picker. */
@@ -3729,6 +4017,8 @@ export interface McpConnection {
   /** An i18n error key, or null. */
   last_error: string | null;
   tool_approvals: Record<string, McpToolApproval>;
+  /** True when the connection uses an access key that the user gave, so it has no sign-in. */
+  uses_key?: boolean;
   /** Set by the Mac app: an old remote row in the Mac's own database, to connect again on the hosted account. */
   legacy?: boolean;
 }
@@ -3748,6 +4038,8 @@ export interface McpDirectoryEntry {
   title: string;
   url: string;
   connected: boolean;
+  /** The directory group; an older backend sends none. */
+  category?: string;
 }
 
 /** One tool that an MCP server lists, with its approval mode. */
@@ -3773,11 +4065,17 @@ export function getMcpDirectory(source?: ApiSource) {
   return request<{ presets: McpDirectoryEntry[] }>("/mcp/connections/directory", undefined, source);
 }
 
-/** Add a connection from a preset, or from a name and an HTTPS URL, and start its sign-in. */
+/**
+ * Add a connection from a preset, or from a name and an HTTPS URL, and start its sign-in.
+ * An access key in ``credentials`` connects at once, with no sign-in.
+ * ``tool_approvals`` gives a new connection its first tool modes; ``*`` is the mode of every other tool.
+ * ``must_be_new`` refuses a name that a connection has already, and changes nothing.
+ */
 export function addMcpConnection(
-  body:
+  body: (
     | { preset: string; client: McpClientApp }
-    | { name: string; url: string; client: McpClientApp },
+    | { name: string; url: string; client: McpClientApp; credentials?: { token: string } }
+  ) & { tool_approvals?: Record<string, McpToolApproval>; must_be_new?: boolean },
   source?: ApiSource,
 ) {
   return request<McpConnectionStart>(
@@ -3845,6 +4143,19 @@ export interface LocalMcpServer {
   env: string[];
   url: string | null;
   enabled: boolean;
+  /** The CLI on this Mac that the server came from, or null for one the user added. */
+  source?: string | null;
+  /** The variables or headers whose values the Keychain holds. */
+  secret_names?: string[];
+  bearer_token_env_var?: string | null;
+  headers?: Record<string, string>;
+  headers_helper?: string | null;
+  scopes?: string[] | null;
+  oauth_resource?: string | null;
+  oauth?: { client_id: string | null } | null;
+  /** The only tools that a run can use, or null for all. */
+  enabled_tools?: string[] | null;
+  disabled_tools?: string[];
   tool_approvals: Record<string, McpToolApproval>;
   /** ``connected``, ``needs_auth``, ``failed``, ``disabled``, or null before the first probe. */
   status: string | null;
@@ -3865,6 +4176,15 @@ const localMcpPath = (name: string) => `/local/mcp/servers/${encodeURIComponent(
 /** List the Mac's local MCP servers; the backend probes each one with no known state. */
 export function listLocalMcpServers() {
   return request<{ servers: LocalMcpServer[] }>("/local/mcp/servers");
+}
+
+/** The logo of an MCP server as a data URL, or null: by name on this Mac, by host for an account server. */
+export function getMcpServerIcon(server: { name: string } | { host: string }) {
+  return request<{ icon: string | null }>(
+    "name" in server
+      ? `${localMcpPath(server.name)}/icon`
+      : `/local/mcp/icon?host=${encodeURIComponent(server.host)}`,
+  );
 }
 
 /** Add one local MCP server. */

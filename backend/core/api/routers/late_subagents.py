@@ -29,6 +29,7 @@ from ...service_gateway.agents.host_shell import EXEC_COMMAND_TOOL
 from ...service_gateway.agents.late_helpers import LateTurn, late_turns, open_late_calls, turns_of
 from ...service_gateway.agents.subagent_runs import SUBAGENT_WAITING_EVENT
 from ...service_gateway.agents.subagents import lost_calls
+from ...storage.artifacts import make_storable
 from ...storage.code_state import fold_calls
 from ...storage.models import AgentConversationModel, AgentMessageModel, UserModel
 from ..chat_access import list_grants, may_continue
@@ -47,7 +48,8 @@ _BEAT_KEY = "helpers_beat"
 # How many turns in a row Skynet starts by itself for subagents that such turns started. The ends of the
 # subagents that a message's own turn started never count, so any number of them wakes the main agent.
 MAX_CHAINED_WAKES = 10
-# Who sent a stored user message, as :func:`author_mark` writes it.
+# Who sent a stored user message, as :func:`author_mark` writes it. A reply has it only when it stands after
+# a newer message than the one it answers. It then names who sent the answered message, or ``None``.
 AUTHOR_KEY = "author"
 # Who owns each kind of row metadata that a turn by itself can read: the author of the row's message, or
 # the author that the entry names. :func:`own_rows` leaves out a kind that is not here.
@@ -61,6 +63,7 @@ ENTRY_KINDS: dict[str, Literal["row", "signed"]] = {
     "media": "row",
     "model_parts": "row",
     "scheduled": "row",
+    "todos": "row",
     "compaction": "signed",
 }
 # On the hidden row of a turn that counts for ``MAX_CHAINED_WAKES``.
@@ -75,9 +78,9 @@ _TASKS: set[asyncio.Task[None]] = set()
 
 
 class _Reply(NamedTuple):
-    """The stored reply of a turn: its row id, or ``None``, and the turn's calls by id."""
+    """The stored reply of a turn: the row of each call, or ``None``, and the turn's calls by id."""
 
-    message_id: int | None
+    homes: dict[str, int | None]
     calls: dict[str, dict[str, Any]]
 
 
@@ -257,16 +260,22 @@ def forget_deleted_turns(engine: Engine, conversation_id: str) -> None:
         engine: The chat database.
         conversation_id: The chat.
     """
-    turns = [turn for turn in late_turns(conversation_id) if turn.message_id is not None]
+    turns = [turn for turn in late_turns(conversation_id) if turn.homes]
     if not turns:
         return
     with Session(engine) as session:
         kept = set(
-            session.scalars(select(AgentMessageModel.id).where(AgentMessageModel.conversation_id == conversation_id))
+            session.scalars(
+                select(AgentMessageModel.id).where(
+                    AgentMessageModel.conversation_id == conversation_id,
+                    # SQLite gives the id of a deleted reply to the message that the user sends again.
+                    AgentMessageModel.role == "assistant",
+                )
+            )
         )
     for turn in turns:
-        if turn.message_id not in kept:
-            turn.stop()
+        turn.drop(set(turn.homes.values()) - kept)
+        if not turn.homes:
             turn.leave()
 
 
@@ -350,14 +359,15 @@ def own_rows(rows: Sequence[Any], username: str) -> list[OwnRow | None]:
     found: list[OwnRow | None] = []
     for row in rows:
         metadata = row.router_metadata or {}
-        wrote = row.role == "user" and metadata.get(AUTHOR_KEY) == mark
+        signed = metadata.get(AUTHOR_KEY) == mark
+        wrote = row.role == "user" and signed
         if metadata.get("steer"):
             # It belongs to its sender's running turn, whose place can be before the last message.
             mine = wrote
         else:
             if row.role == "user":
                 own = wrote
-            mine = own
+            mine = signed if row.role != "user" and AUTHOR_KEY in metadata else own
         if not mine:
             found.append(None)
             continue
@@ -524,11 +534,11 @@ class LateSubagents:
         """Stop the subagents: the user stopped their turn. Their ends are still stored."""
         self._late.stop()
 
-    def stored(self, message_id: int | None, calls: dict[str, dict[str, Any]]) -> None:
+    def stored(self, homes: dict[str, int | None], calls: dict[str, dict[str, Any]]) -> None:
         """Say where the turn's reply is stored. Only the first call counts.
 
         Args:
-            message_id: The reply's row, or ``None`` when the turn stored none.
+            homes: The row that holds each call. A call without one is not stored.
             calls: The turn's calls by id, as they are now.
         """
         if self._stored.done():
@@ -540,7 +550,7 @@ class LateSubagents:
             group[key]["status"] = "running"
             for name in ("background", "result"):
                 group[key]["payload"].pop(name, None)
-        self._stored.set_result(_Reply(message_id, group))
+        self._stored.set_result(_Reply(homes, group))
 
     def wake_for_missed(self, message_id: int | None, calls: Iterable[dict[str, Any]]) -> None:
         """Wake the main agent for a subagent that ended after its last step but before the reply.
@@ -577,12 +587,11 @@ class LateSubagents:
     async def _run(self) -> None:
         """Follow the subagents until the last one ended and its end is stored."""
         try:
-            message_id, self._calls = await self._stored
-            self._late.message_id = message_id
+            homes, self._calls = await self._stored
+            self._late.homes = {call_id: homes.get(call_id) for call_id in self._late.open}
             self._open = dict.fromkeys(self._late.open)
-            if message_id is None:
-                # Nothing shows their work, so nothing pays for more of it.
-                self._late.stop()
+            # Nothing shows the work of a call without a row, so nothing pays for more of it.
+            self._late.drop({None})
             await self._follow()
             for call_id in list(self._open):
                 # Its turn broke off before it could say how the subagent ended.
@@ -609,6 +618,8 @@ class LateSubagents:
                 continue
             if event is None:
                 return
+            # A subagent's report is paid work, so the chat must be able to store it.
+            event = make_storable(event)
             self._fold(self._calls, event)
             call_id = str((event.get("data") or {}).get("id"))
             if event.get("event") == "tool_end" and call_id in self._open:
@@ -644,12 +655,12 @@ class LateSubagents:
 
     def _wake_if_owed(self) -> None:
         """Wake the main agent for the stored ends. Before a write succeeds, the wake finds no result."""
-        if self._owes_wake and self._late.message_id is not None:
+        if self._owes_wake and self._late.homes:
             self._wake()
         self._owes_wake = False
 
     async def _save(self, *, changed: bool) -> bool:
-        """Write the subagents' calls into the reply; never raise.
+        """Write the subagents' calls into the reply's rows; never raise.
 
         The next write, at the latest at the next beat, also does what a failed one owes.
 
@@ -659,20 +670,24 @@ class LateSubagents:
         Returns:
             Whether no write is owed.
         """
-        message_id = self._late.message_id
-        if message_id is None:
+        homes = self._late.homes
+        if not homes:
             return True
         self._owes_change = self._owes_change or changed
         rows = copy.deepcopy(rows_while_open(self._calls.values(), self._open))
-        try:
-            kept = await asyncio.to_thread(self._write, message_id, rows, beat_now(self._open), self._owes_change)
-        except Exception:
-            logger.exception("Failed to store the chat's late subagents")
-            return False
-        if not kept:
-            # An edit, a regenerate or a delete took the reply, or the user lost the chat.
-            self._late.message_id = None
-            self._late.stop()
+        for message_id in {home for home in homes.values() if home is not None}:
+            tops = [call_id for call_id, home in homes.items() if home == message_id]
+            own = {*tops, *nested_calls(self._calls.values(), tops)}
+            part = [row for row in rows if row["id"] in own]
+            beat = beat_now(self._open.keys() & set(tops))
+            try:
+                kept = await asyncio.to_thread(self._write, message_id, part, beat, self._owes_change)
+            except Exception:
+                logger.exception("Failed to store the chat's late subagents")
+                return False
+            if not kept:
+                # An edit, a regenerate or a delete took the reply, or the user lost the chat.
+                self._late.drop({message_id})
         self._owes_change = False
         self._wake_if_owed()
         return True

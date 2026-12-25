@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import logging
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -140,6 +141,20 @@ def _claude_folder(account: str | None) -> dict[str, str]:
         return {}
 
 
+def account_capabilities(provider: ProviderFactory, folder: Mapping[str, str]) -> frozenset[str]:
+    """Return a provider's features for one account, because Claude Code reads its settings from the account's folder.
+
+    Args:
+        provider: The provider.
+        folder: The folder variable of the account; empty for the first account.
+
+    Returns:
+        The features.
+    """
+    by_account = getattr(provider, "account_capabilities", None)
+    return by_account(folder) if by_account else provider.capabilities
+
+
 async def _list_antigravity(provider: ProviderFactory, user_asked: bool) -> list[ProviderModel]:
     """Return the Antigravity models that this process knows, and list them again only for the user.
 
@@ -181,16 +196,19 @@ async def _rows(
         # The Codex list depends on the account's plan. The Claude list is the same for each account, but not
         # whether someone is signed in to it.
         by_account = getattr(provider, "list_account_models", None)
-        asked = await asyncio.to_thread(_claude_folder, account) if provider.provider_id == "claude-code" else account
+        is_claude = provider.provider_id == "claude-code"
+        folder = await asyncio.to_thread(_claude_folder, account) if is_claude else {}
+        asked = folder if is_claude else account
         if provider.provider_id == _ANTIGRAVITY:
             models = await _list_antigravity(provider, user_asked)
         else:
             listing = by_account(asked) if asked and by_account else provider.list_models()
-            models = await asyncio.wait_for(listing, _LIST_TIMEOUT_SECONDS)
+            limit = getattr(provider, "list_models_seconds", _LIST_TIMEOUT_SECONDS)
+            models = await asyncio.wait_for(listing, limit)
     except Exception:
         logger.warning("The %s model list failed", provider.provider_id, exc_info=True)
         return [], False
-    capabilities = sorted(provider.capabilities)
+    capabilities = sorted(await asyncio.to_thread(account_capabilities, provider, folder))
     rows = [
         {
             "value": f"{provider.provider_id}/{model.id}",

@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import time
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -17,7 +18,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from ...storage.models import ApiTokenModel, UserModel
+from ...storage.models import ApiTokenModel, DesktopLinkModel, DesktopTokenModel, UserModel
 from .. import auth as auth_mod
 from ..auth import (
     AuthenticatedUser,
@@ -212,6 +213,30 @@ def test_desktop_user_is_never_admin(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(auth_mod.settings, "admin_groups", "skynet-admins")
     user = AuthenticatedUser(username="alice@example.com", role="admin", groups=("skynet-admins",), desktop=True)
 
+    with pytest.raises(DomainError):
+        require_admin_user(user)
+
+
+def test_a_session_token_with_a_link_is_that_mac(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The wake turn of a Mac chat stays a caller of that Mac: its uploads name the Mac, and it is never admin."""
+    monkeypatch.setattr(auth_mod.settings, "backend_auth_secret", SecretStr("test-secret"))
+    token = _sign(_payload(link="dl_mac", role="admin"))
+    request = _store_request("alice@example.com")
+    engine, expires = request.app.state.job_store.engine, datetime.now(UTC) + timedelta(days=1)
+    tables = DesktopLinkModel.metadata.tables
+    DesktopLinkModel.metadata.create_all(engine, tables=[tables["desktop_links"], tables["desktop_tokens"]])
+    with Session(engine) as session:
+        session.add(
+            DesktopLinkModel(
+                id="dl_mac", username="alice@example.com", device_name="Mac", scopes="", absolute_expires_at=expires
+            )
+        )
+        session.add(DesktopTokenModel(token_hash="t", link_id="dl_mac", kind="refresh", expires_at=expires))
+        session.commit()
+
+    user = get_authenticated_user(request, f"Bearer {token}")
+
+    assert (user.link_id, user.desktop, user.role) == ("dl_mac", True, "user")
     with pytest.raises(DomainError):
         require_admin_user(user)
 

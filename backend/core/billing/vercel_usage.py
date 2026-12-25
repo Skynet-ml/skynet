@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 from collections.abc import Mapping
@@ -24,6 +25,8 @@ from .operation_pricing import (
 from .runtime import BudgetRuntime, OperationCompletedError, UsagePendingError
 from .usage_tags import box_tag
 
+logger = logging.getLogger(__name__)
+
 _PRICING_URL = "https://vercel.com/docs/sandbox/pricing"
 _SCHEMA_URL = "https://github.com/vercel/sandbox/blob/main/packages/vercel-sandbox/src/api-client/validators.ts"
 _PRICE_VERSION = "vercel-sandbox-public-pro-2026-09-02"
@@ -37,7 +40,7 @@ _CREATION_USD = Decimal("0.0000006")
 _NETWORK_GB_USD = Decimal("0.15")
 _BYTES_PER_GB = Decimal(1_000_000_000)
 # Vercel cannot cap a box's transfer, so this is the most a networked box is
-# funded for; a box that moves more stays pending for manual reconciliation.
+# funded for and the most its user pays; Skynet pays what the box moves above it.
 SANDBOX_NETWORK_BYTES_CAP = 2_000_000_000
 # The only hosts a repository's setup may reach, and only from the parent's
 # scorer box before any version runs in it. Beyond the named registries:
@@ -331,7 +334,7 @@ def vercel_actual_usd(
 
     Returns:
         Creation plus measured CPU and provisioned memory at the regional rate, plus
-        transfer when the admission allowed named hosts.
+        transfer up to the reserve when the admission allowed named hosts.
 
     Raises:
         SessionNotStoppedError: When the receipt does not yet show the session as stopped.
@@ -374,8 +377,8 @@ def vercel_actual_usd(
         )
     # A networked box pays for every byte, control plane included: Vercel's
     # counters do not separate the two, and undercharging is the worse error.
-    if network_cap and ingress + egress > network_cap:
-        raise UsagePendingError("Cloud sandbox transfer exceeded the admitted network allowance.")
+    # Nobody pays above the reserve, so transfer above it leaves no open charge.
+    billed_bytes = min(ingress + egress, network_cap)
     try:
         regional = rates[region]
         cpu_rate = exact_nonnegative(regional["cpu_hour_usd"])
@@ -396,7 +399,7 @@ def vercel_actual_usd(
         creation
         + Decimal(cpu_ms) * cpu_rate / _MS_PER_HOUR
         + Decimal(_memory_ms(stopped - started) * vcpus * 2) * memory_rate / _MS_PER_HOUR
-        + (Decimal(ingress + egress) * network_rate / _BYTES_PER_GB if network_cap else Decimal(0))
+        + (Decimal(billed_bytes) * network_rate / _BYTES_PER_GB if network_cap else Decimal(0))
     )
 
 
@@ -416,6 +419,86 @@ def _refused_creation(error: BaseException) -> httpx.Response | None:
     if request.method != "POST" or request.url.host != "vercel.com" or request.url.path != "/api/v3/sandboxes":
         return None
     return response
+
+
+def _is_create(response: httpx.Response) -> bool:
+    """Tell whether a response answers the create of a sandbox.
+
+    Args:
+        response: A Vercel response.
+
+    Returns:
+        True for the create call.
+    """
+    return response.request.url.path == "/api/v3/sandboxes" and response.request.method == "POST"
+
+
+def session_receipt(response: httpx.Response) -> dict[str, Any] | None:
+    """Read the usage fields of a session, which the Python SDK drops from its own objects.
+
+    Args:
+        response: An authenticated Vercel response.
+
+    Returns:
+        The usage fields, or None when the response carries no session.
+    """
+    # A snapshot stops the session, so its answer carries the final session receipt.
+    is_session = (
+        re.fullmatch(r"/api/v2/sandboxes/sessions/[^/]+(?:/stop|/extend-timeout|/snapshot)?", response.request.url.path)
+        is not None
+    )
+    if response.request.url.host != "vercel.com" or not response.is_success or not (_is_create(response) or is_session):
+        return None
+    try:
+        payload = response.read()
+        if len(payload) > 1_000_000:
+            return None
+        body = response.json()
+    except (ValueError, httpx.HTTPError):
+        return None
+    session = body.get("session") if isinstance(body, dict) else None
+    if not isinstance(session, dict) or not isinstance(session.get("id"), str):
+        return None
+    return {name: session[name] for name in _SESSION_FIELDS if name in session}
+
+
+def transferred_bytes(session: Mapping[str, Any]) -> int | None:
+    """Count the transfer of a session in both directions, as :func:`vercel_actual_usd` prices it.
+
+    Args:
+        session: The usage fields of a session.
+
+    Returns:
+        The bytes, or None when the provider did not report them.
+    """
+    network = session.get("networkTransfer")
+    if not isinstance(network, Mapping):
+        return None
+    try:
+        return _integer(network.get("ingress"), "network ingress") + _integer(network.get("egress"), "network egress")
+    except UsagePendingError:
+        return None
+
+
+def settlement_evidence(
+    session: Mapping[str, Any], usd: Decimal, price_snapshot: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    """Build the stored evidence of a settled session, with any transfer that Skynet pays.
+
+    Args:
+        session: The final usage fields of the session.
+        usd: The provider cost that the settlement charges.
+        price_snapshot: The admission that funded the session.
+
+    Returns:
+        The evidence; ``unbilled_network_bytes`` is present only when the box moved more than its reserve.
+    """
+    evidence = {"provider": "vercel", "source": _SCHEMA_URL, "session": session, "provider_usd": str(usd)}
+    cap = _admitted_network_cap(price_snapshot)
+    if cap and (unbilled := (transferred_bytes(session) or 0) - cap) > 0:
+        logger.warning("Sandbox session %s moved %d bytes above its reserve.", session.get("id"), unbilled)
+        evidence["unbilled_network_bytes"] = unbilled
+    return evidence
 
 
 class VercelUsageReservation:
@@ -482,25 +565,10 @@ class VercelUsageReservation:
         Args:
             response: Authenticated Vercel response from this sandbox's dedicated client.
         """
-        path = response.request.url.path
-        is_create = path == "/api/v3/sandboxes" and response.request.method == "POST"
-        # A snapshot stops the session, so its answer carries the final session receipt.
-        is_session = (
-            re.fullmatch(r"/api/v2/sandboxes/sessions/[^/]+(?:/stop|/extend-timeout|/snapshot)?", path) is not None
-        )
-        if response.request.url.host != "vercel.com" or not response.is_success or not (is_create or is_session):
-            return
-        try:
-            payload = response.read()
-            if len(payload) > 1_000_000:
-                return
-            body = response.json()
-        except (ValueError, httpx.HTTPError):
-            return
-        session = body.get("session") if isinstance(body, dict) else None
-        if isinstance(session, dict) and isinstance(session.get("id"), str):
-            self._sessions[session["id"]] = {name: session[name] for name in _SESSION_FIELDS if name in session}
-            if is_create:
+        session = session_receipt(response)
+        if session is not None:
+            self._sessions[session["id"]] = session
+            if _is_create(response):
                 self.session_id = session["id"]
                 self.runtime.service.mark_dispatched(self.operation.id, self.runtime.username, self.session_id)
             # A worker may die between provider shutdown and SDK deserialization.
@@ -646,7 +714,7 @@ class VercelUsageReservation:
                 evidence_key=f"vercel-stop:{self.session_id}",
                 actual_cents=charge.total,
                 actual_wallet_cents=charge.wallet,
-                evidence={"provider": "vercel", "source": _SCHEMA_URL, "session": session, "provider_usd": str(usd)},
+                evidence=settlement_evidence(session, usd, self.quote.price_snapshot),
             )
             self.runtime.unpin(self.operation.id)
         except BaseException:
@@ -734,6 +802,19 @@ def _snapshot_usd(size_bytes: int, retained_ms: int, rate: Decimal) -> Decimal:
         The storage cost in USD.
     """
     return Decimal(size_bytes) / _BYTES_PER_GB * Decimal(retained_ms) / _MS_PER_HOUR * rate / _HOURS_PER_MONTH
+
+
+def snapshot_storage_cents(size_bytes: int, retained_ms: int) -> Decimal:
+    """Price the charged cents of one stored snapshot.
+
+    Args:
+        size_bytes: Stored snapshot size.
+        retained_ms: Time the snapshot exists.
+
+    Returns:
+        The storage in charged cents.
+    """
+    return ChargePolicy("sandbox").convert(_snapshot_usd(size_bytes, retained_ms, _SNAPSHOT_GB_MONTH_USD)).total
 
 
 def quote_vercel_snapshot(request: Mapping[str, Any]) -> OperationQuote:

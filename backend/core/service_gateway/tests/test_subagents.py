@@ -61,7 +61,7 @@ from core.service_gateway.agents.subagents import (
     tag_parent,
     tool_parameters,
 )
-from core.service_gateway.agents.todo_tools import todo_tool
+from core.service_gateway.agents.todo_tools import TodoState, todo_tool
 from core.service_gateway.tests.helper_tools import waiting_subagent_tool
 from core.service_gateway.tests.test_pi_react import _ScriptedLM, _simulated_pi
 from core.storage.models import AgentApprovalModel, Base
@@ -669,18 +669,18 @@ def _parent_tools(emit: Any) -> list[dspy.Tool]:
         emit({"event": "tool_start", "data": {"id": "inner", "tool": "lookup", "arguments": {"q": q}}})
         return f"found {q}"
 
-    def share_plan(plan: str) -> str:
-        """Share the plan.
+    def save_note(note: str) -> str:
+        """Save a note.
 
         Args:
-            plan: The plan.
+            note: The note.
 
         Returns:
-            The plan.
+            The note.
         """
-        return plan
+        return note
 
-    return [dspy.Tool(lookup), dspy.Tool(share_plan)]
+    return [dspy.Tool(lookup), dspy.Tool(save_note)]
 
 
 async def _build(monkeypatch: pytest.MonkeyPatch, turn: _Turn) -> tuple[dspy.Tool, list[AgentProgram], list[Any]]:
@@ -724,7 +724,7 @@ async def _build(monkeypatch: pytest.MonkeyPatch, turn: _Turn) -> tuple[dspy.Too
         emit=emit,
         outer_loop=asyncio.get_running_loop(),
         binary="pi",
-        exclude=frozenset({"share_plan"}),
+        exclude=frozenset({"save_note"}),
     )
     tools.append(tool)
     return tool, programs, lms
@@ -966,7 +966,7 @@ async def test_subagent_runs_as_a_nested_pi_turn(monkeypatch: pytest.MonkeyPatch
     assert turn.usage_sink == [child_lm]
     assert len(child_lm.requests) == 2
     child_tools = {tool["function"]["name"] for tool in child_lm.requests[0]["tools"]}
-    assert child_tools == {"lookup", "share_plan", "submit"}
+    assert child_tools == {"lookup", "save_note", "submit"}
     parent_spec = next(tool for tool in parent_lm.requests[0]["tools"] if tool["function"]["name"] == SUBAGENT_TOOL)
     assert parent_spec["function"]["parameters"]["required"] == ["task"]
     assert "a is 1" in str(parent_lm.requests[1]["messages"])
@@ -1051,7 +1051,7 @@ async def _build_streaming(
         emit=emit,
         outer_loop=asyncio.get_running_loop(),
         binary="pi",
-        exclude=frozenset({"share_plan"}),
+        exclude=frozenset({"save_note"}),
         owner=owner,
         runs=turn.runs,
     )
@@ -1511,7 +1511,7 @@ async def test_subagent_gets_no_ask_user_or_set_environment(monkeypatch: pytest.
         use_folder_tool(_bind_folder),
         request_folder_tool(),
         secret_request_tool(),
-        todo_tool(emit),
+        todo_tool(emit, TodoState()),
     ]
     tools.append(
         waiting_subagent_tool(
@@ -1527,7 +1527,7 @@ async def test_subagent_gets_no_ask_user_or_set_environment(monkeypatch: pytest.
 
     assert _report(await asyncio.to_thread(tools[-1], task="x")) == "ok"
 
-    assert set(programs[0].tools) == {"lookup", "submit"}
+    assert set(programs[0].tools) == {"lookup", "save_note", "submit"}
     question = {
         "question": "Which one?",
         "header": "Pick",
@@ -1653,6 +1653,7 @@ async def test_subagent_tokens_stay_out_of_the_reply_speed(monkeypatch: pytest.M
         user_message="hi",
         model_config=ModelConfig(name="openrouter/a/parent"),
         usage_sink=sink,
+        command_variables=True,
     ):
         pass
 
@@ -2113,7 +2114,7 @@ def test_a_turns_subagent_check_counts_the_spend_in_its_usage_sink(
     monkeypatch.setattr(helpers_module, "StripeBillingService", _Funds)
     monkeypatch.setattr(helpers_module, "meter_llm_run", lambda *_args, **_kwargs: 0)
     monkeypatch.setattr(router_module, "queue_conversation_embed", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(router_module, "chat_command_tools", lambda *_args: (None, None))
+    monkeypatch.setattr(router_module, "chat_command_tools", lambda *_args, **_options: (None, None))
     monkeypatch.setattr(router_module, "engine_agent_model", lambda *_args: _PARENT.name)
     monkeypatch.setattr(router_module, "route_local_byok_model", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(router_module, "route_agent_model", lambda _picked: _PARENT)
@@ -2403,7 +2404,7 @@ async def test_pi_gets_the_subagent_tool_as_concurrent_and_the_model_may_call_it
         listed = (await fanout.client.get("/tools")).json()
         assert {spec["name"]: spec["concurrent"] for spec in listed} == {
             "lookup": False,
-            "share_plan": False,
+            "save_note": False,
             SUBAGENT_TOOL: True,
             "submit": False,
         }
@@ -2998,7 +2999,7 @@ async def test_a_cli_pick_runs_the_child_cli_turn_and_shows_its_rows_in_the_suba
         emit=turn.events.append,
         outer_loop=asyncio.get_running_loop(),
         binary="pi",
-        exclude=frozenset({"share_plan"}),
+        exclude=frozenset({"save_note"}),
         run_cli=run_cli,
     )
 
@@ -3006,7 +3007,7 @@ async def test_a_cli_pick_runs_the_child_cli_turn_and_shows_its_rows_in_the_suba
 
     assert (seen["task"], seen["model"], seen["effort"]) == ("look", "codex-cli/gpt-5", "low")
     assert "lookup" in seen["tools"]
-    assert not seen["tools"] & {SUBAGENT_TOOL, "share_plan"}
+    assert not seen["tools"] & {SUBAGENT_TOOL, "save_note"}
     assert (turn.routed, turn.usage_sink) == ([], [])
     row = next(
         e["data"]["id"] for e in turn.events if e["event"] == "tool_start" and e["data"]["tool"] == SUBAGENT_TOOL

@@ -6,7 +6,12 @@ import * as React from "react";
 import { JSDOM } from "jsdom";
 import ts from "typescript";
 
-import { useReloadOnServerTurn } from "./use-seen-on-leave.ts";
+import {
+  useFollowStartSteps,
+  useOneReadAtATime,
+  useReloadOnServerTurn,
+  useResyncOnTurnEnd,
+} from "./use-seen-on-leave.ts";
 
 const stubs: Record<string, string> = {
   "react-toastify": "export const toast = { info() {}, error(m) { (globalThis.toastErrors ??= []).push(m); } };",
@@ -22,22 +27,25 @@ const stubs: Record<string, string> = {
     "export const useLocalStatus = () => ({});" +
     "export const hostCliCapabilities = () => globalThis.cliCaps ?? null;" +
     "export const hostCliChatModes = () => ['supervised', 'auto_accept_edits', 'auto', 'full_access'];" +
+    "export const isHostCliModelId = (model) => !!model?.includes('/');" +
     "export const hostCliTurnModel = (pick) => pick ?? globalThis.cliTurnModel ?? null;",
   "@/features/settings":
     "export const composerSeed = () => ({ model: null, effort: null });" +
-    "export const readPref = (key) => key === 'agentCodeMode' && globalThis.codeMode === true;" +
+    "export const readPref = (key) => (key === 'agentCodeMode' && globalThis.codeMode === true) || (key === 'agentCommandSandbox' && globalThis.commandSandbox === true);" +
     "export const rememberComposerPick = () => {};",
   "@/shared/lib/messages": "export const msg = (k) => k; export const formatMsg = (k) => k;",
   "@/shared/lib/i18n": "export const I18N_KEY = { BILLING_INSUFFICIENT_FUNDS: 'funds'," +
-    " AGENT_CLI_ACCOUNT_SIGNED_OUT: 'agent.cli.account_signed_out' };",
+    " AGENT_CLI_ACCOUNT_SIGNED_OUT: 'agent.cli.account_signed_out'," +
+    " AGENT_CLI_NO_PLAN_MODE: 'agent.cli.no_plan_mode' }; export const tI18n = (k) => k;",
   "@/shared/lib/user-error":
     "export const knownErrorCodeMessage = (c, p) => (c === 'agent.cli.updating' ? `${c}:${p?.cli}` :" +
     " c === 'agent.cli.account_signed_out' ? `${c}:${p?.name}` : undefined);",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
-  "@/shared/lib/runtime-env": "export const isLocalMode = () => true;",
+  "@/shared/lib/runtime-env": "export const isLocalMode = () => true; export const getRuntimeEnv = () => ({ apiUrl: '' });",
   "@/shared/lib/api":
-    "export const webPicked = () => false;" +
-    "export const postAgentSteer = async () => null;" +
+    "export const webPicked = () => globalThis.onWeb === true; export const hostedRunsAvailable = () => false;" +
+    "export const apiUrl = (p) => p; export const fetchWithAuthRetry = async () => Response.json(globalThis.storedChat);" +
+    "export const postAgentSteer = async (...args) => { (globalThis.steers ??= []).push(args); return null; };" +
     "export const withdrawAgentSteers = async () => null;",
   "../lib/stream":
     "export const streamGeneralistAgent = (req, handlers) => new Promise((resolve) =>" +
@@ -93,10 +101,12 @@ registerHooks({
   },
 });
 
-const { LIVE_OUTPUT_MAX_CHARS, tailOutput, useGeneralistAgent } = await import(
+const { LIVE_OUTPUT_MAX_CHARS, cliTurnOptions, tailOutput, useGeneralistAgent } = await import(
   "./use-generalist-agent.ts"
 );
-const { BACKGROUND_WAKE } = await import("../lib/screen-agent.ts");
+const { BACKGROUND_WAKE, SCREEN_KICKOFF, hideKickoffs } = await import("../lib/screen-agent.ts");
+const { listTurn, planState } = await import("../lib/todo-view.ts");
+const { getConversation } = await import("../lib/conversation-api.ts");
 const { withLatePicks } = await import("../lib/user-input.ts");
 const { partsFromWire } = await import("../../../shared/ui/agent/model-parts.ts");
 const { show, written } = await import("../../../shared/ui/agent/__fixtures__/written.ts");
@@ -111,7 +121,7 @@ type Agent = ReturnType<typeof useGeneralistAgent>;
 type SavedMessages = import("./use-generalist-agent.ts").SavedMessages;
 
 /** Render the hook; ``titles`` records each ``onConversationTitle`` call. */
-async function mount(wizardState: Record<string, unknown> = {}) {
+async function mount(wizardState: Record<string, unknown> = {}, environmentId: string | null = null) {
   const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
   Object.assign(globalThis, {
     window: dom.window,
@@ -123,21 +133,28 @@ async function mount(wizardState: Record<string, unknown> = {}) {
   const titles: unknown[][] = [];
   const missed: unknown[][] = [];
   const afterWake: string[] = [];
+  const turnEnds: [turn: number, code: string | null][] = [];
+  const turnStarts: unknown[][] = [];
   const agent: { current: Agent | null } = { current: null };
   function Probe() {
     agent.current = useGeneralistAgent({
       wizardState: wizardState as never,
       trustMode: "supervised",
+      environmentId,
       onConversationTitle: (...args) => titles.push(args),
       onConversationTitleMissed: (...args) => missed.push(args),
       onAfterWake: (id) => afterWake.push(id),
+      onTurnStart: (...args) => {
+        const turn = turnStarts.push(args);
+        return (code) => turnEnds.push([turn, code]);
+      },
     });
     return null;
   }
   const root = createRoot(document.getElementById("root")!);
   await React.act(async () => root.render(React.createElement(Probe)));
   const act = (fn: () => void) => React.act(async () => fn());
-  return { agent: () => agent.current!, calls, titles, missed, afterWake, act, unmount: () => React.act(async () => root.unmount()) };
+  return { agent: () => agent.current!, calls, titles, missed, afterWake, turnStarts, turnEnds, act, unmount: () => React.act(async () => root.unmount()) };
 }
 
 const done = { assistant_message: "hi", model: null, served_model: null, stats: null };
@@ -196,6 +213,31 @@ test("a turn that the user stops while its model is not known shows no refusal a
     }
   } finally {
     delete globals.modelAnswer;
+    await unmount();
+  }
+});
+
+test("each turn reports its own end once, also while another chat shows", async () => {
+  const { agent, calls, turnStarts, turnEnds, act, unmount } = await mount();
+  try {
+    await act(() => agent().setModel("acme::c"));
+    await act(() => agent().send("first chat"));
+    assert.deepEqual(turnStarts, [["local", "acme::c"]]);
+    await act(() => agent().newSession());
+    await act(() => agent().send("second chat"));
+    await act(() => calls[0]!.handlers.onError!("used up", "provider_quota"));
+    assert.deepEqual(turnEnds, [[1, "provider_quota"]]);
+    await act(() => calls[1]!.handlers.onDone!(done));
+    await act(() => calls[1]!.handlers.onError!("late", "provider_quota"));
+    assert.deepEqual(turnEnds.splice(0), [[1, "provider_quota"], [2, null]]);
+    // An error with no code is not a good end, and a stopped turn proves nothing.
+    await act(() => agent().send("third"));
+    await act(() => calls[2]!.handlers.onError!("broken"));
+    await act(() => agent().send("fourth"));
+    await act(() => agent().stop());
+    await act(() => calls[3]!.handlers.onDone!(done));
+    assert.deepEqual(turnEnds, [[3, ""]]);
+  } finally {
     await unmount();
   }
 });
@@ -272,12 +314,15 @@ test("a turn asks for code mode only while the setting is on", async () => {
   try {
     await act(() => agent().send("one"));
     assert.equal(calls[0]!.req.code_mode, undefined);
+    // The Mac keeps the setting for scheduled turns, so "off" must differ from "not sent".
+    assert.equal(calls[0]!.req.command_sandbox, false);
     await act(() => calls[0]!.handlers.onDone!(done));
-    Object.assign(globalThis, { codeMode: true });
+    Object.assign(globalThis, { codeMode: true, commandSandbox: true });
     await act(() => agent().send("two"));
     assert.equal(calls[1]!.req.code_mode, true);
+    assert.equal(calls[1]!.req.command_sandbox, true);
   } finally {
-    Object.assign(globalThis, { codeMode: false });
+    Object.assign(globalThis, { codeMode: false, commandSandbox: false });
     await unmount();
   }
 });
@@ -318,6 +363,281 @@ test("a turn that only updates the to-do list says that no reply came, as its ca
   };
   assert.equal(await reply("TodoWrite"), "auto.features.agent.panel.hooks.use.generalist.agent.literal.5");
   assert.equal(await reply("Bash"), "");
+});
+
+for (const end of ["stop", "stop with a call", "error", "done"] as const) {
+  test(`a to-do list is cut short only when its turn does not finish: ${end}`, async () => {
+    const { agent, calls, act, unmount } = await mount();
+    try {
+      await act(() => agent().send("go"));
+      const h = calls[0]!.handlers;
+      await act(() => h.onConversationMeta!({ conversation_id: "c1", title: "go" }));
+      if (end !== "stop") {
+        await act(() => h.onToolStart!({ id: "t1", tool: "exec_command", arguments: {} }));
+      }
+      const steps = [{ step: "Read", status: "in_progress" }];
+      await act(() => h.onTodoUpdate!({ explanation: "", steps }));
+      if (end === "error") await act(() => h.onError!("socket closed"));
+      else if (end === "done") await act(() => h.onDone!(done));
+      else await act(() => agent().stop());
+      const todos = agent().messages.at(-1)?.todos;
+      assert.deepEqual(todos?.steps, steps);
+      assert.equal(todos?.cutShort ?? false, end !== "done");
+    } finally {
+      await unmount();
+    }
+  });
+}
+
+type TodoSteps = NonNullable<Agent["messages"][number]["todos"]>["steps"];
+type ChatStep =
+  | ["send" | "hidden" | "steer" | "late steer", text: string]
+  | ["edit", index: number, text: string]
+  | ["list", TodoSteps]
+  | ["task", id: string]
+  | ["retry" | "done" | "stop" | "error"];
+
+/** The rows that the server stores for the steps of a chat, as `_do_persist` and `_ended_todos` write them. */
+function storedRows(chat: readonly ChatStep[]): Record<string, unknown>[] {
+  let rows: Record<string, unknown>[] = [];
+  let calls: Record<string, unknown>[] = [];
+  let todos: { explanation: string; steps: TodoSteps; cut_short?: boolean } | null = null;
+  // The parts of the running turn's reply, one more for each message that found some work.
+  let parts: Record<string, unknown>[] = [];
+  const closePart = () => {
+    parts.push({ role: "assistant", content: "", tool_calls: calls, todos });
+    rows.push(parts.at(-1)!);
+    calls = [];
+    todos = null;
+  };
+  const ask = (content: string, steer?: true) => rows.push({ role: "user", content, steer });
+  for (const [kind, value, text] of chat) {
+    if (kind === "send" || kind === "hidden") ask(value);
+    else if (kind === "steer") {
+      if (calls.length) closePart();
+      ask(value, true);
+    }
+    // The reply is stored first here, but its row is newer than the steer.
+    else if (kind === "late steer") rows.splice(-1, 0, { role: "user", content: value, steer: true });
+    else if (kind === "edit") {
+      rows = rows.slice(0, value);
+      ask(text);
+    } else if (kind === "retry") {
+      const at = rows.findLastIndex((row) => row.role === "user");
+      const { content } = rows[at]!;
+      rows = rows.slice(0, at);
+      ask(content as string);
+    } else if (kind === "list") todos = { explanation: "", steps: value };
+    else if (kind === "task") calls.push({ id: value, tool: "exec_command", status: "done", payload: {} });
+    else {
+      // A cut turn with no work and no list stores no reply. After a message of the user, no turn stores an empty part.
+      const steps: TodoSteps = todos?.steps ?? [];
+      if (calls.length || (parts.length ? todos : kind === "done" || steps.length)) closePart();
+      const part = parts.findLast((row) => row.todos);
+      if (part) {
+        const list = part.todos as NonNullable<typeof todos>;
+        const open = list.steps.filter((s) => s.status !== "completed");
+        const last = list.steps.at(-1);
+        if (kind !== "done") part.todos = { ...list, cut_short: true };
+        else if (open.length === 1 && open[0] === last && last?.status === "in_progress") {
+          part.todos = { ...list, steps: [...list.steps.slice(0, -1), { ...last, status: "completed" }] };
+        }
+      }
+      parts = [];
+    }
+  }
+  return rows.map((row, i) => ({ ...row, id: i + 1, created_at: time(i) }));
+}
+
+const [stepDone, stepRuns, stepWaits] = (["completed", "in_progress", "pending"] as const).map(
+  (status) => ({ step: status, status }),
+) as TodoSteps as [TodoSteps[number], TodoSteps[number], TodoSteps[number]];
+const LONE_LAST: TodoSteps = [stepDone, stepRuns];
+const OPEN: TodoSteps = [stepRuns, stepWaits];
+/** What the plan shows: the statuses, then "note" for an older turn's list, "spin" while the agent works, and the count. */
+const FINISHED = ["completed completed"];
+const CUT = ["in_progress pending"];
+
+// Each chat runs in one tab, then a second tab opens the stored rows. Both must show the same plan.
+const planCases: Array<[name: string, chat: ChatStep[], tasksRun: string[], shown: string[] | null, next?: ChatStep]> = [
+  ["a normal end", [["send", "go"], ["list", LONE_LAST], ["done"]], [], null],
+  ["a normal end with open steps", [["send", "go"], ["list", OPEN], ["done"]], [], null],
+  ["a stop", [["send", "go"], ["list", OPEN], ["stop"]], [], CUT],
+  ["a stop on the lone last step", [["send", "go"], ["list", LONE_LAST], ["stop"]], [], ["completed in_progress"]],
+  ["a stop after the last step", [["send", "go"], ["list", [stepDone, stepDone]], ["stop"]], [], null],
+  ["an error", [["send", "go"], ["list", OPEN], ["error"]], [], CUT],
+  ["a stop of a turn with no list", [["send", "go"], ["list", OPEN], ["done"], ["send", "b"], ["stop"]], ["t1"], null],
+  ["a hidden turn after a normal end", [["send", "go"], ["list", LONE_LAST], ["done"]], [], [...FINISHED, "spin"], ["hidden", SCREEN_KICKOFF]],
+  ["a hidden turn after a stop", [["send", "go"], ["list", OPEN], ["stop"]], [], [...CUT, "spin"], ["hidden", SCREEN_KICKOFF]],
+  ["a hidden turn that ended", [["send", "go"], ["list", OPEN], ["done"], ["hidden", SCREEN_KICKOFF], ["done"]], [], null],
+  ["a stop of a hidden turn", [["send", "go"], ["list", OPEN], ["done"], ["hidden", SCREEN_KICKOFF], ["stop"]], [], null],
+  ["a task of the turn", [["send", "go"], ["task", "t1"], ["list", LONE_LAST], ["done"]], ["t1"], [...FINISHED, "1"]],
+  ["a task of the turn that ended", [["send", "go"], ["task", "t1"], ["list", LONE_LAST], ["done"]], [], null],
+  ["a task that a hidden turn started", [["send", "go"], ["list", OPEN], ["done"], ["hidden", SCREEN_KICKOFF], ["task", "t1"], ["done"]], ["t1"], [...CUT, "1"]],
+  ["a task of an earlier turn", [["send", "a"], ["task", "t1"], ["done"], ["send", "b"], ["list", OPEN], ["done"]], ["t1"], null],
+  ["tasks of both turns", [["send", "a"], ["task", "t1"], ["done"], ["send", "b"], ["list", OPEN], ["task", "t2"], ["done"]], ["t1", "t2"], [...CUT, "1"]],
+  ["a task, a message during the turn, then a list", [["send", "go"], ["task", "t1"], ["steer", "also"], ["list", LONE_LAST], ["done"]], ["t1"], [...FINISHED, "1"]],
+  ["a list, a message during the turn, then a task", [["send", "go"], ["list", OPEN], ["steer", "also"], ["task", "t1"], ["done"]], ["t1"], [...CUT, "1"]],
+  ["a list, a message during the turn, then a stop", [["send", "go"], ["list", OPEN], ["steer", "also"], ["task", "t1"], ["stop"]], [], CUT],
+  ["a list, two messages during the turn, then an error", [["send", "go"], ["list", OPEN], ["steer", "one"], ["steer", "two"], ["error"]], [], CUT],
+  ["a message during the turn, a list, then an error", [["send", "go"], ["steer", "also"], ["list", OPEN], ["error"]], [], CUT],
+  ["a message during a hidden turn", [["send", "go"], ["task", "t1"], ["list", OPEN], ["done"], ["hidden", SCREEN_KICKOFF], ["steer", "also"], ["done"]], ["t1"], [...CUT, "1"]],
+  ["a message that the app shows after the end", [["send", "go"], ["task", "t1"], ["list", OPEN], ["done"], ["late steer", "also"]], ["t1"], [...CUT, "1"]],
+  ["a retry of a stopped turn", [["send", "go"], ["task", "t1"], ["list", OPEN], ["stop"], ["retry"], ["done"]], ["t1"], null],
+  ["a retry that makes a new list", [["send", "go"], ["list", OPEN], ["error"], ["retry"], ["task", "t2"], ["list", LONE_LAST], ["done"]], ["t2"], [...FINISHED, "1"]],
+  ["a retry of a message during a turn", [["send", "go"], ["task", "t1"], ["list", OPEN], ["steer", "also"], ["stop"], ["retry"], ["done"]], ["t1"], null],
+  ["an edit of a stopped turn", [["send", "go"], ["list", OPEN], ["stop"], ["edit", 0, "go on"], ["list", LONE_LAST], ["stop"]], [], ["completed in_progress"]],
+  ["an edit of the message after the list", [["send", "a"], ["task", "t1"], ["list", OPEN], ["done"], ["send", "b"], ["done"], ["edit", 2, "c"], ["done"]], ["t1"], null],
+  ["the next message", [["send", "go"], ["list", OPEN], ["done"]], [], [...CUT, "note", "spin"], ["send", "next"]],
+  ["the next message after a finished list", [["send", "go"], ["list", LONE_LAST], ["done"]], [], null, ["send", "next"]],
+];
+for (const [name, chat, tasksRun, shown, next] of planCases) {
+  test(`the plan is the same in the tab of the turn and in a second tab: ${name}`, async () => {
+    const { agent, calls, act, unmount } = await mount();
+    let steers = 0;
+    const play = async ([kind, value, text]: ChatStep) => {
+      const h = calls.at(-1)?.handlers;
+      if (kind === "send") await act(() => agent().send(value));
+      else if (kind === "hidden") await act(() => agent().send(value, undefined, { hidden: true }));
+      else if (kind === "edit") await act(() => void agent().editAndResend(value, text));
+      else if (kind === "retry") await act(() => agent().retry());
+      else if (kind === "stop") await act(() => agent().stop());
+      else if (kind === "error") await act(() => h!.onError!("socket closed"));
+      else if (kind === "done") await act(() => h!.onDone!({ ...done, assistant_message: "" }));
+      else if (kind === "list") await act(() => h!.onTodoUpdate!({ explanation: "", steps: value }));
+      else if (kind === "task") {
+        await act(() => h!.onToolStart!({ id: value, tool: "exec_command", arguments: {} }));
+        await act(() => h!.onToolEnd!({ id: value, tool: "exec_command", status: "ok", result: "" }));
+      } else await act(() => h!.onSteerApplied!({ ids: [`s${++steers}`], text: value }));
+      if (kind === "send" || kind === "hidden") {
+        await act(() => calls.at(-1)!.handlers.onConversationMeta!({ conversation_id: "c1", title: "go" }));
+      }
+    };
+    const plan = () => {
+      const { messages, status } = agent();
+      const started = listTurn(messages).flatMap((m) => m.toolCalls ?? []);
+      const tasks = started.filter((call) => tasksRun.includes(call.id)).length;
+      const state = planState(messages, status === "streaming", tasks);
+      if (!state) return null;
+      return [
+        state.todos.steps.map((s) => s.status).join(" "),
+        ...(state.stale ? ["note"] : []),
+        ...(state.working ? ["spin"] : []),
+        ...(tasks ? [String(tasks)] : []),
+      ];
+    };
+    try {
+      for (const step of chat) await play(step);
+      if (next) await play(next);
+      const live = plan();
+      if (next) await play(["stop"]);
+      Object.assign(globalThis, {
+        storedChat: { id: "c1", title: "go", created_at: time(0), updated_at: time(0), messages: storedRows(chat) },
+      });
+      const saved = await getConversation("c1");
+      await act(() => agent().openConversation("c1", hideKickoffs(saved!.messages)));
+      if (next) await play(next);
+      assert.deepEqual({ live, reloaded: plan() }, { live: shown, reloaded: shown });
+    } finally {
+      await unmount();
+    }
+  });
+}
+
+for (const end of ["done", "stop", "error"] as const) {
+  for (const action of ["retry", "edit"] as const) {
+    for (const count of [1, 2]) {
+      test(`a ${action} of message ${count} that the user sent during a turn keeps the reply before it (${end})`, async () => {
+        const { agent, calls, act, unmount } = await mount();
+        const shape = () =>
+          agent().messages.map((m) => [
+            m.role,
+            m.role === "user" ? m.content : (m.toolCalls ?? []).map((c) => c.id).join(),
+            (m.todos?.steps ?? []).map((s) => s.status).join(),
+            m.todos?.cutShort ?? false,
+          ]);
+        const work = async (id: string) => {
+          const h = calls.at(-1)!.handlers;
+          await act(() => h.onToolStart!({ id, tool: "exec_command", arguments: {} }));
+          await act(() => h.onToolEnd!({ id, tool: "exec_command", status: "ok", result: "" }));
+          await act(() => h.onTodoUpdate!({ explanation: "", steps: OPEN }));
+        };
+        const chat: ChatStep[] = [["send", "go"], ["task", "t0"], ["list", OPEN]];
+        try {
+          await act(() => agent().send("go"));
+          await act(() => calls.at(-1)!.handlers.onConversationMeta!({ conversation_id: "c1", title: "go" }));
+          await work("t0");
+          for (let i = 1; i <= count; i++) {
+            await act(() => calls.at(-1)!.handlers.onSteerApplied!({ ids: [`s${i}`], text: `m${i}` }));
+            await work(`t${i}`);
+            chat.push(["steer", `m${i}`], ["task", `t${i}`], ["list", OPEN]);
+          }
+          const h = calls.at(-1)!.handlers;
+          if (end === "stop") await act(() => agent().stop());
+          else if (end === "error") await act(() => h.onError!("socket closed"));
+          else await act(() => h.onDone!({ ...done, assistant_message: "" }));
+          chat.push([end]);
+          const before = shape();
+          assert.equal(before.length, 2 + 2 * count);
+          if (action === "retry") {
+            await act(() => agent().retry());
+            chat.push(["retry"]);
+          } else {
+            await act(() => void agent().editAndResend(2 * count, "new"));
+            chat.push(["edit", 2 * count, "new"]);
+          }
+          await work("again");
+          await act(() => calls.at(-1)!.handlers.onDone!({ ...done, assistant_message: "" }));
+          chat.push(["task", "again"], ["list", OPEN], ["done"]);
+          const live = shape();
+          assert.deepEqual(live.slice(0, -2), before.slice(0, -2));
+          assert.deepEqual(live.slice(-2).map((row) => row[1]), [action === "edit" ? "new" : `m${count}`, "again"]);
+          Object.assign(globalThis, {
+            storedChat: { id: "c1", title: "go", created_at: time(0), updated_at: time(0), messages: storedRows(chat) },
+          });
+          const saved = await getConversation("c1");
+          await act(() => agent().openConversation("c1", hideKickoffs(saved!.messages)));
+          assert.deepEqual(shape(), live);
+        } finally {
+          await unmount();
+        }
+      });
+    }
+  }
+}
+
+for (const end of ["done", "error"] as const) {
+  test(`a part of a reply that holds only commentary stays beside a message sent during the turn (${end})`, async () => {
+    const { agent, calls, act, unmount } = await mount();
+    try {
+      await act(() => agent().send("go"));
+      const h = calls[0]!.handlers;
+      const say = (text: string) => act(() => h.onMessagePatch!(text, { phase: "commentary" }));
+      await say("first");
+      await act(() => h.onSteerApplied!({ ids: ["s1"], text: "also" }));
+      await say("second");
+      if (end === "error") await act(() => h.onError!("socket closed"));
+      else await act(() => h.onDone!({ ...done, assistant_message: "" }));
+      assert.deepEqual(
+        agent().messages.map((m) => m.commentary ?? m.content),
+        ["go", "first", "also", "second"],
+      );
+    } finally {
+      await unmount();
+    }
+  });
+}
+
+test("a failed turn that holds only commentary leaves no bubble, as the server stores no reply", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("go"));
+    await act(() => calls[0]!.handlers.onMessagePatch!("first", { phase: "commentary" }));
+    await act(() => calls[0]!.handlers.onError!("socket closed"));
+    assert.deepEqual(agent().messages.map((m) => m.role), ["user"]);
+  } finally {
+    await unmount();
+  }
 });
 
 test("live command output grows on the running call, and tool_end replaces it with the result (SKY-1006)", async () => {
@@ -404,6 +724,25 @@ test("a new chat keeps its session key when it gets its id, and a chat switch ch
     await act(() => calls[0]!.handlers.onDone!(done));
     await act(() => agent().newSession());
     assert.notEqual(agent().sessionKey, first, "a new chat drops a dataset read");
+  } finally {
+    await unmount();
+  }
+});
+
+test("a web chat's first turn names its environment, a later one does not, and the start steps stay on the answer (SKY-1406)", async () => {
+  const { agent, calls, act, unmount } = await mount({}, "env-1");
+  try {
+    await act(() => agent().send("one"));
+    assert.equal(calls[0]!.req.environment_id, "env-1");
+    const steps = [{ id: "setup", state: "failed", problem: "exit 7" }];
+    await act(() => {
+      calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "one" });
+      calls[0]!.handlers.onStartSteps!(steps);
+      calls[0]!.handlers.onDone!(done);
+    });
+    assert.deepEqual(agent().messages.at(-1)?.startSteps, steps);
+    await act(() => agent().send("two"));
+    assert.equal(calls[1]!.req.environment_id, undefined);
   } finally {
     await unmount();
   }
@@ -1167,6 +1506,28 @@ test("a turn with no pick keeps the first model row after a later pick", async (
   }
 });
 
+test("a stored chat keeps its plan mode after a switch to another chat and back", async () => {
+  const { agent, act, unmount } = await mount();
+  const loaded = [
+    { role: "user", content: "x" },
+    { role: "assistant", content: "y" },
+  ] as never;
+  try {
+    await act(() => agent().openConversation("local:a", loaded));
+    await act(() => agent().setInteractionMode("plan"));
+    await act(() => agent().openConversation("local:b", [] as never));
+    assert.equal(agent().interactionMode, "default");
+    let back = false;
+    await act(() => {
+      back = agent().activateConversation("local:a");
+    });
+    assert.equal(back, true);
+    assert.equal(agent().interactionMode, "plan");
+  } finally {
+    await unmount();
+  }
+});
+
 test("a chat keeps its Codex goal after a switch to another chat and back", async () => {
   const { agent, calls, act, unmount } = await mount();
   try {
@@ -1906,6 +2267,386 @@ for (const end of ["error", "stop"] as const) {
   });
 }
 
+test("a turn's plan is a proposal only when that turn was sent in plan mode", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  Object.assign(globalThis, { cliCaps: new Set(["plan_mode"]), cliModel: "cli" });
+  try {
+    await act(() => agent().setInteractionMode("plan"));
+    await act(() => agent().send("plan it"));
+    await React.act(async () => {
+      while (calls.length < 1) await new Promise((r) => setTimeout(r, 0));
+    });
+    assert.equal(calls[0]!.req.interaction_mode, "plan");
+    // The user leaves plan mode while the turn still runs.
+    await act(() => agent().setInteractionMode("default"));
+    await act(() => calls[0]!.handlers.onPlan!("1. Fix it"));
+    assert.equal(agent().messages.at(-1)?.proposedPlan, true);
+    await act(() => {
+      calls[0]!.handlers.onDone!(done);
+      calls[0]!.close();
+    });
+
+    await act(() => agent().send("just do it"));
+    await React.act(async () => {
+      while (calls.length < 2) await new Promise((r) => setTimeout(r, 0));
+    });
+    assert.equal(calls[1]!.req.interaction_mode, undefined);
+    await act(() => agent().setInteractionMode("plan"));
+    await act(() => calls[1]!.handlers.onPlan!("1. Fix it"));
+    assert.equal(agent().messages.at(-1)?.proposedPlan, undefined);
+
+    // Plan mode belongs to its chat, so a new chat starts without it.
+    assert.equal(agent().interactionMode, "plan");
+    await act(() => agent().newSession());
+    assert.equal(agent().interactionMode, "default");
+  } finally {
+    Object.assign(globalThis, { cliCaps: undefined, cliModel: undefined });
+    await unmount();
+  }
+});
+
+/** A chat on a CLI with plan mode; `turn(n)` waits for the n-th request and gives it with its mode. */
+async function withPlanMode(run: (chat: Awaited<ReturnType<typeof mount>> & {
+  turn: (n: number) => Promise<{ mode: string | undefined; end: () => Promise<void>; fail: (code: string) => Promise<void> }>;
+}) => Promise<void>) {
+  const chat = await mount();
+  const { calls, act, unmount } = chat;
+  Object.assign(globalThis, { cliCaps: new Set(["plan_mode"]), cliModel: "cli" });
+  const turn = async (n: number) => {
+    await React.act(async () => {
+      for (let i = 0; calls.length < n && i < 200; i++) await new Promise((r) => setTimeout(r, 0));
+    });
+    const call = calls[n - 1];
+    assert.ok(call, `request ${n} was sent`);
+    return {
+      mode: call.req.interaction_mode as string | undefined,
+      end: () => act(() => {
+        call.handlers.onDone!(done);
+        call.close();
+      }),
+      fail: (code: string) => act(() => {
+        call.handlers.onError!("It failed.", code);
+        call.close();
+      }),
+    };
+  };
+  try {
+    await run({ ...chat, turn });
+  } finally {
+    Object.assign(globalThis, { cliCaps: undefined, cliModel: undefined });
+    await unmount();
+  }
+}
+
+for (const [written, later] of [["plan", "default"], ["default", "plan"]] as const) {
+  test(`a message queued in ${written} mode goes in it after the chat changes to ${later} mode`, () =>
+    withPlanMode(async ({ agent, act, turn }) => {
+      await act(() => agent().send("first"));
+      const first = await turn(1);
+      await act(() => agent().setInteractionMode(written));
+      await act(() => agent().midTurn.queue("second"));
+      await act(() => agent().setInteractionMode(later));
+      await first.end();
+      const second = await turn(2);
+      assert.equal(second.mode, written === "plan" ? "plan" : undefined);
+      // The chip shows the mode of the next message that the user writes.
+      assert.equal(agent().interactionMode, later);
+      await second.end();
+      await act(() => agent().send("third"));
+      assert.equal((await turn(3)).mode, later === "plan" ? "plan" : undefined);
+    }));
+}
+
+for (const automatic of [false, true]) {
+  test(`${automatic ? "the automatic" : "a"} retry of a failed plan message stays in plan mode`, () =>
+    withPlanMode(async ({ agent, act, turn }) => {
+      await act(() => agent().setInteractionMode("plan"));
+      await act(() => agent().send("plan it"));
+      await act(() => agent().setInteractionMode("default"));
+      await (await turn(1)).fail("agent.failed");
+      await act(() => agent().retry(automatic));
+      const again = await turn(2);
+      assert.equal(again.mode, "plan");
+      await again.end();
+      // A new reply to a message that worked is a new choice, so the chip decides.
+      await act(() => agent().retry());
+      assert.equal((await turn(3)).mode, undefined);
+    }));
+}
+
+test("messages that a scheduled run refused keep the mode they were written in", () =>
+  withPlanMode(async ({ agent, act, turn }) => {
+    await act(() => agent().send("change it"));
+    await (await turn(1)).fail("agent.schedule.running");
+    await act(() => agent().setInteractionMode("plan"));
+    await act(() => agent().send("plan it"));
+    await act(() => agent().setInteractionMode("default"));
+    // The refused message goes first, and the new one waits behind it.
+    const refused = await turn(2);
+    assert.equal(refused.mode, undefined);
+    await refused.end();
+    const plan = await turn(3);
+    assert.equal(plan.mode, "plan");
+    await plan.fail("agent.schedule.running");
+    await act(() => agent().retry());
+    assert.equal((await turn(4)).mode, "plan");
+  }));
+
+test("a refused plan message stays a plan when the user edits it, or edits an older message", () =>
+  withPlanMode(async ({ agent, act, turn }) => {
+    Object.assign(globalThis, { cliCaps: new Set(["plan_mode", "rollback"]) });
+    await act(() => agent().send("older"));
+    await (await turn(1)).end();
+    await act(() => agent().setInteractionMode("plan"));
+    await act(() => agent().send("plan it"));
+    await act(() => agent().setInteractionMode("default"));
+    await (await turn(2)).fail("agent.schedule.running");
+    await act(() => agent().editAndResend(agent().messages.length - 1, "plan it well"));
+    const edited = await turn(3);
+    assert.equal(edited.mode, "plan");
+    await edited.fail("agent.schedule.running");
+    await act(() => agent().editAndResend(0, "older, edited"));
+    const older = await turn(4);
+    assert.equal(older.mode, undefined);
+    await older.end();
+    const refused = await turn(5);
+    assert.equal(refused.mode, "plan");
+  }));
+
+for (const mode of ["default", "plan"] as const) {
+  test(`a plan message written during a ${mode} turn ${mode === "plan" ? "joins it" : "waits for its own turn"}`, () =>
+    withPlanMode(async ({ agent, act, turn }) => {
+      const steers: unknown[] = [];
+      Object.assign(globalThis, { steers });
+      await act(() => agent().setInteractionMode(mode));
+      await act(() => agent().send("first"));
+      await turn(1);
+      await act(() => agent().setInteractionMode("plan"));
+      await act(() => agent().midTurn.steer("plan it"));
+      await settle();
+      assert.equal(steers.length, mode === "plan" ? 1 : 0);
+      if (mode === "default") assert.deepEqual(agent().midTurn.queued.map((item) => item.mode), ["plan"]);
+    }));
+}
+
+test("a chat of the web account has no plan mode, whatever CLI the composer last knew", () =>
+  withPlanMode(async ({ agent, act, turn }) => {
+    await act(() => agent().setInteractionMode("plan"));
+    Object.assign(globalThis, { onWeb: true, cliModel: null });
+    try {
+      await act(() => agent().send("change it"));
+      assert.equal((await turn(1)).mode, undefined);
+    } finally {
+      Object.assign(globalThis, { onWeb: undefined });
+    }
+  }));
+
+/** The chat's model from now on is a CLI whose features do not include plan mode. */
+const loseThePlanMode = () => Object.assign(globalThis, { cliCaps: new Set(["fork", "rollback"]) });
+
+/** Gives a request that must not go out the time to go out. */
+const settle = () => React.act(async () => {
+  for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+});
+
+test("a queued plan message waits when the model has no plan mode, and the user can send any item", () =>
+  withPlanMode(async ({ agent, act, turn, calls }) => {
+    const queued = () => agent().midTurn.queued.map((item) => item.text);
+    await act(() => agent().send("first"));
+    const first = await turn(1);
+    await act(() => agent().setInteractionMode("plan"));
+    await act(() => agent().midTurn.queue("plan it"));
+    await act(() => agent().setInteractionMode("default"));
+    await act(() => agent().midTurn.queue("change it"));
+    loseThePlanMode();
+    await first.end();
+    await settle();
+    assert.equal(calls.length, 1);
+    assert.deepEqual(queued(), ["plan it", "change it"]);
+    assert.equal(agent().midTurn.paused, true);
+    // The tray did not show the notice yet, so this click is no choice to go without plan mode.
+    await act(() => agent().midTurn.promote(agent().midTurn.queued[0]!.id));
+    await settle();
+    assert.equal(calls.length, 1);
+    assert.deepEqual(queued(), ["plan it", "change it"]);
+    await act(() => agent().midTurn.promote(agent().midTurn.queued[1]!.id, true));
+    const change = await turn(2);
+    assert.equal(calls[1]!.req.user_message, "change it");
+    await change.end();
+    await settle();
+    assert.equal(calls.length, 2);
+    assert.deepEqual(queued(), ["plan it"]);
+    await act(() => agent().midTurn.promote(agent().midTurn.queued[0]!.id, true));
+    assert.equal((await turn(3)).mode, undefined);
+  }));
+
+for (const automatic of [false, true]) {
+  test(`${automatic ? "an automatic" : "a"} retry sends no plan message to a model with no plan mode`, () =>
+    withPlanMode(async ({ agent, act, turn, calls }) => {
+      const errors: string[] = [];
+      Object.assign(globalThis, { toastErrors: errors });
+      await act(() => agent().setInteractionMode("plan"));
+      await act(() => agent().send("plan it"));
+      await (await turn(1)).fail("agent.failed");
+      loseThePlanMode();
+      await act(() => agent().retry(automatic));
+      await settle();
+      assert.equal(calls.length, 1);
+      assert.deepEqual(errors, ["agent.cli.no_plan_mode"]);
+      assert.equal(agent().messages[0]?.content, "plan it");
+      // An edit is the user's choice to send it to this model.
+      await act(() => agent().editAndResend(0, "do it"));
+      assert.equal((await turn(2)).mode, undefined);
+    }));
+}
+
+test("a new reply to a plan message that worked goes as a normal turn to a model with no plan mode", () =>
+  withPlanMode(async ({ agent, act, turn }) => {
+    const errors: string[] = [];
+    Object.assign(globalThis, { toastErrors: errors });
+    await act(() => agent().setInteractionMode("plan"));
+    await act(() => agent().send("plan it"));
+    await (await turn(1)).end();
+    loseThePlanMode();
+    await act(() => agent().retry());
+    assert.equal((await turn(2)).mode, undefined);
+    assert.deepEqual(errors, []);
+  }));
+
+for (const next of ["retry", "send"] as const) {
+  test(`a refused plan message waits in the queue on a ${next} when the model has no plan mode`, () =>
+    withPlanMode(async ({ agent, act, turn, calls }) => {
+      await act(() => agent().setInteractionMode("plan"));
+      await act(() => agent().send("plan it"));
+      await (await turn(1)).fail("agent.schedule.running");
+      loseThePlanMode();
+      await act(() => (next === "retry" ? agent().retry() : agent().send("change it")));
+      await settle();
+      assert.equal(calls.length, 1);
+      const { queued } = agent().midTurn;
+      assert.deepEqual(
+        queued.map((item) => [item.text, item.mode === "plan"]),
+        [["plan it", true], ...(next === "send" ? [["change it", false]] : [])],
+      );
+      assert.equal(agent().messages.length, 0);
+      assert.equal(agent().error, null);
+      await act(() => agent().midTurn.promote(queued.at(-1)!.id, true));
+      assert.equal((await turn(2)).mode, undefined);
+    }));
+}
+
+// The tray does not show a hidden message, so the user could not free a queue that waits for one.
+for (const place of ["refused", "queued"] as const) {
+  test(`a hidden plan message that was ${place} fails in the open when the model has no plan mode`, () =>
+    withPlanMode(async ({ agent, act, turn, calls }) => {
+      await act(() => agent().setInteractionMode("plan"));
+      await act(() => agent().send(place === "refused" ? "back" : "plan it", undefined, { hidden: place === "refused" }));
+      await (await turn(1)).fail("agent.schedule.running");
+      if (place === "refused") {
+        loseThePlanMode();
+        await act(() => agent().send("change it"));
+      } else {
+        await act(() => agent().send("back", undefined, { hidden: true }));
+        const plan = await turn(2);
+        await act(() => agent().midTurn.queue("change it"));
+        loseThePlanMode();
+        await plan.end();
+      }
+      await settle();
+      const sent = calls.length;
+      assert.equal(agent().error, "agent.cli.no_plan_mode");
+      // Each message that still waits is in the tray, and one click sends it.
+      assert.deepEqual(agent().midTurn.queued.map((item) => item.text), ["change it"]);
+      await act(() => agent().midTurn.promote(agent().midTurn.queued[0]!.id, true));
+      await turn(sent + 1);
+      assert.equal(calls[sent]!.req.user_message, "change it");
+      assert.deepEqual(agent().midTurn.queued, []);
+    }));
+}
+
+test("a plan message goes out while the features of the CLI load, and the server's refusal ends plan mode", () =>
+  withPlanMode(async ({ agent, act, turn }) => {
+    await act(() => agent().send("first"));
+    const first = await turn(1);
+    await act(() => agent().setInteractionMode("plan"));
+    await act(() => agent().midTurn.queue("plan it"));
+    Object.assign(globalThis, { cliCaps: null, cliModel: "muse/spark", cliTurnModel: "muse/spark" });
+    try {
+      await first.end();
+      const plan = await turn(2);
+      assert.equal(plan.mode, "plan");
+      await plan.fail("agent.cli.no_plan_mode");
+      assert.equal(agent().error, "agent.cli.no_plan_mode");
+      assert.equal(agent().interactionMode, "default");
+    } finally {
+      Object.assign(globalThis, { cliTurnModel: undefined });
+    }
+  }));
+
+for (const answer of ["muse/spark", "managed", null]) {
+  test(`a plan message is not sent when its turn's model turns out to be ${answer}`, () =>
+    withPlanMode(async ({ agent, act, calls }) => {
+      await act(() => agent().setInteractionMode("plan"));
+      Object.assign(globalThis, {
+        cliCaps: null,
+        modelAnswer: async () => {
+          if (answer?.includes("/")) loseThePlanMode();
+          return answer;
+        },
+      });
+      try {
+        await act(() => agent().send("plan it"));
+        await settle();
+        assert.equal(calls.length, 0);
+        assert.equal(agent().error, "agent.cli.no_plan_mode");
+        assert.equal(agent().messages[0]?.content, "plan it");
+      } finally {
+        Object.assign(globalThis, { modelAnswer: undefined });
+      }
+    }));
+}
+
+test("a plan message taken back from the queue turns plan mode on again", () =>
+  withPlanMode(async ({ agent, act, turn }) => {
+    await act(() => agent().send("first"));
+    await turn(1);
+    for (const back of ["edit", "recall"]) {
+      await act(() => agent().setInteractionMode("plan"));
+      await act(() => agent().midTurn.queue("plan it"));
+      await act(() => agent().setInteractionMode("default"));
+      const id = agent().midTurn.queued[0]!.id;
+      await act(async () => void (back === "edit" ? await agent().midTurn.edit(id) : agent().midTurn.recallLast()));
+      assert.equal(agent().interactionMode, "plan", back);
+      assert.equal(agent().midTurn.queued.length, 0);
+    }
+  }));
+
+test("a chat that moves to a new id keeps its mode and the mode of each queued message", () =>
+  withPlanMode(async ({ agent, act, turn }) => {
+    await act(() => agent().send("first"));
+    const first = await turn(1);
+    await act(() => agent().midTurn.queue("change it"));
+    await act(() => agent().setInteractionMode("plan"));
+    await first.fail("agent.failed");
+    await act(() => agent().openConversation(null, [], { moveQueue: true }));
+    assert.equal(agent().interactionMode, "plan");
+    await act(() => agent().midTurn.promote(agent().midTurn.queued[0]!.id));
+    assert.equal((await turn(2)).mode, undefined);
+  }));
+
+test("a turn sends plan mode only to a CLI that declares it", () => {
+  assert.deepEqual(cliTurnOptions(null, "plan"), {});
+  Object.assign(globalThis, { cliCaps: new Set(["fork"]) });
+  try {
+    assert.deepEqual(cliTurnOptions("cli", "plan"), {});
+    Object.assign(globalThis, { cliCaps: new Set(["rollback", "plan_mode"]) });
+    assert.deepEqual(cliTurnOptions("cli", "default"), {});
+    assert.deepEqual(cliTurnOptions("cli", "plan"), { interaction_mode: "plan" });
+  } finally {
+    Object.assign(globalThis, { cliCaps: undefined });
+  }
+});
+
 test("a live turn's plan is no proposal and the turn sends no plan mode", async () => {
   const { agent, calls, act, unmount } = await mount();
   Object.assign(globalThis, { cliCaps: new Set(["plan_mode"]), cliModel: "cli" });
@@ -1947,6 +2688,8 @@ test("a picked CLI account goes with a send in the same tick, and only for its o
     await act(() => agent().send("three"));
     await sent(3);
     assert.equal(calls[2]!.req.cli_account, undefined);
+    // A tagged Claude model runs as a subagent, on the account that the user picked for Claude.
+    assert.deepEqual(calls[2]!.req.subagent_accounts, { "claude-code": "work" });
   } finally {
     Object.assign(globalThis, { cliCaps: undefined, cliModel: undefined });
     await unmount();
@@ -2362,6 +3105,369 @@ test("a reload keeps a message that Stop cut off before the server saved it", as
       await agent().reloadConversation("c1", async () => at([...wake, ...said("unsent")]));
     });
     assert.deepEqual(texts(agent()), ["one", "hi", BACKGROUND_WAKE, "it ended", "unsent"]);
+  } finally {
+    await unmount();
+  }
+});
+
+/** The chat of a tab with the panel's own readers: ``list`` is one list read. */
+async function followedChat() {
+  const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  const calls: Call[] = [];
+  Object.assign(globalThis, { agentTestCalls: calls });
+  const reloadWith = panelReload();
+  const server = { saved: [] as Agent["messages"], reads: 0, resyncs: 0 };
+  let saves = 0;
+  const savedTime = () => new Date(Date.UTC(2026, 0, 1) + saves * 1000).toISOString();
+  let agent!: Agent;
+  type Row = { id: string; activity: string; updatedAt: string; startMark: string | null };
+  function Probe({ rows }: { rows: Row[] }) {
+    agent = useGeneralistAgent({ wizardState: {} as never, trustMode: "supervised" });
+    const { conversationId: id, status, reloadConversation } = agent;
+    const busy = status === "streaming" || status === "queued";
+    const working = React.useMemo(
+      () => new Set(rows.filter((r) => r.activity === "working").map((r) => r.id)),
+      [rows],
+    );
+    const resync = React.useCallback(() => void server.resyncs++, []);
+    const reload = React.useMemo(
+      () =>
+        reloadWith({
+          reloadLiveChat: reloadConversation,
+          getConversation: async () => (server.reads++, { messages: server.saved, updatedAt: savedTime() }),
+          hideKickoffs: (m: unknown) => m,
+          noteMissedReply: () => {},
+        }) as unknown as (id: string) => Promise<boolean>,
+      [reloadConversation],
+    );
+    const read = useOneReadAtATime(reload);
+    useResyncOnTurnEnd(agent.busyConversationIds, resync);
+    useReloadOnServerTurn(id, busy, working, rows, agent.savedAt, read);
+    useFollowStartSteps(id, busy, rows, read);
+    return null;
+  }
+  const root = createRoot(document.getElementById("root")!);
+  // The hook shows streamed text on the next frame.
+  const frame = () => React.act(async () => new Promise((resolve) => setTimeout(resolve, 60)));
+  const list = (activity: "idle" | "working", startMark: string | null = null) =>
+    React.act(async () => {
+      if (activity === "idle") saves++;
+      const rows = [{ id: "c1", activity, updatedAt: savedTime(), startMark }];
+      root.render(React.createElement(Probe, { rows }));
+    });
+  await list("idle");
+  return {
+    agent: () => agent,
+    server,
+    list,
+    act: (fn: () => void) => React.act(async () => fn()),
+    /** Send a message, which the server saves with this id, and stream the first reply text. */
+    stream: async (text: string, id: number, reply: string) => {
+      await React.act(async () => agent.send(text));
+      server.saved = [...server.saved, { role: "user", content: text, id }, starting("one")];
+      const { handlers } = calls.at(-1)!;
+      await React.act(async () => {
+        handlers.onConversationMeta!({ conversation_id: "c1", title: "t", user_message_id: id });
+        handlers.onMessagePatch!(reply, null);
+      });
+      await frame();
+    },
+    /** The running turn streams more reply text. */
+    more: async (reply: string) => {
+      await React.act(async () => calls.at(-1)!.handlers.onMessagePatch!(reply, null));
+      await frame();
+    },
+    /** The running turn streams the steps of its sandbox start. */
+    startSteps: (problem: string) =>
+      React.act(async () =>
+        calls.at(-1)!.handlers.onStartSteps!([...starting(problem).startSteps!]),
+      ),
+    /** The agent reads a steer, which the server saves with this id. */
+    steer: async (text: string, id: number) => {
+      server.saved = [...server.saved, { role: "user", content: text, id }];
+      await React.act(async () =>
+        calls.at(-1)!.handlers.onSteerApplied!({ ids: [`s${id}`], text, message_id: id }),
+      );
+    },
+    /** The server saves this reply to the newest message. */
+    save: (reply: string) => {
+      server.saved = [...server.saved.slice(0, -1), { role: "assistant", content: reply }];
+    },
+    shown: () => agent.messages.map((m) => m.content),
+    unmount: () => React.act(async () => root.unmount()),
+  };
+}
+
+/** The reply the client shows for a saved turn that has only its sandbox start. */
+const starting = (problem: string): Agent["messages"][number] => ({
+  role: "assistant",
+  content: "",
+  startSteps: [{ id: "setup", state: "failed", problem }],
+});
+
+for (const [when, during] of [
+  ["before the first list read of the turn", null],
+  ["after a list read showed the turn", "7:a"],
+] as const) {
+  test(`Stop during a sandbox start ${when} keeps the partial reply until the server saves it`, async () => {
+    const { agent, server, list, act, stream, save, shown, unmount } = await followedChat();
+    try {
+      await stream("one", 7, "I look first.");
+      if (during) await list("working", during);
+      await act(() => agent().stop());
+      assert.equal(server.resyncs, 1);
+      // A failed list read brings no rows, so nothing changes.
+      assert.deepEqual(shown(), ["one", "I look first."]);
+      for (const mark of ["7:b", "7:c"]) {
+        server.saved = [...server.saved.slice(0, -1), starting(mark)];
+        await list("working", mark);
+        assert.deepEqual(shown(), ["one", "I look first."], mark);
+        // The steps of the start still move under the kept text.
+        assert.deepEqual(agent().messages.at(-1)?.startSteps, starting(mark).startSteps);
+      }
+      save("I look first. Stopped.");
+      await list("idle");
+      assert.deepEqual(shown(), ["one", "I look first. Stopped."]);
+    } finally {
+      await unmount();
+    }
+  });
+}
+
+test("a stopped turn that ends before the next list read keeps its reply", async () => {
+  const { agent, list, act, stream, save, shown, unmount } = await followedChat();
+  try {
+    await stream("one", 7, "I look first.");
+    await act(() => agent().stop());
+    save("I look first.");
+    await list("idle");
+    assert.deepEqual(shown(), ["one", "I look first."]);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a new turn right after a Stop streams, and a Stop of it keeps both replies", async () => {
+  const { agent, server, list, act, stream, save, shown, unmount } = await followedChat();
+  try {
+    await stream("one", 7, "first");
+    await act(() => agent().stop());
+    await list("working", "7:a");
+    save("first");
+    await stream("two", 9, "second");
+    const reads = server.reads;
+    // The row can still show the turn before this one.
+    for (const mark of ["7:a", null, "9:a"]) await list("working", mark);
+    assert.equal(server.reads, reads);
+    await act(() => agent().stop());
+    await list("working", "9:b");
+    assert.deepEqual(shown(), ["one", "first", "two", "second"]);
+    save("second, saved");
+    await list("idle");
+    assert.deepEqual(shown(), ["one", "first", "two", "second, saved"]);
+  } finally {
+    await unmount();
+  }
+});
+
+for (const mark of ["9:a", null]) {
+  test(`a tab follows the turn that another tab sends after its Stop, ${mark ? "with" : "without"} a sandbox start`, async () => {
+    const { agent, server, list, act, stream, save, shown, unmount } = await followedChat();
+    try {
+      await stream("one", 7, "first");
+      await act(() => agent().stop());
+      await list("working", "7:a");
+      // No list read shows the chat idle between the two turns.
+      save("first");
+      server.saved = [...server.saved, { role: "user", content: "other tab", id: 9 }, starting("box")];
+      await list("working", mark);
+      assert.deepEqual(shown(), ["one", "first", "other tab", ""]);
+      save("done");
+      await list("idle");
+      assert.deepEqual(shown(), ["one", "first", "other tab", "done"]);
+    } finally {
+      await unmount();
+    }
+  });
+}
+
+test("a switch away and back after a Stop shows the saved chat and follows it", async () => {
+  const { agent, server, list, act, stream, save, shown, unmount } = await followedChat();
+  try {
+    await stream("one", 7, "first");
+    await act(() => agent().stop());
+    await list("working", "7:a");
+    await act(() => agent().openConversation("c2", []));
+    // The panel reads a chat whose session is gone.
+    if (!agent().activateConversation("c1")) await act(() => agent().openConversation("c1", server.saved));
+    server.saved = [...server.saved.slice(0, -1), starting("next step")];
+    await list("working", "7:b");
+    assert.deepEqual(agent().messages.at(-1)?.startSteps, starting("next step").startSteps);
+    save("first");
+    await list("idle");
+    assert.deepEqual(shown(), ["one", "first"]);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a reload keeps a shown reply that holds work, and takes the saved start for one that does not", async () => {
+  const { agent, act, unmount } = await mount();
+  const user = { role: "user", content: "one", id: 7 } as const;
+  const reply = { role: "assistant", content: "" } as const;
+  try {
+    for (const [shown, kept] of [
+      [[user, { ...reply, content: "text" }], true],
+      [[user, { ...reply, toolCalls: [{ id: "t", tool: "x", reason: "", status: "done", startedAt: 1, endedAt: 2 }] }], true],
+      [[user, { ...reply, thinkingSegments: [{ text: "hm" }] as never }], true],
+      [[user, { ...reply, plan: "first this" }], true],
+      [[user, reply], false],
+      [[user], false],
+    ] as [Agent["messages"], boolean][]) {
+      await act(() => agent().openConversation("c1", shown));
+      const saved = [user, starting("now")];
+      await React.act(async () => void (await agent().reloadConversation("c1", async () => at(saved))));
+      const last = { ...shown.at(-1)!, startSteps: saved[1]!.startSteps };
+      assert.deepEqual(agent().messages, kept ? [user, last] : saved);
+    }
+  } finally {
+    await unmount();
+  }
+});
+
+/** The start steps that a chat shows, by the place of their message. */
+const shownStarts = (messages: Agent["messages"]) =>
+  messages.flatMap((m, i) => (m.startSteps ? [[i, m.startSteps[0]!.problem]] : []));
+
+// Each list is one turn: the reply text before the first steer, then after each steer.
+for (const parts of [
+  ["before"],
+  ["before", ""],
+  ["", "after"],
+  ["before", "after"],
+  ["before", "", ""],
+  ["before", "between", ""],
+  ["before", "", "after"],
+  ["", "between", ""],
+  ["before", "between", "after"],
+]) {
+  test(`Stop during a sandbox start keeps the reply around ${parts.length - 1} steers: ${JSON.stringify(parts)}`, async () => {
+    const chat = await followedChat();
+    const { agent, server, list, act, shown } = chat;
+    try {
+      await chat.stream("one", 7, parts[0]!);
+      await chat.startSteps("7:a");
+      await list("working", "7:a");
+      for (const [i, part] of parts.slice(1).entries()) {
+        await chat.steer(`steer ${i}`, 9 + i);
+        // The setup goes on under the steer, and its steps show one time.
+        await chat.startSteps(`live ${i}`);
+        assert.deepEqual(shownStarts(agent().messages), [[1, `live ${i}`]]);
+        if (part) await chat.more(part);
+      }
+      await act(() => agent().midTurn.queue("later"));
+      const before = shown();
+      for (const part of parts) assert.ok(before.includes(part) || !part);
+      await act(() => agent().stop());
+      for (const mark of ["7:b", "7:c"]) {
+        server.saved = server.saved.map((m) => (m.startSteps ? starting(mark) : m));
+        await list("working", mark);
+        assert.deepEqual(shown(), before, mark);
+        assert.deepEqual(shownStarts(agent().messages), [[1, mark]]);
+      }
+      // The server saves the whole reply under the last steer.
+      const reply = { role: "assistant" as const, content: `${parts.join("")}, saved` };
+      server.saved =
+        parts.length > 1
+          ? [...server.saved, reply]
+          : [server.saved[0]!, { ...server.saved[1]!, ...reply }];
+      await list("idle");
+      assert.deepEqual(agent().messages, server.saved);
+      assert.deepEqual(
+        agent().midTurn.queued.map((q) => q.text),
+        ["later"],
+      );
+      assert.equal(agent().midTurn.paused, true);
+    } finally {
+      await chat.unmount();
+    }
+  });
+}
+
+test("a reload keeps an unsaved reply above later messages only while the saved chat has no newer one", async () => {
+  const { agent, act, unmount } = await mount();
+  const user = (id: number | undefined, content = `m${id}`) => ({
+    role: "user" as const,
+    content,
+    id,
+  });
+  const reply = (content: string) => ({ role: "assistant" as const, content });
+  const started = (content: string, problem = "now") => ({ ...starting(problem), content });
+  const steered = [user(7), started("text", "old"), user(9), reply("")];
+  try {
+    for (const [name, shown, saved, wanted] of [
+      [
+        "steer",
+        steered,
+        [user(7), starting("now"), user(9)],
+        [user(7), started("text"), user(9), reply("")],
+      ],
+      ["steer with no steps yet", steered, [user(7), user(9)], steered],
+      [
+        "steer read after the stream ended, so without its id",
+        [user(7), started("text", "old"), user(undefined, "m9")],
+        [user(7), starting("now"), user(9)],
+        [user(7), started("text"), user(undefined, "m9")],
+      ],
+      [
+        "steps first seen after a steer that has no reply above it",
+        [user(7), user(9), reply("text")],
+        [user(7), starting("now"), user(9)],
+        [user(7), user(9), started("text")],
+      ],
+      [
+        "message that Stop cut off before the server saved it, with steps first seen now",
+        [user(7), reply("text"), user(undefined, "unsent"), reply("")],
+        [user(7), starting("now")],
+        [user(7), started("text"), user(undefined, "unsent"), reply("")],
+      ],
+      [
+        "message that Stop cut off before the server saved it",
+        [user(7), started("text", "old"), user(undefined, "unsent"), reply("")],
+        [user(7), starting("now")],
+        [user(7), started("text"), user(undefined, "unsent"), reply("")],
+      ],
+      [
+        "saved reply under the steer",
+        steered,
+        [user(7), starting("now"), user(9), reply("saved")],
+        null,
+      ],
+      ["saved reply above the steer", steered, [user(7), started("saved"), user(9)], null],
+      ["message of another tab", steered, [user(7), starting("now"), user(9), user(11)], null],
+      [
+        "another message in place of the steer",
+        steered,
+        [user(7), starting("now"), user(11)],
+        null,
+      ],
+      ["steer that another tab took back", steered, [user(7), starting("now")], null],
+      ["message that another tab took back", steered, [user(5), reply("zero")], null],
+      [
+        "steps of an older turn",
+        [user(5), started("zero", "older"), user(7), reply("text")],
+        [user(5), started("zero", "older"), user(7)],
+        [user(5), started("zero", "older"), user(7), reply("text")],
+      ],
+    ] as [string, Agent["messages"], Agent["messages"], Agent["messages"] | null][]) {
+      await act(() => agent().openConversation("c1", shown));
+      await React.act(async () => void (await agent().reloadConversation("c1", async () => at(saved))));
+      if (wanted) assert.deepEqual(agent().messages, wanted, name);
+      // The old reply goes; a message that only this tab shows can stay under the saved chat.
+      else assert.deepEqual(agent().messages.slice(0, saved.length), saved, name);
+      if (!wanted) assert.ok(!texts(agent()).includes("text"), name);
+    }
   } finally {
     await unmount();
   }

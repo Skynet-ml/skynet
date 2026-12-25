@@ -218,6 +218,25 @@ def sandbox_api_error(error: BaseException) -> BaseException | None:
     return None
 
 
+def program_refused(error: BaseException) -> bool:
+    """Tell whether the provider refused a command because the image lacks its program.
+
+    Vercel answers with a 400 ``executable_not_found`` error when the image has
+    no sudo (checked on a real box), and so also when it has no setpriv, the
+    first program of every box-user command. Other providers start commands with no such
+    program, and the bridge turns their refusals into ``ServiceError``, so they
+    have no image refusal to match.
+
+    Args:
+        error: The error that the command raised.
+
+    Returns:
+        ``True`` for Vercel's ``executable_not_found`` answer.
+    """
+    api = sandbox_api_error(error)
+    return getattr(api, "status_code", None) == 400 and getattr(api, "code", None) == "executable_not_found"
+
+
 def is_temporary_provider_error(error: BaseException) -> bool:
     """Say whether the sandbox provider failed for a reason a retry can pass.
 
@@ -232,3 +251,18 @@ def is_temporary_provider_error(error: BaseException) -> bool:
         return True
     api = sandbox_api_error(error)
     return api is not None and (api.status_code == 429 or api.status_code >= 500)  # type: ignore[attr-defined]
+
+
+def is_snapshot_unusable(error: BaseException) -> bool:
+    """Say whether the sandbox provider refused a start because of what the box starts from.
+
+    Args:
+        error: The error of the start.
+
+    Returns:
+        True only for an answer of the provider that says that the snapshot is
+        gone or cannot be used. A timeout, a lost connection, a rate limit, a
+        refused token and an outage say nothing about the snapshot.
+    """
+    api = sandbox_api_error(error)
+    return api is not None and getattr(api, "status_code", None) in {400, 404, 410, 422}

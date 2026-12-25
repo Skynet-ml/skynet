@@ -86,11 +86,22 @@ _SYNC_ROUTE_PREFIXES: tuple[str, ...] = (
 # ``/desktop/v1/byok-keys``, which only a desktop token reaches. A stolen Mac
 # token can then read and write those keys; that is the accepted cost of
 # two-way sync. A key's routing mode moves spend, so it stays web only.
+#
+# The Mac app also syncs the user's own skills with the account (SKY-1407).
+# Below ``/agent/skills`` only the calls of ``_SKILL_SYNC_CALLS`` are open. A
+# stolen Mac token can then read, change and delete the account's skills,
+# scripts included. The web chat runs a skill's scripts only in its sandbox.
+# The server marks a version that a Mac token wrote. Another Mac does not add
+# that version to its skills folder until its user approves it there.
 _SYNC_ROUTE_EXCLUDED_PREFIXES: tuple[str, ...] = (
     "/account/byok-routing",
     "/account/delete",
     "/account/export",
+    # The environments hold the values of the user's variables, which can be secrets.
+    "/agent/environments",
     "/agent/protected-settings",
+    # Follow-up approves later pushes to a branch, so only the web app turns it on.
+    "/agent/pull-requests",
     "/billing/byok/keys/{key_id}/routing",
     "/billing/byok/openrouter",
     "/billing/checkout",
@@ -103,6 +114,17 @@ _SYNC_ROUTE_EXCLUDED_PREFIXES: tuple[str, ...] = (
     "/connectors/{provider}/credentials",
     "/connectors/{provider}/oauth",
     "/notifications/slack/oauth",
+)
+
+
+_SKILL_SYNC_CALLS = frozenset(
+    {
+        ("GET", "/agent/skills/sync"),
+        ("GET", "/agent/skills/{skill_id}/files"),
+        ("POST", "/agent/skills"),
+        ("PUT", "/agent/skills/{skill_id}"),
+        ("DELETE", "/agent/skills/{skill_id}"),
+    }
 )
 
 
@@ -119,16 +141,19 @@ def _under(path: str, prefixes: tuple[str, ...]) -> bool:
     return any(path == prefix or path.startswith(f"{prefix}/") for prefix in prefixes)
 
 
-def desktop_sync_route_allowed(path: str) -> bool:
+def desktop_sync_route_allowed(path: str, method: str = "") -> bool:
     """Return whether a ``sync`` desktop token may call this session route.
 
     Args:
         path: The matched route template, never the raw URL, so path
             parameters cannot change the decision.
+        method: The HTTP method. The skill routes are open only to some methods, and closed without one.
 
     Returns:
         True when a web session may call the route and it is not excluded.
     """
+    if _under(path, ("/agent/skills",)):
+        return (method, path) in _SKILL_SYNC_CALLS
     return _under(path, _SYNC_ROUTE_PREFIXES) and not _under(path, _SYNC_ROUTE_EXCLUDED_PREFIXES)
 
 
@@ -208,6 +233,26 @@ def link_is_live(session: Session, link: DesktopLinkModel, now: datetime) -> boo
     if link.revoked_at is not None or as_utc(link.absolute_expires_at) <= now:
         return False
     return bool(session.scalar(select(has_live_refresh_token(link.id, now))))
+
+
+def require_live_link(request: Request, link_id: str) -> None:
+    """Refuse a call for a Mac link that may no longer authenticate.
+
+    Args:
+        request: Incoming request, used to reach ``app.state.job_store``.
+        link_id: The link that a signed session token names.
+
+    Raises:
+        DomainError: 401 ``desktop.link_revoked`` for a dead or unknown link,
+            or 500 when no store is configured.
+    """
+    job_store = getattr(request.app.state, "job_store", None)
+    if job_store is None:
+        raise DomainError("auth.not_configured", status=500)
+    with Session(job_store.engine) as session:
+        link = session.get(DesktopLinkModel, link_id)
+        if link is None or not link_is_live(session, link, datetime.now(UTC)):
+            raise DomainError("desktop.link_revoked", status=401)
 
 
 def resolve_desktop_principal(request: Request, token: str, scope: str) -> DesktopPrincipal:

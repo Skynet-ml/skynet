@@ -26,6 +26,7 @@ from ...registry.core import ServiceRegistry
 from ...service_gateway.agents import command_groups
 from ...service_gateway.agents.local_command_runner import LocalCommandRunner, allow_commands
 from ..app import _SCALAR_PUBLIC_PATHS, create_app
+from ..mcp_mount import AGENT_TAG
 
 
 def _make_mock_worker(*, threads_alive: bool = True, stale_seconds: float | None = 0.0):
@@ -583,3 +584,13 @@ def test_queue_worker_disabled_flags_stalled_queue(worker_disabled_client):
     store.get_queue_metrics.return_value = (3, 100_000.0)
     body = client.get("/queue").json()
     assert body["workers_alive"] is False
+
+
+def test_the_agent_tools_do_not_include_the_call_approval_route(app_client):
+    """The agent's MCP tools come from the routes tagged ``agent``; the approval route has no such tag."""
+    client, _, _ = app_client
+    path = "/desktop/v1/connectors/{connection_id}/approvals"
+
+    [operation] = client.app.openapi()["paths"][path].values()
+
+    assert AGENT_TAG not in operation["tags"]

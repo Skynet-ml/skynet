@@ -22,6 +22,7 @@ from core.local.chat_providers.base import (
     ApprovalRequested,
     Attachment,
     ChatMode,
+    CommandsListed,
     ContextCompacted,
     FileChange,
     InputOption,
@@ -139,6 +140,9 @@ _FAKE = textwrap.dedent(
         elif method in ("session/new", "session/load", "session/resume"):
             state["session"] = params.get("sessionId", state["session"])
             send({"id": message["id"], "result": session_result()})
+            if "FAKE_FX_COMMANDS" in os.environ:
+                update(sessionUpdate="available_commands_update",
+                       availableCommands=[{"name": n} for n in os.environ["FAKE_FX_COMMANDS"].split()])
         elif method == "session/set_config_option":
             for option in options:
                 if option["id"] == params["configId"]:
@@ -623,6 +627,47 @@ async def test_a_stop_during_the_setup_sends_no_prompt(tmp_path: Path, fake_fx: 
     session._select_model = stop_then_select  # type: ignore[method-assign]
     try:
         events = await asyncio.wait_for(_run(session, _config(tmp_path, "interrupt")), 10)
+    finally:
+        await session.close()
+    assert events == [TurnCompleted("sess-1", "interrupted")]
+    assert _calls(tmp_path, "session/prompt") == []
+
+
+async def test_a_stop_ends_the_wait_for_the_command_list_at_once(
+    tmp_path: Path, fake_fx: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user can stop the turn while it waits for fx's commands.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable, which sends no list.
+        monkeypatch: Makes the wait much longer than the test.
+    """
+    monkeypatch.setattr(fx, "_COMMANDS_SECONDS", 600.0)
+    session = fx.FxChatSession(str(fake_fx))
+    waits = asyncio.Event()
+    resolve = session._commands.resolve
+
+    async def tell(prompt: str, seconds: float) -> tuple[str, Any]:
+        """Tell the test when the turn starts to wait.
+
+        Args:
+            prompt: The message.
+            seconds: The longest wait.
+
+        Returns:
+            As the real method.
+        """
+        waits.set()
+        return await resolve(prompt, seconds)
+
+    monkeypatch.setattr(session._commands, "resolve", tell)
+    turn = asyncio.create_task(_run(session, _config(tmp_path, "text"), prompt="/deploy"))
+    try:
+        async with asyncio.timeout(20):
+            await waits.wait()
+            await session.interrupt()
+            events = await turn
     finally:
         await session.close()
     assert events == [TurnCompleted("sess-1", "interrupted")]
@@ -1173,7 +1218,15 @@ async def test_effort_and_attachments(tmp_path: Path, fake_fx: Path) -> None:
 
 def test_capabilities() -> None:
     """The factory declares exactly what fx implements."""
-    assert fx.PROVIDER.capabilities == {"attachments", "effort", "interrupt", "replay_rollback", "steer", "user_input"}
+    assert fx.PROVIDER.capabilities == {
+        "attachments",
+        "auto_review",
+        "effort",
+        "interrupt",
+        "replay_rollback",
+        "steer",
+        "user_input",
+    }
     assert fx.PROVIDER.capabilities <= PROVIDER_CAPABILITIES
 
 
@@ -1202,3 +1255,20 @@ async def test_a_command_note_never_joins_the_command(tmp_path: Path, fake_fx: P
     [call] = _calls(tmp_path, "session/prompt")
     assert call["prompt"][0]["text"] == sent
     assert (COMMAND_NOTE_REFUSED in events) == (prompt == "/review")
+
+
+async def test_fx_gets_only_the_commands_it_listed(tmp_path: Path, fake_fx: Path) -> None:
+    """A listed command goes out unchanged with its arguments, and a name outside the list never does."""
+    session = fx.FxChatSession(str(fake_fx))
+    config = _config(tmp_path, "text")
+    config.env["FAKE_FX_COMMANDS"] = "compact deploy"
+    try:
+        events = await _run(session, config, prompt="/deploy prod")
+        assert [row["name"] for e in events if isinstance(e, CommandsListed) for row in e.rows] == ["compact", "deploy"]
+        events = await _run(session, config, prompt="/gone")
+        assert events[-1].unknown_command == "gone"
+    finally:
+        await session.close()
+    assert [call["prompt"] for call in _calls(tmp_path, "session/prompt")] == [
+        [{"type": "text", "text": "/deploy prod"}]
+    ]

@@ -2773,6 +2773,35 @@ def _money(engine: Engine, budget_id: str) -> tuple[int, int, int, int, int]:
         )
 
 
+def test_the_usage_of_a_local_cli_call_is_stored_as_clean_text(
+    owner: tuple[User, str, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A CLI names its model itself, and PostgreSQL refuses a NUL or half a character in that name.
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", True)
+    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    record = cli_call_recorder(loop._run, {"proposer": {"subscription_cli": "codex"}})
+    assert record is not None
+    usage = {"prompt_tokens": 1, "completion_tokens": 1}
+    record("c" * 64, {"status": "ok", "model": "m\x00 😀\ud83d", "usage": usage})
+    with Session(engine) as session:
+        [evidence] = session.scalars(select(ExecutionUsageEvidenceModel.evidence)).all()
+    assert "m 😀?" in evidence.values()
+
+
 def test_a_local_cli_call_settles_one_zero_cent_row_that_settings_counts(
     owner: tuple[User, str, int],
     engine: Engine,

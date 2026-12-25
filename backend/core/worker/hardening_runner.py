@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from sqlalchemy import Engine, or_, select, update
+from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session
 
 from ..api.errors import DomainError
@@ -46,6 +47,7 @@ from ..billing.model_gateway import ModelGateway
 from ..billing.operation_pricing import ChargePolicy, OperationQuote, json_fingerprint
 from ..billing.protected_execution import bind_protected_sandbox
 from ..billing.runtime import BudgetRuntime, PaidResult, ProviderFailedError, generation_operation_key
+from ..billing.signals import TRAFFIC_UNMEASURED, TRAFFIC_USED, BudgetReached
 from ..billing.vercel_usage import PACKAGE_REGISTRY_HOSTS
 from ..config import Settings
 from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
@@ -73,6 +75,7 @@ from ..service_gateway.optimization.blackbox.repo_scorer import RepoScorer
 from ..service_gateway.optimization.blackbox.repo_tree import apply_patch
 from ..service_gateway.optimization.blackbox.repo_workspace import RepoWorkspace
 from ..service_gateway.optimization.blackbox.sandbox_contract import SandboxSpec
+from ..storage.artifacts import make_storable
 from .hardening_job import HardeningWorkspace, run_hardening_job
 from .hardening_sessions import (
     BRIEF_ANSWER_TOKENS,
@@ -100,6 +103,9 @@ CLAIM_SCAN_LIMIT = 20
 # most this often, so a broken ledger does not turn every poll into writes.
 HOLD_SWEEP_SECONDS = 60.0
 HOLD_SWEEP_LIMIT = 20
+# A database restart must not lose a paid result, so a failed save waits and tries again this long.
+SAVE_SECONDS = 30.0
+SAVE_WAIT_SECONDS = 5.0
 _sweep_lock = threading.Lock()
 _last_sweep = 0.0
 # The attacker reads the stripped tree as text; past this the prompt would
@@ -615,8 +621,8 @@ class RepoHardeningRunner(HardeningRunner):
             )
         finally:
             for lane in lanes:
-                # The gateway still stops a box that fails to close.
-                with contextlib.suppress(Exception):
+                # The gateway still stops a box that fails to close, and a stop here must not lose the paid round.
+                with contextlib.suppress(Exception, BudgetReached):
                     lane.close()
         result = AttackResult(
             candidates=outcome.candidates,
@@ -625,6 +631,8 @@ class RepoHardeningRunner(HardeningRunner):
             sessions=outcome.sessions,
             stopped=should_stop(),
         )
+        if outcome.stop is not None:
+            raise AttackFailedError(result, outcome.stop)
         if outcome.sessions and all(s.status == "failed" for s in outcome.sessions):
             raise AttackFailedError(result)
         return result
@@ -770,7 +778,11 @@ class RepoHardeningRunner(HardeningRunner):
         deterministic, reason = read_noise_decision(reply)
         if deterministic:
             return HardeningNoise(skipped=True, reason=reason), cost
-        scores = [s for s in (self._score(None, "") for _ in range(NOISE_REPEATS)) if math.isfinite(s)]
+        try:
+            scores = [s for s in (self._score(None, "") for _ in range(NOISE_REPEATS)) if math.isfinite(s)]
+        except (Exception, BudgetReached) as exc:
+            # The model call is paid, so its cost must reach the job.
+            return HardeningNoise(skipped=True, reason=f"The noise check failed: {type(exc).__name__}."), cost
         return HardeningNoise(skipped=False, reason=reason, scores=scores, spread=spread(scores)), cost
 
     def close(self) -> None:
@@ -778,7 +790,7 @@ class RepoHardeningRunner(HardeningRunner):
         scorers, self._scorers = list(self._scorers.values()), {}
         for scorer in scorers:
             # The gateway still stops a box that fails to close.
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(Exception, BudgetReached):
                 scorer.close()
         shutil.rmtree(self._scratch, ignore_errors=True)
 
@@ -1078,7 +1090,7 @@ def open_hardening_runner(
                 scorer.prepare()
             except BaseException:
                 # The caller never gets this scorer, so only this close frees its snapshots and folder.
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(Exception, BudgetReached):
                     scorer.close()
                 raise
             return scorer
@@ -1228,7 +1240,8 @@ def store_hardening_result(
         ):
             operation_id = None
         # Live sessions are only for a running round; the stored round keeps the final ones.
-        row.job = result.model_copy(update={"live_sessions": []}).model_dump(mode="json")
+        # The model's text can hold a NUL or half a character, which PostgreSQL refuses.
+        row.job = make_storable(result.model_copy(update={"live_sessions": []}).model_dump(mode="json"))
         row.status = result.status
         row.updated_at = datetime.now(UTC)
         row.claimed_by = None
@@ -1258,7 +1271,7 @@ def store_live_sessions(engine: Engine, job_id: str, sessions: list[HardeningSes
         if row is None or row.claimed_by != claim:
             return False
         # A new dict, so SQLAlchemy sees the JSON column change.
-        row.job = {**row.job, "live_sessions": [s.model_dump(mode="json") for s in sessions]}
+        row.job = {**row.job, "live_sessions": make_storable([s.model_dump(mode="json") for s in sessions])}
         session.commit()
         return True
 
@@ -1399,14 +1412,60 @@ def process_next_hardening_job(
         finally:
             stop.set()
             renewer.join()
-        if result.status == "failed" and exhausted.is_set():
+        traffic_stop = result.error in (TRAFFIC_USED, TRAFFIC_UNMEASURED)
+        if result.status == "failed" and exhausted.is_set() and not traffic_stop:
             # The core round budget sees only ``job.spent_usd``, which misses
             # the metric's own model calls, so a spent hold surfaces as a raised
             # error. Running out of money is a clean end, not a failure.
             result = result.model_copy(update={"status": "budget_stop", "error": None})
         result = _pin_commit(result, state["commit"])
-    store_hardening_result(engine, job_id, result, claim=claim, operation_id=state["operation"])
+    _save_result(engine, job, result, claim=claim, operation_id=state["operation"], lease_seconds=lease_seconds)
     return True
+
+
+def _save_result(
+    engine: Engine,
+    job: HardeningJob,
+    result: HardeningJob,
+    *,
+    claim: str,
+    operation_id: str | None,
+    lease_seconds: float,
+) -> None:
+    """Store a pass's result, or end the job as failed when the result cannot be stored.
+
+    A claimed row with no result goes back to the queue at its lease end, and
+    the paid pass would run and charge again with no limit.
+
+    Args:
+        engine: SQLAlchemy engine of the job store.
+        job: The job as the claim read it.
+        result: The job after the pass.
+        claim: The claim token.
+        operation_id: The job's budget hold, if any.
+        lease_seconds: The claim's lease window.
+    """
+    # The last good renewal is up to a third of the window old, so half of the window is still held.
+    # After missed renewals another worker can hold the job, and the store then drops this result.
+    deadline = time.monotonic() + min(SAVE_SECONDS, lease_seconds / 2)
+    wait = 1.0
+    while True:
+        try:
+            store_hardening_result(engine, job.id, result, claim=claim, operation_id=operation_id)
+            return
+        except Exception as exc:
+            # Only the type: a database error's text holds the whole result.
+            logger.warning("Hardening job %s: the result was not stored (%s).", job.id, type(exc).__name__)
+            # The database refuses the same value each time.
+            if isinstance(exc, (DataError, ValueError)) or time.monotonic() + wait > deadline:
+                break
+        time.sleep(wait)
+        wait = min(wait * 2, SAVE_WAIT_SECONDS)
+    # The claimed job came from this row, so the row accepts it.
+    failed = _ended(job, "hardening.runner_failed")
+    if math.isfinite(result.spent_usd):
+        failed.spent_usd = failed.reserved_usd = result.spent_usd
+    store_hardening_result(engine, job.id, failed, claim=claim, operation_id=operation_id)
 
 
 def _start_failure(
@@ -1550,7 +1609,7 @@ def _renew_until(
 
 
 def _ended(job: HardeningJob, error: str) -> HardeningJob:
-    """End a job as failed before any paid work.
+    """End a job as failed, with the spend it already had.
 
     Args:
         job: The job.

@@ -8,9 +8,12 @@ The PostgreSQL cases need ``APP_TEST_DB_URL``, a disposable database. Each uses 
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import sqlite3
 import threading
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
@@ -24,9 +27,17 @@ from sqlalchemy import Connection, Engine, create_engine, event, select, text
 from sqlalchemy.orm import Session
 
 from ...config import app_env
-from ...storage.models import AgentConversationModel, AgentMessageModel, Base, UserModel
+from ...storage.models import (
+    AgentCodeCallModel,
+    AgentConversationModel,
+    AgentMessageModel,
+    Base,
+    ChatShareGrantModel,
+    UserModel,
+)
 from .. import auth as auth_mod
 from ..routers import generalist_agent as agent_mod
+from ..routers import late_subagents
 from ..routers.agent_history import create_agent_history_router
 from ..routers.generalist_agent import create_generalist_agent_router
 from .test_generalist_persistence import _SECRET, _fund, _session_token, _StubStore
@@ -252,3 +263,737 @@ def test_a_late_reply_and_the_next_action_never_mix(
             .order_by(AgentMessageModel.created_at, AgentMessageModel.id)
         ).all()
     assert shown == _ROWS[action]
+
+
+_OPEN_LIST = [{"step": "one", "status": "in_progress"}, {"step": "two", "status": "pending"}]
+
+
+def _steps_of(part: str) -> list[dict[str, Any]]:
+    """Return the events of one part of a reply: reasoning, a call, a list and text.
+
+    Args:
+        part: The name of the part.
+
+    Returns:
+        The events.
+    """
+    call = {"id": f"call-{part}", "tool": "exec_command"}
+    return [
+        {"event": "reasoning_patch", "data": {"chunk": f"think {part}"}},
+        {"event": "tool_start", "data": {**call, "arguments": {}}},
+        {"event": "tool_end", "data": {**call, "status": "ok", "result": part}},
+        {"event": "todo_update", "data": {"explanation": part, "steps": _OPEN_LIST}},
+        {"event": "message_patch", "data": {"chunk": f"text {part}"}},
+    ]
+
+
+def _shown(client: TestClient) -> list[dict[str, Any]]:
+    """Return the chat's messages as a reload reads them, without the ids and times.
+
+    Args:
+        client: The signed-in client.
+
+    Returns:
+        The messages, oldest first.
+    """
+    messages = client.get(f"/agent/conversations/{_CHAT}").json()["messages"]
+    return [{key: value for key, value in m.items() if key not in ("id", "created_at")} for m in messages]
+
+
+@pytest.mark.parametrize("model", [None, "claude-code/claude-haiku-5-5"], ids=["skynet", "cli"])
+@pytest.mark.parametrize("action", ["retry", "edit"])
+@pytest.mark.parametrize("end", ["done", "error", "stop"])
+@pytest.mark.parametrize("steers", [1, 2])
+def test_a_new_run_of_a_message_sent_during_a_turn_keeps_the_reply_before_it(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, steers: int, end: str, action: str, model: str | None
+) -> None:
+    """Each part of the reply is stored before the message that closed it, so only the later part goes (TD-c-2).
+
+    Args:
+        client: The signed-in client.
+        monkeypatch: Fakes the agent.
+        steers: How many messages the user sent during the turn.
+        end: How the turn ended.
+        action: What the user does with the last of these messages.
+        model: The picked model.
+    """
+    parts = [f"p{number}" for number in range(steers + 1)]
+
+    async def steered(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Answer in parts, with a message of the user between them.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        for number, part in enumerate(parts):
+            if number:
+                await asyncio.to_thread(kwargs["on_steer"], f"steer {number}")
+                yield {"event": "steer_applied", "data": {"ids": [f"s{number}"], "text": f"steer {number}"}}
+            for step in _steps_of(part):
+                yield step
+        if end == "stop":
+            raise asyncio.CancelledError
+        if end == "error":
+            yield {"event": "error", "data": {"error": "broken"}}
+        else:
+            text = "".join(f"text {part}" for part in parts)
+            yield {"event": "done", "data": {"assistant_message": text, "model": "m", "stats": {"tokens": 5}}}
+
+    answer = agent_mod.run_generalist_agent
+    monkeypatch.setattr(agent_mod.settings, "local_mode", model is not None)
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", steered)
+    body = {"chat_history": [], "wizard_state": {}, "conversation_id": _CHAT, "model": model}
+    url = "/optimizations/generalist-agent"
+    with contextlib.suppress(asyncio.CancelledError):
+        client.post(url, json={**body, "user_message": "go"})
+    before = _shown(client)
+    asked = ["go", *(f"steer {number}" for number in range(1, steers + 1))]
+    assert [m["content"] for m in before[1:]] == [
+        text for ask, part in zip(asked, parts, strict=True) for text in (ask, f"text {part}")
+    ]
+    for reply, part in zip(before[2::2], parts, strict=True):
+        assert [(call["id"], call["status"]) for call in reply["tool_calls"]] == [(f"call-{part}", "done")]
+        assert [(row["reasoning"], row["toolsBefore"]) for row in reply["thinking"]] == [(f"think {part}", 0)]
+        assert reply["todos"]["explanation"] == part
+        # Only the turn's last list ends with the turn.
+        assert bool(reply["todos"].get("cut_short")) == (end != "done" and part == parts[-1])
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", answer)
+    again = {"user_message": asked[-1], "regenerate": True}
+    if action == "edit":
+        again = {"user_message": "changed", "edit_user_text": asked[-1]}
+    assert client.post(url, json={**body, **again}).status_code == 200
+    after = _shown(client)
+    assert after[:-2] == before[:-2]
+    assert [m["content"] for m in after[-2:]] == [again["user_message"], f"re: {again['user_message']}"]
+
+
+def test_each_part_of_a_reply_is_stored_without_text_that_no_database_can_hold(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A NUL or half an emoji in one part must not lose the reply that the user pays for.
+
+    Args:
+        client: The signed-in client.
+        monkeypatch: Fakes the agent.
+    """
+
+    async def steered(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Answer in two parts with bad text in each.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        for step in _steps_of("one\x00"):
+            yield step
+        await asyncio.to_thread(kwargs["on_steer"], "also")
+        yield {"event": "steer_applied", "data": {"ids": ["s1"], "text": "also"}}
+        for step in _steps_of("two\ud83d"):
+            yield step
+        yield {"event": "done", "data": {"assistant_message": "text one\x00text two\ud83d", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", steered)
+    body = {"user_message": "go", "chat_history": [], "wizard_state": {}, "conversation_id": _CHAT}
+    assert client.post("/optimizations/generalist-agent", json=body).status_code == 200
+    shown = _shown(client)
+    assert [m["content"] for m in shown[1:]] == ["go", "text one", "also", "text two?"]
+    for reply, part in zip(shown[2::2], ("one", "two?"), strict=True):
+        assert [call["id"] for call in reply["tool_calls"]] == [f"call-{part}"]
+        assert [row["reasoning"] for row in reply["thinking"]] == [f"think {part}"]
+        assert reply["todos"]["explanation"] == part
+
+
+@pytest.mark.parametrize(("action", "steers"), [("retry", 1), ("edit", 1), ("edit", 2)])
+def test_a_late_save_after_a_new_run_of_a_message_keeps_only_the_reply_before_it(
+    database: Engine, client: TestClient, action: str, steers: int
+) -> None:
+    """The user acts on a message of a stopped turn before the turn's reply is stored.
+
+    Args:
+        database: The engine.
+        client: The signed-in client.
+        action: What the user does with the first message sent during the turn.
+        steers: How many messages the user sent during the turn.
+    """
+    store = _StubStore(database)
+    with Session(database) as session:
+        asked = session.scalars(select(AgentMessageModel.id).where(AgentMessageModel.conversation_id == _CHAT)).one()
+    sent_during = ["also", "more"][:steers]
+    ids = {text_: agent_mod._persist_user_turn(store, _CHAT, text_, steer=True, author=_ALICE) for text_ in sent_during}
+
+    async def run() -> None:
+        """Stop the turn after the message, with the new run between the stop and the save."""
+
+        async def source() -> AsyncIterator[dict[str, Any]]:
+            """Give one part before the first message and one after each.
+
+            Yields:
+                The turn's events.
+            """
+            for step in _steps_of("p0"):
+                yield step
+            for number, text_ in enumerate(sent_during, start=1):
+                yield {"event": "steer_applied", "data": {"ids": [f"s{number}"], "text": text_}}
+                for step in _steps_of(f"p{number}"):
+                    yield step
+            body = {"chat_history": [], "wizard_state": {}, "conversation_id": _CHAT}
+            again: dict[str, Any] = {"user_message": "also", "regenerate": True}
+            if action == "edit":
+                again = {"user_message": "changed", "edit_user_text": "also"}
+            answer = await asyncio.to_thread(client.post, "/optimizations/generalist-agent", json={**body, **again})
+            assert answer.status_code == 200
+
+        wrapped = agent_mod._wrap_with_persistence(
+            source(),
+            job_store=store,
+            conversation_id=_CHAT,
+            title="hi",
+            wizard_state_before={},
+            user_message_id=asked,
+            steer_ids=ids,
+        )
+        async for _ in wrapped:
+            pass
+
+    asyncio.run(run())
+    sent = "also" if action == "retry" else "changed"
+    assert [m["content"] for m in _shown(client)] == ["ask", "text p0", sent, f"re: {sent}"]
+
+
+@pytest.mark.parametrize("cut", [False, True])
+def test_a_message_with_no_work_on_one_side_adds_no_empty_reply(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, cut: bool
+) -> None:
+    """The open chat has no bubble without work. The part that ends the reply holds the turn's stats.
+
+    Args:
+        client: The signed-in client.
+        monkeypatch: Fakes the agent.
+        cut: Whether the turn fails.
+    """
+
+    async def steered(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Write a list, then work after the first message only.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        yield {"event": "todo_update", "data": {"explanation": "early", "steps": _OPEN_LIST}}
+        for number in (1, 2):
+            await asyncio.to_thread(kwargs["on_steer"], f"steer {number}")
+            yield {"event": "steer_applied", "data": {"ids": [f"s{number}"], "text": f"steer {number}"}}
+            if number == 1:
+                yield {"event": "message_patch", "data": {"chunk": "working", "phase": "commentary"}}
+        if cut:
+            yield {"event": "error", "data": {"error": "broken"}}
+        else:
+            yield {"event": "done", "data": {"assistant_message": "", "model": "m", "stats": {"output_tokens": 5}}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", steered)
+    body = {"user_message": "go", "chat_history": [], "wizard_state": {}, "conversation_id": _CHAT}
+    assert client.post("/optimizations/generalist-agent", json=body).status_code == 200
+    shown = _shown(client)
+    assert [m["content"] for m in shown] == ["ask", "go", "steer 1", "", "steer 2"]
+    assert shown[3]["commentary"] == "working"
+    assert shown[3]["todos"]["explanation"] == "early"
+    assert bool(shown[3]["todos"].get("cut_short")) == cut
+    assert bool(shown[3].get("stats")) != cut
+
+
+@pytest.mark.parametrize("last", ["list", "notice"])
+def test_a_list_or_a_notice_alone_after_the_last_message_is_stored(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, last: str
+) -> None:
+    """A new list gets a row of its own, a notice goes on the reply before it, and one row has the late stats.
+
+    Args:
+        client: The signed-in client.
+        monkeypatch: Fakes the agent.
+        last: What comes after the user's message.
+    """
+    after = {
+        "list": {"event": "todo_update", "data": {"explanation": "new", "steps": _OPEN_LIST}},
+        "notice": {"event": "provider_notice", "data": {"level": "info", "kind": "other", "message": "switched"}},
+    }[last]
+
+    async def steered(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Answer, get a message, and report the cost after the end.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        yield {"event": "message_patch", "data": {"chunk": "p0"}}
+        await asyncio.to_thread(kwargs["on_steer"], "also")
+        yield {"event": "steer_applied", "data": {"ids": ["s1"], "text": "also"}}
+        yield after
+        yield {"event": "done", "data": {"assistant_message": "p0", "model": "m"}}
+        yield {"event": "turn_stats", "data": {"stats": {"output_tokens": 5}}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", steered)
+    body = {"user_message": "go", "chat_history": [], "wizard_state": {}, "conversation_id": _CHAT}
+    assert client.post("/optimizations/generalist-agent", json=body).status_code == 200
+    replies = [message for message in _shown(client) if message["role"] == "assistant"]
+    assert [reply["content"] for reply in replies] == (["p0", ""] if last == "list" else ["p0"])
+    assert [bool(reply.get("stats")) for reply in replies] == [reply is replies[-1] for reply in replies]
+    if last == "list":
+        assert not replies[0].get("todos")
+        assert replies[1]["todos"]["explanation"] == "new"
+    else:
+        assert [notice["message"] for notice in replies[0]["notices"]] == ["switched"]
+
+
+def test_a_script_before_a_message_keeps_the_record_of_its_changes(database: Engine) -> None:
+    """The record moves into the row of the part that ran the script.
+
+    Args:
+        database: The engine.
+    """
+    store = _StubStore(database)
+    asked = agent_mod._persist_user_turn(store, _CHAT, "go", author=_ALICE)
+    steer = agent_mod._persist_user_turn(store, _CHAT, "also", steer=True, author=_ALICE)
+    with Session(database) as session:
+        session.add(
+            AgentCodeCallModel(
+                conversation_id=_CHAT,
+                run_id="script",
+                seq=0,
+                title="t",
+                tool="write_workspace_file",
+                arguments={"path": "a"},
+                status="ok",
+                created_at=datetime.now(UTC),
+            )
+        )
+        session.commit()
+    outcome = {"state": "ok", "calls": 1, "more": {"changes": 1}}
+    script = {"id": "script", "tool": "run_code", "status": "done", "payload": {"kind": "code", "outcome": outcome}}
+    first = agent_mod._ReplyPart(steer_id=steer, content="p0", metadata={}, calls=1, thoughts=0, tool_calls=[script])
+    agent_mod._persist_assistant_turn(store, _CHAT, "p1", [], "m", user_message_id=asked, earlier=[first])
+    with Session(database) as session:
+        calls = session.scalars(select(AgentMessageModel.tool_calls).where(AgentMessageModel.content == "p0")).one()
+        assert session.scalars(select(AgentCodeCallModel)).all() == []
+    [stored] = calls or []
+    assert stored["payload"]["outcome"] == {**outcome, "record": [["write_workspace_file", {"path": "a"}, "ok"]]}
+
+
+def test_a_subagents_later_call_stays_with_it_and_narration_counts_the_calls_of_its_own_part(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A message during a turn does not move a subagent's work, and each part counts its calls from zero.
+
+    Args:
+        client: The signed-in client.
+        monkeypatch: Fakes the agent.
+    """
+
+    async def steered(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Start a subagent, then get a message while it works.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        yield {"event": "tool_start", "data": {"id": "sub", "tool": "subagent", "arguments": {}}}
+        early = {"id": "early", "tool": "exec_command", "parent_id": "sub"}
+        yield {"event": "tool_start", "data": {**early, "arguments": {}}}
+        yield {"event": "tool_end", "data": {**early, "status": "ok", "result": ""}}
+        await asyncio.to_thread(kwargs["on_steer"], "also")
+        yield {"event": "steer_applied", "data": {"ids": ["s1"], "text": "also"}}
+        for call in (
+            {"id": "child", "tool": "exec_command", "parent_id": "sub"},
+            {"id": "own", "tool": "exec_command"},
+        ):
+            yield {"event": "tool_start", "data": {**call, "arguments": {}}}
+            yield {"event": "tool_end", "data": {**call, "status": "ok", "result": ""}}
+        yield {"event": "reasoning_patch", "data": {"chunk": "hmm"}}
+        yield {"event": "message_patch", "data": {"chunk": "looking", "phase": "commentary"}}
+        yield {"event": "tool_start", "data": {"id": "next", "tool": "exec_command", "arguments": {}}}
+        yield {"event": "tool_end", "data": {"id": "next", "tool": "exec_command", "status": "ok", "result": ""}}
+        yield {"event": "tool_end", "data": {"id": "sub", "tool": "subagent", "status": "ok", "result": ""}}
+        yield {"event": "done", "data": {"assistant_message": "", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", steered)
+    body = {"user_message": "go", "chat_history": [], "wizard_state": {}, "conversation_id": _CHAT}
+    assert client.post("/optimizations/generalist-agent", json=body).status_code == 200
+    _, _, first, _, second = _shown(client)
+    assert [call["id"] for call in first["tool_calls"]] == ["sub", "early", "child"]
+    assert [call["id"] for call in second["tool_calls"]] == ["own", "next"]
+    assert second["narration"] == [{"text": "looking", "toolsBefore": 1}]
+    assert [(row["reasoning"], row["toolsBefore"]) for row in second["thinking"]] == [("hmm", 1)]
+
+
+_CLI = "claude-code/claude-haiku-5-5"
+
+
+@pytest.mark.parametrize("action", ["retry", "edit"])
+@pytest.mark.parametrize("turns", [1, 2])
+@pytest.mark.parametrize(("model", "kept"), [(_CLI, 24), ("claude-code/claude-sonnet-5-5", 6)], ids=["same", "other"])
+def test_a_new_run_of_a_message_sent_during_a_turn_keeps_the_context_window(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, action: str, turns: int, model: str, kept: int
+) -> None:
+    """The CLI gets as much history as the window it reported allows, and another model gets the default (TD-d-1).
+
+    Args:
+        client: The signed-in client.
+        monkeypatch: Fakes the agent.
+        action: What the user does with the message.
+        turns: How many turns the chat has. The user sent a message during the last one.
+        model: The model of the new run.
+        kept: How many of the 24 earlier messages the agent gets.
+    """
+    seen: dict[str, Any] = {}
+    window = {"event": "context_usage", "data": {"context_window": 1_000_000, "used": 5}}
+
+    async def plain(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Report the window and answer.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        seen.update(kwargs)
+        yield window
+        yield {"event": "done", "data": {"assistant_message": "first", "model": "m"}}
+
+    async def steered(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Report the window and answer around a message of the user.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        yield window
+        yield {"event": "message_patch", "data": {"chunk": "p0"}}
+        await asyncio.to_thread(kwargs["on_steer"], "also")
+        yield {"event": "steer_applied", "data": {"ids": ["s"], "text": "also"}}
+        yield {"event": "message_patch", "data": {"chunk": "p1"}}
+        yield {"event": "done", "data": {"assistant_message": "p0p1", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    big = [{"role": role, "content": f"w{n} " * 12_000} for n in range(12) for role in ("user", "assistant")]
+    again = {"user_message": "also", "regenerate": True}
+    if action == "edit":
+        again = {"user_message": "changed", "edit_user_text": "also"}
+    last = {"user_message": "b"}
+    for agent, body in [(plain, {"user_message": "a"})] * (turns - 1) + [
+        (steered, last),
+        (plain, {**again, "chat_history": big, "model": model}),
+    ]:
+        monkeypatch.setattr(agent_mod, "run_generalist_agent", agent)
+        body = {"chat_history": [], "wizard_state": {}, "conversation_id": _CHAT, "model": _CLI, **body}
+        assert client.post("/optimizations/generalist-agent", json=body).status_code == 200
+    assert len(seen["chat_history"]) == kept
+
+
+@pytest.mark.parametrize("stopped", [False, True], ids=["reported", "stopped"])
+async def test_each_part_of_a_reply_holds_the_turns_context_and_one_holds_its_cost(
+    database: Engine, stopped: bool
+) -> None:
+    """A stopped turn reports its context after its reply is stored, and each part gets it too (TD-d-1).
+
+    Args:
+        database: The engine.
+        stopped: The user stops the turn before it reports.
+    """
+    store = _StubStore(database)
+    state = {"system_and_tools": 900, "turn_model": "m"}
+    asked = agent_mod._persist_user_turn(store, _CHAT, "go", author=_ALICE)
+    steer = agent_mod._persist_user_turn(store, _CHAT, "also", steer=True, author=_ALICE)
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Answer around the message of the user.
+
+        Yields:
+            The turn's events.
+        """
+        if not stopped:
+            yield {"event": "context_state", "data": state}
+        yield {"event": "message_patch", "data": {"chunk": "p0"}}
+        yield {"event": "steer_applied", "data": {"ids": ["s"], "text": "also"}}
+        yield {"event": "message_patch", "data": {"chunk": "p1"}}
+        if stopped:
+            await asyncio.Event().wait()
+        yield {"event": "done", "data": {"assistant_message": "p0p1", "model": "m", "stats": {"tokens": 5}}}
+
+    async def stopped_context() -> dict[str, Any]:
+        """Report the context of the stopped turn.
+
+        Returns:
+            The state.
+        """
+        return state
+
+    # The wrapper is an async generator; its declared type has no ``aclose``.
+    wrapped: Any = agent_mod._wrap_with_persistence(
+        turn(),
+        job_store=store,
+        conversation_id=_CHAT,
+        title="hi",
+        wizard_state_before={},
+        user_message_id=asked,
+        steer_ids={"also": steer},
+        stopped_context=stopped_context,
+    )
+    async for event_ in wrapped:
+        if stopped and event_.get("data", {}).get("chunk") == "p1":
+            break
+    await wrapped.aclose()
+    await asyncio.gather(*agent_mod._stopped_context_tasks)
+    with Session(database) as session:
+        rows = [row for row in late_subagents.chat_rows(session, _CHAT) if row.role == "assistant"]
+    assert [row.content for row in rows] == ["p0", "p1"]
+    assert [row.router_metadata.get("context") for row in rows] == [state, state]
+    assert ["stats" in row.router_metadata for row in rows] == [False, not stopped]
+
+
+def test_a_cut_turn_that_holds_only_a_list_is_stored(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The open tab shows the list as cut short, so a reload does too (TD-c-1).
+
+    Args:
+        client: The signed-in client.
+        monkeypatch: Fakes the agent.
+    """
+    steps: list[dict[str, Any]] = []
+
+    async def listed(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Write a list, then fail.
+
+        Args:
+            **_kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        yield {"event": "todo_update", "data": {"explanation": "", "steps": steps}}
+        yield {"event": "error", "data": {"error": "broken"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", listed)
+    body = {"user_message": "go", "chat_history": [], "wizard_state": {}, "conversation_id": _CHAT}
+    assert client.post("/optimizations/generalist-agent", json=body).status_code == 200
+    # An empty list shows nothing, so it needs no reply.
+    assert [m["content"] for m in _shown(client)] == ["ask", "go"]
+    steps = _OPEN_LIST
+    assert client.post("/optimizations/generalist-agent", json=body).status_code == 200
+    assert _shown(client)[-1]["todos"] == {"explanation": "", "steps": _OPEN_LIST, "cut_short": True}
+
+
+_ALICE, _BOB = "alice@example.com", "bob@example.com"
+
+
+def _late_call(name: str) -> dict[str, Any]:
+    """Build the stored call of a subagent whose end its main agent did not get.
+
+    Args:
+        name: The part that started it.
+
+    Returns:
+        The call. Its id has the form that a real one has.
+    """
+    payload = {"kind": "subagent", "uncollected": True, "result": name, "arguments": {"model": "m", "task": name}}
+    return {"id": name * 6, "tool": agent_mod.SUBAGENT_TOOL, "status": "done", "payload": payload}
+
+
+def _reply_around_bob(database: Engine, order: list[str], asker: str | None = _ALICE) -> list[Any]:
+    """Store a reply of Alice's turn while Bob's message and her own messages into the turn come.
+
+    Args:
+        database: The engine.
+        order: "bob" for his message, or the text of a message that Alice sends into her turn.
+        asker: The stored author of the message that the turn answers.
+
+    Returns:
+        The chat's rows in order.
+    """
+    store = _StubStore(database)
+    with Session(database) as session:
+        session.add(UserModel(email=_BOB, name="bob", password_hash="x"))
+        session.add(ChatShareGrantModel(conversation_id=_CHAT, grantee_username=_BOB, role="editor", created_by=_ALICE))
+        session.commit()
+    asked = agent_mod._persist_user_turn(store, _CHAT, "go", author=asker)
+    steers = []
+    for text_ in order:
+        if text_ == "bob":
+            bobs = agent_mod._persist_user_turn(store, _CHAT, "bob", author=_BOB)
+            # Bob's own turn runs too, and its subagents are on his message until its reply is stored.
+            agent_mod._save_late_metadata(store, bobs, {"helpers": [_late_call("b0")]})
+        else:
+            steers.append(agent_mod._persist_user_turn(store, _CHAT, text_, steer=True, author=_ALICE))
+    parts = [
+        agent_mod._ReplyPart(
+            content=f"p{number}",
+            tool_calls=[_late_call(f"a{number}")],
+            metadata={"todos": {"explanation": f"p{number}", "steps": _OPEN_LIST}},
+            steer_id=steer,
+            calls=0,
+            thoughts=0,
+        )
+        for number, steer in enumerate([*steers, None])
+    ]
+    last = parts.pop()
+    agent_mod._persist_assistant_turn(
+        store,
+        _CHAT,
+        last.content,
+        last.tool_calls,
+        "m",
+        router_metadata=last.metadata,
+        user_message_id=asked,
+        earlier=parts,
+    )
+    with Session(database) as session:
+        return list(late_subagents.chat_rows(session, _CHAT))
+
+
+@pytest.mark.parametrize(
+    ("order", "shown"),
+    [
+        (["bob"], ["go", "p0", "bob"]),
+        (["bob", "s1"], ["go", "bob", "p0", "s1", "p1"]),
+        (["s1", "bob"], ["go", "p0", "s1", "p1", "bob"]),
+        (["s1", "bob", "s2"], ["go", "p0", "s1", "bob", "p1", "s2", "p2"]),
+        (["bob", "s1", "s2"], ["go", "bob", "p0", "s1", "p1", "s2", "p2"]),
+    ],
+    ids="-".join,
+)
+@pytest.mark.parametrize("asker", [_ALICE, None], ids=["alice", "unknown"])
+def test_a_reply_around_another_users_message_stays_with_its_asker(
+    database: Engine, client: TestClient, order: list[str], shown: list[str], asker: str | None
+) -> None:
+    """Each part belongs to who asked, also when another user's message stands before it (TD-d-0).
+
+    Args:
+        database: The engine.
+        client: The signed-in client.
+        order: What the users send while the turn runs.
+        shown: The chat after the turn.
+        asker: Who asked. An unknown user's reply belongs to nobody.
+    """
+    rows = _reply_around_bob(database, order, asker)
+    assert [row.content for row in rows][1:] == shown
+    # The mark of the asker joins the part's own data (TD-e-2).
+    lists = {row.content: row.router_metadata["todos"]["explanation"] for row in rows if row.content.startswith("p")}
+    assert lists == {f"p{number}": f"p{number}" for number in range(len(order) - order.count("bob") + 1)}
+    alices = [text_ for text_ in shown if text_ != "bob" and (asker or text_.startswith("s"))]
+    for user, own in ((_ALICE, alices), (_BOB, ["bob"])):
+        assert [row.content for row in late_subagents.own_rows(rows, user) if row] == own
+    new = [f"a{number}" for number in range(len(order) - order.count("bob") + 1)]
+    for away in (False, True):
+        for user, notices in ((_ALICE, new if asker else []), (_BOB, ["b0"])):
+            if not asker and not away:
+                # Nobody else can get the ends of an unknown user's subagents, so each user's turn does.
+                continue
+            _, ends = agent_mod._chat_helpers(database, _CHAT, user, away=away)
+            assert [end.call_id for end in ends] == [_late_call(name)["id"] for name in notices]
+
+    # A summary of all rows has no author. One that stops before Bob's message is Alice's.
+    end = AgentMessageModel(id=0, role="user", content="", router_metadata={})
+    assert late_subagents.summary_author([*rows, end], end, _BOB) is None
+    assert late_subagents.summary_author([*rows[1:], end], end, _ALICE) is None
+    bobs = next(row for row in rows if row.content == "bob")
+    mark = late_subagents.author_mark(_ALICE) if asker else None
+    assert late_subagents.summary_author(rows[1:], bobs, _ALICE) == mark
+    without_bob = [row for row in rows[1:] if row is not bobs]
+    assert late_subagents.summary_author([*without_bob, end], end, _ALICE) == mark
+
+    # The mark stays on the server.
+    messages = client.get(f"/agent/conversations/{_CHAT}").json()["messages"]
+    assert late_subagents.author_mark(_ALICE) not in str(messages)
+    assert not any("author" in message for message in messages)
+
+
+@pytest.mark.parametrize("order", [["bob", "s1"], ["s1", "bob", "s2"]], ids="-".join)
+def test_a_result_of_a_reply_after_another_users_message_starts_only_the_askers_turn(
+    database: Engine, client: TestClient, order: list[str]
+) -> None:
+    """Skynet reads a reply's subagents as the asker's, also when they stand after Bob's message.
+
+    Args:
+        database: The engine.
+        client: The signed-in client.
+        order: What the users send while the turn runs.
+    """
+    rows = _reply_around_bob(database, order)
+    pending = {call["id"] for row in rows if row.content == "p1" for call in row.tool_calls}
+    assert late_subagents.wake_permit(database, _CHAT, _ALICE, pending) == "refused"
+    with Session(database) as session:
+        session.query(ChatShareGrantModel).delete()
+        session.commit()
+    # Bob's message came after Alice's last one.
+    assert late_subagents.wake_permit(database, _CHAT, _ALICE, pending) == "refused"
+    agent_mod._persist_user_turn(_StubStore(database), _CHAT, "next", author=_ALICE)
+    assert late_subagents.wake_permit(database, _CHAT, _ALICE, pending) == "start"
+    with Session(database) as session:
+        session.query(AgentConversationModel).filter_by(id=_CHAT).update({"username": _BOB})
+        session.commit()
+    agent_mod._persist_user_turn(_StubStore(database), _CHAT, "bob again", author=_BOB)
+    assert late_subagents.wake_permit(database, _CHAT, _BOB, pending) != "start"
+
+
+@pytest.mark.parametrize(
+    ("action", "sent", "kept"),
+    [
+        ("retry", "s1", ["ask", "go", "bob", "p0"]),
+        ("edit", "s1", ["ask", "go", "bob", "p0"]),
+        ("edit", "bob", ["ask", "go"]),
+    ],
+)
+def test_a_new_run_keeps_what_stands_before_the_message(
+    database: Engine, client: TestClient, action: str, sent: str, kept: list[str]
+) -> None:
+    """A new run of a message drops the rows after it, and what the chat still shows is what is stored.
+
+    Args:
+        database: The engine.
+        client: The signed-in client.
+        action: What the user does with the message.
+        sent: The message.
+        kept: The rows that stay.
+    """
+    _reply_around_bob(database, ["bob", "s1"])
+    before = _shown(client)
+    again: dict[str, Any] = {"user_message": sent, "regenerate": True}
+    if action == "edit":
+        again = {"user_message": "changed", "edit_user_text": sent}
+    body = {"chat_history": [], "wizard_state": {}, "conversation_id": _CHAT, **again}
+    assert client.post("/optimizations/generalist-agent", json=body).status_code == 200
+    # Bob's turn has no reply yet, so the chat shows its subagents in a row without text.
+    after = [m for m in _shown(client) if m["content"]]
+    new = again["user_message"]
+    assert [m["content"] for m in after] == [*kept, new, f"re: {new}"]
+    assert after[: len(kept)] == before[: len(kept)]
+
+
+def test_a_fork_has_no_authors(database: Engine, client: TestClient) -> None:
+    """A copied reply has no mark, so it belongs to nobody, as every copied row.
+
+    Args:
+        database: The engine.
+        client: The signed-in client.
+    """
+    _reply_around_bob(database, ["bob", "s1"])
+    fork = client.post(f"/agent/conversations/{_CHAT}/fork", json={"user_turns": 4})
+    assert fork.is_success, fork.text
+    with Session(database) as session:
+        rows = late_subagents.chat_rows(session, fork.json()["id"])
+    assert [row.content for row in rows] == ["ask", "go", "bob", "p0", "s1", "p1"]
+    assert not any("author" in (row.router_metadata or {}) for row in rows)
+    for user in (_ALICE, _BOB):
+        assert not any(late_subagents.own_rows(rows, user))

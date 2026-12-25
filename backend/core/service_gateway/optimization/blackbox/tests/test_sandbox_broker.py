@@ -403,22 +403,33 @@ def test_remote_open_refuses_injected_headers_before_any_request() -> None:
     assert requests == []
 
 
+@pytest.mark.parametrize(
+    ("cause", "kept"),
+    [
+        ({}, {}),
+        ({"stop_cause": "sandbox_traffic"}, {"stop_cause": "sandbox_traffic"}),
+        ({"stop_cause": "other"}, {}),
+    ],
+)
 @pytest.mark.parametrize("stream", [True, False])
-def test_remote_budget_stop_is_a_control_signal_not_a_command_failure(stream: bool) -> None:
+def test_remote_budget_stop_is_a_control_signal_not_a_command_failure(
+    stream: bool, cause: dict[str, str], kept: dict[str, str]
+) -> None:
     """Propagate the parent's normal budget stop through both JSON and NDJSON responses."""
 
     def parent(request: httpx.Request) -> httpx.Response:
         """Return the same typed stop in either response encoding."""
-        error = {"type": "error", "error_type": "BudgetReached", "message": "allowance spent"}
+        error = {"type": "error", "error_type": "BudgetReached", "message": "allowance spent", **cause}
         return httpx.Response(200, content=json.dumps(error)) if stream else httpx.Response(409, json=error)
 
     with httpx.Client(transport=httpx.MockTransport(parent)) as client:
         remote = RemoteSandboxRuntime("http://127.0.0.1:9000", "opaque-control", client=client)
-        with pytest.raises(BudgetReached, match="allowance spent"):
+        with pytest.raises(BudgetReached, match="allowance spent") as stopped:
             if stream:
                 RemoteSandboxSession(remote, "session", 60).run("candidate")
             else:
                 remote.open(SandboxSpec(lifetime_seconds=60))
+    assert stopped.value.evidence == kept
 
 
 def test_remote_rejects_missing_terminal_result_without_replaying() -> None:

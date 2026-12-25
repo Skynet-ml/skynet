@@ -29,6 +29,7 @@ from ...connectors.saved_secrets import (
 )
 from ...local.picked_folders import is_picked
 from ...models.blackbox import REPO_SECRET_NAME_PATTERN
+from ...service_gateway.agents.chat_network import header_is_usable, secret_host_problem
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from .local_runtime import require_local_mode
@@ -43,6 +44,8 @@ class SavedSecret(BaseModel):
     id: str
     name: str
     allowed_hosts: list[str]
+    # The header of a network secret; no run and no command can read such a secret.
+    header: str | None = None
     created_at: str
     updated_at: str
 
@@ -61,6 +64,9 @@ class SaveSecretRequest(BaseModel):
     # The only hosts a run may send this secret to (SKY-641). The server
     # enforces this list, never the hosts a run payload or ascent.toml names.
     allowed_hosts: list[str] = Field(default_factory=list, max_length=20)
+    # Makes a network secret: only the network layer of a chat's sandbox adds
+    # the value, as this header, to requests to the allowed hosts (SKY-1408).
+    header: str | None = Field(default=None, max_length=100)
 
     @field_validator("allowed_hosts")
     @classmethod
@@ -135,6 +141,7 @@ def _public(view: SavedSecretView) -> SavedSecret:
         id=view.id,
         name=view.name,
         allowed_hosts=list(view.allowed_hosts),
+        header=view.header,
         created_at=view.created_at.isoformat(),
         updated_at=view.updated_at.isoformat(),
     )
@@ -238,8 +245,16 @@ def create_saved_secrets_router(*, job_store) -> APIRouter:
 
         Returns:
             The saved secret, without its value.
+
+        Raises:
+            DomainError: 422 when a network secret has a host or a header it cannot use.
         """
-        return _public(store.save(user.username, body.name, body.value, body.allowed_hosts))
+        if body.header is not None:
+            if not body.allowed_hosts or any(map(secret_host_problem, body.allowed_hosts)):
+                raise DomainError("secrets.network_host", status=422)
+            if not header_is_usable(body.header, body.value):
+                raise DomainError("secrets.network_header", status=422)
+        return _public(store.save(user.username, body.name, body.value, body.allowed_hosts, body.header))
 
     @router.delete("/secrets/{secret_id}", status_code=204, summary="Delete a saved secret")
     def delete_secret(
@@ -298,7 +313,8 @@ def create_saved_secrets_router(*, job_store) -> APIRouter:
 
         A new name is saved with no host. A name saved with the same value
         stays as it is. A name saved with another value changes only when
-        ``replace`` names it, and then it keeps its approved hosts.
+        ``replace`` names it, and then it keeps its approved hosts. A network
+        secret never changes here.
 
         Args:
             body: Folder path and the clashing names to replace.
@@ -329,7 +345,7 @@ def create_saved_secrets_router(*, job_store) -> APIRouter:
             if view is None:
                 views.append(store.save(user.username, name, value))
                 imported.append(name)
-            elif name in clashes and name in replace:
+            elif name in clashes and name in replace and view.header is None:
                 views.append(store.save(user.username, name, value, view.allowed_hosts))
                 replaced.append(name)
             else:

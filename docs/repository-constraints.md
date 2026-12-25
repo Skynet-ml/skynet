@@ -942,6 +942,22 @@ pinned. With no packages, or with no image builder in the deployment, the
 run uses Skynet's sandbox image. A `[run]` `image` or `dockerfile` always
 wins over the packages.
 
+### The web chat and `[run]` images
+
+A web chat in a repository also uses the `[run]` `image` or `dockerfile`. It
+reads them from the chat's base commit, so an edit of the agent does not
+change the machine. These points differ from a run:
+
+- The chat's environment wins. Its own image or Dockerfile replaces the
+  repository's one.
+- When the repository's image cannot build or start, the chat uses the
+  default machine and tells the agent why. When the environment's own image
+  fails, the chat stops with the error.
+- The build uses the same input hash as a run and is paid from the wallet.
+- The chat does not run `ascent check --image`. The programs that a hosted
+  box needs must still be in the image, and `sudo` is needed for the setup
+  script and for Docker.
+
 ## The metric: `[metric] entry`
 
 `[metric] entry` names the metric. It has two forms:

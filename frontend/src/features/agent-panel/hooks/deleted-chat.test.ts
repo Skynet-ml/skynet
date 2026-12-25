@@ -16,6 +16,7 @@ const stubs: Record<string, string> = {
     "export const noteTurnRefusal = () => {};" +
     "export const useLocalStatus = () => ({});" +
     "export const hostCliCapabilities = () => null;" +
+    "export const isHostCliModelId = () => false;" +
     "export const pickedCliAccount = () => undefined;" +
     "export const hostCliChatModes = () => ['supervised', 'auto_accept_edits', 'auto', 'full_access'];" +
     "export const hostCliTurnModel = (pick) => pick;",
@@ -24,7 +25,7 @@ const stubs: Record<string, string> = {
     "export const readPref = () => false;" +
     "export const rememberComposerPick = () => {};",
   "@/shared/lib/messages": "export const msg = (k) => k; export const formatMsg = (k) => k;",
-  "@/shared/lib/i18n": "export const I18N_KEY = { BILLING_INSUFFICIENT_FUNDS: 'funds' };",
+  "@/shared/lib/i18n": "export const I18N_KEY = { BILLING_INSUFFICIENT_FUNDS: 'funds' }; export const tI18n = (k) => k;",
   "@/shared/lib/user-error": "export const knownErrorCodeMessage = () => undefined;",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
   "@/shared/lib/runtime-env":

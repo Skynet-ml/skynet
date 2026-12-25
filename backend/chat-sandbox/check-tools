@@ -1,0 +1,65 @@
+#!/bin/bash
+# Run the version command of each tool that a web chat's machine must have (SKY-1406).
+# The image build runs this file last, so an image without one of the tools never exists.
+set -u
+failed=0
+
+while IFS='|' read -r tool command; do
+  if ! output=$(timeout 60 bash -c "$command" 2>&1 </dev/null); then
+    echo "FAILED $tool: ${output:0:300}"
+    failed=1
+  else
+    echo "ok $tool: ${output%%$'\n'*}"
+  fi
+done <<'TOOLS'
+python|python3 --version | grep -F 'Python 3.'
+pip|pip --version
+poetry|poetry --version
+uv|uv --version
+black|black --version
+mypy|mypy --version
+pytest|pytest --version
+ruff|ruff --version
+node 22|node --version | grep '^v22\.'
+node 24|/opt/node24/bin/node --version | grep '^v24\.'
+npm|npm --version
+yarn|yarn --version
+pnpm|pnpm --version
+bun|bun --version
+eslint|eslint --version
+prettier|prettier --version
+chrome|google-chrome --version
+chromedriver|chromedriver --version
+ruby|ruby --version
+gem|gem --version
+bundler|bundle --version
+php|php --version
+composer|composer --version
+java 21|java -version 2>&1 | grep '"21\.'
+maven|mvn --version
+gradle|gradle --version
+go|go version
+rust|rustc --version
+cargo|cargo --version
+gcc|gcc --version
+clang|clang --version
+cmake|cmake --version
+ninja|ninja --version
+conan|conan --version
+postgresql 16|/usr/lib/postgresql/16/bin/postgres --version
+psql|psql --version
+redis 7|redis-server --version | grep 'v=7\.'
+docker|docker --version
+dockerd|dockerd --version
+docker compose|docker compose version
+git|git --version
+gh|gh --version
+jq|jq --version
+yq|yq --version
+ripgrep|rg --version
+tmux|tmux -V
+vim|vim --version
+nano|nano --version
+TOOLS
+
+exit "$failed"

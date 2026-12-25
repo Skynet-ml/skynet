@@ -1,8 +1,8 @@
 """Rebuild from the database the chat history that the web client sends with a user's turn.
 
-A scheduled turn has no client. This is the server's side of ``chatWindow`` in
+A scheduled turn and a follow-up turn have no client. This is the server's side of ``chatWindow`` in
 ``frontend/src/features/agent-panel/lib/compaction.ts``; keep the two the same,
-so a scheduled turn reads the chat as the next user turn does.
+so these turns read the chat as the next user turn does.
 """
 
 from __future__ import annotations
@@ -66,6 +66,8 @@ def stored_window(session: Session, conversation_id: str) -> tuple[list[dict[str
         turn: dict[str, Any] = {"role": row.role, "content": row.content, "id": row.id}
         if row.role == "assistant":
             turn["tool_calls"] = _tool_calls(row)
+        if row.role == "user" and meta.get("model_parts"):
+            turn["model_parts"] = meta["model_parts"]
         if media:
             turn["media"] = [{"name": item["name"], "kind": item["kind"]} for item in media]
         turns.append(turn)

@@ -4,6 +4,17 @@
 /** Where a chat's repository lives; "local" is a folder on this computer. */
 export type WorkspaceProvider = "github" | "gitlab" | "local";
 
+/** A GitHub repository that the user added to a web chat's own one. */
+export interface ExtraRepository {
+  /** `owner/name`. */
+  repository: string;
+  /** Null is the repository's default branch. */
+  branch: string | null;
+}
+
+/** The most repositories that a chat can have next to its own one; the server has the same limit. */
+export const MAX_EXTRA_REPOSITORIES = 4;
+
 /** The repository or folder that a chat is bound to. */
 export interface ChatWorkspace {
   provider: WorkspaceProvider;
@@ -13,6 +24,14 @@ export interface ChatWorkspace {
   path: string | null;
   /** The repository's branch; null or missing is its default branch. A folder has none. */
   branch?: string | null;
+  /** The repositories that the user added; only a web chat in a GitHub repository has them. */
+  extras?: ExtraRepository[];
+}
+
+/** The server's shape of an added repository. */
+export interface RawExtraRepository {
+  repository: string;
+  repo_branch: string | null;
 }
 
 /** The server's shape of a chat's workspace. */
@@ -54,6 +73,43 @@ export function rawWorkspace(workspace: ChatWorkspace | null): RawWorkspace | nu
     repo_path: workspace.path,
     repo_branch: workspace.provider === "local" ? null : (workspace.branch ?? null),
   };
+}
+
+/** Read the server's `extra_repositories` field. */
+export function parseExtras(raw: unknown): ExtraRepository[] {
+  if (!Array.isArray(raw)) return [];
+  return (raw as unknown[]).flatMap((item) => {
+    const { repository, repo_branch } = (item ?? {}) as Record<string, unknown>;
+    const name = text(repository);
+    return name ? [{ repository: name, branch: text(repo_branch) }] : [];
+  });
+}
+
+/** The server's shape of a workspace's added repositories. */
+export function rawExtras(workspace: ChatWorkspace | null): RawExtraRepository[] {
+  return (workspace?.extras ?? []).map(({ repository, branch }) => ({
+    repository,
+    repo_branch: branch,
+  }));
+}
+
+/**
+ * Give a workspace these added repositories, by the server's rule: only a GitHub repository has
+ * them, and its own repository is not one of them.
+ */
+export function withExtras(
+  workspace: ChatWorkspace | null,
+  extras: readonly ExtraRepository[] = [],
+): ChatWorkspace | null {
+  if (!workspace) return null;
+  const { extras: _old, ...own } = workspace;
+  const kept =
+    workspace.provider === "github"
+      ? extras.filter(
+          (extra) => extra.repository.toLowerCase() !== workspace.repository?.toLowerCase(),
+        )
+      : [];
+  return kept.length > 0 ? { ...own, extras: kept } : own;
 }
 
 /** The full name of a workspace: `owner/name`, or the folder path. */

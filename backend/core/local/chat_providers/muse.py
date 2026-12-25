@@ -27,7 +27,7 @@ import signal
 import tempfile
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -38,6 +38,7 @@ from core.local.chat_providers.base import (
     ApprovalRequested,
     Attachment,
     ChatMode,
+    CommandsListed,
     ContextCompacted,
     FileChange,
     InputOption,
@@ -58,9 +59,11 @@ from core.local.chat_providers.base import (
     UsageUpdated,
     UserInputRequested,
     mcp_name,
+    unsent_text,
 )
 from core.local.chat_providers.kept_clis import record_cli
 from core.local.claude_code import find_cli, search_path
+from core.local.cli_commands import CliCommand, clean, command_word, resolve_command, split_command
 from core.local.cli_probe import cli_env
 
 PROVIDER_ID = "muse"
@@ -96,8 +99,18 @@ def last_usage() -> dict[str, Any] | None:
     return _last_usage
 
 
+# Muse runs this built-in by a request, and ``skill/list`` leaves it out.
+_COMPACT = "compact"
+# The error code of ``turn/start`` for a skill that Muse does not have (``skillNotFound``).
+_NO_SKILL = -32032
+
+
 class MuseRpcError(RuntimeError):
     """Muse answered with a JSON-RPC error, or went away."""
+
+
+class MuseSkillError(MuseRpcError):
+    """Muse does not know the skill of ``turn/start``."""
 
 
 class MuseResumeError(MuseRpcError):
@@ -665,7 +678,8 @@ class MuseChatSession:
             if future is not None and not future.done():
                 error = message.get("error")
                 if error is not None:
-                    future.set_exception(MuseRpcError(str((error or {}).get("message") or error)))
+                    failure = MuseSkillError if error.get("code") == _NO_SKILL else MuseRpcError
+                    future.set_exception(failure(str(error.get("message") or error)))
                 else:
                     future.set_result(message.get("result"))
             return
@@ -977,8 +991,8 @@ class MuseChatSession:
             text: The item's full text so far.
             event: The event type to send.
         """
-        if len(text) > len(seen.text) and text.startswith(seen.text):
-            self._events.put_nowait(event(text[len(seen.text) :]))
+        if rest := unsent_text(text, seen.text):
+            self._events.put_nowait(event(rest))
             seen.text = text
 
     def _on_delta(self, params: dict[str, Any]) -> None:
@@ -1121,6 +1135,28 @@ class MuseChatSession:
         await self._command("session/setModel", {"model": {"modelId": model, "providerId": _META}})
         self._model = model
 
+    async def _command_rows(self) -> tuple[dict[str, Any], ...]:
+        """Read the skills of the open session, and add ``/compact``, which has a request of its own.
+
+        Returns:
+            The command rows; a skill's name is its selector.
+        """
+        result = await self._request("skill/list", {"sessionId": self._session_id})
+        listed = result.get("skills") if isinstance(result, dict) else None
+        rows = [skill for skill in listed or [] if isinstance(skill, dict)]
+        return (
+            {"name": _COMPACT},
+            *(
+                {
+                    "name": skill.get("selector"),
+                    "description": skill.get("description"),
+                    "hint": skill.get("argumentHint"),
+                    "aliases": skill.get("aliases"),
+                }
+                for skill in rows
+            ),
+        )
+
     async def run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
         """Send one user message and stream the turn's events.
 
@@ -1143,7 +1179,8 @@ class MuseChatSession:
             yield TurnCompleted(self._session_id or config.resume_id, "error", unsupported)
             return
         effort = config.options.effort if config.options.effort in _EFFORTS else None
-        compact = not config.attachments and prompt.strip().lower() == "/compact"
+        typed = split_command(prompt.strip())
+        compact = not config.attachments and typed is not None and typed[0].lower() == _COMPACT
         try:
             # T3 puts its runtime instructions in each turn's input, before the user's text.
             parts = [
@@ -1152,6 +1189,19 @@ class MuseChatSession:
             ]
             await self._ensure_session(config)
             await self._select_model(config.model)
+            if typed and not compact:
+                rows = await self._command_rows()
+                yield CommandsListed(rows)
+                text, known = resolve_command(clean(rows), prompt.strip())
+                skill = split_command(text) if known == "command" else None
+                if known == "unknown":
+                    yield TurnCompleted(self._session_id, "error", unknown_command=command_word(prompt.strip()))
+                    return
+                if skill:
+                    # Muse reads a skill only from its own input part; as text it is a paid question to the model.
+                    part = {"type": "skill", "selector": skill[0], **({"arguments": skill[1]} if skill[1] else {})}
+                    parts = [*parts[: -len(prompt_parts(prompt, config.attachments))], part]
+                    parts += prompt_parts("", config.attachments)
             if self._stop_requested:
                 # A Stop during the setup sends no prompt, so no tool runs after it.
                 yield TurnCompleted(self._session_id or config.resume_id, "interrupted")
@@ -1194,7 +1244,9 @@ class MuseChatSession:
             self._turn_id = None
             self._compacting = False
             failed = isinstance(exc, MuseResumeError)
-            if stopped:
+            if isinstance(exc, MuseSkillError):
+                yield TurnCompleted(self._session_id, "error", unknown_command=command_word(prompt.strip()))
+            elif stopped:
                 yield TurnCompleted(self._session_id, "interrupted")
             elif failed:
                 # Like codex: a failed resume lets the caller run the turn again in a new session.
@@ -1380,6 +1432,24 @@ class MuseChatSession:
             await self.close()
         return models
 
+    async def list_commands(self, folder: Path) -> list[CliCommand]:
+        """Read Muse's skills for a folder on a read-only host that keeps no session log.
+
+        Args:
+            folder: The folder.
+
+        Returns:
+            The commands.
+        """
+        try:
+            args = ["serve", "--disable-shell", "--disable-write", "--no-session-log"]
+            await self._start(args, folder, _env(), [])
+            self._session_id = command_id()
+            await self._command("session/start", {"workspaceRoot": str(folder), "providerId": _META})
+            return clean(await self._command_rows())
+        finally:
+            await self.close()
+
 
 class _MuseFactory:
     """The ``muse`` provider module hooks."""
@@ -1388,7 +1458,7 @@ class _MuseFactory:
     label = "Muse"
     binary = "muse"
     # No rollback: T3's Muse declares canRollbackThread false (provider-muse capabilities.ts).
-    capabilities = frozenset({"attachments", "effort", "interrupt", "steer", "user_input"})
+    capabilities = frozenset({"attachments", "auto_review", "effort", "interrupt", "steer", "user_input", "todo_list"})
 
     def available(self) -> bool:
         """Return whether ``muse`` is on this host.
@@ -1405,6 +1475,18 @@ class _MuseFactory:
             The models, or ``[]``.
         """
         return await MuseChatSession().list_models()
+
+    async def list_commands(self, env: Mapping[str, str]) -> list[CliCommand]:
+        """Return the CLI's slash commands, read in an empty folder so that no code of a project runs.
+
+        Args:
+            env: Not used: Muse has one account.
+
+        Returns:
+            The commands.
+        """
+        with tempfile.TemporaryDirectory(prefix="skynet-muse-") as empty:
+            return await MuseChatSession().list_commands(Path(empty))
 
     def create(self) -> MuseChatSession:
         """Return a new session.

@@ -109,6 +109,23 @@ def test_openrouter_leg_returns_transcript(monkeypatch: pytest.MonkeyPatch) -> N
     assert seen == {"key": "sk-or-test"}
 
 
+@pytest.mark.parametrize("leg", ["_openrouter_transcribe", "_hosted_transcribe"])
+def test_half_a_character_in_a_paid_transcript_is_replaced(monkeypatch: pytest.MonkeyPatch, leg: str) -> None:
+    """A transcript with half a character still reaches the user on both legs."""
+    hosted = leg == "_hosted_transcribe"
+    monkeypatch.setattr(settings, "transcription_api_key", None if hosted else SecretStr("sk-or-test"))
+    monkeypatch.setattr(settings, "local_mode", hosted)
+
+    async def _half(*_args) -> str:
+        """Return a transcript that holds half a character."""
+        return "מהיר \ud83d"
+
+    monkeypatch.setattr(transcription, leg, _half)
+    resp = _post_audio(_client())
+    assert resp.status_code == 200
+    assert resp.json() == {"text": "מהיר ?", "provider": "openrouter"}
+
+
 def test_provider_failure_returns_502(monkeypatch: pytest.MonkeyPatch) -> None:
     """A failing OpenRouter call answers a typed 502."""
     monkeypatch.setattr(settings, "transcription_api_key", SecretStr("sk-or-test"))

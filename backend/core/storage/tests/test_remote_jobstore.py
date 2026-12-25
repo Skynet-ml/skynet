@@ -605,6 +605,34 @@ def test_a_started_build_keeps_its_codebuild_id_until_the_result_is_saved(store:
         session.close()
 
 
+@pytest.mark.parametrize("image", ["img", None])
+def test_a_late_result_makes_no_row_after_the_account_deletion(store: SQLiteJobStore, image: str | None) -> None:
+    """The deletion removed the started row, and a new one would name an image of nobody (SKY-1406).
+
+    Args:
+        store: Disposable job store.
+        image: The image, or None for a failed build.
+    """
+    row_id = store.start_image_build("alice", "sha256:in", builder="codebuild", codebuild_id="images:1")
+    session = store._get_session()
+    try:
+        session.query(ImageBuildModel).delete()
+        session.commit()
+    finally:
+        session.close()
+
+    saved_id = store.save_image_build(
+        "alice", "sha256:in", builder="codebuild", image=image, size_bytes=None, log="late", row_id=row_id
+    )
+
+    assert saved_id == row_id
+    session = store._get_session()
+    try:
+        assert session.query(ImageBuildModel).all() == []
+    finally:
+        session.close()
+
+
 def test_a_failed_build_keeps_its_codebuild_id(store: SQLiteJobStore) -> None:
     """A failure can come from a wait that ended before CodeBuild did, so its row keeps the id (SKY-896).
 
@@ -3410,3 +3438,16 @@ def test_pin_sandbox_image_keeps_the_first_image(store: SQLiteJobStore) -> None:
     assert store.get_job("pin1")["sandbox_image"] == "img@sha256:first"
     assert store.requeue_for_rerun("pin1")
     assert store.get_job("pin1")["sandbox_image"] is None
+
+
+def test_a_resume_with_no_budget_does_not_show_the_traffic_of_the_stop_before() -> None:
+    """The run stops for its budget now, so the cause of the earlier traffic stop goes (SKY-1408)."""
+    job = JobModel(terminal_evidence={"stop_cause": "sandbox_traffic", "execution_budget": {"id": "b"}})
+    remote_mod._mark_resume_budget_stop(job)
+    assert job.terminal_evidence == {
+        "execution_budget": {"id": "b"},
+        "candidate_origin": None,
+        "final_evaluation_completed": False,
+        "final_evaluation_reason": "budget_reached",
+        "ended_while_interrupted": True,
+    }

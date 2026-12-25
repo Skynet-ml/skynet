@@ -2,6 +2,7 @@
 import { parseStoredModelParts } from "./stored-model-tags.ts";
 import type { GeneralistAgentHandlers, SavedTimes } from "./stream";
 import type {
+  PullRequestApproval,
   ApprovalKind,
   ApprovalOffer,
   FileChange,
@@ -11,6 +12,8 @@ import type {
   UserInputQuestion,
 } from "./types";
 import type { AccountLimit, TodoList, TodoStep } from "@/shared/ui/agent/types";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { parseStartSteps } from "./start-steps.ts";
 import type { ContextReport, ContextRowReport } from "@/shared/ui/agent/context-usage";
 
 /** True when `value` is the auto-review's `{denied: true}` block. */
@@ -243,7 +246,11 @@ export function storedNotices(raw: unknown, words: Record<string, string>): Prov
 export function storedTodos(raw: unknown): TodoList | undefined {
   const data = record(raw);
   if (!Array.isArray(data.steps)) return undefined;
-  return { explanation: String(data.explanation ?? ""), steps: todoSteps(data.steps) };
+  return {
+    explanation: String(data.explanation ?? ""),
+    steps: todoSteps(data.steps),
+    ...(data.cut_short === true ? { cutShort: true } : {}),
+  };
 }
 
 /** One text or thinking chunk of a subagent, for its own transcript (SKY-1341). */
@@ -289,6 +296,11 @@ export function dispatchGeneralistEvent(
     case "plan": {
       const text = String(data.text ?? "").trim();
       if (text) handlers.onPlan?.(text);
+      break;
+    }
+    case "start_steps": {
+      const steps = parseStartSteps(data.steps);
+      if (steps.length) handlers.onStartSteps?.(steps);
       break;
     }
     case "tool_pending": {
@@ -356,6 +368,9 @@ export function dispatchGeneralistEvent(
         id: String(data.id ?? ""),
         tool: String(data.tool ?? ""),
         arguments: (data.arguments as Record<string, unknown>) ?? {},
+        ...(data.exact_numbers && typeof data.exact_numbers === "object"
+          ? { exact_numbers: data.exact_numbers as Record<string, string> }
+          : {}),
         ...(data.chat_rule === true ? { chat_rule: true } : {}),
         ...(data.comment === true ? { comment: true } : {}),
         ...(isDenial(data.auto_review)
@@ -364,6 +379,9 @@ export function dispatchGeneralistEvent(
         ...(isApprovalKind(data.kind) ? { kind: data.kind } : {}),
         ...(typeof data.title === "string" && data.title ? { title: data.title } : {}),
         ...(typeof data.detail === "string" && data.detail ? { detail: data.detail } : {}),
+        ...(data.pull_request && typeof data.pull_request === "object"
+          ? { pull_request: data.pull_request as PullRequestApproval }
+          : {}),
         ...(text(data.reason) ? { reason: text(data.reason) } : {}),
         ...(data.session_scope === false ? { session_scope: false } : {}),
         ...(text(data.session_warning) ? { session_warning: text(data.session_warning) } : {}),
@@ -429,7 +447,8 @@ export function dispatchGeneralistEvent(
     case "todo_update":
       handlers.onTodoUpdate?.({
         explanation: String(data.explanation ?? ""),
-        steps: todoSteps(data.steps),
+        // A list the CLI removed leaves the panel, as an empty one does.
+        steps: data.status === "superseded" ? [] : todoSteps(data.steps),
       });
       break;
     case "context_usage":

@@ -431,7 +431,7 @@ def clean_secret_host(entry: str) -> str:
         secret_host_regex(entry)
         return entry
     host = entry.rstrip(".").lower()
-    if len(host) > 253 or not REPO_SECRET_HOST_PATTERN.match(host):
+    if len(host) > 253 or not REPO_SECRET_HOST_PATTERN.fullmatch(host):
         raise ValueError(
             f"Allowed host '{host}' must be a host such as api.example.com, *.example.com,"
             r" or a regex such as re:(eu|us)-api\.example\.com."

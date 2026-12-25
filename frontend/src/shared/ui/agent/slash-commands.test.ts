@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
+import type { SlashCommand } from "./slash-commands";
 
 // The effort rules read messages only for their labels; node has no "@/" alias.
 const stubs: Record<string, string> = {
@@ -20,16 +21,20 @@ registerHooks({
 });
 
 const {
+  againCommands,
   completeSlash,
   labelsOnlyValue,
+  nextHighlight,
   optionsMenu,
   parseSlashCommand,
   resolveSlashOption,
+  sentCommand,
   slashEfforts,
   slashKeepsFast,
   slashMenu,
   slashModels,
   slashPickAction,
+  slashRows,
   slashTokenLength,
   stepSlashMenu,
 } = await import("./slash-commands.ts");
@@ -204,6 +209,60 @@ test("stepSlashMenu wraps at both ends", () => {
   assert.equal(stepSlashMenu(1, 3, "Enter"), undefined);
 });
 
+test("nextHighlight follows the item, not its place", () => {
+  const rows = (...names: string[]) => names.map((key) => ({ key, exact: false }));
+  const moved = { menu: "m", query: "", key: "b", moved: true };
+  assert.equal(nextHighlight(moved, "m", "", rows("x", "y", "a", "b")), moved);
+  assert.equal(nextHighlight(moved, "m", "", rows("x", "a"))?.key, "x");
+  assert.equal(nextHighlight(moved, "other", "", rows("a", "b"))?.key, "a");
+  assert.equal(nextHighlight(moved, "m", "", []), null);
+  // Typed text: only a moved highlight stays, and a whole name wins over it.
+  assert.equal(nextHighlight(moved, "m", "q", rows("a", "b"))?.key, "b");
+  assert.equal(nextHighlight({ ...moved, moved: false }, "m", "q", rows("a", "b"))?.key, "a");
+  const named = [...rows("a", "b"), { key: "c", exact: true }, { key: "d", exact: true }];
+  assert.equal(nextHighlight(moved, "m", "q", named)?.key, "c");
+  assert.equal(nextHighlight({ ...moved, key: "d" }, "m", "q", named)?.key, "d");
+  // New rows for the same text: the user's own choice stays, else the whole name wins.
+  const kept = { ...moved, query: "q" };
+  assert.equal(nextHighlight(kept, "m", "q", named), kept);
+  const first = { ...kept, moved: false };
+  assert.equal(nextHighlight(first, "m", "q", named)?.key, "c");
+  assert.equal(nextHighlight(first, "m", "q", rows("a", "b")), first);
+  const last = { ...first, key: "d" };
+  assert.equal(nextHighlight(last, "m", "q", named), last);
+});
+
+test("slashRows names a row by its CLI and value, and marks the one typed in full", () => {
+  const two = [
+    { name: "compact:all", description: "", cli: "Claude Code", send: true },
+    { name: "compact", description: "", cli: "Claude Code", send: true },
+    { name: "compact", description: "" },
+  ];
+  assert.deepEqual(slashRows(slashMenu("/compact", two)!, "/compact"), [
+    { key: "Claude Code/compact:all", exact: false },
+    { key: "Claude Code/compact", exact: true },
+    { key: "compact", exact: true },
+  ]);
+  const exact = (menu: ReturnType<typeof optionsMenu>, typed: string) =>
+    slashRows(menu, typed).map((row) => row.exact);
+  assert.deepEqual(exact(optionsMenu(commands[1]!, "HIGH "), "HIGH "), [true]);
+  // The values of a labels-only menu are hidden, so a typed one names no row.
+  const fork = { name: "fork", description: "", labelsOnly: true, options: [{ value: "1", label: "1 a" }] };
+  assert.deepEqual(exact(optionsMenu(fork, "1"), "1"), [false]);
+});
+
+test("slashRows marks a CLI command typed by its alias, after an exact name", () => {
+  const cli = { description: "", cli: "Muse", send: true };
+  const reviewer = { ...cli, name: "reviewer" };
+  const restart = { ...cli, name: "restart", aliases: ["Re"] };
+  const exact = (typed: string, ...list: SlashCommand[]) =>
+    slashRows(slashMenu(typed, list)!, typed).map((row) => row.exact);
+  assert.deepEqual(exact("/re", reviewer, restart), [false, true]);
+  assert.deepEqual(exact("/re", restart, { ...cli, name: "re" }), [false, true]);
+  assert.deepEqual(exact("/re", reviewer, { ...cli, name: "$re" }), [false, true]);
+  assert.deepEqual(exact("/r", reviewer, restart), [false, false]);
+});
+
 test("completeSlash fills a command or its picked option", () => {
   assert.equal(completeSlash(slashMenu("/mo", commands)!, 0), "/model ");
   assert.equal(completeSlash(slashMenu("/ne", commands)!, 0), "/new");
@@ -326,4 +385,23 @@ test("slashTokenLength marks only a draft that runs as an offered command", () =
   assert.equal(slashTokenLength("/usr/bin is a path", commands), 0);
   assert.equal(slashTokenLength(" /thinking", commands), 0);
   assert.equal(slashTokenLength("", commands), 0);
+});
+
+test("a rewound CLI command goes to the CLI again, and other commands stay this app's", () => {
+  const listed = [
+    { name: "compact", description: "" },
+    { name: "new", description: "" },
+    { name: "compact", description: "", cli: "Codex", send: true },
+    { name: "review", description: "", cli: "Codex", send: true },
+  ];
+  const typed = "/compact keep the API";
+  // Outside a rewind, this app runs its own command of the name.
+  assert.equal(parseSlashCommand("/compact", listed)?.command, listed[0]);
+  const again = againCommands(listed, typed);
+  assert.equal(parseSlashCommand(typed, again), null);
+  assert.equal(parseSlashCommand("/compact", again), null);
+  assert.equal(sentCommand(typed, again), listed[2]);
+  assert.equal(parseSlashCommand("/new", again)?.command.name, "new");
+  // A plain message changes nothing.
+  assert.deepEqual(againCommands(listed, "fix the bug"), listed);
 });

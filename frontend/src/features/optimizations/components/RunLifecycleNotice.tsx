@@ -21,6 +21,7 @@ import {
   committedLimitFloorCents,
   isBudgetPause,
   isBudgetStop,
+  trafficStop,
 } from "../lib/run-lifecycle";
 import { ACTIVE_STATUSES } from "@/shared/constants/job-status";
 import { Label } from "@/shared/ui/primitives/label";
@@ -30,6 +31,11 @@ const RESULT_COPY = {
   evaluated: "optimization.budget_reached.saved",
   seed: "optimization.budget_reached.seed_saved",
   none: "optimization.budget_reached.no_result",
+} as const;
+
+const TRAFFIC_COPY = {
+  used: "optimization.traffic_stop.used",
+  unmeasured: "optimization.traffic_stop.unmeasured",
 } as const;
 
 // A projection pause suggests the measured projection plus a margin so one
@@ -62,9 +68,15 @@ export function RunLifecycleNotice({
   const budgetPause = budgetMode.kind === "money" && isBudgetPause(job);
   // A run without a limit only stops when the account itself runs dry, so
   // it is told to top up rather than to raise a limit it never had.
-  const accountEmpty = budgetMode.kind === "money" && budgetStop && budget?.uncapped === true;
+  const traffic = trafficStop(job);
+  const accountEmpty =
+    budgetMode.kind === "money" && budgetStop && !traffic && budget?.uncapped === true;
   const stopTitle = msg(
-    accountEmpty ? "optimization.account_empty.title" : "optimization.budget_reached.title",
+    traffic
+      ? "optimization.traffic_stop.title"
+      : accountEmpty
+        ? "optimization.account_empty.title"
+        : "optimization.budget_reached.title",
   );
   const projection = budgetPause ? (job.terminal_evidence?.budget_projection ?? null) : null;
   const previous = useRef<{
@@ -72,7 +84,13 @@ export function RunLifecycleNotice({
     budgetStop: boolean;
     budgetPause: boolean;
   } | null>(null);
-  const resultCopy = msg(RESULT_COPY[budgetResultKind(job)]);
+  const resultKind = budgetResultKind(job);
+  const resultCopy = msg(
+    traffic && resultKind === "none"
+      ? "optimization.traffic_stop.no_result"
+      : RESULT_COPY[resultKind],
+  );
+  const reasonCopy = traffic ? msg(TRAFFIC_COPY[traffic]) : null;
   const [requestedLimit, setRequestedLimit] = useState<number | null>(null);
   const [raising, setRaising] = useState(false);
   const limitInputId = useId();
@@ -82,7 +100,10 @@ export function RunLifecycleNotice({
     const sameRun = before?.runId === job.optimization_id;
     if (budgetStop && sameRun && !before.budgetStop) {
       toast.info(
-        formatMsg("optimization.budget_stop.toast", { title: stopTitle, result: resultCopy }),
+        formatMsg("optimization.budget_stop.toast", {
+          title: stopTitle,
+          result: reasonCopy ?? resultCopy,
+        }),
         { toastId: `run-budget:${job.optimization_id}` },
       );
     } else if (budgetPause && sameRun && !before.budgetPause) {
@@ -91,7 +112,7 @@ export function RunLifecycleNotice({
       });
     }
     previous.current = { runId: job.optimization_id, budgetStop, budgetPause };
-  }, [job.optimization_id, budgetStop, budgetPause, resultCopy, stopTitle]);
+  }, [job.optimization_id, budgetStop, budgetPause, resultCopy, reasonCopy, stopTitle]);
 
   // The budget breakdown lives in the Budget tab, and recovery runs without a
   // notice; only a budget stop or pause needs one, to raise the limit.
@@ -131,6 +152,7 @@ export function RunLifecycleNotice({
   const settling = (budget?.pending_operations ?? 0) > 0;
   const canContinue =
     budgetMode.kind === "money" &&
+    !traffic &&
     canEdit &&
     job.resumable === true &&
     budget != null &&
@@ -161,6 +183,11 @@ export function RunLifecycleNotice({
           <p className="text-sm font-semibold">
             {budgetStop ? stopTitle : msg("optimization.budget_projected.title")}
           </p>
+          {reasonCopy && (
+            <p className="text-sm text-muted-foreground" dir="auto">
+              {reasonCopy}
+            </p>
+          )}
           <p className="text-sm text-muted-foreground" dir="auto">
             {budgetStop
               ? resultCopy
@@ -186,7 +213,11 @@ export function RunLifecycleNotice({
             evidence?.final_evaluation_reason === "budget_reached" &&
             !evidence.final_evaluation_completed && (
               <p className="text-xs text-muted-foreground">
-                {msg("optimization.budget_reached.final_not_run")}
+                {msg(
+                  traffic
+                    ? "optimization.traffic_stop.final_not_run"
+                    : "optimization.budget_reached.final_not_run",
+                )}
               </p>
             )}
           {accountEmpty && (

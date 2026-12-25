@@ -22,6 +22,39 @@ Keep runtime networking disabled. The parent owns model dispatch, sandbox contro
 
 Every run uses the engine loop (`core/worker/engine_loop.py`, hosted by `core/worker/loop_host.py`) and keeps no box alive for the whole job. The worker runs the engine loop and its model calls with no box open. Each engine command opens one box for one step, commits that step to the step log, and the box then stops. Each call of the run's repository scorer is one `evaluate` step (`blackbox/repo_scorer.py`). That step opens its own candidate box, its own metric box, and one box for each `[target.<name>]` stage (see Repository scoring boxes). The metric box gets the metric files, the case, its model route, the candidate box's output, and the parent's answers to the metric's stage calls, `[services.<name>]` requests and MCP server calls. The metric box never gets the candidate tree, so no candidate code reaches the metric. A resume replays the step log: each committed step gives its recorded result, with no model call and no box, and real work starts again at the first new step. Each paid Continue check runs in one outer box (`blackbox/preflight.py`). The outer box asks the API process (the trusted parent) to score, and the parent opens the scorer boxes (`core/api/preflight_execution.py`). A fresh wizard path has two Continue checks (Evaluation and Optimization) plus the submitted run; matching evidence retries reuse the completed check rather than opening another session. Python scorers also use one dependency-resolution session when a matching lock is unavailable, before the full readiness check. The runtime estimate includes this additional setup session.
 
+## Web chat machine
+
+A web chat's sandbox can use its own image (SKY-1406). `backend/chat-sandbox/Dockerfile` installs the languages, tools, databases, browser and Docker that each chat has. Optimization runs never use this image.
+
+1. Build it: `docker buildx build --platform linux/amd64 backend/chat-sandbox`. The last build step runs `check-tools`, which runs the version command of each tool. The build fails when one is missing.
+2. Push it to the project's VCR and wait for **Ready**.
+3. Add the key `CHAT_SANDBOX_IMAGE` with the digest reference to the app secret `skynet/<environment>/app`. Do this before step 4. ECS does not start a task that names a key that is not in the secret, so the wrong order stops new tasks.
+4. Add `CHAT_SANDBOX_IMAGE` to the Terraform key list and apply. For one environment, use `app_secret_keys_extra` in `infra/terraform/environments/<environment>/main.tf`. For both, use `backend_only_secret_keys` in `infra/terraform/modules/environment/secrets.tf`; then each environment's secret needs the key first.
+5. For a later digest, change the value in the secret and deploy again. A running task keeps the old value.
+
+Staging lists the key in Terraform. Production does not. Without step 4 the backend does not get the value, and a chat uses `VERCEL_SANDBOX_IMAGE` with no error. That image has no Docker and lacks many of the tools.
+
+A new digest rebuilds each saved environment copy at its next use, because the image is part of the copy's key. PostgreSQL and Redis are installed but do not run. Skynet starts only the Docker daemon.
+
+### Network of a chat sandbox
+
+Each chat environment has a network level (SKY-1408). `core/service_gateway/agents/chat_network.py` turns the level into the box's policy, for the start, for the setup box and for each live change. Its `DEFAULT_NETWORK_LEVEL` is the level of a new environment. The form has the same default in `ChatEnvironmentDialog.tsx`.
+
+- **None.** No outside access.
+- **Limited.** The user's hosts, and with "Allow package managers" the exact hosts of `PACKAGE_MANAGER_HOSTS`. Never add a wildcard for cloud storage to that list.
+- **Full.** All public hosts.
+- **Every level.** Private, link-local and metadata addresses are denied by subnet, so a host name that resolves to one is blocked too. The list is IPv4 only: Vercel refuses to start a box with an IPv6 range, and its boxes have no IPv6 route.
+- **HTTPS only at Limited.** Vercel's firewall reads the host from the TLS name, so it blocks plain HTTP. The chat image's own apt sources use HTTPS. An `apt-get` in a user's Dockerfile or image with `http://` sources needs Full or HTTPS sources. HTTPS sources also need CA certificates in the base image. `ubuntu` and `debian` images have none: copy the box's `/etc/ssl/certs/ca-certificates.crt` into the build context, and `COPY` it to the same path before apt runs.
+- **Changes.** An open box takes a new level, host or network secret before its next command, or within about 45 seconds. A box that does not take it loses its network, and ends when that fails too.
+- **Less access restarts the box.** Vercel applies new rules only to new connections, so an open connection keeps its old access. When a level gets stricter, or a host or secret header goes away, Skynet sends the new rules, waits for a running command, saves the box and opens the next one from that image. A command can run for at most 10 minutes, so an old connection can live that long. No other command starts meanwhile. A setup script stops at once. The box also ends when its files cannot be saved. `removes_access` decides it.
+- **Network secrets.** The firewall adds the header outside the box. The value never enters the box's environment, files or setup image. No run can read such a secret.
+
+### Traffic reserve
+
+Skynet reserves `SANDBOX_NETWORK_BYTES_CAP` of traffic for each box before it opens. A chat box and a run box stop when they reach it. The chat saves its files and continues with the next message in a new box. A run ends as a normal budget stop and keeps its committed steps.
+
+Vercel has no traffic limit for a box, and its own count stays 0 until the box stops. So Skynet reads the counters of the box's outer interface as root about every 30 seconds, both directions. The start of each box takes the first read, before any command, also with no network and from an image. That read decides which interfaces count. An unreadable, missing or falling counter, or a new route to public addresses through another interface, stops the box like a used reserve. The private networks of Docker do not. When Vercel's final receipt is more than 500 MB above the box's own count, Skynet logs a warning with the box name. The user pays by Vercel's count after the stop, never by the count in the box. A root process in the box, for example a privileged container, could falsify the count in the box, but not the bill. Traffic between two reads can pass the reserve. Skynet pays it, never the user. For a run box, the settlement stores it as `unbilled_network_bytes` and logs a warning. If a stop fails, the provider code closes the network and tries again until Vercel confirms the stop or the funded lifetime ends.
+
 ## Local Docker sandbox (local mode)
 
 With `APP_LOCAL_MODE=1` (the Mac app), the protected parent opens its boxes as containers on the local Docker daemon instead of Vercel microVMs. The async Docker provider in `core/sandbox/providers/docker.py` implements the same `SandboxEnvironment` contract as the Vercel provider, and the sync bridge in `blackbox/sandbox_runtime.py` opens both, so the model mailbox, the sandbox broker and the guest protocol do not change. Hosted deployments (local mode off) still accept only Vercel.

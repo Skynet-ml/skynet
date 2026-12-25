@@ -52,6 +52,7 @@ from core.sandbox.tests.fake_provider import InMemorySandbox
 from core.storage.models import MAX_PROGRESS_EVENT_KEY_LENGTH, PROGRESS_EVENT_KEY, BillingCustomerModel
 from core.storage.remote import RemoteDBJobStore
 from core.worker.checkpoint_compat import checkpoint_manifest
+from load_tests.lib.local_database import foreign_database_targets
 
 TEST_DB_URL = app_env("APP_TEST_DB_URL")
 BACKEND_DIR = Path(__file__).resolve().parents[3]
@@ -120,7 +121,7 @@ def _upgrade_to_head(db_url: str) -> None:
     """
     alembic_cfg = Config(str(BACKEND_DIR / "alembic.ini"))
     alembic_cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
-    alembic_cfg.set_main_option("sqlalchemy.url", db_url)
+    alembic_cfg.set_main_option("sqlalchemy.url", db_url.replace("%", "%%"))
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("REMOTE_DB_URL", db_url)
         mp.setattr(settings, "step_log_shards", {})
@@ -132,7 +133,13 @@ def migrate_test_db(db_url: str) -> None:
 
     Args:
         db_url: SQLAlchemy URL of the live Postgres test target.
+
+    Raises:
+        RuntimeError: When the server is not local and not ``APP_TEST_DB_DISPOSABLE_HOST``.
     """
+    foreign = foreign_database_targets(db_url, app_env("APP_TEST_DB_DISPOSABLE_HOST"))
+    if foreign:
+        raise RuntimeError(f"refusing to migrate a test database on a non-local server ({', '.join(foreign)})")
     # Each xdist worker migrates the same empty database from its own module fixture, and concurrent
     # CREATE TABLE races in pg_type. A Postgres advisory lock would deadlock with CREATE INDEX CONCURRENTLY,
     # which waits for the lock holder's open transaction, so a file lock lets one worker migrate at a time.
@@ -149,7 +156,7 @@ def own_database(db_url: str, label: str) -> Iterator[str]:
     A test that wipes ``public`` or changes the migrated tables uses this database. So it never
     deletes the tables that other xdist workers use at the same time in ``APP_TEST_DB_URL`` (SKY-831).
     It skips the test on a server that is not local, so a stray URL never creates or wipes a database
-    on a managed Postgres.
+    on a managed Postgres. The CI check names its own throwaway server in ``APP_TEST_DB_DISPOSABLE_HOST``.
 
     Args:
         db_url: SQLAlchemy URL of the live Postgres test target. The new database is on its server.
@@ -158,9 +165,10 @@ def own_database(db_url: str, label: str) -> Iterator[str]:
     Yields:
         The SQLAlchemy URL of the new database.
     """
+    foreign = foreign_database_targets(db_url, app_env("APP_TEST_DB_DISPOSABLE_HOST"))
+    if foreign:
+        pytest.skip(f"refusing to create a test database on a non-local server ({', '.join(foreign)})")
     url = make_url(db_url)
-    if url.host not in ("localhost", "127.0.0.1"):
-        pytest.skip(f"refusing to create a test database on a non-local server (host={url.host!r})")
     # Postgres cuts names at 63 bytes, so the unique part comes first and a long base name is cut instead.
     name = f"{uuid.uuid4().hex[:8]}_{label}_{url.database}".encode()[:63].decode(errors="ignore")
     admin = create_engine(url, isolation_level="AUTOCOMMIT")
@@ -944,3 +952,79 @@ def test_resume_claims_a_trial_that_a_crash_left_running(
     assert ran == ["t1"]
     row = {row["trial_key"]: row for row in trials.list_trials(trial_job)}["t1"]
     assert (row["status"], row["attempt"], row["claimed_by"]) == ("succeeded", 2, "worker-new")
+
+
+# What an untrusted program can print: normal text, a NUL, half a character and a whole character in two halves.
+_DIRTY_TEXT = "שלום 😀\x00 \ud83d end \ud83d\ude00"
+_CLEAN_TEXT = "שלום 😀 ? end 😀"
+
+
+@pytest.fixture
+def running_job(store: RemoteDBJobStore) -> Iterator[str]:
+    """Yield a running job at generation 1.
+
+    Args:
+        store: The live store.
+
+    Yields:
+        The job id.
+    """
+    job_id = str(uuid.uuid4())
+    store.create_job(job_id)
+    store.update_job(job_id, status="running", execution_generation=1)
+    try:
+        yield job_id
+    finally:
+        store.delete_jobs([job_id])
+
+
+@pytest.mark.parametrize("compare_and_set", [True, False])
+def test_a_result_with_text_that_postgres_refuses_is_stored(
+    store: RemoteDBJobStore, running_job: str, compare_and_set: bool
+) -> None:
+    """A NUL or half a character in the metric's feedback does not cost the user the finished run's result."""
+    fields: dict[str, Any] = {
+        "status": "success",
+        "message": _DIRTY_TEXT,
+        "completed_at": datetime.now(UTC).isoformat(),
+        "result": {"best_feedback": _DIRTY_TEXT, "best_score": 0.5, "cases": [{"תשובה": "😀"}]},
+    }
+    if compare_and_set:
+        assert store.update_job_if_status(running_job, ("running",), expected_generation=1, **fields)
+    else:
+        store.update_job(running_job, **fields)
+
+    job = store.get_job(running_job)
+    assert (job["status"], job["message"]) == ("success", _CLEAN_TEXT)
+    assert job["result"] == {"best_feedback": _CLEAN_TEXT, "best_score": 0.5, "cases": [{"תשובה": "😀"}]}
+
+
+@pytest.mark.parametrize("field", ["message", "logger", "candidate", "fields"])
+def test_one_dirty_log_line_does_not_lose_its_batch(store: RemoteDBJobStore, running_job: str, field: str) -> None:
+    """A line whose text PostgreSQL refuses is stored clean, and its neighbours stay as they are."""
+    dirty: dict[str, Any] = {"message": "middle", field: {"k": _DIRTY_TEXT} if field == "fields" else _DIRTY_TEXT}
+    store.append_logs(running_job, [{"message": "before שלום 😀"}, dirty, {"message": "after"}])
+
+    logs = store.get_logs(running_job)
+    middle = _CLEAN_TEXT if field == "message" else "middle"
+    assert [entry["message"] for entry in logs] == ["before שלום 😀", middle, "after"]
+    if field != "message":
+        assert dict(logs[1])[field] == ({"k": _CLEAN_TEXT} if field == "fields" else _CLEAN_TEXT)
+
+
+@pytest.mark.parametrize("fenced", [True, False])
+def test_progress_with_text_that_postgres_refuses_is_stored(
+    store: RemoteDBJobStore, running_job: str, fenced: bool
+) -> None:
+    """A scored candidate's event reaches the run page also when its feedback holds a NUL or half a character."""
+    metrics = {"score": 0.5, "feedback": _DIRTY_TEXT}
+    if fenced:
+        assert store.record_progress_for_generation(
+            running_job, "step", metrics, source_optimization_id=running_job, generation=1
+        )
+    else:
+        store.record_progress(running_job, "step", metrics)
+
+    [stored] = store.get_progress_events(running_job)
+    assert stored["metrics"]["feedback"] == _CLEAN_TEXT
+    assert store.get_job(running_job)["latest_metrics"]["feedback"] == _CLEAN_TEXT

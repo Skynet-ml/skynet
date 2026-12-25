@@ -31,12 +31,14 @@ from typing import Any
 from core.async_tasks import log_failure
 from core.local.chat_providers.acp import structured_changes
 from core.local.chat_providers.base import (
+    COMMAND_LIST_MISSING,
     COMMAND_NOTE_REFUSED,
     ApprovalDecision,
     ApprovalKind,
     ApprovalRequested,
     Attachment,
     ChatMode,
+    CommandsListed,
     ContextCompacted,
     FileChange,
     InputOption,
@@ -62,6 +64,7 @@ from core.local.chat_providers.base import (
 )
 from core.local.chat_providers.kept_clis import record_cli
 from core.local.claude_code import find_cli, search_path
+from core.local.cli_commands import LiveCommands, acp_command_rows, command_word
 from core.local.cli_probe import cli_env
 
 PROVIDER_ID = "fx"
@@ -83,6 +86,8 @@ _SESSION_META = {"fx": {"profileMcpServers": True}}
 _REQUEST_TIMEOUT_SECONDS = 60.0
 _PROBE_TIMEOUT_SECONDS = 20.0
 _STOP_GRACE_SECONDS = 3.0
+# fx 1.x sends no command list; a version that does sends it with the session.
+_COMMANDS_SECONDS = 1.0
 _STDOUT_LIMIT = 16 * 1024 * 1024
 _STDERR_TAIL = 4000
 _READ_KINDS = {"read", "search", "think"}
@@ -766,6 +771,7 @@ class FxChatSession:
         self._modes: list[str] = []
         self._mode_id: str | None = None
         self._config_options: list[dict[str, Any]] = []
+        self._commands = LiveCommands()
 
     async def _start(self, cwd: Path, env: dict[str, str]) -> dict[str, Any]:
         """Start ``fx acp`` and run the ACP handshake.
@@ -915,8 +921,16 @@ class FxChatSession:
                         {"id": message["id"], "error": {"code": -32601, "message": f"unsupported request {method}"}}
                     )
             return
+        update = params.get("update") or {}
+        if method == "session/update" and update.get("sessionUpdate") == "available_commands_update":
+            # The list comes with the opened session, so before the turn starts and maybe before its id is known.
+            if self._session_id in (None, params.get("sessionId")):
+                rows = acp_command_rows(update)
+                self._commands.take(rows)
+                self._events.put_nowait(CommandsListed(rows))
+            return
         if method == "session/update" and self._in_turn and params.get("sessionId") == self._session_id:
-            self._on_update(params.get("update") or {})
+            self._on_update(update)
 
     async def _reply(self, rpc_id: Any, result: dict[str, Any]) -> bool:
         """Answer one fx request.
@@ -1382,6 +1396,7 @@ class FxChatSession:
         try:
             await self._ensure_session(config)
             await self._select_model(config.model)
+            text, known = await self._commands.resolve(text, _COMMANDS_SECONDS)
             blocks = self._blocks(text, config.attachments)
         except (FxRpcError, OSError, KeyError, TypeError) as exc:
             # Like codex: a failed resume lets the caller run the turn again in a new session.
@@ -1393,6 +1408,11 @@ class FxChatSession:
             # A Stop during the setup sends no prompt, so no tool runs after it.
             yield TurnCompleted(self._session_id or config.resume_id, "interrupted")
             return
+        if known == "unknown":
+            yield TurnCompleted(self._session_id, "error", unknown_command=command_word(prompt))
+            return
+        if known == "unlisted":
+            yield COMMAND_LIST_MISSING
         if config.command_note and prompt.startswith("/"):
             yield COMMAND_NOTE_REFUSED
         self._tools = {}
@@ -1495,6 +1515,7 @@ class FxChatSession:
     async def interrupt(self) -> None:
         """Stop the current turn with ``session/cancel``; open requests answer ``cancelled``."""
         self._interrupting = True
+        self._commands.stop()
         if not self._in_turn or self._session_id is None:
             return
         pending, self._pending = self._pending, {}
@@ -1614,7 +1635,9 @@ class _FxFactory:
     label = "fx"
     binary = "fx"
     # T3's fx spreads the ACP thread capabilities: canRollbackThread with no provider truncation.
-    capabilities = frozenset({"attachments", "effort", "interrupt", "replay_rollback", "steer", "user_input"})
+    capabilities = frozenset(
+        {"attachments", "auto_review", "effort", "interrupt", "replay_rollback", "steer", "user_input"}
+    )
 
     def available(self) -> bool:
         """Return whether ``fx`` is on this host.

@@ -42,14 +42,18 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from ...billing.budgets import BudgetService
+from ...billing.budgets import CHAT_IMAGE_KEY_PREFIX, BudgetService
 from ...billing.service import LOCAL_CUSTOMER_PREFIX, StripeBillingService, local_customer_id
 from ...config import app_env, settings
 from ...sandbox import image_registry as image_registry_module
 from ...sandbox.image_registry import ImageRegistryError, image_owner
-from ...service_gateway.agents import chat_stop
+from ...service_gateway.agents import chat_stop, chat_workspace
+from ...service_gateway.agents.web_skills import delete_skill, read_upload, store_skill
+from ...service_gateway.tests.chat_shell_box import no_thread
 from ...storage import tree_purge
 from ...storage.models import (
+    AccountSkillDeletionModel,
+    AccountSkillModel,
     AgentCodeStateModel,
     AgentConversationModel,
     AgentFeedbackReportModel,
@@ -60,8 +64,11 @@ from ...storage.models import (
     Base,
     BillingCustomerModel,
     BillingProviderKeyModel,
+    ChatEnvironmentModel,
     ChatMediaModel,
+    ChatPullRequestModel,
     ChatScheduleModel,
+    ChatWorkspaceModel,
     ContinuousCycleModel,
     ContinuousPlanModel,
     DatasetModel,
@@ -73,6 +80,7 @@ from ...storage.models import (
     JobEmbeddingModel,
     JobModel,
     LogEntryModel,
+    McpCallApprovalModel,
     NotificationModel,
     NotificationPreferenceModel,
     ProgressEventModel,
@@ -139,6 +147,12 @@ def _seed_user_data(engine: Any, username: str, stripe_id: str) -> None:
                 ),
                 WalletLedgerModel(username=username, delta_cents=500, kind="grant", description="welcome"),
                 ApiTokenModel(username=username, token_hash=f"hash-{username}", last4="abcd"),
+                McpCallApprovalModel(
+                    token_hash=f"hash-{username}",
+                    username=username,
+                    call_hash="0" * 64,
+                    expires_at=now,
+                ),
                 TelemetryEventModel(event_name=f"view-{username}", username=username, received_at=now),
                 BillingCustomerModel(username=username, stripe_customer_id=stripe_id),
                 NotificationPreferenceModel(
@@ -604,6 +618,48 @@ def test_export_carries_each_chat_feedback_reports(harness: SimpleNamespace) -> 
     )
 
 
+def test_export_carries_the_pull_requests_of_each_chat(harness: SimpleNamespace) -> None:
+    """The user sees which pull requests may get pushes without a question, and nobody else's.
+
+    Args:
+        harness: The test client and its engine.
+    """
+    for username in (_EMAIL, _OTHER):
+        _seed_feedback_report(harness.engine, username)
+        with Session(harness.engine) as session:
+            session.add(
+                ChatPullRequestModel(
+                    id=f"pull-{username}",
+                    conversation_id=f"chat-{username}",
+                    repository="acme/shop",
+                    ref="dev",
+                    commit="a" * 40,
+                    number=7,
+                    url="https://github.com/acme/shop/pull/7",
+                    branch="skynet/fix",
+                    base="dev",
+                    head_sha="b" * 40,
+                    follow_up=True,
+                )
+            )
+            session.commit()
+
+    [chat] = harness.client.get("/account/export").json()["agent_conversations"]
+
+    [pull] = chat["pull_requests"]
+    assert pull.pop("created_at")
+    assert pull == {
+        "repository": "acme/shop",
+        "number": 7,
+        "url": "https://github.com/acme/shop/pull/7",
+        "branch": "skynet/fix",
+        "follow_up": True,
+    }
+    assert harness.client.post("/account/delete").status_code == 200
+    with Session(harness.engine) as session:
+        assert session.scalars(select(ChatPullRequestModel.id)).all() == [f"pull-{_OTHER}"]
+
+
 def test_delete_removes_and_counts_the_feedback_reports(harness: SimpleNamespace) -> None:
     """Deletion removes the account's feedback reports, counts them, and keeps another account's.
 
@@ -703,6 +759,146 @@ def test_delete_stops_only_the_account_chat_sandboxes(
     assert drafts_of == [_EMAIL]
 
 
+def test_delete_drops_only_the_account_sandbox_images(
+    harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deleting an account deletes the sandbox images of its chats after the commit, and no other account's.
+
+    Args:
+        harness: The test client and its engine.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    dropped: list[dict[str, Any]] = []
+    rows_left: list[str] = []
+
+    def drop(snapshots: list[dict[str, Any]]) -> None:
+        """Record the images and the workspaces that are left by then.
+
+        Args:
+            snapshots: The images.
+        """
+        dropped.extend(snapshots)
+        with Session(harness.engine) as session:
+            rows_left.extend(session.scalars(select(ChatWorkspaceModel.id)))
+
+    monkeypatch.setattr(account_data_mod, "drop_snapshots", drop)
+    with Session(harness.engine) as session:
+        for owner, name in ((_EMAIL, "mine"), (_OTHER, "theirs")):
+            session.add(AgentConversationModel(id=name, username=owner, title="t"))
+            session.flush()
+            session.add(
+                ChatWorkspaceModel(
+                    id=f"ws-{name}",
+                    conversation_id=name,
+                    repository="acme/shop",
+                    ref="main",
+                    commit="c" * 40,
+                    snapshot={"id": f"snap-{name}"},
+                )
+            )
+            session.add(
+                ChatEnvironmentModel(
+                    id=f"env-{name}",
+                    username=owner,
+                    name="Web",
+                    setup_script="make",
+                    variables="sealed",
+                    allowed_hosts=[],
+                    saved_copy={"id": f"copy-{name}"},
+                    repository_config={"instructions": True, "skills": False, "hooks": True, "mcp_servers": False},
+                )
+            )
+        session.commit()
+    exported = harness.client.get("/account/export").json()
+
+    assert harness.client.post("/account/delete").status_code == 200
+
+    assert dropped == [{"id": "snap-mine"}, {"id": "copy-mine"}]
+    assert rows_left == ["ws-theirs"]
+    with Session(harness.engine) as session:
+        assert session.scalars(select(ChatEnvironmentModel.id)).all() == ["env-theirs"]
+    (environment,) = exported["chat_environments"]
+    assert (environment["setup_script"], environment["has_variables"]) == ("make", True)
+    assert environment["repository_config"] == {
+        "instructions": True,
+        "skills": False,
+        "hooks": True,
+        "mcp_servers": False,
+    }
+    assert "sealed" not in str(environment)
+
+
+def test_export_and_delete_include_the_account_skills(harness: SimpleNamespace) -> None:
+    """The export holds each file of the caller's skills, and the deletion leaves other accounts alone (SKY-1404).
+
+    Args:
+        harness: The test client and its engine.
+    """
+    upload = read_upload([("ברכה/SKILL.md", "Say שלום.".encode()), ("ברכה/logo.bin", b"\xff\x00")])
+    store_skill(harness.engine, _EMAIL, upload, written_by="web")
+    store_skill(harness.engine, _OTHER, upload, written_by="web")
+
+    (skill,) = harness.client.get("/account/export").json()["skills"]
+    assert harness.client.post("/account/delete").status_code == 200
+
+    assert (skill["name"], skill["enabled"]) == ("ברכה", True)
+    assert skill["files"] == [{"path": "SKILL.md", "text": "Say שלום."}, {"path": "logo.bin", "base64": "/wA="}]
+    with Session(harness.engine) as session:
+        assert session.scalars(select(AccountSkillModel.username)).all() == [_OTHER]
+
+
+def test_export_and_delete_include_the_deleted_skills(harness: SimpleNamespace) -> None:
+    """The records of deleted skills, which the Mac sync reads, belong to the account (SKY-1407).
+
+    Args:
+        harness: The test client and its engine.
+    """
+    upload = read_upload([("greet/SKILL.md", b"Hi.")])
+    for owner in (_EMAIL, _OTHER):
+        delete_skill(harness.engine, owner, store_skill(harness.engine, owner, upload, written_by="web"))
+
+    (deletion,) = harness.client.get("/account/export").json()["skill_deletions"]
+    assert harness.client.post("/account/delete").status_code == 200
+
+    assert set(deletion) == {"skill_id", "deleted_at"}
+    with Session(harness.engine) as session:
+        assert session.scalars(select(AccountSkillDeletionModel.username)).all() == [_OTHER]
+
+
+def test_delete_drops_the_sandbox_images_when_no_thread_starts(
+    harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without the delete thread, the request calls the provider itself: no job knows these images (SKY-1403).
+
+    Args:
+        harness: The test client and its engine.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    dropped: list[str] = []
+    provider = SimpleNamespace(drop=lambda image: dropped.append(image["id"]) or True)
+    monkeypatch.setattr(chat_workspace, "VercelSnapshots", lambda: provider)
+    with Session(harness.engine) as session:
+        session.add(AgentConversationModel(id="mine", username=_EMAIL, title="t"))
+        session.flush()
+        session.add(
+            ChatWorkspaceModel(
+                id="ws-mine",
+                conversation_id="mine",
+                repository="acme/shop",
+                ref="main",
+                commit="c" * 40,
+                snapshot={"id": "snap-mine", "builder": "box"},
+            )
+        )
+        session.commit()
+    failed = no_thread(monkeypatch, "chat-snapshot-delete")
+
+    assert harness.client.post("/account/delete").status_code == 200
+
+    assert failed
+    assert dropped == ["snap-mine"]
+
+
 def test_delete_answers_503_and_keeps_the_account_when_the_tree_purge_fails(harness: SimpleNamespace) -> None:
     """A failed tree purge is a 503 with its own code, and the account and its rows stay (SKY-733).
 
@@ -756,6 +952,8 @@ def test_delete_purges_owned_data_and_anonymizes_records(harness: SimpleNamespac
         assert session.get(JobModel, f"job-{_EMAIL}") is None
         assert session.get(DatasetModel, f"ds-{_EMAIL}") is None
         assert session.get(ApiTokenModel, _EMAIL) is None
+        assert session.get(McpCallApprovalModel, f"hash-{_EMAIL}") is None
+        assert session.get(McpCallApprovalModel, f"hash-{_OTHER}") is not None
         assert session.get(NotificationPreferenceModel, _EMAIL) is None
 
         tombstone = _wallet_tombstone(session)
@@ -3082,3 +3280,22 @@ def test_a_sweep_and_an_account_delete_do_not_wait_for_each_other(
     with Session(full_schema_engine) as session:
         for model in (ScheduleRunModel, ChatScheduleModel, ContinuousPlanModel, ContinuousCycleModel):
             assert session.scalars(select(model)).all() == []
+
+
+def test_deletion_waits_for_an_image_of_a_chat_sandbox(harness: SimpleNamespace) -> None:
+    """The answer names the image, because no optimization runs (SKY-1406).
+
+    Args:
+        harness: The test client and its engine.
+    """
+    with Session(harness.engine) as session:
+        session.merge(BillingCustomerModel(username=_EMAIL, stripe_customer_id="local", balance_cents=1000))
+        session.commit()
+    service = BudgetService(engine=harness.engine)
+    budget = service.create(_EMAIL, 1, idempotency_key=f"{CHAT_IMAGE_KEY_PREFIX}one", uncapped=True)
+
+    resp = harness.client.post("/account/delete")
+
+    assert (resp.status_code, resp.json()["code"]) == (409, "accounts.deletion_image_active")
+    service.stop_admission(budget.id, _EMAIL, reason="image_done")
+    assert harness.client.post("/account/delete").status_code == 200

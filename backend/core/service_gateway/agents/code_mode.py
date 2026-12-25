@@ -38,6 +38,7 @@ from functools import partial
 from typing import Any, Protocol
 from uuid import uuid4
 
+from ...billing.signals import BudgetReached
 from .approval_choices import approval_comments
 from .code_mode_text import (
     MAX_OUTPUT_CHARS,
@@ -1145,6 +1146,10 @@ class CodeMode:
             except asyncio.CancelledError:
                 call.work.cancel()
                 await asyncio.wait({call.work}, timeout=_CANCEL_WAIT_SECONDS)
+                ended = call.work.done() and not call.work.cancelled()
+                if ended and isinstance(stop := call.work.exception(), BudgetReached):
+                    # The turn must hear a stop, also of a tool that it left.
+                    raise stop from None
                 raise
             if call.work.cancelled():
                 return _throw(script.reason or "The script ended before this call did.")

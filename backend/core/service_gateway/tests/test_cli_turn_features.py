@@ -19,7 +19,7 @@ from collections.abc import AsyncIterator, Callable
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 import dspy
 import pytest
@@ -65,6 +65,7 @@ from core.service_gateway.agents.agent_program import SUBMIT_TOOL
 from core.service_gateway.agents.compaction import history_with_summary
 from core.service_gateway.agents.model_text import split_model_text
 from core.service_gateway.agents.steering import STEER_APPLIED_EVENT, SteerInbox, SteerStore
+from core.service_gateway.agents.subagent_runs import cut_utf16
 
 Script = Callable[[SessionConfig, "_Provider"], AsyncIterator[ProviderEvent]]
 
@@ -474,6 +475,69 @@ async def test_a_plan_mode_turn_returns_the_plan(monkeypatch: pytest.MonkeyPatch
     assert reply == "1. Edit a.py"
     assert [e for e in events if e["event"] != "cli_session"] == [{"event": "plan", "data": {"text": "1. Edit a.py"}}]
     assert factory.sessions[0].configs[0].interaction_mode == "plan"
+
+
+@pytest.mark.parametrize("end", ["done", "failed", "stopped"])
+@pytest.mark.parametrize("mode", list(ChatMode))
+async def test_a_plan_turn_is_supervised_and_the_next_turn_has_the_chats_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: ChatMode, end: str
+) -> None:
+    """The limit holds for the one turn, however it ends: the approved plan then runs in the chat's own mode.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        mode: The chat's mode.
+        end: How the plan turn ends.
+    """
+    started = asyncio.Event()
+
+    async def script(config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """End a plan turn as the test wants, and each other turn normally.
+
+        Args:
+            config: The turn's config.
+            _provider: Unused.
+
+        Yields:
+            The end of the turn.
+        """
+        started.set()
+        if config.interaction_mode == "plan" and end == "stopped":
+            await asyncio.Event().wait()
+        failed = config.interaction_mode == "plan" and end == "failed"
+        yield TurnCompleted("s-1", "error", "It broke.") if failed else TurnCompleted("s-1")
+
+    factory = _install(monkeypatch, script, frozenset({"auto_review", "plan_mode"}))
+    settings = cli_turn.CliTurnSettings(interaction_mode="plan")
+    turn = asyncio.create_task(_turn(tmp_path, [], settings=settings, mode=mode))
+    await asyncio.wait_for(started.wait(), 10)
+    if end == "stopped":
+        turn.cancel()
+    with contextlib.suppress(ServiceError, asyncio.CancelledError):
+        await turn
+    await _turn(tmp_path, [], settings=cli_turn.CliTurnSettings(), mode=mode)
+    configs = [session.configs[0] for session in factory.sessions]
+    assert [(config.interaction_mode, config.mode) for config in configs] == [
+        ("plan", ChatMode.SUPERVISED),
+        ("default", mode),
+    ]
+
+
+async def test_a_plan_turn_never_starts_a_cli_with_no_plan_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A CLI with no plan mode could change files, so the turn ends before the CLI starts.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id=None)), frozenset({"rollback"}))
+    with pytest.raises(ServiceError) as refused:
+        await _turn(tmp_path, [], settings=cli_turn.CliTurnSettings(interaction_mode="plan"))
+    assert refused.value.code == "agent.cli.no_plan_mode"
+    assert factory.sessions == []
 
 
 async def test_text_deltas_wait_together_for_one_flush(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -1025,8 +1089,16 @@ async def test_a_command_in_a_model_text_never_starts_a_message(
         sent = await _reaches(monkeypatch, tmp_path, host, path, message.format("/deploy"))
         assert not sent.lstrip().startswith("/"), place
         assert "/deploy" in _read(sent), place
+    if path == "steer":
+        # A steer is text for the model, so the user's own command waits for its own turn.
+        provider, returned = _Provider(_events(), True), []
+        inbox = _inbox([], [])
+        monkeypatch.setattr(inbox.store, "return_unread", lambda _owner, _key, taken: returned.extend(taken))
+        await cli_turn._send_steer(provider, inbox, [("m1", "/deploy now")])
+        assert (provider.steers, returned) == ([], [("m1", "/deploy now")])
+        return
     sent = await _reaches(monkeypatch, tmp_path, host, path, "/deploy now")
-    assert sent.startswith("/deploy now") if path != "replay" else "user: /deploy now\n" in sent
+    assert sent.startswith("/deploy now") if path == "send" else "user: /deploy now\n" in sent
 
 
 @pytest.mark.parametrize("host", _HOSTS)
@@ -1171,6 +1243,51 @@ def _inbox(events: list[dict[str, Any]], stored: list[str]) -> SteerInbox:
     )
 
 
+def _watched_inbox(events: list[dict[str, Any]]) -> tuple[SteerInbox, asyncio.Event]:
+    """Build the inbox of :func:`_inbox` and tell when its message is in the chat.
+
+    Args:
+        events: Receives the inbox's events.
+
+    Returns:
+        The inbox, and an event that is set after ``steer_applied``.
+    """
+    applied = asyncio.Event()
+
+    def emit(event: dict[str, Any]) -> None:
+        """Record one event.
+
+        Args:
+            event: The event.
+        """
+        events.append(event)
+        applied.set()
+
+    return dataclasses.replace(_inbox(events, []), emit=emit), applied
+
+
+def _parts(events: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Read the stream as the chat does, where each steer closes one part of the reply.
+
+    Args:
+        events: The turn's events.
+
+    Returns:
+        The reply text and the text in the steps of each part.
+    """
+    parts = [{"reply": "", "steps": ""}]
+    for event in events:
+        data = event["data"]
+        if event["event"] == STEER_APPLIED_EVENT:
+            parts.append({"reply": "", "steps": ""})
+        elif event["event"] == "message_reset":
+            parts[-1]["reply"] = ""
+        elif event["event"] == "message_patch" and "parent_id" not in data:
+            kind = "steps" if data.get("phase") == "commentary" else "reply"
+            parts[-1][kind] = cut_utf16(parts[-1][kind], data.get("replace", 0)) + data["chunk"]
+    return parts
+
+
 def _wait_for_steer(script_end: ProviderEvent) -> Script:
     """Build a script that waits for one steer, then ends.
 
@@ -1260,6 +1377,231 @@ async def test_a_steer_reaches_the_running_cli_turn(monkeypatch: pytest.MonkeyPa
     assert len(applied) == 1
     assert applied[0]["data"]["text"] == "use tabs"
     assert inbox.store.take("alice", "k1") == []
+
+
+@pytest.mark.parametrize("phase", [None, "commentary", "final"])
+@pytest.mark.parametrize("before", ["", "Let me "])
+@pytest.mark.parametrize("after", ["", "check."])
+async def test_text_before_a_steer_shows_one_time(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    before: str,
+    after: str,
+    phase: Literal["commentary", "final"] | None,
+) -> None:
+    """A tool call moves only the text after the last steer to the steps (TD-d-2).
+
+    The steer closes the reply bubble of the text before it. So that text stays there, and it comes before
+    ``steer_applied`` even when it still waits in the buffer.
+
+    Args:
+        monkeypatch: Installs the fake provider and a short poll.
+        tmp_path: The chat's folder.
+        before: The text before the steer.
+        after: The text between the steer and the tool call.
+        phase: The CLI's mark on the text.
+    """
+    monkeypatch.setattr(cli_turn, "_STEER_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(cli_turn, "_TEXT_FLUSH_SECONDS", 60)
+    events: list[dict[str, Any]] = []
+    inbox, applied = _watched_inbox(events)
+
+    async def script(_config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Write around the steer, call a tool, and answer.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The turn's events.
+        """
+        if before:
+            yield TextDelta(before, phase=phase)
+        await applied.wait()
+        if after:
+            yield TextDelta(after, phase=phase)
+        yield ToolStarted("t1", "Bash", "Run", {}, "command")
+        yield ToolFinished(call_id="t1", output="")
+        yield TextDelta("Now I run it.", phase=phase)
+        yield ToolStarted("t2", "Bash", "Run", {}, "command")
+        yield ToolFinished(call_id="t2", output="")
+        yield TextDelta("Final.", phase="final" if phase else None)
+        yield TurnCompleted(resume_id=None)
+
+    _install(monkeypatch, script, frozenset({"steer"}))
+    reply = await asyncio.wait_for(_turn(tmp_path, events, steer_inbox=inbox), 5)
+
+    parts = _parts(events)
+    if phase == "final":
+        assert parts == [{"reply": before, "steps": ""}, {"reply": f"{after}Now I run it.Final.", "steps": ""}]
+        assert reply == f"{before}{after}Now I run it.Final."
+    else:
+        first = {"reply": "", "steps": before} if phase else {"reply": before, "steps": ""}
+        assert parts == [first, {"reply": "Final.", "steps": f"{after}Now I run it."}]
+        assert reply == "Final."
+
+
+_STEER = "steer"
+_END = TurnCompleted(resume_id="s-1")
+_FAILED = TurnCompleted("s-1", "error", "usage limit")
+_PLAN = ProposedPlan("The plan.")
+_GONE = TurnCompleted(None, "error", "gone", resume_failed=True)
+_CALL = [ToolStarted("t1", "Bash", "Run", {}, "command"), ToolFinished(call_id="t1", output="")]
+
+
+@pytest.mark.parametrize(
+    ("prompts", "shown"),
+    [
+        pytest.param(
+            [["A. ", _STEER, "B.", _END], ["Trying", _FAILED]], [("A. ", ""), ("B.", "")], id="follow-up-fails"
+        ),
+        pytest.param(
+            [["A. ", _STEER, "B.", _END], ["Trying", *_CALL, _END]],
+            [("A. ", ""), ("B.", "Trying")],
+            id="follow-up-has-no-reply",
+        ),
+        pytest.param([["A.", _END], [_STEER, "Trying", _FAILED]], [("A.", ""), ("", "")], id="steer-in-the-follow-up"),
+        pytest.param(
+            [["A.", _END], ["Trying", _STEER, *_CALL, _END]],
+            [("Trying", ""), ("A.", "")],
+            id="steer-after-new-text",
+        ),
+        pytest.param(
+            [["A.", _END], ["Trying", *_CALL, _END], [_STEER, "Two", _FAILED]],
+            [("A.", "Trying"), ("", "")],
+            id="steer-after-the-reply-came-back",
+        ),
+        pytest.param(
+            [["A. ", _STEER, _END], ["B.", _STEER, *_CALL, _END]],
+            [("A. ", ""), ("B.", ""), ("", "")],
+            id="steer-in-each-prompt",
+        ),
+        pytest.param(
+            [["A. ", _STEER, *_CALL, "B.", _STEER, _END]], [("A. ", ""), ("B.", ""), ("", "")], id="no-follow-up"
+        ),
+        pytest.param(
+            [["A. ", _STEER, "B\U0001f642", TextDelta("C.", replaces="\U0001f642"), _END], ["Trying", _FAILED]],
+            [("A. ", ""), ("BC.", "")],
+            id="replaced-text",
+        ),
+        pytest.param(
+            [
+                ["A.", _STEER, TextDelta("Note", phase="commentary"), TextDelta("Sub", parent_call_id="t9"), _END],
+                ["Trying", _FAILED],
+            ],
+            [("A.", ""), ("", "Note")],
+            id="other-text-is-no-reply",
+        ),
+        pytest.param(
+            [["A. ", _STEER, "B.", *_CALL, "C.", _END], ["Trying", _FAILED]],
+            [("A. ", ""), ("C.", "B.")],
+            id="text-that-went-to-the-steps",
+        ),
+        pytest.param([["A.", _END], ["B.", _END], ["Trying", _FAILED]], [("B.", "")], id="only-the-newest-reply"),
+        pytest.param(
+            [["A.", _END], ["Trying", _STEER, *_CALL, _END], [_STEER, _FAILED]],
+            [("Trying", ""), ("A.", ""), ("", "")],
+            id="steer-closes-the-reply-that-came-back",
+        ),
+        pytest.param([["A.", _END], [_STEER, _PLAN, _END]], [("A.", ""), ("", "")], id="plan-after-the-steer"),
+        pytest.param(
+            [["A. ", _STEER, "B.", _GONE], [*_CALL, "C.", _END]], [("A. ", ""), ("C.", "B.")], id="new-session"
+        ),
+        pytest.param(
+            [["A. ", _STEER, "B.", _GONE], [*_CALL, "C.", _END], ["Trying", *_CALL, _END]],
+            [("A. ", ""), ("C.", "B.Trying")],
+            id="new-session-and-follow-up",
+        ),
+    ],
+)
+async def test_text_that_a_steer_closed_never_comes_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, prompts: list[list[Any]], shown: list[tuple[str, str]]
+) -> None:
+    """A later prompt puts back only the part of the reply that no steer closed (TD-e-1).
+
+    Args:
+        monkeypatch: Installs the fake provider and a short poll.
+        tmp_path: The chat's folder.
+        prompts: What the CLI sends for each prompt; a plain text is its reply text.
+        shown: The reply and the steps of each part after the turn.
+    """
+    monkeypatch.setattr(cli_turn, "_STEER_POLL_SECONDS", 0.01)
+    # Only Claude Code leaves a session, and only its text can stand before a refused resume.
+    monkeypatch.setattr(cli_turn, "_leaves_session", lambda *_args: True)
+    left = prompts[0][-1] is _GONE
+    if left:
+        state = {"provider": "fake", "cwd": str(tmp_path), "resume_id": "old"}
+        (tmp_path / "cli-session.json").write_text(json.dumps(state), encoding="utf-8")
+    events: list[dict[str, Any]] = []
+    inbox, applied = _watched_inbox(events)
+    inbox.store.take("alice", "k1")
+    waiting = list(prompts)
+
+    async def script(_config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Send the next prompt's events, and wait where the user steers.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The turn's events.
+        """
+        for event in waiting.pop(0):
+            if event is _STEER:
+                applied.clear()
+                inbox.store.post("alice", "k1", "use tabs")
+                await applied.wait()
+            else:
+                yield TextDelta(event) if isinstance(event, str) else event
+
+    _install(monkeypatch, script, frozenset({"steer"}))
+    program = _program()
+    program.owed = lambda _on: "start it" if waiting else None
+    monkeypatch.setattr(f"{__name__}._program", lambda: program)
+    reply = await asyncio.wait_for(_turn(tmp_path, events, steer_inbox=inbox), 5)
+
+    parts = _parts(events)
+    assert [(part["reply"], part["steps"]) for part in parts] == shown
+    # At the end the chat shows the reply when the last part is empty, without the closed text it starts with.
+    closed = "".join(part["reply"] for part in parts[:-1])
+    plan = _PLAN.markdown if any(_PLAN in prompt for prompt in prompts) else ""
+    assert parts[-1]["reply"] or reply.removeprefix(closed) == plan
+
+
+async def test_text_that_replaces_text_before_a_steer_is_kept(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Text that replaces what a steer closed belongs to the part after it (TD-d-2).
+
+    Args:
+        monkeypatch: Installs the fake provider and a short poll.
+        tmp_path: The chat's folder.
+    """
+    monkeypatch.setattr(cli_turn, "_STEER_POLL_SECONDS", 0.01)
+    events: list[dict[str, Any]] = []
+    inbox, applied = _watched_inbox(events)
+
+    async def script(_config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Replace the text from before the steer, then call a tool.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The turn's events.
+        """
+        yield TextDelta("Long draft")
+        await applied.wait()
+        yield TextDelta("New", replaces="Long draft")
+        yield ToolStarted("t1", "Bash", "Run", {}, "command")
+        yield ToolFinished(call_id="t1", output="")
+        yield TurnCompleted(resume_id=None)
+
+    _install(monkeypatch, script, frozenset({"steer"}))
+    await asyncio.wait_for(_turn(tmp_path, events, steer_inbox=inbox), 5)
+    steps = [event["data"]["chunk"] for event in events if event["data"].get("phase") == "commentary"]
+    assert steps == ["New"]
 
 
 async def test_a_steer_the_cli_refuses_stays_for_the_next_turn(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -1547,6 +1889,9 @@ async def test_turn_settings_reach_the_session_config_only_when_declared(
 ) -> None:
     """Effort, fast mode, plan mode and rollback reach the config only for a provider that declares them.
 
+    A provider without plan mode refuses a plan turn; test_a_plan_turn_never_starts_a_cli_with_no_plan_mode
+    covers it.
+
     Args:
         monkeypatch: Installs the fake provider.
         tmp_path: The chat's folder.
@@ -1559,7 +1904,11 @@ async def test_turn_settings_reach_the_session_config_only_when_declared(
     key = json.loads((tmp_path / "cli-session.json").read_text())["session"]
     # A provider without any rollback refuses a rollback; test_a_cli_that_cannot_roll_back covers it.
     settings = cli_turn.CliTurnSettings(
-        effort="high", fast_mode=True, interaction_mode="plan", rewind=capable, keep=(key, 1)
+        effort="high",
+        fast_mode=True,
+        interaction_mode="plan" if capable else "default",
+        rewind=capable,
+        keep=(key, 1),
     )
     await _turn(tmp_path, [], settings=settings)
     first, resumed = factory.sessions[0].configs[0], factory.sessions[3].configs[0]
@@ -1659,6 +2008,7 @@ async def test_run_generalist_agent_passes_the_cli_settings_to_the_driver(monkey
         user_message="hi",
         model_config=ModelConfig(name="fake/m1"),
         cli_settings=settings,
+        command_variables=True,
     ):
         pass
     assert driven == [settings]

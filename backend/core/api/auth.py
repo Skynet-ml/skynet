@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..local.cli_token_usage import warm_up_once
 from ..storage.models import ApiTokenModel, UserModel
-from .desktop_auth import desktop_sync_route_allowed, resolve_desktop_principal
+from .desktop_auth import desktop_sync_route_allowed, require_live_link, resolve_desktop_principal
 from .errors import DomainError
 from .monthly_active_users import enforce_monthly_active_user_limit
 from .token_hashing import DESKTOP_TOKEN_PREFIX, hash_api_token
@@ -56,6 +56,8 @@ class AuthenticatedUser:
     groups: tuple[str, ...]
     # True for a Mac link token (SKY-223); such a caller is never an admin.
     desktop: bool = False
+    # The Mac link of that token.
+    link_id: str | None = None
 
 
 def _decode_base64url(value: str) -> bytes:
@@ -307,11 +309,13 @@ def _authenticate_desktop_token(request: Request, token: str) -> AuthenticatedUs
             or the desktop token errors of :func:`resolve_desktop_principal`.
     """
     route_path = getattr(request.scope.get("route"), "path", None)
-    if route_path is None or not desktop_sync_route_allowed(route_path):
+    if route_path is None or not desktop_sync_route_allowed(route_path, request.method):
         raise DomainError("auth.desktop_token_not_allowed", status=401)
     principal = resolve_desktop_principal(request, token, "sync")
     request.state.auth_channel = "desktop"
-    return AuthenticatedUser(username=principal.username, role="user", groups=(), desktop=True)
+    return AuthenticatedUser(
+        username=principal.username, role="user", groups=(), desktop=True, link_id=principal.link_id
+    )
 
 
 def get_authenticated_user(request: Request, authorization: str | None = Header(default=None)) -> AuthenticatedUser:
@@ -339,7 +343,8 @@ def get_authenticated_user(request: Request, authorization: str | None = Header(
     Raises:
         DomainError: When authentication is missing or invalid, or 401
             ``auth.desktop_token_not_allowed`` for a desktop link token on a
-            route outside the desktop sync allowlist.
+            route outside the desktop sync allowlist, or 401
+            ``desktop.link_revoked`` for a token of a revoked Mac link.
     """
     if not authorization or not authorization.startswith("Bearer "):
         raise DomainError("auth.missing_token", status=401)
@@ -359,10 +364,18 @@ def get_authenticated_user(request: Request, authorization: str | None = Header(
             raise DomainError("auth.invalid_token", status=401)
         require_account(request, username)
         role = str(payload.get("role") or "user").strip().lower()
+        # Only this server signs a link into a session token: for the background work of a chat on a linked Mac.
+        link_id = payload.get("link")
+        linked = isinstance(link_id, str) and link_id != ""
+        if linked:
+            # The token outlives the message by hours, so a revoke must stop it as it stops the Mac's own token.
+            require_live_link(request, link_id)
         user = AuthenticatedUser(
             username=username,
-            role=role,
+            role="user" if linked else role,
             groups=_normalise_groups(payload.get("groups")),
+            desktop=linked,
+            link_id=link_id if linked else None,
         )
     app_state = getattr(getattr(request, "app", None), "state", None)
     enforce_monthly_active_user_limit(

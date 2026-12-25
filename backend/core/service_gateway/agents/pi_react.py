@@ -62,6 +62,7 @@ from dspy.adapters.types.tool import ToolCalls
 from dspy.utils.exceptions import format_error_for_lm
 
 from ...billing.model_dispatch import mark_lm_prompt_cache
+from ...storage.artifacts import make_well_formed
 from .agent_program import SUBMIT_TOOL, AgentProgram, AppendOnlyChatAdapter
 from .approval_choices import approval_comments
 from .browser_tools import CONCURRENT_BROWSER_TOOLS
@@ -83,6 +84,7 @@ from .read_only_tools import READ_ONLY_TOOLS
 from .repo_browser import script_reads
 from .speculative_calls import EarlyCalls
 from .steering import SteerInbox, claim_delivery, steer_applied
+from .todo_tools import TodoState
 from .tool_images import model_takes_images, result_images
 
 logger = logging.getLogger(__name__)
@@ -92,7 +94,8 @@ _TOOL_STOP_WAIT_SECONDS = 10.0
 # Tools whose calls in one reply run at the same time. Pi runs a reply's calls one at a time when
 # any of them is another tool. ``subagent_tasks`` waits for them, so it must not hold the tool lock.
 # The names are subagents.SUBAGENT_TOOL and SUBAGENT_TASKS_TOOL; that module imports this one.
-CONCURRENT_TOOLS = READ_ONLY_TOOLS | {"subagent", "subagent_tasks"} | CONCURRENT_BROWSER_TOOLS
+# ``TodoWrite`` goes in the reply of another call, so it must not make that reply's calls run in turn.
+CONCURRENT_TOOLS = READ_ONLY_TOOLS | {"subagent", "subagent_tasks", "TodoWrite"} | CONCURRENT_BROWSER_TOOLS
 _DELIVERED = "Delivered to the user."
 _SUBMIT_NOT_ALONE = (
     "Not delivered: `submit` was called beside other tools, before their results existed. "
@@ -805,6 +808,7 @@ class ReactOnPi:
         output_field: str,
         steer_inbox: SteerInbox | None = None,
         code_mode: CodeMode | None = None,
+        todo: TodoState | None = None,
     ) -> None:
         """Render the turn's prompt prefix and bind the program's tools.
 
@@ -817,8 +821,10 @@ class ReactOnPi:
             output_field: The ``submit`` argument that holds the reply.
             steer_inbox: The turn's steer inbox, or ``None``.
             code_mode: The turn's ``run_code`` tool, or ``None`` when code mode is off.
+            todo: The turn's to-do list, for the app's notes about it, or ``None``.
         """
         self._react = react
+        self._todo = todo
         self._lm = lm
         self.image_input = model_takes_images(str(getattr(lm, "model", "")))
         self._translator = translator
@@ -1184,6 +1190,8 @@ class ReactOnPi:
             self._steers.append((len(tail), {"role": "user", "content": more}))
         self._forcing = self._calls == self._react.max_iters + 1
         await self._take_steers(len(tail))
+        if self._todo is not None and (text := self._todo.note(silent=self._forcing)):
+            self._steers.append((len(tail), {"role": "user", "content": text}))
         messages = self._messages(tail)
         budget = _PaceBudget()
         names: dict[int, str] = {}
@@ -1316,7 +1324,7 @@ class ReactOnPi:
             logger.warning("Forced submit returned no submit call")
             return
         try:
-            args = json.loads(submit["arguments"] or "{}")
+            args = make_well_formed(json.loads(submit["arguments"] or "{}"))
         except ValueError:
             logger.warning("Forced submit arguments are not JSON")
             return
@@ -1425,6 +1433,7 @@ async def run_react_turn_on_pi(
     pending_skip: frozenset[str],
     steer_inbox: SteerInbox | None = None,
     code_mode: CodeMode | None = None,
+    todo: TodoState | None = None,
 ) -> str:
     """Run one program turn on Pi and return the reply.
 
@@ -1439,6 +1448,7 @@ async def run_react_turn_on_pi(
         pending_skip: Tools that get no ``tool_pending`` row.
         steer_inbox: The turn's steer inbox, or ``None``.
         code_mode: The turn's ``run_code`` tool, or ``None`` when code mode is off.
+        todo: The turn's to-do list, or ``None``.
 
     Returns:
         The accepted ``submit`` reply (from a forced ``submit`` when the
@@ -1456,6 +1466,7 @@ async def run_react_turn_on_pi(
         pending_skip=pending_skip,
         steer_inbox=steer_inbox,
         code_mode=code_mode,
+        todo=todo,
     )
     if handlers.reply is not None:
         return handlers.reply
@@ -1517,6 +1528,7 @@ async def _run_program(
     pending_skip: frozenset[str],
     steer_inbox: SteerInbox | None,
     code_mode: CodeMode | None = None,
+    todo: TodoState | None = None,
 ) -> tuple[ReactOnPi, PiEventTranslator]:
     """Drive one program turn on Pi.
 
@@ -1531,6 +1543,7 @@ async def _run_program(
         pending_skip: Tools that get no ``tool_pending`` row.
         steer_inbox: The turn's steer inbox, or ``None``.
         code_mode: The turn's ``run_code`` tool, or ``None`` when code mode is off.
+        todo: The turn's to-do list, or ``None``.
 
     Returns:
         The turn's handlers and translator, after Pi stops.
@@ -1544,6 +1557,7 @@ async def _run_program(
         output_field=output_field,
         steer_inbox=steer_inbox,
         code_mode=code_mode,
+        todo=todo,
     )
     prompt: str | None = str(inputs.get(input_field) or "")
     finished = ""

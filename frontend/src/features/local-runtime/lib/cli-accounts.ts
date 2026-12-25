@@ -126,6 +126,22 @@ export function chatAccount(data: CliAccounts | null, provider: string | null, p
 }
 
 /**
+ * The account of the CLI that runs the next message on `model`: the first one for a model with no
+ * choice of accounts. Null when it is not known.
+ */
+export function turnAccount(
+  data: CliAccounts | null,
+  model: string | null | undefined,
+  picks: Readonly<Record<string, string>>,
+): string | null {
+  const provider = ACCOUNT_CLIS.find((cli) => cli === hostCliProvider(model));
+  if (!provider) return FIRST_ACCOUNT;
+  if (!data) return null;
+  const account = chatAccount(data, provider, picks[provider]);
+  return account ? (account.current?.id ?? null) : FIRST_ACCOUNT;
+}
+
+/**
  * The Claude Code account whose skills the next message on `model` loads. Any other model loads the
  * first account's. Null when no account is known, so the message loads none.
  */
@@ -134,11 +150,7 @@ export function skillsAccount(
   model: string | null | undefined,
   picks: Readonly<Record<string, string>>,
 ): string | null {
-  const provider = hostCliProvider(model);
-  if (provider !== "claude-code") return FIRST_ACCOUNT;
-  if (!data) return null;
-  const account = chatAccount(data, provider, picks[provider]);
-  return account ? (account.current?.id ?? null) : FIRST_ACCOUNT;
+  return hostCliProvider(model) === "claude-code" ? turnAccount(data, model, picks) : FIRST_ACCOUNT;
 }
 
 /**

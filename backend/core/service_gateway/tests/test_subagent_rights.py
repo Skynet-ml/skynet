@@ -10,11 +10,11 @@ import pytest
 
 from core.constants import TOKEN_SOURCE_BYOK
 from core.local.chat_providers import registry
-from core.local.chat_providers.base import ChatMode
+from core.local.chat_providers.base import ChatMode, turn_mode
 from core.local.chat_providers.codex import turn_permissions
 from core.local.chat_providers.opencode import permission_rules
 from core.models import ModelConfig
-from core.service_gateway.agents import generalist, subagents
+from core.service_gateway.agents import cli_turn, generalist, subagents
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.subagents import (
     SUBAGENT_TOOL,
@@ -23,6 +23,7 @@ from core.service_gateway.agents.subagents import (
     SubagentPickError,
     SubagentRouting,
 )
+from core.service_gateway.tests.test_code_mode import _drive
 from core.service_gateway.tests.test_model_tags import _tagged_turn
 
 _ROUTED = {"managed": "openrouter/a/managed", "byok": "openrouter/b/byok"}
@@ -186,8 +187,55 @@ async def test_a_subagent_never_has_more_rights_than_its_chat(
         (turn,) = rights.cli
         settings = turn["turn_settings"]
         assert turn["cwd"] == seen["cwd"]
-        assert turn["mode"] == (ChatMode.SUPERVISED if plan else seen["mode"])
+        assert turn["mode"] == seen["mode"] == mode
+        # The child's ``SessionConfig`` applies this rule to the chat's mode.
+        assert turn_mode(turn["mode"], settings.interaction_mode) == (ChatMode.SUPERVISED if plan else mode)
         assert (settings.interaction_mode, settings.plan_required) == (("plan", True) if plan else ("default", False))
+
+
+@pytest.mark.parametrize("mode", list(ChatMode))
+@pytest.mark.parametrize("plan", [False, True])
+async def test_skynets_own_tools_are_supervised_in_a_plan_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, plan: bool, mode: ChatMode
+) -> None:
+    """The user answers for each change, and no reviewer answers for the user.
+
+    Args:
+        monkeypatch: Replaces the harness and records the tools' gates.
+        tmp_path: The turn's folder.
+        plan: Whether the chat is in plan mode.
+        mode: The chat's approval mode.
+    """
+    gates: list[dict[str, Any]] = []
+    wrap = generalist._wrap_tool_with_approval
+
+    def record(tool: Any, **options: Any) -> Any:
+        """Record a tool's gate.
+
+        Args:
+            tool: The tool.
+            **options: The gate's options.
+
+        Returns:
+            The gated tool.
+        """
+        gates.append(options)
+        return wrap(tool, **options)
+
+    monkeypatch.setattr(generalist, "_wrap_tool_with_approval", record)
+    reviewer = object()
+    seen = await _drive(
+        monkeypatch,
+        tmp_path,
+        trust_mode=mode.value,
+        auto_review=reviewer,
+        cli_model="claude-code/sonnet",
+        cli_settings=cli_turn.CliTurnSettings(interaction_mode="plan" if plan else "default"),
+    )
+    assert gates
+    assert {gate["trust_mode"] for gate in gates} == {ChatMode.SUPERVISED.value if plan else mode.value}
+    assert {gate["authoring_flag"].auto_review for gate in gates} == {None if plan else reviewer}
+    assert seen["options"]["mode"] is mode
 
 
 def test_no_tool_for_a_planning_subagent_asks_or_runs_a_command() -> None:

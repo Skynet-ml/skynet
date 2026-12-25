@@ -48,6 +48,7 @@ SettingsTab = Literal[
     "connectors",
     "secrets",
     "mods",
+    "skills",
     "api",
     "admin",
 ]
@@ -75,7 +76,7 @@ MASK = "••••"
 # web-only tabs (its local sign-in is a placeholder), and shows the
 # linked-only tabs only while a hosted account is linked.
 _WEB_ONLY_TABS = frozenset({"security"})
-_LINKED_ONLY_TABS = frozenset({"billing"})
+_LINKED_ONLY_TABS = frozenset({"billing", "skills"})
 # Key names whose values are credentials. ``last4`` and ``has_*`` flags stay
 # readable because the settings UI already shows them.
 _SECRET_KEY = re.compile(r"secret|token|password|passwd|api_?key|private|otpauth|recovery|hash|cookie", re.IGNORECASE)
