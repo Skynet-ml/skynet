@@ -13,6 +13,8 @@ from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from ...config import settings
+from ...connectors import github_repo
 from ...connectors.github_repo import RepoFetchError
 from ...registry.core import ServiceRegistry
 from ...service_gateway.agents import chat_repo_changes
@@ -56,12 +58,13 @@ def chat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RepoChat:
     return chat
 
 
-def _call(chat: RepoChat, username: str = "alice", **params: str) -> Any:
+def _call(chat: RepoChat, username: str = "alice", held: str | None = None, **params: str) -> Any:
     """Ask the route for the changes.
 
     Args:
         chat: The chat.
         username: The signed-in account.
+        held: The tag of the answer that the browser holds.
         **params: The query.
 
     Returns:
@@ -82,7 +85,9 @@ def _call(chat: RepoChat, username: str = "alice", **params: str) -> Any:
     server.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
         username=username, role="user", groups=()
     )
-    return TestClient(server).get("/agent/conversations/chat-1/changes", params=params)
+    return TestClient(server).get(
+        "/agent/conversations/chat-1/changes", params=params, headers={"If-None-Match": held} if held else {}
+    )
 
 
 def _changes(chat: RepoChat, **params: str) -> dict[str, Any]:
@@ -342,3 +347,133 @@ def test_each_repository_of_the_chat_has_its_own_changes(chat: RepoChat) -> None
     )
     assert _call(chat, repository="acme/other").status_code == 404
     assert _call(chat, username="bob", repository="acme/lib").status_code == 404
+
+
+def _tagged(chat: RepoChat, **params: str) -> str:
+    """Read the changes once, as the browser does before it holds an answer.
+
+    Args:
+        chat: The chat.
+        **params: The query.
+
+    Returns:
+        The tag of the answer.
+    """
+    response = _call(chat, **params)
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "private, no-cache"
+    assert response.headers["vary"] == "Authorization"
+    assert "saved" not in response.json()
+    return response.headers["etag"]
+
+
+def test_the_same_changes_need_no_second_download(chat: RepoChat) -> None:
+    """Check that a held answer costs one small GitHub read, also after a turn with no edit."""
+    chat.run("cd repo && echo x > x.txt")
+    tag = _tagged(chat)
+    chat.run("ls repo")
+    downloads = chat.downloads
+    for held in (tag, f"W/{tag}", f'"other", {tag}'):
+        chat.commit_reads = 0
+        again = _call(chat, held=held)
+        assert (again.status_code, again.content, again.headers["etag"]) == (304, b"", tag)
+        assert again.headers["cache-control"] == "private, no-cache"
+        assert (chat.downloads, chat.commit_reads) == (downloads, 1)
+
+
+def test_a_new_save_or_another_view_gives_a_new_answer(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check a new edit, a new server version, and another repository of the chat, each with an old tag."""
+    chat.add_repository("acme/lib", {"lib.py": b"x = 1\n"})
+    with Session(chat.engine) as session:
+        row = session.get(AgentConversationModel, "chat-1")
+        assert row is not None
+        row.extra_repositories = [{"repository": "acme/lib", "repo_branch": "dev"}]
+        session.commit()
+    chat.run("echo x > repo/x.txt; echo two > added-repos/acme__lib/repo/lib.py")
+    first = _tagged(chat)
+    lib = _call(chat, held=first, repository="acme/lib")
+    assert (lib.status_code, lib.headers["etag"] != first) == (200, True)
+    chat.run("echo y > repo/x.txt")
+    edited = _call(chat, held=first)
+    assert edited.status_code == 200
+    assert edited.json()["files"][0]["hunks"][0]["lines"] == ["+y"]
+    second = edited.headers["etag"]
+    assert _call(chat, held=second).status_code == 304
+    monkeypatch.setattr(settings, "app_git_sha", "f" * 40)
+    updated = _call(chat, held=second)
+    assert (updated.status_code, updated.headers["etag"] != second) == (200, True)
+    # The other branch has no saved copy, so its answer is empty and has no tag.
+    _bind(chat, "main")
+    other = _call(chat, held=second)
+    assert (other.status_code, other.json()["file_count"], "etag" in other.headers) == (200, 0, False)
+
+
+def test_a_held_answer_does_not_replace_the_access_check(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check a lost repository, a lost connection and another account, each with the tag of the last answer."""
+    chat.run("cd repo && echo x > x.txt")
+    tag = _tagged(chat)
+    chat.tokens.clear()
+    other = _call(chat, "bob", held=tag)
+    assert (other.status_code, other.json()["code"]) == (404, "agent.conversation.not_found")
+    assert chat.tokens == []
+
+    chat.access_lost = True
+    lost = _call(chat, held=tag)
+    assert (lost.status_code, lost.json()) == (409, _call(chat).json())
+    assert (lost.json()["code"], "etag" in lost.headers) == ("agent.changes.github", False)
+    chat.access_lost = False
+    assert _call(chat, held=tag).status_code == 304
+
+    monkeypatch.setattr(chat_repo_changes, "github_token", MagicMock(side_effect=RepoFetchError("Connect GitHub.")))
+    gone = _call(chat, held=tag)
+    assert (gone.status_code, gone.json()["code"]) == (409, "agent.changes.github")
+
+
+def test_a_failed_access_check_reads_the_files_again(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that a rate limit of the small read hides no answer that the full read can give."""
+    chat.run("cd repo && echo x > x.txt")
+    tag, downloads = _tagged(chat), chat.downloads
+    limited = DomainError("connectors.rate_limited", status=429, provider="GitHub")
+    monkeypatch.setattr(github_repo, "get_json", MagicMock(side_effect=limited))
+    again = _call(chat, held=tag)
+    assert (again.status_code, again.headers["etag"], chat.downloads) == (200, tag, downloads + 1)
+
+
+def test_an_answer_against_another_branch_has_no_tag(chat: RepoChat) -> None:
+    """Check that the browser always reads a comparison with a branch that can move."""
+    chat.run("cd repo && echo x > x.txt")
+    tag = _tagged(chat)
+    against = _call(chat, held=tag, against="dev")
+    assert against.status_code == 200
+    assert not {"etag", "cache-control", "vary"} & set(against.headers)
+    # A branch name of only spaces is the chat's own branch.
+    assert _call(chat, held=tag, against=" ").status_code == 304
+
+
+def test_a_save_during_the_read_gives_the_tag_of_the_new_state(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that the tag names the state that the answer shows, not the one from before the save."""
+    chat.run("cd repo && echo old > x.txt")
+    old, read = _tagged(chat), chat_repo_changes._read
+    passes = []
+
+    def save_first(*args: Any) -> Any:
+        """Save a newer file during the first pass.
+
+        Returns:
+            What the second pass read.
+
+        Raises:
+            WorkspaceError: In the first pass.
+        """
+        passes.append(args)
+        if len(passes) == 1:
+            chat.run("cd repo && echo new > x.txt")
+            raise WorkspaceError("gone")
+        return read(*args)
+
+    monkeypatch.setattr(chat_repo_changes, "_read", save_first)
+    answer = _call(chat)
+    assert answer.json()["files"][0]["hunks"][0]["lines"] == ["+new"]
+    assert answer.headers["etag"] != old
+    assert _call(chat, held=answer.headers["etag"]).status_code == 304
+    assert len(passes) == 2

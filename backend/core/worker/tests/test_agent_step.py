@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -328,3 +329,16 @@ def test_names_that_differ_only_in_case_stop_the_run_before_a_turn(
         assert repr(name.split("/")[0]) in str(stopped.value)
     assert turns.folders == []
     assert _steps(engine) == []
+
+
+def test_the_gzip_level_changes_no_content_of_a_packed_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The packed folder holds the same tar bytes as at the old level 9."""
+    (tmp_path / "text.txt").write_bytes(b"".join(b"line %d of a text\n" % n for n in range(5000)))
+    (tmp_path / "link").symlink_to("text.txt")
+
+    now = agent_step._pack(tmp_path)
+    monkeypatch.setattr(agent_step, "ARCHIVE_GZIP_LEVEL", 9)
+    before = agent_step._pack(tmp_path)
+
+    assert len(before) < len(now)
+    assert gzip.decompress(now) == gzip.decompress(before)

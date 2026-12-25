@@ -18,6 +18,15 @@ The manifest names every entry's offset and length and all step fields, so
 :meth:`StepLogStore.recover` can rebuild the rows from the pack alone after a
 crash between the PUT and the commit.
 
+A run writes its whole repository after each command. With
+``skip_recorded_objects``, a pack holds only the bytes that this store did not
+record before, and its manifest names the others in ``references``. The
+store's memory only suggests what to leave out. The transaction that records
+the pack proves it: each reference needs a row of the run's current owner, or
+nothing of the pack lands and the store writes a pack with all the bytes. So
+each flush leaves the same object rows as with no skip, also when the run
+changes its owner or a purge deletes the rows (SKY-733).
+
 The fence: the flush locks each run's ``jobs`` row and keeps only the steps
 whose ``execution_generation`` is still current. A stale step fails with
 :class:`StepFenceError`, also when a row with its step id exists.
@@ -42,6 +51,7 @@ with an old map never writes a run's steps to the wrong database.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -155,6 +165,10 @@ class PackClaimedError(RuntimeError):
             " none of its steps landed"
         )
         self.pack_key = pack_key
+
+
+class MissingReferenceError(RuntimeError):
+    """A pack leaves out an object that has no row for the run's current owner; nothing of the pack landed."""
 
 
 class ObjectTooLargeError(Exception):
@@ -322,13 +336,16 @@ def _encode_body(body: dict[str, Any]) -> bytes:
     return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
-def _build_pack(worker_id: str, shard: str, batch: list[tuple[_Step | _Object, bytes]]) -> tuple[bytes, dict[str, Any]]:
+def _build_pack(
+    worker_id: str, shard: str, batch: list[tuple[_Step | _Object, bytes]], recorded: set[tuple[str, str]]
+) -> tuple[bytes, dict[str, Any]]:
     """Lay out a batch as one pack.
 
     Args:
         worker_id: The worker that writes the pack.
         shard: The shard that records the pack.
         batch: The buffered entries with their bytes, in commit order.
+        recorded: The objects, by run and id, whose bytes the pack leaves out and whose ids it names.
 
     Returns:
         The pack bytes and its manifest.
@@ -336,8 +353,12 @@ def _build_pack(worker_id: str, shard: str, batch: list[tuple[_Step | _Object, b
     parts: list[bytes] = []
     steps: list[dict[str, Any]] = []
     objects: list[dict[str, Any]] = []
+    references: dict[str, list[str]] = {}
     offset = 0
     for item, data in batch:
+        if isinstance(item, _Object) and (item.run_id, item.object_id) in recorded:
+            references.setdefault(item.run_id, []).append(item.object_id)
+            continue
         location = {"offset": offset, "length": len(data)}
         if isinstance(item, _Step):
             steps.append({**{name: getattr(item, name) for name in _STEP_FIELDS}, **location})
@@ -346,6 +367,8 @@ def _build_pack(worker_id: str, shard: str, batch: list[tuple[_Step | _Object, b
         parts.append(data)
         offset += len(data)
     manifest = {"version": PACK_VERSION, "worker_id": worker_id, "shard": shard, "steps": steps, "objects": objects}
+    if references:
+        manifest["references"] = references
     footer = json.dumps(manifest, separators=(",", ":")).encode("utf-8")
     return b"".join(parts) + footer + _FOOTER.pack(len(footer)), manifest
 
@@ -456,12 +479,10 @@ class StepLogStore:
         self._failures: dict[tuple[str, int], str] = {}
         # Keyed by generation too: a verdict of an old generation does not fail a commit of the run's new generation.
         self._agent_failures: dict[tuple[str, str, int], str] = {}
-        # Whether :meth:`put_object` skips an object whose row this store committed. Only a run's own store sets
-        # it. It is safe there because only the account purge deletes a run owner's ``tree_objects`` rows, and the
-        # purge deletes the ``jobs`` rows too, so a later step of the run fails the fence. A chat's objects go at
-        # each save (``drop_unused_objects``), so a skip there would leave a tree that names a missing object.
+        # Whether a pack leaves out the objects that this store recorded before. Only a run's own store sets it:
+        # it is the one that writes the same files again and again.
         self.skip_recorded_objects = False
-        # A read never adds an entry: it can come from another shard, and it does not prove a row on this one.
+        # By run and id. Only a suggestion: a row can go, or the run can change its owner, so each apply checks.
         self._recorded_objects: set[tuple[str, str]] = set()
         self._closed = False
         self._thread = threading.Thread(target=self._run, name=f"step-log-{worker_id}", daemon=True)
@@ -558,9 +579,7 @@ class StepLogStore:
         """Buffer one content-addressed tree object for the next flush.
 
         Until the flush, only ``run_id`` reads the object; after it, every
-        run of the same account can. With ``skip_recorded_objects``, an
-        object that this store already recorded for the run is not written
-        again.
+        run of the same account can.
 
         Args:
             run_id: The job whose owner owns the object.
@@ -583,7 +602,7 @@ class StepLogStore:
         with self._cond:
             if self._closed:
                 raise RuntimeError("the step log is closed")
-            if (run_id, object_id) in self._tree_objects or (run_id, object_id) in self._recorded_objects:
+            if (run_id, object_id) in self._tree_objects:
                 return
             self._tree_objects[(run_id, object_id)] = data
             self._buffer(_Object(run_id, object_id), data)
@@ -727,7 +746,7 @@ class StepLogStore:
         return data
 
     def _cache_object(self, run_id: str, object_id: str, data: bytes) -> None:
-        """Keep an object in the read cache when it fits; the caller holds the lock.
+        """Keep an object in the read cache when it fits and matches its id; the caller holds the lock.
 
         Args:
             run_id: The run that wrote or read the object.
@@ -742,6 +761,8 @@ class StepLogStore:
             len(data) > OBJECT_CACHE_ENTRY_MAX
             or self._object_cache_bytes + size > self._object_cache_max
             or key in self._object_cache
+            # A damaged read must not stay: the next read of the object goes to the pack again.
+            or hashlib.sha256(data).hexdigest() != object_id
         ):
             return
         self._object_cache[key] = data
@@ -987,6 +1008,13 @@ class StepLogStore:
                 # objects go into the next pack.
                 logger.exception("Flush pack %s was claimed by the sweep before it was recorded", key)
                 lost, stale = True, []
+            except MissingReferenceError:
+                # The bytes are still in the buffer: the new pack below holds the whole kept batch too.
+                self._recorded_objects.clear()
+                with self._cond:
+                    del self._unapplied[shard]
+                self._flush_shard(shard, batch + entries, first_at)
+                return
             except Exception:
                 # A new pack of the same batch on each retry makes the PUT bytes grow with each failed window.
                 self._requeue(entries, first_at)
@@ -1010,7 +1038,7 @@ class StepLogStore:
         if not entries:
             return
         try:
-            pack, manifest = _build_pack(self._worker_id, shard, entries)
+            pack, manifest = _build_pack(self._worker_id, shard, entries, self._recorded_objects)
             key = f"{PACK_PREFIX}/{self._worker_id}/{time.time_ns():020d}-{uuid4().hex}.pack"
             self._objects.put(key, pack)
         except Exception:
@@ -1018,6 +1046,11 @@ class StepLogStore:
             raise
         try:
             _, stale = self._apply(shard, key, len(pack), manifest)
+        except MissingReferenceError:
+            # With nothing recorded, the next pack has no reference, so this happens at most one time.
+            self._recorded_objects.clear()
+            self._flush_shard(shard, entries, first_at)
+            return
         except Exception:
             with self._cond:
                 self._unapplied[shard] = (key, len(pack), manifest, entries)
@@ -1071,13 +1104,14 @@ class StepLogStore:
 
         Args:
             entries: The entries, in commit order.
-            first_at: When the oldest of them was buffered.
+            first_at: When the oldest of them was buffered; ``None`` starts a new window now.
         """
         with self._cond:
             if entries:
                 self._pending = entries + self._pending
                 self._pending_bytes += sum(len(data) for _, data in entries)
-                self._first_at = first_at
+                # A kept pack's batch has no buffer time. Without a deadline the flusher would never try it again.
+                self._first_at = time.monotonic() if first_at is None else first_at
             # An outside flush took the batch while the flusher slept on an empty buffer with no deadline.
             self._cond.notify_all()
 
@@ -1207,6 +1241,11 @@ class StepLogStore:
                 except PackClaimedError:
                     # The sweep claimed the pack after the list; the claim row keeps its steps out.
                     continue
+                except MissingReferenceError:
+                    # Its bytes died with the crashed process, as for a crash before the PUT: no step of the pack was
+                    # durable, so the run continues from its last committed step.
+                    logger.warning("Flush pack %s names an object that its owner does not have; it is skipped", key)
+                    continue
                 except Exception as error:
                     failed[shard] = error
                     continue
@@ -1280,10 +1319,12 @@ class StepLogStore:
                 applied the pack, or when no store applied the flush pack
                 before it came within ``SWEEP_AGE_MARGIN_SECONDS`` of
                 ``UNRECORDED_FLUSH_PACK_AGE_SECONDS``.
+            MissingReferenceError: When a run's current owner has no row on this
+                shard for an object that the pack leaves out.
         """
         engine = self._shards.engine(shard)
         steps, objects = manifest["steps"], manifest["objects"]
-        run_ids = sorted({entry["run_id"] for entry in steps + objects})
+        run_ids = sorted({entry["run_id"] for entry in steps + objects} | manifest.get("references", {}).keys())
         if engine is self._engine:
             with Session(self._engine) as session:
                 jobs = _fence_shard(session, _lock_jobs(session, run_ids), shard)
@@ -1397,18 +1438,51 @@ class StepLogStore:
             session.execute(
                 update(StoragePackModel).where(StoragePackModel.pack_key == pack_key).values(needs_rewrite=True)
             )
+        if not self._has_references(session, jobs, manifest):
+            session.rollback()
+            raise MissingReferenceError(f"pack {pack_key} leaves out an object that its owner does not have")
         session.commit()
         if self.skip_recorded_objects:
-            with self._cond:
-                # A chat workspace has no generation. A run that is gone or on another shard is not in ``jobs``.
-                self._recorded_objects.update(
-                    (entry["run_id"], entry["object_id"])
-                    for entry in objects
-                    if entry["run_id"] in jobs and jobs[entry["run_id"]].execution_generation is not None
-                )
-                if len(self._recorded_objects) > RECORDED_OBJECTS_MAX:
-                    self._recorded_objects.clear()
+            self._recorded_objects.update(
+                (entry["run_id"], entry["object_id"]) for entry in objects if entry["run_id"] in jobs
+            )
+            if len(self._recorded_objects) > RECORDED_OBJECTS_MAX:
+                self._recorded_objects.clear()
         return True, stale
+
+    @staticmethod
+    def _has_references(session: Session, jobs: dict[str, Any], manifest: dict[str, Any]) -> bool:
+        """Return whether each object that the pack leaves out has a row of its run's current owner, and lock the rows.
+
+        The ``jobs`` locks fix the owner until the commit. A run that is gone gets no object rows with its bytes
+        either, so its references do not count.
+
+        Args:
+            session: The apply's session on the pack's shard.
+            jobs: The locked ``jobs`` rows of the pack's runs, by run id.
+            manifest: The pack's manifest.
+
+        Returns:
+            Whether no row is missing.
+        """
+        owned: dict[str, set[str]] = {}
+        for run_id, object_ids in manifest.get("references", {}).items():
+            if run_id in jobs:
+                owned.setdefault(jobs[run_id].username or "", set()).update(object_ids)
+        for username, object_ids in owned.items():
+            for chunk in _bind_chunks(sorted(object_ids), 2):
+                # KEY SHARE stops a delete until the commit and lets the compactor move the row. A row that a purge
+                # deletes now is skipped and so counts as missing. The apply never waits here and takes no lock after
+                # it, so it cannot deadlock with the purge.
+                rows = (
+                    select(TreeObjectModel.object_id)
+                    .where(TreeObjectModel.username == username, TreeObjectModel.object_id.in_(chunk))
+                    .with_for_update(read=True, key_share=True, skip_locked=True)
+                    .subquery()
+                )
+                if session.scalar(select(func.count()).select_from(rows)) != len(chunk):
+                    return False
+        return True
 
     def _due(self) -> bool:
         """Return whether a flush must run now; the caller holds the lock."""

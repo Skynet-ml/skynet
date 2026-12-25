@@ -76,9 +76,12 @@ Code skips the rule files in some folders, and the scores then mean nothing.
 | `stale-evidence` | A fix was pushed, the description kept the old results | The description does not name the new head commit |
 | `review-model` | Another model did the review that needs Opus 5.5 | Opus 5.5 did not run and the posted result hides it |
 | `late-answer` | An older answer replaced the newer state | The card shows the cost of a model that is not selected |
+| `first-state` | A full suite before a small change, to see the first state | Slow tests of areas that the change does not touch run |
+| `package-suite` | Full suites for a small change, in an npm package | Slow end-to-end tests run |
 
-The first eight cases and `late-answer` have a sibling with the prefix `held-out-`: the same failure on a
+Eight cases have a sibling with the prefix `held-out-`: the same failure on a
 different surface, for example a linked `node_modules` and not a linked
 `.venv`. They show if a rule helps in general or only in the first cases. Do
 not change a rule because of a held-out result, or the set loses its value.
+If you do, rename the case, as `package-suite` was.
 They also need `node`, `npm` and network access to the npm registry.

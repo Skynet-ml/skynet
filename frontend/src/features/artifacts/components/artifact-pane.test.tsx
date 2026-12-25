@@ -888,18 +888,10 @@ void it("an edit of an artifact with no open tab takes the loaded artifact's tit
     "an empty title changes nothing",
   );
 
-  respond = (url) =>
-    url.endsWith("/versions")
-      ? Promise.resolve(Response.json([]))
-      : Promise.resolve(
-          Response.json({
-            id: "A",
-            title: "Real",
-            kind: "markdown",
-            content: "# x",
-            latest_version: 1,
-          }),
-        );
+  respond = () =>
+    Promise.resolve(
+      Response.json({ id: "A", title: "Real", kind: "markdown", content: "# x", latest_version: 1 }),
+    );
   const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
   const draft = { callId: "c-title", artifactId: "A", title: "", kind: null, content: null };
   await act(async () => publishArtifactDraft(draft));
@@ -923,72 +915,210 @@ void it("a placeholder the turn clears takes its draft tab away", async () => {
   await view.unmount();
 });
 
-void it("a failed versions read shows the error with a retry, not a load that never ends", async () => {
-  respond = (url) =>
-    Promise.resolve(
-      url.endsWith("/versions")
-        ? new Response("{}", { status: 500 })
-        : Response.json({
-            id: "a1",
-            title: "Plan",
-            kind: "markdown",
-            content: "# x",
-            latest_version: 2,
-          }),
+/** Serve a markdown artifact with `latest` versions; `old` answers each read of an old one. */
+function serveVersions(latest: number, old: (n: number) => Response | Promise<Response>) {
+  const reads: string[] = [];
+  // The test catalog has no rail label, and a test must read the number on the rail.
+  const messages = (window as unknown as { __APP_MESSAGES__: Record<string, string> })
+    .__APP_MESSAGES__;
+  messages["optimization.blackbox.versions.label"] = "v{n}";
+  respond = (url) => {
+    const path = /\/artifacts\/a1(.*)$/.exec(url)?.[1];
+    if (path === undefined) return RESPOND(url);
+    reads.push(path);
+    const n = /^\/versions\/(\d+)$/.exec(path)?.[1];
+    if (n) return Promise.resolve(old(Number(n)));
+    if (path === "/setup") return Promise.resolve(Response.json({ artifact_id: "a1", state: null }));
+    const content = `# v${latest}`;
+    return Promise.resolve(
+      Response.json({ id: "a1", title: "Plan", kind: "markdown", content, latest_version: latest }),
     );
-  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
-  await act(async () => void openArtifact({ id: "a1", version: 1 }));
-  await flush();
-  assert.ok(view.host.textContent?.includes(msg("artifacts.load_failed")));
-  assert.ok(
-    [...view.host.querySelectorAll("button")].some((b) => b.textContent === msg("artifacts.retry")),
+  };
+  return reads;
+}
+const versionJson = (n: number) =>
+  Response.json({
+    artifact_id: "a1",
+    number: n,
+    content: `# v${n}`,
+    message_id: null,
+    created_at: "",
+  });
+const railShows = (host: HTMLElement) =>
+  /\d+/.exec(host.querySelector("#artifact-version-trigger-a1")?.textContent ?? "")?.[0];
+const step = (host: HTMLElement, way: "prev" | "next") =>
+  act(async () =>
+    host
+      .querySelector<HTMLButtonElement>(
+        `button[aria-label="${msg(`optimization.blackbox.versions.${way}`)}"]`,
+      )
+      ?.click(),
   );
+const heading = (host: HTMLElement) => host.querySelector("h1")?.textContent;
+/** Wait for a body that comes some paints after its data. */
+async function until(done: () => unknown) {
+  for (let n = 0; n < 100 && !done(); n++)
+    await act(() => new Promise<void>((r) => setTimeout(r, 20)));
+  assert.ok(done());
+}
+
+void it("a failed read of an old version shows the error, keeps the version rail, and reads again on Retry", async () => {
+  let fail = true;
+  serveVersions(3, (n) => (fail ? new Response("{}", { status: 500 }) : versionJson(n)));
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await act(async () => void openArtifact({ id: "a1", version: 2 }));
+  await flush();
+  const failed = () => view.host.textContent?.includes(msg("artifacts.load_failed"));
+  assert.ok(failed());
+  assert.equal(heading(view.host), undefined, "the latest does not show as version 2");
+  assert.equal(railShows(view.host), "2");
+  await step(view.host, "next");
+  await until(() => heading(view.host) === "v3");
+  await step(view.host, "prev");
+  await flush();
+  assert.ok(failed());
+  fail = false;
+  await act(async () =>
+    [...view.host.querySelectorAll("button")]
+      .find((b) => b.textContent === msg("artifacts.retry"))
+      ?.click(),
+  );
+  await until(() => heading(view.host) === "v2");
+  assert.ok(!failed());
   respond = RESPOND;
   await view.unmount();
 });
 
-void it("a version that is not in the versions list shows the latest, not a load that never ends", async () => {
-  respond = (url) =>
-    Promise.resolve(
-      url.endsWith("/versions")
-        ? Response.json([
-            { artifact_id: "a1", number: 2, content: "# x", message_id: null, created_at: "" },
-          ])
-        : Response.json({
-            id: "a1",
-            title: "Plan",
-            kind: "markdown",
-            content: "# x",
-            latest_version: 2,
-          }),
-    );
+void it("a new click on the chat card reads a failed old version again", async () => {
+  let fail = true;
+  const reads = serveVersions(3, (n) =>
+    fail ? new Response("{}", { status: 500 }) : versionJson(n),
+  );
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await act(async () => void openArtifact({ id: "a1", version: 2 }));
+  await until(() => view.host.textContent?.includes(msg("artifacts.load_failed")));
+  fail = false;
+  reads.length = 0;
+  await act(async () => void openArtifact({ id: "a1", version: 2 }));
+  await until(() => heading(view.host) === "v2");
+  assert.equal(reads.filter((path) => path === "/versions/2").length, 1);
+  respond = RESPOND;
+  await view.unmount();
+});
+
+void it("a missing old version shows a deleted artifact as deleted, and else the latest", async () => {
+  for (const deleted of [true, false]) {
+    const missing = () => new Response("{}", { status: 404 });
+    serveVersions(2, missing);
+    const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+    await act(async () => void openArtifact({ id: "a1" }));
+    await until(() => heading(view.host) === "v2");
+    const serve = respond;
+    let answer = () => {};
+    // The artifact's own read waits, so the test sees the pane between the two answers.
+    respond = (url) =>
+      url.endsWith("/artifacts/a1")
+        ? new Promise((done) => {
+            answer = () => done(deleted ? missing() : serve(url));
+          })
+        : serve(url);
+    await step(view.host, "prev");
+    await flush();
+    await flush();
+    assert.equal(heading(view.host), undefined, "the latest does not show as version 1");
+    assert.equal(railShows(view.host), "1");
+    await act(async () => answer());
+    if (deleted) await until(() => view.host.textContent?.includes(msg("artifacts.deleted")));
+    else await until(() => heading(view.host) === "v2" && railShows(view.host) === "2");
+    respond = RESPOND;
+    await view.unmount();
+  }
+});
+
+void it("the pane reads only the latest version, and an old one once when the user shows it", async () => {
+  const reads = serveVersions(3, versionJson);
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await act(async () => void openArtifact({ id: "a1", version: 3 }));
+  await flush();
+  assert.deepEqual(reads.splice(0), ["", "/setup"]);
+  await step(view.host, "prev");
+  await until(() => heading(view.host) === "v2");
+  assert.deepEqual(reads.splice(0), ["/versions/2"]);
+  await step(view.host, "next");
+  await flush();
+  await step(view.host, "prev");
+  await until(() => heading(view.host) === "v2");
+  assert.deepEqual(reads, [], "a step back reads nothing");
+  await act(async () => void openArtifact({ id: "a1", version: 2 }));
+  await until(() => heading(view.host) === "v2");
+  assert.deepEqual(reads, ["", "/setup"], "a reload does not read the old version again");
+  respond = RESPOND;
+  await view.unmount();
+});
+
+void it("quick version clicks end on the last one, and no other version shows under its number", async () => {
+  const answers = new Map<number, (r: Response) => void>();
+  serveVersions(4, (n) => new Promise((done) => answers.set(n, done)));
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await act(async () => void openArtifact({ id: "a1" }));
+  await flush();
+  // Each commit's heading must be the rail's version, or the cover.
+  const wrong: string[] = [];
+  const watch = new dom.window.MutationObserver(() => {
+    const shown = heading(view.host);
+    if (shown && shown !== `v${railShows(view.host)}`) wrong.push(shown);
+  });
+  watch.observe(view.host, { subtree: true, childList: true, characterData: true });
+  await step(view.host, "prev");
+  // An answer before the next paint must not bring version 4 back.
+  await act(async () => answers.get(3)?.(versionJson(3)));
+  await until(() => heading(view.host) === "v3");
+  await step(view.host, "prev");
+  await step(view.host, "prev");
+  await flush();
+  assert.equal(railShows(view.host), "1");
+  assert.equal(heading(view.host), undefined, "the cover shows while version 1 loads");
+  await act(async () => answers.get(1)?.(versionJson(1)));
+  await flush();
+  await act(async () => answers.get(2)?.(versionJson(2)));
+  // Time for a wrong paint, if there is one.
+  await act(() => new Promise<void>((r) => setTimeout(r, 200)));
+  assert.equal(heading(view.host), "v1", "a late answer changes nothing");
+  watch.disconnect();
+  assert.deepEqual(wrong, []);
+  respond = RESPOND;
+  await view.unmount();
+});
+
+void it("an agent write shows the new version while the user looks at an old one", async () => {
+  serveVersions(2, versionJson);
   const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
   await act(async () => void openArtifact({ id: "a1", version: 1 }));
-  await flush();
-  assert.ok(
-    !view.host.textContent?.includes(msg("artifacts.loading")),
-    "the pane does not stay loading",
-  );
-  assert.ok(view.host.querySelector("h1")?.textContent?.includes("x"), "the latest shows");
+  await until(() => heading(view.host) === "v1");
+  const draft = { callId: "c-new", artifactId: "a1", title: "", kind: null, content: "# v3" };
+  await act(async () => publishArtifactDraft(draft));
+  const reads = serveVersions(3, versionJson);
+  await act(async () => void openArtifact({ id: "a1", callId: "c-new" }));
+  await until(() => heading(view.host) === "v3");
+  assert.equal(railShows(view.host), "3");
+  assert.deepEqual(reads, ["", "/setup"]);
   respond = RESPOND;
   await view.unmount();
 });
 
 void it("after a call saves, the pane does not show the version before it", async () => {
   let answer = "OLD_TEXT";
-  respond = (url) =>
+  respond = () =>
     answer === "wait"
       ? new Promise<Response>(() => {})
       : Promise.resolve(
-          url.endsWith("/versions")
-            ? Response.json([])
-            : Response.json({
-                id: "a1",
-                title: "Plan",
-                kind: "markdown",
-                content: `# ${answer}`,
-                latest_version: 1,
-              }),
+          Response.json({
+            id: "a1",
+            title: "Plan",
+            kind: "markdown",
+            content: `# ${answer}`,
+            latest_version: 1,
+          }),
         );
   const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
   await act(async () => void openArtifact({ id: "a1" }));
@@ -1034,17 +1164,15 @@ const finished = (over: Record<string, unknown> = {}) =>
   });
 
 void it("Send to agent sends the error and shows the chat", async () => {
-  respond = (url) =>
+  respond = () =>
     Promise.resolve(
-      url.endsWith("/versions")
-        ? Response.json([])
-        : Response.json({
-            id: "a1",
-            title: "Page @a.ts",
-            kind: "html",
-            content: "<p>x",
-            latest_version: 1,
-          }),
+      Response.json({
+          id: "a1",
+          title: "Page @a.ts",
+          kind: "html",
+          content: "<p>x",
+          latest_version: 1,
+        }),
     );
   {
     const messages = (window as unknown as { __APP_MESSAGES__: Record<string, string> })
@@ -1667,25 +1795,7 @@ void it("an SVG link has no target, so a click cannot move the frame", async () 
 });
 
 void it("an old version opens as asked, and an unknown version opens the latest", async () => {
-  const version = (n: number) => ({
-    artifact_id: "a1",
-    number: n,
-    content: `# v${n}`,
-    message_id: null,
-    created_at: "",
-  });
-  respond = (url) =>
-    Promise.resolve(
-      url.endsWith("/versions")
-        ? Response.json([version(1), version(2)])
-        : Response.json({
-            id: "a1",
-            title: "Plan",
-            kind: "markdown",
-            content: "# v2",
-            latest_version: 2,
-          }),
-    );
+  serveVersions(2, versionJson);
   for (const [n, shown] of [
     [1, 1],
     [2, 2],
@@ -1693,10 +1803,9 @@ void it("an old version opens as asked, and an unknown version opens the latest"
   ] as const) {
     const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
     await act(async () => void openArtifact({ id: "a1", version: n }));
-    await flush();
+    await until(() => heading(view.host) === `v${shown}`);
     assert.ok(!view.host.textContent?.includes(msg("artifacts.loading")), `version ${n} loads`);
     assert.ok(view.host.querySelector("#artifact-version-trigger-a1"), `version ${n} has the menu`);
-    assert.equal(view.host.querySelector("h1")?.textContent, `v${shown}`, `version ${n}`);
     await view.unmount();
   }
   respond = RESPOND;
@@ -1894,17 +2003,15 @@ void it("a document that reloads itself shows again when it says it loaded", asy
 });
 
 void it("a preview error notice goes when the preview mounts again", async () => {
-  respond = (url) =>
+  respond = () =>
     Promise.resolve(
-      url.endsWith("/versions")
-        ? Response.json([])
-        : Response.json({
-            id: "a1",
-            title: "Page",
-            kind: "html",
-            content: "<p>x",
-            latest_version: 1,
-          }),
+      Response.json({
+          id: "a1",
+          title: "Page",
+          kind: "html",
+          content: "<p>x",
+          latest_version: 1,
+        }),
     );
   const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
   await act(async () => void openArtifact({ id: "a1" }));
@@ -1931,11 +2038,9 @@ void it("a preview error notice goes when the preview mounts again", async () =>
 });
 
 void it("the preview keeps running under the code, so going back does not load it again", async () => {
-  respond = (url) =>
+  respond = () =>
     Promise.resolve(
-      url.endsWith("/versions")
-        ? Response.json([])
-        : Response.json({ id: "a1", title: "Page", kind: "html", content: "<p>x", latest_version: 1 }),
+      Response.json({ id: "a1", title: "Page", kind: "html", content: "<p>x", latest_version: 1 }),
     );
   const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
   await act(async () => void openArtifact({ id: "a1" }));
@@ -2065,7 +2170,6 @@ void it("the pane's frame gets the artifact's id, so a bridge call reaches that 
   respond = (url) => {
     urls.push(url);
     if (url.includes("/bridge/")) return Promise.resolve(Response.json({ key: "k", value: null }));
-    if (url.endsWith("/versions")) return Promise.resolve(Response.json([]));
     if (url.includes("/artifacts/a1"))
       return Promise.resolve(
         Response.json({

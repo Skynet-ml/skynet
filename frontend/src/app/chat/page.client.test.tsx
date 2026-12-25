@@ -231,6 +231,8 @@ void test("/chat renders for a new account without an update loop", async () => 
   );
   // A new chat's pane opens on the Overview tab, as in Codex.
   assert.ok(container.querySelector("[data-new-tab]"), "the pane shows");
+  // The Setup tab test below looks for this text to find a blank new chat.
+  assert.match(container.textContent ?? "", /Good to see you/, "a new chat greets the user");
   await React.act(async () => root.unmount());
 });
 
@@ -281,7 +283,7 @@ void test("a chat's Setup tab keeps the chat and its messages on view", async ()
     assert.deepEqual(turns, [], "opening Setup sends the agent no turn");
     const text = container.textContent ?? "";
     assert.match(text, /The setup draft is ready to review/, "the chat's messages stay on view");
-    assert.doesNotMatch(text, /Hi, how can I help\?/, "no blank new chat replaces the chat");
+    assert.doesNotMatch(text, /Good to see you/, "no blank new chat replaces the chat");
     assert.ok(
       container.querySelector('[data-tutorial="submit-wizard"]'),
       "the Setup tab shows the wizard",

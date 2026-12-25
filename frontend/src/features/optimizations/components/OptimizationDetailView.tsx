@@ -93,9 +93,11 @@ import { UsageTab } from "./UsageTab";
 import { ContinuousTab } from "./ContinuousTab";
 import { linkifyMessage } from "@/shared/lib/linkify";
 import { useStreamWithPollFallback } from "@/shared/hooks/use-stream-with-poll-fallback";
+import { useTabActive } from "@/shared/hooks/use-tab-active";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
 
 const BLACKBOX_LOG_FETCH_DELAY_MS = 3000;
+const LIVE_LOG_FETCH_DELAY_MS = 15_000;
 // One underline for the whole tab row: motion moves it from the old tab to
 // the new one, so it slides the full distance instead of popping. The theme
 // provider's MotionConfig already honours reduced motion.
@@ -585,27 +587,39 @@ export function OptimizationDetailView({
   }, [fetchedLogs]);
   const hasJob = !!job;
   const jobRunning = !!job && !TERMINAL_STATUSES.has(job.status);
-  const quotaToastShownRef = useRef(false);
+  const tabActive = useTabActive();
+  // The server ends the run stream here. A paused run keeps it open, so another
+  // tab's resume shows up.
+  const runOver = !!job && job.status !== "paused" && TERMINAL_STATUSES.has(job.status);
+  // Each open stream holds one connection, and over HTTP/1.1 the browser has only
+  // six for the API. Off the Logs tab the status stream keeps job.logs current.
   const logStreamStatus = useRunLogStream(
-    !skipNetwork && authReady && hasJob && jobRunning
+    !skipNetwork && authReady && hasJob && jobRunning && tabActive && activeDetailTab === "logs"
       ? apiUrl(`/optimizations/${encodeURIComponent(id)}/logs/stream`, source)
       : "",
     () => maxLogId(fetchedLogsRef.current),
-    (entries) => {
-      setLiveLogs((cur) => [...cur, ...entries]);
-      if (!quotaToastShownRef.current && entries.some((e) => e.event === QUOTA_FULL_EVENT)) {
-        quotaToastShownRef.current = true;
-        toast.warning(msg("optimizations.logs.quota_full_toast"), {
-          toastId: "run-log-quota-full",
-        });
-        window.dispatchEvent(new Event(STORAGE_CHANGED_EVENT));
-      }
-    },
+    // A stream that opens again resumes after the last row it got, so it can repeat
+    // rows that a fetch delivered.
+    (entries) => setLiveLogs((cur) => mergeLiveLogs(cur, entries)),
   );
   const jobLogs = useMemo(
     () => (fetchedLogs ? mergeLiveLogs(fetchedLogs, liveLogs) : undefined),
     [fetchedLogs, liveLogs],
   );
+  // Quota rows the first load already held stay silent.
+  const oldQuotaIdsRef = useRef<Set<OptimizationLogEntry["id"]> | null>(null);
+  const quotaToastShownRef = useRef(false);
+  useEffect(() => {
+    if (skipNetwork || !jobLogs || quotaToastShownRef.current) return;
+    const quotaIds = jobLogs.filter((l) => l.event === QUOTA_FULL_EVENT).map((l) => l.id);
+    const oldIds = (oldQuotaIdsRef.current ??= new Set(quotaIds));
+    if (quotaIds.every((quotaId) => oldIds.has(quotaId))) return;
+    quotaToastShownRef.current = true;
+    toast.warning(msg("optimizations.logs.quota_full_toast"), {
+      toastId: "run-log-quota-full",
+    });
+    window.dispatchEvent(new Event(STORAGE_CHANGED_EVENT));
+  }, [jobLogs, skipNetwork]);
 
   const jobRef = useRef(job);
   // Serialize refetches: delta tails must be applied in arrival order, so an
@@ -663,22 +677,37 @@ export function OptimizationDetailView({
   const lastCountsRef = useRef({ logs: 0, progress: 0 });
   // Black-box runs log sparingly (sandbox open, install, agent run, scorer
   // phases) yet can go many minutes between progress events, so a coalesced
-  // fetch on log growth keeps the Logs tab streaming while a sandbox is being
-  // provisioned instead of freezing until the next progress tick.
-  const logFetchTimerRef = useRef<number | null>(null);
-  const scheduleLogFetch = useCallback(() => {
-    if (logFetchTimerRef.current !== null) return;
-    logFetchTimerRef.current = window.setTimeout(() => {
-      logFetchTimerRef.current = null;
-      void fetchJob();
-    }, BLACKBOX_LOG_FETCH_DELAY_MS);
-  }, [fetchJob]);
-  useEffect(
-    () => () => {
-      if (logFetchTimerRef.current !== null) window.clearTimeout(logFetchTimerRef.current);
+  // fetch on log growth keeps the Logs tab moving while a sandbox is being
+  // provisioned instead of freezing until the next progress tick. While the
+  // log stream is live it already delivers those rows, so the fetch only has
+  // to refresh what no stream carries (pausable) and can wait much longer.
+  const logFetchRef = useRef<{ timer: number; delay: number } | null>(null);
+  const cancelLogFetch = useCallback(() => {
+    if (logFetchRef.current) window.clearTimeout(logFetchRef.current.timer);
+    logFetchRef.current = null;
+  }, []);
+  const scheduleLogFetch = useCallback(
+    (delay: number) => {
+      // A shorter wait replaces a longer one, never the reverse.
+      if (logFetchRef.current && logFetchRef.current.delay <= delay) return;
+      cancelLogFetch();
+      const timer = window.setTimeout(() => {
+        logFetchRef.current = null;
+        void fetchJob();
+      }, delay);
+      logFetchRef.current = { timer, delay };
     },
-    [],
+    [cancelLogFetch, fetchJob],
   );
+  // The long wait holds only while the log stream is live. A run that ended
+  // gets its last fetch from the status change, so a waiting one is dropped.
+  useEffect(() => {
+    if (!jobRunning) cancelLogFetch();
+    else if (logStreamStatus !== "live" && logFetchRef.current) {
+      scheduleLogFetch(BLACKBOX_LOG_FETCH_DELAY_MS);
+    }
+  }, [jobRunning, logStreamStatus, cancelLogFetch, scheduleLogFetch]);
+  useEffect(() => cancelLogFetch, [cancelLogFetch]);
 
   useEffect(() => {
     if (skipNetwork) return;
@@ -688,7 +717,9 @@ export function OptimizationDetailView({
 
   useStreamWithPollFallback({
     url: skipNetwork ? "" : apiUrl(`/optimizations/${encodeURIComponent(id)}/stream`, source),
-    enabled: !skipNetwork && authReady,
+    // An ended run stays enabled in a hidden tab: its stream is closed already,
+    // and turning it off and on would open it again on each return.
+    enabled: !skipNetwork && authReady && (tabActive || runOver),
     onMessage: (event) => {
       try {
         const sseData = JSON.parse(event.data);
@@ -707,12 +738,15 @@ export function OptimizationDetailView({
         // logs-only bumps, patch the lightweight live fields in place. The Logs
         // tab catches up on the next progress tick and a terminal status always
         // triggers a final full fetch. Black-box jobs also coalesce a fetch on
-        // log growth: see scheduleLogFetch.
+        // log growth, a slow one while the log stream is live: see
+        // scheduleLogFetch.
         if (progressed || statusChanged) {
           void fetchJob();
         } else {
           if (logCount > prev.logs && jobRef.current?.optimization_type === "blackbox") {
-            scheduleLogFetch();
+            scheduleLogFetch(
+              logStreamStatus === "live" ? LIVE_LOG_FETCH_DELAY_MS : BLACKBOX_LOG_FETCH_DELAY_MS,
+            );
           }
           setJob((p) =>
             p

@@ -418,6 +418,16 @@ def agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return script
 
 
+@pytest.fixture
+def no_command_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Do not wait for the command list, for a test whose fake agent sends none.
+
+    Args:
+        monkeypatch: Replaces the limit.
+    """
+    monkeypatch.setattr(acp, "_COMMANDS_SECONDS", 0.0)
+
+
 def _fake_env(**values: Any) -> dict[str, str]:
     """Build the session env that configures the fake agent.
 
@@ -1786,6 +1796,7 @@ async def test_plan_mode_switches_and_restores_session_mode(agent: Path, tmp_pat
     assert "interaction mode: Default" in prompts[1]
 
 
+@pytest.mark.usefixtures("no_command_list")
 @pytest.mark.parametrize("resume_id", [None, "s1"])
 @pytest.mark.parametrize("factory", [antigravity.PROVIDER, kiro.PROVIDER, copilot.PROVIDER, _PLAIN])
 async def test_a_command_note_never_joins_the_command(
@@ -1817,6 +1828,7 @@ async def test_a_command_note_never_joins_the_command(
     assert COMMAND_NOTE_REFUSED in events
 
 
+@pytest.mark.usefixtures("no_command_list")
 @pytest.mark.parametrize("resume_id", [None, "s1"])
 async def test_agy_reads_the_command_note_in_the_instructions_of_a_new_session(
     resume_id: str | None, agent: Path, tmp_path: Path

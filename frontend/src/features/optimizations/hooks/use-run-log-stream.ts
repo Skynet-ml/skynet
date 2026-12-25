@@ -15,8 +15,9 @@ const RETRY_MAX_MS = 15000;
  * Tail a run's log over SSE, resuming after the last row id received so a
  * dropped connection backfills exactly what it missed.
  *
- * @param url Stream endpoint without the cursor; empty disables the stream.
- * @param startAfter Row id to resume after on the first connect, read once when the stream starts.
+ * @param url Stream endpoint without the cursor; empty disables the stream. The same url again
+ *   resumes after the last row received, so a pause neither repeats nor skips a row.
+ * @param startAfter Row id to resume after on the first connect, read once for each new url.
  * @param onEntries Receives each batch of new rows, oldest first.
  */
 export function useRunLogStream(
@@ -27,6 +28,7 @@ export function useRunLogStream(
   const [status, setStatus] = useState<RunLogStreamStatus>("idle");
   const onEntriesRef = useRef(onEntries);
   const startAfterRef = useRef(startAfter);
+  const cursorRef = useRef<{ url: string; id: number | null } | null>(null);
   useEffect(() => {
     onEntriesRef.current = onEntries;
     startAfterRef.current = startAfter;
@@ -38,12 +40,13 @@ export function useRunLogStream(
       return;
     }
     const abort = new AbortController();
-    let cursor = startAfterRef.current();
+    if (cursorRef.current?.url !== url) cursorRef.current = { url, id: startAfterRef.current() };
+    const cursor = cursorRef.current;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
 
     const connect = async () => {
-      const target = cursor === null ? url : `${url}?after_id=${cursor}`;
+      const target = cursor.id === null ? url : `${url}?after_id=${cursor.id}`;
       let ended = false;
       try {
         const res = await fetchWithAuthRetry(target, {
@@ -62,7 +65,7 @@ export function useRunLogStream(
         await readServerSentEvents(res.body, ({ event, data, id }) => {
           if (event === "logs") {
             const entries = (data.entries ?? []) as OptimizationLogEntry[];
-            if (id !== undefined) cursor = Number(id);
+            if (id !== undefined) cursor.id = Number(id);
             if (entries.length > 0) onEntriesRef.current(entries);
           } else if (event === "done" || event === "error") {
             ended = true;

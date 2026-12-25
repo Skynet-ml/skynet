@@ -2,7 +2,7 @@
 
 import { useId } from "react";
 import { motion } from "motion/react";
-import { Check, type Icon } from "@/shared/ui/icons";
+import { Check, type FillableIcon } from "@/shared/ui/icons";
 import { cn } from "@/shared/lib/utils";
 
 /**
@@ -19,7 +19,7 @@ export function WizardStepper({
   locked = false,
   tutorial,
 }: {
-  steps: ReadonlyArray<{ id: string; label: string; icon?: Icon }>;
+  steps: ReadonlyArray<{ id: string; label: string; icon?: FillableIcon }>;
   step: number;
   maxReachableStep: number;
   validateStep: (index: number) => boolean;

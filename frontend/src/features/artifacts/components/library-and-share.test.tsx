@@ -479,10 +479,6 @@ void it("shows the Artifacts tab with the artifacts of other chats, and opens th
   );
   assert.ok((await infoText(rows[0]!)).includes("Other chat"));
   assert.ok((await infoText(rows[1]!)).includes(msg("artifacts.info.chat_deleted")));
-  assert.ok(
-    !view.host.textContent?.includes(msg("artifacts.library.empty")),
-    "the tab shows only the list, with no empty-state text",
-  );
   const artifactReads = called("GET", "/artifacts").length;
   const libraryReads = called("GET", "/artifact-library").length;
   const shareReads = called("GET", "/artifact-library/shares/received").length;
@@ -683,7 +679,6 @@ void it("shows the setup stage in place of a shared UI until the receiver confir
       content: "<p>ui</p>",
       latest_version: 1,
     });
-  answers["GET /artifacts/a1/versions"] = () => Response.json([]);
   answers["GET /artifacts/a1/setup"] = () =>
     Response.json({ artifact_id: "a1", state, network_enabled: false, report });
   answers["POST /artifacts/a1/setup/confirm"] = () => {

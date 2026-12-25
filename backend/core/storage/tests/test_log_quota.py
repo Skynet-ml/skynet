@@ -4,11 +4,15 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+from sqlalchemy.exc import DataError
+
 from core.storage.log_quota import (
     QUOTA_FULL_EVENT,
     RESYNC_SECONDS,
     LogQuotaGate,
     entry_bytes,
+    quota_full_entry,
 )
 from core.storage.tests.test_remote_jobstore import SQLiteJobStore
 
@@ -142,3 +146,40 @@ def test_store_fails_open_when_usage_lookup_errors() -> None:
     store.append_logs("broken", [_entry("kept")])
 
     assert [log["message"] for log in store.get_logs("broken")] == ["kept"]
+
+
+def test_refused_batch_does_not_count_when_stored_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lines whose insert the database refused leave their room for the retry."""
+    store = SQLiteJobStore()
+    store.create_job("retry", username="alice")
+    entries = [_entry("a" * 20), _entry("b" * 20)]
+    store._log_quota = LogQuotaGate(lambda _username: 0, lambda _username: sum(map(entry_bytes, entries)))
+    session = store._get_session()
+
+    def refuse() -> None:
+        raise DataError("INSERT", {}, ValueError("invalid input syntax for type json"))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(session, "commit", refuse)
+        patch.setattr(store, "_get_session", lambda: session)
+        with pytest.raises(DataError):
+            store.append_logs("retry", entries)
+
+    for entry in entries:
+        store.append_logs("retry", [entry])
+
+    assert [log["message"] for log in store.get_logs("retry")] == ["a" * 20, "b" * 20]
+
+
+def test_refund_undoes_only_the_stop_of_its_own_batch() -> None:
+    """A failed batch reopens the run only when its own notice was lost."""
+    gate = _gate([0], quota=30)
+    first = gate.admit("run", "alice", [_entry("a" * 20)])
+    last = gate.admit("run", "alice", [_entry("b" * 20)])
+    assert last == [quota_full_entry()]
+
+    gate.refund("run", first)
+    assert gate.admit("run", "alice", [_entry("c")]) == []
+
+    gate.refund("run", last)
+    assert gate.admit("run", "alice", [_entry("c" * 30)]) == [_entry("c" * 30)]

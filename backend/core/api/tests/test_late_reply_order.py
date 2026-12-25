@@ -588,6 +588,153 @@ def test_a_script_before_a_message_keeps_the_record_of_its_changes(database: Eng
     assert stored["payload"]["outcome"] == {**outcome, "record": [["write_workspace_file", {"path": "a"}, "ok"]]}
 
 
+@contextlib.contextmanager
+def _message_selects(engine: Engine) -> Generator[list[tuple[str, int]]]:
+    """Record each read of the message table with the number of rows that the database returned.
+
+    Args:
+        engine: The engine.
+
+    Yields:
+        The statements and their row counts, in order. SQLite gives no count for a read.
+    """
+    seen: list[tuple[str, int]] = []
+
+    def record(_connection: Any, cursor: Any, statement: str, *_args: Any) -> None:
+        """Keep one read.
+
+        Args:
+            _connection: The connection.
+            cursor: The cursor that ran the statement.
+            statement: The SQL text.
+            *_args: The rest of the event.
+        """
+        if statement.startswith("SELECT") and "FROM agent_messages" in statement:
+            seen.append((statement, cursor.rowcount))
+
+    event.listen(engine, "after_cursor_execute", record)
+    try:
+        yield seen
+    finally:
+        event.remove(engine, "after_cursor_execute", record)
+
+
+@pytest.mark.parametrize("cut", [False, True])
+def test_a_stored_reply_is_not_read_back(database: Engine, cut: bool) -> None:
+    """Each part gets the id of its own row, and no read loads the calls that the save just wrote.
+
+    Args:
+        database: The engine.
+        cut: Whether the user deleted the message that closed the first part.
+    """
+    store = _StubStore(database)
+    asked = agent_mod._persist_user_turn(store, _CHAT, "go", author=_ALICE)
+    steer = agent_mod._persist_user_turn(store, _CHAT, "also", steer=True, author=_ALICE)
+    first = agent_mod._ReplyPart(
+        steer_id=steer + 1000 if cut else steer,
+        content="p0",
+        metadata={},
+        calls=1,
+        thoughts=0,
+        tool_calls=[{"id": "1", "tool": "read", "status": "done"}],
+    )
+    calls = [{"id": "2", "tool": "read", "status": "done"}]
+    with _message_selects(database) as seen:
+        last = agent_mod._persist_assistant_turn(store, _CHAT, "p1", calls, "m", user_message_id=asked, earlier=[first])
+    # The one read is of the user's messages under the lock.
+    assert len(seen) == 1
+    with Session(database) as session:
+        replies = select(AgentMessageModel).where(AgentMessageModel.role == "assistant")
+        rows = {row.content: row.id for row in session.scalars(replies)}
+    assert rows == ({"p0": first.message_id} if cut else {"p0": first.message_id, "p1": last})
+    assert (last is None) == cut
+
+
+def test_a_reply_whose_commit_fails_gives_no_ids(database: Engine) -> None:
+    """The caller saves late data on the ids, so they must not name rows that do not exist.
+
+    Args:
+        database: The engine.
+    """
+    store = _StubStore(database)
+    asked = agent_mod._persist_user_turn(store, _CHAT, "go", author=_ALICE)
+    steer = agent_mod._persist_user_turn(store, _CHAT, "also", steer=True, author=_ALICE)
+    first = agent_mod._ReplyPart(steer_id=steer, content="p0", metadata={}, calls=0, thoughts=0)
+
+    def fail(_session: Session) -> None:
+        """Fail the commit.
+
+        Args:
+            _session: The session that commits.
+        """
+        raise RuntimeError("lost")
+
+    event.listen(Session, "before_commit", fail)
+    try:
+        with pytest.raises(RuntimeError, match="lost"):
+            agent_mod._persist_assistant_turn(store, _CHAT, "p1", [], "m", user_message_id=asked, earlier=[first])
+    finally:
+        event.remove(Session, "before_commit", fail)
+    assert first.message_id is None
+    with Session(database) as session:
+        assert not session.scalars(select(AgentMessageModel).where(AgentMessageModel.role == "assistant")).all()
+
+
+def _ask_call(status: str, options: int = 2) -> dict[str, Any]:
+    """Build a stored question call.
+
+    Args:
+        status: The call's state.
+        options: How many answers it offers.
+
+    Returns:
+        The call.
+    """
+    question = {"question": "Which?", "options": [{"label": f"o{number}"} for number in range(options)]}
+    return {"id": "q", "tool": "ask_user", "status": status, "payload": {"result": {"questions": [question]}}}
+
+
+_READ_CALL = {"id": "r", "tool": "read", "status": "done", "payload": {"result": "ask_user"}}
+
+
+@pytest.mark.parametrize(
+    ("rows", "asks", "loads"),
+    [
+        ([("assistant", "a", [_READ_CALL, _ask_call("done")])], True, True),
+        ([("assistant", "a", [_ask_call("done"), _READ_CALL])], True, True),
+        # A wake turn's hidden row does not count.
+        ([("assistant", "a", [_ask_call("done")]), ("user", agent_mod._WAKE_MARK, None)], True, True),
+        ([("assistant", "a", [_ask_call("error")])], False, True),
+        ([("assistant", "a", [_ask_call("done", options=1)])], False, True),
+        ([("assistant", "a", [_READ_CALL])], False, False),
+        ([("assistant", "a", None)], False, False),
+        # Only the newest message counts.
+        ([("assistant", "a", [_ask_call("done")]), ("user", "answer", None)], False, False),
+        ([("assistant", "a", [_ask_call("done")]), ("assistant", "b", [_READ_CALL])], False, False),
+    ],
+)
+def test_a_reply_without_a_question_does_not_load_its_calls(
+    database: Engine, rows: list[tuple[str, str, list[dict[str, Any]] | None]], asks: bool, loads: bool
+) -> None:
+    """The answer is the same on both databases. PostgreSQL returns the calls only when one is a question.
+
+    Args:
+        database: The engine.
+        rows: The role, the text and the calls of each message.
+        asks: Whether the chat waits on a question.
+        loads: Whether PostgreSQL returns the newest message.
+    """
+    with Session(database) as session:
+        for role, content, calls in rows:
+            session.add(AgentMessageModel(conversation_id=_CHAT, role=role, content=content, tool_calls=calls))
+            session.commit()
+    with _message_selects(database) as seen, Session(database) as session:
+        assert agent_mod._newest_message_asks(session, _CHAT) is asks
+    [(_, returned)] = seen
+    if database.dialect.name == "postgresql":
+        assert returned == int(loads)
+
+
 def test_a_subagents_later_call_stays_with_it_and_narration_counts_the_calls_of_its_own_part(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -444,6 +444,81 @@ def test_a_page_takes_and_renews_the_lease_and_another_page_cannot_write() -> No
     assert saved.json()["changed"] is True
 
 
+def _reads_of_the_draft(engine: Engine, call: Callable[[], object]) -> int:
+    """Count the statements of ``call`` that read the stored draft text.
+
+    Args:
+        engine: The test engine.
+        call: The call to watch.
+
+    Returns:
+        The number of SELECT statements that name the ``draft_values`` or ``chat`` column.
+    """
+    statements: list[str] = []
+
+    def record(*args: Any) -> None:
+        """Keep the text of a statement.
+
+        Args:
+            *args: The event's arguments; the third is the statement.
+        """
+        statements.append(args[2])
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        call()
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert any("setup_drafts" in statement for statement in statements)
+    columns = ("setup_drafts.draft_values", "setup_drafts.chat")
+    return sum(any(column in statement for column in columns) for statement in statements)
+
+
+def test_a_lease_call_reads_no_draft_and_a_save_reads_it_once() -> None:
+    """A renewal, a refused page and an agent hold need the lease only; a save needs the old size only."""
+    client, engine, _ = _harness()
+    _put(client, _draft())
+    _lock(client, "page-a")
+
+    assert _reads_of_the_draft(engine, lambda: _lock(client, "page-a")) == 0
+    assert _reads_of_the_draft(engine, lambda: _lock(client, "page-b")) == 0
+    assert _reads_of_the_draft(engine, lambda: hold_agent_setup_lock(engine, _CHAT, 60)) == 0
+    release_agent_setup_lock(engine, _CHAT)
+    assert _reads_of_the_draft(engine, lambda: _put(client, _draft(values={"k": "2"}), base=1)) == 1
+    assert _reads_of_the_draft(engine, lambda: _put(client, _draft(values={"k": "3"}), base=1)) == 1
+    assert _stored(client) == _draft(values={"k": "2"})
+
+
+def test_each_answer_shows_the_whole_slot_as_a_read_shows_it() -> None:
+    """A first save, a later save, a stale save and a delete answer with the same slot as a read."""
+    client, _, _ = _harness()
+
+    def save(text: str, base: int, seq: int) -> dict[str, Any]:
+        """Save from ``base`` as page-a.
+
+        Args:
+            text: The setup text.
+            base: The revision the page read.
+            seq: The page's count.
+
+        Returns:
+            The slot JSON.
+        """
+        params: dict[str, str | int] = {"base_revision": base, "writer": "page-a", "seq": seq}
+        return client.put(_PATH, json=_draft(values={"k": text}), params=params).json()
+
+    calls: list[tuple[Callable[[], dict[str, Any]], bool]] = [
+        (lambda: save("one", 0, 1), True),
+        (lambda: save("two", 1, 2), True),
+        (lambda: save("stale", 1, 3), False),
+        (lambda: _delete(client, 2), True),
+    ]
+    for call, changed in calls:
+        answer = call()
+        assert answer["changed"] is changed
+        assert {**answer, "changed": False} == client.get(_PATH).json()
+
+
 def test_take_over_moves_the_lease_and_an_ended_lease_is_free() -> None:
     """Take over moves a live lease to the new page; after a lease ends any page can write."""
     client, engine, _ = _harness()

@@ -264,6 +264,22 @@ class _BaseFakeJobStore:
             raise KeyError(optimization_id)
         return dict(self._jobs[optimization_id])
 
+    def get_job_status_fields(self, optimization_id: str, *, with_counts: bool = False) -> dict:
+        """Return the row that the live status stream polls.
+
+        Args:
+            optimization_id: Identifier of the job to fetch.
+            with_counts: Also set ``log_count`` and ``progress_count``.
+
+        Returns:
+            A shallow copy of the job row, which has more keys than the real projection.
+        """
+        row = self.get_job(optimization_id)
+        if with_counts:
+            row["log_count"] = self.get_log_count(optimization_id)
+            row["progress_count"] = self.get_progress_count(optimization_id)
+        return row
+
     def payload_targets(self, optimization_ids: list[str]) -> dict[str, dict | None]:
         """Return only the ``target`` and ``judge`` members of each stored payload.
 

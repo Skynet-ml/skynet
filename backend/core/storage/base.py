@@ -18,7 +18,7 @@ class JobRecord(TypedDict, total=False):
     Matches the shape produced by the PostgreSQL backend's ``_job_to_dict``.
     ``progress_count`` and ``log_count`` are only populated by ``list_jobs``.
     ``repo`` (the run's ``target.repo`` provider, repository and path) is only
-    set on list rows, which omit ``payload``.
+    set on list rows, which omit ``payload``, unless the caller skips it.
     """
 
     optimization_id: str
@@ -339,6 +339,9 @@ class JobStore(Protocol):
         optimization_type: str | None = None,
         limit: int = 50,
         offset: int = 0,
+        with_counts: bool = True,
+        with_result: bool = True,
+        with_repo: bool = True,
     ) -> list[JobRecord]:
         """List jobs with optional filtering and pagination, newest first.
 
@@ -348,6 +351,9 @@ class JobStore(Protocol):
             optimization_type: Restrict to a particular run type when set.
             limit: Maximum number of rows to return.
             offset: Number of rows to skip from the start.
+            with_counts: When ``False``, the rows may come without their counts.
+            with_result: When ``False``, the rows may come without ``result``.
+            with_repo: When ``False``, the rows may come without ``repo``.
 
         Returns:
             Matching ``JobRecord`` rows in newest-first order. Implementations

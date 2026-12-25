@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import io
 import json
+import random
 import tarfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -101,6 +102,31 @@ def test_a_tree_turns_into_an_archive_and_back_to_the_same_id(trees: TreeStore) 
         "empty": ("dir", ""),
     }
     assert tar_to_tree(trees, RUN, data) == root
+
+
+def test_the_gzip_level_changes_no_content_and_an_archive_of_another_level_unpacks(
+    trees: TreeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tar bytes are the same at the old level 9, and the archives of both levels give the same tree id."""
+    text = b"".join(b"line %d of a text that packs well\n" % n for n in range(5000))
+    root = trees.put_tree(
+        RUN,
+        [
+            TreeEntry("empty", "file", trees.put_blob(RUN, b"")),
+            TreeEntry("link", "symlink", trees.put_blob(RUN, b"text.txt")),
+            TreeEntry("raw.bin", "file", trees.put_blob(RUN, random.Random(1).randbytes(200_000))),
+            TreeEntry("run.sh", "exec", trees.put_blob(RUN, b"#!/bin/sh\n")),
+            TreeEntry("text.txt", "file", trees.put_blob(RUN, text)),
+        ],
+    )
+
+    now = tree_to_tar(trees, RUN, root)
+    monkeypatch.setattr(tree_helpers, "ARCHIVE_GZIP_LEVEL", 9)
+    before = tree_to_tar(trees, RUN, root)
+
+    assert len(before) < len(now) < len(before) * 1.1
+    assert gzip.decompress(now) == gzip.decompress(before)
+    assert tar_to_tree(trees, RUN, now) == tar_to_tree(trees, RUN, before) == root
 
 
 def test_an_archive_from_tar_with_a_dot_root_gives_the_same_tree(trees: TreeStore, tmp_path: Path) -> None:

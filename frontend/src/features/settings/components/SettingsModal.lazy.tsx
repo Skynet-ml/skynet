@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import dynamic from "next/dynamic";
+import { useSession } from "next-auth/react";
 import { useSettingsModal } from "../hooks/use-settings-modal";
 
 // The settings modal (1300+ lines, Recharts via UsageTab, @lobehub/icons via
@@ -22,18 +23,20 @@ const WARM_IDLE_TIMEOUT_MS = 3000;
 const WARM_FALLBACK_MS = 1500;
 
 /**
- * Mount the lazy settings modal once it is needed, or once the page has gone
- * idle after loading — whichever comes first.
+ * Mount the lazy settings modal once it is needed, or once the page of a
+ * signed-in user has gone idle after loading — whichever comes first.
  *
  * Merely rendering the `dynamic()` component starts its chunk fetch, and that
  * group (settings, billing, the wallet charts, the provider icon set) is the
  * heaviest thing on a page load after the app itself. Holding it back until
  * idle keeps it off the same connection budget as the dashboard's first data
  * fetches; an explicit open still mounts it immediately, and once mounted it
- * stays mounted so close animations behave as before.
+ * stays mounted so close animations behave as before. A signed-out visitor has
+ * no button that opens it, so the group waits there until the sign-in.
  */
 export function SettingsModal() {
   const { open } = useSettingsModal();
+  const signedIn = useSession().status === "authenticated";
   const [warm, setWarm] = React.useState(false);
 
   React.useEffect(() => {
@@ -42,6 +45,7 @@ export function SettingsModal() {
       setWarm(true);
       return;
     }
+    if (!signedIn) return;
     let idleId: number | undefined;
     let timer: number | undefined;
     const schedule = () => {
@@ -58,7 +62,7 @@ export function SettingsModal() {
       if (idleId !== undefined) window.cancelIdleCallback(idleId);
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [open, warm]);
+  }, [open, warm, signedIn]);
 
   return warm ? <LazySettingsModal /> : null;
 }

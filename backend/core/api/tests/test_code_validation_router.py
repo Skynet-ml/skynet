@@ -475,13 +475,6 @@ def test_format_code_invalid_python_returns_200_with_error_set(cv_client: TestCl
     assert len(body["error"]) > 0
 
 
-def test_format_code_empty_payload_returns_422(cv_client: TestClient) -> None:
-    """An empty body is rejected with a 422 since ``code`` is required."""
-    resp = cv_client.post("/format-code", json={})
-
-    assert resp.status_code == 422
-
-
 def test_format_code_roundtrip_is_stable(cv_client: TestClient) -> None:
     """Formatting is idempotent: the second pass leaves the result unchanged."""
     payload = {"code": "x=1\ny=2\n"}

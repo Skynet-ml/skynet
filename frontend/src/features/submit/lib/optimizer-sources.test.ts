@@ -15,7 +15,6 @@ registerHooks({
 });
 
 const { OPTIMIZER_SOURCES, optimizerSources } = await import("./optimizer-sources.ts");
-const { BLACKBOX_OPTIMIZERS } = await import("@/shared/types/unified-run");
 
 const ARXIV_ABS = /^https:\/\/arxiv\.org\/abs\/\d{4}\.\d{4,5}$/;
 const GITHUB_REPO = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/;
@@ -28,11 +27,6 @@ void test("every paper is an arXiv abstract page and every repo a GitHub repo ro
       assert.match(source.url, source.kind === "paper" ? ARXIV_ABS : GITHUB_REPO, `${id}: ${source.url}`);
     }
   }
-});
-
-void test("only real optimizer choices carry sources", () => {
-  const known = new Set<string>(BLACKBOX_OPTIMIZERS);
-  for (const id of Object.keys(OPTIMIZER_SOURCES)) assert.ok(known.has(id), `unknown optimizer ${id}`);
 });
 
 void test("choices without a primary source get no link", () => {

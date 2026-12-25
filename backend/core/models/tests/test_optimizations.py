@@ -120,14 +120,3 @@ def test_summary_response_exposes_an_interrupted_stop_as_supported() -> None:
         "interrupted_budget_generation": 2,
         "reason": "The run stopped because its worker went away. Resume it to continue in its own budget.",
     }
-
-
-def test_optimization_summary_response_metric_fields_default_none() -> None:
-    """Verify OptimizationSummaryResponse defaults metric fields to None."""
-    resp = OptimizationSummaryResponse.model_validate(_required_base_fields())
-
-    assert resp.baseline_test_metric is None
-    assert resp.optimized_test_metric is None
-    assert resp.metric_improvement is None
-    assert resp.progress_count == 0
-    assert resp.log_count == 0

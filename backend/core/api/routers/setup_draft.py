@@ -42,7 +42,7 @@ from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from ...storage.models import AgentConversationModel, SetupDraftModel
 from ...storage.usage import json_byte_size
@@ -415,12 +415,20 @@ def _take_lease(
         take_over: Whether to move another page's live lease.
 
     Returns:
-        The row, not yet committed, and whether the client holds the lease now.
+        The row, not yet committed and with only its key and lease columns
+        loaded, and whether the client holds the lease now.
     """
     _insert_empty_row(session, username, conversation_id)
     # populate_existing: the session may hold an older copy of the row, and the
-    # holder check must read the row as the lock found it.
-    row = session.get(SetupDraftModel, (username, conversation_id), with_for_update=True, populate_existing=True)
+    # holder check must read the row as the lock found it. A page renews every few
+    # seconds and a draft can hold megabytes, so this reads only the lease.
+    row = session.get(
+        SetupDraftModel,
+        (username, conversation_id),
+        options=[load_only(SetupDraftModel.lock_client_id, SetupDraftModel.lock_expires_at)],
+        with_for_update=True,
+        populate_existing=True,
+    )
     assert row is not None
     now = datetime.now(UTC)
     holder = _holder(row, now)
@@ -750,7 +758,9 @@ def _commit(
     Returns:
         The response after the commit.
     """
-    with Session(engine) as session:
+    # The response shows the row as this call left it under the lock. A read after
+    # the commit would load the whole draft again and could show a later write.
+    with Session(engine, expire_on_commit=False) as session:
         row, changed = write(session)
         try:
             session.commit()
@@ -760,8 +770,6 @@ def _commit(
             session.rollback()
             row, changed = write(session)
             session.commit()
-        if row is not None:
-            session.refresh(row)
         return render(row, changed)
 
 

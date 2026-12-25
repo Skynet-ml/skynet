@@ -15,12 +15,15 @@ import signal
 import sys
 import time
 from collections.abc import Iterator
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from fastapi import FastAPI
 from fastapi._compat import v2 as fastapi_models
 from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
+from fastmcp import FastMCP
 
 import fast_test_setup
 
@@ -35,7 +38,8 @@ from ...service_gateway.agents.local_command_runner import LocalCommandRunner, a
 from ...service_gateway.agents.steering import get_steer_store
 from ...service_gateway.agents.subagents import get_subagent_stops
 from ..app import _SCALAR_PUBLIC_PATHS, create_app
-from ..mcp_mount import AGENT_TAG
+from ..mcp_mount import AGENT_TAG, mount_mcp_on_app
+from ..remote_mcp_routes import build_route_server
 
 
 def _set_worker_state(w: MagicMock, *, threads_alive: bool = True, stale_seconds: float | None = 0.0) -> None:
@@ -143,7 +147,10 @@ def test_create_app_accepts_each_model_with_the_model_search_of_fastapi(
         patch("core.api.app.get_job_store", return_value=mock_job_store),
         patch("core.api.app.get_worker", return_value=mock_worker),
     ):
-        create_app(registry=ServiceRegistry())
+        application = create_app(registry=ServiceRegistry())
+    # The full document holds each model, and the start does not have to build it.
+    application.openapi_schema = None
+    application.openapi()
     search.assert_called()
 
 
@@ -673,6 +680,60 @@ def test_the_agent_tools_do_not_include_the_call_approval_route(shared_client):
     [operation] = client.app.openapi()["paths"][path].values()
 
     assert AGENT_TAG not in operation["tags"]
+
+
+async def _mcp_tools(app: FastAPI) -> list[list[dict[str, Any]]]:
+    """List the tools that both MCP servers offer for ``app``, in their order.
+
+    Args:
+        app: The app to project.
+
+    Returns:
+        The tools of the in-app server and of the remote platform server, as a client gets them.
+    """
+    servers: list[FastMCP] = []
+    real = FastMCP.from_openapi
+
+    def record(**kwargs: Any) -> FastMCP:
+        """Keep the server that a caller builds."""
+        servers.append(real(**kwargs))
+        return servers[-1]
+
+    with patch.object(FastMCP, "from_openapi", record):
+        mount_mcp_on_app(app)
+        build_route_server(app)
+    return [[tool.to_mcp_tool().model_dump() for tool in await server.list_tools()] for server in servers]
+
+
+async def test_mcp_tools_match_the_full_openapi_document(app_client) -> None:
+    """The small MCP document gives the same tools, in the same order, as the document of all routes."""
+    app = app_client[0].app
+    # A stored document here means that the start built the full one, or that /openapi.json would serve the small one.
+    assert app.openapi_schema is None
+    small = await _mcp_tools(app)
+    assert app.openapi_schema is None
+
+    def full_document(full_app: FastAPI) -> dict[str, Any]:
+        """Return the document of all routes."""
+        return full_app.openapi()
+
+    with (
+        patch("core.api.mcp_mount.agent_openapi", full_document),
+        patch("core.api.remote_mcp_routes.agent_openapi", full_document),
+    ):
+        full = await _mcp_tools(app)
+
+    tagged = [
+        operation["operationId"]
+        for path in app.openapi()["paths"].values()
+        for operation in path.values()
+        if AGENT_TAG in operation["tags"]
+    ]
+    assert len(small) == 2
+    assert len(small[0]) == len(tagged) > len(small[1]) > 0
+    for small_tools, full_tools in zip(small, full, strict=True):
+        assert [tool["name"] for tool in small_tools] == [tool["name"] for tool in full_tools]
+        assert small_tools == full_tools
 
 
 def test_large_answer_is_gzipped_at_level_6(app_client):

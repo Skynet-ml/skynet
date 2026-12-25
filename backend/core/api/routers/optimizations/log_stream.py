@@ -38,7 +38,9 @@ async def stream_job_logs(job_store, optimization_id: str, after_id: int | None)
         batch, then ``{"event": "done", ...}``, or ``error`` if the run vanishes.
     """
     loop = asyncio.get_running_loop()
-    cursor = after_id or 0
+    # -1, not 0: a stream from the start must read in id order too. In timestamp order, the first batch can
+    # hold ids far past rows that it leaves out, and the lookback misses those.
+    cursor = after_id or -1
     sent: set[int] = set()
     sent_order: deque[int] = deque()
     while True:

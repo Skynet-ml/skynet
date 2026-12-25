@@ -575,7 +575,9 @@ def test_a_noisy_script_keeps_only_the_end_of_its_output(tmp_path: Path, code: i
 
 def test_a_running_setup_shows_its_output_so_far(tmp_path: Path) -> None:
     """The user can read the output while the script still runs."""
-    rig = Rig(tmp_path, script="echo first; while [ ! -e go ]; do sleep 0.05; done; echo second")
+    # The limit ends the script of a failed test, because the end of its box's shell does not reach it.
+    wait = "for _ in {1..1200}; do [ -e go ] && break; sleep 0.05; done"
+    rig = Rig(tmp_path, script=f"echo first; {wait}; echo second")
     seen: list[str] = []
 
     def clock() -> float:

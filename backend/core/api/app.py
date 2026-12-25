@@ -1160,10 +1160,11 @@ def create_app(
         openapi_tags=_OPENAPI_TAGS,
         servers=[{"url": "/", "description": "This server"}],
         # Disable FastAPI's built-in Swagger UI and ReDoc — Scalar at
-        # /scalar replaces both. /openapi.json stays enabled so Scalar
-        # and any other consumers can still fetch the spec.
+        # /scalar replaces both. The app serves /openapi.json itself (below),
+        # because FastAPI's route builds the document on the event loop.
         docs_url=None,
         redoc_url=None,
+        openapi_url=None,
         description=(
             f"HTTP API for **{APP_NAME}**. Submit optimization runs for "
             "the code in a repository, poll "
@@ -1184,6 +1185,34 @@ def create_app(
         name="scalar-static",
     )
 
+    openapi_lock = asyncio.Lock()
+
+    async def full_openapi() -> dict[str, Any]:
+        """Return the OpenAPI document of all routes, built on the first call.
+
+        The build takes more than a second of CPU, so it runs in a thread and
+        the event loop keeps serving. The lock lets concurrent first requests
+        share one build.
+
+        Returns:
+            The document that ``app.openapi()`` stores. Do not change it.
+        """
+        # A stored document needs no thread, so a full thread pool cannot delay it.
+        if app.openapi_schema:
+            return app.openapi_schema
+        async with openapi_lock:
+            return await asyncio.to_thread(app.openapi)
+
+    # HEAD as well, as FastAPI's own route has it.
+    @app.api_route("/openapi.json", methods=["GET", "HEAD"], include_in_schema=False)
+    async def openapi_document() -> JSONResponse:
+        """Serve the OpenAPI document of all routes.
+
+        Returns:
+            A :class:`JSONResponse` with the full document.
+        """
+        return JSONResponse(await full_openapi())
+
     @app.get("/openapi.public.json", include_in_schema=False)
     async def public_openapi() -> JSONResponse:
         """Filtered copy of /openapi.json restricted to the public dev surface.
@@ -1191,7 +1220,7 @@ def create_app(
         Returns:
             A :class:`JSONResponse` containing the trimmed OpenAPI document.
         """
-        base = app.openapi()
+        base = await full_openapi()
         spec = deepcopy(base)
         paths = spec.get("paths", {})
         for path in list(paths.keys()):
@@ -1715,8 +1744,8 @@ def create_app(
         tags=["Optimizations"],
     )
 
-    # Mount FastMCP AFTER routers so from_fastapi() sees the full route
-    # table. Only endpoints tagged "agent" are projected into tools; every
+    # Mount FastMCP AFTER routers so agent_openapi() sees every agent route.
+    # Only endpoints tagged "agent" are projected into tools; every
     # other REST route is unaffected. The sub-app handles Streamable HTTP
     # at POST /mcp. Tolerated import error so the backend still boots in
     # environments where the dep hasn't been reinstalled yet.

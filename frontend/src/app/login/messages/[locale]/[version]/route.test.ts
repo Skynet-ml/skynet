@@ -35,6 +35,8 @@ if (!process.env.JITI_ALIAS) {
   const { messagesRetryScript, messagesScript } = await import(
     "@/shared/lib/messages-script.server"
   );
+  const { default: robots } = await import("@/app/robots");
+  const { LOCALE_REGISTRY } = await import("@/shared/lib/locale");
   const { buildActiveCatalog } = await import("@/shared/lib/messages.server");
   const { proxyRoute } = await import("@/shared/lib/proxy-route");
   const { browserCatalog } = await import("@/shared/lib/runtime-messages");
@@ -47,7 +49,7 @@ if (!process.env.JITI_ALIAS) {
   }
 
   void describe("GET /login/messages", () => {
-    for (const locale of ["en", "he"] as const) {
+    for (const locale of Object.keys(LOCALE_REGISTRY) as Array<keyof typeof LOCALE_REGISTRY>) {
       void it(`sets the whole ${locale} page catalog and stays in the cache`, async () => {
         const { version } = messagesScript(locale);
         const response = await get(locale, version);
@@ -74,6 +76,16 @@ if (!process.env.JITI_ALIAS) {
 
     void it("is open to a signed-out page", () => {
       assert.equal(proxyRoute("app.example", messagesScript("en").src, {}), "pass");
+    });
+
+    void it("is open to a crawler, although /login is not", () => {
+      const rules = robots().rules as { allow: string[]; disallow: string[] };
+      const { src } = messagesScript("en");
+      const longest = (paths: string[]) =>
+        Math.max(0, ...paths.filter((p) => src.startsWith(p)).map((p) => p.length));
+      // A crawler obeys the longest rule that matches the path.
+      assert.ok(longest(rules.allow) > longest(rules.disallow));
+      assert.ok(longest(rules.disallow) > 0);
     });
   });
 
