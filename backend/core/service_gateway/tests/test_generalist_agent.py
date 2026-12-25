@@ -6328,7 +6328,12 @@ async def test_turn_meters_the_summary_model_once_per_long_stretch(monkeypatch: 
     events = [
         ev
         async for ev in generalist_module.run_generalist_agent(
-            wizard_state=WizardState(), chat_history=[], user_message="go", locale="en", usage_sink=sink
+            wizard_state=WizardState(),
+            chat_history=[],
+            user_message="go",
+            locale="en",
+            usage_sink=sink,
+            command_variables=True,
         )
     ]
 

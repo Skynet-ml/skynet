@@ -2008,7 +2008,9 @@ def test_a_turn_that_holds_a_quoted_text_runs_no_command_with_a_variable(
     runner: Any = SimpleNamespace(exec_command=exec_command)
     monkeypatch.setattr(agent_mod, "charge_chat_sandbox", lambda _runner: 0)
     monkeypatch.setattr(
-        agent_mod, "chat_command_tools", lambda *_args: (runner, command_tools(runner)) if files else (None, [])
+        agent_mod,
+        "chat_command_tools",
+        lambda *_args: (runner, command_tools(runner, variables=True)) if files else (None, []),
     )
     chat = [
         {"role": "user", "content": _FOLLOW_UP if place == "history" else "Look"},

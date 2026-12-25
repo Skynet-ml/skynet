@@ -2008,6 +2008,7 @@ async def test_run_generalist_agent_passes_the_cli_settings_to_the_driver(monkey
         user_message="hi",
         model_config=ModelConfig(name="fake/m1"),
         cli_settings=settings,
+        command_variables=True,
     ):
         pass
     assert driven == [settings]

@@ -75,7 +75,7 @@ def _start_long(chat: RepoChat) -> int:
         Its session id.
     """
     chat.boxes[-1].hangs = "download-all"
-    text = str(chat.runner.exec_command("download-all", yield_time_ms=250))
+    text = str(chat.runner.exec_command("download-all", yield_time_ms=250, variables=True))
     found = re.search(r"session[^0-9]*(\d+)", text)
     assert found, text
     return int(found[1])
@@ -426,7 +426,7 @@ def _next_message(chat: RepoChat) -> None:
     """
     chat.runner.start_turn()
     # Not `chat.run`, which waits for the thread that calls this.
-    assert "first" in str(chat.runner.exec_command("cat repo/kept.txt"))
+    assert "first" in str(chat.runner.exec_command("cat repo/kept.txt", variables=True))
 
 
 @pytest.mark.parametrize("why", ["idle", "unmeasured", "stricter", "unpaid"])

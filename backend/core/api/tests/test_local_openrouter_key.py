@@ -700,7 +700,11 @@ def test_generalist_byok_turn_skips_the_managed_gateway_base_url(
     async def first_event() -> dict[str, Any]:
         """Return the turn's first event."""
         stream = generalist.run_generalist_agent(
-            wizard_state=generalist.WizardState(), chat_history=[], user_message="hi", model_config=config_
+            wizard_state=generalist.WizardState(),
+            chat_history=[],
+            user_message="hi",
+            model_config=config_,
+            command_variables=True,
         )
         return await stream.__anext__()
 

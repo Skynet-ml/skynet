@@ -7563,8 +7563,9 @@ async def _drive_generalist_agent(
             rewinds = cli_settings is not None and cli_settings.rewind
             await end_replaced_cli(state_file, cli_model, cwd, rewinds)
         # Reading the notices takes them, so a turn that cannot show them leaves them for the next chat turn.
+        # A follow-up turn leaves them too: they are for the owner's next turn.
         notices = scheduled_run_note(schedule)
-        if not bare:
+        if not bare and follow_up is None:
             notices += await asyncio.to_thread(job_notices_block, feedback_target)
             notices += command_notices_block(feedback_target.conversation_id if feedback_target else None)
         browser_note = (
@@ -7959,7 +7960,7 @@ async def run_generalist_agent(
     todos: dict[str, Any] | None = None,
     todo_counts: dict[str, Any] | None = None,
     follow_up: FollowedPull | None = None,
-    command_variables: bool = True,
+    command_variables: bool,
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
 
