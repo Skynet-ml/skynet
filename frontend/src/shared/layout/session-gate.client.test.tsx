@@ -14,6 +14,7 @@ const opened: string[] = [];
 const location = {
   pathname: "/optimizations/7",
   search: "?tab=log",
+  hash: "#step-3",
   replace: (url: string) => void opened.push(url),
 };
 Object.assign(dom.window, { __APP_MESSAGES__: buildActiveCatalog("en") });
@@ -59,6 +60,6 @@ void test("a failed session check keeps the visitor here and restores the sessio
 
 void test("a visitor with no session goes to the login page, and comes back to the same page", async () => {
   const { events } = await gate([() => Response.json({})], () => opened.length > 0);
-  assert.deepEqual(opened, ["/login?callbackUrl=%2Foptimizations%2F7%3Ftab%3Dlog"]);
+  assert.deepEqual(opened, ["/login?callbackUrl=%2Foptimizations%2F7%3Ftab%3Dlog%23step-3"]);
   assert.deepEqual(events, []);
 });
