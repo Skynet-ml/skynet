@@ -679,7 +679,6 @@ void it("shows the setup stage in place of a shared UI until the receiver confir
       content: "<p>ui</p>",
       latest_version: 1,
     });
-  answers["GET /artifacts/a1/versions"] = () => Response.json([]);
   answers["GET /artifacts/a1/setup"] = () =>
     Response.json({ artifact_id: "a1", state, network_enabled: false, report });
   answers["POST /artifacts/a1/setup/confirm"] = () => {
