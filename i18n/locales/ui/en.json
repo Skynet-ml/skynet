@@ -5623,7 +5623,7 @@
   "agent.workspace.remove_repo": "Remove from this chat",
   "agent.tool.push_pull_request_fix.title": "Push a fix to the pull request",
   "agent.follow_up.switch": "Follow up on pull request #{number}",
-  "agent.follow_up.explanation": "When this is on, Skynet reacts to failed checks and to comments from people with write access. Without asking, it runs commands and pushes this chat's changes to the branch",
+  "agent.follow_up.explanation": "When this is on, Skynet reacts to failed checks and to comments from people with write access. It never pushes changes to CI files, and it stops when this chat has changes that are not in the pull request. It does not react to comments when this chat has or had saved variables. Without asking, it runs commands and pushes its fixes to the branch",
   "agent.follow_up.failed": "The setting did not change. Try again.",
   "agent.follow_up.stopped.closed": "Follow-up stopped: the pull request is closed.",
   "agent.follow_up.stopped.moved": "Follow-up stopped: somebody else changed the branch, or it is gone.",
@@ -5642,5 +5642,9 @@
   "optimization.traffic_stop.no_result": "No candidate finished evaluation before the stop. Your inputs and logs are preserved.",
   "optimization.traffic_stop.final_not_run": "Final testing was not completed before the stop.",
   "agent.workspace.environment.network_restart_hint": "If you remove access, open sandboxes restart and the programs that run in them stop.",
-  "agent.start_steps.traffic_unknown": "The sandbox stopped: Skynet could not measure its network traffic. Send a message to continue from the saved files."
+  "agent.start_steps.traffic_unknown": "The sandbox stopped: Skynet could not measure its network traffic. Send a message to continue from the saved files.",
+  "agent.line_comments.changed": "Line changed",
+  "agent.follow_up.stopped.ci_files": "Follow-up stopped: it does not change CI files. Look at the changes and do this part yourself in this chat.",
+  "agent.follow_up.stopped.unpublished": "Follow-up stopped: this chat has changes that are not in the pull request.",
+  "agent.follow_up.stopped.comments": "Skynet does not react to comments in this chat, because it has or had saved variables. Read them on GitHub."
 }

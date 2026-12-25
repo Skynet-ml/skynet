@@ -5625,7 +5625,7 @@
   "agent.workspace.remove_repo": "由呢個對話移除",
   "agent.tool.push_pull_request_fix.title": "將修正推送到拉取請求",
   "agent.follow_up.switch": "跟進拉取請求 #{number}",
-  "agent.follow_up.explanation": "開咗之後，Skynet 會處理失敗嘅檢查，同埋有寫入權限嘅人嘅留言。佢會唔問你就執行指令，同埋將呢個對話嘅改動推送到呢個分支：",
+  "agent.follow_up.explanation": "開咗之後，Skynet 會處理失敗嘅檢查，同埋有寫入權限嘅人嘅留言。佢永遠唔會推送 CI 檔案嘅改動，而當呢個對話有改動唔喺拉取請求入面，佢就會停。如果呢個對話有或者曾經有已儲存嘅變數，佢唔會處理留言。佢會唔問你就執行指令，同埋將佢嘅修正推送到呢個分支：",
   "agent.follow_up.failed": "設定冇改到。再試一次。",
   "agent.follow_up.stopped.closed": "跟進停咗：拉取請求已經關閉。",
   "agent.follow_up.stopped.moved": "跟進停咗：有其他人改咗個分支，或者個分支已經冇咗。",
@@ -5642,5 +5642,9 @@
   "optimization.traffic_stop.no_result": "停止之前冇候選版本完成評估。你嘅輸入同記錄已保留。",
   "optimization.traffic_stop.final_not_run": "停止之前未完成最終測試。",
   "agent.workspace.environment.network_restart_hint": "如果你移除存取權，已開啟嘅沙箱會重新啟動，入面執行緊嘅程式會停止。",
-  "agent.start_steps.traffic_unknown": "沙箱停咗：Skynet 量度唔到佢嘅網絡流量。傳送訊息就可以由已儲存嘅檔案繼續。"
+  "agent.start_steps.traffic_unknown": "沙箱停咗：Skynet 量度唔到佢嘅網絡流量。傳送訊息就可以由已儲存嘅檔案繼續。",
+  "agent.line_comments.changed": "呢行已更改",
+  "agent.follow_up.stopped.ci_files": "跟進停咗：跟進唔會改 CI 檔案。睇過啲改動，再喺呢個對話自己處理呢部分。",
+  "agent.follow_up.stopped.unpublished": "跟進停咗：呢個對話有改動唔喺拉取請求入面。",
+  "agent.follow_up.stopped.comments": "Skynet 唔會處理呢個對話嘅留言，因為對話有或者曾經有已儲存嘅變數。請喺 GitHub 睇留言。"
 }

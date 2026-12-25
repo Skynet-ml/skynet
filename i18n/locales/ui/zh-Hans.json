@@ -5625,7 +5625,7 @@
   "agent.workspace.remove_repo": "从此对话中移除",
   "agent.tool.push_pull_request_fix.title": "将修复推送到拉取请求",
   "agent.follow_up.switch": "跟进拉取请求 #{number}",
-  "agent.follow_up.explanation": "开启后，Skynet 会响应失败的检查以及拥有写入权限的人的评论。它会不经询问就运行命令，并将此对话的更改推送到以下分支：",
+  "agent.follow_up.explanation": "开启后，Skynet 会响应失败的检查以及拥有写入权限的人的评论。它绝不会推送对 CI 文件的更改；当此对话中有拉取请求里没有的更改时，它会停止。如果此对话有或曾有已保存的变量，它不会响应评论。它会不经询问就运行命令，并将其修复推送到以下分支：",
   "agent.follow_up.failed": "设置未更改。请重试。",
   "agent.follow_up.stopped.closed": "跟进已停止：拉取请求已关闭。",
   "agent.follow_up.stopped.moved": "跟进已停止：其他人更改了该分支，或该分支已不存在。",
@@ -5642,5 +5642,9 @@
   "optimization.traffic_stop.no_result": "停止前没有候选版本完成评估。输入和日志已保留。",
   "optimization.traffic_stop.final_not_run": "停止前未完成最终测试。",
   "agent.workspace.environment.network_restart_hint": "如果移除访问权限，已打开的沙箱会重新启动，其中运行的程序会停止。",
-  "agent.start_steps.traffic_unknown": "沙箱已停止：Skynet 无法测量它的网络流量。发送消息即可从已保存的文件继续。"
+  "agent.start_steps.traffic_unknown": "沙箱已停止：Skynet 无法测量它的网络流量。发送消息即可从已保存的文件继续。",
+  "agent.line_comments.changed": "该行已更改",
+  "agent.follow_up.stopped.ci_files": "跟进已停止：跟进不会更改 CI 文件。请查看更改，并在此聊天中自行完成这部分。",
+  "agent.follow_up.stopped.unpublished": "跟进已停止：此对话中有拉取请求里没有的更改。",
+  "agent.follow_up.stopped.comments": "Skynet 不会响应此对话中的评论，因为此对话有或曾有已保存的变量。请在 GitHub 上阅读评论。"
 }

@@ -20,7 +20,12 @@ import {
 } from "@/shared/lib/api";
 import { parseSourceKey } from "@/shared/lib/api-route";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { lineCommentId, type LineComment } from "@/shared/ui/agent/line-comments";
+import {
+  lineCommentId,
+  placeLineComment,
+  quoteLine,
+  type LineComment,
+} from "@/shared/ui/agent/line-comments";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 import { Spinner } from "@/shared/ui/spinner";
@@ -65,6 +70,27 @@ function numbered(hunk: ChatChangedFile["hunks"][number]): DiffLine[] {
   });
 }
 
+/** Where the agent finds a repository: it works in the chat's own one, and an added one has a folder. */
+const pathPrefix = (own: boolean, changes: ChatChanges | null) =>
+  own || !changes?.folder ? "" : `${changes.folder}/`;
+
+/** Put a draft comment on its line in a newer answer, or mark it when that line is not certain. */
+function placeDraft(
+  comment: LineComment,
+  prefix: string,
+  before: ChatChanges | null,
+  now: ChatChanges,
+): LineComment {
+  const hunks = (changes: ChatChanges | null) =>
+    changes?.files.find((file) => prefix + file.path === comment.path)?.hunks ?? [];
+  // The same diff means the same file, also when a line's text is there twice.
+  if (JSON.stringify(hunks(before)) === JSON.stringify(hunks(now))) return comment;
+  const lines = hunks(now)
+    .flatMap(numbered)
+    .flatMap(({ newNo, text }) => (newNo === undefined ? [] : [{ no: newNo, text }]));
+  return placeLineComment(comment, lines);
+}
+
 /** The comments on the lines of the diff, and what the user does with them. */
 interface Comments {
   list: readonly LineComment[];
@@ -91,7 +117,10 @@ function ChangedFileSection({
     () =>
       file.hunks.map((hunk) => {
         const lines = numbered(hunk);
-        return { lines, file: { path: prefix + file.path, before: "", after: hunk.lines.join("\n") } };
+        return {
+          lines,
+          file: { path: prefix + file.path, before: "", after: hunk.lines.join("\n") },
+        };
       }),
     [file, prefix],
   );
@@ -142,7 +171,10 @@ function ChangedFileSection({
                   file={part.file}
                   lines={part.lines}
                   comments={shown}
-                  onComment={comments.add}
+                  onComment={(comment) => {
+                    const line = part.lines.find(({ newNo }) => newNo === comment.line);
+                    comments.add({ ...comment, quote: line && quoteLine(line.text) });
+                  }}
                   onRemoveComment={(id) => {
                     const comment = byId(id);
                     if (comment) comments.remove(comment);
@@ -167,6 +199,9 @@ function ChangedFileSection({
 }
 
 type OpenChanges = (path?: string, comment?: string) => void;
+
+const cardKey = ({ repository, branch }: ExtraRepository, n: number) =>
+  [repository.toLowerCase(), branch, n === 0].join("\n");
 
 /**
  * The changes of all repositories of a web chat, one card for each.
@@ -197,6 +232,25 @@ export function WorkspaceChanges({
       return next;
     });
   }, []);
+  // The draft of each chat keeps its comments, but a repository that leaves this chat takes its own ones along.
+  const folders = React.useRef(new Map<string, string>());
+  const remember = React.useCallback((key: string, prefix: string) => {
+    folders.current.set(key, prefix);
+  }, []);
+  const keys = repositories.map(cardKey);
+  React.useEffect(() => {
+    const known = [...folders.current];
+    const left = known.filter(([key]) => !keys.includes(key));
+    if (!left.length) return;
+    const folderOf = ({ path }: LineComment) =>
+      known.find(([, prefix]) => prefix && path.startsWith(prefix))?.[1] ?? "";
+    for (const comment of wizard?.lineComments ?? []) {
+      // Only a comment of these cards has a quote.
+      if (comment.quote !== undefined && left.some(([, prefix]) => prefix === folderOf(comment)))
+        wizard?.removeLineComment(comment);
+    }
+    left.forEach(([key]) => folders.current.delete(key));
+  });
   const cardsRef = React.useRef(cards);
   React.useEffect(() => {
     cardsRef.current = cards;
@@ -236,15 +290,17 @@ export function WorkspaceChanges({
     [setViewChanges],
   );
 
-  return repositories.map(({ repository, branch }, n) => (
+  return repositories.map(({ repository }, n) => (
     <WorkspaceChangesCard
-      key={[repository.toLowerCase(), branch, n === 0].join("\n")}
+      key={keys[n]}
+      id={keys[n]!}
       chatId={chatId}
       repository={repository}
       own={n === 0}
       named={repositories.length > 1}
       busy={busy}
       register={register}
+      remember={remember}
     />
   ));
 }
@@ -260,6 +316,8 @@ export function WorkspaceChanges({
  *   named: Whether the card shows the repository's name.
  *   busy: The agent works now.
  *   register: Tells the caller how to open this card's diff, while it has one.
+ *   id: The card's key.
+ *   remember: Tells the caller the folder of this card's files.
  */
 function WorkspaceChangesCard({
   chatId,
@@ -268,6 +326,8 @@ function WorkspaceChangesCard({
   named,
   busy,
   register,
+  id: cardId,
+  remember,
 }: {
   chatId: string;
   repository: string;
@@ -275,6 +335,8 @@ function WorkspaceChangesCard({
   named: boolean;
   busy: boolean;
   register: (prefix: string, open: OpenChanges | null) => void;
+  id: string;
+  remember: (key: string, prefix: string) => void;
 }) {
   const wizard = useWizardStateOptional();
   const [summary, setSummary] = React.useState<ChatChanges | null>(null);
@@ -288,6 +350,16 @@ function WorkspaceChangesCard({
   );
   const [target, setTarget] = React.useState<{ path?: string; comment?: string } | null>(null);
   const reading = React.useRef<AbortController | null>(null);
+  // The drafts are on the lines of `placed`, until a turn makes the files uncertain.
+  const placed = React.useRef<ChatChanges | null>(null);
+  // Also at the start: a turn can change the files while the chat and its drafts are off screen.
+  const uncertain = React.useRef(true);
+  const working = React.useRef(busy);
+  // A ref, because it changes with the composer draft on screen, and that must not start a read.
+  const placeComments = React.useRef(wizard?.placeLineComments);
+  React.useEffect(() => {
+    placeComments.current = wizard?.placeLineComments;
+  }, [wizard?.placeLineComments]);
   const body = React.useRef<HTMLDivElement>(null);
 
   const load = React.useCallback(
@@ -301,6 +373,17 @@ function WorkspaceChangesCard({
       try {
         const changes = await getChatChanges(id, repository, branch, source, read.signal);
         if (read.signal.aborted) return;
+        // Another branch gives another diff of the same files, so only a turn moves the drafts.
+        if (uncertain.current) {
+          const before = placed.current;
+          const prefix = pathPrefix(own, changes);
+          // Only a comment of these cards has a quote; the Changes pane places its own ones.
+          placeComments.current?.((comment) =>
+            comment.quote === undefined ? comment : placeDraft(comment, prefix, before, changes),
+          );
+        }
+        uncertain.current = working.current;
+        placed.current = changes;
         setShown(changes);
         if (!branch) setSummary(changes);
         setError(null);
@@ -317,7 +400,7 @@ function WorkspaceChangesCard({
         if (!read.signal.aborted) setLoading(false);
       }
     },
-    [chatId, repository],
+    [chatId, repository, own],
   );
 
   const againstRef = React.useRef(against);
@@ -325,7 +408,9 @@ function WorkspaceChangesCard({
     againstRef.current = against;
   }, [against]);
   React.useEffect(() => {
-    if (!busy) void load(againstRef.current);
+    working.current = busy;
+    if (busy) uncertain.current = true;
+    else void load(againstRef.current);
   }, [busy, load]);
   React.useEffect(() => () => reading.current?.abort(), []);
 
@@ -341,27 +426,13 @@ function WorkspaceChangesCard({
   const hasChanges = !!summary && summary.file_count > 0;
   const available = hasChanges || (error !== null && summary === null);
 
-  // The agent works in the chat's own repository, and it needs the folder of an added one.
-  const folder = (shown ?? summary)?.folder;
-  const prefix = own || !folder ? "" : `${folder}/`;
+  const prefix = pathPrefix(own, shown ?? summary);
   React.useEffect(() => {
     if (!hasChanges) return;
+    remember(cardId, prefix);
     register(prefix, openDialog);
     return () => register(prefix, null);
-  }, [hasChanges, prefix, openDialog, register]);
-
-  // The comments ride with the next message, so they must not go to the chat that the user opens next.
-  const removeComment = wizard?.removeLineComment;
-  const allComments = wizard?.lineComments;
-  const made = React.useRef(new Set<string>());
-  const madeHere = React.useRef<readonly LineComment[]>([]);
-  React.useEffect(() => {
-    madeHere.current = (allComments ?? []).filter((comment) => made.current.has(comment.path));
-  }, [allComments]);
-  React.useEffect(
-    () => () => madeHere.current.forEach((comment) => removeComment?.(comment)),
-    [removeComment],
-  );
+  }, [hasChanges, prefix, openDialog, register, remember, cardId]);
 
   React.useEffect(() => {
     if (!open || branches) return;
@@ -394,10 +465,7 @@ function WorkspaceChangesCard({
   const comments = React.useMemo<Comments>(
     () => ({
       list: wizard?.lineComments ?? [],
-      add: (comment) => {
-        made.current.add(comment.path);
-        wizard?.addLineComment({ path: comment.path, line: comment.line, text: comment.text });
-      },
+      add: (comment) => wizard?.addLineComment(comment),
       remove: (comment) => wizard?.removeLineComment(comment),
       edit: (comment, text) => wizard?.updateLineComment(comment, text),
     }),
@@ -436,6 +504,8 @@ function WorkspaceChangesCard({
           setAgainst("");
           setShown(summary);
           setError(null);
+          // It also stops a read of the other branch, and a turn can end during a compare.
+          void load("");
         }}
       >
         <DialogContent

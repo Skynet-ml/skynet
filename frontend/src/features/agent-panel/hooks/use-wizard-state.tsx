@@ -146,6 +146,8 @@ interface WizardStateContextValue {
   removeLineComment: (comment: LineComment) => void;
   /** Change a comment's text in place, so it keeps its place and its id. */
   updateLineComment: (comment: LineComment, text: string) => void;
+  /** Put each comment where `place` says; it returns the same object for no change. */
+  placeLineComments: (place: (comment: LineComment) => LineComment) => void;
   /** The Changes pane finds each comment's line in its file now; null while no pane is mounted. */
   setCommentLine: (find: CommentLine | null, readAgain?: () => void) => void;
   /** Read the files again whose read failed, so their comments can find their lines. */
@@ -379,6 +381,17 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       ),
     [setLineComments],
   );
+  const placeLineComments = React.useCallback(
+    (place: (comment: LineComment) => LineComment) =>
+      setLineComments((prev) => {
+        const next = prev.map((c) => {
+          const placed = place(c);
+          return placed === c ? c : carryLineCommentId(c, placed);
+        });
+        return next.some((c, n) => c !== prev[n]) ? next : prev;
+      }),
+    [setLineComments],
+  );
   const clearLineComments = React.useCallback(
     (draftId = commentsDraft) => setCommentsByDraft(({ [draftId]: _gone, ...rest }) => rest),
     [commentsDraft],
@@ -606,6 +619,7 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       updateLineComment,
       setCommentLine,
       readCommentFiles,
+      placeLineComments,
       clearLineComments,
       hasLineComments,
       setLineCommentsDraft,
@@ -661,6 +675,7 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       updateLineComment,
       setCommentLine,
       readCommentFiles,
+      placeLineComments,
       clearLineComments,
       hasLineComments,
     ],

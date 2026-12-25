@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { after, test } from "node:test";
+import { after, afterEach, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -112,6 +112,19 @@ const changes = (over: Partial<ChatChanges> = {}): ChatChanges => ({
   ...over,
 });
 
+/** The file after a turn: the changed line moved down, or became another line. */
+const movedFile = (newStart: number, line = "new line"): ChatChangedFile => ({
+  ...FILE,
+  hunks: [
+    { old_start: 10, new_start: newStart, lines: [" keep", "-old line", `+${line}`, " tail"] },
+  ],
+});
+const REVIEW: ChatChangedFile = {
+  ...FILE,
+  path: "lib/util.py",
+  hunks: [{ old_start: 1, new_start: 1, lines: ["+pass", "+pass"] }],
+};
+
 /** Answer the changes route and the branch list, and keep the called addresses. */
 function serve(answer: (against: string, repository: string) => [unknown, number?]) {
   const calls: string[] = [];
@@ -167,9 +180,15 @@ async function mount() {
   const unmount = () => {
     React.act(() => root.unmount());
     host.remove();
+    mounted.delete(unmount);
   };
+  mounted.add(unmount);
   return { host, render, unmount };
 }
+
+// A failed test leaves its view, which must not fail the next tests too.
+const mounted = new Set<() => void>();
+afterEach(() => mounted.forEach((unmount) => unmount()));
 
 const card = () => document.querySelector<HTMLElement>("[data-testid=chat-changes-card]");
 const dialog = () => document.querySelector<HTMLElement>("[role=dialog]");
@@ -183,9 +202,48 @@ const button = (root: ParentNode | null, name: string) =>
     (el) => el.textContent?.trim() === name || el.getAttribute("aria-label")?.startsWith(name),
   );
 
-/** Write a comment on the first line of the open diff. */
-async function comment(text: string) {
-  await click(button(dialog(), "Comment on line 13") ?? button(dialog(), "Comment"));
+/** Answer like `serve`, but keep an answer back while its branch is on hold. It ignores the abort. */
+function serveHeld(answer: (against: string) => ChatChanges) {
+  serve((against) => [answer(against)]);
+  const plain = globalThis.fetch;
+  const holds = new Map<string, Promise<void>>();
+  const opens = new Map<string, () => void>();
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), "https://example.test");
+    const response = await plain(input);
+    if (url.pathname.endsWith("/changes")) await holds.get(url.searchParams.get("against") ?? "");
+    return response;
+  }) as typeof fetch;
+  return {
+    hold: (branch: string) =>
+      holds.set(branch, new Promise((done) => opens.set(branch, () => done()))),
+    release: async (branch: string) => {
+      opens.get(branch)?.();
+      await settle();
+    },
+  };
+}
+
+const total = () => dialog()?.querySelector("[data-testid=chat-changes-total]")?.textContent;
+
+/** Compare the open dialog with the branch `main`. */
+async function pickMain() {
+  await click(button(dialog(), "Compare with"));
+  await click(
+    [...document.querySelectorAll<HTMLElement>("button,[role=option],[role=menuitemradio]")].find(
+      (el) => el.textContent?.trim() === "main",
+    ),
+  );
+}
+
+async function closeDialog() {
+  await click(button(dialog(), "Close"));
+  assert.equal(dialog(), null);
+}
+
+/** Write a comment on a line of the open diff. */
+async function comment(text: string, line = 13) {
+  await click(button(dialog(), `Comment on line ${line}`));
   const area = dialog()?.querySelector("textarea");
   assert.ok(area);
   React.act(() => {
@@ -271,7 +329,8 @@ void test("the view names everything that it leaves out", async () => {
 });
 
 void test("a comment on a line reaches the next message with its file and line", async () => {
-  serve(() => [changes()]);
+  let file = FILE;
+  serve(() => [changes({ files: [file] })]);
   const view = await mount();
   await view.render({});
   await click(card());
@@ -280,15 +339,139 @@ void test("a comment on a line reaches the next message with its file and line",
   assert.equal(list.length, 1);
   assert.equal(list[0]?.path, "src/app.py");
   assert.equal(list[0]?.text, "Use a constant");
+  assert.equal(list[0]?.quote, "new line");
   const line = list[0]?.line;
   assert.ok(line);
   const sent = joinLineComments("Please fix", [...list]);
   assert.match(sent, new RegExp(`path="src/app\\.py" line="${line}"`));
   assert.equal(splitLineComments(sent).comments.length, 1);
 
-  // The next chat must not get this chat's comments.
-  await view.render({ chatId: "chat-2" });
+  // The next chat must not get this chat's comments, and this chat keeps them.
+  const goTo = async (chatId: string) => {
+    React.act(() => wizard?.setLineCommentsDraft(chatId));
+    await view.render({ chatId });
+  };
+  React.act(() => wizard?.clearLineComments());
+  await goTo("chat-1");
+  await comment("Use a constant");
+  await goTo("chat-2");
   assert.equal(wizard?.lineComments.length, 0);
+  // A turn moved the line while the chat was off screen.
+  file = movedFile(17);
+  await goTo("chat-1");
+  assert.deepEqual(
+    wizard?.lineComments.map((c) => [c.line, c.text, !!c.changed]),
+    [[18, "Use a constant", false]],
+  );
+  view.unmount();
+});
+
+void test("a draft comment follows its line when a turn moves it, and says when the line changed", async () => {
+  let file = FILE;
+  serve(() => [changes({ files: [file] })]);
+  const view = await mount();
+  await view.render({});
+  await click(card());
+  await comment("Use a constant");
+  const draft = () => {
+    const [only] = wizard?.lineComments ?? [];
+    return [only?.line, only?.text, !!only?.changed];
+  };
+  assert.deepEqual(draft(), [13, "Use a constant", false]);
+  const turn = async (next: ChatChangedFile) => {
+    file = next;
+    await view.render({ busy: true });
+    await view.render({ busy: false });
+  };
+  await turn(movedFile(17));
+  assert.deepEqual(draft(), [18, "Use a constant", false]);
+  assert.match(dialog()?.textContent ?? "", /Use a constant/);
+  await turn(movedFile(17, "newer line"));
+  assert.deepEqual(draft(), [18, "Use a constant", true]);
+  view.unmount();
+});
+
+void test("a turn that does not touch the file, or another compare, does not mark a comment", async () => {
+  let other = FILE;
+  serve((against) => [
+    against
+      ? changes({ files: [movedFile(40, "main line")] })
+      : changes({ files: [REVIEW, other] }),
+  ]);
+  const view = await mount();
+  await view.render({});
+  await click(card());
+  await comment("Which one?", 1);
+  const drafts = () => wizard?.lineComments.map((c) => [c.path, c.line, !!c.changed]);
+  assert.deepEqual(drafts(), [["lib/util.py", 1, false]]);
+  other = movedFile(17);
+  await view.render({ busy: true });
+  await view.render({ busy: false });
+  assert.deepEqual(drafts(), [["lib/util.py", 1, false]]);
+  await pickMain();
+  assert.deepEqual(drafts(), [["lib/util.py", 1, false]]);
+  view.unmount();
+});
+
+void test("a turn that ends during a compare changes the counts of the card", async () => {
+  let count = 1;
+  serve((against) => [changes({ file_count: against ? 7 : count })]);
+  const view = await mount();
+  await view.render({});
+  await click(card());
+  await pickMain();
+  count = 3;
+  await view.render({ busy: true });
+  await view.render({ busy: false });
+  assert.match(card()?.textContent ?? "", /Changed files: 1/);
+  await closeDialog();
+  assert.match(card()?.textContent ?? "", /Changed files: 3/);
+  view.unmount();
+});
+
+void test("an answer for the other branch does not fill the closed dialog", async () => {
+  const held = serveHeld((against) => changes({ file_count: against ? 7 : 1 }));
+  const view = await mount();
+  await view.render({});
+  await click(card());
+  held.hold("main");
+  await pickMain();
+  await closeDialog();
+  held.hold("");
+  await held.release("main");
+  await click(card());
+  assert.match(total() ?? "", /Changed files: 1/);
+  await held.release("");
+  view.unmount();
+});
+
+void test("an older answer that still arrives does not replace a newer one", async () => {
+  const held = serveHeld((against) => changes({ file_count: against ? 7 : 1 }));
+  const view = await mount();
+  await view.render({});
+  await click(card());
+  held.hold("");
+  await view.render({ busy: true });
+  await view.render({ busy: false });
+  await pickMain();
+  assert.match(total() ?? "", /Changed files: 7/);
+  await held.release("");
+  assert.match(total() ?? "", /Changed files: 7/);
+  view.unmount();
+});
+
+void test("a closed compare opens again with the chat's own counts, before the new answer", async () => {
+  const held = serveHeld((against) => changes({ file_count: against ? 7 : 1 }));
+  const view = await mount();
+  await view.render({});
+  await click(card());
+  await pickMain();
+  assert.match(total() ?? "", /Changed files: 7/);
+  held.hold("");
+  await closeDialog();
+  await click(card());
+  assert.match(total() ?? "", /Changed files: 1/);
+  await held.release("");
   view.unmount();
 });
 
@@ -301,12 +484,11 @@ void test("another branch gives another diff, and a failure hides the old one", 
   const view = await mount();
   await view.render({});
   await click(card());
-  await click(button(dialog(), "Compare with"));
-  const pick = [
-    ...document.querySelectorAll<HTMLElement>("button,[role=option],[role=menuitemradio]"),
-  ].find((el) => el.textContent?.trim() === "main");
-  await click(pick);
-  assert.equal(calls.at(-1), "/agent/conversations/chat-1/changes?repository=acme%2Fshop&against=main");
+  await pickMain();
+  assert.equal(
+    calls.at(-1),
+    "/agent/conversations/chat-1/changes?repository=acme%2Fshop&against=main",
+  );
   assert.ok(dialog()?.querySelector('[data-changed-file="other.py"]'));
   down = true;
   await view.render({ busy: true });

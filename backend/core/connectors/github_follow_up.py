@@ -6,6 +6,7 @@ Every text that this returns is written by other people or by their programs.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from urllib.parse import quote
 
@@ -20,6 +21,8 @@ _ACTIONS_APP = "github-actions"
 # A log is read from its start, and the failure is at its end.
 _MAX_LOG_BYTES = 5 * 1024 * 1024
 MAX_EVENT_CHARS = 8000
+# A service can report that it began and never come back, and the failed checks must not wait for it for ever.
+_MAX_RUNNING = timedelta(hours=1)
 
 
 @dataclass(frozen=True)
@@ -111,6 +114,21 @@ def _comments(root: str, number: int, headers: dict[str, str]) -> list[PullEvent
     return [event for event in events if event.text.strip()]
 
 
+def _still_runs(since: Any) -> bool:
+    """Tell whether a check with no result can still get one.
+
+    Args:
+        since: When GitHub says it began.
+
+    Returns:
+        False when that is too long ago; True for a missing or odd time.
+    """
+    try:
+        return datetime.now(UTC) - datetime.fromisoformat(str(since)) < _MAX_RUNNING
+    except (TypeError, ValueError):
+        return True
+
+
 def _checks(root: str, sha: str, headers: dict[str, str]) -> tuple[list[PullEvent], bool]:
     """Read the failed checks and statuses of a commit.
 
@@ -125,7 +143,7 @@ def _checks(root: str, sha: str, headers: dict[str, str]) -> tuple[list[PullEven
     events = []
     running = False
     for run in _pages(f"{root}/commits/{sha}/check-runs", headers, "check_runs"):
-        running = running or run.get("status") != "completed"
+        running = running or (run.get("status") != "completed" and _still_runs(run.get("started_at")))
         if run.get("conclusion") in _FAILED:
             output = run.get("output") or {}
             text = "\n\n".join(str(output[part]) for part in ("title", "summary", "text") if output.get(part))
@@ -133,7 +151,7 @@ def _checks(root: str, sha: str, headers: dict[str, str]) -> tuple[list[PullEven
             name = str(run.get("name") or "")
             events.append(PullEvent(f"check:{run['id']}", "check", name, text, job=job, conclusion=run["conclusion"]))
     for status in _pages(f"{root}/commits/{sha}/status", headers, "statuses"):
-        running = running or status.get("state") == "pending"
+        running = running or (status.get("state") == "pending" and _still_runs(status.get("updated_at")))
         if status.get("state") in ("failure", "error"):
             text = str(status.get("description") or "")
             name = str(status.get("context") or "")

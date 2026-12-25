@@ -5625,7 +5625,7 @@
   "agent.workspace.remove_repo": "Quitar de este chat",
   "agent.tool.push_pull_request_fix.title": "Enviar una corrección al pull request",
   "agent.follow_up.switch": "Seguimiento del pull request #{number}",
-  "agent.follow_up.explanation": "Cuando está activado, Skynet responde a las comprobaciones fallidas y a los comentarios de personas con permiso de escritura. Sin preguntar, ejecuta comandos y envía los cambios de este chat a la rama",
+  "agent.follow_up.explanation": "Cuando está activado, Skynet responde a las comprobaciones fallidas y a los comentarios de personas con permiso de escritura. Nunca envía cambios en archivos de CI y se detiene cuando este chat tiene cambios que no están en el pull request. No responde a los comentarios si este chat tiene o tuvo variables guardadas. Sin preguntar, ejecuta comandos y envía sus correcciones a la rama",
   "agent.follow_up.failed": "El ajuste no cambió. Inténtalo de nuevo.",
   "agent.follow_up.stopped.closed": "Seguimiento detenido: el pull request está cerrado.",
   "agent.follow_up.stopped.moved": "Seguimiento detenido: otra persona cambió la rama, o ya no existe.",
@@ -5642,5 +5642,9 @@
   "optimization.traffic_stop.no_result": "Ningún candidato terminó su evaluación antes de la detención. Se conservan tus entradas y registros.",
   "optimization.traffic_stop.final_not_run": "La prueba final no se completó antes de la detención.",
   "agent.workspace.environment.network_restart_hint": "Si quitas acceso, los sandboxes abiertos se reinician y los programas que se ejecutan en ellos se detienen.",
-  "agent.start_steps.traffic_unknown": "El sandbox se detuvo: Skynet no pudo medir su tráfico de red. Envía un mensaje para continuar desde los archivos guardados."
+  "agent.start_steps.traffic_unknown": "El sandbox se detuvo: Skynet no pudo medir su tráfico de red. Envía un mensaje para continuar desde los archivos guardados.",
+  "agent.line_comments.changed": "Línea modificada",
+  "agent.follow_up.stopped.ci_files": "Seguimiento detenido: no cambia archivos de CI. Revisa los cambios y haz esta parte tú en este chat.",
+  "agent.follow_up.stopped.unpublished": "Seguimiento detenido: este chat tiene cambios que no están en el pull request.",
+  "agent.follow_up.stopped.comments": "Skynet no responde a los comentarios en este chat, porque tiene o tuvo variables guardadas. Léelos en GitHub."
 }

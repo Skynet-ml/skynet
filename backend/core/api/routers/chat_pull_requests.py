@@ -20,6 +20,7 @@ AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_us
 
 
 # ``stopped`` tells why Skynet turned follow-up off, and is None when the user did.
+# While follow-up is on, it is None or ``comments``: comments start no turn in this chat.
 class ChatPullRequest(BaseModel):
     id: str
     repository: str

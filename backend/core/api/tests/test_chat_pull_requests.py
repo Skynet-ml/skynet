@@ -147,3 +147,30 @@ def test_a_chat_that_had_an_editor_cannot_turn_follow_up_on(chat: RepoChat) -> N
     refused = _client(chat).put(f"/agent/pull-requests/{_row(chat).id}/follow-up", json={"follow_up": True})
     assert (refused.status_code, refused.json()["code"]) == (409, "agent.follow_up.shared")
     assert not _row(chat).follow_up
+
+
+def test_one_pull_request_of_each_repository_is_followed(chat: RepoChat) -> None:
+    """A chat has one copy of a repository, so a second approval there ends the first, and only there."""
+    first = _row(chat)
+    with Session(chat.engine) as session:
+        for number, repository in ((2, "acme/shop"), (3, "acme/other")):
+            session.add(
+                ChatPullRequestModel(
+                    id=f"pull-{number}",
+                    conversation_id="chat-1",
+                    repository=repository,
+                    ref="dev",
+                    commit=first.commit,
+                    number=number,
+                    url=f"https://github.com/{repository}/pull/{number}",
+                    branch=f"skynet/{number}",
+                    base="dev",
+                    head_sha=first.head_sha,
+                )
+            )
+        session.commit()
+    client = _client(chat)
+    for pull_id in (first.id, "pull-3", "pull-2"):
+        assert client.put(f"/agent/pull-requests/{pull_id}/follow-up", json={"follow_up": True}).status_code == 200
+    followed = {(pull["repository"], pull["number"]): pull["follow_up"] for pull in client.get(LIST).json()["items"]}
+    assert followed == {("acme/shop", 1): False, ("acme/shop", 2): True, ("acme/other", 3): True}

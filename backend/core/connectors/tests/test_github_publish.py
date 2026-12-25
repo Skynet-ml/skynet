@@ -29,6 +29,7 @@ from ..github_publish import (
     BranchConflictError,
     HardeningSummary,
     PublishedChange,
+    RefusedPathError,
     RepoPublishError,
     open_pull_request,
     push_candidates,
@@ -1005,3 +1006,40 @@ def test_an_edit_onto_a_branch_with_other_content_raises(smart_http: SmartHttp) 
         push_edits("acme/app", commit, patches[1], "skynet/chat-1", "Fix", "gho_test")
     assert _git(smart_http.root / "acme/app.git", "rev-parse", "skynet/chat-1") == head
     assert push_edits("acme/app", commit, patches[0], "skynet/chat-1", "Fix", "gho_test") == head
+
+
+def test_a_push_onto_a_branch_can_refuse_paths_that_it_changes(smart_http: SmartHttp) -> None:
+    """The check compares with the branch: a file that the branch already holds is no change, a rename is two."""
+    work, commit = _hosted(smart_http, {"app.py": b"x = 1\n", "ci.yml": b"on: push\n"})
+    hosted = smart_http.root / "acme/app.git"
+
+    def patch() -> str:
+        """Return the checkout's edits."""
+        _git(work, "add", "--all")
+        return _git(work, "diff", "--cached", "--binary", "--full-index", commit) + "\n"
+
+    def push(onto: str | None) -> str:
+        """Push the checkout's edits.
+
+        Args:
+            onto: The commit that the branch holds now.
+
+        Returns:
+            The new commit.
+        """
+        return push_edits(
+            "acme/app", commit, patch(), "skynet/chat-1", "Fix", "gho_test", onto=onto, refuses=lambda p: p == "ci.yml"
+        )
+
+    (work / "ci.yml").write_text("on: pull_request\n")
+    head = push_edits("acme/app", commit, patch(), "skynet/chat-1", "Fix", "gho_test")
+    (work / "app.py").write_text("x = 2\n")
+    head = push(head)
+    (work / "ci.yml").rename(work / "other.yml")
+    with pytest.raises(RefusedPathError):
+        push(head)
+    (work / "other.yml").rename(work / "ci.yml")
+    (work / "ci.yml").chmod(0o755)
+    with pytest.raises(RefusedPathError):
+        push(head)
+    assert _git(hosted, "rev-parse", "skynet/chat-1") == head

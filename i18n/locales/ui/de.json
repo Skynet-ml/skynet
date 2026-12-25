@@ -5625,7 +5625,7 @@
   "agent.workspace.remove_repo": "Aus diesem Chat entfernen",
   "agent.tool.push_pull_request_fix.title": "Korrektur in den Pull Request pushen",
   "agent.follow_up.switch": "Pull Request #{number} weiterverfolgen",
-  "agent.follow_up.explanation": "Wenn dies aktiv ist, reagiert Skynet auf fehlgeschlagene Checks und auf Kommentare von Personen mit Schreibzugriff. Es führt ohne Rückfrage Befehle aus und pusht die Änderungen dieses Chats in den Branch",
+  "agent.follow_up.explanation": "Wenn dies aktiv ist, reagiert Skynet auf fehlgeschlagene Checks und auf Kommentare von Personen mit Schreibzugriff. Es pusht nie Änderungen an CI-Dateien und stoppt, wenn dieser Chat Änderungen hat, die nicht im Pull Request sind. Es reagiert nicht auf Kommentare, wenn dieser Chat gespeicherte Variablen hat oder hatte. Es führt ohne Rückfrage Befehle aus und pusht seine Korrekturen in den Branch",
   "agent.follow_up.failed": "Die Einstellung wurde nicht geändert. Versuche es erneut.",
   "agent.follow_up.stopped.closed": "Weiterverfolgung beendet: Der Pull Request ist geschlossen.",
   "agent.follow_up.stopped.moved": "Weiterverfolgung beendet: Jemand anderes hat den Branch geändert, oder er existiert nicht mehr.",
@@ -5642,5 +5642,9 @@
   "optimization.traffic_stop.no_result": "Vor dem Stopp wurde kein Kandidat vollständig bewertet. Deine Eingaben und Protokolle bleiben erhalten.",
   "optimization.traffic_stop.final_not_run": "Der Abschlusstest wurde vor dem Stopp nicht abgeschlossen.",
   "agent.workspace.environment.network_restart_hint": "Wenn du Zugriff entfernst, starten offene Sandboxes neu und die darin laufenden Programme werden beendet.",
-  "agent.start_steps.traffic_unknown": "Die Sandbox wurde angehalten: Skynet konnte ihren Netzwerkverkehr nicht messen. Sende eine Nachricht, um mit den gespeicherten Dateien weiterzumachen."
+  "agent.start_steps.traffic_unknown": "Die Sandbox wurde angehalten: Skynet konnte ihren Netzwerkverkehr nicht messen. Sende eine Nachricht, um mit den gespeicherten Dateien weiterzumachen.",
+  "agent.line_comments.changed": "Zeile geändert",
+  "agent.follow_up.stopped.ci_files": "Weiterverfolgung beendet: Sie ändert keine CI-Dateien. Sieh dir die Änderungen an und erledige diesen Teil selbst in diesem Chat.",
+  "agent.follow_up.stopped.unpublished": "Weiterverfolgung beendet: Dieser Chat hat Änderungen, die nicht im Pull Request sind.",
+  "agent.follow_up.stopped.comments": "Skynet reagiert in diesem Chat nicht auf Kommentare, weil er gespeicherte Variablen hat oder hatte. Lies sie auf GitHub."
 }

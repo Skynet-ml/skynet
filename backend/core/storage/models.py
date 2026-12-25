@@ -2080,10 +2080,11 @@ class ChatPullRequestModel(Base):
     the pull request came from. ``head_sha`` is the last commit that Skynet
     pushed to ``branch``: another one on GitHub means that someone else changed
     the branch. ``follow_up`` is the user's approval for later pushes to that one
-    branch. ``stopped`` tells why Skynet turned it off. ``seen`` lists the checks
-    and comments that the agent already got, so one never starts two turns.
-    ``turns`` counts the turns since the user turned it on. ``options`` holds the
-    model, the effort and the language of these turns.
+    branch. ``stopped`` tells why Skynet turned it off, or, while it is on, which
+    events start no turn. ``seen`` lists the checks and comments that Skynet
+    already used, so one never starts two turns. ``turns`` counts the turns since
+    the user turned it on. ``options`` holds the model, the effort and the
+    language of these turns.
     """
 
     __tablename__ = "chat_pull_requests"

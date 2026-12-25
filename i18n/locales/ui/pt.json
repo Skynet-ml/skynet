@@ -5625,7 +5625,7 @@
   "agent.workspace.remove_repo": "Remover deste chat",
   "agent.tool.push_pull_request_fix.title": "Enviar uma correção para o pull request",
   "agent.follow_up.switch": "Acompanhar o pull request #{number}",
-  "agent.follow_up.explanation": "Quando ativado, o Skynet reage a verificações com falha e a comentários de pessoas com acesso de escrita. Sem perguntar, ele executa comandos e envia as alterações deste chat para o branch",
+  "agent.follow_up.explanation": "Quando ativado, o Skynet reage a verificações com falha e a comentários de pessoas com acesso de escrita. Ele nunca envia alterações em arquivos de CI e para quando este chat tem alterações que não estão no pull request. Ele não reage a comentários quando este chat tem ou teve variáveis salvas. Sem perguntar, ele executa comandos e envia suas correções para o branch",
   "agent.follow_up.failed": "A configuração não mudou. Tente novamente.",
   "agent.follow_up.stopped.closed": "Acompanhamento interrompido: o pull request está fechado.",
   "agent.follow_up.stopped.moved": "Acompanhamento interrompido: outra pessoa alterou o branch, ou ele não existe mais.",
@@ -5642,5 +5642,9 @@
   "optimization.traffic_stop.no_result": "Nenhum candidato concluiu a avaliação antes da parada. Suas entradas e registros foram preservados.",
   "optimization.traffic_stop.final_not_run": "O teste final não foi concluído antes da parada.",
   "agent.workspace.environment.network_restart_hint": "Se você remover um acesso, os sandboxes abertos reiniciam e os programas em execução neles param.",
-  "agent.start_steps.traffic_unknown": "O sandbox parou: o Skynet não conseguiu medir o tráfego de rede dele. Envie uma mensagem para continuar a partir dos arquivos salvos."
+  "agent.start_steps.traffic_unknown": "O sandbox parou: o Skynet não conseguiu medir o tráfego de rede dele. Envie uma mensagem para continuar a partir dos arquivos salvos.",
+  "agent.line_comments.changed": "Linha alterada",
+  "agent.follow_up.stopped.ci_files": "Acompanhamento interrompido: ele não altera arquivos de CI. Veja as alterações e faça esta parte você mesmo neste chat.",
+  "agent.follow_up.stopped.unpublished": "Acompanhamento interrompido: este chat tem alterações que não estão no pull request.",
+  "agent.follow_up.stopped.comments": "O Skynet não reage a comentários neste chat, porque ele tem ou teve variáveis salvas. Leia-os no GitHub."
 }

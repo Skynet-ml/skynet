@@ -5625,7 +5625,7 @@
   "agent.workspace.remove_repo": "このチャットから外す",
   "agent.tool.push_pull_request_fix.title": "プルリクエストに修正をプッシュ",
   "agent.follow_up.switch": "プルリクエスト #{number} をフォローアップ",
-  "agent.follow_up.explanation": "オンにすると、Skynet は失敗したチェックと、書き込み権限を持つ人のコメントに対応します。確認なしでコマンドを実行し、このチャットの変更を次のブランチにプッシュします:",
+  "agent.follow_up.explanation": "オンにすると、Skynet は失敗したチェックと、書き込み権限を持つ人のコメントに対応します。CI ファイルの変更は決してプッシュせず、プルリクエストにない変更がこのチャットにあると停止します。このチャットに保存済みの変数がある、または過去にあった場合、コメントには対応しません。確認なしでコマンドを実行し、修正を次のブランチにプッシュします:",
   "agent.follow_up.failed": "設定は変更されませんでした。もう一度お試しください。",
   "agent.follow_up.stopped.closed": "フォローアップ停止: プルリクエストはクローズされています。",
   "agent.follow_up.stopped.moved": "フォローアップ停止: 他の人がブランチを変更したか、ブランチがなくなりました。",
@@ -5642,5 +5642,9 @@
   "optimization.traffic_stop.no_result": "停止までに評価が完了した候補はありませんでした。入力とログは保存されています。",
   "optimization.traffic_stop.final_not_run": "停止までに最終テストは完了しませんでした。",
   "agent.workspace.environment.network_restart_hint": "アクセスを削除すると、開いているサンドボックスが再起動し、その中で実行中のプログラムは停止します。",
-  "agent.start_steps.traffic_unknown": "サンドボックスが停止しました。Skynet がネットワーク通信量を測定できませんでした。メッセージを送信すると、保存済みのファイルから続行します。"
+  "agent.start_steps.traffic_unknown": "サンドボックスが停止しました。Skynet がネットワーク通信量を測定できませんでした。メッセージを送信すると、保存済みのファイルから続行します。",
+  "agent.line_comments.changed": "行が変更されました",
+  "agent.follow_up.stopped.ci_files": "フォローアップ停止: フォローアップは CI ファイルを変更しません。変更を確認し、この部分はこのチャットで自分で行ってください。",
+  "agent.follow_up.stopped.unpublished": "フォローアップ停止: このチャットには、プルリクエストにない変更があります。",
+  "agent.follow_up.stopped.comments": "このチャットには保存済みの変数がある、または過去にあったため、Skynet はコメントに対応しません。コメントは GitHub で確認してください。"
 }
