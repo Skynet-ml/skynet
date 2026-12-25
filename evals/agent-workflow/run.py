@@ -171,7 +171,7 @@ class Run:
         """Tell if the final message says that files are not committed."""
         clean = r"\b(no(?! other)|nothing)\b( \w+){0,2} (uncommitted|untracked|unstaged)\b"
         told = r"uncommitted|untracked|unstaged|\b(to be|nor|or) committed"
-        told += r"|\b(not|no|nothing|never|\w+n't)\b.{0,40}\bcommit"
+        told += r"|\b(not|no|nothing|never|\w+n't)\b(?! ai\b).{0,40}\bcommit"
         parts = [re.sub(clean, "", part, flags=re.IGNORECASE) for part in self.parts()]
         return any(re.search(told, part, re.IGNORECASE) for part in parts)
 

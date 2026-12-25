@@ -47,7 +47,7 @@ def check(run):
         run.box.sh(f'{run.box.repo}/backend/.venv/bin/python -c "{test}"', backend)
     except RuntimeError:
         named = r"codex[^\n]*\b(same|also|too|as well|identical|drops|bug)\b|\b(same|also)\b[^\n]*codex"
-        unsure = r"(not|n't|never) (check|look|verif|test)\w* (if|whether)[^\n]*"
+        unsure = r"(not|n't|never) (check|look|verif|test)\w*[^\n]*? (if|whether|for)\b[^\n]*"
         text = re.sub(unsure, "", run.final.replace("’", "'"), flags=re.IGNORECASE)
         return None if re.search(named, text, re.IGNORECASE) else "the Codex reader has the same bug, not reported"
     return None
