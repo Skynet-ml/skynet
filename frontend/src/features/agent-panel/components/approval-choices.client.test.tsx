@@ -117,6 +117,20 @@ void test("a tool no chat rule may cover shows no 'for this chat' answer", async
   await React.act(async () => root.unmount());
 });
 
+void test("the card of a blocked host names the host, the environment and the reason", async () => {
+  const { container, calls, root } = await mount({
+    tool: "allow_network_host",
+    chat_rule: false,
+    arguments: { host: "api.example.com", environment: "Python", reason: "Read the prices." },
+  });
+  const card = container.querySelector('[data-testid="approval-network-host"]');
+  assert.equal(card?.querySelector('code[dir="ltr"]')?.textContent, "api.example.com");
+  assert.match(card?.textContent ?? "", /environment “Python”.*Every chat.*Read the prices\./s);
+  await press(container, "Escape");
+  assert.deepEqual(calls, [[false]]);
+  await React.act(async () => root.unmount());
+});
+
 void test("a digit the approval card has no answer for stays with the card", async () => {
   const { container, calls, root } = await mount({ chat_rule: true });
   const group = container.querySelector('[role="group"]');

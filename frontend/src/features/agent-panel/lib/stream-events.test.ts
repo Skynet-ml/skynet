@@ -614,6 +614,7 @@ test("start steps reach their handler; an unknown step or state is left out", ()
     ],
     ["start_steps", { steps: [{ id: "setup", state: "done", saved_copy: true, new: 1 }] }],
     ["start_steps", { steps: [{ id: "setup", state: "failed", problem: "exit 3" }] }],
+    ["start_steps", { steps: [{ id: "traffic", state: "failed" }] }],
     ["start_steps", { steps: "no list" }],
     ["start_steps", {}],
   ]);
@@ -627,5 +628,6 @@ test("start steps reach their handler; an unknown step or state is left out", ()
     ],
     ["startSteps", [{ id: "setup", state: "done", savedCopy: true }]],
     ["startSteps", [{ id: "setup", state: "failed", problem: "exit 3" }]],
+    ["startSteps", [{ id: "traffic", state: "failed" }]],
   ]);
 });

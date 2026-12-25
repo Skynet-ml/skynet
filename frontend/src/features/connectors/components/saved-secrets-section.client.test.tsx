@@ -36,7 +36,8 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
 
 let saved: SavedSecret[] = [];
 let listFails = false;
-const puts: Array<{ name: string; value: string; allowed_hosts: unknown }> = [];
+let refusal: Record<string, unknown> | null = null;
+const puts: Array<{ name: string; value: string; allowed_hosts: unknown; header?: string }> = [];
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const path = new URL(String(input), "https://api.example.test").pathname;
   const method = init?.method ?? "GET";
@@ -51,6 +52,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (path === "/secrets" && method === "PUT") {
     const body = JSON.parse(String(init?.body));
     puts.push(body);
+    if (refusal) return new Response(JSON.stringify(refusal), { status: 422 });
     return json({ id: "s-new", name: body.name, allowed_hosts: body.allowed_hosts });
   }
   throw new Error(`unexpected request ${method} ${path}`);
@@ -309,6 +311,109 @@ void test("the host popover opens on mouse hover, a click pins or unpins it, a t
     await unmount();
   }
 });
+
+const NETWORK: SavedSecret = {
+  id: "s-1",
+  name: "API",
+  allowed_hosts: ["api.example.com"],
+  header: "X-Api-Key",
+  created_at: "",
+  updated_at: "",
+};
+
+void test("a network secret is saved with its header (SKY-1408)", async () => {
+  saved = [];
+  puts.length = 0;
+  const { field, save, unmount } = await mount();
+  try {
+    await React.act(async () => {
+      type(field("saved-secret-name"), "API");
+      type(field("saved-secret-value"), "Bearer test-value");
+      type(field("saved-secret-host"), "api.example.com");
+      type(field("saved-secret-header"), " Authorization ");
+    });
+    await React.act(async () => save.click());
+    assert.deepEqual(puts, [
+      {
+        name: "API",
+        value: "Bearer test-value",
+        allowed_hosts: ["api.example.com"],
+        header: "Authorization",
+      },
+    ]);
+  } finally {
+    await unmount();
+  }
+});
+
+void test("the list shows the header, and a new value for the name keeps it (SKY-1408)", async () => {
+  saved = [NETWORK];
+  puts.length = 0;
+  const { container, field, save, unmount } = await mount();
+  try {
+    assert.match(container.textContent ?? "", /X-Api-Key → api\.example\.com/);
+    await React.act(async () => {
+      type(field("saved-secret-name"), "API");
+      type(field("saved-secret-value"), "new-value");
+    });
+    await React.act(async () => save.click());
+    assert.equal(puts[0]!.header, "X-Api-Key");
+    assert.deepEqual(puts[0]!.allowed_hosts, ["api.example.com"]);
+  } finally {
+    await unmount();
+  }
+});
+
+for (const [change, sent] of [
+  [null, "X-Api-Key"],
+  ["", undefined],
+] as const) {
+  void test(`an edit of a network secret sends the header ${sent ?? "that the user removed as none"} (SKY-1408)`, async () => {
+    saved = [NETWORK];
+    puts.length = 0;
+    const { container, field, unmount } = await mount();
+    try {
+      await React.act(async () => button(container, "Edit API").click());
+      assert.equal(field("saved-secret-header").value, "X-Api-Key");
+      await React.act(async () => {
+        type(field("saved-secret-value"), "new-value");
+        if (change !== null) type(field("saved-secret-header"), change);
+      });
+      await React.act(async () =>
+        container.querySelector<HTMLButtonElement>('button[type="submit"]')!.click(),
+      );
+      assert.equal(puts[0]!.header, sent);
+    } finally {
+      await unmount();
+    }
+  });
+}
+
+for (const [detail, code, rule] of [
+  ["Use exact host names.", "secrets.network_host", "A network secret needs exact hosts."],
+  ["test-value is not allowed.", "validation.error", null],
+] as const) {
+  void test(`a refused save ${rule ? "shows the rule" : "hides the server's words"}: ${code}`, async () => {
+    saved = [];
+    refusal = { detail, code };
+    const { container, field, save, unmount } = await mount();
+    try {
+      await React.act(async () => {
+        type(field("saved-secret-name"), "API");
+        type(field("saved-secret-value"), "test-value");
+      });
+      await React.act(async () => save.click());
+      const status = container.querySelector('p[role="status"]')?.textContent ?? "";
+      assert.ok(status);
+      if (rule) assert.ok(status.startsWith(rule), status);
+      assert.equal(status.includes(detail), false, status);
+      assert.equal(container.textContent?.includes("test-value"), false);
+    } finally {
+      refusal = null;
+      await unmount();
+    }
+  });
+}
 
 void test("Add stays when the read after the first save fails", async () => {
   saved = [];

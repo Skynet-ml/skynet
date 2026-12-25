@@ -44,7 +44,8 @@ export function SecretRequestCard({ payload, onResolve, className }: SecretReque
     // A card shown again after a failed confirm finds the value it saved.
     listSavedSecrets()
       .then((res) => {
-        const saved = res.secrets.find((secret) => secret.name === name);
+        // A network secret's value reaches no command, so it cannot answer this request.
+        const saved = res.secrets.find((secret) => secret.name === name && !secret.header);
         if (live && saved) setStoredHosts(saved.allowed_hosts ?? []);
       })
       .catch(() => {});
