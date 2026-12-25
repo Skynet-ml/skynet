@@ -2071,6 +2071,7 @@ _NOT_TOOLS = frozenset(
         "repository",
         "require",
         "row_count",
+        "run_cli",
         "run_code",
         "saved",
         "score",
