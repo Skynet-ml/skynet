@@ -160,7 +160,7 @@ function IconAction({
   icon: typeof SignOut;
   label: string;
   disabled?: boolean;
-  onClick: React.MouseEventHandler<HTMLButtonElement>;
+  onClick: () => void;
 }) {
   return (
     <TooltipButton tooltip={label} side="top">
@@ -216,13 +216,6 @@ function CliDetails({
     }
   };
 
-  const signOutHere = async (button: HTMLElement) => {
-    await signOut.signOut();
-    // The button goes away with its focus, which then falls to the page or to the dialog around the row.
-    if (button.isConnected || !row.current || !document.activeElement?.contains(row.current)) return;
-    row.current.querySelector<HTMLElement>('[role="combobox"]')?.focus();
-  };
-
   // A sign-in or an install that runs shows its own state, also while the check of the CLI runs again.
   const unchecked = cli !== null && !missing && setups[cli].step === "idle" ? setups[cli].folder : undefined;
   let signIn: React.ReactNode = null;
@@ -270,7 +263,7 @@ function CliDetails({
                 icon={SignOut}
                 label={msg("localUsage.signOut")}
                 disabled={signOut.pending}
-                onClick={(event) => void signOutHere(event.currentTarget)}
+                onClick={() => void signOut.signOut()}
               />
             )}
             {provider.kind === "acp" && (
