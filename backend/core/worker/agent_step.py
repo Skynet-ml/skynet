@@ -28,6 +28,7 @@ from ..local.cli_model_route import cli_model_name
 from ..local.cli_turn_runner import CliTurnReply, run_turn
 from ..models.blackbox import CliSetup
 from ..sandbox.trees import (
+    ARCHIVE_GZIP_LEVEL,
     MAX_ARCHIVE_BYTES,
     MAX_TREE_BYTES,
     BadArchiveError,
@@ -191,7 +192,7 @@ def _pack(folder: Path) -> bytes:
 
     with tempfile.TemporaryFile() as packed:
         try:
-            with tarfile.open(fileobj=packed, mode="w:gz") as archive:
+            with tarfile.open(fileobj=packed, mode="w:gz", compresslevel=ARCHIVE_GZIP_LEVEL) as archive:
                 archive.add(folder, arcname=".", filter=keep)
         except (tarfile.TarError, OSError) as error:
             raise BadArchiveError(f"The tree did not pack ({type(error).__name__}).") from error
