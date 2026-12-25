@@ -197,12 +197,12 @@ class _SandboxScorer:
             {f"{call_dir}/{runner.INPUT_FILE}": json.dumps(payload, default=runner.side_info_json_default)}
         )
         env = {**session._env, **({ENV_API_KEY: self._env_key} if self._env_key else {})}
-        exit_code = forked_children.score(session.path, call_dir, env=env, timeout_seconds=self._timeout_seconds)
-        if exit_code is None:
+        if not forked_children.score(session.path, call_dir, env=env, timeout_seconds=self._timeout_seconds):
             raise ServiceError(f"scorer exceeded the {self._timeout_seconds:g}s timeout")
         text = session.read_file(f"{call_dir}/{runner.OUTPUT_FILE}")
         if text is None:
-            raise ServiceError(f"scorer sandbox failed (exit {exit_code})")
+            errors = session.read_file(f"{call_dir}/{forked_children.ERROR_FILE}")
+            raise ServiceError(f"scorer sandbox failed: {errors}")
         output = json.loads(text)
         if self.usage is not None:
             self.usage.record(output.get("usage") or [])

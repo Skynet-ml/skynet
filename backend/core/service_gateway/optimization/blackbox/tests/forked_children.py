@@ -7,9 +7,10 @@ only what the children need, so this module must stay as light as ``safe_exec``.
 
 from __future__ import annotations
 
+import contextlib
 import multiprocessing
 import os
-import sys
+import signal
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ _SERVER = multiprocessing.get_context("forkserver")
 _SERVER.set_forkserver_preload([safe_exec.__name__, __name__])
 
 Queue = _SERVER.Queue
+ERROR_FILE = "stderr.txt"
 
 
 def _run_with_environment(environment: dict[str, str], target: Callable[..., None], *args: Any) -> None:
@@ -54,21 +56,25 @@ def process(target: Callable[..., None], args: tuple[Any, ...], env: Mapping[str
 
 
 def _score(folder: str, call_dir: str) -> None:
-    """Run ``app_runner.py <call_dir>`` in a box folder, with no output to the terminal.
+    """Run ``app_runner.py <call_dir>`` in a box folder, with its error output in ``ERROR_FILE``.
 
     Args:
         folder: The box.
         call_dir: The call's folder, relative to the box.
     """
+    # Its own process group, as in a box, so a timeout also ends the programs that the scorer started.
+    os.setsid()
     os.chdir(folder)
-    with Path(os.devnull).open("r+b") as null:
-        for stream in (0, 1, 2):
-            os.dup2(null.fileno(), stream)
-    sys.exit(runner.main([call_dir]))
+    with Path(os.devnull).open("r+b") as null, Path(call_dir, ERROR_FILE).open("wb") as errors:
+        for stream, target in enumerate((null, null, errors)):
+            os.dup2(target.fileno(), stream)
+    runner.main([call_dir])
 
 
-def score(folder: Path, call_dir: str, *, env: Mapping[str, str], timeout_seconds: float) -> int | None:
+def score(folder: Path, call_dir: str, *, env: Mapping[str, str], timeout_seconds: float) -> bool:
     """Score one call in a child process.
+
+    It does not return the exit code: multiprocessing can report 255 for a good child when threads start others.
 
     Args:
         folder: The box. ``input.json`` of the call holds the scorer's code.
@@ -77,15 +83,17 @@ def score(folder: Path, call_dir: str, *, env: Mapping[str, str], timeout_second
         timeout_seconds: Longest time that the call may run.
 
     Returns:
-        The exit code, or ``None`` when the time ended and the child was killed.
+        Whether the child ended in time. If not, it and its programs were killed.
     """
     child = process(_score, (str(folder), call_dir), env)
     child.start()
     child.join(timeout_seconds)
-    timed_out = child.exitcode is None
-    if timed_out:
+    ended = child.exitcode is not None
+    if not ended:
+        # The child has no group of its own in its first moments.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(child.pid, signal.SIGKILL)
         child.kill()
         child.join()
-    code = child.exitcode
     child.close()
-    return None if timed_out else code
+    return ended
