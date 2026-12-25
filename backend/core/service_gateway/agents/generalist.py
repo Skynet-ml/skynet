@@ -6451,6 +6451,7 @@ def turn_context_usage(
     max_output: int | None,
     byok: bool = False,
     by_tokens: bool = True,
+    too_slow: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
     """Build a Skynet turn's ``context_usage`` event data and the state the chat stores (SKY-1334).
 
@@ -6480,6 +6481,9 @@ def turn_context_usage(
             track its cost, so ``cost_usd`` is ``None``.
         by_tokens: Whether a tokenizer counts the parts. Off, their text
             length does, and the next turn measures again by tokens.
+        too_slow: Whether a count by tokens ran out of time. The next turns
+            then keep the split by text length while the parts stay the same,
+            so only one turn waits for the count.
 
     Returns:
         The event data and the new state, or ``None`` when no call reported usage.
@@ -6498,7 +6502,7 @@ def turn_context_usage(
         [sorted(_tool_name(spec) for spec in tools), sorted(skill_names), sorted(named_skills), model, system],
         default=str,
     )
-    # A split by text length, from an older version or a failed count, has no tokenizer in its
+    # A split by text length, from an older version or a failed or stopped count, has no tokenizer in its
     # fingerprint. So the next turn with a tokenizer measures it again (SKY-1333).
     by_length = hashlib.sha256(key.encode()).hexdigest()[:16]
     fingerprint = hashlib.sha256((key + tokenizer_name(model)).encode()).hexdigest()[:16]
@@ -6519,7 +6523,7 @@ def turn_context_usage(
         system_and_tools, parts, fingerprint = stored_total, stored_parts, previous["fingerprint"]
     else:
         size = token_counter(model, _TOKEN_COUNT_SECONDS) if by_tokens else _text_length
-        fingerprint = fingerprint if by_tokens else by_length
+        fingerprint = fingerprint if by_tokens or too_slow else by_length
         system_size = size(text for m in messages if m.get("role") == "system" for text in _message_texts(m))
         message_size = size(text for m in messages if m.get("role") != "system" for text in _message_texts(m))
         tool_texts: dict[str, list[str]] = {"builtin_tools": [], "connector_tools": []}
@@ -6592,7 +6596,7 @@ async def _report_context_usage(
         if stop is None:
             # Only the type: the message of a tokenizer error can hold prompt text.
             logger.warning("Could not count the context by tokens: %s", type(error).__name__)
-        report = turn_context_usage(calls, **options, by_tokens=False)
+        report = turn_context_usage(calls, **options, by_tokens=False, too_slow=isinstance(error, TimeoutError))
     if report is not None:
         emit({"event": "context_usage", "data": report[0]})
         emit({"event": "context_state", "data": {**report[1], "todo": todo_counts}})

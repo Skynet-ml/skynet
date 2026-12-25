@@ -864,10 +864,16 @@ async def test_a_count_that_does_not_end_well_reports_by_text_length(
         assert report.cancelled() == (problem == "stopped")
     finally:
         release.set()
-    expected = generalist.turn_context_usage([call], **options, by_tokens=False)
+    expected = generalist.turn_context_usage([call], **options, by_tokens=False, too_slow=problem == "slow")
     assert expected is not None
     assert [event["data"] for event in events] == [expected[0], {**expected[1], "todo": {}}]
     assert "secret prompt" not in caplog.text
+    # Only a slow count is not tried again: each later turn of the chat would wait for it too.
+    counting.clear()
+    await generalist._report_context_usage(
+        [call], emit=events.append, todo_counts={}, **{**options, "previous": events[1]["data"]}
+    )
+    assert counting.is_set() == (problem != "slow")
 
 
 def test_a_count_ends_when_its_time_is_over() -> None:
@@ -882,11 +888,13 @@ def test_a_cut_emoji_does_not_break_the_count() -> None:
     assert _tokens("ok \ud83d", model="anthropic/claude-opus-5-5")[0] > 0
 
 
-def test_the_tokenizers_load_with_no_network(tmp_path: Path) -> None:
+@pytest.mark.parametrize("custom", [False, True], ids=["default", "custom-cache-folder"])
+def test_the_tokenizers_load_with_no_network(tmp_path: Path, custom: bool) -> None:
     """A new process with an empty cache loads both tokenizers from the installed packages.
 
     Args:
         tmp_path: The empty temporary folder of the process.
+        custom: Whether LiteLLM's setting points tiktoken at that empty folder.
     """
     script = (
         "import socket\n"
@@ -898,6 +906,8 @@ def test_the_tokenizers_load_with_no_network(tmp_path: Path) -> None:
     env = {**os.environ, "TMPDIR": str(tmp_path)}
     for name in ("TIKTOKEN_CACHE_DIR", "DATA_GYM_CACHE_DIR", "CUSTOM_TIKTOKEN_CACHE_DIR"):
         env.pop(name, None)
+    if custom:
+        env["CUSTOM_TIKTOKEN_CACHE_DIR"] = str(tmp_path)
     command = [sys.executable, "-c", script]
     done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=60, check=False)
     assert done.stdout.strip() == "[2, 2]", done.stderr
