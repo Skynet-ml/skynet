@@ -59,6 +59,10 @@ declare global {
 // legal popup loads them on demand from `/legal-messages`.
 export const SERVER_ONLY_KEY_PREFIXES = ["legal.terms.", "legal.privacy.", "legal.chrome."];
 
+// Marks a backend i18n code (`tI18n`) in the catalog: some codes have the same
+// name as a UI key but another text.
+export const CODE_MESSAGE_PREFIX = "code:";
+
 let clientMessages: UiCatalog | null = null;
 
 // Keys `mergeClientMessages` added, so a newer dev catalog does not drop them.
