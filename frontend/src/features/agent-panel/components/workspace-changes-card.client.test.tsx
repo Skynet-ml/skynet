@@ -398,6 +398,96 @@ void test("a turn that does not touch the file, or another compare, does not mar
   view.unmount();
 });
 
+const places = () => wizard?.lineComments.map((c) => [c.line, !!c.changed]);
+
+void test("a draft does not move to an equal line that was there before", async () => {
+  const twice = (first: string): ChatChangedFile => ({
+    ...FILE,
+    hunks: [
+      {
+        old_start: 1,
+        new_start: 1,
+        lines: ["+def a():", `+${first}`, "+", "+def b():", "+  return None"],
+      },
+    ],
+  });
+  let file = twice("  return None");
+  serve(() => [changes({ files: [file] })]);
+  const view = await mount();
+  await view.render({});
+  await click(card());
+  await comment("Return a number", 2);
+  file = twice("  return 1");
+  await view.render({ busy: true });
+  await view.render({ busy: false });
+  assert.deepEqual(places(), [[2, true]]);
+  view.unmount();
+});
+
+void test("a draft follows its line when the new files come from another tab", async () => {
+  let file = FILE;
+  serve((against) => [changes({ files: [against ? movedFile(12) : file] })]);
+  const view = await mount();
+  await view.render({});
+  await click(card());
+  await comment("Use a constant");
+  await closeDialog();
+  file = movedFile(30);
+  await click(card());
+  assert.deepEqual(places(), [[31, false]]);
+
+  // The same, while the user looks at a compare.
+  await pickMain();
+  file = movedFile(40);
+  await click(button(dialog(), "Compare with"));
+  await click(
+    [...document.querySelectorAll<HTMLElement>("button,[role=option],[role=menuitemradio]")].find(
+      (el) => el.textContent?.trim() === "dev",
+    ),
+  );
+  assert.deepEqual(places(), [[41, false]]);
+  view.unmount();
+});
+
+void test("a draft on the old diff after a closed compare follows its line", async () => {
+  let file = FILE;
+  const held = serveHeld(() => changes({ files: [file] }));
+  const view = await mount();
+  await view.render({});
+  await click(card());
+  await pickMain();
+  file = movedFile(30);
+  await view.render({ busy: true });
+  await view.render({ busy: false });
+  held.hold("");
+  await closeDialog();
+  await click(card());
+  await comment("Use a constant");
+  assert.deepEqual(places(), [[13, false]]);
+  await held.release("");
+  assert.deepEqual(places(), [[31, false]]);
+  view.unmount();
+});
+
+void test("a draft from a read during a turn follows its line after the turn", async () => {
+  let file = FILE;
+  const held = serveHeld(() => changes({ files: [file] }));
+  const view = await mount();
+  await view.render({});
+  await view.render({ busy: true });
+  await click(card());
+  await comment("Use a constant");
+  file = movedFile(30);
+  // The user picks a compare before the read at the end of the turn answers.
+  held.hold("");
+  await view.render({ busy: false });
+  assert.deepEqual(places(), [[13, false]]);
+  await pickMain();
+  assert.deepEqual(places(), [[31, false]]);
+  await held.release("");
+  view.unmount();
+});
+
 void test("a turn that ends during a compare changes the counts of the card", async () => {
   let count = 1;
   serve((against) => [changes({ file_count: against ? 7 : count })]);

@@ -5371,7 +5371,7 @@
   "agent.follow_up.stopped.closed": "Takip durdu: pull request kapalı.",
   "agent.follow_up.stopped.moved": "Takip durdu: dalı başka biri değiştirdi veya dal artık yok.",
   "agent.follow_up.stopped.budget": "Takip durdu: ajanı çalıştıracak bakiye kalmadı.",
-  "agent.follow_up.stopped.limit": "Takip durdu: tur sınırına ulaştı. Devam etmek için aç.",
+  "agent.follow_up.stopped.limit": "Takip durdu: 5 turluk sınırına ulaştı. Devam etmek için aç.",
   "agent.follow_up.stopped.shared": "Takip durdu: başka biri bu sohbeti düzenleyebiliyor veya daha önce düzenleyebiliyordu.",
   "agent.follow_up.stopped.workspace": "Takip durdu: bu sohbet artık başka bir depo veya dal kullanıyor.",
   "agent.follow_up.stopped.disconnected": "Takip durdu: Skynet'in pull request'e veya denetimlerine erişimi yok. GitHub bağlantısını kontrol et.",

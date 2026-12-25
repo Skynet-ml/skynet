@@ -5371,7 +5371,7 @@
   "agent.follow_up.stopped.closed": "跟進停咗：拉取請求已經關閉。",
   "agent.follow_up.stopped.moved": "跟進停咗：有其他人改咗個分支，或者個分支已經冇咗。",
   "agent.follow_up.stopped.budget": "跟進停咗：冇餘額運行代理。",
-  "agent.follow_up.stopped.limit": "跟進停咗：到咗回合上限。想繼續就再開返。",
+  "agent.follow_up.stopped.limit": "跟進停咗：到咗 5 個回合嘅上限。想繼續就再開返。",
   "agent.follow_up.stopped.shared": "跟進停咗：有其他人可以或者以前可以編輯呢個對話。",
   "agent.follow_up.stopped.workspace": "跟進停咗：呢個對話而家用緊另一個儲存庫或者分支。",
   "agent.follow_up.stopped.disconnected": "跟進停咗：Skynet 存取唔到拉取請求或者佢嘅檢查。請檢查 GitHub 連接。",

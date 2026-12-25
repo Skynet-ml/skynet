@@ -5371,7 +5371,7 @@
   "agent.follow_up.stopped.closed": "Monitoraggio interrotto: la pull request è chiusa.",
   "agent.follow_up.stopped.moved": "Monitoraggio interrotto: qualcun altro ha modificato il branch, o non esiste più.",
   "agent.follow_up.stopped.budget": "Monitoraggio interrotto: non c'è più credito per eseguire l'agente.",
-  "agent.follow_up.stopped.limit": "Monitoraggio interrotto: ha raggiunto il limite di turni. Attivalo per continuare.",
+  "agent.follow_up.stopped.limit": "Monitoraggio interrotto: ha raggiunto il limite di 5 turni. Attivalo per continuare.",
   "agent.follow_up.stopped.shared": "Monitoraggio interrotto: un'altra persona può modificare questa chat, o poteva farlo in passato.",
   "agent.follow_up.stopped.workspace": "Monitoraggio interrotto: questa chat ora usa un altro repository o un altro branch.",
   "agent.follow_up.stopped.disconnected": "Monitoraggio interrotto: Skynet non ha accesso alla pull request o ai suoi controlli. Verifica la connessione a GitHub.",

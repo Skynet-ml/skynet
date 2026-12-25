@@ -59,6 +59,7 @@ export function quoteLine(text: string): string {
  * Args:
  *   comment: The draft, with the text of its line.
  *   lines: The lines of the new file that the view shows.
+ *   before: The lines of the old file that the view showed.
  *
  * Returns:
  *   The draft on the one near line with the same text, or the draft marked as changed.
@@ -66,15 +67,17 @@ export function quoteLine(text: string): string {
 export function placeLineComment(
   comment: LineComment,
   lines: ReadonlyArray<{ no: number; text: string }>,
+  before: ReadonlyArray<{ no: number; text: string }> = [],
 ): LineComment {
-  const same = comment.quote?.trim()
-    ? lines.filter(
-        ({ no, text }) =>
-          Math.abs(no - comment.line) <= NEAR_LINES && quoteLine(text) === comment.quote,
-      )
-    : [];
-  const line = same.length === 1 ? same[0]!.no : comment.line;
-  const changed = same.length !== 1;
+  const isSame = ({ no, text }: { no: number; text: string }) =>
+    Math.abs(no - comment.line) <= NEAR_LINES && quoteLine(text) === comment.quote;
+  const same = comment.quote?.trim() ? lines.filter(isSame) : [];
+  const only = same.length === 1 ? same[0]!.no : null;
+  // An equal line that was there before can be the one that stays, so the draft must not go to it.
+  const changed =
+    only === null ||
+    (only !== comment.line && before.some((old) => old.no !== comment.line && isSame(old)));
+  const line = changed ? comment.line : only;
   return line === comment.line && changed === !!comment.changed
     ? comment
     : { ...comment, line, changed };

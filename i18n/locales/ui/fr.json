@@ -5371,7 +5371,7 @@
   "agent.follow_up.stopped.closed": "Suivi arrêté : la pull request est fermée.",
   "agent.follow_up.stopped.moved": "Suivi arrêté : une autre personne a modifié la branche, ou elle n'existe plus.",
   "agent.follow_up.stopped.budget": "Suivi arrêté : il ne reste plus de crédit pour exécuter l'agent.",
-  "agent.follow_up.stopped.limit": "Suivi arrêté : la limite de tours est atteinte. Activez-le pour continuer.",
+  "agent.follow_up.stopped.limit": "Suivi arrêté : la limite de 5 tours est atteinte. Activez-le pour continuer.",
   "agent.follow_up.stopped.shared": "Suivi arrêté : une autre personne peut modifier ce chat, ou le pouvait auparavant.",
   "agent.follow_up.stopped.workspace": "Suivi arrêté : ce chat utilise maintenant un autre dépôt ou une autre branche.",
   "agent.follow_up.stopped.disconnected": "Suivi arrêté : Skynet n'a pas accès à la pull request ou à ses vérifications. Vérifiez la connexion GitHub.",

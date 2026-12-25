@@ -5371,12 +5371,12 @@
   "agent.follow_up.stopped.closed": "توقفت المتابعة: طلب السحب مغلق.",
   "agent.follow_up.stopped.moved": "توقفت المتابعة: غيّر شخص آخر الفرع أو لم يعد موجودًا.",
   "agent.follow_up.stopped.budget": "توقفت المتابعة: لا يوجد رصيد كافٍ لتشغيل الوكيل.",
-  "agent.follow_up.stopped.limit": "توقفت المتابعة: بلغت الحد الأقصى للأدوار. فعّلها للمتابعة.",
+  "agent.follow_up.stopped.limit": "توقفت المتابعة: بلغت الحد الأقصى وهو 5 أدوار. فعّلها للمتابعة.",
   "agent.follow_up.stopped.shared": "توقفت المتابعة: يمكن لشخص آخر تعديل هذه المحادثة، أو كان يمكنه ذلك سابقًا.",
   "agent.follow_up.stopped.workspace": "توقفت المتابعة: تستخدم هذه المحادثة الآن مستودعًا أو فرعًا آخر.",
   "agent.follow_up.stopped.disconnected": "توقفت المتابعة: لا يملك Skynet حق الوصول إلى طلب السحب أو فحوصه. تحقق من اتصال GitHub.",
   "agent.follow_up.stopped.failed": "توقفت المتابعة: تعذر على الوكيل بدء دوره.",
-  "agent.follow_up.stopped.ci_files": "توقفت المتابعة: لا تغيّر المتابعة ملفات CI. راجع التغييرات ونفّذ هذا الجزء بنفسك في هذه الدردشة.",
+  "agent.follow_up.stopped.ci_files": "توقفت المتابعة: لا تغيّر المتابعة ملفات CI. راجع التغييرات ونفّذ هذا الجزء بنفسك في هذه المحادثة.",
   "agent.follow_up.stopped.unpublished": "توقفت المتابعة: تحتوي هذه المحادثة على تغييرات غير موجودة في طلب السحب.",
   "agent.follow_up.stopped.comments": "لا يستجيب Skynet للتعليقات في هذه المحادثة، لأن فيها متغيرات محفوظة الآن أو سابقًا. اقرأها على GitHub."
 }

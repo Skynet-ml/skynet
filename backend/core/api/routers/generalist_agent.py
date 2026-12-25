@@ -711,7 +711,7 @@ def next_prompt_suggestion(job_store, username: str, req: NextPromptRequest) -> 
             lm,
             # The user can send the suggestion as an own message, so another person's text must not steer it.
             [(turn.role, hide_quotes(turn.content)) for turn in req.turns],
-            req.actions,
+            [hide_quotes(action) for action in req.actions],
             _reply_language(req.locale),
         )
     except Exception:

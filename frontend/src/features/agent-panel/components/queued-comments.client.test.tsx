@@ -114,6 +114,8 @@ void test("a comment whose line changed comes first and says so", async () => {
   const rows = [...container.querySelectorAll("li")].map((row) => row.textContent ?? "");
   assert.match(rows[0] ?? "", /:9.*Line changed/);
   assert.doesNotMatch(rows[1] ?? "", /Line changed/);
+  const open = container.querySelector("li button")!;
+  assert.equal(open.getAttribute("aria-label"), "a.py:9, Line changed");
   await React.act(async () => root.unmount());
   container.remove();
 });

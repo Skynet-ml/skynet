@@ -1942,3 +1942,21 @@ def test_a_message_suggestion_reads_no_quoted_text(
     [call] = compaction_env["lm"].calls
     assert "Look" in call[1]["content"]
     assert ".env" not in call[1]["content"]
+
+
+def test_a_message_suggestion_reads_no_part_of_a_cut_quote(
+    compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The browser cuts a long message, and a note on a message that the app sent, before the server reads them."""
+    monkeypatch.setattr(agent_mod, "_next_prompt_lm", lambda *_args: (compaction_env["lm"], "platform"))
+    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda *_args: None)
+    monkeypatch.setattr(agent_mod, "meter_llm_run", lambda *_args, **_kwargs: None)
+    cut = _FOLLOW_UP[: _FOLLOW_UP.index(".env") + 4] + "\u2026"
+    turns = [{"role": "user", "content": cut}, {"role": "assistant", "content": "Done"}]
+    actions = [f"The app sent for the user: {cut}"]
+
+    agent_mod.next_prompt_suggestion(None, "u", agent_mod.NextPromptRequest(turns=turns, actions=actions))
+
+    [call] = compaction_env["lm"].calls
+    assert "The app sent for the user" in call[1]["content"]
+    assert ".env" not in call[1]["content"]
