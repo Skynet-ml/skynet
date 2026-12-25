@@ -139,6 +139,7 @@ from ...service_gateway.agents.cli_turn import (
 from ...service_gateway.agents.code import _reply_language
 from ...service_gateway.agents.feedback import FeedbackTarget
 from ...service_gateway.agents.generalist import (
+    ASK_USER_TOOL,
     CHAT_RULES_MAX_TOOLS,
     ThinkingTrail,
     TrustMode,
@@ -1320,12 +1321,19 @@ def _newest_message_asks(session: Session, conversation_id: str) -> bool:
     Returns:
         Whether the newest message is an assistant reply that ends on a question.
     """
-    last = session.execute(
-        select(AgentMessageModel.role, AgentMessageModel.tool_calls)
+    newest = (
+        select(AgentMessageModel.id)
         .where(AgentMessageModel.conversation_id == conversation_id, AgentMessageModel.content != _WAKE_MARK)
         .order_by(AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc())
         .limit(1)
-    ).first()
+    )
+    query = select(AgentMessageModel.role, AgentMessageModel.tool_calls).where(
+        AgentMessageModel.id == newest.scalar_subquery()
+    )
+    if session.get_bind().dialect.name == "postgresql":
+        # The calls of a reply can hold megabytes of results, so load them only when one of them is a question.
+        query = query.where(AgentMessageModel.tool_calls.bool_op("@>")([{"tool": ASK_USER_TOOL}]))
+    last = session.execute(query).first()
     return last is not None and ends_on_question(last.role, last.tool_calls)
 
 
@@ -2531,10 +2539,14 @@ def _persist_assistant_turn(
         )
         session.add_all(added if cut else [*added, message])
         row.updated_at = cast(Any, now)
-        session.commit()
-        for part, stored in zip(earlier, added, strict=False):
-            part.message_id = stored.id
+        # The commit expires the rows, so an id read after it loads the whole reply back.
+        session.flush()
+        stored_ids = [stored.id for stored in added]
         message_id = None if cut else message.id
+        session.commit()
+        # Only now: a part must not name a row that a failed commit did not store.
+        for part, stored_id in zip(earlier, stored_ids, strict=False):
+            part.message_id = stored_id
     if saved_times is not None:
         saved_times.update(_saved_times(before, now))
     # Refresh the haystack embedding so the next search hit reflects the
