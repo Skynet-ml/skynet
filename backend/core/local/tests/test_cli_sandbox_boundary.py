@@ -136,6 +136,8 @@ _CHATS = {
         ".local/share/opencode/opencode-dev.db-wal",
         ".local/share/opencode/snapshot/a/objects/b",
         ".local/share/opencode/worktree/a/metric.py",
+        ".local/share/opencode/shell/a/sh_b.out",
+        ".local/share/opencode/tool-output/tool_a",
     ),
     "kiro": (".kiro/sessions/cli/a.json",),
     "pi": (".pi/agent/sessions/a.jsonl",),
@@ -387,10 +389,11 @@ def test_the_setup_beside_the_chats_stays_open(mac: Path) -> None:
         ("codex-cli", ".codex/log/old.log"),
         ("copilot", ".copilot/logs/old.log"),
         ("opencode", ".local/share/opencode/log/old.log"),
+        ("antigravity", f"{_AGY_PROFILE}/media_cas/old.png"),
     ],
 )
 def test_a_turn_adds_to_the_logs_and_reads_none(mac: Path, cli: str, name: str) -> None:
-    """An older log can hold text of the user's chats, so a turn only writes there (CS-1).
+    """An older log or image can be from the user's chats, so a turn only writes there (CS-1, CW-1).
 
     Args:
         mac: The home folder.
@@ -436,34 +439,20 @@ def test_a_cli_can_check_that_a_closed_folder_exists(mac: Path) -> None:
     assert _writable(mac, profile, [repos / "b"]) == set()
 
 
-def test_opencode_writes_the_output_of_its_commands_and_finds_no_older_one(mac: Path) -> None:
-    """OpenCode starts with many old output files and writes new ones, but it cannot find the name of an older one.
+def test_an_old_output_of_opencode_stays_closed_by_its_file_number(mac: Path) -> None:
+    """A turn cannot open the output of a command of the user's chats by its name or by its file number (CW-2).
 
     Args:
         mac: The home folder.
     """
-    data = mac / ".local/share/opencode"
-    old = data / "shell/project/sh_old.out"
+    old = mac / ".local/share/opencode/shell/project/sh_old.out"
     old.parent.mkdir(parents=True)
     old.write_text("the user's")
-    for number in range(1500):
-        (old.parent / f"sh_{number:026x}.out").touch()
+    numbered = Path(f"/.vol/{old.stat().st_dev}/{old.stat().st_ino}")
+    assert numbered.read_text() == "the user's"
     profile = _profile(mac, "opencode")
-    for new in (old.parent / "sh_new.out", data / "shell/other/sh_new.out", data / "tool-output/tool_new"):
-        made = _inside(
-            mac,
-            profile,
-            "/bin/sh",
-            "-c",
-            'mkdir -p "${1%/*}" && echo out > "$1" && cat "$1" && rm "$1"',
-            "sh",
-            str(new),
-        )
-        assert (made.returncode, made.stdout) == (0, "out\n"), made.stderr
-    for folder in (data / "shell", old.parent):
-        assert _inside(mac, profile, "/bin/ls", str(folder)).returncode != 0
-        assert _inside(mac, profile, "/bin/mv", str(folder), str(mac.parent / "ws/taken")).returncode != 0
-        assert _inside(mac, profile, "/bin/ln", "-s", str(mac), str(folder / "link")).returncode != 0
+    assert _hidden(mac, profile, old)
+    assert _inside(mac, profile, "/bin/cat", str(numbered)).returncode != 0
 
 
 def test_a_link_of_a_chat_folder_opens_nothing(mac: Path) -> None:

@@ -69,8 +69,11 @@ def run_options(cli: str, *, setup: CliSetup | None, tools: bool, workdir: Path,
         env = {"XDG_DATA_HOME": str(temp / "data")}
         return RunOptions(args=("--no-session-log", *no_tools), turn_word="serve", env=env, note=note)
     if cli == "opencode":
-        # Its usual database holds the user's own chats.
-        return RunOptions(env={"OPENCODE_DB": str(temp / "opencode.db")}, note=note)
+        # Its usual data folder holds the user's own chats and the output of their commands. Only the sign-in is shared.
+        data = temp / "data/opencode"
+        data.mkdir(parents=True, exist_ok=True)
+        (data / "auth.json").symlink_to(Path.home() / ".local/share/opencode/auth.json")
+        return RunOptions(env={"XDG_DATA_HOME": str(data.parent), "OPENCODE_DB": str(data / "opencode.db")}, note=note)
     # The other CLIs have no proven flag against tools; OpenCode gets the rule from ``SessionConfig.tools`` too.
     return RunOptions(note=note)
 

@@ -60,6 +60,23 @@ def test_a_turn_keeps_no_history_in_any_setup(home: Path, setup: CliSetup | None
     assert muse.env["XDG_DATA_HOME"] == str(home / "temp/data")
 
 
+def test_an_opencode_turn_shares_only_the_sign_in(home: Path) -> None:
+    """The turn has its own data folder, and a sign-in that the user makes or renews stays the same file (CW-2).
+
+    Args:
+        home: The home folder.
+    """
+    real = home / ".local/share/opencode/auth.json"
+    real.parent.mkdir(parents=True)
+    env = _options("opencode", home).env
+    data = Path(env["XDG_DATA_HOME"]) / "opencode"
+    assert data == home / "temp/data/opencode"
+    assert Path(env["OPENCODE_DB"]).parent == data
+    real.write_text("{}")
+    assert (data / "auth.json").read_text() == "{}"
+    assert [path.name for path in data.iterdir()] == ["auth.json"]
+
+
 def test_the_whole_setup_is_the_default(home: Path) -> None:
     """With no choice of the user, nothing of the setup is off.
 

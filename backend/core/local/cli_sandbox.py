@@ -105,9 +105,6 @@ class _State:
     # The user's own chats and what the CLI keeps with them, such as copies of a repository. They can hold the metric.
     # Never read or written here. A ``*`` stands for any part of a file name.
     private: tuple[str, ...] = ()
-    # Closed folders in which the CLI makes files with random names. A turn uses a file there by its exact name, and it
-    # cannot list the folder.
-    drops: tuple[str, ...] = ()
     # The files in the first folder that name the user's own hook commands.
     hooks: tuple[str, ...] = ()
     # The CLI does not start when it cannot list the home folder and the folders above its work folder. It gets their
@@ -115,8 +112,8 @@ class _State:
     lists: bool = False
 
 
-# A turn writes to these folders but reads no file there, because an older log can hold text of the user's chats.
-_LOGS = ("log/", "logs/", "debug/", "telemetry/", "crashes/")
+# A turn writes to these folders but reads no file there, because an older log or image can be from the user's chats.
+_LOGS = ("log/", "logs/", "debug/", "telemetry/", "crashes/", "media_cas/")
 # What Antigravity keeps of the chats, in each of its folders.
 _ANTIGRAVITY_DATA = ("conversations", "implicit", "brain", "annotations", "conversation_summaries.db*")
 # The Antigravity app and its CLI keep the user's chats here, see ``cli_token_usage``. The rest is Gemini CLI's.
@@ -219,10 +216,8 @@ _STATES: dict[str, _State] = {
             ".opencode",
         ),
         writes=("auth.json", "log/", "locks/"),
-        # The turn has its own database, see ``cli_run_options``.
+        # The turn has its own data folder, see ``cli_run_options``.
         private=("opencode*.db*", "storage", "snapshot", "worktree", "tool-output", "repos", "shell", "pty"),
-        # The output of each command goes to ``shell/<project>/<random id>.out``, a long one to ``tool-output/<id>``.
-        drops=("shell", "tool-output"),
     ),
     "kiro": _State(
         folders=(".kiro", "Library/Application Support/kiro-cli", ".aws/sso/cache"),
@@ -495,7 +490,6 @@ def _state_rules(state: _State, folders: Sequence[Path], extra: Sequence[Path] =
     writes = [folder / name for folder in folders for name in state.writes if name.endswith("/")]
     starts = [folder / name for folder in folders for name in state.writes if not name.endswith("/")]
     logs = [folder / name for folder in folders for name in state.writes if name.endswith(_LOGS)]
-    drops = [folder / name for folder in folders for name in state.drops]
     return [
         _rule("allow", f"{_READ} process-exec", _filters("subpath", folders)),
         _rule("allow", _WRITE, _filters("subpath", writes), _filters("prefix", starts)),
@@ -508,16 +502,6 @@ def _state_rules(state: _State, folders: Sequence[Path], extra: Sequence[Path] =
             f"(allow file-read-metadata (require-all (vnode-type DIRECTORY) {one}))"
             for one in _each(
                 "literal", [folder / name for folder in folders for name in state.private if "*" not in name]
-            )
-        ),
-        # The names of the files of the user's chats are random, and a turn can neither list these folders nor move one
-        # away to list it elsewhere. One rule for each old file would make the profile too large for ``sandbox-exec``.
-        *(
-            rule
-            for one in _each("subpath", drops)
-            for rule in (
-                f"(allow {_READ} file-read-metadata {_WRITE} (require-all (vnode-type REGULAR-FILE) {one}))",
-                f"(allow file-read-metadata file-write-create (require-all (vnode-type DIRECTORY) {one}))",
             )
         ),
         _rule("allow", f"{_READ} file-read-metadata {_WRITE}", _filters("subpath", extra)),
