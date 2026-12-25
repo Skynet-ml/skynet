@@ -1222,10 +1222,12 @@ export function MessageMarkdown({
       places: NO_PLACES,
     };
   }, [content, streaming, userTone, modelTags]);
-  const blocks = React.useMemo(
-    () => (userTone ? [source] : splitBlocks(source)),
-    [source, userTone],
-  );
+  // Many parts cost more than one to draw the first time, so a saved message stays whole.
+  // A reply that streamed keeps its parts, or its elements would all mount again at the end.
+  const [streamed, setStreamed] = React.useState(false);
+  if (streaming && !streamed) setStreamed(true);
+  const split = streamed && !userTone;
+  const blocks = React.useMemo(() => (split ? splitBlocks(source) : [source]), [source, split]);
   const openFence = Boolean(streaming) && !userTone && endsInOpenFence(source);
   const uiChat = React.useContext(UiActionsContext) !== null;
   const uiHost = React.useMemo<UiBlockHost>(
