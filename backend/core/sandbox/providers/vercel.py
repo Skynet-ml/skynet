@@ -44,6 +44,7 @@ import codecs
 import contextlib
 import dataclasses
 import functools
+import ipaddress
 import logging
 import math
 import posixpath
@@ -167,6 +168,10 @@ TRANSFER_POLL = 30.0
 COUNTER_SCRIPT = "/bin/cat /proc/net/route /proc/net/dev"
 COUNTER_TIMEOUT = 10.0
 COUNTER_RETRY_DELAY = 2.0
+# A receipt this far above the box's own count needs a look: the box was very fast at its end, or its count was false.
+RECEIPT_GAP_BYTES = 500_000_000
+# The kernel's flag of a route that refuses its traffic.
+_ROUTE_REJECT = 0x0200
 TRANSFER_STOP = (
     f"The sandbox used its {SANDBOX_NETWORK_BYTES_CAP // 10**9} GB of reserved network traffic, so the run stopped."
     " The finished steps are saved."
@@ -467,14 +472,28 @@ async def _close_client(client: Any) -> None:
 def _outer_interfaces(routes: str) -> set[str]:
     """Find the interfaces that lead out of a box.
 
+    Not only a default route leads out: two routes to half of all addresses each win over it, and so does a route to
+    any smaller public network. The bridges of Docker have private networks.
+
     Args:
         routes: The text of ``/proc/net/route``.
 
     Returns:
-        The names of the interfaces with a default route.
+        The names of the interfaces with a route to public addresses.
     """
-    rows = [line.split() for line in routes.splitlines()]
-    return {row[0] for row in rows if len(row) > 7 and row[1] == row[7] == "00000000"}
+    names: set[str] = set()
+    for line in routes.splitlines():
+        row = line.split()
+        try:
+            # The kernel writes the address and the mask as numbers in the byte order of the CPU, which is little here.
+            address, mask = (ipaddress.IPv4Address(bytes.fromhex(row[at])[::-1]) for at in (1, 7))
+            network = ipaddress.IPv4Network((int(address), int(mask).bit_count()))
+            refused = int(row[3], 16) & _ROUTE_REJECT
+        except (IndexError, ValueError):
+            continue
+        if not refused and network.is_global and not network.is_multicast:
+            names.add(row[0])
+    return names
 
 
 def _interface_bytes(text: str) -> dict[str, tuple[int, int]]:
@@ -869,6 +888,7 @@ class VercelEnvironment(SandboxEnvironment):
         # The bytes in and out of each outer interface of the running box, and whether they stopped being a proof.
         self._interfaces: dict[str, tuple[int, int]] = {}
         self._unmeasured = False
+        self._count_checked = False
 
     @property
     def usage(self) -> Any | None:
@@ -938,8 +958,29 @@ class VercelEnvironment(SandboxEnvironment):
         """
         if self._usage is not None:
             await asyncio.to_thread(self._usage.capture_response, response)
-        if self._count_network and (receipt := session_receipt(response)) is not None:
-            self._keep_receipt(receipt)
+        if (self._count_network or self._interfaces) and (receipt := session_receipt(response)) is not None:
+            self._check_count(receipt)
+            if self._count_network:
+                self._keep_receipt(receipt)
+
+    def _check_count(self, receipt: Mapping[str, Any]) -> None:
+        """Log a box whose final receipt is far above its own count. The receipt settles the cost in each case.
+
+        Args:
+            receipt: The usage fields of the box's session.
+        """
+        transferred = transferred_bytes(receipt)
+        if self._count_checked or receipt.get("status") != "stopped" or transferred is None:
+            return
+        self._count_checked = True
+        measured = self._measured_bytes()
+        if transferred - measured > RECEIPT_GAP_BYTES:
+            logger.warning(
+                "The final receipt of sandbox %s is far above its own count: %d and %d bytes.",
+                self.name,
+                transferred,
+                measured,
+            )
 
     def _keep_receipt(self, receipt: Mapping[str, Any]) -> None:
         """Keep the transfer of a session receipt; the count never goes down.
@@ -1020,10 +1061,13 @@ class VercelEnvironment(SandboxEnvironment):
             Why the read proves nothing, or an empty string.
         """
         counts = _interface_bytes(text)
-        # The first read decides which interfaces count, so a later route cannot hide one.
-        names = set(self._interfaces) or _outer_interfaces(text)
+        # The read of the start decides which interfaces count: no command ran before it. A later way out through
+        # another interface moves bytes that nobody counts.
+        names = _outer_interfaces(text)
         if not names or not names <= counts.keys():
             return "no outer interface"
+        if self._interfaces and names != self._interfaces.keys():
+            return "the outer interfaces changed"
         now = {name: counts[name] for name in names}
         if any(new < old for name, last in self._interfaces.items() for new, old in zip(now[name], last, strict=True)):
             return "a counter fell"
@@ -1037,7 +1081,9 @@ class VercelEnvironment(SandboxEnvironment):
             return
         try:
             reader = VercelSessionUsageClient(token.get_secret_value(), str(settings.vercel_team_id))
-            self._keep_receipt(await asyncio.to_thread(reader, self._session.id))
+            receipt = await asyncio.to_thread(reader, self._session.id)
+            self._check_count(receipt)
+            self._keep_receipt(receipt)
         except Exception as error:
             logger.warning("Sandbox %s transfer was not read: %s", self.name, type(error).__name__)
 
@@ -1421,10 +1467,14 @@ class VercelEnvironment(SandboxEnvironment):
         must_confirm = initial.disabled or initial.allowed_hosts or self._denied_subnets
         if must_confirm and not policy_confirmed(initial, session.network_policy, self._denied_subnets):
             raise SandboxInfraError("Vercel did not confirm the sandbox network policy.")
+        watched = usage is not None and bool(self.spec.allowed_hosts)
+        if watched or self._count_network:
+            # Before any command, which could change the routes. Also with no network, because one can open later.
+            await self._measure(session)
         whole_ms = math.ceil(self.spec.lifetime_seconds * 1000)
         if usage is not None and first_ms < whole_ms:
             self._renewer = asyncio.ensure_future(self._renew(usage, session, first_ms, whole_ms))
-        if usage is not None and self.spec.allowed_hosts:
+        if watched:
             self._transfer_watch = asyncio.ensure_future(self._watch_transfer(session))
 
     async def _watch_transfer(self, session: Any) -> None:

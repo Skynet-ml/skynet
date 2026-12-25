@@ -333,7 +333,24 @@ class FakeProcess:
         self.released.set()
 
 
-def _counters(received: int, sent: int = 0, *, interface: str = "eth0", route: str = "eth0") -> str:
+def _route(interface: str, destination: str, mask: str, flags: str = "0001") -> str:
+    """Write one row of ``/proc/net/route``.
+
+    Args:
+        interface: The interface of the route.
+        destination: The network, in the kernel's byte order.
+        mask: Its mask, in the same order.
+        flags: The flags of the route.
+
+    Returns:
+        The row.
+    """
+    return f"{interface}\t{destination}\t00000000\t{flags}\t0\t0\t0\t{mask}\t0\t0\t0\n"
+
+
+def _counters(
+    received: int, sent: int = 0, *, interface: str = "eth0", route: str = "eth0", more_routes: str = ""
+) -> str:
     """Write what the kernel shows for a box: its routes, then the counters of each interface.
 
     Args:
@@ -341,6 +358,7 @@ def _counters(received: int, sent: int = 0, *, interface: str = "eth0", route: s
         sent: The bytes that it sent.
         interface: The name of the outer interface.
         route: The interface of the default route.
+        more_routes: Other rows of the route table.
 
     Returns:
         The text of ``/proc/net/route`` and ``/proc/net/dev``.
@@ -349,6 +367,7 @@ def _counters(received: int, sent: int = 0, *, interface: str = "eth0", route: s
         "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
         f"{route}\t00000000\t0100000A\t0003\t0\t0\t0\t00000000\t0\t0\t0\n"
         "docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n"
+        f"{more_routes}"
         "Inter-|   Receive                                                |  Transmit\n"
         " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls "
         "carrier compressed\n"
@@ -356,6 +375,10 @@ def _counters(received: int, sent: int = 0, *, interface: str = "eth0", route: s
         f"{interface:>6}:{received} 12 0 0 0 0 0 0 {sent} 10 0 0 0 0 0 0\n"
         "docker0: 8000000000 1 0 0 0 0 0 0 8000000000 1 0 0 0 0 0 0\n"
     )
+
+
+_FIRST_COUNTERS = _counters(0)
+_ETH1_COUNTERS = "  eth1:7000000000 1 0 0 0 0 0 0 1 1 0 0 0 0 0 0\n"
 
 
 class FakeSession:
@@ -382,7 +405,7 @@ class FakeSession:
         self.scripts: list[str] = []
         self.script_answers: list[tuple[int, str]] = []
         # What the kernel's traffic counters show at each read, or the failure of the read; the last one stays.
-        self.counters: list[str | Exception] = [_counters(0)]
+        self.counters: list[str | Exception] = [_FIRST_COUNTERS]
         self.counter_reads = 0
         self.launchers: list[list[str]] = []
         self.uploads: list[dict[str, Any]] = []
@@ -4470,13 +4493,99 @@ async def test_a_count_that_cannot_be_trusted_stays_unknown(
     ids=["route without counters", "no default route"],
 )
 async def test_a_first_read_with_no_outer_interface_is_unknown(
-    client: FakeClient, log: list[str], counters: str
+    client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch, counters: str
 ) -> None:
     """A box with a network has a default route, so its absence is no proof of 0 bytes."""
-    env, session = await _counting_box(client, log)
-    session.counters = [counters]
+    monkeypatch.setattr(sys.modules[__name__], "_FIRST_COUNTERS", counters)
+    env, _session = await _counting_box(client, log)
+    assert env.network_use().measured is None
+    await env.stop()
+
+
+@pytest.mark.parametrize("start", ["open", "no network", "snapshot"])
+async def test_the_first_count_comes_before_any_command(client: FakeClient, log: list[str], start: str) -> None:
+    """A command can change the routes, so the start itself reads which interface leads out."""
+    fields: dict[str, Any] = {}
+    if start == "no network":
+        client.readback = readback("deny-all")
+        fields = {"network_disabled": True}
+    options = {"count_network": True, **({"snapshot_id": "snap-1"} if start == "snapshot" else {})}
+    env = make_env(client, log, protected=False, options=options, **fields)
+    await env.start()
+    session = client.boxes[env.name].current_session
+    assert session.counter_reads == 1
+
+    # The first command moves the default route to an interface of its own, and the old one stays quiet.
+    session.counters = [_counters(0, route="eth1") + _ETH1_COUNTERS]
     await env.read_network_use()
     assert env.network_use().measured is None
+    await env.stop()
+
+
+async def test_a_run_box_counts_from_its_start(client: FakeClient, log: list[str]) -> None:
+    """The watch waits before its first read, so the start takes one before the work can begin."""
+    client.readback = readback("custom", ("pypi.org",))
+    env = make_env(client, log, allowed_hosts=("pypi.org",), clock=SYSTEM_CLOCK)
+    await env.start()
+    assert client.boxes[env.name].current_session.counter_reads == 1
+    await env.stop()
+
+
+@pytest.mark.parametrize(
+    "routes",
+    [
+        _route("eth1", "00000000", "00000000", "0003"),
+        _route("eth1", "00000000", "00000080", "0003") + _route("eth1", "00000080", "00000080", "0003"),
+        _route("eth1", "00000008", "000000FF", "0003"),
+    ],
+    ids=["second default route", "two halves", "one public network"],
+)
+async def test_a_new_way_out_makes_the_count_unknown(client: FakeClient, log: list[str], routes: str) -> None:
+    """The bytes of an interface that did not lead out at the start are in no count."""
+    env, session = await _counting_box(client, log)
+    session.counters = [_counters(5, more_routes=routes) + _ETH1_COUNTERS]
+    await env.read_network_use()
+    assert env.network_use().measured is None
+    await env.stop()
+
+
+async def test_docker_networks_do_not_disturb_the_count(client: FakeClient, log: list[str]) -> None:
+    """Docker adds bridges with private networks, and their traffic leaves through the counted interface."""
+    env, session = await _counting_box(client, log)
+    routes = (
+        _route("br-0a1b2c3d4e5f", "000012AC", "0000FFFF")
+        + _route("br-1a1b2c3d4e5f", "0000A8C0", "00F0FFFF")
+        + _route("eth0", "0000000A", "00FFFFFF")
+        + _route("veth12ab34c", "0000FEA9", "0000FFFF")
+        + _route("*", "00000008", "000000FF", "0200")
+    )
+    session.counters = [_counters(5, 6, more_routes=routes), _counters(50, 60)]
+    for measured in (11, 110):
+        await env.read_network_use()
+        assert env.network_use().measured == measured
+    await env.stop()
+
+
+@pytest.mark.parametrize("kind", ["chat", "run"])
+@pytest.mark.parametrize(("receipt", "warned"), [(vercel.RECEIPT_GAP_BYTES, False), (3_000_000_000, True)])
+async def test_a_receipt_far_above_the_count_is_logged(
+    client: FakeClient, log: list[str], caplog: pytest.LogCaptureFixture, kind: str, receipt: int, warned: bool
+) -> None:
+    """Root in the box can falsify the counters, and only the receipt of Vercel can show it."""
+    if kind == "chat":
+        env, _session = await _counting_box(client, log)
+    else:
+        client.readback = readback("custom", ("pypi.org",))
+        env = make_env(client, log, allowed_hosts=("pypi.org",), clock=SYSTEM_CLOCK)
+        await env.start()
+    await env._capture(_receipt("running", receipt))
+    assert "receipt" not in caplog.text
+    # The other byte of the receipt went out.
+    for _ in range(2):
+        await env._capture(_receipt("stopped", receipt - 1))
+    found = [record.getMessage() for record in caplog.records if "above its own count" in record.getMessage()]
+    assert len(found) == int(warned)
+    assert all(env.name in text and str(receipt) in text for text in found)
     await env.stop()
 
 
@@ -4485,7 +4594,7 @@ async def test_a_short_failure_of_the_count_is_tried_again(client: FakeClient, l
     env, session = await _counting_box(client, log)
     session.counters = [ConnectionError("down"), TimeoutError(), _counters(5)]
     await env.read_network_use()
-    assert (env.network_use().measured, session.counter_reads) == (5, 3)
+    assert (env.network_use().measured, session.counter_reads) == (5, 1 + 3)
     await env.stop()
 
 
@@ -4562,7 +4671,7 @@ async def test_a_run_box_stops_at_its_reserved_transfer_as_a_budget_stop(
     for _ in range(2):
         with pytest.raises(BudgetReached, match=reason):
             await asyncio.wait_for(env.exec("pip install big"), 5)
-    assert (session.counter_reads, session.stops) == (2, 1)
+    assert (session.counter_reads, session.stops) == (1 + 2, 1)
     await env.stop()
     assert log.count("settle") == 1
 
