@@ -432,6 +432,21 @@ def test_a_batch_read_joins_near_ranges_of_one_pack_only(step_log, engine, range
     assert len([sql for sql, _ in statements if "tree_objects" in sql]) == 1 + len(ids)
 
 
+def test_a_joined_range_stays_within_the_window_with_unwanted_objects_between(step_log, ranges, monkeypatch) -> None:
+    """The bytes between the wanted objects also load, so they count toward the limit of one GET."""
+    trees = TreeStore(step_log)
+    wanted = []
+    for n in range(5):
+        wanted.append(trees.put_blob("job-ada", bytes([n]) * 95))
+        trees.put_blob("job-ada", bytes([n]) * 295)
+    step_log.flush()
+    monkeypatch.setattr(step_log_store, "READ_WINDOW_BYTES", 1000)
+
+    assert [data for _, data in trees.get_blobs("job-ada", wanted)] == [bytes([n]) * 95 for n in range(5)]
+    # Each GET holds as many objects as fit: 3 of 100 bytes with 2 gaps of 300 bytes, then the other 2.
+    assert [length for _, _, length in ranges] == [900, 500]
+
+
 def test_a_batch_read_limits_the_ids_of_a_query_and_the_bytes_of_a_window(
     step_log, engine, ranges, monkeypatch
 ) -> None:
