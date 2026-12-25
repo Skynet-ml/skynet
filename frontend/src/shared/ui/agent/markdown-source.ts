@@ -154,9 +154,10 @@ export function repairStreamingMarkdown(text: string): string {
   return head + tail;
 }
 
-/** Whether the text ends inside a code fence that is not closed yet. */
-export function endsInOpenFence(text: string): boolean {
-  return splitFences(text).at(-1)?.open === true;
+/** Where the code fence that the text ends in starts, or null when no fence is open. */
+export function openFenceStart(text: string): number | null {
+  const last = splitFences(text).at(-1);
+  return last?.open ? text.length - last.text.length : null;
 }
 
 // Display names for fence languages, as the Codex app shows them in a code block header.
