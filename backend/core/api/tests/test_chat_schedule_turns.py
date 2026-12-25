@@ -2050,10 +2050,11 @@ class _CodexHelpers:
             before: The number of CLI sessions that existed before the turn.
 
         Returns:
-            The accounts that ran, and the call's result as the main agent reads it.
+            The accounts that ran, and the last line of the call's result that the main agent reads. The
+            traceback before the line and the helper id after it differ between calls.
         """
-        last = self.world.models[-1].requests[-1]["messages"][-1]
-        return self._new_accounts(before), json.dumps(last.get("content"), sort_keys=True)
+        results = [m["content"] for m in self.world.models[-1].requests[-1]["messages"] if m["role"] == "tool"]
+        return self._new_accounts(before), results[-1].split("\n\n(helper id: ")[0].splitlines()[-1]
 
     async def message(self, **picks: str) -> tuple[list[str], str]:
         """Send a message whose agent starts a Codex subagent.
@@ -2119,9 +2120,18 @@ async def test_a_scheduled_runs_cli_subagent_follows_the_chats_record_and_its_la
 
 
 @pytest.mark.parametrize("new_chat", [False, True])
-@pytest.mark.parametrize("fault", ["removed", "paused", "signed_out", "unknown", "damaged"])
+@pytest.mark.parametrize(
+    ("fault", "error"),
+    [
+        ("removed", "RuntimeError: This chat's Fake CLI account was removed."),
+        ("paused", "RuntimeError: The Fake CLI account Work is paused."),
+        ("signed_out", ""),
+        ("unknown", "RuntimeError: Skynet cannot read which Fake CLI account this chat uses."),
+        ("damaged", "RuntimeError: Skynet cannot read which Fake CLI account this chat uses."),
+    ],
+)
 async def test_a_scheduled_run_refuses_a_bad_account_as_a_message_does(
-    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fault: str, new_chat: bool
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fault: str, error: str, new_chat: bool
 ) -> None:
     """The subagent never moves to another account: the agent reads the error that a message's agent reads."""
     await _loop_chat(world, **({"new_chat_each_run": True} if new_chat else {}))
@@ -2141,7 +2151,54 @@ async def test_a_scheduled_run_refuses_a_bad_account_as_a_message_does(
         # The vendor's CLI itself reports it, on the picked account.
         assert ran[0] == [codex.work]
         return
-    assert ran[0] == []
+    assert ran == ([], error)
     # With a damaged file a message has no pick to read either, so its composer sends none.
     said = await (codex.message() if fault == "damaged" else codex.message(codex=pick))
-    assert ran == said
+    assert said == ([], error)
+
+
+async def test_a_hosted_message_stores_no_account_picks(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Only the Mac app has CLI accounts, so a web request that names some writes nothing on the server."""
+    monkeypatch.setattr(auth_mod.settings, "local_state_dir", tmp_path)
+    monkeypatch.setattr(auth_mod.settings, "local_mode", False)
+    chat = await _loop_chat(world)
+    file = agent_mod.local_workspace(chat) / cli_accounts.CHOICE_FILE
+    picks: dict[str, Any] = {"subagent_accounts": {_CODEX: "some-account"}}
+
+    assert (await world.say("Look", "Looked.", chat=chat, **picks)).status_code == 200
+    assert not file.exists()
+    # The same message in the Mac app stores the pick there.
+    _helper_world(world, monkeypatch, tmp_path)
+    assert (await world.say("Look", "Looked.", chat=chat, **picks)).status_code == 200
+    assert file.exists()
+
+
+async def test_a_message_of_a_chat_that_is_deleted_as_it_starts_stores_no_account_picks(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The delete removed the chat's folder, and the message does not make it again."""
+    chat = await _loop_chat(world)
+    _helper_world(world, monkeypatch, tmp_path)
+    folder = agent_mod.local_workspace(chat)
+    saved_times = agent_mod._saved_times
+    deletes: list[int] = []
+
+    def delete_then_read(*args: Any) -> Any:
+        """Delete the chat right after the message's row is saved.
+
+        Args:
+            *args: The times before and after the save.
+
+        Returns:
+            The saved times.
+        """
+        # This runs on the worker thread of the save, which has no event loop.
+        deletes.append(asyncio.run(world.call("DELETE", f"/agent/conversations/{chat}")).status_code)
+        return saved_times(*args)
+
+    monkeypatch.setattr(agent_mod, "_saved_times", delete_then_read)
+    await world.say("Look", "Looked.", chat=chat, subagent_accounts={_CODEX: "some-account"})
+    assert deletes == [204]
+    assert not folder.exists()
