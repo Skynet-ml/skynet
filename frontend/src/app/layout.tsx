@@ -30,6 +30,7 @@ import { serializeLocale, setServerLocale } from "@/shared/lib/runtime-locale";
 import { getPublishedCatalog, setServerMessages } from "@/shared/lib/runtime-messages";
 import { messagesRetryScript, messagesScript } from "@/shared/lib/messages-script.server";
 import { getSiteUrl } from "@/shared/lib/site-config";
+import { CjkFonts } from "./cjk-fonts";
 import { resolveActiveCatalog, resolveRequestLocale } from "./request-locale";
 import { COLOR_THEME_INIT_SCRIPT } from "@/shared/lib/color-theme";
 import { DEVICE_PREFS_INIT_SCRIPT } from "@/shared/lib/device-prefs-script";
@@ -45,13 +46,11 @@ import "@fontsource-variable/geist-mono/index.css";
 import "@xterm/xterm/css/xterm.css";
 // Script-matched faces for locales Onest/Heebo don't cover. Each ships
 // unicode-range subsets, so a font's glyphs download only when that script is
-// actually on screen — an English visitor never fetches the CJK/Arabic bytes.
+// actually on screen — an English visitor never fetches the Arabic bytes.
+// The Japanese, Korean and Chinese faces are in CjkFonts.
 import "@fontsource-variable/noto-sans-arabic/index.css";
 import "@fontsource-variable/vazirmatn/index.css";
 import "@fontsource-variable/noto-sans-devanagari/index.css";
-import "@fontsource-variable/noto-sans-jp/index.css";
-import "@fontsource-variable/noto-sans-kr/index.css";
-import "@fontsource-variable/noto-sans-sc/index.css";
 import "react-toastify/dist/ReactToastify.css";
 import "./globals.css";
 
@@ -248,6 +247,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                 </ByokKeysProvider>
               </BalanceProvider>
             </SessionProvider>
+            <CjkFonts locale={locale} />
             <DiffColorStyle />
             <TelemetryProvider />
             <StorageQuotaModalHost />
