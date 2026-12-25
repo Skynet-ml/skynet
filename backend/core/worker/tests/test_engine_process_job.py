@@ -13,6 +13,7 @@ import inspect
 import io
 import itertools
 import json
+import logging
 import tarfile
 import threading
 from collections.abc import Callable, Iterator
@@ -29,9 +30,11 @@ from core.exceptions import DETERMINISTIC_FAILURE, INFRASTRUCTURE_INTERRUPTION, 
 from core.i18n import CANCELLATION_REASON
 from core.i18n_keys import I18nKey
 from core.models.blackbox import BlackboxRunRequest
+from core.sandbox.services import ComposeError, parse_compose
 from core.service_gateway.optimization.blackbox.registry import ENGINES
 from core.service_gateway.optimization.blackbox.repo_tree import REPO_SNAPSHOT_KEY
 from core.service_gateway.optimization.blackbox.sandbox_broker import login_cli
+from core.storage.artifacts import is_storable
 from core.storage.base import JobStore
 
 from .. import engine as engine_module
@@ -232,6 +235,35 @@ def test_process_job_sets_status_failed_on_nonzero_exit_without_result(
         worker._process_job("opt-4", 0)  # must not raise — error handled internally
 
     assert store._jobs["opt-4"]["status"] == "failed"
+
+
+def test_process_job_stores_the_final_status_when_the_error_holds_unstorable_text(
+    worker: BackgroundWorker,
+    store: FakeJobStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A NUL or a lone surrogate from a user's compose file does not reach the stored failure text."""
+    # pytest-xdist cannot send a captured traceback that holds a lone surrogate.
+    caplog.set_level(logging.CRITICAL)
+    store.seed_job("opt-text", payload=REAL_RUN_PAYLOAD)
+    worker.enqueue_job("opt-text")
+    with pytest.raises(ComposeError) as caught:
+        parse_compose(r'services: {a: {command: x, depends_on: ["b\0", "c\ud800"]}}')
+    assert not is_storable(str(caught.value))
+    ctx, _proc = make_mp_context(exitcode=0, result_events=[])
+    protect_dispatch(store, ctx)
+
+    with (
+        patch("core.worker.engine.notify_job_completed") as notify,
+        patch.object(engine_module, "validate_blackbox_payload", side_effect=caught.value),
+    ):
+        worker._process_job("opt-text", 0)
+
+    job = store._jobs["opt-text"]
+    assert job["status"] == "failed"
+    assert "b, c?" in job["message"]
+    assert is_storable(job["message"])
+    assert notify.call_args.kwargs["message"] == job["message"]
 
 
 def test_process_job_sigkill_fails_without_restart(
