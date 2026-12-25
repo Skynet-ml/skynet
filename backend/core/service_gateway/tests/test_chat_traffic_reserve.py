@@ -9,7 +9,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 
 import pytest
 from sqlalchemy import delete as delete_rows
@@ -694,6 +694,25 @@ def test_the_end_of_the_backend_waits_for_a_box_that_stops_in_a_thread(
     for thread in threading.enumerate():
         if thread.name in ("chat-sandbox-drop", "chat-box-work"):
             thread.join(10)
+
+
+def test_the_end_of_the_backend_does_not_wait_for_a_box_that_could_not_leave(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No stop runs for a box whose settle raised, so nothing would end the wait."""
+
+    def fail() -> NoReturn:
+        """Fail the count of the box.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("no count")
+
+    monkeypatch.setattr(chat.boxes[-1], "network_use", fail)
+    with pytest.raises(RuntimeError, match="no count"):
+        chat.runner.close()
+    assert not chat.runner._endings
 
 
 def test_a_new_box_that_gets_no_files_keeps_the_count(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:

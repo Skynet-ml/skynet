@@ -1533,15 +1533,16 @@ class SandboxCommandRunner(SessionTable):
         """
         env, hold, live = self._env, self._hold, self._live()
         self._env = self._copy = self._hold = None
-        if env is not None:
-            # The last settle comes after the stop, which can run in a thread that dies with the process.
-            self._endings[id(env)] = threading.Event()
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
         if hold is not None and settle:
             self._unsettled.append((hold, live, env))
         self._settle_ended()
+        if env is not None:
+            # The last settle comes after the stop, which can run in a thread that dies with the process. This is the
+            # last step, because no stop runs and ends the record when a step before it raises.
+            self._endings[id(env)] = threading.Event()
         return env
 
     def _leave_box(self, choice: RepoChoice | None) -> None:
