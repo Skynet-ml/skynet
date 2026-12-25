@@ -138,7 +138,6 @@ SHINKA_NEEDS_API_MODEL = (
     "choose another engine for your own CLI."
 )
 REFLECTION_MODEL_REQUIRED = "reflection_model_config is required, unless your own CLI runs the proposer."
-CLAUDE_CODE_NO_EFFORT = "claude_code does not take an effort level. Leave the effort empty."
 LOCAL_CLI_LOCAL_ONLY = (
     "Your own CLI runs only in the Mac app, with your own sign-in. Choose another harness, such as codex."
 )
