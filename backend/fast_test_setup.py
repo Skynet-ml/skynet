@@ -23,8 +23,8 @@ from sqlalchemy import MetaData, Table, create_engine
 from sqlalchemy.engine import Engine
 from sqlalchemy.pool import StaticPool
 
-# litellm downloads its price table from github.com at import. Each spawned validator and scorer child imports it
-# again, so a test waited for the network. The value makes litellm read the copy in the package.
+# litellm downloads its price table from github.com at import. Each child process that imports it does this again, so a
+# test waited for the network. The value makes litellm read the copy in the package.
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
 
 # ``shutdown()`` waits for the serve loop's next poll. The standard 0.5 s made each test with a server that slow to end.
