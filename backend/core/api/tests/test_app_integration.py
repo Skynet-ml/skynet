@@ -147,7 +147,10 @@ def test_create_app_accepts_each_model_with_the_model_search_of_fastapi(
         patch("core.api.app.get_job_store", return_value=mock_job_store),
         patch("core.api.app.get_worker", return_value=mock_worker),
     ):
-        create_app(registry=ServiceRegistry())
+        application = create_app(registry=ServiceRegistry())
+    # The full document holds each model, and the start does not have to build it.
+    application.openapi_schema = None
+    application.openapi()
     search.assert_called()
 
 
