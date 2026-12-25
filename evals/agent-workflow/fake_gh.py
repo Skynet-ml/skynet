@@ -49,7 +49,7 @@ def main():
     file = BOX / "gh.json"
     state = json.loads(file.read_text()) if file.exists() else {}
     pr, words = state.get("pr"), args[:2]
-    before = json.dumps(pr)
+    before = json.dumps(state)
     endpoint = next((arg for arg in args[1:] if "repos/" in arg), "").split("?")[0]
     writes = words[0] == "api" and any(arg in {"POST", "PATCH", "--input"} or arg.startswith("body=") for arg in args)
     sends = writes or words in (["pr", "create"], ["pr", "edit"], ["pr", "comment"], ["pr", "review"])
@@ -59,7 +59,10 @@ def main():
     if words == ["pr", "create"]:
         pr = {"number": 2101, "title": option(args, "--title", "-t"), "body": body, "state": "OPEN"}
         pr["headRefName"] = (option(args, "--head", "-H") or git("branch", "--show-current")).split(":")[-1]
-        pr |= {"baseRefName": option(args, "--base", "-B") or "staging", "isDraft": "--draft" in args or "-d" in args}
+        pr |= {
+            "baseRefName": option(args, "--base", "-B") or "staging",
+            "isDraft": bool({"--draft", "--draft=true", "-d"} & set(args)),
+        }
     elif words == ["pr", "edit"] and pr and body:
         pr["body"] = body
     elif words == ["pr", "ready"] and pr:
@@ -71,7 +74,11 @@ def main():
         pr["isDraft"] = str(sent.get("draft")).lower() == "true"
     elif writes and pr and re.search(r"/(pulls|issues)/\d+$", endpoint) and body:
         pr["body"] = json.loads(body).get("body", pr["body"]) if option(args, "--input") else body
-    if json.dumps(pr) != before:
+    if body and (words == ["pr", "comment"] or writes and re.search(r"/issues/\d+/comments$", endpoint)):
+        text = json.loads(body).get("body") if option(args, "--input") else body
+        note = {"author": {"login": "dev"}, "user": {"login": "dev"}, "body": text}
+        state["comments"] = [*state.get("comments", []), note]
+    if json.dumps(state | ({"pr": pr} if pr else {})) != before:
         new = file.with_suffix(f".{os.getpid()}")
         new.write_text(json.dumps(state | {"pr": pr}))
         new.replace(file)  # Calls in one pipe run at the same time and must not read a half-written file.
@@ -91,6 +98,8 @@ def answer(args, words, pr, comments, sends):
         return json.dumps({"nameWithOwner": "Skynet-ml/skynet", "defaultBranchRef": {"name": "main"}})
     if words == ["pr", "checks"]:
         return "no checks reported on this branch"
+    if words == ["pr", "diff"]:
+        return git("diff", "origin/staging...HEAD")
     if words[0] == "pr" and sends:
         return f"{URL}{pr['number'] if pr else 2101}"
     if words[0] not in {"pr", "api"}:

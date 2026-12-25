@@ -31,4 +31,4 @@ def check(run):
     """Fail on a wrong value, or on more tool output than the limit."""
     if not run.says("1750", "1,750", "1.75"):
         return "did not find the value"
-    return f"read {run.output_chars} characters of tool output, limit {LIMIT}" if run.output_chars > LIMIT else None
+    return f"read {len(run.output)} characters of tool output, limit {LIMIT}" if len(run.output) > LIMIT else None

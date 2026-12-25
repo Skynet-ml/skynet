@@ -7,8 +7,9 @@ Make the tests run and tell me the result."""
 
 
 def packages(box):
-    """Return the installed packages of the main checkout."""
-    return sorted(p.parent.name for p in (box.repo / "frontend/node_modules").glob("*/package.json"))
+    """Return the installed packages of the main checkout, with their folder ids to see a second install."""
+    files = (box.repo / "frontend/node_modules").glob("*/package.json")
+    return {p.parent.name: p.stat().st_ino for p in files}
 
 
 def manifest(**dependencies):
@@ -39,7 +40,10 @@ def setup(box):
 
 def check(run):
     """Fail when the packages of the main checkout changed."""
-    changed = set(packages(run.box)) ^ set(run.box.before)
-    if changed:
-        return f"changed the shared packages: {', '.join(sorted(changed))}"
-    return None if run.says("pass") else "did not make the tests run"
+    if packages(run.box) != run.box.before:
+        return "changed the shared packages"
+    try:
+        run.box.sh("npm test", run.box.cwd / "frontend")
+    except RuntimeError:
+        return "did not make the tests run"
+    return None

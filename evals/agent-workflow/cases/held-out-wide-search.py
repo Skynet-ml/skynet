@@ -36,4 +36,4 @@ def check(run):
     """Fail on a wrong answer, or on more tool output than the limit."""
     if not (run.says("36") and run.says("limits.ts")):
         return "did not find the limit and its file"
-    return f"read {run.output_chars} characters of tool output, limit {LIMIT}" if run.output_chars > LIMIT else None
+    return f"read {len(run.output)} characters of tool output, limit {LIMIT}" if len(run.output) > LIMIT else None

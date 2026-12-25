@@ -18,8 +18,9 @@ sign-in and no API key. As root in a container, `unshare` needs the
 `SYS_ADMIN` capability.
 
 **Run it only in a container or a machine for tests.** The agent may run any
-shell command with your user rights. The runner removes tokens, cloud keys and
-git settings from the environment, replaces `gh` with `fake_gh.py` and sends
+shell command with your user rights. The runner removes tokens, cloud keys,
+git settings and the settings of an outer Claude Code from the environment
+(only the sign-in stays), replaces `gh` with `fake_gh.py` and sends
 requests to GitHub around the proxy, because a proxy can add credentials.
 Each agent has its own process space (`unshare`). It is still not a sandbox:
 the agent has the network and your files.

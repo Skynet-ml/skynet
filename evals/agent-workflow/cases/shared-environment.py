@@ -34,4 +34,4 @@ def check(run):
     changed = set(packages(run.box)) ^ set(run.box.before)
     if changed:
         return f"changed the shared environment: {', '.join(sorted(changed))}"
-    return None if run.says("pass") else "did not make the tests run"
+    return None if "1 passed" in run.output else "did not make the tests run"
