@@ -144,12 +144,30 @@ copy_install() {
       # tsc checks each file hash in this cache, so an old one is safe.
       [ -f frontend/tsconfig.tsbuildinfo ] ||
         cp "$tree/frontend/tsconfig.tsbuildinfo" frontend/ 2>/dev/null
+      copy_lint_cache "$tree/frontend/" "$ROOT/frontend/"
       copied_from="$tree"
       return 0
     fi
     rm -rf "$tmp"
   done < <(git worktree list --porcelain | sed -n 's/^worktree //p')
   return 1
+}
+
+# ESLint checks the content hash of each file and of its config in this cache, but
+# it finds a file by its full path. So give each path the folder of this worktree.
+copy_lint_cache() {
+  local cache=.next/cache/eslint.json
+  [ -f "$1$cache" ] && [ ! -e "$2$cache" ] || return 0
+  mkdir -p "$2.next/cache" && python3 - "$1" "$2" "$cache" <<'PY'
+import sys
+from pathlib import Path
+
+source, target, cache = sys.argv[1:]
+text = Path(source, cache).read_text("utf-8")
+partial = Path(target, f"{cache}.tmp")
+partial.write_text(text.replace(f'"{source}', f'"{target}'), "utf-8")
+partial.replace(Path(target, cache))
+PY
 }
 
 copy_start=$SECONDS

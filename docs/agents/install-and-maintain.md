@@ -16,7 +16,8 @@ prompt that reads the log.
 
 - `just setup` copies `frontend/node_modules` from another worktree when that
   install matches this `package-lock.json`. If no worktree matches, it runs
-  `npm ci`. The copy is not a link: a later edit stays in one worktree. The
+  `npm ci`. It also copies the type check and lint caches, so the first run of
+  each is fast. The copy is not a link: a later edit stays in one worktree. The
   check does not hash each file. If a package is damaged, run
   `cd frontend && npm ci`.
 - Scripts: `scripts/agent/init.sh`, `scripts/agent/maintain.sh`.
