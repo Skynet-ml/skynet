@@ -10,11 +10,8 @@ type UsageRole =
   | "rounding"
   | "other";
 
-/**
- * How a row was paid: through Skynet, or by the owner's CLI subscription (local build). The app
- * does not track usage paid on the owner's own key (SKY-1362).
- */
-type UsageBilling = "skynet" | "subscription";
+/** How a row was paid: through Skynet, by the owner's CLI subscription (local build), or on the owner's own key. */
+type UsageBilling = "skynet" | "subscription" | "own_key";
 
 /** One row of `GET /optimizations/{id}/usage`. */
 export interface RunUsageRow {
@@ -28,7 +25,11 @@ export interface RunUsageRow {
   charged_cents: number;
   // What a subscription row's tokens would cost at API rates; display only, never billed.
   api_rate_cents?: number | null;
+  // What the owner's provider reported for an own-key row, never a Skynet charge; null when a call reported none.
+  own_key_cost_cents?: number | null;
   calls: number;
+  // Own-key calls that recorded no tokens, so the row's token counts are only a part.
+  calls_without_usage?: number;
   input_tokens: number;
   output_tokens: number;
   // Parts of input_tokens read from or written to the provider's prompt cache; null when no call recorded a split.
