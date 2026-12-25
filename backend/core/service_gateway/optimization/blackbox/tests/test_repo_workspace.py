@@ -2352,7 +2352,18 @@ def test_a_metric_setup_command_that_runs_out_of_time_fails_setup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The build has the setup time limit (SKY-740)."""
-    monkeypatch.setattr(repo_workspace, "_SETUP_TIMEOUT_SECONDS", 1.0)
+    install = repo_workspace._install_metric_files
+
+    def install_then_shorten(*args: Any) -> None:
+        """Install the files, then shorten the limit, so that only the build can reach it.
+
+        Args:
+            *args: The arguments of the real install.
+        """
+        install(*args)
+        monkeypatch.setattr(repo_workspace, "_SETUP_TIMEOUT_SECONDS", 1.0)
+
+    monkeypatch.setattr(repo_workspace, "_install_metric_files", install_then_shorten)
     space = _build_space(tmp_path, _Runtime(), "sleep 5")
     try:
         with pytest.raises(RepoSetupError, match="ran out of time"):

@@ -517,6 +517,46 @@ def test_error_text_shows_only_a_short_name(services: str, message: str) -> None
     assert len(str(caught.value)) < 700
 
 
+def test_the_cycle_error_names_the_services_of_the_cycle() -> None:
+    """The services that only wait for the cycle stay out of the text."""
+    apps = (
+        "api-gateway",
+        "billing-worker",
+        "email-worker",
+        "search-indexer",
+        "admin-frontend",
+        "report-builder",
+        "webhook-relay",
+    )
+    text = "services:\n" + "".join(f"  {app}: {{command: x, depends_on: [postgres]}}\n" for app in apps)
+    text += "  postgres: {command: x, depends_on: [migrations]}\n  migrations: {command: x, depends_on: [postgres]}\n"
+    with pytest.raises(ComposeError, match=r"depends_on cycle: postgres, migrations\.$"):
+        parse_compose(text)
+
+
+@pytest.mark.parametrize("profiles", [False, True])
+def test_a_dependency_error_names_each_wrong_service(profiles: bool) -> None:
+    """A normal list of names is not cut.
+
+    Args:
+        profiles: The services exist but set ``profiles``; if not, they are unknown.
+    """
+    names = [f"background-worker-{index}" for index in range(9)]
+    text = f"services:\n  app: {{command: x, depends_on: [{', '.join(names)}]}}\n"
+    if profiles:
+        text += "".join(f"  {name}: {{command: x, profiles: [dev]}}\n" for name in names)
+    with pytest.raises(ComposeError, match=", ".join(names)):
+        parse_compose(text)
+
+
+def test_a_very_long_cycle_does_not_fill_the_error_text() -> None:
+    """The list of names keeps a limit when many services form the cycle."""
+    ring = "".join(f"  s{index}: {{command: x, depends_on: [s{(index + 1) % 300}]}}\n" for index in range(300))
+    with pytest.raises(ComposeError, match="depends_on cycle: s0, s1, ") as caught:
+        parse_compose(f"services:\n{ring}")
+    assert len(str(caught.value)) < 700
+
+
 def test_disabled_healthcheck_is_no_check() -> None:
     """Check the compose forms that turn the healthcheck off."""
     text = (

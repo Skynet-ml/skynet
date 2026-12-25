@@ -50,6 +50,7 @@ MAX_COMPOSE_DEPTH = 64
 # a very long digit text holds the interpreter lock and stops every other thread.
 MAX_NUMBER_CHARS = 64
 MAX_SHOWN_CHARS = 100
+MAX_SHOWN_LIST_CHARS = 500
 
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -172,6 +173,18 @@ def _short(text: str, limit: int = MAX_SHOWN_CHARS) -> str:
     return text if len(text) <= limit else f"{text[:limit]}..."
 
 
+def _short_list(names: Sequence[str]) -> str:
+    """Write service names for an error.
+
+    Args:
+        names: The names.
+
+    Returns:
+        The names with a comma between them, cut to a short text.
+    """
+    return _short(", ".join(_short(name) for name in names), MAX_SHOWN_LIST_CHARS)
+
+
 def _shown(value: Any) -> str:
     """Write a compose value for an error.
 
@@ -259,7 +272,7 @@ def parse_compose(text: str) -> tuple[ComposeService, ...]:
         needs = sorted(set(service.depends_on) & skipped)
         if needs:
             raise ComposeError(
-                f"The compose service {_short(service.name)} depends on {_short(', '.join(needs))}, which sets 'profiles'. "
+                f"The compose service {_short(service.name)} depends on {_short_list(needs)}, which sets 'profiles'. "
                 "No profile is active in the box: remove 'profiles' from that service or remove the depends_on entry."
             )
     return _start_order(services)
@@ -833,7 +846,7 @@ def _start_order(services: list[ComposeService]) -> tuple[ComposeService, ...]:
         unknown = sorted(set(service.depends_on) - names)
         if unknown:
             raise ComposeError(
-                f"The compose service {_short(service.name)} depends on unknown services: {_short(', '.join(unknown))}."
+                f"The compose service {_short(service.name)} depends on unknown services: {_short_list(unknown)}."
             )
     ordered: list[ComposeService] = []
     placed: set[str] = set()
@@ -841,8 +854,13 @@ def _start_order(services: list[ComposeService]) -> tuple[ComposeService, ...]:
     while pending:
         ready = next((service for service in pending if set(service.depends_on) <= placed), None)
         if ready is None:
-            cycle = ", ".join(service.name for service in pending)
-            raise ComposeError(f"The compose services have a depends_on cycle: {_short(cycle)}.")
+            # Each pending service waits for another one, so this path always comes back to itself.
+            waits = {service.name: next(n for n in service.depends_on if n not in placed) for service in pending}
+            path = [pending[0].name]
+            while waits[path[-1]] not in path:
+                path.append(waits[path[-1]])
+            cycle = path[path.index(waits[path[-1]]) :]
+            raise ComposeError(f"The compose services have a depends_on cycle: {_short_list(cycle)}.")
         ordered.append(ready)
         placed.add(ready.name)
         pending.remove(ready)
