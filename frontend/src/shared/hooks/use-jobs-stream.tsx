@@ -6,11 +6,32 @@ import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { useStreamWithPollFallback } from "@/shared/hooks/use-stream-with-poll-fallback";
 
 const POLL_FALLBACK_MS = 15_000;
+// The stream carries only the caller's own runs, so shared runs and fields
+// such as `pausable` still need a refetch when it shows no change. Ticks come
+// about 3s apart: the first tick after 7s keeps that refetch inside 10s.
+const QUIET_REFRESH_MS = 7000;
+
+/**
+ * The part of a stream tick that the job lists show, or null when the tick
+ * cannot be read. `log_count`, `progress_count` and `latest_metrics` move on
+ * most ticks and no list shows them, so they stay out.
+ */
+function listedState(event: MessageEvent): string | null {
+  try {
+    const { active_jobs } = JSON.parse(event.data) as {
+      active_jobs: Array<{ optimization_id: string; status: string; name: string | null }>;
+    };
+    return JSON.stringify(active_jobs.map((j) => [j.optimization_id, j.status, j.name]));
+  } catch {
+    return null;
+  }
+}
 
 interface JobsStreamContextValue {
   /**
-   * Register a callback fired on every stream tick (and on each poll-fallback
-   * cycle). Returns an unsubscribe function.
+   * Register a callback fired when the stream shows a change, at most 10s
+   * after the last one, and on each poll-fallback cycle. Returns an
+   * unsubscribe function.
    */
   subscribe: (onTick: () => void) => () => void;
   /**
@@ -28,10 +49,11 @@ const Ctx = React.createContext<JobsStreamContextValue | null>(null);
  *
  * Without this, each surface opened its own stream — two connections plus
  * double the backend job-store polling whenever both were mounted. The stream
- * stays open while any consumer reports active jobs and broadcasts each tick to
- * all of them; each consumer refetches its own (differently-scoped) list in
- * response. The server emits an ``idle`` event and closes the moment nothing is
- * active, so the connection only exists while there is something to watch.
+ * stays open while any consumer reports active jobs and broadcasts to all of
+ * them when a run changes, with a slow refresh in between; each consumer
+ * refetches its own (differently-scoped) list in response. The server emits an
+ * ``idle`` event and closes the moment nothing is active, so the connection only
+ * exists while there is something to watch.
  */
 export function JobsStreamProvider({ children }: { children: React.ReactNode }) {
   const subscribersRef = React.useRef<Set<() => void>>(new Set());
@@ -58,15 +80,31 @@ export function JobsStreamProvider({ children }: { children: React.ReactNode }) 
     };
   }, []);
 
+  const lastTickRef = React.useRef({ listed: null as string | null, changed: false, sentAt: 0 });
   const broadcast = React.useCallback(() => {
+    lastTickRef.current.sentAt = Date.now();
     for (const fn of subscribersRef.current) fn();
   }, []);
+  const onTickMessage = React.useCallback(
+    (event: MessageEvent) => {
+      const last = lastTickRef.current;
+      const listed = listedState(event);
+      const changed = listed === null || listed !== last.listed;
+      // The tick after a change refetches again: the GET cache can answer the
+      // first refetch with a read from just before the change.
+      const due = changed || last.changed || Date.now() - last.sentAt >= QUIET_REFRESH_MS;
+      last.listed = listed;
+      last.changed = changed;
+      if (due) broadcast();
+    },
+    [broadcast],
+  );
 
   const apiUrl = getRuntimeEnv().apiUrl;
   useStreamWithPollFallback({
     url: hasActive ? `${apiUrl}/optimizations/stream` : "",
     enabled: hasActive,
-    onMessage: broadcast,
+    onMessage: onTickMessage,
     events: { idle: broadcast },
     closeOnEvents: ["idle"],
     poll: broadcast,
@@ -89,14 +127,15 @@ export function JobsStreamProvider({ children }: { children: React.ReactNode }) 
  * Subscribe a jobs-list surface to the shared dashboard stream.
  *
  * While ``active`` is true the shared stream stays open (3s server cadence) and
- * ``onTick`` fires on every update — typically a refetch of the caller's own
- * list. Reporting ``active`` is also what re-opens the stream after it went
- * idle, so callers should pass a value derived from their freshest data. A
- * no-op when rendered outside a :func:`JobsStreamProvider`.
+ * ``onTick`` fires when an own run changes, and within 10s when none does —
+ * typically a refetch of the caller's own list. Reporting ``active`` is also
+ * what re-opens the stream after it went idle, so callers should pass a value
+ * derived from their freshest data. A no-op when rendered outside a
+ * :func:`JobsStreamProvider`.
  *
  * Args:
  *   active: Whether the caller currently has at least one active job in view.
- *   onTick: Fired on each shared stream tick / poll-fallback cycle.
+ *   onTick: Fired on each shared stream broadcast / poll-fallback cycle.
  */
 export function useJobsStream({ active, onTick }: { active: boolean; onTick: () => void }): void {
   const ctx = React.useContext(Ctx);
