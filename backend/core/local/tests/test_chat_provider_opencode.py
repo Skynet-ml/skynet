@@ -207,6 +207,8 @@ _FAKE = textwrap.dedent(
                     self.wfile.write(("data: " + json.dumps(events.get()) + "\\n\\n").encode())
                     self.wfile.flush()
             if url.path == "/provider":
+                if scenario == "hold provider":
+                    threading.Event().wait()
                 return self.answer({"connected": ["opencode"], "default": {}, "all": [
                     {"id": "opencode", "models": {"z": {"id": "z", "name": "Zed"}, "a": {"id": "a", "name": "Ant"},
                      "big-pickle": {"id": "big-pickle", "variants": {"high": {}},
@@ -1239,6 +1241,39 @@ async def test_a_stop_during_the_setup_sends_no_prompt(fake_opencode: Path, tmp_
         await session.close()
     assert [event.stop_reason for event in events] == ["interrupted"]
     assert not [e for e in _log(tmp_path) if str(e.get("path", "")).endswith("/prompt_async")]
+
+
+async def test_a_stop_ends_the_read_of_the_model_at_once(
+    fake_opencode: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user can stop the turn while the server holds its answer about the model.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's folder.
+        monkeypatch: Makes the limits of the read much longer than the test.
+    """
+    for name in ("_ABORT_TIMEOUT_SECONDS", "_REQUEST_TIMEOUT_SECONDS"):
+        monkeypatch.setattr(opencode, name, 600.0)
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    turn = asyncio.create_task(_collect(session, _config(tmp_path, "hold provider")))
+    try:
+        async with asyncio.timeout(30):
+            while not (  # noqa: ASYNC110 -- the state is another process's, which sets no asyncio event
+                (tmp_path / "log.jsonl").exists() and any(e.get("path") == "/provider" for e in _log(tmp_path))
+            ):
+                await asyncio.sleep(0.05)
+        assert session._proc is not None
+        pid = session._proc.pid
+        await session.interrupt()
+        async with asyncio.timeout(5):
+            events = await turn
+    finally:
+        await session.close()
+    assert events == [TurnCompleted("ses_new", "interrupted")]
+    assert not [e for e in _log(tmp_path) if str(e.get("path", "")).endswith("/prompt_async")]
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
 
 
 async def test_interrupt_aborts_the_session(fake_opencode: Path, tmp_path: Path) -> None:
