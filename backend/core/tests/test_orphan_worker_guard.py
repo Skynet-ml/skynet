@@ -14,7 +14,7 @@ import pytest
 import orphan_worker_guard
 
 _BACKEND = Path(orphan_worker_guard.__file__).parent
-# execnet alone never ends this worker, because Python waits for the thread at exit.
+# With STUCK, execnet alone never ends this worker, because Python waits for the thread at exit.
 _SUITE = """
 import os
 import subprocess
@@ -22,14 +22,21 @@ import threading
 import time
 from pathlib import Path
 
-def test_blocked():
+import pytest
+
+@pytest.fixture
+def resource():
+    yield
+    Path("cleaned").touch()
+
+def test_blocked(resource):
     child = subprocess.Popen(["sleep", "300"], start_new_session=True)
-    thread = threading.Thread(target=time.sleep, args=(300,))
-    thread.start()
+    if STUCK:
+        threading.Thread(target=time.sleep, args=(300,)).start()
     ready = Path("ready.tmp")
     ready.write_text(f"{os.getpid()} {child.pid}")
     ready.rename("ready")
-    thread.join()
+    time.sleep(300)
 """
 
 
@@ -53,17 +60,24 @@ def test_descendants_leaves_other_processes_out() -> None:
     assert orphan_worker_guard._descendants(listing, 10) == [11, 12]
 
 
-@pytest.mark.parametrize("stop", [signal.SIGKILL, signal.SIGTERM])
-def test_worker_and_its_program_end_after_the_controller(tmp_path: Path, stop: signal.Signals) -> None:
-    """Kill only the controller while a test blocks, and wait for the worker and its program to end.
+@pytest.mark.parametrize(
+    ("stop", "stuck"), [(signal.SIGKILL, True), (signal.SIGTERM, False)], ids=["stuck thread", "clean stop"]
+)
+def test_worker_and_its_program_end_after_the_controller(tmp_path: Path, stop: signal.Signals, stuck: bool) -> None:
+    """Kill only the controller while a test blocks. The fixture cleans up, and the worker and its program end.
 
     Args:
         tmp_path: Holds the temporary suite.
         stop: The signal that ends the controller.
+        stuck: Whether a thread of the test keeps the worker alive.
     """
-    (tmp_path / "test_suite.py").write_text(_SUITE)
-    # Not the backend's conftest.py, whose product imports take seconds.
-    (tmp_path / "conftest.py").write_text("from orphan_worker_guard import install as pytest_configure  # noqa: F401\n")
+    (tmp_path / "test_suite.py").write_text(f"STUCK = {stuck}\n{_SUITE}")
+    # Not the backend's conftest.py, whose product imports take seconds. The short limit is still after execnet's stop.
+    (tmp_path / "conftest.py").write_text(
+        "import orphan_worker_guard\n"
+        "orphan_worker_guard._TEARDOWN_SECONDS = 9.0\n"
+        "pytest_configure = orphan_worker_guard.install\n"
+    )
     environment = {name: value for name, value in os.environ.items() if not name.startswith("PYTEST_")}
     controller = subprocess.Popen(
         [sys.executable, "-m", "pytest", "-q", "-n", "1", "-p", "no:cacheprovider", "test_suite.py"],
@@ -86,10 +100,11 @@ def test_worker_and_its_program_end_after_the_controller(tmp_path: Path, stop: s
         controller.send_signal(stop)
         controller.wait(timeout=30)
 
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 60
         while any(_alive(pid) for pid in pids):
             assert time.monotonic() < deadline, "the worker or its program outlived the controller"
             time.sleep(0.1)
+        assert (tmp_path / "cleaned").exists(), "the guard ended the worker before the fixture cleaned up"
     finally:
         controller.kill()
         controller.wait()
