@@ -73,6 +73,8 @@ _PROSE_LIMIT = 10_000
 _OPEN_ESCAPE_RE = re.compile(r"(?:\\|&#?\w{0,40})\Z")
 # Text that can start a code span, a link or an HTML tag. The parser leaves it as text when nothing closes it.
 _OPEN_MARK_RE = re.compile(r"[`\[<]")
+# The start of a link definition: a whole label and its colon, or a label that the block leaves open.
+_DEFINITION_RE = re.compile(r"\[(?:\\.|[^\\\[\]])*(?:\]:|\Z)", re.DOTALL)
 # Text that reads differently in a table header: a cell end, a code span, or HTML at the start of the line.
 _TABLE_MARK_RE = re.compile(r"[|`]|\A[^\w$]*<")
 # A `*`, `~` or `_` that can start or end emphasis. A `_` between two letters cannot.
@@ -856,16 +858,27 @@ def _prose(text: str, longest_name: int) -> list[tuple[str, int]]:
     as_text = {"text", "text_special", *(_EMPHASIS if cut else ())}
     pieces = []
     env = {}
-    in_title = False
-    for block in _MARKDOWN.parse(text, env):
-        # After a link definition, such a block can start its title, which can also take the blocks that follow.
-        in_title = in_title or (
-            cut and "references" in env and block.type == "inline" and block.content.startswith(('"', "'", "("))
-        )
+    blocks = _MARKDOWN.parse(text, env)
+    definitions = [*env.get("references", {}).values(), *env.get("duplicate_refs", [])]
+    ends = {definition["map"][1] for definition in definitions}
+    lines = re.split(r"\r\n?|\n", text)
+    open_until = 0
+    for block in blocks:
+        start = block.map[0] if block.map else 0
+        # The cut can hide the end of a link definition, or of its title on the next line. Its text is no prose, and
+        # it can take each line up to an empty one, also lines that are other blocks here.
+        if (
+            cut
+            and block.type == "inline"
+            and start >= open_until
+            and (_DEFINITION_RE.match(block.content) or (block.content.startswith(('"', "'", "(")) and start in ends))
+        ):
+            open_until = next((n for n in range(start, len(lines)) if not lines[n].strip(" \t")), len(lines))
+        in_definition = start < open_until
         if block.type == "html_block":
-            pieces.append((block.content, 0 if in_title else len(block.content)))
+            pieces.append((block.content, 0 if in_definition else len(block.content)))
         in_link = after_link = False
-        in_mark = in_title
+        in_mark = in_definition
         for kind, tokens in groupby(
             block.children or [], lambda token: "text" if token.type in as_text else token.type
         ):
