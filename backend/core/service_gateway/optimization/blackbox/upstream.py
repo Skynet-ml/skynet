@@ -30,6 +30,20 @@ SHINKA_VERSION = "0.0.7"
 # its pre-rename prefix.
 AUTORESEARCH_SOURCE = f"skynet:autoresearch@{AUTORESEARCH_VERSION}"
 AUTO_ENGINES = ("gepa", "autoresearch", "shinka_evolve")
+# ShinkaEvolve picks between several API models and needs embeddings, so a run on the user's own CLI cannot use it.
+_API_MODEL_ENGINES = frozenset({"shinka_evolve"})
+
+
+def auto_engines(*, api_models: bool) -> tuple[str, ...]:
+    """Return the engines of an Auto run.
+
+    Args:
+        api_models: Whether the run has an API optimization model; False when the user's own CLI answers its calls.
+
+    Returns:
+        The lanes in order, without the ones that need an API model when there is none.
+    """
+    return tuple(name for name in AUTO_ENGINES if api_models or name not in _API_MODEL_ENGINES)
 
 
 def upstream_task(task: Task, name: str) -> UpstreamTask:

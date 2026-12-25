@@ -106,7 +106,7 @@ export const I18N_MESSAGES = {
   "agent.cli.account_choice_unreadable": "אי אפשר לקרוא באיזה חשבון {cli} השיחה הזו משתמשת. קובץ החשבונות של השיחה פגום או נעול. צריך לבחור חשבון בתפריט המודלים.",
   "agent.cli.account_paused": "חשבון {cli} ‏“{name}” מושהה. אפשר לבחור חשבון אחר בתפריט המודלים, או לחדש אותו בהגדרות.",
   "agent.cli.account_removed": "חשבון {cli} של השיחה הזו הוסר. צריך לבחור חשבון אחר בתפריט המודלים.",
-  "agent.cli.account_signed_out": "חשבון {cli} ‏“{name}” מנותק. צריך להתחבר תחת הגדרות > ספקים.",
+  "agent.cli.account_signed_out": "חשבון {cli} ‏“{name}” מנותק. צריך להתחבר תחת הגדרות > ספקי CLI.",
   "agent.cli.accounts_unreadable": "אי אפשר לקרוא את רשימת חשבונות ה-CLI השמורה, ולכן {cli} לא הופעל. הקובץ accounts.json בתיקיית הנתונים של Skynet פגום או נעול. Skynet לא שינה אותו.",
   "agent.cli.command_needs_code_mode": "השיחה הזו התחילה במצב קוד, ולכן הפקודה לא רצה. הפעילו את מצב קוד וצאו ממצב „אוטומטי”, או שלחו קודם הודעה רגילה.",
   "agent.cli.no_plan_mode": "למודל הזה אין מצב תכנון, ולכן ההודעה לא נשלחה. אפשר לערוך את ההודעה כדי לשלוח אותה בלי מצב תכנון, או לבחור מודל אחר.",
@@ -516,7 +516,7 @@ export const I18N_MESSAGES = {
   "submission.byok_route_unsupported": "מסלול המודל אינו תומך בבקשה הזאת.",
   "submission.capacity_reached": "המערכת בעומס כרגע. נסו שוב בעוד רגע.",
   "submission.staged_dataset_not_found": "הדאטאסט השמור ({staged_dataset_id}) לא נמצא או שייך למשתמש אחר.",
-  "submission.validation_failed": "אימות ההגדרות נכשל. בדוק/בדקי את האופטימייזר, המודול ומיפוי העמודות.",
+  "submission.validation_failed": "בדיקת ההגדרה נכשלה. כדאי לבדוק את הגדרות ההרצה ולנסות שוב.",
   "submission.vision_required": "ה{term.dataset} מכיל עמודות תמונה ({fields}) אך ה{term.model} שנבחר ('{model}') אינו תומך בקלט תמונות. בחר/י {term.model} עם תמיכה ב־vision.",
   "submit.no_models_available": "אין {term.modelPlural} זמינים בקטלוג — הגדר/הגדירי קודם API key של ספק.",
   "submit.preflight.budget_exhausted": "בתקציב הכולל לא נשארה יתרה.",
@@ -585,7 +585,7 @@ export const I18N_MESSAGES = {
   "wizard.split_fractions_not_number": "ערכי split_fractions חייבים להיות מספרים: {error}",
   "wizard.split_fractions_not_object": "split_fractions חייב להיות אובייקט עם המפתחות train/val/test.",
   "wizard.split_fractions_sum": "split_fractions חייב להסתכם ל-1.0, התקבל {total}",
-  "workflow.validation_failed": "אימות תהליך העבודה נכשל: {error}",
+  "workflow.validation_failed": "בדיקת ההגדרה נכשלה: {error}",
 } as const;
 
 export type TermKey = keyof typeof TERMS;
@@ -697,7 +697,7 @@ const i18n_ar: Partial<Record<I18nMessageKey, string>> = {
   "agent.cli.account_choice_unreadable": "يتعذّر على Skynet معرفة حساب {cli} الذي تستخدمه هذه المحادثة. ملف حسابات المحادثة تالف أو مقفل. اختر حسابًا من قائمة النماذج.",
   "agent.cli.account_paused": "حساب {cli} “{name}” متوقف مؤقتًا. اختر حسابًا آخر من قائمة النماذج، أو استأنفه من الإعدادات.",
   "agent.cli.account_removed": "أُزيل حساب {cli} الخاص بهذه المحادثة. اختر حسابًا آخر من قائمة النماذج.",
-  "agent.cli.account_signed_out": "تم تسجيل الخروج من حساب {cli} “{name}”. سجّل الدخول من الإعدادات > المزوّدون.",
+  "agent.cli.account_signed_out": "تم تسجيل الخروج من حساب {cli} “{name}”. سجّل الدخول من الإعدادات > مزوّدو CLI.",
   "agent.cli.accounts_unreadable": "يتعذّر على Skynet قراءة قائمة حسابات CLI المحفوظة، لذلك لم يبدأ {cli}. الملف accounts.json في مجلد بيانات Skynet تالف أو مقفل. لم يغيّره Skynet.",
   "agent.cli.command_needs_code_mode": "بدأت هذه المحادثة في وضع الكود، لذلك لم يُنفَّذ الأمر. فعّل «وضع الكود» واخرج من الوضع «تلقائي»، أو أرسل رسالة عادية أولًا.",
   "agent.cli.no_plan_mode": "لا يدعم هذا النموذج وضع التخطيط، لذلك لم تُرسل الرسالة. عدّل الرسالة لإرسالها من دون وضع التخطيط، أو اختر نموذجًا آخر.",
@@ -1107,7 +1107,7 @@ const i18n_ar: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "مسار النموذج لا يدعم هذا الطلب.",
   "submission.capacity_reached": "بلغ {term.appName} سعته القصوى في الوقت الحالي. يُرجى المحاولة مرة أخرى بعد قليل.",
   "submission.staged_dataset_not_found": "لم يُعثر على staged_dataset_id '{staged_dataset_id}' لهذا المستخدم — أعِد رفع مجموعة البيانات وحاول مجددًا.",
-  "submission.validation_failed": "فشل التحقّق من الحمولة. تحقّق من المُحسِّن والوحدة وتعيين الأعمدة.",
+  "submission.validation_failed": "فشل فحص الإعداد. تحقّق من إعدادات التشغيل، ثم حاول مرة أخرى.",
   "submission.vision_required": "تحتوي مجموعة البيانات على أعمدة صور ({fields}) لكن النموذج المحدّد ('{model}') لا يدعم إدخالات الصور. اختر نموذجًا يدعم الرؤية.",
   "submit.no_models_available": "لا تتوفّر أي نماذج في الكتالوج — هيّئ مفتاح API لمزوّد أولاً.",
   "submit.preflight.budget_exhausted": "لا يتبقى أي رصيد في الميزانية الإجمالية.",
@@ -1176,7 +1176,7 @@ const i18n_ar: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "يجب أن تكون قيم split_fractions أعدادًا: {error}",
   "wizard.split_fractions_not_object": "يجب أن يكون split_fractions كائنًا يحوي المفاتيح train/val/test.",
   "wizard.split_fractions_sum": "يجب أن يكون مجموع split_fractions مساويًا 1.0، وكان {total}",
-  "workflow.validation_failed": "فشل التحقق من سير العمل: {error}",
+  "workflow.validation_failed": "فشل فحص الإعداد: {error}",
 };
 
 const terms_de: Partial<Record<TermKey, string>> = {
@@ -1282,7 +1282,7 @@ const i18n_de: Partial<Record<I18nMessageKey, string>> = {
   "agent.cli.account_choice_unreadable": "Skynet kann nicht lesen, welches {cli}-Konto dieser Chat verwendet. Die Kontodatei des Chats ist beschädigt oder gesperrt. Wählen Sie im Modellmenü ein Konto.",
   "agent.cli.account_paused": "Das {cli}-Konto „{name}“ ist pausiert. Wählen Sie im Modellmenü ein anderes Konto oder setzen Sie dieses in den Einstellungen fort.",
   "agent.cli.account_removed": "Das {cli}-Konto dieses Chats wurde entfernt. Wählen Sie im Modellmenü ein anderes Konto.",
-  "agent.cli.account_signed_out": "Das {cli}-Konto „{name}“ ist abgemeldet. Melden Sie sich unter Einstellungen > Anbieter an.",
+  "agent.cli.account_signed_out": "Das {cli}-Konto „{name}“ ist abgemeldet. Melden Sie sich unter Einstellungen > CLI-Anbieter an.",
   "agent.cli.accounts_unreadable": "Skynet kann die gespeicherte Liste der CLI-Konten nicht lesen, daher wurde {cli} nicht gestartet. Die Datei accounts.json im Datenordner von Skynet ist beschädigt oder gesperrt. Skynet hat sie nicht geändert.",
   "agent.cli.command_needs_code_mode": "Dieser Chat wurde im Code-Modus gestartet, daher wurde der Befehl nicht ausgeführt. Aktiviere den Code-Modus und verlasse den Modus „Automatisch“, oder sende zuerst eine normale Nachricht.",
   "agent.cli.no_plan_mode": "Dieses Modell hat keinen Planmodus, daher wurde die Nachricht nicht gesendet. Bearbeite die Nachricht, um sie ohne Planmodus zu senden, oder wähle ein anderes Modell.",
@@ -1692,7 +1692,7 @@ const i18n_de: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "Die Modellroute unterstützt diese Anfrage nicht.",
   "submission.capacity_reached": "{term.appName} ist derzeit ausgelastet. Bitte versuchen Sie es in Kürze erneut.",
   "submission.staged_dataset_not_found": "staged_dataset_id '{staged_dataset_id}' für diesen Benutzer nicht gefunden — laden Sie den Datensatz erneut hoch und versuchen Sie es noch einmal.",
-  "submission.validation_failed": "Die Validierung der Nutzlast ist fehlgeschlagen. Überprüfen Sie den Optimierer, das Modul und die Spaltenzuordnung.",
+  "submission.validation_failed": "Die Einrichtungsprüfung ist fehlgeschlagen. Prüfen Sie die Einstellungen des Laufs und versuchen Sie es erneut.",
   "submission.vision_required": "Der Datensatz enthält Bildspalten ({fields}), aber das ausgewählte Modell ('{model}') unterstützt keine Bildeingaben. Wählen Sie ein bildfähiges Modell.",
   "submit.no_models_available": "Keine Modelle im Katalog verfügbar — konfigurieren Sie zuerst einen Anbieter-API-Schlüssel.",
   "submit.preflight.budget_exhausted": "Im Gesamtbudget ist kein Betrag mehr übrig.",
@@ -1761,7 +1761,7 @@ const i18n_de: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "split_fractions-Werte müssen Zahlen sein: {error}",
   "wizard.split_fractions_not_object": "split_fractions muss ein Objekt mit den Schlüsseln train/val/test sein.",
   "wizard.split_fractions_sum": "split_fractions müssen sich zu 1.0 summieren, ergab {total}",
-  "workflow.validation_failed": "Workflow-Validierung fehlgeschlagen: {error}",
+  "workflow.validation_failed": "Die Einrichtungsprüfung ist fehlgeschlagen: {error}",
 };
 
 export const TERMS_EN: Partial<Record<TermKey, string>> = {
@@ -1867,7 +1867,7 @@ export const I18N_MESSAGES_EN: Partial<Record<I18nMessageKey, string>> = {
   "agent.cli.account_choice_unreadable": "Skynet cannot read which {cli} account this chat uses. The chat's account file is damaged or locked. Choose an account in the model menu.",
   "agent.cli.account_paused": "The {cli} account “{name}” is paused. Choose another account in the model menu, or resume this one in Settings.",
   "agent.cli.account_removed": "This chat's {cli} account was removed. Choose another account in the model menu.",
-  "agent.cli.account_signed_out": "The {cli} account “{name}” is signed out. Sign in under Settings > Providers.",
+  "agent.cli.account_signed_out": "The {cli} account “{name}” is signed out. Sign in under Settings > CLI providers.",
   "agent.cli.accounts_unreadable": "Skynet cannot read its saved list of CLI accounts, so {cli} did not start. The file accounts.json in Skynet's data folder is damaged or locked. Skynet did not change it.",
   "agent.cli.command_needs_code_mode": "This chat started with code mode, so the command did not run. Turn on Code mode and leave Auto mode, or send a normal message first.",
   "agent.cli.no_plan_mode": "This model has no plan mode, so the message was not sent. Edit the message to send it without plan mode, or pick another model.",
@@ -2277,7 +2277,7 @@ export const I18N_MESSAGES_EN: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "This model route does not support the request.",
   "submission.capacity_reached": "{term.appName} is at capacity right now. Please try again shortly.",
   "submission.staged_dataset_not_found": "staged_dataset_id '{staged_dataset_id}' not found for this user — re-upload the dataset and retry.",
-  "submission.validation_failed": "Payload validation failed. Check the optimizer, module, and column mapping.",
+  "submission.validation_failed": "The setup check failed. Check the run settings, then try again.",
   "submission.vision_required": "Dataset contains image columns ({fields}) but the selected model ('{model}') does not support image inputs. Pick a vision-capable model.",
   "submit.no_models_available": "No models available in the catalog — configure a provider API key first.",
   "submit.preflight.budget_exhausted": "The total budget has no remaining allowance.",
@@ -2346,7 +2346,7 @@ export const I18N_MESSAGES_EN: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "split_fractions values must be numbers: {error}",
   "wizard.split_fractions_not_object": "split_fractions must be an object with train/val/test keys.",
   "wizard.split_fractions_sum": "split_fractions must sum to 1.0, got {total}",
-  "workflow.validation_failed": "Workflow validation failed: {error}",
+  "workflow.validation_failed": "The setup check failed: {error}",
 };
 
 const terms_en_GB: Partial<Record<TermKey, string>> = {
@@ -2395,7 +2395,7 @@ const i18n_en_GB: Partial<Record<I18nMessageKey, string>> = {
   "optimization.retry_no_payload": "Source optimisation has no saved payload to retry.",
   "optimization.retry_wrong_status": "Only optimisations in the 'failed' or 'cancelled' states can be retried — this one is in '{status}'. Clone it instead.",
   "quota.reached": "You've reached your limit of {quota, plural, one {1 optimisation} other {# optimisations}}. Delete old optimisations to create new ones.",
-  "submission.validation_failed": "Payload validation failed. Check the optimiser, module, and column mapping.",
+  "submission.validation_failed": "The setup check failed. Check the run settings, then try again.",
   "submit.no_models_available": "No models available in the catalogue — configure a provider API key first.",
   "wizard.module_unknown": "'{name}' is not a recognised DSPy module. Use the aliases 'predict' or 'cot', or a fully qualified dotted path like 'dspy.Predict'.",
   "wizard.optimizer_unknown": "'{name}' is not a recognised optimiser. Call get_registry_snapshot for registered names, or use the alias 'gepa' or a fully qualified dotted path like 'dspy.teleprompt.GEPA'.",
@@ -2513,7 +2513,7 @@ const i18n_es: Partial<Record<I18nMessageKey, string>> = {
   "agent.cli.account_choice_unreadable": "Skynet no puede leer qué cuenta de {cli} usa este chat. El archivo de cuentas del chat está dañado o bloqueado. Elige una cuenta en el menú de modelos.",
   "agent.cli.account_paused": "La cuenta de {cli} «{name}» está en pausa. Elige otra cuenta en el menú de modelos o reanuda esta en Ajustes.",
   "agent.cli.account_removed": "Se eliminó la cuenta de {cli} de este chat. Elige otra cuenta en el menú de modelos.",
-  "agent.cli.account_signed_out": "La cuenta de {cli} «{name}» no tiene la sesión iniciada. Inicia sesión en Ajustes > Proveedores.",
+  "agent.cli.account_signed_out": "La cuenta de {cli} «{name}» no tiene la sesión iniciada. Inicia sesión en Ajustes > Proveedores de CLI.",
   "agent.cli.accounts_unreadable": "Skynet no puede leer la lista guardada de cuentas de CLI, así que {cli} no se inició. El archivo accounts.json de la carpeta de datos de Skynet está dañado o bloqueado. Skynet no lo modificó.",
   "agent.cli.command_needs_code_mode": "Este chat empezó en modo de código, por eso el comando no se ejecutó. Activa el Modo de código y sal del modo «Automático», o envía primero un mensaje normal.",
   "agent.cli.no_plan_mode": "Este modelo no tiene modo de planificación, así que el mensaje no se envió. Edita el mensaje para enviarlo sin ese modo o elige otro modelo.",
@@ -2923,7 +2923,7 @@ const i18n_es: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "La ruta del modelo no admite esta solicitud.",
   "submission.capacity_reached": "{term.appName} ha alcanzado su capacidad máxima en este momento. Inténtalo de nuevo en unos instantes.",
   "submission.staged_dataset_not_found": "No se encontró staged_dataset_id '{staged_dataset_id}' para este usuario; vuelve a subir el conjunto de datos e inténtalo de nuevo.",
-  "submission.validation_failed": "La validación de la carga útil falló. Comprueba el optimizador, el módulo y la asignación de columnas.",
+  "submission.validation_failed": "La comprobación de la configuración falló. Revisa los ajustes de la ejecución e inténtalo de nuevo.",
   "submission.vision_required": "El conjunto de datos contiene columnas de imagen ({fields}), pero el modelo seleccionado ('{model}') no admite entradas de imagen. Elige un modelo compatible con visión.",
   "submit.no_models_available": "No hay modelos disponibles en el catálogo; configura primero la clave de API de un proveedor.",
   "submit.preflight.budget_exhausted": "Al presupuesto total no le queda saldo.",
@@ -2992,7 +2992,7 @@ const i18n_es: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "Los valores de split_fractions deben ser números: {error}",
   "wizard.split_fractions_not_object": "split_fractions debe ser un objeto con claves train/val/test.",
   "wizard.split_fractions_sum": "split_fractions debe sumar 1.0, pero se obtuvo {total}",
-  "workflow.validation_failed": "La validación del flujo de trabajo falló: {error}",
+  "workflow.validation_failed": "La comprobación de la configuración falló: {error}",
 };
 
 const terms_fa: Partial<Record<TermKey, string>> = {
@@ -3098,7 +3098,7 @@ const i18n_fa: Partial<Record<I18nMessageKey, string>> = {
   "agent.cli.account_choice_unreadable": "Skynet نمی‌تواند بخواند این گفتگو از کدام حساب {cli} استفاده می‌کند. فایل حساب‌های گفتگو خراب یا قفل است. از منوی مدل یک حساب انتخاب کنید.",
   "agent.cli.account_paused": "حساب {cli} «{name}» متوقف است. از منوی مدل حساب دیگری انتخاب کنید یا این حساب را در تنظیمات ازسر بگیرید.",
   "agent.cli.account_removed": "حساب {cli} این گفتگو حذف شده است. از منوی مدل حساب دیگری انتخاب کنید.",
-  "agent.cli.account_signed_out": "حساب {cli} «{name}» از سیستم خارج شده است. از تنظیمات > ارائه‌دهنده‌ها وارد شوید.",
+  "agent.cli.account_signed_out": "حساب {cli} «{name}» از سیستم خارج شده است. از تنظیمات > ارائه‌دهنده‌های CLI وارد شوید.",
   "agent.cli.accounts_unreadable": "Skynet نمی‌تواند فهرست ذخیره‌شدهٔ حساب‌های CLI را بخواند، پس {cli} شروع نشد. فایل accounts.json در پوشهٔ دادهٔ Skynet خراب یا قفل است. Skynet آن را تغییر نداد.",
   "agent.cli.command_needs_code_mode": "این گفتگو با حالت کد شروع شده است، بنابراین دستور اجرا نشد. «حالت کد» را روشن کنید و از حالت «خودکار» خارج شوید، یا اول یک پیام معمولی بفرستید.",
   "agent.cli.no_plan_mode": "این مدل حالت برنامه‌ریزی ندارد، بنابراین پیام ارسال نشد. پیام را ویرایش کنید تا بدون حالت برنامه‌ریزی ارسال شود، یا مدل دیگری انتخاب کنید.",
@@ -3508,7 +3508,7 @@ const i18n_fa: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "مسیر مدل از این درخواست پشتیبانی نمی‌کند.",
   "submission.capacity_reached": "ظرفیت {term.appName} در حال حاضر تکمیل است. لطفاً کمی بعد دوباره تلاش کنید.",
   "submission.staged_dataset_not_found": "staged_dataset_id '{staged_dataset_id}' برای این کاربر یافت نشد — مجموعه‌داده را دوباره بارگذاری کرده و تلاش کنید.",
-  "submission.validation_failed": "اعتبارسنجی داده‌های ارسالی ناموفق بود. بهینه‌ساز، ماژول و نگاشت ستون را بررسی کنید.",
+  "submission.validation_failed": "بررسی راه‌اندازی ناموفق بود. تنظیمات اجرا را بررسی کنید و دوباره امتحان کنید.",
   "submission.vision_required": "مجموعه‌داده شامل ستون‌های تصویر است ({fields}) اما مدل انتخاب‌شده ('{model}') از ورودی‌های تصویری پشتیبانی نمی‌کند. یک مدل دارای قابلیت بینایی انتخاب کنید.",
   "submit.no_models_available": "هیچ مدلی در فهرست در دسترس نیست — ابتدا یک کلید API ارائه‌دهنده را پیکربندی کنید.",
   "submit.preflight.budget_exhausted": "از بودجهٔ کل چیزی باقی نمانده است.",
@@ -3577,7 +3577,7 @@ const i18n_fa: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "مقادیر split_fractions باید عدد باشند: {error}",
   "wizard.split_fractions_not_object": "split_fractions باید شیئی با کلیدهای train/val/test باشد.",
   "wizard.split_fractions_sum": "split_fractions باید جمعاً برابر 1.0 شود، {total} دریافت شد.",
-  "workflow.validation_failed": "اعتبارسنجی گردش کار ناموفق بود: {error}",
+  "workflow.validation_failed": "بررسی راه‌اندازی ناموفق بود: {error}",
 };
 
 const terms_fr: Partial<Record<TermKey, string>> = {
@@ -3683,7 +3683,7 @@ const i18n_fr: Partial<Record<I18nMessageKey, string>> = {
   "agent.cli.account_choice_unreadable": "Skynet ne peut pas lire quel compte {cli} cette conversation utilise. Le fichier des comptes de la conversation est endommagé ou verrouillé. Choisissez un compte dans le menu des modèles.",
   "agent.cli.account_paused": "Le compte {cli} « {name} » est en pause. Choisissez un autre compte dans le menu des modèles ou réactivez celui-ci dans les réglages.",
   "agent.cli.account_removed": "Le compte {cli} de cette conversation a été supprimé. Choisissez un autre compte dans le menu des modèles.",
-  "agent.cli.account_signed_out": "Le compte {cli} « {name} » est déconnecté. Connectez-vous dans Paramètres > Fournisseurs.",
+  "agent.cli.account_signed_out": "Le compte {cli} « {name} » est déconnecté. Connectez-vous dans Paramètres > Fournisseurs CLI.",
   "agent.cli.accounts_unreadable": "Skynet ne peut pas lire la liste enregistrée des comptes CLI, donc {cli} n'a pas démarré. Le fichier accounts.json du dossier de données de Skynet est endommagé ou verrouillé. Skynet ne l'a pas modifié.",
   "agent.cli.command_needs_code_mode": "Cette discussion a commencé en mode code, la commande n’a donc pas été exécutée. Activez le Mode code et quittez le mode « Auto », ou envoyez d’abord un message normal.",
   "agent.cli.no_plan_mode": "Ce modèle n'a pas de mode plan, le message n'a donc pas été envoyé. Modifiez le message pour l'envoyer sans mode plan, ou choisissez un autre modèle.",
@@ -4093,7 +4093,7 @@ const i18n_fr: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "Cette route de modèle ne prend pas en charge la requête.",
   "submission.capacity_reached": "{term.appName} a atteint sa capacité maximale pour le moment. Veuillez réessayer sous peu.",
   "submission.staged_dataset_not_found": "staged_dataset_id '{staged_dataset_id}' introuvable pour cet utilisateur — téléversez à nouveau le jeu de données et réessayez.",
-  "submission.validation_failed": "Échec de la validation de la charge utile. Vérifiez l'optimiseur, le module et le mappage de colonnes.",
+  "submission.validation_failed": "La vérification de la configuration a échoué. Vérifiez les paramètres de l'exécution, puis réessayez.",
   "submission.vision_required": "Le jeu de données contient des colonnes d'images ({fields}) mais le modèle sélectionné ('{model}') ne prend pas en charge les entrées d'images. Choisissez un modèle compatible avec la vision.",
   "submit.no_models_available": "Aucun modèle disponible dans le catalogue — configurez d'abord une clé API de fournisseur.",
   "submit.preflight.budget_exhausted": "Le budget total n’a plus de solde disponible.",
@@ -4162,7 +4162,7 @@ const i18n_fr: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "Les valeurs de split_fractions doivent être des nombres : {error}",
   "wizard.split_fractions_not_object": "split_fractions doit être un objet avec les clés train/val/test.",
   "wizard.split_fractions_sum": "split_fractions doit totaliser 1.0, obtenu {total}",
-  "workflow.validation_failed": "La validation du flux de travail a échoué : {error}",
+  "workflow.validation_failed": "La vérification de la configuration a échoué : {error}",
 };
 
 const terms_fr_CA: Partial<Record<TermKey, string>> = {
@@ -4288,7 +4288,7 @@ const i18n_hi: Partial<Record<I18nMessageKey, string>> = {
   "agent.cli.account_choice_unreadable": "Skynet नहीं पढ़ सकता कि यह चैट कौन सा {cli} खाता इस्तेमाल करती है। चैट की खाता फ़ाइल ख़राब या लॉक है। मॉडल मेनू में कोई खाता चुनें।",
   "agent.cli.account_paused": "{cli} खाता “{name}” रुका हुआ है। मॉडल मेनू में दूसरा खाता चुनें, या सेटिंग में इसे फिर से शुरू करें।",
   "agent.cli.account_removed": "इस चैट का {cli} खाता हटा दिया गया है। मॉडल मेनू में दूसरा खाता चुनें।",
-  "agent.cli.account_signed_out": "{cli} खाता “{name}” साइन आउट है। सेटिंग्स > प्रदाता में साइन इन करें।",
+  "agent.cli.account_signed_out": "{cli} खाता “{name}” साइन आउट है। सेटिंग्स > CLI प्रदाता में साइन इन करें।",
   "agent.cli.accounts_unreadable": "Skynet CLI खातों की सहेजी गई सूची नहीं पढ़ सकता, इसलिए {cli} शुरू नहीं हुआ। Skynet के डेटा फ़ोल्डर की accounts.json फ़ाइल ख़राब या लॉक है। Skynet ने उसे नहीं बदला।",
   "agent.cli.command_needs_code_mode": "यह चैट कोड मोड में शुरू हुई थी, इसलिए कमांड नहीं चला। कोड मोड चालू करें और “ऑटो” मोड से बाहर आएं, या पहले एक सामान्य संदेश भेजें।",
   "agent.cli.no_plan_mode": "इस मॉडल में प्लान मोड नहीं है, इसलिए संदेश नहीं भेजा गया। इसे प्लान मोड के बिना भेजने के लिए संदेश संपादित करें, या दूसरा मॉडल चुनें।",
@@ -4698,7 +4698,7 @@ const i18n_hi: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "मॉडल मार्ग इस अनुरोध का समर्थन नहीं करता।",
   "submission.capacity_reached": "{term.appName} की क्षमता अभी पूरी हो चुकी है। कृपया थोड़ी देर में पुनः प्रयास करें।",
   "submission.staged_dataset_not_found": "इस उपयोगकर्ता के लिए staged_dataset_id '{staged_dataset_id}' नहीं मिला — डेटासेट फिर से अपलोड करें और पुनः प्रयास करें।",
-  "submission.validation_failed": "पेलोड मान्यकरण विफल हुआ। ऑप्टिमाइज़र, मॉड्यूल और कॉलम मैपिंग जाँचें।",
+  "submission.validation_failed": "सेटअप जाँच विफल रही। रन की सेटिंग जाँचें, फिर दोबारा कोशिश करें।",
   "submission.vision_required": "डेटासेट में इमेज कॉलम ({fields}) शामिल हैं लेकिन चयनित मॉडल ('{model}') इमेज इनपुट का समर्थन नहीं करता। एक विज़न-सक्षम मॉडल चुनें।",
   "submit.no_models_available": "कैटलॉग में कोई मॉडल उपलब्ध नहीं है — पहले एक प्रदाता API कुंजी कॉन्फ़िगर करें।",
   "submit.preflight.budget_exhausted": "कुल बजट में कोई राशि शेष नहीं है।",
@@ -4767,7 +4767,7 @@ const i18n_hi: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "split_fractions मान संख्याएँ होनी चाहिए: {error}",
   "wizard.split_fractions_not_object": "split_fractions एक ऑब्जेक्ट होना चाहिए जिसमें train/val/test कुंजियाँ हों।",
   "wizard.split_fractions_sum": "split_fractions का योग 1.0 होना चाहिए, मिला {total}",
-  "workflow.validation_failed": "वर्कफ़्लो सत्यापन विफल रहा: {error}",
+  "workflow.validation_failed": "सेटअप जाँच विफल रही: {error}",
 };
 
 const terms_it: Partial<Record<TermKey, string>> = {
@@ -4873,7 +4873,7 @@ const i18n_it: Partial<Record<I18nMessageKey, string>> = {
   "agent.cli.account_choice_unreadable": "Skynet non può leggere quale account {cli} usa questa chat. Il file degli account della chat è danneggiato o bloccato. Scegli un account nel menu dei modelli.",
   "agent.cli.account_paused": "L'account {cli} “{name}” è in pausa. Scegli un altro account nel menu dei modelli o riprendi questo nelle impostazioni.",
   "agent.cli.account_removed": "L'account {cli} di questa chat è stato rimosso. Scegli un altro account nel menu dei modelli.",
-  "agent.cli.account_signed_out": "L'account {cli} “{name}” è disconnesso. Accedi in Impostazioni > Provider.",
+  "agent.cli.account_signed_out": "L'account {cli} “{name}” è disconnesso. Accedi in Impostazioni > Provider CLI.",
   "agent.cli.accounts_unreadable": "Skynet non può leggere l'elenco salvato degli account CLI, quindi {cli} non è stato avviato. Il file accounts.json nella cartella dati di Skynet è danneggiato o bloccato. Skynet non lo ha modificato.",
   "agent.cli.command_needs_code_mode": "Questa chat è iniziata in modalità codice, quindi il comando non è stato eseguito. Attiva la Modalità codice ed esci dalla modalità “Automatico”, oppure invia prima un messaggio normale.",
   "agent.cli.no_plan_mode": "Questo modello non ha una modalità piano, quindi il messaggio non è stato inviato. Modifica il messaggio per inviarlo senza modalità piano o scegli un altro modello.",
@@ -5283,7 +5283,7 @@ const i18n_it: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "Il percorso del modello non supporta questa richiesta.",
   "submission.capacity_reached": "{term.appName} ha raggiunto la capacità massima in questo momento. Riprova a breve.",
   "submission.staged_dataset_not_found": "staged_dataset_id '{staged_dataset_id}' non trovato per questo utente: ricarica il dataset e riprova.",
-  "submission.validation_failed": "Convalida del payload non riuscita. Controlla l'ottimizzatore, il modulo e la mappatura delle colonne.",
+  "submission.validation_failed": "Il controllo della configurazione non è riuscito. Controlla le impostazioni dell'esecuzione e riprova.",
   "submission.vision_required": "Il dataset contiene colonne di immagini ({fields}) ma il modello selezionato ('{model}') non supporta gli input di immagini. Scegli un modello con capacità di visione.",
   "submit.no_models_available": "Nessun modello disponibile nel catalogo: configura prima una chiave API di un provider.",
   "submit.preflight.budget_exhausted": "Il budget totale non ha più disponibilità.",
@@ -5352,7 +5352,7 @@ const i18n_it: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "I valori di split_fractions devono essere numeri: {error}",
   "wizard.split_fractions_not_object": "split_fractions deve essere un oggetto con chiavi train/val/test.",
   "wizard.split_fractions_sum": "split_fractions deve sommare a 1.0, ottenuto {total}",
-  "workflow.validation_failed": "Convalida del flusso di lavoro non riuscita: {error}",
+  "workflow.validation_failed": "Il controllo della configurazione non è riuscito: {error}",
 };
 
 const terms_ja: Partial<Record<TermKey, string>> = {
@@ -5458,7 +5458,7 @@ const i18n_ja: Partial<Record<I18nMessageKey, string>> = {
   "agent.cli.account_choice_unreadable": "このチャットが使う {cli} アカウントを読み込めません。チャットのアカウントファイルが破損しているか、ロックされています。モデルメニューでアカウントを選んでください。",
   "agent.cli.account_paused": "{cli} のアカウント「{name}」は一時停止中です。モデルメニューで別のアカウントを選ぶか、設定で再開してください。",
   "agent.cli.account_removed": "このチャットの {cli} アカウントは削除されました。モデルメニューで別のアカウントを選んでください。",
-  "agent.cli.account_signed_out": "{cli} のアカウント「{name}」はサインアウトしています。設定 > プロバイダー でサインインしてください。",
+  "agent.cli.account_signed_out": "{cli} のアカウント「{name}」はサインアウトしています。設定 > CLI プロバイダー でサインインしてください。",
   "agent.cli.accounts_unreadable": "保存された CLI アカウントの一覧を読み込めないため、{cli} は起動しませんでした。Skynet のデータフォルダーにある accounts.json が破損しているか、ロックされています。Skynet はこのファイルを変更していません。",
   "agent.cli.command_needs_code_mode": "このチャットはコードモードで開始されたため、コマンドは実行されませんでした。コードモードをオンにして「自動」モードを解除するか、先に通常のメッセージを送信してください。",
   "agent.cli.no_plan_mode": "このモデルにはプランモードがないため、メッセージは送信されませんでした。プランモードなしで送信するにはメッセージを編集するか、別のモデルを選んでください。",
@@ -5868,7 +5868,7 @@ const i18n_ja: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "このモデルルートはリクエストに対応していません。",
   "submission.capacity_reached": "{term.appName} は現在容量の上限に達しています。しばらくしてからもう一度お試しください。",
   "submission.staged_dataset_not_found": "このユーザーの staged_dataset_id '{staged_dataset_id}' が見つかりません。データセットを再アップロードして再試行してください。",
-  "submission.validation_failed": "ペイロードの検証に失敗しました。オプティマイザ、モジュール、および列マッピングを確認してください。",
+  "submission.validation_failed": "セットアップの確認に失敗しました。実行の設定を確認して、もう一度お試しください。",
   "submission.vision_required": "データセットに画像列（{fields}）が含まれていますが、選択されたモデル（'{model}'）は画像入力に対応していません。ビジョン対応のモデルを選択してください。",
   "submit.no_models_available": "カタログに利用可能なモデルがありません。先にプロバイダーのAPIキーを設定してください。",
   "submit.preflight.budget_exhausted": "総予算に残りの枠がありません。",
@@ -5937,7 +5937,7 @@ const i18n_ja: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "split_fractions の値は数値である必要があります: {error}",
   "wizard.split_fractions_not_object": "split_fractions は train／val／test のキーを持つオブジェクトである必要があります。",
   "wizard.split_fractions_sum": "split_fractions の合計は 1.0 である必要がありますが、{total} でした。",
-  "workflow.validation_failed": "ワークフローの検証に失敗しました: {error}",
+  "workflow.validation_failed": "セットアップの確認に失敗しました: {error}",
 };
 
 const terms_ko: Partial<Record<TermKey, string>> = {
@@ -6043,7 +6043,7 @@ const i18n_ko: Partial<Record<I18nMessageKey, string>> = {
   "agent.cli.account_choice_unreadable": "이 채팅이 사용하는 {cli} 계정을 읽을 수 없습니다. 채팅의 계정 파일이 손상되었거나 잠겨 있습니다. 모델 메뉴에서 계정을 선택하세요.",
   "agent.cli.account_paused": "{cli} 계정 “{name}”이(가) 일시 중지되었습니다. 모델 메뉴에서 다른 계정을 선택하거나 설정에서 다시 시작하세요.",
   "agent.cli.account_removed": "이 채팅의 {cli} 계정이 제거되었습니다. 모델 메뉴에서 다른 계정을 선택하세요.",
-  "agent.cli.account_signed_out": "{cli} 계정 “{name}”이(가) 로그아웃되어 있습니다. 설정 > 공급자에서 로그인하세요.",
+  "agent.cli.account_signed_out": "{cli} 계정 “{name}”이(가) 로그아웃되어 있습니다. 설정 > CLI 공급자에서 로그인하세요.",
   "agent.cli.accounts_unreadable": "저장된 CLI 계정 목록을 읽을 수 없어 {cli}이(가) 시작되지 않았습니다. Skynet 데이터 폴더의 accounts.json 파일이 손상되었거나 잠겨 있습니다. Skynet은 이 파일을 변경하지 않았습니다.",
   "agent.cli.command_needs_code_mode": "이 채팅은 코드 모드로 시작되어 명령이 실행되지 않았습니다. 코드 모드를 켜고 “자동” 모드에서 나오거나, 먼저 일반 메시지를 보내세요.",
   "agent.cli.no_plan_mode": "이 모델에는 계획 모드가 없어 메시지를 보내지 않았습니다. 계획 모드 없이 보내려면 메시지를 편집하거나 다른 모델을 선택하세요.",
@@ -6453,7 +6453,7 @@ const i18n_ko: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "이 모델 경로는 요청을 지원하지 않습니다.",
   "submission.capacity_reached": "현재 {term.appName} 용량이 가득 찼습니다. 잠시 후 다시 시도해 주세요.",
   "submission.staged_dataset_not_found": "이 사용자에 대해 staged_dataset_id '{staged_dataset_id}'를 찾을 수 없습니다. 데이터셋을 다시 업로드하고 재시도하세요.",
-  "submission.validation_failed": "페이로드 검증에 실패했습니다. 옵티마이저, 모듈, 열 매핑을 확인하세요.",
+  "submission.validation_failed": "설정 확인에 실패했습니다. 실행 설정을 확인한 후 다시 시도하세요.",
   "submission.vision_required": "데이터셋에 이미지 열({fields})이 포함되어 있지만 선택한 모델('{model}')이 이미지 입력을 지원하지 않습니다. 비전 지원 모델을 선택하세요.",
   "submit.no_models_available": "카탈로그에 사용 가능한 모델이 없습니다. 먼저 공급자 API 키를 구성하세요.",
   "submit.preflight.budget_exhausted": "전체 예산에 남은 한도가 없습니다.",
@@ -6522,7 +6522,7 @@ const i18n_ko: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "split_fractions 값은 숫자여야 합니다: {error}",
   "wizard.split_fractions_not_object": "split_fractions는 train/val/test 키를 가진 객체여야 합니다.",
   "wizard.split_fractions_sum": "split_fractions의 합은 1.0이어야 하는데 {total}입니다.",
-  "workflow.validation_failed": "워크플로 검증에 실패했습니다: {error}",
+  "workflow.validation_failed": "설정 확인에 실패했습니다: {error}",
 };
 
 const terms_pt: Partial<Record<TermKey, string>> = {
@@ -6628,7 +6628,7 @@ const i18n_pt: Partial<Record<I18nMessageKey, string>> = {
   "agent.cli.account_choice_unreadable": "O Skynet não consegue ler que conta {cli} esta conversa usa. O ficheiro de contas da conversa está danificado ou bloqueado. Escolha uma conta no menu de modelos.",
   "agent.cli.account_paused": "A conta {cli} “{name}” está em pausa. Escolha outra conta no menu de modelos ou retome esta nas definições.",
   "agent.cli.account_removed": "A conta {cli} desta conversa foi removida. Escolha outra conta no menu de modelos.",
-  "agent.cli.account_signed_out": "A conta {cli} “{name}” não tem sessão iniciada. Inicie sessão em Definições > Provedores.",
+  "agent.cli.account_signed_out": "A conta {cli} “{name}” não tem sessão iniciada. Inicie sessão em Definições > Provedores de CLI.",
   "agent.cli.accounts_unreadable": "O Skynet não consegue ler a lista guardada de contas CLI, por isso o {cli} não foi iniciado. O ficheiro accounts.json na pasta de dados do Skynet está danificado ou bloqueado. O Skynet não o alterou.",
   "agent.cli.command_needs_code_mode": "Este chat começou no modo de código, por isso o comando não foi executado. Ative o Modo de código e saia do modo “Automático”, ou envie primeiro uma mensagem normal.",
   "agent.cli.no_plan_mode": "Este modelo não tem modo de planejamento, por isso a mensagem não foi enviada. Edite a mensagem para enviá-la sem esse modo ou escolha outro modelo.",
@@ -7038,7 +7038,7 @@ const i18n_pt: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "A rota do modelo não oferece suporte a esta solicitação.",
   "submission.capacity_reached": "A {term.appName} atingiu a capacidade máxima de momento. Tente novamente em breve.",
   "submission.staged_dataset_not_found": "staged_dataset_id '{staged_dataset_id}' não encontrado para este utilizador — volte a carregar o conjunto de dados e tente novamente.",
-  "submission.validation_failed": "A validação do payload falhou. Verifique o otimizador, o módulo e o mapeamento de colunas.",
+  "submission.validation_failed": "A verificação da configuração falhou. Verifique as configurações da execução e tente novamente.",
   "submission.vision_required": "O conjunto de dados contém colunas de imagem ({fields}), mas o modelo selecionado ('{model}') não suporta entradas de imagem. Escolha um modelo com capacidade de visão.",
   "submit.no_models_available": "Nenhum modelo disponível no catálogo — configure primeiro uma chave de API de fornecedor.",
   "submit.preflight.budget_exhausted": "O orçamento total não tem saldo restante.",
@@ -7107,7 +7107,7 @@ const i18n_pt: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "Os valores de split_fractions devem ser números: {error}",
   "wizard.split_fractions_not_object": "split_fractions deve ser um objeto com as chaves train/val/test.",
   "wizard.split_fractions_sum": "split_fractions deve somar 1.0, obteve-se {total}",
-  "workflow.validation_failed": "Falha na validação do fluxo de trabalho: {error}",
+  "workflow.validation_failed": "A verificação da configuração falhou: {error}",
 };
 
 const terms_pt_BR: Partial<Record<TermKey, string>> = {
@@ -7248,7 +7248,7 @@ const i18n_ru: Partial<Record<I18nMessageKey, string>> = {
   "agent.cli.account_choice_unreadable": "Skynet не может прочитать, какой аккаунт {cli} использует этот чат. Файл аккаунтов чата повреждён или заблокирован. Выберите аккаунт в меню моделей.",
   "agent.cli.account_paused": "Аккаунт {cli} «{name}» приостановлен. Выберите другой аккаунт в меню моделей или возобновите этот в настройках.",
   "agent.cli.account_removed": "Аккаунт {cli} этого чата удалён. Выберите другой аккаунт в меню моделей.",
-  "agent.cli.account_signed_out": "В аккаунте {cli} «{name}» выполнен выход. Войдите в разделе Настройки > Провайдеры.",
+  "agent.cli.account_signed_out": "В аккаунте {cli} «{name}» выполнен выход. Войдите в разделе Настройки > Провайдеры CLI.",
   "agent.cli.accounts_unreadable": "Skynet не может прочитать сохранённый список аккаунтов CLI, поэтому {cli} не запущен. Файл accounts.json в папке данных Skynet повреждён или заблокирован. Skynet его не менял.",
   "agent.cli.command_needs_code_mode": "Этот чат начался в режиме кода, поэтому команда не выполнена. Включите «Режим кода» и выйдите из режима «Авто» или сначала отправьте обычное сообщение.",
   "agent.cli.no_plan_mode": "У этой модели нет режима планирования, поэтому сообщение не отправлено. Измените сообщение, чтобы отправить его без режима планирования, или выберите другую модель.",
@@ -7658,7 +7658,7 @@ const i18n_ru: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "Этот маршрут модели не поддерживает запрос.",
   "submission.capacity_reached": "Сервис {term.appName} сейчас перегружен. Пожалуйста, повторите попытку чуть позже.",
   "submission.staged_dataset_not_found": "staged_dataset_id '{staged_dataset_id}' не найден для этого пользователя — загрузите набор данных заново и повторите попытку.",
-  "submission.validation_failed": "Проверка данных не пройдена. Проверьте оптимизатор, модуль и сопоставление столбцов.",
+  "submission.validation_failed": "Проверка настройки не пройдена. Проверьте параметры запуска и повторите попытку.",
   "submission.vision_required": "Набор данных содержит столбцы с изображениями ({fields}), но выбранная модель ('{model}') не поддерживает ввод изображений. Выберите модель с поддержкой обработки изображений.",
   "submit.no_models_available": "В каталоге нет доступных моделей — сначала настройте API-ключ провайдера.",
   "submit.preflight.budget_exhausted": "В общем бюджете не осталось средств.",
@@ -7727,7 +7727,7 @@ const i18n_ru: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "Значения split_fractions должны быть числами: {error}",
   "wizard.split_fractions_not_object": "split_fractions должен быть объектом с ключами train/val/test.",
   "wizard.split_fractions_sum": "Сумма split_fractions должна быть равна 1.0, получено {total}",
-  "workflow.validation_failed": "Проверка рабочего процесса не пройдена: {error}",
+  "workflow.validation_failed": "Проверка настройки не пройдена: {error}",
 };
 
 const terms_tr: Partial<Record<TermKey, string>> = {
@@ -7833,7 +7833,7 @@ const i18n_tr: Partial<Record<I18nMessageKey, string>> = {
   "agent.cli.account_choice_unreadable": "Skynet bu sohbetin hangi {cli} hesabını kullandığını okuyamıyor. Sohbetin hesap dosyası bozuk veya kilitli. Model menüsünden bir hesap seçin.",
   "agent.cli.account_paused": "{cli} hesabı “{name}” duraklatıldı. Model menüsünden başka bir hesap seçin veya bu hesabı Ayarlar'dan devam ettirin.",
   "agent.cli.account_removed": "Bu sohbetin {cli} hesabı kaldırıldı. Model menüsünden başka bir hesap seçin.",
-  "agent.cli.account_signed_out": "{cli} hesabı “{name}” oturumu kapalı. Oturum açma yeri: Ayarlar > Sağlayıcılar.",
+  "agent.cli.account_signed_out": "{cli} hesabı “{name}” oturumu kapalı. Oturum açma yeri: Ayarlar > CLI sağlayıcıları.",
   "agent.cli.accounts_unreadable": "Skynet kayıtlı CLI hesapları listesini okuyamıyor, bu yüzden {cli} başlatılmadı. Skynet veri klasöründeki accounts.json dosyası bozuk veya kilitli. Skynet dosyayı değiştirmedi.",
   "agent.cli.command_needs_code_mode": "Bu sohbet kod modunda başladı, bu yüzden komut çalışmadı. Kod modunu açıp “Otomatik” modundan çıkın veya önce normal bir mesaj gönderin.",
   "agent.cli.no_plan_mode": "Bu modelde plan modu yok, bu yüzden mesaj gönderilmedi. Mesajı plan modu olmadan göndermek için düzenleyin veya başka bir model seçin.",
@@ -8243,7 +8243,7 @@ const i18n_tr: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "Bu model yolu isteği desteklemiyor.",
   "submission.capacity_reached": "{term.appName} şu anda tam kapasiteye ulaştı. Lütfen kısa bir süre sonra tekrar deneyin.",
   "submission.staged_dataset_not_found": "staged_dataset_id '{staged_dataset_id}' bu kullanıcı için bulunamadı — veri kümesini yeniden yükleyin ve tekrar deneyin.",
-  "submission.validation_failed": "Yük doğrulaması başarısız oldu. Optimize edici, modül ve sütun eşlemesini kontrol edin.",
+  "submission.validation_failed": "Kurulum denetimi başarısız oldu. Çalıştırma ayarlarını kontrol edip tekrar deneyin.",
   "submission.vision_required": "Veri kümesi görüntü sütunları içeriyor ({fields}) ancak seçilen model ('{model}') görüntü girdilerini desteklemiyor. Görüntü destekli bir model seçin.",
   "submit.no_models_available": "Katalogda kullanılabilir model yok — önce bir sağlayıcı API anahtarı yapılandırın.",
   "submit.preflight.budget_exhausted": "Toplam bütçede kalan tutar yok.",
@@ -8312,7 +8312,7 @@ const i18n_tr: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "split_fractions değerleri sayı olmalıdır: {error}",
   "wizard.split_fractions_not_object": "split_fractions, train/val/test anahtarları olan bir nesne olmalıdır.",
   "wizard.split_fractions_sum": "split_fractions toplamı 1.0 olmalıdır, {total} alındı.",
-  "workflow.validation_failed": "İş akışı doğrulaması başarısız oldu: {error}",
+  "workflow.validation_failed": "Kurulum denetimi başarısız oldu: {error}",
 };
 
 const terms_uk: Partial<Record<TermKey, string>> = {
@@ -8418,7 +8418,7 @@ const i18n_uk: Partial<Record<I18nMessageKey, string>> = {
   "agent.cli.account_choice_unreadable": "Skynet не може прочитати, який акаунт {cli} використовує цей чат. Файл акаунтів чату пошкоджено або заблоковано. Виберіть акаунт у меню моделей.",
   "agent.cli.account_paused": "Акаунт {cli} «{name}» призупинено. Виберіть інший акаунт у меню моделей або відновіть цей у налаштуваннях.",
   "agent.cli.account_removed": "Акаунт {cli} цього чату видалено. Виберіть інший акаунт у меню моделей.",
-  "agent.cli.account_signed_out": "В акаунті {cli} «{name}» виконано вихід. Увійдіть у розділі Налаштування > Провайдери.",
+  "agent.cli.account_signed_out": "В акаунті {cli} «{name}» виконано вихід. Увійдіть у розділі Налаштування > Провайдери CLI.",
   "agent.cli.accounts_unreadable": "Skynet не може прочитати збережений список акаунтів CLI, тому {cli} не запущено. Файл accounts.json у папці даних Skynet пошкоджено або заблоковано. Skynet його не змінював.",
   "agent.cli.command_needs_code_mode": "Цей чат почався в режимі коду, тому команду не виконано. Увімкніть «Режим коду» і вийдіть із режиму «Авто» або спочатку надішліть звичайне повідомлення.",
   "agent.cli.no_plan_mode": "Ця модель не має режиму планування, тому повідомлення не надіслано. Змініть повідомлення, щоб надіслати його без режиму планування, або виберіть іншу модель.",
@@ -8828,7 +8828,7 @@ const i18n_uk: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "Цей маршрут моделі не підтримує запит.",
   "submission.capacity_reached": "{term.appName} наразі перевантажено. Будь ласка, спробуйте знову незабаром.",
   "submission.staged_dataset_not_found": "staged_dataset_id '{staged_dataset_id}' не знайдено для цього користувача — повторно завантажте набір даних і спробуйте ще раз.",
-  "submission.validation_failed": "Перевірку даних не пройдено. Перевірте оптимізатор, модуль і зіставлення стовпців.",
+  "submission.validation_failed": "Перевірку налаштування не пройдено. Перевірте параметри запуску та спробуйте ще раз.",
   "submission.vision_required": "Набір даних містить стовпці із зображеннями ({fields}), але вибрана модель ('{model}') не підтримує вхідні зображення. Виберіть модель із підтримкою зору.",
   "submit.no_models_available": "У каталозі немає доступних моделей — спочатку налаштуйте ключ API постачальника.",
   "submit.preflight.budget_exhausted": "У загальному бюджеті не залишилося коштів.",
@@ -8897,7 +8897,7 @@ const i18n_uk: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "Значення split_fractions мають бути числами: {error}",
   "wizard.split_fractions_not_object": "split_fractions має бути об'єктом із ключами train/val/test.",
   "wizard.split_fractions_sum": "split_fractions мають у сумі давати 1.0, отримано {total}",
-  "workflow.validation_failed": "Перевірка робочого процесу не пройдена: {error}",
+  "workflow.validation_failed": "Перевірку налаштування не пройдено: {error}",
 };
 
 const terms_yue: Partial<Record<TermKey, string>> = {
@@ -9003,7 +9003,7 @@ const i18n_yue: Partial<Record<I18nMessageKey, string>> = {
   "agent.cli.account_choice_unreadable": "Skynet 讀取唔到呢個對話用緊邊個 {cli} 帳戶。對話嘅帳戶檔案損壞咗或者被鎖定。請喺模型選單揀一個帳戶。",
   "agent.cli.account_paused": "{cli} 帳戶「{name}」已暫停。請喺模型選單揀另一個帳戶，或者喺設定度恢復佢。",
   "agent.cli.account_removed": "呢個對話嘅 {cli} 帳戶已經移除。請喺模型選單揀另一個帳戶。",
-  "agent.cli.account_signed_out": "{cli} 帳戶「{name}」已登出。請喺 設定 > 供應商 登入。",
+  "agent.cli.account_signed_out": "{cli} 帳戶「{name}」已登出。請喺 設定 > CLI 供應商 登入。",
   "agent.cli.accounts_unreadable": "Skynet 讀取唔到已儲存嘅 CLI 帳戶清單，所以 {cli} 冇啟動。Skynet 資料資料夾入面嘅 accounts.json 損壞咗或者被鎖定。Skynet 冇改過佢。",
   "agent.cli.command_needs_code_mode": "呢個對話係用程式碼模式開始嘅，所以指令冇執行。開啟「程式碼模式」同埋離開「自動」模式，或者先傳送一個普通訊息。",
   "agent.cli.no_plan_mode": "呢個模型冇計劃模式，所以訊息未有傳送。編輯訊息就可以唔用計劃模式傳送，或者揀另一個模型。",
@@ -9413,7 +9413,7 @@ const i18n_yue: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "呢條模型路由唔支援呢個請求。",
   "submission.capacity_reached": "{term.appName} 目前處理能力已滿載。請稍後再試。",
   "submission.staged_dataset_not_found": "搵唔到此用戶嘅 staged_dataset_id '{staged_dataset_id}' — 請重新上傳資料集後再試。",
-  "submission.validation_failed": "Payload 驗證失敗。請檢查 optimizer、module 同欄位對應（column mapping）。",
+  "submission.validation_failed": "設定檢查失敗。請檢查執行設定，然後再試一次。",
   "submission.vision_required": "資料集包含圖片欄位（{fields}），但所選嘅模型（'{model}'）唔支援圖片輸入。請選擇支援視覺（vision）嘅模型。",
   "submit.no_models_available": "目錄中冇可用嘅模型 — 請先設定 provider API key。",
   "submit.preflight.budget_exhausted": "總預算冇剩餘額度。",
@@ -9482,7 +9482,7 @@ const i18n_yue: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "split_fractions 嘅數值必須係數字：{error}",
   "wizard.split_fractions_not_object": "split_fractions 必須係包含 train/val/test 鍵值（keys）嘅物件。",
   "wizard.split_fractions_sum": "split_fractions 嘅總和必須為 1.0，目前為 {total}",
-  "workflow.validation_failed": "工作流程驗證失敗：{error}",
+  "workflow.validation_failed": "設定檢查失敗：{error}",
 };
 
 const terms_zh_Hans: Partial<Record<TermKey, string>> = {
@@ -9588,7 +9588,7 @@ const i18n_zh_Hans: Partial<Record<I18nMessageKey, string>> = {
   "agent.cli.account_choice_unreadable": "Skynet 无法读取此对话使用的 {cli} 账户。对话的账户文件已损坏或被锁定。请在模型菜单中选择一个账户。",
   "agent.cli.account_paused": "{cli} 账户“{name}”已暂停。请在模型菜单中选择其他账户，或在设置中恢复此账户。",
   "agent.cli.account_removed": "此对话的 {cli} 账户已移除。请在模型菜单中选择其他账户。",
-  "agent.cli.account_signed_out": "{cli} 账户“{name}”已退出登录。请在 设置 > 提供商 中登录。",
+  "agent.cli.account_signed_out": "{cli} 账户“{name}”已退出登录。请在 设置 > CLI 提供商 中登录。",
   "agent.cli.accounts_unreadable": "Skynet 无法读取已保存的 CLI 账户列表，因此 {cli} 未启动。Skynet 数据文件夹中的 accounts.json 已损坏或被锁定。Skynet 未更改该文件。",
   "agent.cli.command_needs_code_mode": "此聊天以代码模式开始，因此命令未运行。请打开“代码模式”并退出“自动”模式，或先发送一条普通消息。",
   "agent.cli.no_plan_mode": "此模型没有计划模式，因此消息未发送。编辑消息即可在不使用计划模式的情况下发送，或选择其他模型。",
@@ -9998,7 +9998,7 @@ const i18n_zh_Hans: Partial<Record<I18nMessageKey, string>> = {
   "submission.byok_route_unsupported": "此模型路由不支持该请求。",
   "submission.capacity_reached": "{term.appName} 当前负载已满。请稍后重试。",
   "submission.staged_dataset_not_found": "未找到该用户的 staged_dataset_id '{staged_dataset_id}'——请重新上传数据集后重试。",
-  "submission.validation_failed": "载荷校验失败。请检查优化器、模块和列映射。",
+  "submission.validation_failed": "设置检查失败。请检查运行设置，然后重试。",
   "submission.vision_required": "数据集包含图像列（{fields}），但所选模型（'{model}'）不支持图像输入。请选择一个支持视觉的模型。",
   "submit.no_models_available": "模型目录中没有可用的模型——请先配置提供方的 API 密钥。",
   "submit.preflight.budget_exhausted": "总预算没有剩余额度。",
@@ -10067,7 +10067,7 @@ const i18n_zh_Hans: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "split_fractions 的取值必须是数字：{error}",
   "wizard.split_fractions_not_object": "split_fractions 必须是一个包含 train/val/test 键的对象。",
   "wizard.split_fractions_sum": "split_fractions 之和必须为 1.0，实际得到 {total}。",
-  "workflow.validation_failed": "工作流验证失败：{error}",
+  "workflow.validation_failed": "设置检查失败：{error}",
 };
 
 export const TERMS_BY_LOCALE: Record<string, Record<string, string>> = {

@@ -11,9 +11,15 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 import type { CliProvider } from "@/features/billing";
-import { CliTerminal, readSetups, recheckUpdates, subscribeSetups } from "@/features/local-usage";
+import {
+  CliTerminal,
+  cancelSetup,
+  loadLoginFolders,
+  readSetups,
+  recheckUpdates,
+  subscribeSetups,
+} from "@/features/local-usage";
 import { msg } from "@/shared/lib/messages";
-import { modelProviderSlug } from "@/shared/lib/model-provider";
 import { radioNavigationIndex } from "@/shared/lib/radio-navigation";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
@@ -26,6 +32,8 @@ import {
   DownloadSimple,
   Plus,
   X,
+  GearSix,
+  Trash,
 } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
@@ -34,17 +42,20 @@ import { Ghost, Skeleton } from "@/shared/ui/skeleton";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/shared/ui/primitives/dialog";
 import { Input } from "@/shared/ui/primitives/input";
-import { Switch } from "@/shared/ui/primitives/switch";
 import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { WizardStepper } from "@/shared/ui/wizard-stepper";
 import {
   cachedRegistryAgents,
+  getLoginMethods,
   preloadRegistryAgents,
   searchRegistryAgents,
   useHostCliProviders,
+  type LoginMethod,
 } from "../hooks/use-host-cli-providers";
+import { SignInFields } from "./CliSettingsFields";
 import { HostLoginTerminal } from "./HostLoginTerminal";
+import { SignInMethodSelect } from "./SignInMethodSelect";
 import {
   PROVIDERS_CHANGED_EVENT,
   PROVIDER_STATE_LABELS,
@@ -67,18 +78,18 @@ import {
 type SaveChoice = (id: string, choice: { enabled: boolean; label: string | null }) => Promise<void>;
 
 /** The providers whose sign-in the Usage tab's terminal runs, by their CLI there. */
-const TERMINAL_CLIS: Readonly<Record<string, CliProvider>> = {
+export const TERMINAL_CLIS: Readonly<Record<string, CliProvider>> = {
   "claude-code": "claude",
   "codex-cli": "codex",
   antigravity: "antigravity",
 };
 
-function announceChange() {
+export function announceChange() {
   window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT));
 }
 
-function Mark({ provider, size = 20 }: { provider: HostCliProvider; size?: number }) {
-  return <ProviderLogo slug={modelProviderSlug(`${provider.id}/model`)} size={size} />;
+export function Mark({ provider, size = 20 }: { provider: HostCliProvider; size?: number }) {
+  return <ProviderLogo slug={provider.id} size={size} />;
 }
 
 function ExternalLink({ href, children }: { href: string; children: React.ReactNode }) {
@@ -96,11 +107,17 @@ function ExternalLink({ href, children }: { href: string; children: React.ReactN
 }
 
 /** The app's docs link: an icon with a tooltip whose arrow moves out on hover, as in Settings. */
-function DocsLink({ href, name }: { href: string; name: string }) {
+export function DocsLink({ href, name }: { href: string; name: string }) {
   const label = msg("local_providers.wizard.docs_named", { name });
   return (
-    <TooltipButton tooltip={label} side="bottom">
-      <Button variant="plain" size="icon-sm" asChild aria-label={label}>
+    <TooltipButton tooltip={label} side="top">
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        className="text-muted-foreground hover:text-foreground"
+        asChild
+        aria-label={label}
+      >
         <a href={href} target="_blank" rel="noopener noreferrer">
           <ArrowSquareOut
             aria-hidden
@@ -127,7 +144,8 @@ export function AddProviderWizard({
   providers: readonly HostCliProvider[];
   initial?: HostCliProvider;
   save: SaveChoice;
-  onDone: () => void;
+  /** Gets the id of the provider that was saved. */
+  onDone: (id: string) => void;
   onCancel: () => void;
 }) {
   const [selected, setSelected] = React.useState<HostCliProvider | null>(initial ?? null);
@@ -157,9 +175,8 @@ export function AddProviderWizard({
   const setups = React.useSyncExternalStore(subscribeSetups, readSetups, readSetups);
   const terminalCli = selected ? TERMINAL_CLIS[selected.id] : undefined;
   const signedIn = selected
-    ? terminalCli
-      ? setups[terminalCli].folder === "signed_in"
-      : hostReady === selected.id
+    ? hostReady === selected.id ||
+      (terminalCli !== undefined && setups[terminalCli].folder === "signed_in")
     : false;
   const editing = initial !== undefined;
   const steps = wizardSteps();
@@ -193,7 +210,7 @@ export function AddProviderWizard({
     try {
       // The wizard asks for no label; a label saved before stays.
       await save(selected.id, {
-        enabled: editing ? selected.enabled : true,
+        enabled: true,
         label: selected.label,
       });
       announceChange();
@@ -208,7 +225,7 @@ export function AddProviderWizard({
         name: providerName(selected),
       }),
     );
-    onDone();
+    onDone(selected.id);
   };
 
   // One radio takes Tab (the chosen one, else the first); the arrows move
@@ -250,17 +267,18 @@ export function AddProviderWizard({
           )}
         >
           <Mark provider={provider} />
-          <span className="min-w-0 flex-1 truncate font-medium" dir="ltr">
+          <span className="min-w-0 flex-1 truncate font-medium rtl:text-right" dir="ltr">
             {provider.name}
           </span>
         </button>
         {install && (
           // A sibling of the radio, not inside it: a radio may not hold a button.
           <span className="absolute inset-y-0 end-1.5 flex items-center">
-            <TooltipButton tooltip={installLabel} side="bottom">
+            <TooltipButton tooltip={installLabel} side="top">
               <Button
-                variant="plain"
+                variant="ghost"
                 size="icon-sm"
+                className="text-muted-foreground hover:text-foreground"
                 aria-label={installLabel}
                 onClick={() => {
                   choose(provider);
@@ -429,15 +447,83 @@ export function AddProviderWizard({
   );
 }
 
+type LoginMethods = { methods: LoginMethod[]; default: string | null };
+
 /**
- * The Sign in step. A CLI the Usage tab's terminal connects signs in there.
- * Any other provider, also an ACP registry agent, runs its own sign-in in
- * the same terminal frame.
+ * The Sign in step, the one sign-in of every screen: the method when there is
+ * more than one, then its terminal. A CLI the Usage tab's terminal connects
+ * signs in there. Any other provider, also an ACP registry agent and an added
+ * account (`<provider id>@<account id>`), runs its own sign-in in the same frame.
  */
-function SignInStep({ provider, onReady }: { provider: HostCliProvider; onReady: () => void }) {
+export function SignInStep({
+  provider,
+  onReady,
+}: {
+  provider: HostCliProvider;
+  onReady: () => void;
+}) {
+  if (provider.id === "antigravity") {
+    return (
+      <SignInFields provider={provider} onReady={onReady}>
+        <CliTerminal clis={["antigravity"]} />
+      </SignInFields>
+    );
+  }
+  return <MethodSignIn key={provider.id} provider={provider} onReady={onReady} />;
+}
+
+function MethodSignIn({ provider, onReady }: { provider: HostCliProvider; onReady: () => void }) {
   const cli = TERMINAL_CLIS[provider.id];
-  if (cli) return <CliTerminal clis={[cli]} />;
-  return <HostLoginTerminal key={provider.id} provider={provider} onReady={onReady} />;
+  const [offer, setOffer] = React.useState<LoginMethods | null>(null);
+  const [picked, setPicked] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    let active = true;
+    // With no answer the provider signs in with its own default, as with one method.
+    getLoginMethods(provider.id).then(
+      (next) => active && setOffer(next),
+      () => {},
+    );
+    return () => {
+      active = false;
+    };
+  }, [provider.id]);
+  const methods = offer && offer.methods.length > 1 ? offer.methods : null;
+  const method =
+    methods?.find((each) => each.id === (picked ?? offer?.default)) ?? methods?.[0] ?? null;
+  const inShell = method ? method.terminal === "host" : !cli;
+  return (
+    <div className="flex flex-col gap-3">
+      {methods && method && (
+        <SignInMethodSelect
+          value={method.id}
+          methods={methods}
+          translated={provider.kind !== "acp"}
+          onChange={(next) => {
+            // The shell's sign-in stops when its terminal unmounts; the other one runs in a store.
+            if (cli) void cancelSetup(cli);
+            setPicked(next);
+          }}
+        />
+      )}
+      {cli && !inShell ? (
+        <CliTerminal clis={[cli]} />
+      ) : (
+        <HostLoginTerminal
+          // Only a pick starts a new terminal; the answer about the methods must not stop a sign-in.
+          key={picked}
+          // The provider's command is its default method's, so another method shows only the name.
+          provider={
+            method && method.id !== offer?.default ? { ...provider, login_command: null } : provider
+          }
+          method={method?.id ?? null}
+          onReady={() => {
+            if (cli) void loadLoginFolders(true, [cli]);
+            onReady();
+          }}
+        />
+      )}
+    </div>
+  );
 }
 
 /**
@@ -448,7 +534,11 @@ export function ProviderSignIn({ id, onReady }: { id: string; onReady: () => voi
   const { providers, error, reload } = useHostCliProviders();
   const provider = providers?.find((each) => each.id === id);
   if (!provider) {
-    return error ? <InlineErrorRow message={msg("local_providers.load_failed")} /> : <Spinner size="sm" />;
+    return error ? (
+      <InlineErrorRow message={msg("local_providers.load_failed")} />
+    ) : (
+      <Spinner size="sm" />
+    );
   }
   if (providerState(provider) === "install") {
     return (
@@ -544,19 +634,19 @@ function RegistrySearch({
               <li key={row.id} className="flex items-center gap-2.5 py-2">
                 <Mark provider={row} />
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium" dir="ltr">
+                  <p className="truncate text-sm font-medium rtl:text-right" dir="ltr">
                     {row.name}
                   </p>
                   {row.description && (
-                    <p className="truncate text-xs text-muted-foreground" dir="auto">
+                    <p className="truncate text-xs text-muted-foreground rtl:text-right" dir="auto">
                       {row.description}
                     </p>
                   )}
                 </div>
                 <Button
-                  variant="plain"
+                  variant="ghost"
                   size="icon-sm"
-                  className="shrink-0"
+                  className="shrink-0 text-muted-foreground hover:text-foreground"
                   disabled={added(row) || selectedId === row.id}
                   aria-label={
                     added(row)
@@ -613,9 +703,12 @@ function RegistrySearch({
 export function AddProviderDialog({
   open,
   onOpenChange,
+  onAdded,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Gets the id of the added provider; a dialog that closes without one does not call it. */
+  onAdded?: (id: string) => void;
 }) {
   const { providers, error, reload, save } = useHostCliProviders();
   React.useEffect(preloadRegistryAgents, []);
@@ -633,7 +726,10 @@ export function AddProviderDialog({
             <AddProviderWizard
               providers={rows}
               save={save}
-              onDone={() => onOpenChange(false)}
+              onDone={(id) => {
+                onAdded?.(id);
+                onOpenChange(false);
+              }}
               onCancel={() => onOpenChange(false)}
             />
           )}
@@ -664,23 +760,27 @@ function ProviderListSkeleton() {
                 </p>
               </div>
               <Ghost>
-                <Button variant="ghost" size="xs" tabIndex={-1}>
-                  {msg("local_providers.configure")}
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  tabIndex={-1}
+                  aria-label={msg("local_providers.configure")}
+                >
+                  <GearSix className="size-4" aria-hidden />
                 </Button>
               </Ghost>
-              <Skeleton
-                width={36}
-                height={20}
-                borderRadius={10}
-                containerClassName="shrink-0 leading-none"
-              />
             </li>
           ))}
         </ul>
         <Ghost>
-          <Button variant="outline" size="sm" className="w-fit" tabIndex={-1}>
-            <Plus aria-hidden />
-            {msg("local_providers.add")}
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="self-end text-muted-foreground hover:text-foreground"
+            aria-label={msg("local_providers.add")}
+            tabIndex={-1}
+          >
+            <Plus className="size-4" aria-hidden />
           </Button>
         </Ghost>
       </div>
@@ -717,8 +817,8 @@ function ProviderBody({
 /**
  * The setup tour's agents list, T3's welcome agent setup: Claude Code, Codex
  * and Antigravity first, then the other CLIs on this Mac and the added
- * agents. Each row turns the provider on or off for the composer, or opens
- * the wizard to configure it; "Add provider" opens it to add one.
+ * agents. Each row opens the wizard to configure its provider; "Add
+ * provider" opens it to add one.
  */
 export function ProviderSetupList() {
   const { providers, error, reload, save, remove } = useHostCliProviders();
@@ -728,20 +828,8 @@ export function ProviderSetupList() {
     listed ? listed.firstClass.length + listed.found.length : null,
   );
   const [wizard, setWizard] = React.useState<{ initial?: HostCliProvider } | null>(null);
-  // One row saves at a time: the wizard copies its row, so an open save would make that copy stale.
+  // Every row locks during a removal, so the wizard cannot open on a provider that goes away.
   const [busy, setBusy] = React.useState(false);
-
-  const toggle = async (provider: HostCliProvider, enabled: boolean) => {
-    setBusy(true);
-    try {
-      await save(provider.id, { enabled, label: provider.label });
-      announceChange();
-    } catch {
-      toast.error(msg("local_providers.wizard.save_failed"));
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const drop = async (provider: HostCliProvider) => {
     setBusy(true);
@@ -780,7 +868,7 @@ export function ProviderSetupList() {
                   <li key={provider.id} className="flex items-center gap-2.5 py-2">
                     <Mark provider={provider} />
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium" dir="auto">
+                      <p className="truncate text-sm font-medium rtl:text-right" dir="auto">
                         {providerName(provider)}
                       </p>
                       <p className="text-xs text-muted-foreground">
@@ -793,48 +881,51 @@ export function ProviderSetupList() {
                         )}
                       </p>
                     </div>
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      disabled={busy}
-                      aria-label={msg("local_providers.configure_named", {
-                        name: providerName(provider),
-                      })}
-                      onClick={() => setWizard({ initial: provider })}
-                    >
-                      {msg("local_providers.configure")}
-                    </Button>
-                    {provider.kind === "acp" && (
+                    <TooltipButton tooltip={msg("local_providers.configure")} side="top">
                       <Button
                         variant="ghost"
-                        size="xs"
+                        size="icon-sm"
+                        className="text-muted-foreground hover:text-foreground"
                         disabled={busy}
-                        aria-label={msg("local_providers.remove_named", {
+                        aria-label={msg("local_providers.configure_named", {
                           name: providerName(provider),
                         })}
-                        onClick={() => void drop(provider)}
+                        onClick={() => setWizard({ initial: provider })}
                       >
-                        {msg("local_providers.remove")}
+                        <GearSix className="size-4" aria-hidden />
                       </Button>
-                    )}
-                    {state !== "install" && (
-                      <Switch
-                        checked={provider.enabled}
-                        disabled={busy}
-                        aria-label={msg("local_providers.use_named", {
-                          name: providerName(provider),
-                        })}
-                        onCheckedChange={(on) => void toggle(provider, on)}
-                      />
+                    </TooltipButton>
+                    {provider.kind === "acp" && (
+                      <TooltipButton tooltip={msg("local_providers.remove")} side="top">
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          className="text-muted-foreground hover:text-foreground"
+                          disabled={busy}
+                          aria-label={msg("local_providers.remove_named", {
+                            name: providerName(provider),
+                          })}
+                          onClick={() => void drop(provider)}
+                        >
+                          <Trash className="size-4 group-hover/btn:scale-110" aria-hidden />
+                        </Button>
+                      </TooltipButton>
                     )}
                   </li>
                 );
               })}
             </ul>
-            <Button variant="outline" size="sm" className="w-fit" onClick={() => setWizard({})}>
-              <Plus aria-hidden />
-              {msg("local_providers.add")}
-            </Button>
+            <TooltipButton tooltip={msg("local_providers.add")} side="top">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="self-end text-muted-foreground hover:text-foreground"
+                aria-label={msg("local_providers.add")}
+                onClick={() => setWizard({})}
+              >
+                <Plus className="size-4" aria-hidden />
+              </Button>
+            </TooltipButton>
           </div>
         );
       }}

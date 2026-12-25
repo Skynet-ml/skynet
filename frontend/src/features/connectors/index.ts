@@ -2,4 +2,5 @@ export { ConnectorsTab } from "./components/ConnectorsTab";
 export { SavedSecretsSection, prefetchSavedSecrets } from "./components/SavedSecretsSection";
 export { ImportFromMenu } from "./components/ImportFromMenu";
 export { CONNECTORS_CHANGED_EVENT, useConnectors, useMcpConnections } from "./hooks/use-connectors";
+export { ServerLogo } from "./components/ServerLogo";
 export { providerMeta } from "./components/providers";

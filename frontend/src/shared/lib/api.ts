@@ -503,6 +503,12 @@ function parseError(text: string): {
     }
     const raw = body.detail ?? body.error;
     if (typeof raw === "string") return { message: raw, code, params: body.params };
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      const nested = raw as Record<string, unknown>;
+      if (typeof nested.code === "string") {
+        return { message: JSON.stringify(raw), code: nested.code, params: nested };
+      }
+    }
     if (raw != null) return { message: JSON.stringify(raw), code, params: body.params };
     return { code, params: body.params };
   } catch {
@@ -4185,6 +4191,51 @@ export function getMcpServerIcon(server: { name: string } | { host: string }) {
       ? `${localMcpPath(server.name)}/icon`
       : `/local/mcp/icon?host=${encodeURIComponent(server.host)}`,
   );
+}
+
+/** One vendor setting of a CLI on this Mac. A secret's value is never sent: `stored` tells if there is one. */
+export type CliSettingsField = {
+  key: string;
+  kind: "toggle" | "number" | "text" | "path" | "folder" | "paths" | "flags" | "choice" | "secret";
+  group: "settings" | "sign_in";
+  value: boolean | number | string | string[] | null;
+  stored: boolean;
+  options: string[] | null;
+  min: number | null;
+  max: number | null;
+  available: boolean;
+  default: boolean | number | string | string[] | null;
+};
+
+export type CliSettings = {
+  provider_id: string;
+  /** The user's path to the program; null lets Skynet find it. */
+  program: string | null;
+  found_program: string | null;
+  env: Array<{ name: string; value: string }>;
+  fields: CliSettingsField[];
+};
+
+/** `env` replaces the whole set; a null in `values` clears that field. */
+export type CliSettingsChange = {
+  program?: string | null;
+  env?: Record<string, string>;
+  values?: Record<string, CliSettingsField["value"]>;
+};
+
+const cliSettingsPath = (id: string) => `/local/host-cli/providers/${encodeURIComponent(id)}/settings`;
+
+/** Read the settings of one CLI on this Mac. */
+export function getCliSettings(id: string) {
+  return request<CliSettings>(cliSettingsPath(id));
+}
+
+/** Change the settings of one CLI. A refused value rejects with `ApiError.code`, such as `env_credential`. */
+export function updateCliSettings(id: string, change: CliSettingsChange) {
+  return request<CliSettings>(cliSettingsPath(id), {
+    method: "PUT",
+    body: JSON.stringify(change),
+  });
 }
 
 /** Add one local MCP server. */

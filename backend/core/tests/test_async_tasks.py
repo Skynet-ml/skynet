@@ -302,7 +302,9 @@ async def test_a_stopped_agent_stream_leaves_no_lost_task(
     monkeypatch.setattr(generalist, "_drive_generalist_agent", drive)
     monkeypatch.setattr(generalist, "build_turn_lm", lambda _config: SimpleNamespace(token_source="managed"))
     async with quiet_background(caplog) as errors:
-        stream = generalist.run_generalist_agent(wizard_state={}, chat_history=[], user_message="hi")
+        stream = generalist.run_generalist_agent(
+            wizard_state={}, chat_history=[], user_message="hi", command_variables=True
+        )
         reader = asyncio.create_task(_read(stream))
         await asyncio.sleep(0.05)
         reader.cancel()

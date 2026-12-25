@@ -91,7 +91,7 @@ export const SETUP_STOPS: readonly SetupStop[] = [
   {
     id: "subscriptions",
     anchor: "cli-subscriptions",
-    settings: "usage",
+    settings: "clis",
     title: "experience.setup.subscriptions.title",
     body: "experience.setup.subscriptions.body",
     localOnly: true,

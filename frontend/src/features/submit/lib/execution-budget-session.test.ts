@@ -179,3 +179,20 @@ test("a rejected decrease restores the accepted total and exposes the funded min
   assert.equal(saved.at(-1)?.budgetTotalCents, 20);
 });
 
+test("a run without API models needs no spending limit and keeps the user's cleared one", async () => {
+  const created: unknown[] = [];
+  const { session } = fixture(
+    {
+      create: async (_total, _key, _signal, uncapped) => {
+        created.push(uncapped);
+        return { ...snapshot(), uncapped: uncapped ?? false };
+      },
+    },
+    { budgetTotalCents: null },
+  );
+  await assert.rejects(session.ensure(), /budget.invalid/);
+  await session.ensure(true);
+  assert.deepEqual(created, [true]);
+  assert.equal(session.draft.budgetUncapped ?? false, false);
+  assert.equal(session.draft.budgetTotalCents ?? null, null);
+});
