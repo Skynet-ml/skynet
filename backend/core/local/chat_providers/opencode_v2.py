@@ -61,7 +61,7 @@ class OpenCodeV2:
         """Prepare the state of one turn.
 
         Args:
-            call: Sends one request: ``call(method, path, body=None, *, query=None)``.
+            call: Sends one request: ``call(method, path, body=None, *, wait=False, query=None)``.
             code_mode: Whether Skynet's code mode switch is on; only then a moved script is background work.
             started: The ``time.monotonic()`` of the server's start, or ``None`` for now.
         """
@@ -276,16 +276,18 @@ class OpenCodeV2:
             path = f"/api/experimental/session/{self._session_id}/instructions/entries/skynet"
             await self._call("PUT", path, {"value": options["system"]})
 
-    async def prompt(self, text: str, parts: list[dict[str, Any]]) -> None:
+    async def prompt(self, text: str, parts: list[dict[str, Any]], *, wait: bool = False) -> None:
         """Send a user message; a busy session takes it as a steer.
 
         Args:
             text: The message.
             parts: The OpenCode 1 prompt parts; only the files are read.
+            wait: Wait with no time limit. The server answers a first prompt after the user's MCP servers
+                connected or failed, and one that downloads its program takes longer than a normal request.
         """
         self._admitted_at = self._admitted_at or time.time() * 1000
         body = {"text": text, "files": _files(parts)}
-        await self._call("POST", f"/api/session/{self._session_id}/prompt", body)
+        await self._call("POST", f"/api/session/{self._session_id}/prompt", body, wait=wait)
 
     async def note(self, text: str) -> None:
         """Add a text that the model reads before the next command.

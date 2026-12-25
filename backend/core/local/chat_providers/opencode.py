@@ -757,7 +757,8 @@ class OpenCodeSession:
                 response = await self._client.request(method, path, json=body, params=query)
             response.raise_for_status()
         except httpx.HTTPError as exc:
-            raise OpenCodeError(f"{method} {path} failed: {exc}") from exc
+            # A timeout has no text of its own.
+            raise OpenCodeError(f"{method} {path} failed: {str(exc) or type(exc).__name__}") from exc
         _refuse_page(response)
         try:
             return response.json() if response.content else None
@@ -998,7 +999,7 @@ class OpenCodeSession:
             if sent and command:
                 self._tasks.append(asyncio.create_task(self._send_command(*command, parts)))
             elif sent:
-                await self._send_prompt(prompt, parts)
+                await self._until_stopped(self._send_prompt(prompt, parts, wait=True))
         except (OpenCodeError, OSError, TimeoutError, KeyError, TypeError, ValueError) as exc:
             failed = isinstance(exc, OpenCodeResumeError)
             resume_id = None if failed else self._session_id or config.resume_id
@@ -1045,15 +1046,16 @@ class OpenCodeSession:
             return await self._v2.settle()
         return [_EOF] if event is _EOF else await self._v2.translate(event)
 
-    async def _send_prompt(self, text: str, parts: list[dict[str, Any]]) -> None:
+    async def _send_prompt(self, text: str, parts: list[dict[str, Any]], *, wait: bool = False) -> None:
         """Send a user message to the session.
 
         Args:
             text: The message.
             parts: The prompt parts, with the message as the first one.
+            wait: Wait with no time limit until OpenCode 2 took the message.
         """
         if self._v2:
-            await self._v2.prompt(text, parts)
+            await self._v2.prompt(text, parts, wait=wait)
         else:
             await self._call("POST", f"/session/{self._session_id}/prompt_async", {**self._prompt, "parts": parts})
 
@@ -1168,10 +1170,10 @@ class OpenCodeSession:
         return await self._until_stopped(self._read_until(prompt, cwd)) or ((), False)
 
     async def _until_stopped(self, work: Coroutine[Any, Any, _T]) -> _T | None:
-        """Run a read of the server that ends at once when the user stops the turn.
+        """Run a request to the server that ends at once when the user stops the turn.
 
         Args:
-            work: The read.
+            work: The request.
 
         Returns:
             The answer, or ``None`` after a Stop.

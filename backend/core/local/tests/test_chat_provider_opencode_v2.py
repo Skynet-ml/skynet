@@ -282,6 +282,7 @@ _FAKE = textwrap.dedent(
                 return self.answer({"data": {"id": "ses_fork"}})
             if path.endswith(("/prompt", "/command")):
                 S = path.split("/")[3]
+                time.sleep(float(os.environ.get("FAKE_OC_PROMPT_SECONDS", 0)))
                 if body["text"] != "steer":
                     threading.Thread(target=run).start()
                 return self.answer({"data": {"id": "msg_u"}})
@@ -638,6 +639,38 @@ async def test_a_stop_ends_the_turn(session: opencode.OpenCodeSession, tmp_path:
                 await session.interrupt()
 
     await asyncio.wait_for(turn(), 20)
+    assert events[-1] == TurnCompleted("ses_new", "interrupted")
+
+
+async def test_a_prompt_waits_for_slow_mcp_servers(
+    session: opencode.OpenCodeSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first prompt can take longer than a normal request, as OpenCode answers after its MCP servers.
+
+    Args:
+        session: The session on the fake OpenCode 2.
+        tmp_path: The test's folder.
+        monkeypatch: Shortens the limit of a normal request.
+    """
+    monkeypatch.setattr(opencode, "_REQUEST_TIMEOUT_SECONDS", 2.0)
+    events = await _collect(session, _config(tmp_path, "text", {"FAKE_OC_PROMPT_SECONDS": "3"}), "hi")
+    assert events[-1] == TurnCompleted("ses_new", "end_turn")
+
+
+async def test_a_stop_ends_the_wait_for_slow_mcp_servers(session: opencode.OpenCodeSession, tmp_path: Path) -> None:
+    """The user can stop the turn while OpenCode does not answer the prompt.
+
+    Args:
+        session: The session on the fake OpenCode 2.
+        tmp_path: The test's folder.
+    """
+    log = tmp_path / "log.jsonl"
+    turn = asyncio.create_task(_collect(session, _config(tmp_path, "text", {"FAKE_OC_PROMPT_SECONDS": "60"}), "hi"))
+    async with asyncio.timeout(20):
+        while not log.exists() or not _sent(tmp_path, "POST", "/api/session/ses_new/prompt"):  # noqa: ASYNC110
+            await asyncio.sleep(0.05)
+        await session.interrupt()
+        events = await turn
     assert events[-1] == TurnCompleted("ses_new", "interrupted")
 
 
