@@ -22,7 +22,7 @@ import logging
 import re
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
@@ -79,6 +79,8 @@ class FoundServer:
 
     config: dict[str, Any]
     values: dict[str, str] = field(default_factory=dict, repr=False)
+    # The CLI itself has it off. ``enabled`` does not tell: the import has each command off at first.
+    off: bool = False
 
     @property
     def identity(self) -> str:
@@ -409,7 +411,7 @@ def _read_server(source: str, raw_name: str, raw: dict[str, Any], environ: Mappi
         if raw.get(key) is not None:
             config[key] = raw[key]
     config["secret_names"] = sorted(values)
-    return FoundServer(config, values)
+    return FoundServer(config, values, off=not on)
 
 
 def _load(source: str, path: Path) -> object:
@@ -477,5 +479,6 @@ def find_servers(home: Path, environ: Mapping[str, str]) -> CliServers:
                 continue
             if limited:
                 server.config["enabled"] = False
+                server = replace(server, off=True)
             found.setdefault(server.identity, server)
     return CliServers(list(found.values()), names, unread)

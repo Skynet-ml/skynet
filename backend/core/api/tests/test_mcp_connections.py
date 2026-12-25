@@ -1336,3 +1336,76 @@ def test_an_unknown_or_foreign_id_is_not_found(
     [item] = api.get("/mcp/connections").json()["connections"]
     assert (item["enabled"], item["status"]) == (True, "connected")
     assert bob.get("/mcp/connections").json() == {"connections": []}
+
+
+@pytest.mark.parametrize("held", ["connected", "pending"])
+@pytest.mark.parametrize("credentials", [None, {"token": "key-1"}])
+def test_an_add_that_must_be_new_changes_no_known_connection(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    credentials: dict[str, str] | None,
+    held: str,
+) -> None:
+    """Refuse the name before the server is asked, so a move from the Mac takes over no connection."""
+    oauth_server.access.add("key-1")
+    first = _add(api, oauth_server, tool_approvals={"add": "approve"})
+    if held == "connected":
+        _sign_in(api, first["authorize_url"])
+    before = api.get("/mcp/connections").json()
+
+    asked = (len(oauth_server.registrations), len(oauth_server.mcp_methods))
+    body = {"name": "tracker", "url": f"{oauth_server.base}/mcp", "must_be_new": True, "credentials": credentials}
+    refused = api.post("/mcp/connections", json=body)
+
+    assert (refused.status_code, refused.json()["code"]) == (409, "mcp_connection.name_reserved")
+    assert api.get("/mcp/connections").json() == before
+    assert (len(oauth_server.registrations), len(oauth_server.mcp_methods)) == asked
+
+
+@pytest.mark.parametrize("way", ["sign-in", "no-auth", "key"])
+def test_an_add_that_must_be_new_loses_to_one_that_came_first(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    way: str,
+) -> None:
+    """Check the name again when the row is written: another device can add it while the server answers."""
+    oauth_server.no_auth = way == "no-auth"
+    oauth_server.access.add("key-1")
+    probe = mcp_oauth_client._connection_refusal
+    first: list[dict[str, Any]] = []
+
+    def add_meanwhile(*args: Any, **kwargs: Any) -> Any:
+        """Add the same name from another device, then ask the server.
+
+        Args:
+            *args: The arguments of the probe.
+            **kwargs: The keyword arguments of the probe.
+
+        Returns:
+            The answer of the probe.
+        """
+        monkeypatch.setattr(mcp_oauth_client, "_connection_refusal", probe)
+        first.append(_add(api, oauth_server, tool_approvals={"add": "approve"})["connection"])
+        return probe(*args, **kwargs)
+
+    monkeypatch.setattr(mcp_oauth_client, "_connection_refusal", add_meanwhile)
+    body: dict[str, Any] = {"name": "tracker", "url": f"{oauth_server.base}/mcp", "must_be_new": True}
+    if way == "key":
+        body["credentials"] = {"token": "key-1"}
+    refused = api.post("/mcp/connections", json=body)
+
+    assert (refused.status_code, refused.json()["code"]) == (409, "mcp_connection.name_reserved")
+    assert api.get("/mcp/connections").json()["connections"] == first
+
+
+@pytest.mark.parametrize("no_auth", [True, False])
+def test_an_add_that_must_be_new_adds_a_free_name(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    no_auth: bool,
+) -> None:
+    """Work as any other add when no connection has the name."""
+    oauth_server.no_auth = no_auth
+    added = _add(api, oauth_server, must_be_new=True)
+    assert (added["authorize_url"] is None) == no_auth

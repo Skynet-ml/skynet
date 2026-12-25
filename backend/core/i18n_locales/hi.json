@@ -523,6 +523,7 @@
     "mcp_connection.invalid_preset": "यह MCP सर्वर सूची में नहीं है।",
     "mcp_connection.invalid_request": "कोई प्रीसेट दें, या एक नाम और MCP सर्वर URL दें।",
     "mcp_connection.invalid_tool_approval": "1 से 128 वर्णों का टूल नाम और एक मान्य स्वीकृति मोड दें।",
+    "mcp_connection.local_list_unreadable": "इस Mac पर MCP सर्वर की सूची पढ़ी नहीं जा सकी। {term.appName} ने इसे नहीं बदला।",
     "mcp_connection.disabled": "कनेक्शन {name} बंद है। इसे कनेक्टर में चालू करें।",
     "mcp_connection.not_found": "यह MCP सर्वर कनेक्शन मौजूद नहीं है।",
     "mcp_connection.needs_auth": "MCP सर्वर {name} के टूल देखने के लिए उसमें साइन इन करें।",

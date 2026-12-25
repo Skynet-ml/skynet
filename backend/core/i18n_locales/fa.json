@@ -523,6 +523,7 @@
     "mcp_connection.invalid_preset": "این سرور MCP در فهرست نیست.",
     "mcp_connection.invalid_request": "یک پیش‌تنظیم، یا یک نام و نشانی سرور MCP بدهید.",
     "mcp_connection.invalid_tool_approval": "نام ابزاری با ۱ تا ۱۲۸ نویسه و یک حالت تأیید معتبر بدهید.",
+    "mcp_connection.local_list_unreadable": "فهرست سرورهای MCP در این Mac خوانده نمی‌شود. {term.appName} آن را تغییر نداد.",
     "mcp_connection.disabled": "اتصال {name} خاموش است. آن را در اتصال‌دهنده‌ها روشن کنید.",
     "mcp_connection.not_found": "این اتصال سرور MCP وجود ندارد.",
     "mcp_connection.needs_auth": "برای دیدن ابزارهای سرور MCP {name} به آن وارد شوید.",
