@@ -798,6 +798,10 @@ def test_a_stored_split_by_length_is_measured_again_by_tokens_once() -> None:
     # A failed count keeps a split it already has, and its fingerprint, so nothing measures again.
     assert _usage([call], previous=marked, by_tokens=False)[1] == marked
     assert _usage([call], previous=by_length, by_tokens=False)[1] == by_length
+    # After a slow count the old split also stays, but the next turns do not count it again.
+    slow = _usage([call], previous=by_length, by_tokens=False, too_slow=True)[1]
+    assert slow["parts"] == by_length["parts"]
+    assert _usage([call], previous=slow)[1] == slow
 
 
 def test_stored_parts_larger_than_the_total_shrink_to_it() -> None:

@@ -6520,7 +6520,8 @@ def turn_context_usage(
         and isinstance(stored_total, int)
         and isinstance(stored_parts, dict)
     ):
-        system_and_tools, parts, fingerprint = stored_total, stored_parts, previous["fingerprint"]
+        system_and_tools, parts = stored_total, stored_parts
+        fingerprint = fingerprint if too_slow else previous["fingerprint"]
     else:
         size = token_counter(model, _TOKEN_COUNT_SECONDS) if by_tokens else _text_length
         fingerprint = fingerprint if by_tokens or too_slow else by_length
