@@ -142,6 +142,10 @@ for LLM features, a LiteLLM proxy on `:4000` (`deploy/litellm/`,
   sibling file (another CLI, provider or route) or on the other side of the
   API. Search `backend/` and `frontend/` for the same code, name and value.
   Fix each copy that the task needs. Name every other copy in the report.
+- **Late answers.** While a request is open, the user can type, pick something
+  else or ask again. After each `await`, check that the answer still belongs to
+  the state of now. If not, keep the newer state. Test two answers in the wrong
+  order.
 - **Migrations.** Before you write a migration, run `git fetch origin staging`
   and merge `origin/staging` into your branch. Set `down_revision` to the head
   that is there now, also for a migration that your branch already has. With
