@@ -6,5 +6,6 @@ Submodules:
     payloads: Canonical run request builder pointed at the mock LM.
     runner: Async request driver returning a ``ScenarioResult``.
     db: Direct Postgres inspector for invariants the API does not expose.
+    local_database: Guard that refuses a throwaway database on a server that is not local.
     reporter: Console + JSON renderers for ``ScenarioResult`` bundles.
 """
