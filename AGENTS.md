@@ -93,12 +93,15 @@ just ci                                     # all checks in one session, one lin
   Grep tool with `output_mode: "files_with_matches"`. Do not start with
   `content` and a `head_limit`: generated files have lines of thousands of
   characters. Then print the matches only from the source files you need.
-- **Output.** Before you print a log or the output of a command, make it small:
-  20 lines of 200 characters at most (`| cut -c1-200 | head -20`). For a log,
-  first group the lines without numbers and ids, with the rare lines first:
+- **Output.** Before you print a log, make it small: 20 lines of 200
+  characters at most (`| cut -c1-200 | head -20`). First group the lines
+  without numbers and ids, with the rare lines first:
   `sed -E 's/[0-9a-f]{8,}|[0-9]+/N/g' <log> | cut -c1-200 | sort | uniq -c |
   sort -n | head -20`. Then print only the lines you need. Do not print long
-  tails or the lines around a match "to be sure".
+  tails or the lines around a match "to be sure". For a test or a check, keep
+  the exit code and the end, where the failures are:
+  `<command> > <log> 2>&1; echo "exit $?"; tail -20 <log> | cut -c1-200`.
+  These limits are not for code or a diff that you must read in full.
 - **Waits.** Run a long command one time, in the foreground with a time limit
   that is long enough. If it must run in the background and its end wakes
   you, end your turn and wait for that. Do not start a `sleep` to wait for
@@ -141,7 +144,8 @@ for LLM features, a LiteLLM proxy on `:4000` (`deploy/litellm/`,
   Fix each copy that the task needs. Name every other copy in the report.
 - **Migrations.** Before you write a migration, run `git fetch origin staging`
   and merge `origin/staging` into your branch. Set `down_revision` to the head
-  that is there now. With two heads, `alembic upgrade head` stops.
+  that is there now, also for a migration that your branch already has. With
+  two heads, `alembic upgrade head` stops.
 - **Start fast.** Do not ask questions when the intent is clear. Do not read
   unrelated files first.
 - **Generated code.** When code generates other code, edit the source, never
