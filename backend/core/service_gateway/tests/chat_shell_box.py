@@ -13,7 +13,7 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from sqlalchemy import create_engine, select
@@ -72,6 +72,39 @@ def without_root_rights(argv: Sequence[str]) -> list[str]:
     return ["/usr/bin/setpriv", "--bounding-set=-all", "--inh-caps=-all", "--", *argv]
 
 
+def _running_test() -> str:
+    """Return the id of the test that runs now, or an empty string between tests."""
+    return os.environ.get("PYTEST_CURRENT_TEST", "").rpartition(" (")[0]
+
+
+def _run_during_test(
+    test: str, args: Sequence[str], *, cwd: Path, env: Mapping[str, str]
+) -> subprocess.CompletedProcess[bytes]:
+    """Run a command in a shell, and end the shell when its test is over.
+
+    pytest deletes the folder of a passed test. A command that waits for a file there would then run for ever, and
+    the thread that waits for it would keep pytest open.
+
+    Args:
+        test: The id of the command's test.
+        args: The command line.
+        cwd: The folder.
+        env: The variables.
+
+    Returns:
+        The exit code and the output.
+    """
+    with subprocess.Popen(args, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        while True:
+            try:
+                stdout, stderr = process.communicate(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                if _running_test() != test:
+                    process.kill()
+            else:
+                return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+
+
 class ShellBox:
     """Run a box's commands in a temporary folder, with no network provider."""
 
@@ -84,6 +117,7 @@ class ShellBox:
         """
         self.root = root
         self.image = image
+        self.test = _running_test()
         self.seen: list[str] = []
         self.stopped = False
         # A lost sandbox answers no call.
@@ -132,7 +166,8 @@ class ShellBox:
     async def prepare(self) -> None:
         """Pretend to copy the box's image, once."""
         if not self.prepared and self.on_prepare is not None:
-            self.on_prepare()
+            # In a thread, because the hook can wait for work that needs the shared event loop.
+            await asyncio.to_thread(self.on_prepare)
         self.prepared = True
 
     def network_use(self) -> NetworkUse:
@@ -238,7 +273,7 @@ class ShellBox:
         # The provider copies the image here when nobody asked for it before.
         await self.prepare()
         if self.on_start is not None:
-            self.on_start()
+            await asyncio.to_thread(self.on_start)
         if self.image is not None:
             shutil.copytree(self.image, self.root, symlinks=True)
         else:
@@ -326,14 +361,13 @@ class ShellBox:
         own_docker = f"[ -x {self.path.split(':')[0]}/dockerd ]"
         script = command.replace("/proc/", f"{self.proc}/").replace("command -v dockerd", own_docker)
         run = partial(
-            subprocess.run,
+            _run_during_test,
+            self.test,
             without_root_rights(["bash", "-c", script]),
             cwd=self.root,
-            capture_output=True,
-            check=False,
             env={"PATH": self.path, "COPYFILE_DISABLE": "1", "LC_ALL": "C", "HOME": str(self.root.parent)},
         )
-        done = cast("subprocess.CompletedProcess[bytes]", await asyncio.to_thread(run))
+        done = await asyncio.to_thread(run)
         stdout, stderr = done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace")
         self.seen.append(stdout + stderr)
         if self.serves_after and self.serves_after in command and (tag := _TAG.search(command)):
