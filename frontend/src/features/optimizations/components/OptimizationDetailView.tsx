@@ -67,7 +67,12 @@ import type {
 } from "@/shared/types/api";
 import type { SharedOptimizationData } from "@/shared/lib/api";
 import { extractBlackboxScorePoints } from "../lib/blackbox";
-import { canReplay, extractCandidates, minimizesRun, scopeToLatestLane } from "@/features/trajectory";
+import {
+  canReplay,
+  extractCandidates,
+  minimizesRun,
+  scopeToLatestLane,
+} from "@/features/trajectory";
 import {
   rememberRunKind,
   measureOverview,
@@ -585,27 +590,35 @@ export function OptimizationDetailView({
   }, [fetchedLogs]);
   const hasJob = !!job;
   const jobRunning = !!job && !TERMINAL_STATUSES.has(job.status);
-  const quotaToastShownRef = useRef(false);
+  // Each open stream holds one connection, and over HTTP/1.1 the browser has only
+  // six for the API. Off the Logs tab the status stream keeps job.logs current.
   const logStreamStatus = useRunLogStream(
-    !skipNetwork && authReady && hasJob && jobRunning
+    !skipNetwork && authReady && hasJob && jobRunning && activeDetailTab === "logs"
       ? apiUrl(`/optimizations/${encodeURIComponent(id)}/logs/stream`, source)
       : "",
     () => maxLogId(fetchedLogsRef.current),
-    (entries) => {
-      setLiveLogs((cur) => [...cur, ...entries]);
-      if (!quotaToastShownRef.current && entries.some((e) => e.event === QUOTA_FULL_EVENT)) {
-        quotaToastShownRef.current = true;
-        toast.warning(msg("optimizations.logs.quota_full_toast"), {
-          toastId: "run-log-quota-full",
-        });
-        window.dispatchEvent(new Event(STORAGE_CHANGED_EVENT));
-      }
-    },
+    // A stream that opens again resumes after the fetched rows, so it can repeat
+    // rows the last one delivered.
+    (entries) => setLiveLogs((cur) => mergeLiveLogs(cur, entries)),
   );
   const jobLogs = useMemo(
     () => (fetchedLogs ? mergeLiveLogs(fetchedLogs, liveLogs) : undefined),
     [fetchedLogs, liveLogs],
   );
+  // Quota rows the first load already held stay silent.
+  const oldQuotaIdsRef = useRef<Set<OptimizationLogEntry["id"]> | null>(null);
+  const quotaToastShownRef = useRef(false);
+  useEffect(() => {
+    if (skipNetwork || !jobLogs || quotaToastShownRef.current) return;
+    const quotaIds = jobLogs.filter((l) => l.event === QUOTA_FULL_EVENT).map((l) => l.id);
+    const oldIds = (oldQuotaIdsRef.current ??= new Set(quotaIds));
+    if (quotaIds.every((quotaId) => oldIds.has(quotaId))) return;
+    quotaToastShownRef.current = true;
+    toast.warning(msg("optimizations.logs.quota_full_toast"), {
+      toastId: "run-log-quota-full",
+    });
+    window.dispatchEvent(new Event(STORAGE_CHANGED_EVENT));
+  }, [jobLogs, skipNetwork]);
 
   const jobRef = useRef(job);
   // Serialize refetches: delta tails must be applied in arrival order, so an
@@ -1040,7 +1053,9 @@ export function OptimizationDetailView({
                       {resuming ? (
                         <Spinner className="size-4" />
                       ) : (
-                        <Play className={`size-4${getActiveDir() === "rtl" ? " -scale-x-100" : ""}`} />
+                        <Play
+                          className={`size-4${getActiveDir() === "rtl" ? " -scale-x-100" : ""}`}
+                        />
                       )}
                     </Button>
                   </TooltipButton>
@@ -1195,10 +1210,7 @@ export function OptimizationDetailView({
                   Number(showUsageTab) +
                   Number(showContinuousTab),
                 phoneTabs:
-                  1 +
-                  Number(showBestVersionTab) +
-                  Number(showLogsTab) +
-                  Number(showUsageTab),
+                  1 + Number(showBestVersionTab) + Number(showLogsTab) + Number(showUsageTab),
                 tabIds: [
                   "overview",
                   ...(showBestVersionTab ? ["best"] : []),
