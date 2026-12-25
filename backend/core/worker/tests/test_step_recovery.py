@@ -43,6 +43,7 @@ from core.storage.models import (
     BillingCustomerModel,
     GepaCheckpointModel,
     JobModel,
+    RunCandidateModel,
     StoragePackModel,
     TreeObjectModel,
 )
@@ -463,6 +464,7 @@ def test_a_stale_worker_commit_after_the_bump_fails_with_the_fence_error(store: 
 def test_the_fifth_automatic_resume_fails_the_run(store: StepJobStore, step_logs: Any) -> None:
     """A step log run resumes after each of four crashes, and the fifth crash fails it with a clear reason."""
     _funded_run(store)
+    _start_candidate(store)
     generation = _claim(store, "pod-0")
     log = step_logs("pod-0")
     _commit(log, 0, generation)
@@ -474,6 +476,7 @@ def test_the_fifth_automatic_resume_fails_the_run(store: StepJobStore, step_logs
         job = store.get_job(RUN)
         assert job["status"] == "pending"
         assert job["attempts"] == resume
+        assert _candidate_states(store) == ["running"]
         assert _automatic_resumes(store) == resume
         _claim(store, f"pod-{resume}")
 
@@ -482,6 +485,7 @@ def test_the_fifth_automatic_resume_fails_the_run(store: StepJobStore, step_logs
     job = store.get_job(RUN)
     assert job["status"] == "failed"
     assert job["stop_reason"] == "interrupted"
+    assert _candidate_states(store) == ["failed"]
     assert f"limit of {MAX_AUTOMATIC_RESUMES} automatic resumes" in job["message"]
 
 
@@ -616,6 +620,46 @@ def _manual_resume(store: StepJobStore) -> None:
     _set_job(store, status="failed")
     assert store.requeue_for_resume(RUN, budget_service=BudgetService(engine=store.engine)) is not None
     assert store.get_job(RUN)["status"] == "pending"
+
+
+def _start_candidate(store: StepJobStore, state: str = "running", candidate_id: str = "cand-1") -> None:
+    """Record a candidate of the run, as the run's first call for it does.
+
+    Args:
+        store: The job store.
+        state: The candidate's state.
+        candidate_id: The candidate.
+    """
+    with Session(store.engine) as session:
+        session.add(
+            RunCandidateModel(
+                optimization_id=RUN,
+                candidate_id=candidate_id,
+                role="solver",
+                state=state,
+                updated_at=datetime.now(UTC),
+            )
+        )
+        session.commit()
+
+
+def _candidate_states(store: StepJobStore) -> list[str]:
+    """Read the stored states of the run's candidates, in id order.
+
+    Args:
+        store: The job store.
+
+    Returns:
+        The states.
+    """
+    with Session(store.engine) as session:
+        return list(
+            session.scalars(
+                select(RunCandidateModel.state)
+                .where(RunCandidateModel.optimization_id == RUN)
+                .order_by(RunCandidateModel.candidate_id)
+            )
+        )
 
 
 def _set_job(store: StepJobStore, **values: Any) -> None:
@@ -889,6 +933,31 @@ def test_a_manual_resume_of_an_interrupted_step_log_run_resumes(store: StepJobSt
     assert job["code_version"] is None
 
 
+def test_a_resume_reopens_only_the_candidates_that_the_run_end_closed(store: StepJobStore, step_logs: Any) -> None:
+    """A resume that the budget refuses keeps every candidate closed; the resume that works reopens the cut one."""
+    _funded_run(store)
+    generation = _claim(store, "pod-a")
+    log = step_logs("pod-a")
+    _commit(log, 0, generation)
+    log.flush()
+    _start_candidate(store)
+    _start_candidate(store, state="failed", candidate_id="cand-2")
+    store.update_job(RUN, status="failed", completed_at=datetime.now(UTC).isoformat())
+    assert _candidate_states(store) == ["failed", "failed"]
+    service = BudgetService(engine=store.engine)
+    budget_id = store.get_job(RUN)["execution_budget_id"]
+    service.stop_admission(budget_id, "owner", reason="budget_reached")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(BudgetService, "resume_admission", lambda self, *_args, **_kwargs: self.get(budget_id, "owner"))
+        assert store.requeue_for_resume(RUN, budget_service=service) is None
+    assert store.get_job(RUN)["status"] == "stopped"
+    assert _candidate_states(store) == ["done", "failed"]
+
+    assert store.requeue_for_resume(RUN, budget_service=service) is not None
+
+    assert _candidate_states(store) == ["running", "failed"]
+
+
 def test_waking_a_run_with_a_checkpoint_keeps_the_worker_version(store: StepJobStore) -> None:
     """A woken run with a checkpoint stays pinned to the worker version that wrote the checkpoint."""
     _funded_run(store)
@@ -909,6 +978,7 @@ def test_waking_a_run_with_a_checkpoint_keeps_the_worker_version(store: StepJobS
 def test_waking_a_checkpoint_run_of_a_gone_worker_version_fails_it(store: StepJobStore) -> None:
     """A woken run pinned by its checkpoint to a worker version that is gone fails, as a requeue would fail it."""
     _funded_run(store)
+    _start_candidate(store)
     generation = _claim(store, "pod-a")
     assert park_run(store.engine, RUN, expected_generation=generation, wake_at=datetime.now(UTC))
     _set_job(store, code_version="old-version")
@@ -921,6 +991,7 @@ def test_waking_a_checkpoint_run_of_a_gone_worker_version_fails_it(store: StepJo
     job = store.get_job(RUN)
     assert job["status"] == "failed"
     assert job["stop_reason"] == "interrupted"
+    assert _candidate_states(store) == ["failed"]
     assert job["message"] == (
         f"{remote_mod.ORPHANED_RUN_RECOVERY_FAILED_MESSAGE} "
         "No compatible worker version is available for this checkpoint."
@@ -1867,6 +1938,7 @@ def test_two_sweeps_cannot_both_resume_a_run_past_the_cap(
     if "postgres" in request.node.callspec.id:
         pytest.skip("the row lock on PostgreSQL makes the second sweep wait; SQLite shows the guarded update")
     _funded_run(store)
+    _start_candidate(store)
     generation = _claim(store, "pod-a")
     log = step_logs("pod-a")
     _commit(log, 0, generation)
@@ -1893,6 +1965,7 @@ def test_two_sweeps_cannot_both_resume_a_run_past_the_cap(
 
     job = store.get_job(RUN)
     assert job["status"] == "failed"
+    assert _candidate_states(store) == ["failed"]
     assert f"limit of {MAX_AUTOMATIC_RESUMES} automatic resumes" in job["message"]
     assert _automatic_resumes(store) == MAX_AUTOMATIC_RESUMES
     assert store.take_ended_orphans() == [(RUN, job["execution_generation"])]
@@ -2879,6 +2952,7 @@ def test_a_user_stop_wins_over_a_requeue_that_cannot_go_on(
         status: The status that the sweep must write for the user.
     """
     _funded_run(store)
+    _start_candidate(store)
     generation = _claim(store, "pod-a")
     log = step_logs("pod-a")
     _commit(log, 0, generation)
@@ -2898,6 +2972,7 @@ def test_a_user_stop_wins_over_a_requeue_that_cannot_go_on(
 
     job = store.get_job(RUN)
     assert job["status"] == status
+    assert _candidate_states(store) == ["failed" if status == "cancelled" else "running"]
     assert job["execution_generation"] == generation
     assert store.take_ended_orphans() == []
     budget = BudgetService(engine=store.engine).get(job["execution_budget_id"], "owner")
