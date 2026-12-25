@@ -12,7 +12,7 @@
     "build": "next build --turbopack",
     "start": "next start -p 3001",
     "lint": "eslint . --concurrency 2 && node scripts/check-module-scope-i18n.mjs",
-    "test:unit": "node --require ./scripts/test-preload.cjs --test --experimental-strip-types \"src/**/*.test.ts\" \"../usercontent/*.test.mjs\"",
+    "test:unit": "node --require ./scripts/test-preload.cjs --test --test-concurrency=$(node scripts/test-concurrency.mjs) --experimental-strip-types \"src/**/*.test.ts\" \"../usercontent/*.test.mjs\"",
     "typecheck": "tsc --noEmit",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
