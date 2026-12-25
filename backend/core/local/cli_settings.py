@@ -125,8 +125,8 @@ class CliSettingsError(ValueError):
         Args:
             code: The reason: ``env_name``, ``env_credential``, ``env_reserved``, ``env_value``,
                 ``env_count``, ``program``, ``folder``, ``number``, ``flags``, ``flag_blocked``,
-                ``url``, ``choice``, ``value`` or ``field``.
-            name: The variable, flag or field.
+                ``url``, ``choice``, ``value`` or ``field``; ``file`` when the saved settings do not read.
+            name: The variable, flag or field, or the settings file.
         """
         super().__init__(f"{code}: {name}" if name else code)
         self.code = code
@@ -184,6 +184,30 @@ def _load() -> dict[str, dict[str, Any]]:
         return {}
     entries = data.get("providers") if isinstance(data, dict) else None
     return {str(k): v for k, v in entries.items() if isinstance(v, dict)} if isinstance(entries, dict) else {}
+
+
+def _load_to_change() -> dict[str, dict[str, Any]]:
+    """Read every CLI's saved settings for a write, which replaces the whole file.
+
+    Returns:
+        The raw entries by provider id; empty only when there is no file.
+
+    Raises:
+        CliSettingsError: When the file does not read as a whole, so a write would lose settings.
+    """
+    path = _path()
+    if path is None:
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise CliSettingsError("file", str(path)) from exc
+    entries = data.get("providers") if isinstance(data, dict) else None
+    if not isinstance(entries, dict) or not all(isinstance(entry, dict) for entry in entries.values()):
+        raise CliSettingsError("file", str(path))
+    return entries
 
 
 def _save(entries: dict[str, dict[str, Any]]) -> None:
@@ -533,7 +557,7 @@ def save_settings(provider_id: str, changes: Mapping[str, Any]) -> CliSettings:
         The settings after the write.
 
     Raises:
-        CliSettingsError: When Skynet refuses one of them; then nothing is saved.
+        CliSettingsError: When Skynet refuses one of them, or cannot read the file; then nothing is saved.
     """
     specs = {spec["key"]: spec for spec in fields_for(provider_id)}
     env: dict[str, str] | None = None
@@ -554,7 +578,7 @@ def save_settings(provider_id: str, changes: Mapping[str, Any]) -> CliSettings:
         cleared = value is None or value == [] or (isinstance(value, str) and not value.strip())
         checked[key] = None if cleared else _check_value(provider_id, spec, value)
     with _write_lock:
-        entries = _load()
+        entries = _load_to_change()
         old = entries.get(provider_id, {})
         values = dict(old["values"]) if isinstance(old.get("values"), dict) else {}
         secrets = set(old["secrets"]) if isinstance(old.get("secrets"), list) else set()
@@ -586,9 +610,12 @@ def forget(provider_id: str) -> None:
 
     Args:
         provider_id: The provider.
+
+    Raises:
+        CliSettingsError: When Skynet cannot read the file; then nothing is removed.
     """
     with _write_lock:
-        entries = _load()
+        entries = _load_to_change()
         entry = entries.pop(provider_id, None)
         if entry is None:
             return

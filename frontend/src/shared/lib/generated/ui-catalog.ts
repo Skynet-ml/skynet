@@ -2193,6 +2193,7 @@ export type MessageKey =
   | "cli_settings.error.env_name"
   | "cli_settings.error.env_reserved"
   | "cli_settings.error.env_value"
+  | "cli_settings.error.file"
   | "cli_settings.error.flag_blocked"
   | "cli_settings.error.flags"
   | "cli_settings.error.folder"
@@ -7979,6 +7980,7 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "cli_settings.error.env_name": "בשם מותר להשתמש באותיות באנגלית, בספרות וב-_. אל תתחילו בספרה.",
   "cli_settings.error.env_reserved": "Skynet מגדיר את {name} בעצמו.",
   "cli_settings.error.env_value": "הערך לא תקין או ארוך מדי.",
+  "cli_settings.error.file": "Skynet לא מצליח לקרוא את קובץ הגדרות ה-CLI, ולכן לא נשמר דבר. תקנו או מחקו את ⁨{name}⁩ ונסו שוב.",
   "cli_settings.error.flag_blocked": "Skynet מגדיר את {name} בעצמו.",
   "cli_settings.error.flags": "Skynet לא מצליח לקרוא את הדגלים. בדקו את המירכאות.",
   "cli_settings.error.folder": "אין תיקייה בנתיב הזה.",
@@ -25232,6 +25234,7 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "cli_settings.error.env_name": "Use letters, digits and _ in the name. Do not start with a digit.",
   "cli_settings.error.env_reserved": "Skynet sets {name} itself.",
   "cli_settings.error.env_value": "This value is not valid or is too long.",
+  "cli_settings.error.file": "Skynet cannot read its CLI settings file, so it saved nothing. Repair or delete {name}, then try again.",
   "cli_settings.error.flag_blocked": "Skynet sets {name} itself.",
   "cli_settings.error.flags": "Skynet cannot read these flags. Check the quotes.",
   "cli_settings.error.folder": "There is no folder at this path.",

@@ -96,6 +96,19 @@ def _found_program(provider_id: str) -> str | None:
     return shutil.which(binaries[0], path=search_path()) if binaries else None
 
 
+def _settings_refused(error: cli_settings.CliSettingsError) -> HTTPException:
+    """Build the answer for a change of a CLI's settings that Skynet refuses.
+
+    Args:
+        error: The reason.
+
+    Returns:
+        409 when the settings file does not read, else 422, with ``{code, name}``.
+    """
+    status = 409 if error.code == "file" else 422
+    return HTTPException(status_code=status, detail={"code": error.code, "name": error.name})
+
+
 def _cli_settings_view(provider_id: str) -> dict[str, Any]:
     """Return one CLI's settings for the screen. A secret only tells that it is stored.
 
@@ -399,13 +412,17 @@ def create_local_runtime_router() -> APIRouter:
             ``{providers: [...]}``, the list after the change.
 
         Raises:
-            HTTPException: 404 for an unknown provider, or when the Mac app gave no state folder.
+            HTTPException: 404 for an unknown provider, or when the Mac app gave no state folder;
+                409 with ``{code, name}`` when the settings file does not read.
         """
         try:
+            # First, because it can refuse, and then the provider must stay.
+            await asyncio.to_thread(cli_settings.forget, provider_id)
             await registry.remove_provider(provider_id)
         except KeyError as error:
             raise HTTPException(status_code=404, detail="Unknown provider.") from error
-        await asyncio.to_thread(cli_settings.forget, provider_id)
+        except cli_settings.CliSettingsError as error:
+            raise _settings_refused(error) from error
         await kept_clis.retire_provider(provider_id)
         clear_model_cache()
         return {"providers": await registry.provider_list()}
@@ -454,7 +471,8 @@ def create_local_runtime_router() -> APIRouter:
 
         Raises:
             HTTPException: 404 for an unknown provider, or when the Mac app gave no state folder;
-                422 with ``{code, name}`` for a setting that Skynet refuses.
+                422 with ``{code, name}`` for a setting that Skynet refuses, and 409 with it when
+                the settings file does not read.
         """
         try:
             await registry.check_provider(provider_id)
@@ -462,7 +480,7 @@ def create_local_runtime_router() -> APIRouter:
         except KeyError as error:
             raise HTTPException(status_code=404, detail="Unknown provider.") from error
         except cli_settings.CliSettingsError as error:
-            raise HTTPException(status_code=422, detail={"code": error.code, "name": error.name}) from error
+            raise _settings_refused(error) from error
         await kept_clis.retire_provider(provider_id)
         clear_model_cache()
         return await asyncio.to_thread(_cli_settings_view, provider_id)

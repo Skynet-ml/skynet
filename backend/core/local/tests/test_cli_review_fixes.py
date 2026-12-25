@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -125,3 +126,109 @@ async def test_a_server_that_sends_no_json_is_an_opencode_error(
     assert isinstance(end, TurnCompleted)
     assert end.stop_reason == "error"
     assert "is not JSON" in str(end.error)
+
+
+class _Secrets:
+    """A Keychain that only counts its changes."""
+
+    changes: list[str]
+
+    def __init__(self, _state_dir: str) -> None:
+        """Bind to no folder.
+
+        Args:
+            _state_dir: Not used.
+        """
+
+    def save(self, account: str, _value: str) -> None:
+        """Count a write.
+
+        Args:
+            account: The secret's name.
+            _value: Not used.
+        """
+        self.changes.append(account)
+
+    def delete(self, account: str) -> None:
+        """Count a removal.
+
+        Args:
+            account: The secret's name.
+        """
+        self.changes.append(account)
+
+
+@pytest.fixture
+def secrets(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Put a fake Keychain behind the settings.
+
+    Args:
+        monkeypatch: Replaces the store.
+
+    Returns:
+        The names of the secrets that changed.
+    """
+    monkeypatch.setattr(_Secrets, "changes", [], raising=False)
+    monkeypatch.setattr(cli_settings, "SecretStore", _Secrets)
+    return _Secrets.changes
+
+
+@pytest.mark.parametrize("damage", ["cut", "not_utf8", "other_shape", "bad_entry", "no_access"])
+def test_a_settings_file_that_does_not_read_is_never_written_over(
+    client: TestClient, secrets: list[str], damage: str
+) -> None:
+    """A save and a removal give 409 and change no file, no secret and no provider.
+
+    Args:
+        client: The routes.
+        secrets: The secrets that changed.
+        damage: What is wrong with the file.
+    """
+    cli_settings.save_settings("claude-code", {"env": {"FOO": "1"}})
+    cli_settings.save_settings("opencode", {"values": {"serverPassword": "p"}})
+    secrets.clear()
+    path = cli_settings._path()
+    assert path is not None
+    whole = path.read_bytes()
+    path.write_bytes(
+        {
+            "cut": whole[:-3],
+            "not_utf8": whole + b"\xff",
+            "other_shape": b"[]",
+            "bad_entry": json.dumps({"providers": {"claude-code": "x", "opencode": {}}}).encode(),
+            "no_access": whole,
+        }[damage]
+    )
+    before = path.read_bytes()
+    if damage == "no_access":
+        path.chmod(0)
+    saved = client.put(f"{_ROUTE}/opencode/settings", json={"values": {"serverPassword": None}})
+    removed = client.delete(f"{_ROUTE}/opencode")
+    path.chmod(0o600)
+    for answer in (saved, removed):
+        assert (answer.status_code, answer.json()["detail"]) == (409, {"code": "file", "name": str(path)})
+    assert (path.read_bytes(), secrets) == (before, [])
+
+
+def test_a_removal_with_no_settings_file_works(client: TestClient) -> None:
+    """A missing file means that nothing was saved, so the provider goes back to its default.
+
+    Args:
+        client: The routes.
+    """
+    assert client.delete(f"{_ROUTE}/opencode").status_code == 200
+
+
+def test_a_refused_removal_keeps_the_provider(client: TestClient) -> None:
+    """The user's choice for the provider stays when its settings cannot be removed.
+
+    Args:
+        client: The routes.
+    """
+    client.put(f"{_ROUTE}/opencode", json={"enabled": True, "label": "Work"})
+    path = cli_settings._path()
+    assert path is not None
+    path.write_text("{")
+    assert client.delete(f"{_ROUTE}/opencode").status_code == 409
+    rows = client.get(_ROUTE).json()["providers"]
+    assert next(row["label"] for row in rows if row["id"] == "opencode") == "Work"
