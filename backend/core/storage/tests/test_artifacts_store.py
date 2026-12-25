@@ -34,6 +34,8 @@ from ..artifacts import (
     MAX_SHARES_PER_HOUR,
     MAX_STORAGE_ARTIFACT_BYTES,
     MAX_STORAGE_VALUE_BYTES,
+    SETUP_PENDING,
+    ArtifactBindingRecord,
     ArtifactChatNotFoundError,
     ArtifactContentTooLargeError,
     ArtifactEditMatchError,
@@ -67,6 +69,7 @@ from ..models import (
     ArtifactConnectorGrantModel,
     ArtifactJobModel,
     ArtifactLibraryEntryModel,
+    ArtifactLibraryShareGrantModel,
     ArtifactLibraryVersionModel,
     ArtifactModel,
     ArtifactShareModel,
@@ -555,6 +558,41 @@ def test_set_budget_never_lowers_the_kept_cap(engine: Engine) -> None:
     record = store.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="<p>")
     store.set_budget(_OWNER, record.id, "budget-1", 1000)
     assert store.set_budget(_OWNER, record.id, "budget-1", 500).budget_cap_cents == 1000
+
+
+def test_bindings_are_for_the_owner_only(engine: Engine) -> None:
+    """The owner reads the bindings; another account, a missing id and an unstorable id get not found."""
+    store = ArtifactStore(engine)
+    artifact_id = _artifact(engine)
+    assert store.bindings_after_setup(_OWNER, artifact_id) == ArtifactBindingRecord(None, None)
+    store.bind_dataset(_OWNER, artifact_id, "ds-1")
+    store.set_budget(_OWNER, artifact_id, "budget-1", 500)
+    assert store.bindings_after_setup(_OWNER, artifact_id) == ArtifactBindingRecord("ds-1", "budget-1")
+    for username, wanted in ((_OTHER, artifact_id), (_OWNER, "missing"), (_OWNER, "bad\x00id")):
+        with pytest.raises(ArtifactNotFoundError):
+            store.bindings_after_setup(username, wanted)
+
+
+@pytest.mark.parametrize(("state", "ready"), [(None, True), ("confirmed", True), (SETUP_PENDING, False)])
+def test_bindings_wait_for_the_setup_stage(engine: Engine, state: str | None, ready: bool) -> None:
+    """Only a pending setup stage refuses the owner; another account never learns that it is pending."""
+    store = ArtifactStore(engine)
+    artifact_id = _artifact(engine)
+    with Session(engine) as session:
+        session.execute(update(ArtifactModel).where(ArtifactModel.id == artifact_id).values(setup_state=state))
+        session.commit()
+    if ready:
+        assert store.bindings_after_setup(_OWNER, artifact_id) == ArtifactBindingRecord(None, None)
+        store.require_setup_done(_OWNER, artifact_id)
+    else:
+        for read in (store.bindings_after_setup, store.require_setup_done):
+            with pytest.raises(ArtifactSetupPendingError):
+                read(_OWNER, artifact_id)
+        with pytest.raises(ArtifactSetupPendingError):
+            store.storage_get(_OWNER, artifact_id, "k")
+    with pytest.raises(ArtifactNotFoundError) as foreign:
+        store.bindings_after_setup(_OTHER, artifact_id)
+    assert not isinstance(foreign.value, ArtifactSetupPendingError)
 
 
 def test_mark_label_write_keeps_the_first_time(engine: Engine) -> None:
@@ -1389,6 +1427,105 @@ def test_library_save_with_a_name_renames_the_existing_entry(engine: Engine) -> 
     assert (named.id, named.title, named.latest_version) == (first.id, "Named", 4)
 
 
+def test_library_list_reads_every_manifest_in_one_query_without_the_code(engine: Engine) -> None:
+    """The list keeps the order, roles and authors, and an entry with no version stays in it."""
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    own = artifacts.create(_OWNER, conversation_id="chat-owner", kind="react", title="Own", content="v1")
+    foreign = artifacts.create(_OTHER, conversation_id="chat-other", kind="react", title="Foreign", content="v1")
+    library.save(_OWNER, own.id, columns=["old"])
+    saved = library.save(_OWNER, own.id, columns=["text"])
+    shared = library.save(_OTHER, foreign.id, columns=["label"])
+    now = datetime.now(UTC)
+    with Session(engine) as session:
+        session.add(
+            ArtifactLibraryShareGrantModel(
+                entry_id=shared.id, grantee_username=_OWNER, role="viewer", created_by=_OTHER
+            )
+        )
+        session.add(
+            ArtifactLibraryEntryModel(
+                id="empty", username=_OWNER, kind="html", title="Empty", updated_at=now + timedelta(hours=1)
+            )
+        )
+        for entry_id, minutes in ((saved.id, 2), (shared.id, 1)):
+            session.execute(
+                update(ArtifactLibraryEntryModel)
+                .where(ArtifactLibraryEntryModel.id == entry_id)
+                .values(updated_at=now + timedelta(minutes=minutes))
+            )
+        session.commit()
+    statements: list[str] = []
+
+    def on_execute(_conn: object, _cursor: object, statement: str, *_rest: object) -> None:
+        """Record one statement.
+
+        Args:
+            _conn: The connection.
+            _cursor: The cursor.
+            statement: The SQL text.
+            *_rest: The parameters and the context.
+        """
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", on_execute)
+    entries = library.list_entries(_OWNER)
+    event.remove(engine, "before_cursor_execute", on_execute)
+    assert [(entry.id, entry.latest_version, entry.columns, entry.role, entry.shared_by) for entry in entries] == [
+        ("empty", 0, [], "owner", None),
+        (saved.id, 2, ["text"], "owner", None),
+        (shared.id, 1, ["label"], "viewer", _OTHER),
+    ]
+    assert [entry.author for entry in entries] == [None, saved.author, shared.author]
+    assert len(statements) == 2
+    assert not any("artifact_library_versions.content" in statement for statement in statements)
+
+
+def test_library_writes_and_the_entry_read_leave_the_stored_code_in_the_database(engine: Engine) -> None:
+    """A save, a same-message save, a rename, an accept and an entry read give the stored record, not its code."""
+    _receiver(engine)
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    page = artifacts.create(
+        _OWNER, conversation_id="chat-owner", kind="html", title="t", content="v1", message_id="turn-1"
+    )
+    statements: list[str] = []
+
+    def on_execute(_conn: object, _cursor: object, statement: str, *_rest: object) -> None:
+        """Record one statement.
+
+        Args:
+            _conn: The connection.
+            _cursor: The cursor.
+            statement: The SQL text.
+            *_rest: The parameters and the context.
+        """
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", on_execute)
+    try:
+        library.save(_OWNER, page.id, columns=["old"], title="Mine")
+        artifacts.rewrite(_OWNER, page.id, content="v2", message_id="turn-1")
+        saved = library.save(_OWNER, page.id, columns=["text"])
+        read = library.entry(_OWNER, saved.id)
+        renamed = library.rename(_OWNER, saved.id, "New")
+        share = library.share(_OWNER, page.id, email=_OTHER, columns=["label"])
+        accepted = library.accept(_OTHER, share.id)
+    finally:
+        event.remove(engine, "before_cursor_execute", on_execute)
+    reads = [statement for statement in statements if statement.startswith("SELECT")]
+    assert not any("artifact_library_versions.content" in statement for statement in reads)
+    for record in (saved, read, renamed):
+        assert (record.latest_version, record.columns, record.author, record.role) == (1, ["text"], _OWNER, "owner")
+    assert (saved.id, saved.title, renamed.title) == (read.id, "Mine", "New")
+    assert library.get(_OWNER, saved.id) == (renamed, "v2")
+    stored, content = library.get(_OTHER, accepted.id)
+    assert (accepted.latest_version, accepted.columns, accepted.shared_by) == (1, ["label"], _OWNER)
+    assert (stored.latest_version, stored.columns, stored.shared_by, content) == (1, ["label"], _OWNER, "v2")
+    with pytest.raises(ArtifactNotFoundError):
+        library.entry(_OTHER, saved.id)
+
+
 def test_library_open_starts_with_empty_storage_and_no_budget(engine: Engine) -> None:
     """An open makes a new artifact with the entry's code, no storage, no budget and no setup stage."""
     artifacts = ArtifactStore(engine)
@@ -1586,6 +1723,127 @@ def test_stop_and_decline_end_a_pending_share(engine: Engine) -> None:
     assert library.stop(_OWNER, second.id).status == "stopped"
     with pytest.raises(ArtifactNotFoundError):
         library.stop(_OWNER, second.id)
+
+
+def test_share_lists_do_not_load_the_code_and_accept_still_copies_it(engine: Engine) -> None:
+    """The sent and received lists leave the code in the database; an accept reads it."""
+    _receiver(engine)
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    page = artifacts.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="code")
+    share = library.share(_OWNER, page.id, email=_OTHER, columns=["text"])
+    loaded: list[bool] = []
+
+    def on_load(target: ArtifactShareModel, _context: object) -> None:
+        """Record whether one loaded share holds its code.
+
+        Args:
+            target: The loaded row.
+            _context: The query context.
+        """
+        loaded.append("content" in target.__dict__)
+
+    event.listen(ArtifactShareModel, "load", on_load)
+    try:
+        [sent] = library.sent(_OWNER, page.id)
+        [received] = library.received(_OTHER)
+    finally:
+        event.remove(ArtifactShareModel, "load", on_load)
+    assert loaded == [False, False]
+    assert (sent.id, sent.columns, received.id, received.columns) == (share.id, ["text"], share.id, ["text"])
+    entry = library.accept(_OTHER, share.id)
+    assert library.get(_OTHER, entry.id)[1] == "code"
+
+
+def test_the_received_list_marks_each_update_in_one_query(engine: Engine) -> None:
+    """Only the receiver's own entry from the same owner and artifact marks a share as an update."""
+    _receiver(engine)
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    pages = [
+        artifacts.create(_OWNER, conversation_id="chat-owner", kind="html", title=name, content="v1")
+        for name in ("mine", "own save", "new")
+    ]
+    for page in pages:
+        library.share(_OWNER, page.id, email=_OTHER, columns=[])
+    entries = (
+        # Two entries match the first share, which must stay one row.
+        ("mine-1", _OTHER, _OWNER, pages[0].id),
+        ("mine-2", _OTHER, _OWNER, pages[0].id),
+        ("not-shared", _OTHER, None, pages[1].id),
+        ("other-sharer", _OTHER, "third@example.test", pages[1].id),
+        ("other-receiver", "third@example.test", _OWNER, pages[2].id),
+    )
+    with Session(engine) as session:
+        for entry_id, username, shared_by, source in entries:
+            session.add(
+                ArtifactLibraryEntryModel(
+                    id=entry_id,
+                    username=username,
+                    shared_by=shared_by,
+                    source_artifact_id=source,
+                    kind="html",
+                    title="t",
+                )
+            )
+        session.commit()
+    statements: list[str] = []
+
+    def on_execute(_conn: object, _cursor: object, statement: str, *_rest: object) -> None:
+        """Record one statement.
+
+        Args:
+            _conn: The connection.
+            _cursor: The cursor.
+            statement: The SQL text.
+            *_rest: The parameters and the context.
+        """
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", on_execute)
+    try:
+        received = library.received(_OTHER)
+    finally:
+        event.remove(engine, "before_cursor_execute", on_execute)
+    assert [(share.title, share.update) for share in received] == [("mine", True), ("own save", False), ("new", False)]
+    assert len(statements) == 1
+
+
+def test_a_share_a_stop_and_a_decline_do_not_read_the_shared_code(engine: Engine) -> None:
+    """The owner's answers hold the stored share, and only an accept reads its code."""
+    _receiver(engine)
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    page = artifacts.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="code")
+    statements: list[str] = []
+
+    def on_execute(_conn: object, _cursor: object, statement: str, *_rest: object) -> None:
+        """Record one statement.
+
+        Args:
+            _conn: The connection.
+            _cursor: The cursor.
+            statement: The SQL text.
+            *_rest: The parameters and the context.
+        """
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", on_execute)
+    try:
+        first = library.share(_OWNER, page.id, email=_OTHER, columns=["text"])
+        [listed] = library.sent(_OWNER, page.id)
+        stopped = library.stop(_OWNER, first.id)
+        second = library.share(_OWNER, page.id, email=_OTHER, columns=[])
+        library.decline(_OTHER, second.id)
+    finally:
+        event.remove(engine, "before_cursor_execute", on_execute)
+    reads = [statement for statement in statements if statement.startswith("SELECT")]
+    assert not any("artifact_shares.content" in statement for statement in reads)
+    assert (first.id, first.columns, first.status, first.responded_at) == (listed.id, ["text"], "pending", None)
+    assert (stopped.id, stopped.columns, stopped.status) == (first.id, ["text"], "stopped")
+    assert stopped.responded_at is not None
+    with Session(engine) as session:
+        assert session.scalars(select(ArtifactShareModel.content)).all() == ["code", "code"]
 
 
 def test_the_owner_sees_a_decline_as_an_unknown_email(engine: Engine) -> None:

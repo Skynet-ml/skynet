@@ -357,7 +357,7 @@ test("a change another store announces keeps this store's search, and an older l
     assert.deepEqual(ids("a"), ["match-find"]);
     asked.length = 0;
     await React.act(async () => stores.b!.togglePin("x", true));
-    assert.deepEqual(asked, [{ q: "find" }]);
+    assert.deepEqual(asked, [{ q: "find", previews: false }]);
     assert.deepEqual(ids("a"), ["match-find"]);
 
     hold = true;

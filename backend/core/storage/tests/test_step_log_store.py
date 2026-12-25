@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import create_engine, event, func, select, text, update
+from sqlalchemy import create_engine, delete, event, func, select, text, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
@@ -29,12 +29,17 @@ from core.storage.models import (
     AgentConversationModel,
     AgentStepModel,
     Base,
+    ChatWorkspaceModel,
     JobModel,
     StoragePackModel,
     TreeObjectModel,
+    chat_owner,
 )
 from core.storage.object_store import LocalObjectStore, S3ObjectStore
-from core.storage.step_log_store import StepFenceError, StepLogStore, _read_manifest
+from core.storage.step_log_store import PackClaimedError, StepFenceError, StepLogStore, _read_manifest
+from core.storage.tree_purge import drop_unused_objects, purge_user
+from core.storage.tree_store import TreeEntry, TreeStore
+from core.worker.step_recovery import open_step_log
 
 TEST_DB_URL = app_env("APP_TEST_DB_URL")
 needs_postgres = pytest.mark.skipif(
@@ -1854,6 +1859,357 @@ def test_a_known_object_in_an_early_chunk_marks_the_pack(make_store, engine, mon
     assert _marked_packs(engine) == 1
     with Session(engine) as session:
         assert session.scalar(select(func.count()).select_from(TreeObjectModel)) == 9
+
+
+def _run_store(make_store: Any, worker_id: str = "w1") -> StepLogStore:
+    """Return a store that skips its recorded objects, as :func:`open_step_log` gives to a run.
+
+    Args:
+        make_store: The factory of step log stores.
+        worker_id: The store's worker id.
+
+    Returns:
+        The store.
+    """
+    store = make_store(worker_id)
+    store.skip_recorded_objects = True
+    return store
+
+
+def _put_tree(store: StepLogStore, content: bytes, run_id: str = "job-1") -> str:
+    """Put a tree of one fixed file and one file with the content.
+
+    Args:
+        store: The step log.
+        content: The bytes of the second file.
+        run_id: The run or chat workspace that owns the tree.
+
+    Returns:
+        The tree id.
+    """
+    trees = TreeStore(store)
+    entries = [
+        TreeEntry("a", "file", trees.put_blob(run_id, b"fixed")),
+        TreeEntry("b", "file", trees.put_blob(run_id, content)),
+    ]
+    return trees.put_tree(run_id, entries)
+
+
+def _read_tree(store: StepLogStore, tree_id: str, run_id: str = "job-1") -> list[bytes | None]:
+    """Return the file bytes of a tree; a missing file is ``None``.
+
+    Args:
+        store: A step log that did not write the tree, so no buffer hides a missing row.
+        tree_id: The tree id.
+        run_id: The run or chat workspace that reads.
+
+    Returns:
+        The bytes of each file.
+    """
+    trees = TreeStore(store)
+    entries = trees.get_tree(run_id, tree_id)
+    assert entries is not None
+    return [trees.get_blob(run_id, entry.object_id) for entry in entries]
+
+
+def test_an_object_whose_row_was_deleted_is_stored_again_by_default(make_store, engine) -> None:
+    """A store that skips by its own memory would leave a tree that names a missing object, so the skip is an opt-in.
+
+    Args:
+        make_store: The factory of step log stores.
+        engine: The test engine.
+    """
+    store = make_store()
+    tree = _put_tree(store, b"x")
+    store.flush()
+    with Session(engine) as session:
+        session.execute(delete(TreeObjectModel))
+        session.commit()
+
+    assert _put_tree(store, b"x") == tree
+    store.flush()
+
+    assert _read_tree(make_store("w2"), tree) == [b"fixed", b"x"]
+
+
+def test_a_chat_file_that_a_save_dropped_is_stored_again_by_the_next_save(make_store, engine) -> None:
+    """Each save of a chat deletes the objects that its tree does not use, so no store ever skips a chat's object.
+
+    Args:
+        make_store: The factory of step log stores.
+        engine: The test engine.
+    """
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="chat-1", username="ada"))
+        session.add(ChatWorkspaceModel(id="ws-1", conversation_id="chat-1", repository="", ref="", commit=""))
+        session.commit()
+    # Both saves use one store with the skip on: harder than the chat code, which opens a plain store for each save.
+    store = _run_store(make_store)
+    tree = _put_tree(store, b"x", "ws-1")
+    store.flush()
+    assert store._recorded_objects == set()
+    with Session(engine) as session:
+        drop_unused_objects(session, "ws-1", set())
+        session.commit()
+        owned = select(func.count()).select_from(TreeObjectModel).where(TreeObjectModel.username == chat_owner("ws-1"))
+        assert session.scalar(owned) == 0
+
+    assert _put_tree(store, b"x", "ws-1") == tree
+    store.flush()
+
+    assert _read_tree(make_store("w2"), tree, "ws-1") == [b"fixed", b"x"]
+
+
+def test_a_run_uploads_an_object_one_time_and_every_step_tree_stays_complete(make_store, engine, objects) -> None:
+    """Later steps upload only their new objects, mark no pack for a rewrite, and each step's tree reads back.
+
+    Args:
+        make_store: The factory of step log stores.
+        engine: The test engine.
+        objects: The counting object store.
+    """
+    store = _run_store(make_store)
+    steps = []
+    for seq, content in enumerate([b"1", b"2", b"2", b"1"]):
+        steps.append((_commit(store, seq=seq, tree_id=_put_tree(store, content)), content))
+        store.flush()
+
+    manifests = [_read_manifest(objects.get(key)) for key in objects.list("packs/w1/")]
+    assert [len(manifest["objects"]) for manifest in manifests] == [3, 2, 0, 0]
+    assert _marked_packs(engine) == 0
+    reader = make_store("w2")
+    for step_id, content in steps:
+        store.durable(step_id, 1, timeout=0)
+        assert _read_tree(reader, reader.get_step(step_id)["tree_id"]) == [b"fixed", content]
+
+
+def test_only_the_step_log_of_a_run_skips_recorded_objects(make_store, engine, objects) -> None:
+    """The store of a run's process skips; a store that other code opens does not.
+
+    Args:
+        make_store: The factory of step log stores.
+        engine: The test engine.
+        objects: The counting object store.
+    """
+    assert make_store().skip_recorded_objects is False
+    store = open_step_log(engine, objects, "w2")
+    try:
+        assert store.skip_recorded_objects is True
+    finally:
+        store.close()
+
+
+def test_an_object_is_skipped_only_after_its_row_committed(make_store, engine, monkeypatch) -> None:
+    """A failed database write records nothing; the retry of the kept pack does.
+
+    Args:
+        make_store: The factory of step log stores.
+        engine: The test engine.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    store = _run_store(make_store)
+    _fail_the_next_apply(store, monkeypatch)
+    tree = _put_tree(store, b"x")
+    with pytest.raises(OperationalError):
+        store.flush()
+    assert store._recorded_objects == set()
+
+    store.flush()
+    assert len(store._recorded_objects) == 3
+    _put_tree(store, b"x")
+    assert store._pending == []
+    assert _read_tree(make_store("w2"), tree) == [b"fixed", b"x"]
+
+
+def test_an_object_of_a_claimed_pack_is_not_skipped(make_store, engine, monkeypatch) -> None:
+    """The sweep deletes the bytes of a claimed pack, so its objects go into the next pack and only then count.
+
+    Args:
+        make_store: The factory of step log stores.
+        engine: The test engine.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    store = _run_store(make_store)
+    apply = store._apply
+    recorded: list[int] = []
+
+    def claim(shard: str, pack_key: str, *args: Any) -> Any:
+        """Insert the sweep's claim row before the store records the pack.
+
+        Args:
+            shard: The shard name.
+            pack_key: The pack key.
+            *args: The pack size and manifest.
+
+        Returns:
+            Never: the real write raises.
+        """
+        monkeypatch.setattr(store, "_apply", apply)
+        with Session(engine) as session:
+            session.add(StoragePackModel(pack_key=pack_key, worker_id="w1", byte_size=0, created_at=datetime.now(UTC)))
+            session.commit()
+        try:
+            return apply(shard, pack_key, *args)
+        finally:
+            recorded.append(len(store._recorded_objects))
+
+    monkeypatch.setattr(store, "_apply", claim)
+    tree = _put_tree(store, b"x")
+    with pytest.raises(PackClaimedError):
+        store.flush()
+    assert recorded == [0]
+    store.flush()
+
+    assert len(store._recorded_objects) == 3
+    assert _read_tree(make_store("w2"), tree) == [b"fixed", b"x"]
+
+
+def test_an_object_of_a_gone_job_or_a_refused_shard_is_not_skipped(make_store, engine) -> None:
+    """A flush that gives an object no row does not make the next put skip it.
+
+    Args:
+        make_store: The factory of step log stores.
+        engine: The test engine.
+    """
+    store = _run_store(make_store)
+    _put_tree(store, b"x", "job-3")
+    _put_tree(store, b"x")
+    _put_tree(store, b"x", "job-2")
+    # The store routes both runs to ``main`` first; then another pod's record of ``job-1`` wins at the fence.
+    assert store.shards.shard_of("job-1") == "main"
+    with Session(engine) as session:
+        session.execute(update(JobModel).where(JobModel.optimization_id == "job-1").values(step_log_shard="s2"))
+        session.commit()
+    store.shards._remember("job-1", "main")
+    store.flush()
+    assert {run_id for run_id, _ in store._recorded_objects} == {"job-2"}
+
+    with Session(engine) as session:
+        session.add(JobModel(optimization_id="job-3", username="bob", execution_generation=1))
+        session.execute(update(JobModel).where(JobModel.optimization_id == "job-1").values(step_log_shard="main"))
+        session.commit()
+    trees = {run_id: _put_tree(store, b"x", run_id) for run_id in ("job-1", "job-3")}
+    store.flush()
+    reader = make_store("w2")
+    for run_id, tree in trees.items():
+        assert _read_tree(reader, tree, run_id) == [b"fixed", b"x"]
+
+
+def test_a_read_object_is_not_skipped(make_store, engine) -> None:
+    """Only a commit of this store counts: an object that another store wrote is stored on the next put.
+
+    Args:
+        make_store: The factory of step log stores.
+        engine: The test engine.
+    """
+    other = make_store("w2")
+    tree = _put_tree(other, b"x")
+    other.flush()
+    store = _run_store(make_store)
+    assert _read_tree(store, tree) == [b"fixed", b"x"]
+
+    _put_tree(store, b"x")
+
+    assert len(store._pending) == 3
+
+
+def test_a_second_run_of_the_account_uploads_and_marks_its_duplicates_one_time(make_store, engine) -> None:
+    """The skip is by run, so a second run's first copy still marks its pack for the compactor.
+
+    Args:
+        make_store: The factory of step log stores.
+        engine: The test engine.
+    """
+    store = _run_store(make_store)
+    _put_tree(store, b"x")
+    store.flush()
+    assert _marked_packs(engine) == 0
+
+    tree = _put_tree(store, b"x", "job-2")
+    store.flush()
+    assert _marked_packs(engine) == 1
+
+    _put_tree(store, b"x", "job-2")
+    assert store._pending == []
+    assert _read_tree(make_store("w2"), tree, "job-2") == [b"fixed", b"x"]
+
+
+def test_a_step_that_skipped_its_objects_fails_the_fence_after_the_account_purge(make_store, engine) -> None:
+    """The purge that deletes the objects deletes the job too, so no later step can name them.
+
+    Args:
+        make_store: The factory of step log stores.
+        engine: The test engine.
+    """
+    store = _run_store(make_store)
+    _commit(store, seq=1, tree_id=_put_tree(store, b"x"))
+    store.flush()
+    with Session(engine) as session:
+        purge_user(session, "ada", ["job-1", "job-2"], delete_objects=lambda keys: None)
+        session.execute(delete(JobModel))
+        session.commit()
+
+    late = _commit(store, seq=2, tree_id=_put_tree(store, b"x"))
+    store.flush()
+
+    with pytest.raises(StepFenceError):
+        store.durable(late, 1, timeout=0)
+    assert _step_rows(engine) == 0
+
+
+def test_a_new_store_after_a_crash_uploads_again_and_recovers_the_old_pack(
+    make_store, engine, objects, monkeypatch
+) -> None:
+    """The recorded ids live only in memory: the next process starts with none and its steps read back.
+
+    Args:
+        make_store: The factory of step log stores.
+        engine: The test engine.
+        objects: The counting object store.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    crashed = _run_store(make_store)
+    _commit(crashed, seq=1, tree_id=_put_tree(crashed, b"1"))
+    crashed.flush()
+    _fail_the_next_apply(crashed, monkeypatch)
+    second = _commit(crashed, seq=2, tree_id=_put_tree(crashed, b"2"))
+    with pytest.raises(OperationalError):
+        crashed.flush()
+
+    restarted = open_step_log(engine, objects, "w1")
+    try:
+        assert restarted._recorded_objects == set()
+        third = _commit(restarted, seq=3, tree_id=_put_tree(restarted, b"1"))
+        assert len(restarted._pending) == 4
+        restarted.flush()
+        restarted.durable(third, 1, timeout=0)
+    finally:
+        restarted.close()
+    reader = make_store("w2")
+    assert _read_tree(reader, reader.get_step(second)["tree_id"]) == [b"fixed", b"2"]
+    assert _read_tree(reader, reader.get_step(third)["tree_id"]) == [b"fixed", b"1"]
+
+
+def test_the_store_forgets_all_recorded_objects_above_the_cap(make_store, monkeypatch) -> None:
+    """Above the cap the memory is cleared, and a forgotten object is only uploaded again.
+
+    Args:
+        make_store: The factory of step log stores.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    monkeypatch.setattr("core.storage.step_log_store.RECORDED_OBJECTS_MAX", 4)
+    store = _run_store(make_store)
+    tree = _put_tree(store, b"1")
+    store.flush()
+    assert len(store._recorded_objects) == 3
+    _put_tree(store, b"2")
+    store.flush()
+    assert store._recorded_objects == set()
+
+    _put_tree(store, b"1")
+    assert len(store._pending) == 3
+    store.flush()
+    assert _read_tree(make_store("w2"), tree) == [b"fixed", b"1"]
 
 
 def test_a_read_before_the_flush_returns_the_buffered_bytes(make_store, objects) -> None:

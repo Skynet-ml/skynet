@@ -1,9 +1,7 @@
-import {
-  I18N_MESSAGES_BY_LOCALE,
-  TERMS_BY_LOCALE,
-} from "@/shared/lib/generated/i18n-catalog";
+import { TERMS_BY_LOCALE } from "@/shared/lib/generated/i18n-catalog";
 import { dirForLocale, fallbackChain, type Locale } from "@/shared/lib/locale";
 import { getActiveLocale } from "@/shared/lib/runtime-locale";
+import { CODE_MESSAGE_PREFIX, getActiveMessages } from "@/shared/lib/runtime-messages";
 
 export { I18N_KEY } from "@/shared/lib/generated/i18n-catalog";
 
@@ -159,36 +157,21 @@ export function formatTemplate(
   return resolveSubstitutions(resolved, params, locale);
 }
 
-// Backend-code catalogs keyed by locale (generated registry: Hebrew base + every
-// per-locale overlay), walked via the registry fallback chain.
-const I18N_CATALOGS: Record<string, Record<string, string>> = I18N_MESSAGES_BY_LOCALE;
-
 /**
  * Resolve a backend i18n code into the active locale, with `{term.x}` term
  * lookups, ICU plural support (`{count, plural, one {} two {} other {}}`), and
  * locale-aware BiDi isolation around every interpolated value.
  *
- * Walks the locale's fallback chain over the per-locale code catalogs, so a
- * code with no translation for the active locale degrades to its fallback.
- * Returns the code unchanged when no template exists at all, so drift is
- * dev-visible.
+ * Reads the active catalog, which the server merged down the locale's fallback
+ * chain, so a code with no translation for the active locale degrades to its
+ * fallback. Returns the code unchanged when no template exists at all, so drift
+ * is dev-visible.
  */
-export function tI18n(
-  code: string,
-  params?: Record<string, unknown>,
-  locale: Locale = getActiveLocale(),
-): string {
-  let template: string | undefined;
-  for (const loc of fallbackChain(locale)) {
-    const value = I18N_CATALOGS[loc]?.[code];
-    if (value !== undefined) {
-      template = value;
-      break;
-    }
-  }
+export function tI18n(code: string, params?: Record<string, unknown>): string {
+  const template = getActiveMessages()[CODE_MESSAGE_PREFIX + code];
   if (template === undefined) {
     reportMissingKey(code);
     return code;
   }
-  return formatTemplate(template, params, locale);
+  return formatTemplate(template, params);
 }

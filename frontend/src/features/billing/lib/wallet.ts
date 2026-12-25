@@ -4,9 +4,9 @@
  * Skynet runs on a pay-as-you-go prepaid dollar balance — the only plan: users
  * top up and every run spends against the balance; there is no starting balance.
  * The balance is spendable on any model. Amounts are stored as integer US cents
- * and shown to users in dollars. Platform-paid usage (model tokens and sandbox compute) bills at
- * provider cost times the backend's usage markup. BYOK model calls have no Skynet
- * charge; sandbox usage is still billed. A top-up adds a service fee.
+ * and shown to users in dollars. Platform-paid model tokens bill at provider cost
+ * times the backend's usage markup, and sandbox usage at vendor cost times its
+ * sandbox markup. BYOK model calls have no Skynet charge. A top-up adds a service fee.
  * Those rates come from the backend (`PricingTerms` on the wallet response).
  *
  * Everything here is framework-agnostic (no React / `next/*`) so it imports from
@@ -48,8 +48,10 @@ const LOW_BALANCE_USD = 0.5;
  * never hardcode them.
  */
 export interface PricingTerms {
-  /** Multiplier on provider cost for platform-paid model tokens and sandbox compute. */
+  /** Multiplier on provider cost for platform-paid model tokens. */
   usageMarkup: number;
+  /** Multiplier on vendor cost for sandbox usage. */
+  sandboxMarkup: number;
   /** BYOK model fee as a fraction of provider cost; currently zero. */
   byokFeeFraction: number;
 }
@@ -60,7 +62,8 @@ export interface PricingTerms {
  * estimate is not off by the markup.
  */
 export const DEFAULT_PRICING_TERMS: PricingTerms = {
-  usageMarkup: 1.15,
+  usageMarkup: 1.055,
+  sandboxMarkup: 1,
   byokFeeFraction: 0,
 };
 

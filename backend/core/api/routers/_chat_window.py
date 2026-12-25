@@ -11,10 +11,18 @@ import json
 from typing import Any
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from ...constants import WAKE_MARK
 from ...storage.models import AgentMessageModel
+
+# No chat view or fork uses these training columns; the tool hashes alone can be several KB for each reply.
+# ``raiseload`` makes a later use fail instead of sending one query for each row.
+WITHOUT_TRAINING = (
+    defer(AgentMessageModel.wizard_state_before, raiseload=True),
+    defer(AgentMessageModel.wizard_state_after, raiseload=True),
+    defer(AgentMessageModel.tool_schema_hashes, raiseload=True),
+)
 
 
 def _tool_calls(row: AgentMessageModel) -> list[dict[str, Any]]:
@@ -52,6 +60,7 @@ def stored_window(session: Session, conversation_id: str) -> tuple[list[dict[str
     rows = list(
         session.scalars(
             select(AgentMessageModel)
+            .options(*WITHOUT_TRAINING)
             .where(AgentMessageModel.conversation_id == conversation_id, AgentMessageModel.content != WAKE_MARK)
             .order_by(AgentMessageModel.created_at, AgentMessageModel.id)
         )

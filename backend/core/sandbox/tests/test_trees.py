@@ -162,6 +162,46 @@ def test_a_tree_the_run_cannot_see_is_a_lookup_error(trees: TreeStore) -> None:
         tree_to_tar(trees, RUN, "0" * 64)
 
 
+@pytest.mark.parametrize("mode", ["file", "exec", "symlink", "tree"])
+def test_a_missing_object_anywhere_in_the_tree_is_a_lookup_error(trees: TreeStore, mode: str) -> None:
+    """One entry that the run cannot see stops the archive, among entries that it can see."""
+    blob = trees.put_blob(RUN, b"x\n")
+    sub = trees.put_tree(RUN, [TreeEntry("a", "file", blob), TreeEntry("b", mode, "0" * 64)])
+    root = trees.put_tree(RUN, [TreeEntry("sub", "tree", sub), TreeEntry("z", "file", blob)])
+    trees._step_log.flush()
+
+    with pytest.raises(LookupError, match="0" * 64):
+        tree_to_tar(trees, RUN, root)
+
+
+def test_an_archive_keeps_the_entry_order_with_few_reads(trees: TreeStore, monkeypatch) -> None:
+    """A folder comes just before its content, each name in tree order, and equal files each get their bytes."""
+    shared = trees.put_tree(RUN, [TreeEntry("same", "exec", trees.put_blob(RUN, b"same"))])
+    folders = []
+    for n in range(20):
+        files = [TreeEntry(f"f{i}", "file", trees.put_blob(RUN, f"{n} {i}".encode())) for i in range(20)]
+        folder = trees.put_tree(RUN, [*files, TreeEntry("m", "tree", shared)])
+        folders.append(TreeEntry(f"d{n:02}", "tree", folder))
+    link = TreeEntry("link", "symlink", trees.put_blob(RUN, b"d00/f0"))
+    root = trees.put_tree(RUN, [*folders, link, TreeEntry("empty", "file", trees.put_blob(RUN, b""))])
+    trees._step_log.flush()
+    reads = []
+    get = LocalObjectStore.get
+    monkeypatch.setattr(LocalObjectStore, "get", lambda *args: reads.append(args) or get(*args))
+
+    members = _members(tree_to_tar(trees, RUN, root))
+
+    expected: list[tuple[str, tuple[str, bytes | str]]] = []
+    for n in range(20):
+        expected.append((f"d{n:02}", ("dir", "")))
+        expected += [(f"d{n:02}/f{i}", ("file", f"{n} {i}".encode())) for i in sorted(range(20), key=str)]
+        expected += [(f"d{n:02}/m", ("dir", "")), (f"d{n:02}/m/same", ("exec", b"same"))]
+    expected += [("empty", ("file", b"")), ("link", ("link", "d00/f0"))]
+    assert list(members.items()) == expected
+    # One GET for each of the three folder levels and one for all the files.
+    assert len(reads) == 4
+
+
 @pytest.mark.parametrize("error_type", [FenceLostError, GrantDeniedError, BoxFailureError])
 def test_each_typed_error_names_its_step(error_type: type[TreeSandboxError]) -> None:
     """Fence loss, grant denial and box failure all keep the step id."""

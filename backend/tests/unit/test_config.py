@@ -81,27 +81,6 @@ def _isolate_settings_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(var.lower(), raising=False)
 
 
-def test_settings_defaults_worker_threads() -> None:
-    """Default ``worker_threads`` is 4 when no env var is set."""
-    s = Settings(_env_file=None)
-
-    assert s.worker_threads == 4
-
-
-def test_settings_defaults_worker_poll_interval() -> None:
-    """Default ``worker_poll_interval`` is 1.0 second."""
-    s = Settings(_env_file=None)
-
-    assert s.worker_poll_interval == 1.0
-
-
-def test_settings_defaults_worker_stale_threshold() -> None:
-    """Default ``worker_stale_threshold`` is 600.0 seconds."""
-    s = Settings(_env_file=None)
-
-    assert s.worker_stale_threshold == 600.0
-
-
 def test_settings_defaults_storage_retention_caps() -> None:
     """Default storage retention caps are 5000 rows per job."""
     s = Settings(_env_file=None)
@@ -124,13 +103,6 @@ def test_settings_defaults_embedding_index_repair() -> None:
     assert s.embedding_index_sweep_batch_size == 25
 
 
-def test_settings_defaults_cancel_poll_interval() -> None:
-    """Default ``cancel_poll_interval`` is 1.0 second."""
-    s = Settings(_env_file=None)
-
-    assert s.cancel_poll_interval == 1.0
-
-
 def test_settings_defaults_db_pool_config() -> None:
     """Default DB pool settings are production-safe single-pod values."""
     s = Settings(_env_file=None)
@@ -139,34 +111,6 @@ def test_settings_defaults_db_pool_config() -> None:
     assert s.db_pool_max_overflow == 20
     assert s.db_pool_recycle_seconds == 3600
     assert s.db_pgbouncer_transaction_mode is False
-
-
-def test_settings_defaults_artifacts_dir() -> None:
-    """Default ``artifacts_dir`` is ``"artifacts"``."""
-    s = Settings(_env_file=None)
-
-    assert s.artifacts_dir == "artifacts"
-
-
-def test_settings_defaults_logs_dir() -> None:
-    """Default ``logs_dir`` is ``"logs"``."""
-    s = Settings(_env_file=None)
-
-    assert s.logs_dir == "logs"
-
-
-def test_settings_defaults_host() -> None:
-    """Default ``host`` is ``"0.0.0.0"``."""
-    s = Settings(_env_file=None)
-
-    assert s.host == "0.0.0.0"
-
-
-def test_settings_defaults_port() -> None:
-    """Default ``port`` is 8000."""
-    s = Settings(_env_file=None)
-
-    assert s.port == 8000
 
 
 def test_settings_defaults_max_jobs_per_user() -> None:

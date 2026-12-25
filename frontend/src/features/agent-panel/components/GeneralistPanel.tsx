@@ -106,7 +106,13 @@ import {
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import type { CatalogModel } from "@/shared/types/api";
 import { AskQuestions } from "@/shared/ui/agent/question-choices";
-import type { AgentMessage, AgentToolCall, AskAnswer, ModelTag } from "@/shared/ui/agent/types";
+import type {
+  AgentMessage,
+  AgentToolCall,
+  AskAnswer,
+  ChatCompaction,
+  ModelTag,
+} from "@/shared/ui/agent/types";
 import { tagsAfter } from "@/shared/ui/agent/model-tags";
 import { SubmitSplashOverlay, SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
@@ -289,6 +295,7 @@ import type { ProviderNotice, ToolEndPayload, WizardState } from "../lib/types";
 import { stageDatasetForAgent } from "@/shared/lib/api";
 import { DATASET_UPLOAD_EXTENSIONS } from "@/shared/lib/parse-dataset";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
+import { useSameData } from "@/shared/lib/same-data";
 
 import { ApprovalCard } from "./ApprovalCard";
 import { ComputerAccessCards, ComputerUseBar, useChatComputer } from "./ComputerUse";
@@ -429,6 +436,8 @@ function extractOptimizationId(result: unknown): string | null {
   const candidate = inner.optimization_id ?? inner.id;
   return typeof candidate === "string" && candidate.length > 0 ? candidate : null;
 }
+
+const renderCompaction = (entry: ChatCompaction) => <CompactionMarker entry={entry} />;
 
 interface GeneralistPanelProps {
   /** Optional wizard-state override. Defaults to the shared context. */
@@ -1374,7 +1383,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     },
     [writeBefore, repoBase, wizardCtx?.viewChanges],
   );
-  const changedModels = React.useMemo(() => modelChanges(agent.messages), [agent.messages]);
+  const changedModels = useSameData(
+    React.useMemo(() => modelChanges(agent.messages), [agent.messages]),
+  );
   const shownChatId = agent.conversationId ?? store.activeId;
   React.useEffect(() => {
     shownChatRef.current = shownChatId;
@@ -1920,11 +1931,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     () => new Set(agent.pendingApprovals.map((pa) => pa.id)),
     [agent.pendingApprovals],
   );
-  const replacedArtifacts = React.useMemo(
-    () => replacedArtifactCalls(agent.messages, isArtifactTool),
-    [agent.messages],
+  // Each streamed token gives new messages. What a finished turn draws from them keeps its
+  // identity while its data stays the same, so a token does not draw every turn of the chat.
+  const replacedArtifacts = useSameData(
+    React.useMemo(() => replacedArtifactCalls(agent.messages, isArtifactTool), [agent.messages]),
   );
-  const subagentCalls = React.useMemo(() => subagentChildren(agent.messages), [agent.messages]);
+  const subagentCalls = useSameData(
+    React.useMemo(() => subagentChildren(agent.messages), [agent.messages]),
+  );
   const agentStopSubagent = agent.stopSubagent;
   // The CLI that the chip shows and the turn runs: the pick when it is a CLI model or the list has
   // it, else the first row.
@@ -1969,16 +1983,18 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // T3 shows a subagent's Stop only where a stop can reach it. The server marks each such
   // subagent when it registers the stop, so a CLI or chat that cannot stop it shows no Stop.
   // A turn's own subagent stops only in the last turn; one that works on after its launch, at any time.
-  const lastTurnCalls = React.useMemo(
-    () => new Set((agent.messages.at(-1)?.toolCalls ?? []).map((c) => c.id)),
-    [agent.messages],
+  const lastTurnSubagents = useSameData(
+    React.useMemo(() => {
+      const calls = agent.messages.at(-1)?.toolCalls ?? [];
+      return new Set(calls.filter((c) => c.payload?.kind === "subagent").map((c) => c.id));
+    }, [agent.messages]),
   );
   const subagentStoppable = React.useCallback(
     (call: AgentToolCall) =>
       call.payload?.kind === "subagent" &&
       call.payload?.stoppable === true &&
-      ((call.status === "running" && lastTurnCalls.has(call.id)) || worksInBackground(call)),
-    [lastTurnCalls],
+      ((call.status === "running" && lastTurnSubagents.has(call.id)) || worksInBackground(call)),
+    [lastTurnSubagents],
   );
   const [shellLister] = React.useState(stableShellLister);
   const shellItems = React.useMemo(
@@ -2089,7 +2105,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     ],
   );
   // A CLI notice shows before the first call that started after it, so the turn reads in order.
-  const noticesBefore = React.useMemo(() => {
+  const noticesNow = React.useMemo(() => {
     const out = new Map<string, Array<{ notice: ProviderNotice; recovered: boolean }>>();
     const owner = new Map(agent.messages.flatMap((m) => (m.toolCalls ?? []).map((c) => [c.id, m] as const)));
     for (const [callId, notices] of noticesBeforeCalls(agent.messages)) {
@@ -2099,6 +2115,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     }
     return out;
   }, [agent.messages]);
+  const noticesBefore = useSameData(noticesNow);
   const renderToolCall = React.useCallback(
     (call: AgentToolCall) => {
       const node = renderCall(call);
@@ -2117,10 +2134,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
 
   // A saved proposed plan gets T3 Code's action: the next turn carries it out.
-  const lastMessage = agent.messages[agent.messages.length - 1];
+  // In a rewound chat the last message shown is not the chat's last.
   const { setInteractionMode } = agent;
   const renderAfterContent = React.useCallback(
-    (message: AgentMessage) => {
+    (message: AgentMessage, last: boolean) => {
       const edits = inSetup ? renderEditedFiles(message) : null;
       const plan = message.proposedPlan ? message.plan?.trim() : "";
       if (!plan) return edits;
@@ -2129,7 +2146,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           {edits}
           <React.Suspense fallback={null}>
             <ProposedPlanCard planMarkdown={plan}>
-              {message === lastMessage && (
+              {last && !rewound && (
                 <RunPlanButton
                   disabled={activeBusy}
                   onRun={() => {
@@ -2144,29 +2161,29 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         </>
       );
     },
-    [inSetup, renderEditedFiles, lastMessage, activeBusy, sendWithPicks, setInteractionMode],
+    [inSetup, renderEditedFiles, rewound, activeBusy, sendWithPicks, setInteractionMode],
   );
   // A turn that another tab or the time before a reload started still runs on the server.
   const chatWorks =
     activeBusy || (shownChatId !== null && store.serverActivity.busy.has(shownChatId));
   const renderBeforeAnswer = React.useCallback(
-    (message: AgentMessage) =>
+    (message: AgentMessage, last: boolean) =>
       message.startSteps || hasCliTurnParts(message) ? (
         <>
           {message.startSteps && (
             <StartSteps
               steps={message.startSteps}
-              streaming={message === lastMessage && chatWorks}
+              streaming={last && !rewound && chatWorks}
             />
           )}
           {hasCliTurnParts(message) && (
             <CliTurnParts
               message={message}
-              streaming={message === lastMessage && activeBusy}
+              streaming={last && !rewound && activeBusy}
               accounts={cliAccountRows}
               onContinueWith={
                 // With another CLI's model chosen, the account would not take the message.
-                message === lastMessage && !activeBusy && message.notices?.some((n) => n.limit?.provider === cliProvider)
+                last && !rewound && !activeBusy && message.notices?.some((n) => n.limit?.provider === cliProvider)
                   ? (limit, account) => {
                       setCliAccount(limit.provider, account);
                       agentSend(msg("cli_accounts.limit.message"));
@@ -2177,8 +2194,29 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           )}
         </>
       ) : null,
-    [lastMessage, activeBusy, chatWorks, cliProvider, cliAccountRows, setCliAccount, agentSend],
+    [rewound, activeBusy, chatWorks, cliProvider, cliAccountRows, setCliAccount, agentSend],
   );
+  const renderBeforeUser = React.useCallback(
+    (index: number) => {
+      const change = changedModels.get(index);
+      return (
+        change && (
+          <ModelChangedNotice
+            fromModel={modelDisplayName(change.from, catalogAll)}
+            toModel={modelDisplayName(change.to, catalogAll)}
+          />
+        )
+      );
+    },
+    [changedModels, catalogAll],
+  );
+  const answered = useSameData(
+    React.useMemo(
+      () => agent.messages.map((_, index) => answeredQuestion(agent.messages, index)),
+      [agent.messages],
+    ),
+  );
+  const answeredAt = React.useCallback((index: number) => answered[index] ?? null, [answered]);
   const rollbackBlocked = rollbackRefused(cliCaps);
 
   // A script with a card in it stands apart with that card, so the group cannot fold it away.
@@ -2915,18 +2953,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                           const sent = withPicks(content);
                           return agent.editAndResend(index, sent, tagsAfter(content, tags, sent));
                         }}
-                        renderBeforeUser={(index) => {
-                          const change = changedModels.get(index);
-                          return (
-                            change && (
-                              <ModelChangedNotice
-                                fromModel={modelDisplayName(change.from, catalogAll)}
-                                toModel={modelDisplayName(change.to, catalogAll)}
-                              />
-                            )
-                          );
-                        }}
-                        answeredQuestion={(index) => answeredQuestion(agent.messages, index)}
+                        renderBeforeUser={renderBeforeUser}
+                        answeredQuestion={answeredAt}
                         renderToolCall={renderToolCall}
                         isStepCall={isStepCall}
                         stepKind={stepKind}
@@ -2938,9 +2966,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                         onRewind={!rollbackBlocked && !uiBusy ? rewind : undefined}
                         // Regenerate would delete the hidden turns too.
                         editable={!rollbackBlocked && !rewound}
-                        renderCompaction={(entry) => (
-                          <CompactionMarker entry={entry} />
-                        )}
+                        renderCompaction={renderCompaction}
                         compacting={
                           agent.compacting?.reason === "threshold" ? (
                             <CompactionHold

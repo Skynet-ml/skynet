@@ -17,6 +17,7 @@ import {
 } from "@/features/experience";
 import { AnimatedWordmark } from "@/shared/ui/animated-wordmark";
 import { EvolutionMorph } from "@/shared/ui/evolution-morph";
+import { SplashFrame } from "@/shared/ui/splash-frame";
 
 // 3 s in all: the journey takes 2.56 s, long enough to see each animal swim or
 // walk and the human run and slow to a stand. The human stands for 0.14 s, the
@@ -133,38 +134,29 @@ export function SplashScreen() {
           : {}),
       }}
     >
-      {/* The letters own the centre; the figure hangs above them so its changing
-          silhouette never shifts the letters off centre. */}
-      <div
-        className="relative flex"
+      <SplashFrame
         style={
           phase === "active" || phase === "landed"
             ? undefined
             : { opacity: 0, transition: `opacity ${CONTENT_FADE_MS}ms ease-out` }
         }
-      >
-        <div className="absolute bottom-full left-1/2 mb-3 flex w-max -translate-x-1/2 flex-col items-center">
-          <EvolutionMorph
-            scene
-            durationMs={JOURNEY_MS}
-            width={300}
-            className="motion-reduce:hidden"
-          />
-          {/* The server can't know the motion preference, so the still human is
-              swapped in by CSS; otherwise the fish shows until hydration. */}
-          <EvolutionMorph scene still width={300} className="hidden motion-reduce:block" />
-        </div>
-        {/* 72px-tall letters, narrowed on phones so the six-letter name never
-            touches the screen edges. */}
-        <div className="w-[min(86vw,372px)]">
-          <AnimatedWordmark
-            fluid
-            autoMorph
-            autoMorphDuration={LETTERS_MORPH_MS}
-            morphSpeed={120}
-          />
-        </div>
-      </div>
+        figure={
+          <>
+            <EvolutionMorph
+              scene
+              durationMs={JOURNEY_MS}
+              width={300}
+              className="motion-reduce:hidden"
+            />
+            {/* The server can't know the motion preference, so the still human is
+                swapped in by CSS; otherwise the fish shows until hydration. */}
+            <EvolutionMorph scene still width={300} className="hidden motion-reduce:block" />
+          </>
+        }
+        wordmark={
+          <AnimatedWordmark fluid autoMorph autoMorphDuration={LETTERS_MORPH_MS} morphSpeed={120} />
+        }
+      />
     </div>
   );
 }

@@ -416,8 +416,8 @@ type UsageNoteRow = Pick<RunUsageRow, "charged_cents" | "api_rate_cents" | "call
  * it applies only to the whole-run view. When the backend priced every call's
  * tokens at API rates, the note also explains the "*" amounts; a run with an
  * unpriced model keeps the plain note, so no partial sum reads as the run's
- * amount. A run where any model used the owner's key gets no note: that key
- * paid the provider, and Skynet does not track those calls (SKY-1362). Any
+ * amount. A run where any model used the owner's key gets no note here: that
+ * key paid the provider, and the table has its own note for it. Any
  * other run, and hosted mode, gets no note.
  */
 export function usageCostNoteKey(

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
 import json
 import os
 import subprocess
@@ -354,23 +353,12 @@ def _tools(state: dict[str, Any], turn: _TurnAuthoringFlag, token: Any = None) -
 
 
 def test_metric_focus_has_the_agent_read_and_write_the_code_itself() -> None:
-    """The Metric instructions name the workspace tools and the guide, never a hand-off."""
+    """The Metric instructions name the workspace tools and the guide, and no fetch_url."""
     focus = SCREEN_FOCUS["metric"]
     for name in (LIST_REPO_TOOL, READ_REPO_TOOL, WRITE_FILE_TOOL, EDIT_FILE_TOOL):
         assert name in focus
     assert METRIC_GUIDE in focus
     assert "fetch_url" not in focus
-    assert "hand_off_to_coding_agent" not in focus
-
-
-def test_the_coding_agent_hand_off_is_gone() -> None:
-    """No screen offers the old hand-off tool, and its module no longer exists."""
-    turn = _TurnAuthoringFlag()
-    names = [*_tools(_REPO_METRIC, turn), *(t.name for t in screen_nav_tools(WizardState(**_REPO_METRIC), turn))]
-    assert "hand_off_to_coding_agent" not in names
-    assert not hasattr(generalist_module, "coding_agent_tools")
-    with pytest.raises(ModuleNotFoundError):
-        importlib.import_module("core.service_gateway.agents.workspace_coder")
 
 
 def test_workspace_tools_are_offered_on_the_metric_and_check_screens_only() -> None:

@@ -10,10 +10,10 @@ exactly as in the source**. Pydantic emits the class docstring into the
 OpenAPI schema as `components.schemas.FooRequest.description` — add one
 where there wasn't one (or remove one that existed) and the published
 `openapi.json` changes. No test guards this any more (the old schema-hash
-regression test was removed), so compare the schema before and after by hand,
-e.g. with `.claude/skills/verify-skynet-api/scripts/openapi-hash.sh`. If you
-need to document the class for readers, use a comment above the class, not a
-docstring.
+regression test was removed), so run `just openapi-diff [base]`: it prints the
+schema changes against the merge base with `origin/staging` (or `base`) and
+needs no database. If you need to document the class for readers, use a comment
+above the class, not a docstring.
 
 ## Backend — domain router factory pattern
 

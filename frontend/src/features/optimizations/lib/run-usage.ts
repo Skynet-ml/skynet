@@ -21,7 +21,13 @@ export interface UsageGroup {
   chargedCents: number;
   /** Subscription calls priced at API rates, never billed; null when no row in the group has one. */
   apiRateCents: number | null;
+  /** Calls on the owner's own key. Their cost is no part of `chargedCents`. */
+  ownKeyCalls: number;
+  /** What the owner's providers reported for those calls; null when any cost is unknown. */
+  ownKeyCents: number | null;
   calls: number;
+  /** Calls that recorded no tokens; above zero, the token counts are only a part. */
+  callsWithoutUsage: number;
   inputTokens: number;
   outputTokens: number;
   /** Part of the input read from the prompt cache. */
@@ -64,7 +70,10 @@ function empty(key: string, nonModel: boolean): Accumulator {
     nonModel,
     chargedCents: 0,
     apiRateCents: null,
+    ownKeyCalls: 0,
+    ownKeyCents: 0,
     calls: 0,
+    callsWithoutUsage: 0,
     inputTokens: 0,
     outputTokens: 0,
     cachedInputTokens: 0,
@@ -78,7 +87,15 @@ function empty(key: string, nonModel: boolean): Accumulator {
 function add(acc: Accumulator, row: RunUsageRow): void {
   acc.chargedCents += row.charged_cents;
   if (row.api_rate_cents != null) acc.apiRateCents = (acc.apiRateCents ?? 0) + row.api_rate_cents;
+  if (row.billing === "own_key") {
+    acc.ownKeyCalls += row.calls;
+    acc.ownKeyCents =
+      acc.ownKeyCents == null || row.own_key_cost_cents == null
+        ? null
+        : acc.ownKeyCents + row.own_key_cost_cents;
+  }
   acc.calls += row.calls;
+  acc.callsWithoutUsage += row.calls_without_usage ?? 0;
   acc.inputTokens += row.input_tokens;
   acc.outputTokens += row.output_tokens;
   acc.cachedInputTokens += row.cached_input_tokens ?? 0;

@@ -6,12 +6,12 @@ import {
   INLINE_MATH_MARK,
   codeBlockFileNames,
   codeBlockLabel,
-  endsInOpenFence,
   guessLanguage,
   isInlineImageSrc,
   isMathFence,
   isPlainLanguage,
   isSvgFence,
+  openFenceStart,
   prepareMath,
   repairStreamingMarkdown,
   svgDataUrl,
@@ -109,11 +109,11 @@ test("codeBlockLabel names ChatGPT's short aliases, and plain text fences stay p
   for (const language of ["", "py", "html"]) assert.equal(isPlainLanguage(language), false);
 });
 
-test("endsInOpenFence finds a fence that is not closed yet", () => {
-  assert.equal(endsInOpenFence("a\n```py\nx = 1"), true);
-  assert.equal(endsInOpenFence("```py\nx = 1\n```\n"), false);
-  assert.equal(endsInOpenFence("```py\nx\n```\nafter"), false);
-  assert.equal(endsInOpenFence("no code"), false);
+test("openFenceStart finds a fence that is not closed yet", () => {
+  assert.equal(openFenceStart("a\n```py\nx = 1"), 2);
+  assert.equal(openFenceStart("```py\nx = 1\n```\n"), null);
+  assert.equal(openFenceStart("```py\nx\n```\nafter"), null);
+  assert.equal(openFenceStart("no code"), null);
 });
 
 test("isInlineImageSrc allows only inline raster images", () => {

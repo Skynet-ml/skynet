@@ -12,6 +12,10 @@ names), and returns a pickleable result. If the
 child hangs, we kill it after a timeout; if it raises, the parent
 re-raises a ``ServiceError``.
 
+Each child imports this module again, so its imports are part of the time that
+a user waits for a check. Do not import a module here that loads ``core.billing``
+or ``core.storage``: that made each check 3 seconds slower.
+
 Invariant: the child NEVER returns the compiled class or function back.
 Dynamically-exec'd classes can't be pickled across processes anyway, and
 letting the compiled object cross the boundary would defeat the point.
@@ -38,10 +42,11 @@ from .optimization.blackbox.runner import (
     LOG_HELPER_NAME,
     Image,
     MissingScorerError,
+    ScorerError,
     log,
     missing_llm,
 )
-from .optimization.blackbox.scorer import load_scorer_from_code
+from .optimization.blackbox.runner import load_scorer_from_code as run_scorer_code
 from .optimization.data import (
     extract_signature_fields,
     image_input_field_names,
@@ -350,6 +355,33 @@ def validate_transform_code(
         )
         _bounded_cache_put(_transform_cache, code, introspection)
         return introspection
+
+
+def load_scorer_from_code(
+    code: str, *, helpers: dict[str, Any] | None = None, entrypoint: str | None = None
+) -> Callable[..., Any]:
+    """Execute scorer source and return the callable it defines.
+
+    Looks for ``score`` then ``metric``, then falls back to the single
+    function the code defines.
+
+    Args:
+        code: User-authored python source.
+        helpers: Names the scorer may import from ``openascent``; also bound in its namespace.
+        entrypoint: The function that ``[metric] entry`` names. ``None`` and
+            ``score`` keep the lookup above.
+
+    Returns:
+        The scorer callable.
+
+    Raises:
+        ServiceError: When the code fails to compile or load, or defines no
+            unambiguous scorer function.
+    """
+    try:
+        return run_scorer_code(code, helpers=helpers, entrypoint=entrypoint)
+    except ScorerError as exc:
+        raise ServiceError(str(exc)) from exc
 
 
 def _scorer_worker(scorer_code: str, entrypoint: str | None, entry_known: bool, queue: Any) -> None:

@@ -794,3 +794,123 @@ void test("a sent message shows no tag in the answers that a model's question ho
     container.remove();
   }
 });
+
+/** Mount a reply that streams; `show` gives it more text. */
+async function stream(allowLink?: (href: string) => boolean) {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  return {
+    container,
+    show: (content: string, streaming = true) =>
+      React.act(async () =>
+        root.render(
+          <MessageMarkdown content={content} allowLink={allowLink} streaming={streaming} />,
+        ),
+      ),
+    unmount: async () => {
+      await React.act(async () => root.unmount());
+      container.remove();
+    },
+  };
+}
+
+void test("a streaming reply draws only its last blocks again", async () => {
+  let drawn = 0;
+  const { container, show, unmount } = await stream(() => {
+    drawn += 1;
+    return true;
+  });
+  const start = "First [a](https://a.test).\n\n- See [b](https://b.test)\n\n## Two\n\nMore.\n\n";
+  await show(`${start}La`);
+  const first = container.querySelector("p");
+  assert.ok(first);
+  drawn = 0;
+  await show(`${start}Last wor`);
+  await show(`${start}Last words.`);
+  await show(`${start}Last words.`, false);
+  assert.equal(drawn, 0);
+  assert.equal(container.querySelector("p"), first);
+  assert.equal(container.querySelectorAll(".md-root > p").length, 3);
+  await unmount();
+});
+
+void test("late syntax that reaches back keeps every element of a streaming reply", async () => {
+  const start = `Intro [^1] and [site].\n\n${TABLE}\n\nOne.\n\nTwo.\n\n`;
+  for (const late of ["![i](data:image/png;base64,AAAA)", "Use `[^a-z]`.", "[^1]: note", "[site]: https://s.test"]) {
+    const { container, show, unmount } = await stream();
+    await show(`${start}Three.`);
+    const before = [...container.querySelectorAll(".md-root > *")];
+    const text = container.querySelector("td")!.firstChild;
+    await React.act(async () => button(container, "Expand table")!.click());
+    for (let end = 1; end <= late.length; end += 1) await show(`${start}Three.\n\n${late.slice(0, end)}`);
+    await show(`${start}Three.\n\n${late}\n\nEnd.`, false);
+    const after = [...container.querySelectorAll(".md-root > *")];
+    assert.ok(before.every((el, i) => el === after[i]), late);
+    assert.equal(container.querySelector("td")!.firstChild, text);
+    assert.ok(document.querySelector('[role="dialog"] table'), late);
+    await unmount();
+  }
+});
+
+void test("a table in the finished part of a streaming reply copies its own Markdown", async () => {
+  const { container, show, unmount } = await stream();
+  const reply = `Intro.\n\nMore.\n\nAnd more.\n\n${TABLE}\n\nOne.\n\nTwo.\n\nThree.`;
+  for (let end = 5; end < reply.length + 5; end += 5) await show(reply.slice(0, end));
+  clipboard.items.length = 0;
+  await React.act(async () => button(container, "Copy table")!.click());
+  assert.equal(clipboard.items[0]!["text/plain"], TABLE);
+  await unmount();
+});
+
+void test("a streaming reply looks the same as the same text drawn whole", async () => {
+  const image = (name: string) => `![${name}](data:image/png;base64,AAAA)`;
+  const html = (el: Element) => {
+    const copy = el.cloneNode(true) as Element;
+    // The colors of code arrive later, so the two drawings can have them at different times.
+    for (const code of copy.querySelectorAll("pre code")) code.textContent = `${code.textContent}`;
+    return copy.innerHTML.replace(/user-content-[^"]*?-(?=fn)/g, "");
+  };
+  for (const reply of [
+    "1. a\n\n2. b\n\nText\n\n3. c\n\n- d\n\n* e\n- f",
+    "- a\n  ```js\n  x\n\n  y\n  ```\n\nText\n\n- b\n  ```\nout\n  ```\n\nEnd",
+    "One\n| a |\n| - |\n| b |\nc\n\nTwo\n===\n\nThree",
+    "Text\n- 2. two\n\nMore\n\nEnd\n2. x\n# H\n2. y\n- z\n\nText",
+    "Text\n\nMore\n\n3) three\n\n    code\n- \n\nEnd",
+    "    code\n\n3) three\n\nText\n\nMore\n\nEnd",
+    "T\n\n> ```\n> q\n    x\n    ```\n\nEnd",
+    "<pre>\n\nText\n\n</pre>\n\nMore\n\nEnd",
+    "See [d] and[^1].\n\nTwo\n\nThree\n\n[d]: https://d.test\n[^1]: note\n\nEnd",
+    `${image("a")}\n\nOne\n\n${image("b")} ${image("c")}\n\nTwo\n\nThree\n\n${image("d")}`,
+    "$$\nx\n\n+1\n$$\n\nText `a\n\nMore ` text\n\n**bold\n\nEnd",
+    "```a``` text\n\n- a\n  ```\nout\n  ```\n\n\u00a0\n\nEnd",
+    "A\n\nB\r\rC\n\nD\r\n\r\nE\n\nF",
+    "A\n\n```py\n\nx\n\n\ty\n```\n![i](x)\n\n~~~\rz\r\n\n[^1]: n",
+    "A[^1]\n\n---\n```a``` text\n\n[^1]: n\n\n```js\nx\n",
+  ]) {
+    const { container, show, unmount } = await stream();
+    for (let end = 1; end <= reply.length; end += 1) {
+      await show(reply.slice(0, end));
+      const whole = await mount(reply.slice(0, end), undefined, undefined, true);
+      assert.equal(html(container), html(whole.container), JSON.stringify(reply.slice(0, end)));
+      await whole.unmount();
+    }
+    await unmount();
+  }
+});
+
+void test("an edited document looks the same as a new drawing of it", async () => {
+  for (const [before, after] of [
+    ["1. Build\n\n1. Test\n\nThat is all.\n\nBye.", "1. Build\n\n1. Test\n\n1. Ship\n\nThat is all.\n\nBye."],
+    ["1. Build it.\n\nThat is all.\n\nBye.", "1. Build it.\n\n    Use the make target.\n\nThat is all.\n\nBye."],
+    ["- a\n\n- b\n\nEnd.\n\nBye.", "- a\n\n- b\n\n- c\n\nEnd.\n\nBye."],
+  ] as const) {
+    const { container, show, unmount } = await stream();
+    await show(before, false);
+    await show(after, false);
+    const whole = await mount(after);
+    assert.equal(container.innerHTML, whole.container.innerHTML, JSON.stringify(after));
+    await whole.unmount();
+    await unmount();
+  }
+});

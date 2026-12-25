@@ -1,7 +1,25 @@
-import type { TurnStats } from "./types";
+import type { TurnAccount, TurnStats } from "./types";
 
 function num(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function str(value: unknown): string | null {
+  return typeof value === "string" && value ? value : null;
+}
+
+function parseAccount(raw: unknown): TurnAccount | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (r.kind !== "managed" && r.kind !== "own_key" && r.kind !== "cli") return null;
+  return {
+    kind: r.kind,
+    provider: str(r.provider),
+    label: str(r.label),
+    name: str(r.name),
+    email: str(r.email),
+    plan: str(r.plan),
+  };
 }
 
 /** Read the `stats` block of a `done` event or a persisted turn. */
@@ -12,14 +30,29 @@ export function parseTurnStats(raw: unknown): TurnStats | null {
   const finalAnswerAt = num(r.final_answer_at);
   return {
     inputTokens: num(r.input_tokens),
+    cachedInputTokens: num(r.cached_input_tokens),
     outputTokens: num(r.output_tokens),
+    reasoningTokens: num(r.reasoning_tokens),
     replyOutputTokens: num(r.reply_output_tokens),
     cents: num(r.cents),
+    ownKeyUsd: num(r.own_key_usd),
+    account: parseAccount(r.account),
+    ...(typeof r.cost_partial === "boolean" ? { costPartial: r.cost_partial } : {}),
+    ...(r.private === true ? { private: true } : {}),
     durationMs: num(r.duration_ms),
     ttftMs: num(r.ttft_ms),
     ...(compactionCents !== null ? { compactionCents } : {}),
     ...(finalAnswerAt !== null ? { finalAnswerAt } : {}),
   };
+}
+
+/** The whole cost of a turn in dollars, or null when a part of it is unknown. */
+export function turnCostUsd(stats: TurnStats | null | undefined): number | null {
+  if (!stats || stats.costPartial) return null;
+  // Before `costPartial`, an own-key turn stored 0 cents and not that its cost was unknown.
+  if (stats.costPartial === undefined && !stats.cents) return null;
+  if (stats.cents == null && stats.ownKeyUsd == null) return null;
+  return (stats.cents ?? 0) / 100 + (stats.ownKeyUsd ?? 0);
 }
 
 // A generation window shorter than this is dominated by timing jitter (e.g.

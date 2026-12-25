@@ -12,6 +12,9 @@ from .. import run_log
 from ..service_gateway.optimization.blackbox import sandbox_log
 from ..storage import JobStore
 
+# One stderr chunk can hold 1 MiB of short lines.
+_MAX_ROWS = 500
+
 
 class SandboxLogRouter(logging.Handler):
     """Persist one job's sandbox output records, whichever thread produced them.
@@ -43,17 +46,32 @@ class SandboxLogRouter(logging.Handler):
         """
         if os.getpid() != self._pid or getattr(record, "sandbox_owner", None) != self._optimization_id:
             return
-        try:
-            self._jobs.append_log(
-                self._optimization_id,
-                level=record.levelname,
-                logger_name=record.name,
-                message=record.getMessage(),
-                timestamp=datetime.fromtimestamp(record.created, tz=UTC),
-                **run_log.entry_fields(record),
-            )
-        except Exception:
-            self.handleError(record)
+        sandbox_log.write_with_chunk(record, self._store)
+
+    def _store(self, records: list[logging.LogRecord]) -> None:
+        """Append ``records`` to the run log; a storage error never reaches the command.
+
+        Args:
+            records: This job's records, oldest first.
+        """
+        for start in range(0, len(records), _MAX_ROWS):
+            batch = records[start : start + _MAX_ROWS]
+            try:
+                self._jobs.append_logs(
+                    self._optimization_id,
+                    [
+                        {
+                            "level": record.levelname,
+                            "logger": record.name,
+                            "message": record.getMessage(),
+                            "timestamp": datetime.fromtimestamp(record.created, tz=UTC),
+                            **run_log.entry_fields(record),
+                        }
+                        for record in batch
+                    ],
+                )
+            except Exception:
+                self.handleError(batch[-1])
 
 
 @contextlib.contextmanager

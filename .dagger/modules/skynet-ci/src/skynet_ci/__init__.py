@@ -76,6 +76,33 @@ SOURCE_EXCLUDE = [
     "**/*credentials*.json",
 ]
 
+# Pytest rewrites and compiles each test file at its first import, which takes
+# longer than the collection itself. Collect the files here once, in parallel, so
+# that no shard does it again. The result of a collection does not count here:
+# the checks report a broken test file. Six processes of about 1 GB fit in the VM.
+WARM_BYTECODE = """
+set -euo pipefail
+python3 -m compileall -q -j 0 . >/dev/null 2>&1 || true
+workers=$(( $(nproc) < 6 ? $(nproc) : 6 ))
+lists=$(mktemp -d)
+find core -name 'test_*.py' | sort | split -n "r/$workers" - "$lists/"
+for list in "$lists"/*; do
+  xargs uv run --no-sync pytest --collect-only -q -p no:cacheprovider <"$list" >/dev/null 2>&1 &
+done
+wait
+rm -r "$lists"
+"""
+
+# Where frontend_unit puts react-profiling-off.cjs, which explains itself.
+REACT_PROFILING_OFF = "/opt/react-profiling-off.cjs"
+
+SITE_PACKAGES = "/opt/venv/lib/python3.12/site-packages"
+# An import of the backend creates many objects that stay. With the default
+# threshold of 700 new objects, the garbage collector walks them again and again,
+# which is about a fifth of the import time. Many tests start a process that
+# imports the backend. The collector stays on, only less often.
+GC_THRESHOLDS = "import gc; gc.set_threshold(10_000, 10, 10)\n"
+
 # The tests that only root can run. The core shards run all other core tests.
 ROOT_TESTS = [
     "core/billing/tests/test_model_gateway_transport.py::test_the_root_cleanup_leaves_a_folder_that_another_user_owns_alone",
@@ -182,13 +209,34 @@ class SkynetCi:
             .with_env_variable("UV_PYTHON_DOWNLOADS", "never")
             .with_env_variable("UV_PROJECT_ENVIRONMENT", "/opt/venv")
             .with_workdir("/src/backend")
+            # The image and uv ship no bytecode, and the core shards run as a user
+            # that cannot write it here. Without this, each Python process that a
+            # test starts compiles all its imports again.
+            .with_exec(
+                [
+                    "sh",
+                    "-c",
+                    'python3 -m compileall -q -j 0 "$(python3 -c "import os; print(os.path.dirname(os.__file__))")"',
+                ]
+            )
             .with_file("/src/backend/pyproject.toml", backend.file("pyproject.toml"))
             .with_file("/src/backend/uv.lock", backend.file("uv.lock"))
             .with_exec(
-                ["uv", "sync", "--extra", "dev", "--frozen", "--no-install-project"]
+                [
+                    "uv",
+                    "sync",
+                    "--extra",
+                    "dev",
+                    "--frozen",
+                    "--no-install-project",
+                    "--compile-bytecode",
+                ]
             )
+            # Python loads this file at each start.
+            .with_new_file(f"{SITE_PACKAGES}/skynet-ci-gc.pth", GC_THRESHOLDS)
             .with_directory("/src", self.source)
             .with_exec(["uv", "sync", "--extra", "dev", "--frozen"])
+            .with_exec(["bash", "-c", WARM_BYTECODE])
         )
 
     def _pi(self) -> Directory:
@@ -755,7 +803,20 @@ class SkynetCi:
     @check
     async def frontend_unit(self) -> None:
         """Run the frontend unit tests. ``usercontent_browser`` runs the three that skip here."""
-        await self._frontend().with_exec(["npm", "run", "test:unit"]).sync()
+        await (
+            self._frontend()
+            # Each process that a test starts inherits NODE_OPTIONS.
+            .with_file(
+                REACT_PROFILING_OFF,
+                core()
+                .current_module()
+                .source()
+                .file("src/skynet_ci/react-profiling-off.cjs"),
+            )
+            .with_env_variable("NODE_OPTIONS", f"--require {REACT_PROFILING_OFF}")
+            .with_exec(["npm", "run", "test:unit"])
+            .sync()
+        )
 
     @function
     @check
