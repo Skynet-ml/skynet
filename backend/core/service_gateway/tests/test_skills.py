@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
+import random
 import time
 import tracemalloc
 from pathlib import Path
@@ -13,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from core.service_gateway.agents import skills as skills_module
 from core.service_gateway.agents.skills import (
     _PROSE_LIMIT,
     LISTING_HEADER,
@@ -380,6 +382,8 @@ def test_open_comments_in_nested_images_take_bounded_work(monkeypatch: pytest.Mo
         ("&#36;deploy", "-prod now"),
         ("&#36;deploy&#45;", "prod now"),
         ("$5", "0 now"),
+        ("$deploy" + "." * 300 + "\\-", "prod now"),
+        ("x\n`a|b` $deploy `c`" + " x" * 150, "\n-|-\n"),
     ],
 )
 def test_a_name_at_the_cut_of_a_huge_message_loads_no_other_skill(kept: str, rest: str) -> None:
@@ -399,6 +403,93 @@ def test_only_a_name_near_the_cut_of_a_huge_message_is_dropped() -> None:
     assert mentioned_skills(whole, [skill]) == [skill]
     assert mentioned_skills(f"{whole} now", [skill]) == []
     assert mentioned_skills("x" * (_PROSE_LIMIT - 300) + " $deploy for $50 " + "x" * 400, [skill]) == [skill]
+
+
+@pytest.mark.parametrize("text", ["$deploy-prod", "$deploy&#45;prod", "$Q&A", "$R & D"])
+def test_a_name_at_any_place_before_the_cut_of_a_huge_message_loads_no_shorter_skill(text: str) -> None:
+    """A name loads whole or not at all, at each distance from the cut."""
+    names = ("deploy", "deploy-prod", "Q", "Q&A", "R", "R & D")
+    skills = [Skill(name=name, description="", path=Path("SKILL.md"), body="x") for name in names]
+    counts = {0: 0, 1: 0}
+    for distance in range(300):
+        message = "x" * (_PROSE_LIMIT - distance - 1) + f" {text} now" + " y" * 400
+        found = [skill.name for skill in mentioned_skills(message, skills)]
+        assert found in ([], [text.replace("&#45;", "-")[1:]]), distance
+        counts[len(found)] += 1
+    assert counts[1] > 250
+
+
+def test_a_very_long_skill_name_keeps_the_limit_on_a_huge_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The parser never gets more than the limit, for any length of a skill name."""
+    skill = Skill(name="n" * (_PROSE_LIMIT + 1), description="", path=Path("SKILL.md"), body="x")
+    sizes = []
+    parse = skills_module._MARKDOWN.parse
+    monkeypatch.setattr(skills_module._MARKDOWN, "parse", lambda text: sizes.append(len(text)) or parse(text))
+    assert mentioned_skills("$n " + "a " * _PROSE_LIMIT, [skill]) == []
+    assert sizes
+    assert max(sizes) <= _PROSE_LIMIT
+
+
+@pytest.mark.parametrize("longest", [1, 60, 245, 9_801])
+def test_a_cut_message_loads_only_skills_that_the_full_message_names(
+    monkeypatch: pytest.MonkeyPatch, longest: int
+) -> None:
+    """The names from a huge message are a subset of the names that the same rule finds without the limit."""
+    names = ["deploy", "deploy-prod", "deploy prod", "deploy版", "Q", "Q&A", "R", "R & D", "a", "a$deploy", "פריסה"]
+    names += ["my_skill", "my", "x", "x.y", "x_", "x _y", "a*b", "a[b", "deploy " + "n" * longest]
+    skills = [Skill(name=name, description="", path=Path("SKILL.md"), body="x") for name in names]
+    parts = [f"${name}" for name in names] * 2
+    parts += ["$", "$$", "$5", "&#36;deploy", "&dollar;Q", "&#45;prod", "&#x26;A", "&amp;", "&", "-prod", " prod", "版"]
+    parts += ["\\", "\\$", "\\-", ".", ":", "." * 300, " ", " ", "a", "\n", "\n\n", "\r\n", "x" * 200, "|", "\n-|-\n"]
+    parts += [
+        "`",
+        "``",
+        "[",
+        "](u)",
+        "](https://a.b",
+        ")",
+        "][r]",
+        "\n\n[r]: u\n\n",
+        "\n[r]:",
+        "*",
+        "**",
+        "_",
+        "__",
+        "~~",
+    ]
+    parts += ["<b>", "<b", ">", "https://a.b/", "<https://a.b/", "<!--", "-->", "<div>", "\n- ", "\n> ", "\n```\n"]
+    pick = random.Random(1404)
+    loaded = 0
+    for _ in range(1_000):
+        message = "".join(pick.choices(parts, k=pick.randint(2, 30)))
+        monkeypatch.setattr(skills_module, "_PROSE_LIMIT", len(message))
+        full = {skill.name for skill in mentioned_skills(message, skills)}
+        for limit in pick.choices(range(1, len(message) + 1), k=4):
+            monkeypatch.setattr(skills_module, "_PROSE_LIMIT", limit)
+            found = {skill.name for skill in mentioned_skills(message, skills)}
+            assert found <= full, (message[:limit], message[limit:])
+            loaded += bool(found)
+    assert loaded > 100
+
+
+@pytest.mark.parametrize(
+    ("start", "rest", "loads"),
+    [
+        ("**Fix** `it` & run $deploy, for $5.\n", "log line\n", ["deploy"]),
+        ("*$deploy版* now ", "log line\n", ["deploy版"]),
+        ("_$deploy版_ now ", "log line\n", []),
+        ("- [ ] one\n- $deploy it\n\n", "log line\n", ["deploy"]),
+        ("`$deploy it ", "a " * 9 + "\n", []),
+        ("[$deploy][r] ", "a " * 9 + "\n", []),
+    ],
+)
+def test_a_cut_message_loads_a_name_far_before_the_cut_unless_its_block_has_an_open_mark(
+    start: str, rest: str, loads: list[str]
+) -> None:
+    """Plain Markdown before a huge log keeps its skill. A name in a span that the cut leaves open does not load."""
+    skills = [Skill(name=name, description="", path=Path("SKILL.md"), body="x") for name in ("deploy", "deploy版")]
+    message = start + rest * _PROSE_LIMIT + "`\n\n[r]: u"
+    assert [skill.name for skill in mentioned_skills(message, skills)] == loads
 
 
 @pytest.mark.parametrize("message", ["&#36;deploy", "| a | b |\n| - | - |\n| `x|$deploy` |"], ids=["entity", "table"])
