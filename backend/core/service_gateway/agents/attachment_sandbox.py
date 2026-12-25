@@ -622,6 +622,8 @@ class SandboxCommandRunner(SessionTable):
         # The refused box whose network is off, as the provider confirmed, and the failed tries before that.
         self._cut: SandboxEnvironment | None = None
         self._cut_failures = 0
+        # The box of a failed command. Its drop has its own thread, so the next command can come before it.
+        self._broken: SandboxEnvironment | None = None
         self._copied: set[str] = set()
         # Files that failed to copy into this box; they are not tried again until a new box opens.
         self._failed: set[str] = set()
@@ -1040,6 +1042,11 @@ class SandboxCommandRunner(SessionTable):
                 self._leave_box()
             if choice is not None:
                 return self._ready_copy(choice)
+            if self._env is not None and self._env is self._broken:
+                broken = self._detach()
+                stop = threading.Thread(target=self._stop, args=(broken,), name="chat-sandbox-drop", daemon=True)
+                # The new box does not wait for the stop of the old one.
+                start_thread(stop, or_run=True)
             age = self._clock() - self._box_started
             if self._env is not None and age >= self._reopen_after and (not self._busy() or age >= self._reopen_by):
                 old = self._env
@@ -1832,6 +1839,7 @@ class SandboxCommandRunner(SessionTable):
             # A box that stopped early fails every later command, so the next one opens a new box.
             # This runs on the bridge's loop thread, which must never wait on
             # ``_box_lock`` or ``sync_bridge.run``, so the drop runs in its own thread.
+            self._broken = call.env
             self._drop_later(partial(self._drop_box, call.env))
         elif result is not None:
             exit_code = self._show_result(session, result, streamed)
@@ -2002,10 +2010,11 @@ class SandboxCommandRunner(SessionTable):
                     session.append(_UNPAID_STOP_TEXT if self._unpaid is env else _STOPPED_TEXT)
                 if not stopped or session.reason is None:
                     _lose(session)
-            session.finish(1)
             if call.copy is not None and not self._shutdown:
                 # Its result says what happened. After a shutdown only the next process can tell the agent.
+                # Before the end shows, because the next command's box reports each command that is still recorded.
                 call.copy.forget(call.command_id)
+            session.finish(1)
         with self._box_lock:
             self._settle_ended()
 
