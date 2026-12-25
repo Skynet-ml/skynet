@@ -1,10 +1,9 @@
 import { createElement } from "react";
-import type { IconProps } from "@phosphor-icons/react";
 
 import { msg } from "@/shared/lib/messages";
 import type { SandboxProviderCatalog } from "@/shared/lib/api";
 import type { MessageKey } from "@/shared/lib/generated/ui-catalog";
-import { Cube, Desktop, Globe } from "@/shared/ui/icons";
+import { Cube, Desktop, Globe, type IconProps } from "@/shared/ui/icons";
 
 // The run view's runtime names and the Mac/Web icons of the run place choice;
 // UI copy never names the sandbox vendor.

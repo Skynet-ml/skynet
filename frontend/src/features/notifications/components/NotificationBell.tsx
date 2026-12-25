@@ -14,7 +14,7 @@ import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { sessionIdentity } from "@/shared/lib/session-identity";
 import { cn } from "@/shared/lib/utils";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
-import { Bell, Checks, Gear, Trash, X, type Icon, FunnelSimple, ListBullets } from "@/shared/ui/icons";
+import { Bell, Checks, Gear, Trash, X, type FillableIcon, FunnelSimple, ListBullets } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { TooltipBody, TooltipButton } from "@/shared/ui/tooltip-button";
@@ -31,7 +31,7 @@ const ICON_BUTTON =
 
 const TABS: ReadonlyArray<{
   value: NotificationTab;
-  icon: Icon;
+  icon: FillableIcon;
   label: "notifications.tab.focused" | "notifications.tab.everything";
   tip: "notifications.tab.focused_tip" | "notifications.tab.everything_tip";
 }> = [

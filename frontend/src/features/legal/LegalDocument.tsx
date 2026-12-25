@@ -9,7 +9,8 @@
  * (SKY-629).
  */
 
-import type { Icon } from "@phosphor-icons/react";
+import { ScrollIcon } from "@phosphor-icons/react/dist/ssr/Scroll";
+import { ShieldCheckIcon } from "@phosphor-icons/react/dist/ssr/ShieldCheck";
 import {
   CalendarBlank,
   Clock,
@@ -19,6 +20,7 @@ import {
   Envelope,
   FileText,
   Globe,
+  type Icon,
   Key,
   Lock,
   Scroll,
@@ -168,7 +170,7 @@ export function LegalDocumentBody({
   // English (and its regional variants) is the source text; every other
   // language is a translation that the English version controls.
   const isTranslation = locale !== "en" && !locale.startsWith("en-");
-  const DocumentIcon = kind === "privacy" ? ShieldCheck : Scroll;
+  const DocumentIcon = kind === "privacy" ? ShieldCheckIcon : ScrollIcon;
   const minutes = readingMinutes(document);
   const titleId = compact ? "legal-dialog-title" : "legal-document-title";
 

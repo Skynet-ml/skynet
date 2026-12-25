@@ -1,10 +1,9 @@
 "use client";
 
-import type { Icon } from "@phosphor-icons/react";
-
 import {
   ArrowCounterClockwise,
   Compass,
+  type FillableIcon,
   FadersHorizontal,
   GraduationCap,
   SlidersHorizontal,
@@ -20,7 +19,7 @@ import { useExperienceOptional } from "../providers/experience-provider";
 import { LEVEL_KEYS } from "./level-keys";
 import { TOUCH_TAP } from "./touch";
 
-const LEVEL_ICONS: Record<ExperienceLevel, Icon> = {
+const LEVEL_ICONS: Record<ExperienceLevel, FillableIcon> = {
   guided: Compass,
   standard: FadersHorizontal,
   expert: GraduationCap,
