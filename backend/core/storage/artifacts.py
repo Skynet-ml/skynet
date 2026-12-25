@@ -2896,6 +2896,29 @@ class ArtifactJobStore:
             session.commit()
             return record
 
+    def has_sweep_work(self) -> bool:
+        """Tell in one read whether :meth:`sweep_stale` or :meth:`settle_costs` can find a job.
+
+        Both select a subset of these rows: the running jobs, and the ended
+        jobs whose cost is not final.
+
+        Returns:
+            Whether a job runs or waits for its final cost.
+        """
+        with Session(self._engine) as session:
+            open_job = session.scalar(
+                select(ArtifactJobModel.id)
+                .where(
+                    or_(
+                        ArtifactJobModel.status == "running",
+                        ArtifactJobModel.status.in_(TERMINAL_JOB_STATES)
+                        & (ArtifactJobModel.result["cost_final"].as_boolean() == false()),
+                    )
+                )
+                .limit(1)
+            )
+            return open_job is not None
+
     def sweep_stale(self, now: datetime | None = None) -> list[str]:
         """End the jobs whose worker died, so the caller can close their boxes.
 
