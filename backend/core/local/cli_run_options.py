@@ -195,6 +195,8 @@ def _claude(setup: CliSetup, tools: bool, workdir: Path) -> RunOptions:
         args.append("--disable-slash-commands")
     if not setup.mcp_servers or not tools:
         args.append("--strict-mcp-config")
+        # The connectors of the claude.ai account come from the network, not from an MCP file.
+        settings["disableClaudeAiConnectors"] = True
     elif setup.mcp_servers_off:
         off = setup.mcp_servers_off
         names = {*off, *(name for name in _configured_servers("Claude Code", folders) if _is_off(name, off))}
