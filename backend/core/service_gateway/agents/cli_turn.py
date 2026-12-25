@@ -145,7 +145,7 @@ from .pi_bridge import _TURN_STOP, _LoopbackServer
 from .pi_react import CONCURRENT_TOOLS, _in_thread
 from .skills import SKILL_TOOL
 from .steering import SteerInbox, steer_applied
-from .subagent_runs import SUBAGENT_TASKS_TOOL, TOOL_REQUEST, ToolRequest
+from .subagent_runs import SUBAGENT_TASKS_TOOL, TOOL_REQUEST, ToolRequest, cut_utf16
 from .subagents import SUBAGENT_TOOL, run_as_subagent, subagent_of_path
 from .todo_tools import TODO_WRITE_TOOL
 from .tool_images import result_images
@@ -1863,6 +1863,7 @@ async def _stream_turn(
     on_output: Callable[[], None] | None = None,
     on_commands: Callable[[CommandsListed], None] | None = None,
     anywhere: bool = False,
+    closed: int = 0,
 ) -> tuple[str, TurnCompleted | None]:
     """Run the provider's turn and map its events to the chat's stream events.
 
@@ -1886,6 +1887,7 @@ async def _stream_turn(
         on_output: Called on each text and each tool call of the CLI.
         on_commands: Keeps the list of ``/`` commands that the CLI reports, or ``None``.
         anywhere: Whether the CLI also runs a ``/`` command inside a message.
+        closed: How much of the reply stands before the last steer. The steer closed its bubble, so it stays there.
 
     Returns:
         The reply text and the provider's last event, or ``None`` when it sent none.
@@ -1897,8 +1899,6 @@ async def _stream_turn(
     session_allowed = set() if allowed is None else allowed
     # Text with no phase is the reply only when no tool call follows it.
     loose = bool(shown)
-    # How much of the reply stands before the last steer. The steer closed its bubble, so it stays there.
-    closed = 0
     plan = ""
     names: dict[str, str] = {}
     # The commands and subagents that got no end yet, each with the last output it sent.
@@ -2782,10 +2782,26 @@ class _TurnResult:
         self._shown = self._written = False
         self._cost: float | None = 0.0
         self._prompt_cost: float | None = None
-        self.reply = ""
+        self._reply = ""
+        # The part of the reply that no steer closed.
+        self._rest = ""
+        # The reply text that the chat shows before the last steer, and after it.
+        self._closed = self.open = ""
         self.ended: TurnCompleted | None = None
         self.prompts = 0
         self.joined = False
+
+    @property
+    def reply(self) -> str:
+        """The turn's reply. When steers closed all of it, all closed text, which the chat takes off as a prefix."""
+        return self._closed if not self.open and self._reply in self._closed else self._reply
+
+    def steered(self) -> None:
+        """Note that a steer closed the text above it. That text stays there, so no later prompt sends it again."""
+        if self._shown:
+            self._rest = ""
+        self._closed += self.open
+        self.open = ""
 
     def _total_cost(self) -> float | None:
         """Return the cost of all prompts, or ``None`` when one of them is unknown."""
@@ -2801,11 +2817,16 @@ class _TurnResult:
         """
         if event["event"] == "message_reset":
             self._shown = self._written = False
+            self.open = ""
         elif event["event"] == "message_patch":
             if self._shown:
                 self._shown = False
+                self.open = ""
                 self._emit({"event": "message_reset", "data": {}})
             self._written = True
+            data = event["data"]
+            if data.get("phase") != "commentary" and "parent_id" not in data:
+                self.open = cut_utf16(self.open, data.get("replace", 0)) + data["chunk"]
         elif event["event"] == "context_usage":
             self._prompt_cost = event["data"]["cost_usd"]
             event = {**event, "data": {**event["data"], "cost_usd": self._total_cost()}}
@@ -2828,13 +2849,14 @@ class _TurnResult:
         # The session can hold a part of a failed prompt, so its count is not known.
         self.joined = self.joined or ended is None or failed or ended.joined
         if not failed and reply.strip():
-            self.reply, self._shown = reply, True
-        elif self.reply and not self._shown:
+            self._reply, self._rest, self._shown = reply, self.open, True
+        elif self._reply and not self._shown:
             if self._written:
                 self._emit({"event": "message_reset", "data": {}})
-            self._emit({"event": "message_patch", "data": {"chunk": self.reply}})
-            self._shown = True
-        if not failed or not self.reply:
+            if self._rest:
+                self._emit({"event": "message_patch", "data": {"chunk": self._rest}})
+            self.open, self._shown = self._rest, True
+        if not failed or not self._reply:
             self.ended = ended
         self._written = False
         return not failed
@@ -2942,6 +2964,7 @@ async def _run_host_cli_turn(
             raise
     new_works = False
     shown = ""
+    closed = 0
     taken: list[str] = []
 
     def on_output() -> None:
@@ -2980,8 +3003,10 @@ async def _run_host_cli_turn(
             # so the next turn replays the chat in a new session.
             store(None)
 
+    result = _TurnResult(emit)
     if steer_inbox is not None:
         store_steer = steer_inbox.on_taken
+        send_steered = steer_inbox.emit
 
         def on_taken(text: str) -> None:
             """Store a steer the CLI took, and note a failure.
@@ -3000,10 +3025,18 @@ async def _run_host_cli_turn(
                 raise
             took_steer = True
 
-        steer_inbox = dataclasses.replace(steer_inbox, on_taken=on_taken)
+        def send_steer(event: dict) -> None:
+            """Close the reply text above the steer.
+
+            Args:
+                event: The ``steer_applied`` event.
+            """
+            result.steered()
+            send_steered(event)
+
+        steer_inbox = dataclasses.replace(steer_inbox, on_taken=on_taken, emit=send_steer)
     token = secrets.token_urlsafe(32)
     server = _ToolServer(react, token, subagent_excluded, tool_search="tool_search" in capabilities)
-    result = _TurnResult(emit)
     completed: TurnCompleted | None = None
     deleted = False
     resumed = False
@@ -3076,6 +3109,7 @@ async def _run_host_cli_turn(
                 trace=trace,
                 lost_reason=LOST_CLI_CLOSED if "background_work" in capabilities else LOST_ENDS_WITH_REPLY,
                 shown=shown if config.resume_id is None else "",
+                closed=closed if config.resume_id is None else 0,
                 on_output=on_output if config.resume_id is None else None,
                 on_commands=keep_commands,
                 anywhere=anywhere,
@@ -3164,7 +3198,7 @@ async def _run_host_cli_turn(
                 logger.warning("%s could not resume its session: %s", factory.label, completed.error)
                 if leaves and reply:
                     # The left CLI gave a reply of its own first. The chat shows it, and the new session must know it.
-                    shown = reply
+                    shown, closed = reply, len(reply) - len(result.open)
                     history = [*history, {"role": "assistant", "content": reply.strip()}]
                 if taken:
                     # The refused session took these messages with it, so they join the message that starts the

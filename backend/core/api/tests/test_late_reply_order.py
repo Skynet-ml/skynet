@@ -888,6 +888,9 @@ def test_a_reply_around_another_users_message_stays_with_its_asker(
     """
     rows = _reply_around_bob(database, order, asker)
     assert [row.content for row in rows][1:] == shown
+    # The mark of the asker joins the part's own data (TD-e-2).
+    lists = {row.content: row.router_metadata["todos"]["explanation"] for row in rows if row.content.startswith("p")}
+    assert lists == {f"p{number}": f"p{number}" for number in range(len(order) - order.count("bob") + 1)}
     alices = [text_ for text_ in shown if text_ != "bob" and (asker or text_.startswith("s"))]
     for user, own in ((_ALICE, alices), (_BOB, ["bob"])):
         assert [row.content for row in late_subagents.own_rows(rows, user) if row] == own
