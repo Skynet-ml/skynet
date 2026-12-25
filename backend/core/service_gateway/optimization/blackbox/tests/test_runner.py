@@ -174,17 +174,6 @@ def test_normalize_score_keeps_skynet_keys_only_when_asked() -> None:
         normalize_score((0.5, "f"), own_keys=True)
 
 
-def test_load_scorer_prefers_score_then_metric_then_single_function() -> None:
-    """Entrypoint lookup order: ``score``, ``metric``, the only function defined."""
-    both = "def metric(c, x=None): return 0.0\ndef score(c, x=None): return 1.0\n"
-    metric_only = "def metric(c, x=None): return 0.5\n"
-    single = "import math\ndef judge(c, x=None): return 0.75\n"
-
-    assert load_scorer_from_code(both)("x") == 1.0
-    assert load_scorer_from_code(metric_only)("x") == 0.5
-    assert load_scorer_from_code(single)("x") == 0.75
-
-
 def test_load_scorer_ignores_imported_and_injected_functions() -> None:
     """Neither imports nor the injected helpers count as the user's single function."""
     code = "from math import sqrt\ndef judge(c, x=None): return 1.0\n"

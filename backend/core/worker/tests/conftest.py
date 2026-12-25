@@ -38,7 +38,7 @@ class FakeJobStore:
     """Worker-tier subset of the JobStore protocol backed by in-memory dicts.
 
     Implements only the methods the worker actually calls; the full protocol
-    impl lives in ``core/storage/tests/conftest.py``.
+    is ``core/storage/base.py``.
     """
 
     def __init__(self) -> None:

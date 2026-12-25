@@ -246,9 +246,7 @@ def test_cancel_job_sets_event_for_processing_job(worker: BackgroundWorker) -> N
     worker.enqueue_job("opt-1")
     worker._get_next_job()  # moves to _processing_jobs
     worker.cancel_job("opt-1")
-    # Event was set — the running thread would observe this on next poll.
-    # The event entry may or may not still be in _cancel_events; the key thing
-    # is cancel_job returned True.
+    assert worker._cancel_events["opt-1"].is_set()
 
 
 def test_cancel_job_returns_true_for_processing_job(worker: BackgroundWorker) -> None:

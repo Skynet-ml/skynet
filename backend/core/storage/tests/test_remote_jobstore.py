@@ -1319,7 +1319,7 @@ def test_list_jobs_username_filter(store: SQLiteJobStore) -> None:
     store.create_job("lj-bob")
     store.set_payload_overview("lj-bob", {"username": "bob"})
     result = store.list_jobs(username="alice")
-    assert all(j["optimization_id"] == "lj-alice" for j in result)
+    assert [j["optimization_id"] for j in result] == ["lj-alice"]
 
 
 def test_list_jobs_optimization_type_filter(store: SQLiteJobStore) -> None:
@@ -3451,3 +3451,49 @@ def test_a_resume_with_no_budget_does_not_show_the_traffic_of_the_stop_before() 
         "final_evaluation_reason": "budget_reached",
         "ended_while_interrupted": True,
     }
+
+
+def test_delete_jobs_counts_a_repeated_id_once(store: SQLiteJobStore) -> None:
+    """A repeated id removes one row and counts once.
+
+    Args:
+        store: Disposable job store.
+    """
+    store.create_job("b-dup")
+    store.create_job("b-kept")
+    assert store.delete_jobs(["b-dup", "b-dup"]) == 1
+    assert not store.job_exists("b-dup")
+    assert store.job_exists("b-kept")
+
+
+@pytest.mark.parametrize(
+    ("filters", "expected"),
+    [
+        ({"optimization_type": "gepa"}, {"alice-pending", "alice-running", "bob-pending"}),
+        ({"status": "pending", "username": "alice"}, {"alice-pending", "alice-other-type"}),
+        ({"status": "running", "username": "bob"}, set()),
+        ({"status": "pending", "username": "alice", "optimization_type": "gepa"}, {"alice-pending"}),
+    ],
+)
+def test_list_and_count_jobs_apply_every_filter(
+    store: SQLiteJobStore, filters: dict[str, Any], expected: set[str]
+) -> None:
+    """The list and the count return only the jobs that match all the given filters.
+
+    Args:
+        store: Disposable job store.
+        filters: Filters for both calls.
+        expected: Ids of the matching jobs.
+    """
+    for optimization_id, status, username, optimization_type in (
+        ("alice-pending", "pending", "alice", "gepa"),
+        ("alice-other-type", "pending", "alice", "bootstrap"),
+        ("alice-running", "running", "alice", "gepa"),
+        ("bob-pending", "pending", "bob", "gepa"),
+    ):
+        store.create_job(optimization_id)
+        store.update_job(optimization_id, status=status)
+        store.set_payload_overview(optimization_id, {"username": username, "optimization_type": optimization_type})
+
+    assert {job["optimization_id"] for job in store.list_jobs(**filters)} == expected
+    assert store.count_jobs(**filters) == len(expected)

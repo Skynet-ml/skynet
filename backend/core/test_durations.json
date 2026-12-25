@@ -499,7 +499,6 @@
   "core/storage/tests/test_drop_run_folder_tables_migration.py": 0.0,
   "core/storage/tests/test_drop_tagging_tables_migration.py": 0.0,
   "core/storage/tests/test_effect_store.py": 2.0,
-  "core/storage/tests/test_jobstore_contract.py": 0.1,
   "core/storage/tests/test_log_quota.py": 0.08,
   "core/storage/tests/test_migrate.py": 0.01,
   "core/storage/tests/test_object_store.py": 0.03,
