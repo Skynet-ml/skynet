@@ -22,6 +22,7 @@ from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
+from sqlalchemy import event as sql_event
 
 from core.api.errors import DomainError
 from core.billing.vercel_usage import PROPOSER_REGISTRY_HOSTS
@@ -35,6 +36,7 @@ from core.service_gateway.optimization.blackbox.registry import ENGINES
 from core.service_gateway.optimization.blackbox.repo_tree import REPO_SNAPSHOT_KEY
 from core.storage.artifacts import is_storable
 from core.storage.base import JobStore
+from core.storage.tests.test_remote_jobstore import SQLiteJobStore
 
 from .. import engine as engine_module
 from .. import repo_gate, repo_staging
@@ -551,6 +553,151 @@ def test_process_job_handles_key_error_when_job_deleted_mid_run(
         patch.object(engine_module, "validate_blackbox_payload"),
     ):
         worker._process_job("opt-8", 0)  # must not raise
+
+
+def _run_with_status_reads(
+    worker: BackgroundWorker, store: FakeJobStore, read: Callable[[int], dict[str, str]]
+) -> tuple[MagicMock, int]:
+    """Run ``opt-peer`` with a child that lives for three poll ticks and then returns a result.
+
+    Args:
+        worker: Worker under test.
+        store: In-memory job store.
+        read: Returns the store's status map; its argument counts the reads from 1.
+
+    Returns:
+        The child process mock and the number of status reads.
+    """
+    store.seed_job("opt-peer", payload=REAL_RUN_PAYLOAD)
+    worker.enqueue_job("opt-peer")
+    ctx, proc = make_mp_context(
+        exitcode=0,
+        result_events=[{"type": EVENT_RESULT, "result": {"baseline_test_metric": 0.5, "optimized_test_metric": 0.7}}],
+    )
+    proc.is_alive.side_effect = itertools.chain([True] * 3, itertools.repeat(False))
+    protect_dispatch(store, ctx)
+    reads = itertools.count(1)
+    calls: list[int] = []
+
+    def status_by_ids(optimization_ids: list[str]) -> dict[str, str]:
+        """Answer one status read.
+
+        Args:
+            optimization_ids: The ids the worker asked for.
+
+        Returns:
+            What ``read`` gives for this call.
+        """
+        assert optimization_ids == ["opt-peer"]
+        calls.append(next(reads))
+        return read(calls[-1])
+
+    store.get_jobs_status_by_ids = status_by_ids  # type: ignore[attr-defined]
+    with (
+        patch("core.worker.engine.notify_job_completed"),
+        patch.object(engine_module, "validate_blackbox_payload"),
+    ):
+        worker._process_job("opt-peer", 0)
+    return proc, len(calls)
+
+
+@pytest.mark.parametrize("persisted", ["cancelled", "paused"])
+def test_a_stop_stored_by_another_pod_stops_the_running_child(
+    worker: BackgroundWorker, store: FakeJobStore, persisted: str
+) -> None:
+    """A cancel or pause that only changes the stored status ends the run at the next tick.
+
+    Args:
+        worker: Worker under test.
+        store: In-memory job store.
+        persisted: Status the other pod wrote.
+    """
+
+    def stop_on_second_read(number: int) -> dict[str, str]:
+        """Store the other pod's status at the second read.
+
+        Args:
+            number: Count of this read.
+
+        Returns:
+            The stored status by id.
+        """
+        if number == 2:
+            store.update_job("opt-peer", status=persisted)
+        return {"opt-peer": store._jobs["opt-peer"]["status"]}
+
+    proc, _reads = _run_with_status_reads(worker, store, stop_on_second_read)
+
+    # One tick before the stop; the tick that reads the stop does not wait for the child again.
+    assert [call for call in proc.join.call_args_list if call.kwargs == {"timeout": worker._cancel_poll_interval}] == [
+        proc.join.call_args_list[0]
+    ]
+    proc.terminate.assert_called()
+    assert store._jobs["opt-peer"]["status"] == persisted
+    assert "result" not in store._jobs["opt-peer"]
+
+
+def test_a_failed_status_read_does_not_stop_the_running_child(worker: BackgroundWorker, store: FakeJobStore) -> None:
+    """Database errors in the three cancel checks leave the run alone, and it succeeds."""
+
+    def fail_while_running(number: int) -> dict[str, str]:
+        """Fail each read that a cancel check makes.
+
+        Args:
+            number: Count of this read.
+
+        Returns:
+            The stored status by id.
+
+        Raises:
+            ConnectionError: For the first three reads.
+        """
+        if number <= 3:
+            raise ConnectionError("database restarts")
+        return {"opt-peer": store._jobs["opt-peer"]["status"]}
+
+    _proc, reads = _run_with_status_reads(worker, store, fail_while_running)
+
+    assert reads == 4
+    assert store._jobs["opt-peer"]["status"] == "success"
+
+
+def test_a_row_deleted_during_the_run_takes_the_deleted_path(
+    worker: BackgroundWorker, store: FakeJobStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A status map without the run is no cancel while the child runs, and a deleted run at the end."""
+    with caplog.at_level(logging.INFO, logger=engine_module.__name__):
+        _proc, reads = _run_with_status_reads(worker, store, lambda _number: {})
+
+    assert reads == 4
+    assert "Optimization opt-peer was deleted during execution" in caplog.text
+    assert store._jobs["opt-peer"]["status"] == "running"
+
+
+def test_the_cancel_check_reads_only_the_status() -> None:
+    """Each check is one SELECT without the metrics, which can hold megabytes of scorer images."""
+    sql_store = SQLiteJobStore()
+    sql_store.create_job("opt-sql")
+    sql_worker = BackgroundWorker(job_store=sql_store, num_workers=1)
+    selects: list[str] = []
+    sql_event.listen(sql_store.engine, "before_cursor_execute", lambda *args: selects.append(args[2]))
+
+    sql_worker._raise_if_store_cancelled("opt-sql")
+    assert sql_worker._persisted_status("opt-sql") == "pending"
+
+    assert len(selects) == 2
+    for statement in selects:
+        assert statement.split("FROM")[0].split() == [
+            "SELECT",
+            "jobs.optimization_id",
+            "AS",
+            "jobs_optimization_id,",
+            "jobs.status",
+            "AS",
+            "jobs_status",
+        ]
+    with pytest.raises(KeyError):
+        sql_worker._persisted_status("gone")
 
 
 def test_process_job_cancellation_error_notifies_cancelled(
@@ -1453,8 +1600,8 @@ def test_a_cancel_stored_by_another_pod_stops_the_image_build(
     # The real store's narrow status read, which the cross-pod cancel check polls.
     monkeypatch.setattr(
         store,
-        "get_job_status_fields",
-        lambda optimization_id: {"status": store.get_job(optimization_id)["status"]},
+        "get_jobs_status_by_ids",
+        lambda optimization_ids: {job_id: store.get_job(job_id)["status"] for job_id in optimization_ids},
         raising=False,
     )
 
