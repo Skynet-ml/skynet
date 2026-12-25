@@ -65,6 +65,7 @@ from core.service_gateway.agents.agent_program import SUBMIT_TOOL
 from core.service_gateway.agents.compaction import history_with_summary
 from core.service_gateway.agents.model_text import split_model_text
 from core.service_gateway.agents.steering import STEER_APPLIED_EVENT, SteerInbox, SteerStore
+from core.service_gateway.agents.subagent_runs import cut_utf16
 
 Script = Callable[[SessionConfig, "_Provider"], AsyncIterator[ProviderEvent]]
 
@@ -1265,6 +1266,28 @@ def _watched_inbox(events: list[dict[str, Any]]) -> tuple[SteerInbox, asyncio.Ev
     return dataclasses.replace(_inbox(events, []), emit=emit), applied
 
 
+def _parts(events: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Read the stream as the chat does, where each steer closes one part of the reply.
+
+    Args:
+        events: The turn's events.
+
+    Returns:
+        The reply text and the text in the steps of each part.
+    """
+    parts = [{"reply": "", "steps": ""}]
+    for event in events:
+        data = event["data"]
+        if event["event"] == STEER_APPLIED_EVENT:
+            parts.append({"reply": "", "steps": ""})
+        elif event["event"] == "message_reset":
+            parts[-1]["reply"] = ""
+        elif event["event"] == "message_patch" and "parent_id" not in data:
+            kind = "steps" if data.get("phase") == "commentary" else "reply"
+            parts[-1][kind] = cut_utf16(parts[-1][kind], data.get("replace", 0)) + data["chunk"]
+    return parts
+
+
 def _wait_for_steer(script_end: ProviderEvent) -> Script:
     """Build a script that waits for one steer, then ends.
 
@@ -1400,27 +1423,151 @@ async def test_text_before_a_steer_shows_one_time(
             yield TextDelta(after, phase=phase)
         yield ToolStarted("t1", "Bash", "Run", {}, "command")
         yield ToolFinished(call_id="t1", output="")
+        yield TextDelta("Now I run it.", phase=phase)
+        yield ToolStarted("t2", "Bash", "Run", {}, "command")
+        yield ToolFinished(call_id="t2", output="")
         yield TextDelta("Final.", phase="final" if phase else None)
         yield TurnCompleted(resume_id=None)
 
     _install(monkeypatch, script, frozenset({"steer"}))
     reply = await asyncio.wait_for(_turn(tmp_path, events, steer_inbox=inbox), 5)
 
-    parts = [{"reply": "", "steps": ""}]
-    for event in events:
-        if event["event"] == STEER_APPLIED_EVENT:
-            parts.append({"reply": "", "steps": ""})
-        elif event["event"] == "message_reset":
-            parts[-1]["reply"] = ""
-        elif event["event"] == "message_patch":
-            parts[-1]["steps" if event["data"].get("phase") == "commentary" else "reply"] += event["data"]["chunk"]
+    parts = _parts(events)
     if phase == "final":
-        assert parts == [{"reply": before, "steps": ""}, {"reply": after + "Final.", "steps": ""}]
-        assert reply == before + after + "Final."
+        assert parts == [{"reply": before, "steps": ""}, {"reply": f"{after}Now I run it.Final.", "steps": ""}]
+        assert reply == f"{before}{after}Now I run it.Final."
     else:
         first = {"reply": "", "steps": before} if phase else {"reply": before, "steps": ""}
-        assert parts == [first, {"reply": "Final.", "steps": after}]
+        assert parts == [first, {"reply": "Final.", "steps": f"{after}Now I run it."}]
         assert reply == "Final."
+
+
+_STEER = "steer"
+_END = TurnCompleted(resume_id="s-1")
+_FAILED = TurnCompleted("s-1", "error", "usage limit")
+_PLAN = ProposedPlan("The plan.")
+_GONE = TurnCompleted(None, "error", "gone", resume_failed=True)
+_CALL = [ToolStarted("t1", "Bash", "Run", {}, "command"), ToolFinished(call_id="t1", output="")]
+
+
+@pytest.mark.parametrize(
+    ("prompts", "shown"),
+    [
+        pytest.param(
+            [["A. ", _STEER, "B.", _END], ["Trying", _FAILED]], [("A. ", ""), ("B.", "")], id="follow-up-fails"
+        ),
+        pytest.param(
+            [["A. ", _STEER, "B.", _END], ["Trying", *_CALL, _END]],
+            [("A. ", ""), ("B.", "Trying")],
+            id="follow-up-has-no-reply",
+        ),
+        pytest.param([["A.", _END], [_STEER, "Trying", _FAILED]], [("A.", ""), ("", "")], id="steer-in-the-follow-up"),
+        pytest.param(
+            [["A.", _END], ["Trying", _STEER, *_CALL, _END]],
+            [("Trying", ""), ("A.", "")],
+            id="steer-after-new-text",
+        ),
+        pytest.param(
+            [["A.", _END], ["Trying", *_CALL, _END], [_STEER, "Two", _FAILED]],
+            [("A.", "Trying"), ("", "")],
+            id="steer-after-the-reply-came-back",
+        ),
+        pytest.param(
+            [["A. ", _STEER, _END], ["B.", _STEER, *_CALL, _END]],
+            [("A. ", ""), ("B.", ""), ("", "")],
+            id="steer-in-each-prompt",
+        ),
+        pytest.param(
+            [["A. ", _STEER, *_CALL, "B.", _STEER, _END]], [("A. ", ""), ("B.", ""), ("", "")], id="no-follow-up"
+        ),
+        pytest.param(
+            [["A. ", _STEER, "B\U0001f642", TextDelta("C.", replaces="\U0001f642"), _END], ["Trying", _FAILED]],
+            [("A. ", ""), ("BC.", "")],
+            id="replaced-text",
+        ),
+        pytest.param(
+            [
+                ["A.", _STEER, TextDelta("Note", phase="commentary"), TextDelta("Sub", parent_call_id="t9"), _END],
+                ["Trying", _FAILED],
+            ],
+            [("A.", ""), ("", "Note")],
+            id="other-text-is-no-reply",
+        ),
+        pytest.param(
+            [["A. ", _STEER, "B.", *_CALL, "C.", _END], ["Trying", _FAILED]],
+            [("A. ", ""), ("C.", "B.")],
+            id="text-that-went-to-the-steps",
+        ),
+        pytest.param([["A.", _END], ["B.", _END], ["Trying", _FAILED]], [("B.", "")], id="only-the-newest-reply"),
+        pytest.param(
+            [["A.", _END], ["Trying", _STEER, *_CALL, _END], [_STEER, _FAILED]],
+            [("Trying", ""), ("A.", ""), ("", "")],
+            id="steer-closes-the-reply-that-came-back",
+        ),
+        pytest.param([["A.", _END], [_STEER, _PLAN, _END]], [("A.", ""), ("", "")], id="plan-after-the-steer"),
+        pytest.param(
+            [["A. ", _STEER, "B.", _GONE], [*_CALL, "C.", _END]], [("A. ", ""), ("C.", "B.")], id="new-session"
+        ),
+        pytest.param(
+            [["A. ", _STEER, "B.", _GONE], [*_CALL, "C.", _END], ["Trying", *_CALL, _END]],
+            [("A. ", ""), ("C.", "B.Trying")],
+            id="new-session-and-follow-up",
+        ),
+    ],
+)
+async def test_text_that_a_steer_closed_never_comes_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, prompts: list[list[Any]], shown: list[tuple[str, str]]
+) -> None:
+    """A later prompt puts back only the part of the reply that no steer closed (TD-e-1).
+
+    Args:
+        monkeypatch: Installs the fake provider and a short poll.
+        tmp_path: The chat's folder.
+        prompts: What the CLI sends for each prompt; a plain text is its reply text.
+        shown: The reply and the steps of each part after the turn.
+    """
+    monkeypatch.setattr(cli_turn, "_STEER_POLL_SECONDS", 0.01)
+    # Only Claude Code leaves a session, and only its text can stand before a refused resume.
+    monkeypatch.setattr(cli_turn, "_leaves_session", lambda *_args: True)
+    left = prompts[0][-1] is _GONE
+    if left:
+        state = {"provider": "fake", "cwd": str(tmp_path), "resume_id": "old"}
+        (tmp_path / "cli-session.json").write_text(json.dumps(state), encoding="utf-8")
+    events: list[dict[str, Any]] = []
+    inbox, applied = _watched_inbox(events)
+    inbox.store.take("alice", "k1")
+    waiting = list(prompts)
+
+    async def script(_config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Send the next prompt's events, and wait where the user steers.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The turn's events.
+        """
+        for event in waiting.pop(0):
+            if event is _STEER:
+                applied.clear()
+                inbox.store.post("alice", "k1", "use tabs")
+                await applied.wait()
+            else:
+                yield TextDelta(event) if isinstance(event, str) else event
+
+    _install(monkeypatch, script, frozenset({"steer"}))
+    program = _program()
+    program.owed = lambda _on: "start it" if waiting else None
+    monkeypatch.setattr(f"{__name__}._program", lambda: program)
+    reply = await asyncio.wait_for(_turn(tmp_path, events, steer_inbox=inbox), 5)
+
+    parts = _parts(events)
+    assert [(part["reply"], part["steps"]) for part in parts] == shown
+    # At the end the chat shows the reply when the last part is empty, without the closed text it starts with.
+    closed = "".join(part["reply"] for part in parts[:-1])
+    plan = _PLAN.markdown if any(_PLAN in prompt for prompt in prompts) else ""
+    assert parts[-1]["reply"] or reply.removeprefix(closed) == plan
 
 
 async def test_text_that_replaces_text_before_a_steer_is_kept(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
