@@ -583,7 +583,7 @@ test("only a 404 marks a conversation as gone", async () => {
       apiUrl: () => "", apiBase: () => "", fetchWithAuthRetry: respond,
       toSummary: (raw: any) => ({ id: raw.id }), readMessages: (raw: any) => raw.messages,
       notePaneTabs: (...args: unknown[]) => noted.push(args),
-      paneTabsLoadMark: () => "mark",
+      paneTabsLoadMark: () => "mark", noteGuestChat: () => {},
     })("c1");
   assert.deepEqual(await load(async () => ({ ok: false, status: 404 })), { detail: null, missing: true });
   assert.deepEqual(await load(async () => ({ ok: false, status: 502 })), { detail: null, missing: false });
@@ -2018,4 +2018,10 @@ test("the @ list has models in a normal chat and none in the setup chat", () => 
     })();
   assert.deepEqual(models(false), []);
   assert.equal(models(true), undefined);
+});
+
+test("the panel lists no account skills in a setup chat or in a chat of another user", () => {
+  const text = source(panel);
+  assert.match(text, /const guestChat = React\.useSyncExternalStore\(\s*watchGuestChats,\s*\(\) => isGuestChat\(agentConversationId\)/);
+  assert.match(text, /useLocalSkills\([^;]*setupChat \|\| guestChat,\s*\);/);
 });

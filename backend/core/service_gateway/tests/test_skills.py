@@ -274,6 +274,31 @@ def test_mentioned_skills_finds_dollar_names_once_in_order(tmp_path: Path) -> No
     assert mentioned_skills("no skills here", skills) == []
 
 
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("$deployを使って", ["deploy"]),
+        ("$deploy를 실행", ["deploy"]),
+        ("$deploy部署一下", ["deploy"]),
+        ("$deployעכשיו", ["deploy"]),
+        ("$deploy:使って", ["deploy"]),
+        ("$deploy。", ["deploy"]),
+        ("$deployment $deploy2 $deploy_x $deploy-x $deploy:x $deploy.x", []),
+        ("$deploy版 now", ["deploy版"]),
+        ("$deploy-prodを使って", ["deploy-prod"]),
+        ("$סקירהx $סקירהות", []),
+        ("$סקירה.", ["סקירה"]),
+    ],
+)
+def test_a_mention_ends_where_its_name_ends(message: str, expected: list[str]) -> None:
+    """Text without spaces can follow a name, and a longer name is never read as a shorter one."""
+    skills = [
+        Skill(name=name, description="", path=Path("SKILL.md"), body="x")
+        for name in ("deploy", "deploy-prod", "deploy版", "סקירה")
+    ]
+    assert [skill.name for skill in mentioned_skills(message, skills)] == expected
+
+
 def test_mentions_prompt_gives_each_picked_skill_body(tmp_path: Path) -> None:
     """The prompt holds each picked skill's text; no pick gives no prompt."""
     skill = Skill(
@@ -346,6 +371,59 @@ def test_refused_frontmatter_marks_only_that_skill(tmp_path: Path, frontmatter: 
     assert found["bad"].description == "First line"
     assert [skill.name for skill in listed_skills(found.values())] == ["good"]
     assert [skill.name for skill in mentioned_skills("use $bad", found.values())] == ["bad"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "---\n{flag}\nBody",
+        "\n---\n{flag}\n---\nBody",
+        "\n\ufeff---\n{flag}\n---\nBody",
+        "---\n{flag}\n...\nBody",
+        "---\n{flag}\n ---\nBody",
+        "---\n{flag}\n----\nBody",
+        "----\n{flag}\n---\nBody",
+        "--- # note\n{flag}\n---\nBody",
+        "---\r{flag}\r---\rBody",
+    ],
+    ids=[
+        "no-close",
+        "blank-line-first",
+        "late-byte-order-mark",
+        "dots-close",
+        "indented-close",
+        "long-close",
+        "long-open",
+        "text-after-open",
+        "lone-returns",
+    ],
+)
+def test_unclear_frontmatter_leaves_the_skill_to_the_user(text: str) -> None:
+    """Frontmatter that no rule can split may hold the flag, so the model may not start the skill."""
+    skill = parse_skill("unclear", Path("SKILL.md"), text.format(flag="disable-model-invocation: true"))
+    assert not skill.model_invocable
+    assert skill.description.strip("-")
+
+
+@pytest.mark.parametrize(
+    ("value", "invocable"),
+    [
+        ("true", False),
+        ("yes", False),
+        ('"true"', False),
+        ("'True '", False),
+        ("1", False),
+        ("maybe", False),
+        ("false", True),
+        ("no", True),
+        ('"false"', True),
+        ("", True),
+    ],
+)
+def test_only_a_clear_no_leaves_the_skill_to_the_model(value: str, invocable: bool) -> None:
+    """A flag with any other value than false keeps the model from the skill."""
+    text = f"---\ndisable-model-invocation: {value}\n---\nBody"
+    assert parse_skill("flagged", Path("SKILL.md"), text).model_invocable is invocable
 
 
 @pytest.mark.parametrize("text", ["Body", "---\n---\nBody", "---\n# note\n---\nBody"])

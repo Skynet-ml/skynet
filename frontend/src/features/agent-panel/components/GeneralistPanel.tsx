@@ -180,6 +180,7 @@ import { latestCompactionIndex } from "../lib/compaction";
 import { rollbackRefused } from "../lib/edit-turn";
 import { chatNeedsUser, expandOnAttention } from "../lib/float-attention";
 import { forkPoints } from "../lib/fork";
+import { isGuestChat, watchGuestChats } from "../lib/guest-chats";
 import { modelChanges } from "../lib/model-changes";
 import { adoptPaneTabs } from "../lib/pane-tabs-api";
 import { railItemsOf } from "../lib/rail-items";
@@ -1152,6 +1153,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         : workspaceOverride?.id === agentConversationId
           ? workspaceOverride.workspace
           : null;
+  const guestChat = React.useSyncExternalStore(
+    watchGuestChats,
+    () => isGuestChat(agentConversationId),
+    () => false,
+  );
   const changeWorkspace = (workspace: ChatWorkspace | null) => {
     if (agentConversationId === null) {
       setDraftWorkspace(workspace);
@@ -1939,7 +1945,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const localSkills = useLocalSkills(
     shownWorkspace?.provider === "local" ? shownWorkspace.path : null,
     skillsAccount(chatAccounts.data, localMenu.side === "local" ? (cliModel ?? agent.model) : null, cliPicks),
-    setupChat,
+    setupChat || guestChat,
   );
   const shownSkills = React.useMemo(() => localSkills ?? [], [localSkills]);
   // A mode that this CLI lacks shows, and runs, as its strictest one; the saved pick stays for the other CLIs.

@@ -217,6 +217,7 @@ class ConversationDetail(BaseModel):
     environment_id: str | None = Field(default=None, description=ENVIRONMENT_ID_TEXT)
     pane_tabs: PaneTabs | None = Field(default=None, description="The chat pane's saved tabs, or null when none.")
     tool_names: list[str] = Field(default_factory=list, description="The offered tools that the chat's text names.")
+    owned: bool = Field(description="Whether the reader owns the chat; the skills of a guest do not load in it.")
 
 
 class ConversationMessage(BaseModel):
@@ -1251,6 +1252,7 @@ def conversation_detail(
             updated_at=messages[-1].created_at if messages else cast(datetime, row.created_at),
             messages=messages,
             tool_names=_named_tools(msgs, owner=row.username if own else None),
+            owned=owned,
         )
     detail = ConversationDetail(
         id=cast(str, row.id),
@@ -1264,6 +1266,7 @@ def conversation_detail(
         environment_id=row.environment_id,
         pane_tabs=_pane_tabs(row),
         tool_names=_named_tools(msgs, owner=row.username if own else None),
+        owned=owned,
     )
     return _for_reader(detail, row, reader)
 

@@ -22,7 +22,7 @@ from ...models import ModelConfig
 from ...service_gateway.agents import generalist, pi_react, web_skills
 from ...service_gateway.tests.test_pi_react import _simulated_pi
 from ...service_gateway.tests.test_workspace_tools import _FakeSession, _mcp_tool, _ScriptedLM
-from ...storage.models import AgentConversationModel, Base
+from ...storage.models import AgentConversationModel, Base, ChatShareGrantModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import generalist_agent as agent_mod
@@ -302,12 +302,13 @@ def test_an_outage_of_the_token_refresh_is_not_a_missing_link(
     assert seen == [cause if cause == "connectors.unreachable" else "connectors.expired"]
 
 
-def _plain_turn(engine: Engine, wizard_state: dict[str, Any] | None = None) -> str:
-    """Send one turn of a new plain chat.
+def _plain_turn(engine: Engine, wizard_state: dict[str, Any] | None = None, conversation_id: str | None = None) -> str:
+    """Send one turn of a plain chat.
 
     Args:
         engine: The SQLite engine behind the store.
         wizard_state: The turn's wizard state.
+        conversation_id: The chat, or None for a new one.
 
     Returns:
         The event stream.
@@ -317,7 +318,13 @@ def _plain_turn(engine: Engine, wizard_state: dict[str, Any] | None = None) -> s
     app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username=_USER, role="user", groups=())
     res = TestClient(app).post(
         "/optimizations/generalist-agent",
-        json={"user_message": "hi", "chat_history": [], "wizard_state": wizard_state or {}, "trust_mode": "ask"},
+        json={
+            "user_message": "hi",
+            "chat_history": [],
+            "wizard_state": wizard_state or {},
+            "trust_mode": "ask",
+            "conversation_id": conversation_id,
+        },
     )
     assert res.status_code == 200, res.text
     return res.text
@@ -358,6 +365,22 @@ def test_a_chat_charges_its_box_when_only_a_skill_needs_it(
     _store_skill(engine, username, script=script)
     _plain_turn(engine, wizard_state)
     assert turn["charged"] == charged
+
+
+def test_a_guests_turn_opens_no_box_for_the_owners_skill(engine: Engine, turn: dict[str, list[Any]]) -> None:
+    """Check an editor in a shared chat whose owner has a skill with a script (SKY-1404)."""
+    _store_skill(engine, "bob@example.com", script=True)
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="chat-1", username="bob@example.com", title="Shared"))
+        session.flush()
+        session.add(
+            ChatShareGrantModel(
+                conversation_id="chat-1", grantee_username=_USER, role="editor", created_by="bob@example.com"
+            )
+        )
+        session.commit()
+    _plain_turn(engine, conversation_id="chat-1")
+    assert turn == {"opened": [], "charged": []}
 
 
 @pytest.mark.parametrize("source", ["managed", "byok"])

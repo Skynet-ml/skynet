@@ -347,9 +347,11 @@ def test_editor_gets_no_owner_workspace_or_pane_tabs() -> None:
     owner_view = alice.get(f"/agent/conversations/{chat_id}").json()
     assert owner_view["workspace"] is not None
     assert owner_view["pane_tabs"] is not None
+    assert owner_view["owned"] is True
     editor_view = bob.get(f"/agent/conversations/{chat_id}").json()
     assert editor_view["workspace"] is None
     assert editor_view["pane_tabs"] is None
+    assert editor_view["owned"] is False
     assert [m["content"] for m in editor_view["messages"]] == ["hi", "hello"]
 
 

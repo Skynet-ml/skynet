@@ -14,12 +14,13 @@ const noAccountSkills = () => Promise.resolve({ skills: [] as AccountSkill[] });
  * lists the installed ones; `folder` is the chat's local folder, whose project
  * skills join the list. `account` is the Claude Code account of the next message
  * (`skillsAccount`); null gives no skills. The web lists the account's skills
- * that are on, except in a setup chat, whose agent loads no skills.
+ * that are on, except in a chat whose agent does not load them (`noSkills`): a
+ * setup chat, or a chat of another user.
  */
 export function useLocalSkills(
   folder: string | null,
   account: string | null,
-  setupChat: boolean,
+  noSkills: boolean,
 ): SkillMention[] | undefined {
   const local = isLocalMode();
   const { data } = useCachedResource(
@@ -46,5 +47,5 @@ export function useLocalSkills(
   }, [local, folder, account]);
   // Another account's skills would name some that the message does not load.
   if (local) return loaded?.account === account ? loaded.skills : undefined;
-  return setupChat ? undefined : accountSkills;
+  return noSkills ? undefined : accountSkills;
 }

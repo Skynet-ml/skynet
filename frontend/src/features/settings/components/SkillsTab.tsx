@@ -144,7 +144,7 @@ export function SkillsTab() {
                 )}
                 {!skill.listed && (
                   <span className="text-xs text-muted-foreground">
-                    {formatMsg("settings.skills.only_named", { name: `$${skill.name}` })}
+                    {formatMsg("settings.skills.only_named", { name: `\u2066$${skill.name}\u2069` })}
                   </span>
                 )}
               </div>
@@ -174,7 +174,9 @@ export function SkillsTab() {
         open={confirm !== null}
         onOpenChange={(open) => !open && setConfirm(null)}
         title={msg("settings.skills.confirm_title")}
-        description={formatMsg("settings.skills.confirm_body", { name: confirm?.name ?? "" })}
+        description={formatMsg("settings.skills.confirm_body", {
+          name: `\u2068${confirm?.name ?? ""}\u2069`,
+        })}
         confirmLabel={msg("settings.skills.delete")}
         cancelLabel={msg("settings.security.macs.cancel")}
         onConfirm={() =>
