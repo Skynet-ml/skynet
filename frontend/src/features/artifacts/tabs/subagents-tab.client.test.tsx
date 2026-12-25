@@ -389,7 +389,9 @@ void it("lists Active and Done subagents and stops one or all", async () => {
   );
   assert.equal(done.querySelectorAll("button").length, 2, "an ended subagent has no Stop");
 
-  const stop = [...row.querySelectorAll("button")].find((b) => b.textContent === msg("agent.subagents.stop"));
+  const stop = row.querySelector(
+    `button[aria-label="${formatMsg("agent.background.stop_named", { title: "Check the docs" })}"]`,
+  );
   await click(stop);
   assert.deepEqual(seen.stops, ["sa-run"]);
   await click(active.querySelector("[data-stop-all]"));

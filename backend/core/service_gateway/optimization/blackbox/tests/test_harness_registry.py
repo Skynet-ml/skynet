@@ -3,17 +3,15 @@
 from __future__ import annotations
 
 import pkgutil
-import re
 
 import pytest
 
 from core.api.model_catalog import REASONING_EFFORTS
-from core.models import blackbox as blackbox_models
 from core.models.blackbox import (
+    BLACKBOX_HARNESS_ANTIGRAVITY_CLI,
     BLACKBOX_HARNESS_PI,
     BLACKBOX_HARNESSES,
     BLACKBOX_LOCAL_HARNESSES,
-    CLAUDE_CODE_LOCAL_ONLY,
     BlackboxProposer,
 )
 
@@ -41,20 +39,16 @@ def _efforts(spec: HarnessSpec) -> tuple[str, ...]:
     return tuple(REASONING_EFFORTS) if spec.supported_efforts is None else spec.supported_efforts
 
 
-# Every registered harness with no effort (its default) and with each level it declares (SKY-1104). The
-# local-only harnesses run only in the Mac app, so the cloud submit check below leaves them out (SKY-1218).
+# Every registered harness with no effort (its default) and with each level it declares (SKY-1104).
 _HARNESS_EFFORTS = [(spec_id, effort) for spec_id, spec in REGISTRY.items() for effort in (None, *_efforts(spec))]
-_CLOUD_HARNESS_EFFORTS = [item for item in _HARNESS_EFFORTS if item[0] not in BLACKBOX_LOCAL_HARNESSES]
-_LOCAL_HARNESS_EFFORTS = [item for item in _HARNESS_EFFORTS if item[0] in BLACKBOX_LOCAL_HARNESSES]
 
 
 def test_model_harness_ids_match_the_registry() -> None:
-    """Fail when a registered harness is in neither the request model's allowed ids nor the local-only ids."""
-    assert (*(spec_id for spec_id in REGISTRY if spec_id not in BLACKBOX_LOCAL_HARNESSES), "custom") == (
-        BLACKBOX_HARNESSES
-    )
-    assert set(BLACKBOX_LOCAL_HARNESSES) <= set(REGISTRY)
-    assert not set(BLACKBOX_LOCAL_HARNESSES) & set(BLACKBOX_HARNESSES)
+    """Fail when the registry and the request model's ids differ, except for the ids whose CLI runs on the Mac."""
+    # A stored run still names the retired ``antigravity_cli``, so the model knows it and no box runs it.
+    on_the_mac = {*BLACKBOX_LOCAL_HARNESSES, BLACKBOX_HARNESS_ANTIGRAVITY_CLI}
+    assert (*REGISTRY, "custom") == tuple(harness for harness in BLACKBOX_HARNESSES if harness not in on_the_mac)
+    assert not on_the_mac & set(REGISTRY)
 
 
 def test_every_harness_module_registers_its_agent() -> None:
@@ -86,7 +80,7 @@ def test_every_harness_has_a_working_launch_and_known_efforts(spec_id: str) -> N
         assert launch.run_command.strip()
 
 
-@pytest.mark.parametrize(("spec_id", "effort"), _CLOUD_HARNESS_EFFORTS)
+@pytest.mark.parametrize(("spec_id", "effort"), _HARNESS_EFFORTS)
 def test_submit_accepts_every_harness_at_each_effort_it_declares(spec_id: str, effort: str | None) -> None:
     """Pass submit validation and the harness step's rules for each registered harness (SKY-1104).
 
@@ -108,29 +102,3 @@ def test_register_rejects_a_duplicate_id() -> None:
     with pytest.raises(ValueError, match="already registered"):
         register(HarnessSpec(id="pi", launch=existing.launch, binary="pi", version="0", output_format="pi"))
     assert REGISTRY["pi"] is existing
-
-
-@pytest.mark.parametrize(("spec_id", "effort"), _LOCAL_HARNESS_EFFORTS)
-def test_submit_accepts_a_local_only_harness_only_in_the_mac_app(
-    spec_id: str, effort: str | None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Pass a local-only harness in local mode, at each effort it declares, and refuse it in the cloud (SKY-1218).
-
-    Args:
-        spec_id: The registered local-only harness id.
-        effort: The run's reasoning effort, or ``None`` for the harness default.
-        monkeypatch: Pytest fixture for the server mode.
-    """
-    fields = {
-        "proposer": {"harness": spec_id},
-        "reflection_model_config": {"name": "fake/model", "extra": {"reasoning_effort": effort} if effort else {}},
-    }
-    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
-    payload = _payload(**fields)
-    validate_blackbox_payload(payload, verify_scorer=False)
-    assert unsupported_proposer_settings(payload.proposer) == []
-
-    monkeypatch.setattr(blackbox_models.settings, "local_mode", False)
-    # ``_payload`` loads a stored payload, which skips the mode check, so a new proposer is validated here.
-    with pytest.raises(ValueError, match=re.escape(CLAUDE_CODE_LOCAL_ONLY)):
-        BlackboxProposer.model_validate(fields["proposer"])

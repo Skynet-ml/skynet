@@ -25,6 +25,9 @@ const LUMINANCE_THRESHOLD = 0.4;
 // Share of the disc the glyph fills; Simple Icons paths run edge to edge, so this sits
 // a little under lobehub's 0.7-0.75 to keep the corners inside the circle.
 const AVATAR_ICON_MULTIPLE = 0.62;
+/** Hairline inside every brand tile, so a black or white tile stays visible in both themes. */
+export const AVATAR_RING =
+  "inset 0 0 0 1px color-mix(in srgb, var(--foreground) 14%, transparent)";
 
 /** WCAG relative luminance of a ``#rrggbb`` colour. */
 function luminance(hex: string): number {
@@ -52,14 +55,7 @@ function brand({
 }): Brand {
   // A black brand colour would vanish on the dark theme, so the flat mark follows the text colour.
   const markColor = hex === "#000000" ? "currentColor" : hex;
-  const themed = hex === "#000000";
-  // A black tile melts into the dark theme, so it takes the theme's muted color
-  // and its glyph takes the text color, like the black and white provider tiles.
-  const glyphColor = themed
-    ? "currentColor"
-    : luminance(hex) < LUMINANCE_THRESHOLD
-      ? "#fff"
-      : "#000";
+  const glyphColor = luminance(hex) < LUMINANCE_THRESHOLD ? "#fff" : "#000";
   const Glyph = ({ size, color }: { size: number; color: string }) => (
     <svg
       width={size}
@@ -68,7 +64,8 @@ function brand({
       fill={color}
       role="img"
       aria-label={title}
-      style={{ flex: "none", lineHeight: 1 }}
+      className="text-inherit"
+      style={{ width: size, height: size, flex: "none", lineHeight: 1 }}
     >
       <path d={path} />
     </svg>
@@ -89,11 +86,7 @@ function brand({
     <span
       dir="ltr"
       className="inline-flex shrink-0 items-center justify-center rounded-full"
-      style={
-        themed
-          ? { width: size, height: size, background: "var(--muted)", color: "var(--foreground)" }
-          : { width: size, height: size, background: hex }
-      }
+      style={{ width: size, height: size, background: hex, boxShadow: AVATAR_RING }}
     >
       <Glyph size={Math.round(size * AVATAR_ICON_MULTIPLE)} color={glyphColor} />
     </span>
@@ -116,10 +109,7 @@ function colorBrand({
   title: string;
   viewBox: string;
   paths: ReadonlyArray<readonly [d: string, fill: string]>;
-  /**
-   * The avatar disc's colour, for a logo whose own background is part of the mark.
-   * A neutral logo uses ``var(--muted)`` here and ``currentColor`` paths, so it follows the theme.
-   */
+  /** The avatar disc's colour, for a logo whose own background is part of the mark. */
   disc?: string;
 }): Brand {
   const Mark = ({ size }: BrandMarkProps) => (
@@ -129,7 +119,8 @@ function colorBrand({
       viewBox={viewBox}
       role="img"
       aria-label={title}
-      style={{ flex: "none", lineHeight: 1 }}
+      className="text-inherit"
+      style={{ width: size, height: size, flex: "none", lineHeight: 1 }}
     >
       {paths.map(([d, fill]) => (
         <path key={d} d={d} fill={fill} />
@@ -139,8 +130,8 @@ function colorBrand({
   const Avatar = ({ size }: BrandMarkProps) => (
     <span
       dir="ltr"
-      className="inline-flex shrink-0 items-center justify-center rounded-full shadow-[inset_0_0_0_1px_rgba(0,0,0,0.08)]"
-      style={{ width: size, height: size, background: disc, color: "var(--foreground)" }}
+      className="inline-flex shrink-0 items-center justify-center rounded-full"
+      style={{ width: size, height: size, background: disc, boxShadow: AVATAR_RING }}
     >
       <Mark size={Math.round(size * AVATAR_ICON_MULTIPLE)} />
     </span>
@@ -186,28 +177,25 @@ export const GmiCloud = brand({
 export const Reflection = colorBrand({
   title: "Reflection AI",
   viewBox: "14 14 72 72",
-  disc: "var(--muted)",
   paths: [
     [
       "M17 50a15.51 15.51 0 1 0 31.02 0a15.51 15.51 0 1 0-31.02 0ZM21.5 50a11.01 11.01 0 1 1 22.02 0a11.01 11.01 0 1 1-22.02 0ZM51.99 50a15.51 15.51 0 1 0 31.02 0a15.51 15.51 0 1 0-31.02 0Z",
-      "currentColor",
+      "#000",
     ],
   ],
 });
 
 /**
  * Thinking Machines Lab's favicon (thinkingmachines.ai/images/apple-touch-icon.png):
- * a rounded square in a frame. The frame is the theme disc, so the mark does not
- * read as a bare "stop" square.
+ * a black rounded square in a white frame.
  */
 export const ThinkingMachines = colorBrand({
   title: "Thinking Machines",
   viewBox: "16 16 148 148",
-  disc: "var(--muted)",
   paths: [
     [
       "M41 31h98a10 10 0 0 1 10 10v98a10 10 0 0 1-10 10H41a10 10 0 0 1-10-10V41a10 10 0 0 1 10-10Z",
-      "currentColor",
+      "#000",
     ],
   ],
 });

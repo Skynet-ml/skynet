@@ -14,7 +14,7 @@ from dataclasses import asdict
 from decimal import Decimal
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, cast
 from urllib.parse import unquote, urlsplit
 
 import httpx
@@ -97,6 +97,7 @@ from .usage_tags import LANE_KEY, USAGE_TAGS_HEADERS, header_tags, usage_scope
 
 if TYPE_CHECKING:
     # Type-only: the worker relay imports billing modules, so a runtime import could cycle.
+    from ..local.cli_model_route import CliModelRoute
     from ..worker.scoped_relay import CallRecorder
 
 logger = logging.getLogger(__name__)
@@ -912,6 +913,22 @@ class ModelGateway:
             self._parent_only.add(token)
         self._route_keys[token] = (api_key, *(candidate.api_key for candidate in fallbacks))
         return {"url": self.url, "token": token, "model": dispatcher.model, "role": role}
+
+    def register_cli_route(self, route: CliModelRoute) -> dict[str, str]:
+        """Register the route of a local run whose metric model is the user's own CLI.
+
+        Args:
+            route: Answers the calls. It needs no provider key and reserves no money.
+
+        Returns:
+            Scoped route for the parent's boxes. Readiness probes skip it, so a probe costs no CLI turn.
+        """
+        token = secrets.token_urlsafe(32)
+        # The gateway reads only the names that both classes have.
+        self._routes[token] = cast("OpenRouterDispatcher", route)
+        self._parent_only.add(token)
+        self._route_keys[token] = ()
+        return {"url": self.url, "token": token, "model": route.model, "role": route.role}
 
     def _dispatcher(
         self,

@@ -206,6 +206,8 @@ _FAKE = textwrap.dedent(
                 while True:
                     self.wfile.write(("data: " + json.dumps(events.get()) + "\\n\\n").encode())
                     self.wfile.flush()
+            if url.path == "/config":
+                return self.answer({"model": "opencode/z"})
             if url.path == "/provider":
                 if scenario == "hold provider":
                     threading.Event().wait()
@@ -1409,13 +1411,13 @@ async def test_close_kills_the_server_and_is_safe_twice(fake_opencode: Path, tmp
 
 
 async def test_list_models_uses_connected_providers(fake_opencode: Path) -> None:
-    """List only connected providers' models as ``providerID/modelID``, sorted by name.
+    """List only connected providers' models as ``providerID/modelID``, sorted by name, with OpenCode's own default.
 
     Args:
         fake_opencode: The fake ``opencode`` executable.
     """
     models = await opencode.OpenCodeSession(str(fake_opencode)).list_models()
-    assert models == [ProviderModel("opencode/a", "Ant"), ProviderModel("opencode/z", "Zed")]
+    assert models == [ProviderModel("opencode/a", "Ant"), ProviderModel("opencode/z", "Zed", default=True)]
 
 
 @pytest.mark.parametrize(("listing", "signed_out"), [({"connected": [], "all": []}, True), ({}, False)])
@@ -1621,13 +1623,16 @@ async def test_a_steer_after_the_turn_ended_is_refused(tmp_path: Path) -> None:
     session = opencode.OpenCodeSession("opencode")
     posts = []
 
-    async def start(cwd: Path, extra_env: dict[str, str], *, code_mode: bool = False) -> None:
+    async def start(
+        cwd: Path, extra_env: dict[str, str], *, code_mode: bool = False, launcher: Path | None = None
+    ) -> None:
         """Skip the server start.
 
         Args:
             cwd: Unused.
             extra_env: Unused.
             code_mode: Unused.
+            launcher: Unused.
         """
 
     async def open_session(config: SessionConfig) -> None:

@@ -186,6 +186,7 @@ async def test_local_turn_labels_thinking_on_its_own_saved_key(
             model_config=_byok_turn(),
             locale="en",
             usage_sink=[],
+            command_variables=True,
         )
     ]
 

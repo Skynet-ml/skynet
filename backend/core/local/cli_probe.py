@@ -15,6 +15,7 @@ import shutil
 import subprocess
 
 from core.config import Settings
+from core.local import cli_settings
 from core.local.cli_catalog import CliProvider
 
 CLI_IDS: tuple[CliProvider, ...] = ("codex", "claude", "antigravity")
@@ -61,7 +62,7 @@ def cli_env() -> dict[str, str]:
 
 
 def cli_folder_env(*names: str) -> dict[str, str]:
-    """Return the vendor folder variables that this process has, for the CLI that reads them.
+    """Return the vendor folder variables: the user's own setting, or the one this process has.
 
     They stay out of :func:`cli_env`, so a probe or another vendor's CLI never gets them.
 
@@ -69,9 +70,10 @@ def cli_folder_env(*names: str) -> dict[str, str]:
         *names: The variables, such as ``CLAUDE_CONFIG_DIR``.
 
     Returns:
-        The variables that are set and not empty.
+        The variables that have a folder.
     """
-    return {name: os.environ[name] for name in names if os.environ.get(name)}
+    found = {name: cli_settings.folder_for(name) or os.environ.get(name) for name in names}
+    return {name: folder for name, folder in found.items() if folder}
 
 
 def _run(args: list[str]) -> subprocess.CompletedProcess[str] | None:

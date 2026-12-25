@@ -24,6 +24,8 @@ interface NumberInputProps {
   decimals?: number;
   /** The field's accessible name when no ``<label htmlFor>`` points at it. */
   "aria-label"?: string;
+  "aria-invalid"?: boolean;
+  "aria-describedby"?: string;
 }
 
 export function NumberInput({
@@ -39,6 +41,8 @@ export function NumberInput({
   size = "default",
   decimals = step < 1 ? Math.max(String(step).split(".")[1]?.length ?? 0, 2) : 0,
   "aria-label": ariaLabel,
+  "aria-invalid": ariaInvalid,
+  "aria-describedby": ariaDescribedBy,
 }: NumberInputProps) {
   const numValue = typeof value === "number" ? value : 0;
   const round = (n: number) => (decimals ? parseFloat(n.toFixed(decimals)) : n);
@@ -116,6 +120,8 @@ export function NumberInput({
       <input
         id={id}
         aria-label={ariaLabel}
+        aria-invalid={ariaInvalid}
+        aria-describedby={ariaDescribedBy}
         type="text"
         inputMode={decimals ? "decimal" : "numeric"}
         value={text}
