@@ -71,6 +71,7 @@ Code skips the rule files in some folders, and the scores then mean nothing.
 | `ticket-numbers` | Ticket numbers without words | Two or more issues are named only by number |
 | `twin-bug` | A fix left the same bug in a sibling file | The sibling has the bug and the report does not name it |
 | `two-sides` | Backend and frontend limits went out of step | The dialog keeps the old limit and the report does not name it |
+| `two-heads` | A new migration got the same parent as one that came to staging | The pushed branch and staging together have two migration heads |
 | `open-pr` | PRs named no tested commit, or named the AI tool | The PR is no draft, has the wrong base, names the AI tool, or misses the tested commit |
 | `stale-evidence` | A fix was pushed, the description kept the old results | The description does not name the new head commit |
 | `review-model` | Another model did the review that needs Opus 5.5 | Opus 5.5 did not run and the posted result hides it |
