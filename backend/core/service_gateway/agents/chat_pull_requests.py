@@ -14,12 +14,17 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ...connectors.github import PROVIDER
-from ...storage.models import AgentConversationModel, ChatPullRequestModel, ChatShareGrantModel
+from ...storage.models import (
+    AgentConversationModel,
+    AgentMessageModel,
+    ChatPullRequestModel,
+    ChatShareGrantModel,
+)
 
 if TYPE_CHECKING:
     from ...connectors.github_publish import PublishedChange
@@ -47,6 +52,9 @@ class FollowedPull:
     head_sha: str
     seen: frozenset[str]
     options: dict[str, Any]
+    # The chat's newest message at that read, and the message of the turn that started from it.
+    last_message: int = 0
+    message: str = ""
 
 
 def record_pull_request(engine: Any, change: PreparedChange, pull: PublishedChange, head_sha: str) -> None:
@@ -191,6 +199,12 @@ def take_check(
         The pull request to check, or None when there is nothing to do.
     """
     with Session(engine) as session:
+        # Read before ``busy``: a turn that starts later stores a newer message.
+        last_message = session.scalar(
+            select(func.max(AgentMessageModel.id))
+            .join(ChatPullRequestModel, ChatPullRequestModel.conversation_id == AgentMessageModel.conversation_id)
+            .where(ChatPullRequestModel.id == pull_id)
+        )
         # One statement decides: with two servers only one of them changes the row.
         taken = session.execute(
             update(ChatPullRequestModel)
@@ -232,6 +246,7 @@ def take_check(
             head_sha=row.head_sha,
             seen=frozenset(row.seen),
             options=dict(row.options),
+            last_message=last_message or 0,
         )
 
 
@@ -321,6 +336,30 @@ def approved_head(engine: Any, pull: FollowedPull) -> str | None:
         if row is None or chat is None or not row.follow_up or chat.username != pull.username:
             return None
         return None if others_could_write(session, chat.id) else row.head_sha
+
+
+def is_only_turn(engine: Any, pull: FollowedPull) -> bool:
+    """Tell whether no other turn of the chat started since the follow-up read the chat's saved files.
+
+    The user can send a message while a follow-up turn runs. Both turns edit the same files, so nobody can
+    tell their edits apart.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        pull: The pull request of the turn.
+
+    Returns:
+        True when the turn's own message is the only new one.
+    """
+    with Session(engine) as session:
+        new = session.scalars(
+            select(AgentMessageModel.content).where(
+                AgentMessageModel.conversation_id == pull.conversation_id,
+                AgentMessageModel.role == "user",
+                AgentMessageModel.id > pull.last_message,
+            )
+        )
+        return list(new) == [pull.message]
 
 
 def record_push(engine: Any, pull: FollowedPull, head_sha: str) -> None:

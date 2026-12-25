@@ -5365,7 +5365,7 @@
   "agent.workspace.remove_repo": "Quitar de este chat",
   "agent.tool.push_pull_request_fix.title": "Enviar una corrección al pull request",
   "agent.follow_up.switch": "Seguimiento del pull request #{number}",
-  "agent.follow_up.explanation": "Cuando está activado, Skynet responde a las comprobaciones fallidas y a los comentarios de personas con permiso de escritura. Sin preguntar, ejecuta comandos y envía los cambios de este chat a la rama",
+  "agent.follow_up.explanation": "Cuando está activado, Skynet responde a las comprobaciones fallidas y a los comentarios de personas con permiso de escritura. Nunca envía cambios en archivos de CI y se detiene cuando este chat tiene cambios que no están en el pull request. Sin preguntar, ejecuta comandos y envía sus correcciones a la rama",
   "agent.follow_up.failed": "El ajuste no cambió. Inténtalo de nuevo.",
   "agent.follow_up.stopped.closed": "Seguimiento detenido: el pull request está cerrado.",
   "agent.follow_up.stopped.moved": "Seguimiento detenido: otra persona cambió la rama, o ya no existe.",
@@ -5374,5 +5374,7 @@
   "agent.follow_up.stopped.shared": "Seguimiento detenido: otra persona puede editar este chat, o podía antes.",
   "agent.follow_up.stopped.workspace": "Seguimiento detenido: este chat usa ahora otro repositorio u otra rama.",
   "agent.follow_up.stopped.disconnected": "Seguimiento detenido: Skynet no tiene acceso al pull request o a sus comprobaciones. Revisa la conexión con GitHub.",
-  "agent.follow_up.stopped.failed": "Seguimiento detenido: el agente no pudo iniciar su turno."
+  "agent.follow_up.stopped.failed": "Seguimiento detenido: el agente no pudo iniciar su turno.",
+  "agent.follow_up.stopped.ci_files": "Seguimiento detenido: la corrección cambia archivos de CI. Revisa los cambios y luego envíalos tú.",
+  "agent.follow_up.stopped.unpublished": "Seguimiento detenido: este chat tiene cambios que no están en el pull request."
 }

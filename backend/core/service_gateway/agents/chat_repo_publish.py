@@ -36,6 +36,7 @@ from ...api.errors import DomainError
 from ...connectors.github_follow_up import is_current
 from ...connectors.github_publish import (
     BaseGoneError,
+    RefusedPathError,
     RepoPublishError,
     find_open_pull_request,
     history_holds,
@@ -59,7 +60,14 @@ from ...storage.tree_store import encode_blob
 from ..optimization.blackbox.repo_constraints import CONSTRAINTS_FILE
 from ..optimization.blackbox.repo_tree import MAX_PATCH_BYTES, patch_violations
 from .attachment_sandbox import SandboxCommandRunner, held_chat_runner
-from .chat_pull_requests import FollowedPull, approved_head, record_pull_request, record_push
+from .chat_pull_requests import (
+    FollowedPull,
+    approved_head,
+    is_only_turn,
+    record_pull_request,
+    record_push,
+    stop,
+)
 from .chat_repo import PULL_REQUEST_TOOL
 from .chat_workspace import (
     REPO_FOLDER,
@@ -111,10 +119,18 @@ _FAILED = "Skynet could not prepare the pull request, so nothing was sent. Try a
 
 
 FOLLOW_UP_PUSH_TOOL = "push_pull_request_fix"
+# GitHub or another CI service runs what these say, often with secrets. In lower case, because some file
+# systems do not tell the cases apart.
+_CI_FOLDERS = frozenset({".github", ".circleci", ".buildkite"})
+_CI_FILES = frozenset({".gitlab-ci.yml", "azure-pipelines.yml", "jenkinsfile"})
 
 
 class ChangeRefusedError(RuntimeError):
     """The edits cannot become a pull request; the text says why, for the agent and the user."""
+
+
+class WorkflowRefusedError(ChangeRefusedError):
+    """The edits change a GitHub Actions workflow or action."""
 
 
 @dataclass(frozen=True)
@@ -312,7 +328,7 @@ def _check_path(path: str) -> None:
     if path.startswith("/") or any(part in ("", ".", "..", ".git") for part in parts):
         raise ChangeRefusedError(f"'{path}' is not a path inside the repository.")
     if parts[:2] in ([".github", "workflows"], [".github", "actions"]) or parts[-1] in ("action.yml", "action.yaml"):
-        raise ChangeRefusedError(
+        raise WorkflowRefusedError(
             f"'{path}' is part of a GitHub Actions workflow. This chat cannot change workflow or action files, "
             "because GitHub runs them with the repository's own secrets. Undo that change and try again."
         )
@@ -914,6 +930,71 @@ def pull_request_tool(engine: Any, username: str) -> dspy.Tool:
     )
 
 
+def _is_ci_file(path: str) -> bool:
+    """Tell whether GitHub or another CI service reads a file as its configuration.
+
+    Args:
+        path: The repository path.
+
+    Returns:
+        True for such a file.
+    """
+    name = path.casefold()
+    return name.split("/", 1)[0] in _CI_FOLDERS or name in _CI_FILES
+
+
+def has_unpublished_changes(engine: Any, pull: FollowedPull, token: str) -> bool:
+    """Tell whether the chat's copy differs from the pull request's branch, before a follow-up turn starts.
+
+    It builds the content that a push would send now, and pushes nothing.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        pull: The pull request.
+        token: The owner's GitHub token.
+
+    Returns:
+        True when the user has edits that they did not send.
+
+    Raises:
+        SaveError: When the open sandbox's files cannot be saved.
+        ChangeRefusedError: When git could not compare the files.
+        RepoFetchError: When GitHub gives no answer.
+        RepoCheckoutError: When GitHub gives no copy of the commit.
+        RepoPublishError: When git or GitHub fails.
+    """
+    runner = held_chat_runner(pull.conversation_id)
+    if isinstance(runner, SandboxCommandRunner) and runner.save_workspace():
+        return True
+    store = workspace_store(engine, pull.username, pull.conversation_id)
+    saved = store.load(pull.repository, pull.ref) if store is not None else None
+    if store is None or saved is None or saved.commit != pull.commit:
+        return True
+    archive = checkout_fetcher(lambda: token, pull.repository, pull.commit, links=True)()
+    gaps = checkout_gaps(archive, token, pull.repository, pull.commit, pull.username)
+    with git_turn(pull.username):
+        try:
+            patch, _ = _compare(store, saved, archive, gaps)
+            push_edits(
+                pull.repository,
+                pull.commit,
+                patch,
+                pull.branch,
+                "Compare",
+                token,
+                onto=pull.head_sha,
+                refuses=lambda _path: True,
+            )
+        except RefusedPathError:
+            return True
+        except ChangeRefusedError as error:
+            # A cause is a failure of git. Without one, the edits are not what the pull request holds.
+            if error.__cause__ is not None:
+                raise
+            return True
+    return False
+
+
 def _push_fix(engine: Any, pull: FollowedPull, message: str) -> dict[str, Any]:
     """Push the chat's edits as one more commit on the branch of a followed pull request.
 
@@ -936,6 +1017,13 @@ def _push_fix(engine: Any, pull: FollowedPull, message: str) -> dict[str, Any]:
         change = prepare_change(
             engine, pull.username, pull.conversation_id, {"title": message, "repository": pull.repository}
         )
+        # Asked after the save: a turn stores its message before its first edit.
+        if not is_only_turn(engine, pull):
+            stop(engine, pull, "unpublished")
+            return {
+                "error": "The user worked in this chat during this turn, so nothing was sent, and follow-up is off "
+                "now. The edits stay in this chat. Stop here."
+            }
         if (change.repository.lower(), change.ref, change.commit) != (pull.repository.lower(), pull.ref, pull.commit):
             return {"error": "The chat works on another branch or commit than this pull request. Nothing was sent."}
         token = github_token(engine, pull.username)
@@ -950,9 +1038,22 @@ def _push_fix(engine: Any, pull: FollowedPull, message: str) -> dict[str, Any]:
             return {"error": "The pull request is closed, or somebody changed its branch. Nothing was sent. Stop here."}
         with git_turn(pull.username):
             pushed = push_edits(
-                pull.repository, change.commit, change.patch, pull.branch, change.title, token, onto=head
+                pull.repository,
+                change.commit,
+                change.patch,
+                pull.branch,
+                change.title,
+                token,
+                onto=head,
+                refuses=_is_ci_file,
             )
         record_push(engine, pull, pushed)
+    except (RefusedPathError, WorkflowRefusedError):
+        stop(engine, pull, "ci_files")
+        return {
+            "error": "The change holds a CI configuration file, which only the user can send. Nothing was sent, and "
+            "follow-up is off now. The edits stay in this chat. Stop here."
+        }
     except BaseGoneError as error:
         return {"error": str(error)}
     except (RepoFetchError, RepoPublishError, ChangeRefusedError) as error:
@@ -990,6 +1091,7 @@ def follow_up_push_tool(engine: Any, pull: FollowedPull) -> dspy.Tool:
         desc=(
             f"Push every change of this chat's copy of {pull.repository} as one commit to the branch of pull request "
             f"#{pull.number}. The user approved this for this one branch. Call it once, after the fix is tested. "
+            "A change of a CI configuration file, for example in .github/, sends nothing and ends the follow-up. "
             "Returns {branch, commit}, or {error}."
         ),
         arg_desc={"message": "The commit message: one line that says what the fix does."},
@@ -1002,6 +1104,7 @@ __all__ = [
     "PreparedChange",
     "approved_change",
     "follow_up_push_tool",
+    "has_unpublished_changes",
     "prepare_change",
     "prepare_for_approval",
     "pull_request_tool",

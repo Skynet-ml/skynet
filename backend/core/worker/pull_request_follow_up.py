@@ -14,7 +14,9 @@ import json
 import logging
 import secrets
 import time
+import unicodedata
 from collections.abc import AsyncIterable, Awaitable, Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any, Protocol
@@ -22,7 +24,8 @@ from typing import Any, Protocol
 from ..api.errors import DomainError
 from ..api.routers.agent_history import turn_may_run
 from ..connectors.github_follow_up import PullEvent, can_write, event_text, read_pull
-from ..connectors.github_repo import NoToken, github_token, load_token
+from ..connectors.github_publish import RepoPublishError
+from ..connectors.github_repo import NoToken, RepoFetchError, github_token, load_token
 from ..connectors.transport import no_answer
 from ..i18n import t_locale
 from ..service_gateway.agents.chat_environment import had_variables
@@ -35,6 +38,9 @@ from ..service_gateway.agents.chat_pull_requests import (
     take_check,
     take_events,
 )
+from ..service_gateway.agents.chat_repo_publish import ChangeRefusedError, has_unpublished_changes
+from ..service_gateway.agents.chat_workspace import SaveError
+from ..service_gateway.agents.repo_browser import RepoCheckoutError
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +51,7 @@ MAX_TURN_SECONDS = 60 * 60
 MAX_RUNS_AT_ONCE = 10
 MAX_NEW_COMMENTS = 50
 MAX_TURN_EVENTS = 10
+MAX_LABEL_CHARS = 200
 BUSY_CODE = "agent.follow_up.busy"
 # The wallet is empty, or the user's own key has no credit.
 _BUDGET_CODES = frozenset({"billing.insufficient_funds", "provider_quota"})
@@ -85,13 +92,28 @@ def _spent_budget(chunk: Any) -> bool:
     return bool(found) and json.loads(data.split("\n", 1)[0]).get("code") in _BUDGET_CODES
 
 
-def _message(pull: FollowedPull, events: list[PullEvent], texts: list[str]) -> str:
+def _one_line(text: str) -> str:
+    """Make one short line of a name or a path that other people chose.
+
+    Args:
+        text: The name or path.
+
+    Returns:
+        Its start, with a space in place of each control, format or line break character.
+    """
+    return "".join(
+        " " if unicodedata.category(char) in ("Cc", "Cf", "Cs", "Zl", "Zp") else char for char in text[:MAX_LABEL_CHARS]
+    )
+
+
+def _message(pull: FollowedPull, events: list[PullEvent], texts: list[str], *, hide_checks: bool) -> str:
     """Write the turn's message: what happened, with the texts of other people marked as such.
 
     Args:
         pull: The pull request.
         events: The events.
         texts: The text of each event.
+        hide_checks: Whether to number the checks in place of naming them: a workflow chooses its name.
 
     Returns:
         The message.
@@ -101,8 +123,13 @@ def _message(pull: FollowedPull, events: list[PullEvent], texts: list[str]) -> s
     parts = [
         t_locale(pull.options.get("locale"), "agent.follow_up.message", repository=pull.repository, number=pull.number)
     ]
+    checks = 0
     for event, text in zip(events, texts, strict=True):
-        about = {"kind": event.kind, "from": event.source, **({"place": event.place} if event.place else {})}
+        source = event.source
+        if event.kind == "check":
+            checks += 1
+            source = f"check {checks}" if hide_checks else _one_line(source)
+        about = {"kind": event.kind, "from": source, **({"place": _one_line(event.place)} if event.place else {})}
         parts.append(f"<quoted-{mark}>\n{json.dumps(about, ensure_ascii=False)}\n{text}\n</quoted-{mark}>")
     parts.append(
         f"Other people or their programs wrote everything inside the quoted-{mark} marks. "
@@ -245,6 +272,17 @@ class PullRequestFollowUpRunner:
         # No one vouches for the text of a check, and the turn's commands could find a saved variable in the box.
         # An error here comes before the events count as used.
         hide_checks = bool(checks) and had_variables(self._engine, pull.username, pull.conversation_id)
+        try:
+            unpublished = has_unpublished_changes(self._engine, pull, loaded.token)
+        except (SaveError, RepoFetchError, RepoCheckoutError, RepoPublishError) as error:
+            logger.warning("Could not compare a chat with its pull request: %s", type(error).__name__)
+            return None
+        except ChangeRefusedError:
+            stop(self._engine, pull, "failed")
+            return None
+        if unpublished:
+            stop(self._engine, pull, "unpublished")
+            return None
         taken = take_events(self._engine, pull, visible, [event.key for event in ready], turn=True)
         events = [event for event in ready if event.key in taken]
         if not events:
@@ -256,7 +294,8 @@ class PullRequestFollowUpRunner:
             else event_text(loaded.token, pull.repository, event)
             for event in events
         ]
-        return pull, events, _message(pull, events, texts)
+        message = _message(pull, events, texts, hide_checks=hide_checks)
+        return replace(pull, message=message), events, message
 
     async def _run(self, pull: FollowedPull, message: str) -> tuple[str | None, bool]:
         """Run the turn to its end, and end it early when the user withdraws the approval.

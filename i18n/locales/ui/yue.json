@@ -5365,7 +5365,7 @@
   "agent.workspace.remove_repo": "由呢個對話移除",
   "agent.tool.push_pull_request_fix.title": "將修正推送到拉取請求",
   "agent.follow_up.switch": "跟進拉取請求 #{number}",
-  "agent.follow_up.explanation": "開咗之後，Skynet 會處理失敗嘅檢查，同埋有寫入權限嘅人嘅留言。佢會唔問你就執行指令，同埋將呢個對話嘅改動推送到呢個分支：",
+  "agent.follow_up.explanation": "開咗之後，Skynet 會處理失敗嘅檢查，同埋有寫入權限嘅人嘅留言。佢永遠唔會推送 CI 檔案嘅改動，而當呢個對話有改動唔喺拉取請求入面，佢就會停。佢會唔問你就執行指令，同埋將佢嘅修正推送到呢個分支：",
   "agent.follow_up.failed": "設定冇改到。再試一次。",
   "agent.follow_up.stopped.closed": "跟進停咗：拉取請求已經關閉。",
   "agent.follow_up.stopped.moved": "跟進停咗：有其他人改咗個分支，或者個分支已經冇咗。",
@@ -5374,5 +5374,7 @@
   "agent.follow_up.stopped.shared": "跟進停咗：有其他人可以或者以前可以編輯呢個對話。",
   "agent.follow_up.stopped.workspace": "跟進停咗：呢個對話而家用緊另一個儲存庫或者分支。",
   "agent.follow_up.stopped.disconnected": "跟進停咗：Skynet 存取唔到拉取請求或者佢嘅檢查。請檢查 GitHub 連接。",
-  "agent.follow_up.stopped.failed": "跟進停咗：代理開始唔到呢個回合。"
+  "agent.follow_up.stopped.failed": "跟進停咗：代理開始唔到呢個回合。",
+  "agent.follow_up.stopped.ci_files": "跟進停咗：呢個修正改咗 CI 檔案。睇過啲改動，再自己推送。",
+  "agent.follow_up.stopped.unpublished": "跟進停咗：呢個對話有改動唔喺拉取請求入面。"
 }

@@ -149,8 +149,21 @@ void test("the list is read when a turn ends, and the switch says what it approv
     view.host.querySelector("[role=switch]")!.getAttribute("aria-describedby")!,
   );
   assert.match(text?.textContent ?? "", /Without asking, it runs commands and pushes.*skynet\/fix/);
+  assert.match(text?.textContent ?? "", /never pushes changes to CI files.*stops when this chat has/);
   assert.equal(text?.querySelector("bdi")?.dir, "ltr");
   view.unmount();
+});
+
+void test("a follow-up that needs the user says why it stopped", async () => {
+  for (const [stopped, reason] of [
+    ["ci_files", /changes CI files/],
+    ["unpublished", /not in the pull request/],
+  ] as const) {
+    serve([pull({ stopped })]);
+    const view = await mount();
+    assert.match(view.host.querySelector("[role=status]")?.textContent ?? "", reason);
+    view.unmount();
+  }
 });
 
 void test("the switch sends the chat's options, and a new start clears the stop reason", async () => {

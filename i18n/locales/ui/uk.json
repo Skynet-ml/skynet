@@ -5365,7 +5365,7 @@
   "agent.workspace.remove_repo": "Прибрати з цього чату",
   "agent.tool.push_pull_request_fix.title": "Надіслати виправлення до pull request",
   "agent.follow_up.switch": "Супровід pull request #{number}",
-  "agent.follow_up.explanation": "Коли ввімкнено, Skynet реагує на невдалі перевірки та коментарі людей із правом запису. Він без запиту виконує команди та надсилає зміни цього чату до гілки",
+  "agent.follow_up.explanation": "Коли ввімкнено, Skynet реагує на невдалі перевірки та коментарі людей із правом запису. Він ніколи не надсилає зміни файлів CI і зупиняється, якщо в цьому чаті є зміни, яких немає в pull request. Він без запиту виконує команди та надсилає свої виправлення до гілки",
   "agent.follow_up.failed": "Налаштування не змінилося. Спробуйте ще раз.",
   "agent.follow_up.stopped.closed": "Супровід зупинено: pull request закрито.",
   "agent.follow_up.stopped.moved": "Супровід зупинено: хтось інший змінив гілку, або її більше немає.",
@@ -5374,5 +5374,7 @@
   "agent.follow_up.stopped.shared": "Супровід зупинено: інша людина може або раніше могла редагувати цей чат.",
   "agent.follow_up.stopped.workspace": "Супровід зупинено: цей чат тепер використовує інший репозиторій або іншу гілку.",
   "agent.follow_up.stopped.disconnected": "Супровід зупинено: Skynet не має доступу до pull request або його перевірок. Перевірте підключення GitHub.",
-  "agent.follow_up.stopped.failed": "Супровід зупинено: агент не зміг почати хід."
+  "agent.follow_up.stopped.failed": "Супровід зупинено: агент не зміг почати хід.",
+  "agent.follow_up.stopped.ci_files": "Супровід зупинено: виправлення змінює файли CI. Перегляньте зміни та надішліть їх самостійно.",
+  "agent.follow_up.stopped.unpublished": "Супровід зупинено: у цьому чаті є зміни, яких немає в pull request."
 }

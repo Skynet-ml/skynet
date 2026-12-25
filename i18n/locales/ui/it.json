@@ -5365,7 +5365,7 @@
   "agent.workspace.remove_repo": "Rimuovi da questa chat",
   "agent.tool.push_pull_request_fix.title": "Invia una correzione alla pull request",
   "agent.follow_up.switch": "Segui la pull request #{number}",
-  "agent.follow_up.explanation": "Quando è attivo, Skynet reagisce ai controlli falliti e ai commenti di chi ha accesso in scrittura. Senza chiedere, esegue comandi e invia le modifiche di questa chat al branch",
+  "agent.follow_up.explanation": "Quando è attivo, Skynet reagisce ai controlli falliti e ai commenti di chi ha accesso in scrittura. Non invia mai modifiche ai file di CI e si ferma quando questa chat ha modifiche che non sono nella pull request. Senza chiedere, esegue comandi e invia le sue correzioni al branch",
   "agent.follow_up.failed": "L'impostazione non è cambiata. Riprova.",
   "agent.follow_up.stopped.closed": "Monitoraggio interrotto: la pull request è chiusa.",
   "agent.follow_up.stopped.moved": "Monitoraggio interrotto: qualcun altro ha modificato il branch, o non esiste più.",
@@ -5374,5 +5374,7 @@
   "agent.follow_up.stopped.shared": "Monitoraggio interrotto: un'altra persona può modificare questa chat, o poteva farlo in passato.",
   "agent.follow_up.stopped.workspace": "Monitoraggio interrotto: questa chat ora usa un altro repository o un altro branch.",
   "agent.follow_up.stopped.disconnected": "Monitoraggio interrotto: Skynet non ha accesso alla pull request o ai suoi controlli. Verifica la connessione a GitHub.",
-  "agent.follow_up.stopped.failed": "Monitoraggio interrotto: l'agente non è riuscito ad avviare il turno."
+  "agent.follow_up.stopped.failed": "Monitoraggio interrotto: l'agente non è riuscito ad avviare il turno.",
+  "agent.follow_up.stopped.ci_files": "Monitoraggio interrotto: la correzione modifica file di CI. Controlla le modifiche, poi inviale tu.",
+  "agent.follow_up.stopped.unpublished": "Monitoraggio interrotto: questa chat ha modifiche che non sono nella pull request."
 }

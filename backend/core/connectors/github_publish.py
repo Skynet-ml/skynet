@@ -20,7 +20,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -66,6 +66,10 @@ class RepoPublishError(RuntimeError):
 
 class BranchConflictError(RepoPublishError):
     """The branch already holds other content, so a push would replace it."""
+
+
+class RefusedPathError(RepoPublishError):
+    """The push would change a file of the branch that the caller does not allow."""
 
 
 class BaseGoneError(RepoPublishError):
@@ -317,6 +321,7 @@ def push_edits(
     token: str | None,
     *,
     onto: str | None = None,
+    refuses: Callable[[str], bool] | None = None,
     remote: str | None = None,
 ) -> str:
     """Commit a chat's patch on top of ``commit`` and push it to GitHub as a new branch, within fixed limits.
@@ -336,6 +341,7 @@ def push_edits(
         token: GitHub token; ``None`` for a local remote.
         onto: The commit that ``branch`` holds now. The branch then gets one more commit on top of it, with
             ``commit`` plus ``patch`` as its content. ``None`` makes a new branch.
+        refuses: Tells whether a push onto ``onto`` may not add, change or delete the file at a path.
         remote: Push URL override, used by tests with a local repository.
 
     Returns:
@@ -343,6 +349,7 @@ def push_edits(
 
     Raises:
         BranchConflictError: When the branch already holds other content, or no longer points to ``onto``.
+        RefusedPathError: When ``refuses`` names a file that differs between the branch and the new content.
         BaseGoneError: When no ref of the repository holds ``commit`` now.
         RepoPublishError: When the fetch, the patch or the push fails.
     """
@@ -387,6 +394,11 @@ def push_edits(
                     return existing
                 if onto is None:
                     raise BranchConflictError(f"The branch '{branch}' already holds other content.")
+                if refuses is not None:
+                    # A rename shows as both of its paths.
+                    names = ("diff-tree", "-r", "-z", "--no-renames", "--name-only", "FETCH_HEAD^{tree}", tree)
+                    if refused := [path for path in git(*names).split("\0") if path and refuses(path)]:
+                        raise RefusedPathError(f"The push would change '{refused[0]}'.")
             head = git(*COMMIT_AUTHOR, "commit-tree", tree, "-p", onto or base, "-m", message)
             # A push knows only the branch tips of GitHub. When the base moved on, it would download each file of
             # the repository and send it again, so git first asks whether GitHub has the base commit.
