@@ -8,8 +8,11 @@ pkg := env_var_or_default("SKYNET_PKG", "uv")
 # Command prefix that runs inside the backend env. uv wraps with `uv run`
 # (auto-syncing on demand); pip runs the tool directly, so `just install` the
 # deps first. `_dev` additionally pulls the dev extra under uv.
-_run := if pkg == "uv" { "uv run " } else { "" }
-_dev := if pkg == "uv" { "uv run --extra dev " } else { "" }
+# A symlinked backend/.venv is shared: a sync here would point the editable
+# install of every worktree at this one, so uv then runs without a sync.
+_shared := `[ -L backend/.venv ] && echo "--no-sync " || true`
+_run := if pkg == "uv" { "uv run " + _shared } else { "" }
+_dev := if pkg == "uv" { "uv run " + _shared + "--extra dev " } else { "" }
 
 default:
     @just --list
@@ -17,6 +20,7 @@ default:
 # Install backend deps (with dev tools) for the selected manager. The pip path
 # needs this once before backend/test/lint; the uv path resolves on demand.
 install:
+    @[ ! -L backend/.venv ] || { echo "backend/.venv is a symlink to a shared env; remove the link first" >&2; exit 1; }
     cd backend && {{ if pkg == "uv" { "uv sync --extra dev" } else { 'pip install -e ".[dev]"' } }}
 
 # Steps: deps, env files, Postgres/LiteLLM checks, migrations, i18n check.

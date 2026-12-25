@@ -14,6 +14,9 @@ prompt that reads the log.
 | `just maintain` | Report only: npm audit, pip-audit, Dependabot alerts, outdated deps, Alembic heads, merged worktrees, Docker, untracked files. |
 | `just maintain-agent` | Runs `just maintain`, then `/maintain`: the agent explains the findings and proposes fixes as a PR. |
 
+- If `backend/.venv` is a symlink to a shared env, never run `uv sync` there.
+  Give `uv run` the `--no-sync` flag; the `just` recipes add it. If the branch
+  changes backend dependencies, use a real env in that worktree.
 - Scripts: `scripts/agent/init.sh`, `scripts/agent/maintain.sh`.
 - Logs: `.claude/logs/init-latest.log`, `.claude/logs/maintain-latest.log`
   (gitignored). Logs never hold secret values.
