@@ -9,7 +9,7 @@ reads its own login from its own home. Only a local run reads them, in
 from __future__ import annotations
 
 from core.local import cli_settings
-from core.local.claude_code import find_cli, search_path
+from core.local.claude_code import find_cli, search_path, windows_env
 from core.local.cli_probe import cli_env, cli_folder_env
 
 # The CLI reads the MCP bearer token from this variable, so the token stays out of argv.
@@ -39,6 +39,7 @@ def codex_env(token: str | None = None) -> dict[str, str]:
     """
     return {
         **cli_env(),
+        **windows_env(),
         **cli_settings.user_env("codex-cli"),
         **cli_folder_env("CODEX_HOME"),
         "PATH": search_path(),
