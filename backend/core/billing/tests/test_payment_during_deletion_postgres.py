@@ -21,12 +21,17 @@ from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import Engine, create_engine, event, select, text
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from core.api.account_data_service import delete_account
+from core.api.auth import AuthenticatedUser, get_authenticated_user
 from core.api.errors import DomainError
+from core.api.routers.account_data import create_account_data_router
 from core.billing import service as billing_service
 from core.billing.service import StripeBillingService, local_customer_id
 from core.config import app_env, settings
@@ -522,6 +527,58 @@ def test_payment_after_the_user_lock_of_the_deletion_does_not_deadlock(database:
         _delete(database)
         payments[0].result(timeout=10)
 
+    assert _wallets(database) == {"closed": (0, 0, 0)}
+    assert _ledger(database) == _CLOSED_TOPUP
+    alert.assert_called_once()
+
+
+def test_wallet_made_during_the_deletion_does_not_deadlock_with_a_payment(database: Engine, alert: MagicMock) -> None:
+    """An account without a wallet gets one after the deletion's wallet lock, and a payment tries to lock it.
+
+    Args:
+        database: Engine of the test schema.
+        alert: The operator alert.
+    """
+    _sign_up(database, None)
+    app = FastAPI()
+    app.include_router(create_account_data_router(job_store=SimpleNamespace(engine=database)))
+    app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
+        username=_EMAIL, role="user", groups=()
+    )
+    wallet_locks: list[str] = []
+    payments: list[Future[None]] = []
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+
+        @event.listens_for(database, "after_cursor_execute")
+        def _overlap_the_deletion(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
+            """Commit a wallet after the deletion's wallet lock, and start the payment after its user lock.
+
+            Args:
+                _conn: The connection.
+                _cursor: The cursor.
+                statement: The SQL text that ran.
+                *_: The other arguments of the event.
+            """
+            if not statement.endswith("FOR UPDATE"):
+                return
+            if not wallet_locks and "FROM billing_customers" in statement:
+                wallet_locks.append(statement)
+                with database.begin() as other:
+                    other.execute(
+                        insert(BillingCustomerModel)
+                        .values(username=_EMAIL, stripe_customer_id="cus_late", balance_cents=0)
+                        .on_conflict_do_nothing()
+                    )
+            elif not payments and "FROM users" in statement:
+                payments.append(executor.submit(_pay, database, None))
+                _wait_until_blocked(database, payments[0])
+
+        response = TestClient(app).post("/account/delete")
+        payments[0].result(timeout=10)
+
+    assert response.status_code == 200
+    assert wallet_locks
     assert _wallets(database) == {"closed": (0, 0, 0)}
     assert _ledger(database) == _CLOSED_TOPUP
     alert.assert_called_once()

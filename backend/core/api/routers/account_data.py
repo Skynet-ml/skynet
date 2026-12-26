@@ -30,6 +30,7 @@ from ..account_data_service import (
     AccountImageActiveError,
     AccountRunsActiveError,
     delete_account,
+    ensure_wallet,
     export_account,
 )
 from ..account_export_formats import ExportFormat, render_export
@@ -147,6 +148,7 @@ def create_account_data_router(*, job_store) -> APIRouter:
         """
         if getattr(request.state, "auth_channel", None) == "api_token":
             raise DomainError("accounts.session_required", status=403)
+        ensure_wallet(job_store.engine, user.username)
         with Session(job_store.engine) as session:
             try:
                 summary = delete_account(session, user.username)

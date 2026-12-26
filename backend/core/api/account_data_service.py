@@ -54,7 +54,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
-from sqlalchemy import case, delete, or_, select, update
+from sqlalchemy import Engine, case, delete, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from ..billing.budgets import BudgetService
@@ -755,6 +757,32 @@ class AccountImageActiveError(Exception):
     """
 
 
+def ensure_wallet(engine: Engine, username: str) -> None:
+    """Commit an empty wallet for an account that has none, before its deletion starts.
+
+    ``delete_account`` must lock the wallet before the user row. It cannot lock a
+    wallet that another transaction makes later, and a payment that locks that
+    wallet first then deadlocks with the deletion (SKY-1455).
+
+    Args:
+        engine: The store's engine; the insert needs its own short transaction.
+        username: The caller's lowercased-email identity.
+    """
+    with Session(engine) as session:
+        if session.get(BillingCustomerModel, username) is not None:
+            return
+        # A deletion that is already open holds this row. After it, the account is gone and gets no wallet.
+        if session.get(UserModel, username, with_for_update={"read": True, "key_share": True}) is None:
+            return
+        insert = postgresql_insert if engine.dialect.name == "postgresql" else sqlite_insert
+        session.execute(
+            insert(BillingCustomerModel)
+            .values(username=username, stripe_customer_id=local_customer_id(username), balance_cents=0)
+            .on_conflict_do_nothing()
+        )
+        session.commit()
+
+
 def delete_account(
     session: Session, username: str, *, registry_for: Callable[[], ImageRegistry | None] | None = None
 ) -> AccountDeletionSummary:
@@ -772,7 +800,8 @@ def delete_account(
     may wait for a wallet while it holds one of them, also not on a second
     connection: PostgreSQL does not see that deadlock. The wallet comes at
     this place also when the account has no run budget, because the payment
-    webhook locks the wallet and then the user row (SKY-1455). No writer locks
+    webhook locks the wallet and then the user row (SKY-1455). Call
+    ``ensure_wallet`` first, so that there is a wallet to lock. No writer locks
     the user row and then an open wallet or a budget; a writer that does would
     deadlock with this delete (SKY-733).
 
