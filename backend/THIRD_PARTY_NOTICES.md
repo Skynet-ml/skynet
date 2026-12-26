@@ -15,6 +15,7 @@ license files in their `*.dist-info/` directories inside the image.
 | Scalar API reference bundle | `core/api/static/scalar/` | scalar/scalar, Copyright (c) 2023-present Scalar | MIT, `LICENSE` beside it |
 | Inter and JetBrains Mono web fonts | `core/api/static/scalar/fonts/` | rsms/inter, JetBrains/JetBrainsMono | OFL-1.1, `OFL.txt` beside them |
 | Common password list | `core/api/data/common_passwords.txt` | danielmiessler/SecLists, Copyright (c) 2018 Daniel Miessler | MIT, `common_passwords.LICENSE` |
+| Tokenizers of open-weight models, repacked | `core/service_gateway/agents/tokenizer_data/` | the vendor repositories on Hugging Face, listed with their commits in `LICENSES.txt` | MIT, Apache-2.0 or OpenMDW-1.1, `LICENSES.txt` beside them |
 
 ## Bundled runtimes and tools
 
