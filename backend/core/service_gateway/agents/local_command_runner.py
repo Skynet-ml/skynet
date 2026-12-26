@@ -229,6 +229,8 @@ class CommandSession:
         self.on_end: Callable[[CommandSession], None] | None = None
         self._last = ""
         self._shell_ended = False
+        # Held on Windows while a thread writes input, also after the call gave up on it.
+        self.input_lock = threading.Lock()
 
     @property
     def done(self) -> bool:
@@ -1058,7 +1060,17 @@ class LocalCommandRunner(SessionTable):
         if session is None:
             return f"Error: Unknown session {session_id}. It ended, or it never existed."
         if chars and session.process is not None and session.process.stdin is not None and not session.done:
-            left = _send_input(session.process.stdin.fileno(), chars.encode())
+            fd = session.process.stdin.fileno()
+            if not IS_WINDOWS:
+                left = _send_input(fd, chars.encode())
+            elif session.input_lock.acquire(blocking=False):
+                left = _send_input_on_thread(fd, chars.encode(), session.input_lock)
+            else:
+                # A second writer could put this input before the bytes that still wait.
+                return (
+                    "Error: the command does not read its input. Earlier input still waits, so nothing of this "
+                    "input was sent. Read its output with empty chars, or end it."
+                )
             if left:
                 late = f" Up to {_WINDOWS_INPUT_BYTES} of them can still arrive." if IS_WINDOWS else ""
                 return (
@@ -1170,8 +1182,6 @@ def _send_input(fd: int, data: bytes) -> int:
     Returns:
         The bytes that were not sent; 0 when all were sent or the command closed its stdin.
     """
-    if IS_WINDOWS:
-        return _send_input_on_thread(fd, data)
     # A blocking write to a full pipe would wait forever.
     os.set_blocking(fd, False)
     deadline = time.monotonic() + STDIN_WAIT_SECONDS
@@ -1187,12 +1197,13 @@ def _send_input(fd: int, data: bytes) -> int:
     return 0
 
 
-def _send_input_on_thread(fd: int, data: bytes) -> int:
+def _send_input_on_thread(fd: int, data: bytes, lock: threading.Lock) -> int:
     """Do the work of :func:`_send_input` on Windows, where Python 3.11 cannot make a pipe non-blocking.
 
     Args:
         fd: The command's stdin.
         data: The input.
+        lock: The session's input lock, which the caller took. The thread releases it when its last write ends.
 
     Returns:
         The bytes that were not sent; 0 when all were sent or the command closed its stdin.
@@ -1208,6 +1219,8 @@ def _send_input_on_thread(fd: int, data: bytes) -> int:
                 left = left[os.write(fd, left[:_WINDOWS_INPUT_BYTES]) :]
         except OSError:
             left = b""
+        finally:
+            lock.release()
 
     writer = threading.Thread(target=send, name="command-input", daemon=True)
     writer.start()

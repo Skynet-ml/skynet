@@ -187,7 +187,7 @@ def test_the_input_error_tells_what_can_still_arrive(
     fake_windows: Callable[..., None], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """On Windows the last piece can wait in the pipe, so the count of unsent bytes is not exact."""
-    monkeypatch.setattr(local_command_runner, "_send_input", lambda _fd, _data: 600)
+    monkeypatch.setattr(local_command_runner, "_send_input_on_thread", lambda *_args: 600)
     runner = LocalCommandRunner(tmp_path)
     session = runner.open()
 
@@ -387,23 +387,56 @@ def test_a_stop_ends_the_process_tree_while_the_shell_runs(
     assert ended == [(1, False), (1, True)]
 
 
-def test_windows_input_gives_up_when_the_command_does_not_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A full pipe does not hold the turn, the input that fits arrives, and a closed pipe is no error."""
-    monkeypatch.setattr(local_command_runner, "IS_WINDOWS", True)
+def test_windows_input_gives_up_when_the_command_does_not_read(
+    fake_windows: Callable[..., None], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A full pipe does not hold the turn, and no later input passes the bytes that still wait."""
     monkeypatch.setattr(local_command_runner, "STDIN_WAIT_SECONDS", 0.3)
+    runner = LocalCommandRunner(tmp_path)
+    monkeypatch.setattr(runner, "collect", lambda *_args, **_kwargs: "sent")
+    session = runner.open()
     reader, writer = os.pipe()
-    try:
-        assert local_command_runner._send_input(writer, "שלום\n".encode()) == 0
-        assert os.read(reader, 100).decode() == "שלום\n"
-        left = local_command_runner._send_input(writer, b"x" * 1_000_000)
-        assert 0 < left < 1_000_000
-    finally:
-        os.close(reader)
-        # The writer thread ends with the closed pipe, so its descriptor can close too.
+
+    class Input:
+        """Stand in for the open input."""
+
+        def fileno(self) -> int:
+            """Return the pipe that the test reads."""
+            return writer
+
+    class Shell:
+        """Stand in for a shell that reads its input only when the test does."""
+
+        stdin = Input()
+
+    session.process = Shell()  # ty: ignore[invalid-assignment]
+
+    def wait_for_writer() -> None:
+        """Wait until no thread writes to the pipe."""
         for thread in threading.enumerate():
             if thread.name == "command-input":
                 thread.join(5)
-        assert local_command_runner._send_input(writer, b"x") == 0
+                assert not thread.is_alive()
+
+    try:
+        assert runner.write_stdin(session.id, "שלום\n") == "sent"
+        assert os.read(reader, 100).decode() == "שלום\n"
+        assert "bytes were not sent" in runner.write_stdin(session.id, "x" * 1_000_000)
+        refused = runner.write_stdin(session.id, "refused")
+        assert "does not read its input" in refused
+        assert "nothing of this input was sent" in refused
+        assert sum(thread.name == "command-input" for thread in threading.enumerate()) == 1
+        # The program reads again: the old bytes come, then only the input of the next call.
+        old = os.read(reader, 1_000_000)
+        wait_for_writer()
+        assert runner.write_stdin(session.id, "next") == "sent"
+        rest = old + os.read(reader, 1_000_000)
+        assert rest == b"x" * (len(rest) - 4) + b"next"
+    finally:
+        os.close(reader)
+        # The writer thread ends with the closed pipe, so its descriptor can close too.
+        wait_for_writer()
+        assert runner.write_stdin(session.id, "x") == "sent"
         os.close(writer)
 
 
