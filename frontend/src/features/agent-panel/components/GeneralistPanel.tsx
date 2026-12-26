@@ -878,7 +878,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // cancels the queued run before it ever reaches the server.
   const activeBusy = streaming || agent.status === "queued";
 
-  const { loadingChat, startLoad, finishLoad, dropLoad } = useLoadingChat(setupChat);
+  const { loadingChat, startLoad, isLoading, finishLoad, dropLoad } = useLoadingChat(setupChat);
+  const pickRef = React.useRef<{
+    giveDraft: ((id: string) => void) | undefined;
+    answer: ReturnType<typeof getConversation>;
+  } | null>(null);
   // The link names the chat before the load starts, and the thread must not greet the user in between.
   const linkedChat = !setupChat && pathname === CHAT_PATH ? searchParams.get("chat") : null;
   const openingChat = (loadingChat ?? linkedChat) !== null && agent.messages.length === 0;
@@ -889,11 +893,16 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       // in memory) re-attaches instantly — its stream was never interrupted.
       // Only session-less conversations need a server round-trip.
       if (!agent.activateConversation(id)) {
-        startLoad(id);
+        // A second pick of the chat that loads keeps what the user typed since the first one,
+        // and the first answer counts if the second request fails.
+        const first = isLoading(id) ? pickRef.current : null;
+        const load = startLoad(id);
         preloadMessageMarkdown();
-        const giveDraft = draftOpsRef.current?.catchDraft();
-        const detail = await getConversation(id);
-        if (!finishLoad(id) || !detail) return;
+        const giveDraft = first ? first.giveDraft : draftOpsRef.current?.catchDraft();
+        const answer = getConversation(id).then((detail) => detail ?? first?.answer ?? null);
+        pickRef.current = { giveDraft, answer };
+        const detail = await answer;
+        if (!finishLoad(load) || !detail) return;
         giveDraft?.(id);
         agent.openConversation(id, hideKickoffs(detail.messages), { savedAt: detail.updatedAt });
         setWorkspaceOverride({ id, workspace: detail.workspace ?? null });
@@ -906,7 +915,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       store.setActiveId(id);
       store.markSeen(id);
     },
-    [agent, store, noteMissedReply, rememberEnvironment, startLoad, finishLoad, dropLoad],
+    [agent, store, noteMissedReply, rememberEnvironment, startLoad, isLoading, finishLoad, dropLoad],
   );
 
   const handleNewConversation = React.useCallback(() => {

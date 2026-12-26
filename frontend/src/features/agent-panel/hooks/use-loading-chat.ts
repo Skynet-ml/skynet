@@ -11,23 +11,31 @@ import * as React from "react";
  */
 export function useLoadingChat(inSetup: boolean) {
   const [loadingChat, setLoadingChat] = React.useState<string | null>(null);
-  const current = React.useRef<string | null>(null);
-  const mark = React.useCallback((id: string | null) => {
-    current.current = id;
+  const current = React.useRef<{ load: number; id: string } | null>(null);
+  const lastLoad = React.useRef(0);
+  /** Start a load of `id` and return its number: one chat can load again before its first answer. */
+  const startLoad = React.useCallback((id: string) => {
+    const load = ++lastLoad.current;
+    current.current = { load, id };
     setLoadingChat(id);
+    return load;
   }, []);
-  /** End the load of `id`; false when another load or another chat took its place. */
+  const isLoading = React.useCallback((id: string) => current.current?.id === id, []);
+  const dropLoad = React.useCallback(() => {
+    current.current = null;
+    setLoadingChat(null);
+  }, []);
+  /** End the load with this number; false when a newer load or another chat took its place. */
   const finishLoad = React.useCallback(
-    (id: string) => {
-      if (current.current !== id) return false;
-      mark(null);
+    (load: number) => {
+      if (current.current?.load !== load) return false;
+      dropLoad();
       return true;
     },
-    [mark],
+    [dropLoad],
   );
-  const dropLoad = React.useCallback(() => mark(null), [mark]);
   React.useEffect(() => {
     if (inSetup) dropLoad();
   }, [inSetup, dropLoad]);
-  return { loadingChat, startLoad: mark as (id: string) => void, finishLoad, dropLoad };
+  return { loadingChat, startLoad, isLoading, finishLoad, dropLoad };
 }
