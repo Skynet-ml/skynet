@@ -47,7 +47,9 @@ def windows(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.
         monkeypatch: Pytest monkeypatch.
     """
     config = tmp_path / "user.gitconfig"
-    config.write_text("[core]\n\tautocrlf = true\n", encoding="utf-8")
+    config.write_text(
+        "[core]\n\tautocrlf = true\n\tlongpaths = false\n\tsymlinks = true\n\tfileMode = true\n", encoding="utf-8"
+    )
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
     if request.param == "simulated":
         monkeypatch.setattr(repo_tree, "_WINDOWS", True)
@@ -188,6 +190,15 @@ def test_a_tree_with_names_that_windows_cannot_hold_stops(tmp_path: Path) -> Non
     chunk = _chunk(tmp_path, {"Readme": (0o644, b"a"), "README": (0o644, b"b")}, {})
     with pytest.raises(RuntimeError, match="Windows cannot hold the file name"):
         unpack_tree([chunk], tmp_path / "tree")
+
+
+@pytest.mark.parametrize("name", ["git~1/config", "GIT~2/config", ".git./config", ".git::$INDEX_ALLOCATION/config"])
+def test_a_tree_cannot_write_into_the_git_folder(tmp_path: Path, name: str) -> None:
+    """Git runs programs that its config names, so a second name of ``.git`` stops the unpack."""
+    chunk = _chunk(tmp_path, {name: (0o644, b"[core]\n")}, {})
+    with pytest.raises(RuntimeError, match="Windows cannot hold the file name"):
+        unpack_tree([chunk], tmp_path / "tree")
+    assert not list((tmp_path / "tree").iterdir())
 
 
 @pytest.mark.parametrize("found", [None, "git.exe"])

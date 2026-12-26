@@ -82,6 +82,7 @@ def _git(argv: list[str], environment: dict[str, str], method: git_access.GitMet
             stdin=subprocess.DEVNULL,
             text=True,
             encoding="utf-8",
+            errors="replace",
             timeout=_CLONE_TIMEOUT_SECONDS,
         )
     except subprocess.TimeoutExpired as error:
@@ -205,6 +206,11 @@ def ensure_clone(state_dir: str, repository: str, branch: str | None = None) -> 
             try:
                 _move(target, folder)
             except OSError as error:
+                if IS_WINDOWS and isinstance(error, PermissionError):
+                    raise WorkspaceError(
+                        f"Windows did not let Skynet put the clone at {folder}. Another program, such as a virus "
+                        "scanner, can hold it. Try again."
+                    ) from error
                 raise WorkspaceError(f"{folder} got files during the clone. Skynet does not change them.") from error
         finally:
             remove_tree(scratch)

@@ -33,10 +33,11 @@ from urllib.parse import quote
 from ..api.errors import DomainError
 from ..config import settings
 from ..local.folder_tree import FOLDER_ENTRIES_MAX
+from ..models.blackbox import path_inside
 from ..platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
 from .github import API_URL, PROVIDER, _headers, _repo_url, _split_repo, app_install_url, oauth_app
 from .oauth import current_oauth_token, refresh_outage
-from .repo_drafts import MAX_ARCHIVE_BYTES, DraftFileError, write_to_checkout
+from .repo_drafts import MAX_ARCHIVE_BYTES, DraftFileError, clean_drafts, write_to_checkout
 from .transport import get_json, is_limited, label, no_answer
 from .vault import ConnectorVault
 
@@ -92,6 +93,13 @@ _WINDOWS_NO_PROMPT = {"GCM_INTERACTIVE": "never", "GIT_ASKPASS": "", "SSH_ASKPAS
 # Windows programs cannot open a connection or a temporary file without these.
 _WINDOWS_SYSTEM_VARIABLES = ("SYSTEMROOT", "TEMP", "TMP")
 _WINDOWS_WATCH_SECONDS = 0.1
+# Windows reads each of these as another file: a drive or a stream (":"), a device, a name with a dot or a space at
+# the end, and the short name of ``.git``.
+_WINDOWS_ALIAS = re.compile(
+    r'.*[\x00-\x1f<>:"\\|?*].*|.*[. ]|\.git|git~\d+'
+    r"|(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\..*)?",
+    re.IGNORECASE | re.DOTALL,
+)
 # How git, its helpers and the loader say that a limit stopped them.
 _GIT_LIMIT_ERROR = re.compile(r"out of memory|cannot allocate memory|failed to map|file too large", re.IGNORECASE)
 _SUBMODULE_HOSTS = {"github": "github.com", "gitlab": "gitlab.com"}
@@ -653,6 +661,54 @@ def linked_paths(root: Path, environment: dict[str, str]) -> tuple[str, ...]:
     return tuple(path for path, mode in index_modes(root, environment).items() if mode == "120000")
 
 
+def windows_alias(root: Path, path: str) -> bool:
+    """Tell whether Windows can read a repository path as another file, such as ``.git./config`` for ``.git/config``.
+
+    Args:
+        root: Checkout root.
+        path: Repository path. It may be missing on the disk.
+
+    Returns:
+        ``False`` on other systems, where every name is only a name.
+    """
+    if not IS_WINDOWS:
+        return False
+    if any(_WINDOWS_ALIAS.fullmatch(part) for part in path.split("/")):
+        return True
+    # The disk knows every other short name and every link.
+    top = long_path(root).resolve()
+    return str(top.joinpath(path).resolve()).casefold() != str(top.joinpath(path)).casefold()
+
+
+def write_drafts(
+    checkout: Path, drafts: Mapping[str, str] | None, readonly_paths: Iterable[str], environment: dict[str, str]
+) -> list[str]:
+    """Write the draft files into a checkout, and on Windows first refuse a path that reaches another file there.
+
+    Args:
+        checkout: Checkout of the pinned commit.
+        drafts: The run's ``draft_files``; ``None`` for none.
+        readonly_paths: The run's submodule and Git LFS paths, which a draft cannot change.
+        environment: Git environment.
+
+    Returns:
+        The clean paths written.
+
+    Raises:
+        DraftFileError: When a draft path is not allowed.
+    """
+    readonly = tuple(readonly_paths)
+    if IS_WINDOWS:
+        # Windows ignores the case of a name.
+        kept = [path.casefold() for path in (*readonly, *linked_paths(checkout, environment))]
+        for path in clean_drafts(drafts):
+            if windows_alias(checkout, path):
+                raise DraftFileError(f"{path} is not a name that Windows can keep.")
+            if path_inside(path.casefold(), kept):
+                raise DraftFileError(f"{path} is read-only or a link in this repository, so the run cannot change it.")
+    return write_to_checkout(checkout, drafts, readonly)
+
+
 def _git(arguments: list[str], cwd: Path, environment: dict[str, str], timeout: float = _GIT_TIMEOUT_SECONDS) -> str:
     """Run one git command and return its output.
 
@@ -675,13 +731,21 @@ def _git(arguments: list[str], cwd: Path, environment: dict[str, str], timeout: 
             env=git_environment({**os.environ, **environment}),
             text=True,
             encoding="utf-8",
+            errors="surrogateescape",
             timeout=timeout,
         )
     except subprocess.TimeoutExpired as error:
         raise RepoFetchError(f"git {arguments[0]} ran out of time.") from error
     if result.returncode != 0:
-        detail = (result.stderr or result.stdout).strip().splitlines()
+        # Git for Windows can write a system error in the code page of the computer.
+        said = (result.stderr or result.stdout).encode("utf-8", "replace").decode("utf-8")
+        detail = said.strip().splitlines()
         raise RepoFetchError(f"git {arguments[0]} failed: {detail[-1] if detail else 'no output'}")
+    try:
+        result.stdout.encode("utf-8")
+    except UnicodeEncodeError as error:
+        # A changed name would lose its mode or its read-only mark without an error.
+        raise RepoFetchError(f"git {arguments[0]} gave a name that is not UTF-8.") from error
     return result.stdout
 
 
@@ -860,6 +924,9 @@ def limited_git(
                 finally:
                     timer.cancel()
                     kill_tree(process)
+                    if watch.ident is not None:
+                        # The caller can delete the folder next, so nothing may still read it.
+                        watch.join()
             errors.seek(max(0, errors.seek(0, os.SEEK_END) - _GIT_ERROR_BYTES))
             detail = errors.read().decode("utf-8", "replace").strip()
     finally:
@@ -1610,7 +1677,7 @@ def patched_repo_zip(
     _git(["fetch", "--quiet", "--depth", "1", "origin", commit], checkout, environment)
     _git(["-c", "advice.detachedHead=false", "checkout", "--quiet", "FETCH_HEAD"], checkout, environment)
     try:
-        write_to_checkout(checkout, drafts, (*readonly_paths, *linked_paths(checkout, environment)))
+        write_drafts(checkout, drafts, readonly_paths, environment)
     except DraftFileError as error:
         raise RepoFetchError(f"A draft file of the run cannot be written: {error}") from None
     # The zip takes its modes from the index on Windows, so the drafts and the patch go there too.
@@ -1638,6 +1705,8 @@ def patched_repo_zip(
             mode = modes.get(relative.as_posix(), "100644")
             if mode != "120000":
                 entry = zipfile.ZipInfo.from_file(path, name)
+                # An unzip program reads the mode only from an entry that says Unix.
+                entry.create_system = 3
                 entry.external_attr = int(mode, 8) << 16
                 entry.compress_type = zipfile.ZIP_DEFLATED
                 packed.writestr(entry, path.read_bytes())

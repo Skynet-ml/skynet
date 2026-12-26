@@ -107,6 +107,8 @@ _INDEX_MODE = re.compile(r"^index [0-9a-f]+\.\.[0-9a-f]+(?: (100644|100755|12000
 # ``git apply`` still reads the old ``rename old``/``rename new`` spelling, so
 # a hand-written patch could move a file past every path rule (SKY-906).
 _PATH_PREFIXES = ("rename from ", "rename to ", "rename old ", "rename new ", "copy from ", "copy to ")
+# A name that Windows can read as another one, such as ``git~1`` for ``.git``. Git runs programs that .git/config names.
+_WINDOWS_ALIAS = re.compile(r".*:.*|.*[. ]|git~\d+", re.IGNORECASE | re.DOTALL)
 # A line that leaves a link at a path. A line of a hunk never starts with these words.
 _PATCH_LINK = re.compile(r"(?m)^(?:new file mode|new mode|index \S+) 120000\s*$")
 _HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
@@ -852,9 +854,14 @@ def _extract_on_windows(tree: tarfile.TarFile, destination: Path) -> dict[str, s
 
         Returns:
             The entry to write, or ``None`` for a link.
+
+        Raises:
+            RuntimeError: When Windows would write the entry to another file.
         """
         checked = tarfile.data_filter(member, folder)
         path = _member_path(member.name)
+        if any(_WINDOWS_ALIAS.fullmatch(part) for part in path.split("/")):
+            raise RuntimeError(f"Windows cannot hold the file name {path!r} of this repository.")
         if member.issym():
             links[path] = member.linkname
             modes[path] = _SYMLINK_MODE
@@ -997,6 +1004,32 @@ def forget_file_stats(checkout: Path) -> None:
         checkout: Folder made by :func:`unpack_tree`.
     """
     _git(["read-tree", BASE_REF], checkout)
+
+
+def fill_checkout(checkout: Path, tree: tarfile.TarFile) -> None:
+    """Unpack another tree into an emptied checkout, so ``version_patch`` gives the difference.
+
+    Args:
+        checkout: Folder made by :func:`unpack_tree`, with only its ``.git`` left.
+        tree: The open archive of the other tree.
+
+    Raises:
+        RuntimeError: When Windows cannot hold a file name of the tree.
+    """
+    if not _WINDOWS:
+        tree.extractall(checkout, filter="data")
+        # Both trees carry the same mtime, so git's cached stats can hide edits (SKY-843).
+        forget_file_stats(checkout)
+        return
+    modes = _extract_on_windows(tree, checkout)
+    forget_file_stats(checkout)
+    # Git keeps the old name of a file when only the case changes, so a name that is gone leaves the index first.
+    gone = "".join(f"{path}\0" for path in _index_entries(checkout) if path not in modes)
+    _git(["update-index", "--force-remove", "-z", "--stdin"], checkout, gone)
+    _git(["add", "--all", "--", ".", _BYTECODE_CACHE_EXCLUDE], checkout)
+    # What is still not in the index is what ``version_patch`` leaves out.
+    left_out = set(_git(["ls-files", "--others", "-z"], checkout).split("\0"))
+    _stage_modes(checkout, {path: mode for path, mode in modes.items() if path not in left_out})
 
 
 def reset_tree(checkout: Path) -> None:

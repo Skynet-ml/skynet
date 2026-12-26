@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from core.connectors import github_repo
 from core.platform_compat import IS_WINDOWS
 from core.service_gateway.agents import chat_repo_publish
 
@@ -30,7 +31,8 @@ def windows(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         monkeypatch: Pytest monkeypatch.
     """
     if request.param == "simulated":
-        monkeypatch.setattr(chat_repo_publish, "IS_WINDOWS", True)
+        for module in (chat_repo_publish, github_repo):
+            monkeypatch.setattr(module, "IS_WINDOWS", True)
         monkeypatch.setattr(Path, "chmod", lambda _path, _mode: None)
 
 
@@ -52,3 +54,10 @@ def test_the_patch_has_the_modes_of_the_repository_and_of_the_edited_copy() -> N
     }
     assert "deleted file mode 100755" in patch
     assert "new file mode 100755" in patch
+
+
+@pytest.mark.parametrize("path", [".git./config", "git~1/config", ".git::$INDEX_ALLOCATION/config"])
+def test_a_change_cannot_write_into_the_git_folder(path: str) -> None:
+    """Refuse a second name of ``.git``, because git runs programs that its config names."""
+    with pytest.raises(chat_repo_publish.ChangeRefusedError, match="Windows can keep"):
+        chat_repo_publish._build_patch({}, {path: b"[core]\n"}, {path}, (set(), set()))

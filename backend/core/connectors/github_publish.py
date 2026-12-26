@@ -41,12 +41,12 @@ from .github_repo import (
     git_environment,
     git_host,
     limited_git,
-    linked_paths,
     rate_limit_message,
     remove_tree,
     run_program,
+    write_drafts,
 )
-from .repo_drafts import DraftFileError, write_to_checkout
+from .repo_drafts import DraftFileError
 from .transport import get_json, request
 
 COMMIT_AUTHOR = ["-c", f"user.name={APP_NAME}", "-c", "user.email=noreply@skynetml.com", "-c", "commit.gpgsign=false"]
@@ -612,7 +612,7 @@ def _stage_drafts(
         RepoPublishError: When a draft file cannot be written.
     """
     try:
-        paths = write_to_checkout(workdir, drafts, (*readonly_paths, *linked_paths(workdir, environment)))
+        paths = write_drafts(workdir, drafts, readonly_paths, environment)
     except DraftFileError as error:
         raise RepoPublishError(f"A draft file of the run cannot be written: {error}") from None
     if not paths:

@@ -55,6 +55,7 @@ from ...connectors.github_repo import (
     limited_git,
     long_path,
     resolve_commit,
+    windows_alias,
 )
 from ...connectors.transport import is_limited
 from ...models.blackbox import REPO_COMMIT_PATTERN
@@ -456,8 +457,13 @@ def _write(root: Path, files: dict[str, bytes], executable: set[str]) -> None:
         root: The folder.
         files: Each path's bytes.
         executable: The paths that get the executable bit.
+
+    Raises:
+        ChangeRefusedError: When Windows would write a path to another file, such as git's own configuration.
     """
     for path, data in files.items():
+        if windows_alias(root, path):
+            raise ChangeRefusedError(f"{path} is not a file name that Windows can keep.")
         target = long_path(root) / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
