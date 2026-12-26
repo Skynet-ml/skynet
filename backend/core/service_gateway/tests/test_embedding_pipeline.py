@@ -7,6 +7,7 @@ is covered without a live pgvector instance.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -16,7 +17,7 @@ from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import Session
 
 from core.service_gateway.embedding_pipeline import core as pipeline
-from core.storage.models import Base, BillingCustomerModel, JobEmbeddingModel, WalletLedgerModel
+from core.storage.models import Base, BillingCustomerModel, JobEmbeddingModel, JobModel, WalletLedgerModel
 
 
 class _FakeEmbedder:
@@ -82,6 +83,13 @@ def _success_job(**overrides: Any) -> dict[str, Any]:
     }
     job.update(overrides)
     return job
+
+
+def _stub_locked_reads(session: MagicMock, embedding_row: Any) -> None:
+    """Make the write transaction find a successful job, then ``embedding_row``."""
+    job = SimpleNamespace(status="success", payload_overview={})
+    locked = session.query.return_value.filter.return_value.with_for_update.return_value
+    locked.first.side_effect = [job, embedding_row]
 
 
 def test_extract_metadata_run_returns_overview_model() -> None:
@@ -194,6 +202,7 @@ def test_embed_finished_job_skips_when_summary_empty() -> None:
         patch.object(pipeline.settings, "embeddings_enabled", True),
         patch.object(pipeline, "get_embedder", return_value=embedder),
         patch.object(pipeline, "summarize_task", return_value=""),
+        patch.object(pipeline, "Session", return_value=_summary_session()),
     ):
         assert pipeline.embed_finished_job("job-1", job_store=store) is False
     assert embedder.encode_calls == []
@@ -208,6 +217,7 @@ def test_embed_finished_job_writes_summary_row(monkeypatch) -> None:
     session.__enter__ = MagicMock(return_value=session)
     session.__exit__ = MagicMock(return_value=False)
     session.query.return_value.filter.return_value.first.return_value = None
+    _stub_locked_reads(session, None)
 
     added: list[Any] = []
     session.add.side_effect = added.append
@@ -244,6 +254,7 @@ def test_embed_finished_job_updates_existing_row() -> None:
     session.__enter__ = MagicMock(return_value=session)
     session.__exit__ = MagicMock(return_value=False)
     session.query.return_value.filter.return_value.first.return_value = existing
+    _stub_locked_reads(session, existing)
 
     with (
         patch.object(pipeline.settings, "embeddings_enabled", True),
@@ -269,6 +280,7 @@ def test_embed_finished_job_swallows_session_failure() -> None:
     session.__enter__ = MagicMock(return_value=session)
     session.__exit__ = MagicMock(return_value=False)
     session.query.return_value.filter.return_value.first.return_value = None
+    _stub_locked_reads(session, None)
     session.commit.side_effect = RuntimeError("pgvector connection lost")
 
     with (
@@ -515,6 +527,7 @@ def test_embed_finished_job_blackbox_uses_blackbox_summariser() -> None:
     session.__enter__ = MagicMock(return_value=session)
     session.__exit__ = MagicMock(return_value=False)
     session.query.return_value.filter.return_value.first.return_value = None
+    _stub_locked_reads(session, None)
     added: list[Any] = []
     session.add.side_effect = added.append
 
@@ -548,7 +561,7 @@ def _summary_session() -> MagicMock:
     session.__enter__ = MagicMock(return_value=session)
     session.__exit__ = MagicMock(return_value=False)
     session.query.return_value.filter.return_value.first.return_value = None
-    session.query.return_value.filter.return_value.with_for_update.return_value.first.return_value = None
+    _stub_locked_reads(session, None)
     return session
 
 
@@ -704,11 +717,34 @@ class _BilledSummaries:
                     username="alice", stripe_customer_id="cus_alice", balance_cents=100_000, grant_remaining=0
                 )
             )
+            session.add(
+                JobModel(
+                    optimization_id="job-1",
+                    status="success",
+                    created_at=datetime.now(UTC),
+                    payload_overview=_success_job()["payload_overview"],
+                )
+            )
             session.commit()
 
     def get_job(self, optimization_id: str) -> dict[str, Any]:
-        """Return the same successful job for every id."""
-        return _success_job()
+        """Return the successful job with its stored overview."""
+        with Session(self.engine) as session:
+            return _success_job(payload_overview=session.get_one(JobModel, optimization_id).payload_overview)
+
+    def set_overview(self, **values: Any) -> None:
+        """Change the stored overview, as the rename and sharing routes do first."""
+        with Session(self.engine) as session:
+            job = session.get_one(JobModel, "job-1")
+            job.payload_overview = {**job.payload_overview, **values}
+            session.commit()
+
+    def rename_and_hide(self) -> None:
+        """Rename the job and make it private, in the order of the two routes."""
+        self.set_overview(name="New name")
+        pipeline.set_embedding_task_name(self, "job-1", "New name")
+        self.set_overview(is_private=True)
+        pipeline.set_embedding_privacy(self, "job-1", True)
 
     def summarize(self, **kwargs: Any) -> str:
         """Return a new summary and report its token usage, or the free text without the LLM."""
@@ -795,4 +831,109 @@ def test_summary_that_cannot_be_kept_is_not_charged() -> None:
     ):
         assert pipeline.embed_finished_job("job-1", job_store=store) is False
     assert store.calls == 1
+    assert store.charges() == []
+
+
+@pytest.mark.parametrize("reindex", [False, True])
+@pytest.mark.parametrize("encoder_works", [False, True])
+@pytest.mark.parametrize("use_llm", [False, True])
+def test_change_during_the_summary_is_kept(use_llm: bool, encoder_works: bool, reindex: bool) -> None:
+    """A rename and a switch to private while the summary is made survive the write, and so does the summary."""
+    store = _BilledSummaries()
+    vector = [0.5] * pipeline.settings.embeddings_dim
+    embedder = _FakeEmbedder(vector=vector)
+
+    def _summarize(**kwargs: Any) -> str:
+        """Change the job while its summary is made."""
+        store.rename_and_hide()
+        return store.summarize(**{**kwargs, "use_llm": use_llm})
+
+    with (
+        patch.object(pipeline.settings, "embeddings_enabled", True),
+        patch.object(pipeline, "get_embedder", return_value=embedder),
+    ):
+        if reindex:
+            with patch.object(pipeline, "summarize_task", return_value="Old summary"):
+                assert pipeline.embed_finished_job("job-1", job_store=store) is True
+        with (
+            patch.object(pipeline, "summarize_task", side_effect=_summarize),
+            patch.object(embedder, "encode", side_effect=lambda text, **_: vector if encoder_works else None),
+        ):
+            assert pipeline.embed_finished_job("job-1", job_store=store) is encoder_works
+
+    row = store.row()
+    if encoder_works or (use_llm and not reindex):
+        assert row is not None
+        assert row.summary_text == ("Paid summary 1" if use_llm else "Free summary")
+    if row is not None and (encoder_works or not reindex):
+        assert (row.is_private, row.task_name) == (True, "New name")
+
+
+def test_long_text_is_cut_to_the_column_width() -> None:
+    """Text that PostgreSQL refuses for its length or a NUL is cut, so the paid summary is always kept."""
+    store = _BilledSummaries()
+    store.set_overview(
+        **dict.fromkeys(("username", "name", "model_name", "optimization_type"), "\x00" + "x" * 300),
+    )
+    job = store.get_job("job-1")
+    job["payload"].update(module_name="m" * 300, optimizer_name="o" * 300, signature_code="a\x00b")
+    with (
+        patch.object(pipeline.settings, "embeddings_enabled", True),
+        patch.object(pipeline, "get_embedder", return_value=_FakeEmbedder(vector=[0.5] * 512)),
+        patch.object(pipeline, "summarize_task", return_value="Summary"),
+        patch.object(store, "get_job", return_value=job),
+    ):
+        assert pipeline.embed_finished_job("job-1", job_store=store) is True
+    row = store.row()
+    assert row is not None
+    assert (row.user_id, row.task_name, row.winning_model) == ("x" * 255,) * 3
+    assert (row.optimization_type, row.module_name, row.optimizer_name) == ("x" * 32, "m" * 128, "o" * 64)
+    assert row.signature_code == "ab"
+
+
+@pytest.mark.parametrize("encodes_before_failure", [0, 1])
+def test_reembed_during_encoder_failure_keeps_the_vector(encodes_before_failure: int) -> None:
+    """A re-embed that cannot make a vector changes nothing and charges nothing."""
+    store = _BilledSummaries()
+    vector = [0.5] * pipeline.settings.embeddings_dim
+    embedder = _FakeEmbedder(vector=vector)
+    with (
+        patch.object(pipeline.settings, "embeddings_enabled", True),
+        patch.object(pipeline, "get_embedder", return_value=embedder),
+        patch.object(pipeline, "summarize_task", side_effect=store.summarize),
+    ):
+        assert pipeline.embed_finished_job("job-1", job_store=store) is True
+        with patch.object(embedder, "encode", side_effect=[vector] * encodes_before_failure + [None]):
+            assert pipeline.reembed_all_embeddings(store) == 0
+        row = store.row()
+        assert row is not None
+        assert row.summary_text == "Paid summary 1"
+        assert list(row.embedding_summary) == pytest.approx(vector)
+        assert store.calls == 1 + encodes_before_failure
+        assert store.charges() == ["Job summary"]
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_job_that_left_success_gets_no_row(gone: bool) -> None:
+    """A run deleted or started again during the summary gets no row and no charge."""
+    store = _BilledSummaries()
+
+    def _summarize(**kwargs: Any) -> str:
+        """Delete or requeue the job while its summary is made."""
+        with Session(store.engine) as session:
+            job = session.get_one(JobModel, "job-1")
+            if gone:
+                session.delete(job)
+            else:
+                job.status = "pending"
+            session.commit()
+        return store.summarize(**kwargs)
+
+    with (
+        patch.object(pipeline.settings, "embeddings_enabled", True),
+        patch.object(pipeline, "get_embedder", return_value=_FakeEmbedder(vector=[0.5] * 512)),
+        patch.object(pipeline, "summarize_task", side_effect=_summarize),
+    ):
+        assert pipeline.embed_finished_job("job-1", job_store=store) is False
+    assert store.row() is None
     assert store.charges() == []
