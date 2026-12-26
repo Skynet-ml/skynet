@@ -188,18 +188,20 @@ void test("a clicked section stays marked at the end of the page until the user 
   }
 });
 
+const search = (locale: string) => (
+  <AppRouterContext.Provider value={{ push() {} } as never}>
+    <LocaleProvider initialLocale="en">
+      <UserPrefsProvider>
+        <TooltipProvider>
+          <DocsSearch locale={locale} dir="ltr" labels={DOCS_CHROME.en} />
+        </TooltipProvider>
+      </UserPrefsProvider>
+    </LocaleProvider>
+  </AppRouterContext.Provider>
+);
+
 void test("the arrow keys and a new query scroll the search list, the mouse does not", async () => {
-  const view = await mount(
-    <AppRouterContext.Provider value={{ push() {} } as never}>
-      <LocaleProvider initialLocale="en">
-        <UserPrefsProvider>
-          <TooltipProvider>
-            <DocsSearch locale="en" dir="ltr" labels={DOCS_CHROME.en} />
-          </TooltipProvider>
-        </UserPrefsProvider>
-      </LocaleProvider>
-    </AppRouterContext.Provider>,
-  );
+  const view = await mount(search("en"));
   try {
     await React.act(async () => view.container.querySelector("button")?.click());
     await flush();
@@ -245,16 +247,57 @@ void test("the arrow keys and a new query scroll the search list, the mouse does
     await press("ArrowUp");
     assert.equal(scrolled.at(-1)?.id, "docs-search-2");
 
-    // A new query and its delete go back to the top and scroll to no row.
+    // A strong match, no match, and no query select the first row, which shows the top.
     const before = scrolled.length;
     for (const value of ["Two", "zzz", ""]) {
       list.scrollTop = 90;
       await type(value);
+      assert.equal(input.getAttribute("aria-activedescendant"), "docs-search-0", value);
       assert.equal(list.scrollTop, 0, value);
     }
-    assert.equal(input.getAttribute("aria-activedescendant"), "docs-search-0");
     assert.equal(scrolled.length, before);
+
+    // Weak matches select the Ask row at the end. Enter acts on it, so each new query shows it.
+    for (const [n, value] of ["Two thing", "Two things"].entries()) {
+      await type(value);
+      assert.equal(input.getAttribute("aria-activedescendant"), "docs-search-1", value);
+      assert.deepEqual(scrolled.slice(before + n), [{ id: "docs-search-1", block: "nearest" }]);
+    }
   } finally {
+    await view.unmount();
+  }
+});
+
+void test("a search index that loads late brings the selected row into view", async () => {
+  const load = globalThis.fetch;
+  let release = () => {};
+  const loaded = new Promise<void>((resolve) => (release = resolve));
+  globalThis.fetch = async (...args) => {
+    await loaded;
+    return load(...args);
+  };
+  // Another locale, because the index of each locale loads once.
+  const view = await mount(search("he"));
+  try {
+    await React.act(async () => view.container.querySelector("button")?.click());
+    await flush();
+    const input = document.getElementById("docs-search-input");
+    assert.ok(input);
+    await React.act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+        input,
+        "Two thing",
+      );
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    assert.equal(input.getAttribute("aria-activedescendant"), "docs-search-0");
+    scrolled.length = 0;
+    release();
+    await flush();
+    assert.equal(input.getAttribute("aria-activedescendant"), "docs-search-1");
+    assert.deepEqual(scrolled, [{ id: "docs-search-1", block: "nearest" }]);
+  } finally {
+    globalThis.fetch = load;
     await view.unmount();
   }
 });
