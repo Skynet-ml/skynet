@@ -1959,6 +1959,9 @@ export function Composer({
                 {stop && (
                   <motion.div
                     key="stop"
+                    // The next turn can start before the exit ends, so Stop needs an explicit target, as Send does.
+                    animate={{ opacity: 1 }}
+                    transition={reduceMotion ? { duration: 0 } : SWAP_TRANSITION}
                     className="flex shrink-0"
                     variants={{
                       // Stop fades out only where Send takes its place; else the mic moves there at once.

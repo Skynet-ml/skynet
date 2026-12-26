@@ -169,3 +169,37 @@ void test("Send shows again when a turn that started with an empty draft ends at
   const send = view.container.querySelector<HTMLElement>("button[type=submit]")?.parentElement;
   assert.equal(send?.style.opacity, "1");
 });
+
+void test("Stop shows again when the next turn starts at any frame of its exit", async () => {
+  for (const draft of ["", "next"]) {
+    for (let gap = 0; gap < 12; gap += 1) {
+      const view = mount();
+      const draw = (streaming: boolean) =>
+        view.render(
+          <LocaleProvider initialLocale="en">
+            <UserPrefsProvider>
+              <Composer
+                value={draft}
+                onChange={() => {}}
+                onSubmit={() => {}}
+                onStop={() => {}}
+                streaming={streaming}
+              />
+            </UserPrefsProvider>
+          </LocaleProvider>,
+        );
+      await draw(true);
+      await frameAt(clock + 16);
+      await draw(false);
+      for (let step = 0; step < gap; step += 1) await frameAt(clock + 16);
+      await draw(true);
+      for (let step = 0; step < 40; step += 1) await frameAt(clock + 16);
+      const stop = [...view.container.querySelectorAll("button[type=button]")].at(-1);
+      const slot = stop?.parentElement as HTMLElement;
+      const at = `draft "${draft}", ${gap} frames`;
+      assert.equal(slot.style.opacity, "1", at);
+      assert.notEqual(slot.style.pointerEvents, "none", at);
+      assert.ok(["", "none"].includes(slot.style.transform), at);
+    }
+  }
+});
