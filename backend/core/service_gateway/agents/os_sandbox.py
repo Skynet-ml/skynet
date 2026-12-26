@@ -115,6 +115,7 @@ from typing import NamedTuple
 from urllib.parse import unquote
 
 from ...config import SECRETS_FILE_ENV, app_env, settings
+from ...platform_compat import IS_WINDOWS
 from .local_command_runner import SANDBOX_EXEC
 
 SANDBOX_RUNTIME_ENV = "APP_SANDBOX_RUNTIME"
@@ -1026,7 +1027,8 @@ class _Listing(NamedTuple):
 
 # The entries of each folder on an APFS disk that did not change during the read, by its ``_version``.
 _LISTINGS: dict[tuple[int, int, int], _Listing] = {}
-_LIBC = ctypes.CDLL(None)
+# Windows gives no library for None, and raises TypeError.
+_LIBC = None if IS_WINDOWS else ctypes.CDLL(None)
 
 
 def _version(info: os.stat_result) -> tuple[int, int, int]:
@@ -1049,6 +1051,8 @@ def _has_exact_times(handle: int) -> bool:
     Args:
         handle: The open folder.
     """
+    if _LIBC is None:
+        return False
     info = ctypes.create_string_buffer(4096)
     # f_fstypename in struct statfs of sys/mount.h.
     return _LIBC.fstatfs(handle, info) == 0 and info.raw[72:77] == b"apfs\0"
