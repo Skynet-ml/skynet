@@ -2226,6 +2226,9 @@ class SandboxCommandRunner(SessionTable):
             if not work.done() and hold.due(live()):
                 try:
                     hold.cover(live())
+                except BoxUnpaidError as error:
+                    self._log_wallet(error)
+                    break
                 except Exception as error:
                     # The image must still be made; the last settle takes what the balance can pay.
                     self._log_wallet(error)

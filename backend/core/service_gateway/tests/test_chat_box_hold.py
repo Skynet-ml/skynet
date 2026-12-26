@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Iterator
+from concurrent.futures import Future
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
@@ -778,6 +779,41 @@ def test_a_background_process_is_paid_between_turns(chat: RepoChat) -> None:
     assert chat.runner._hold.covered > 1800
     assert chat.runner.take_charge_cents() == box_cents(1800)
     assert sum(chat.charges) == box_cents(1800)
+
+
+@pytest.mark.parametrize(("error", "asked"), [(BoxUnpaidError("no funds"), 1), (ConnectionError("no database"), 3)])
+def test_a_refused_hold_is_not_asked_again_while_an_image_is_made(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch, error: Exception, asked: int
+) -> None:
+    """Check that a refusal ends the wallet calls, that an outage does not, and that the image is still made."""
+    monkeypatch.setattr(attachment_sandbox, "_SAVE_LOOK_SECONDS", 0.01)
+    chat.run("true")
+    hold = chat.runner._hold
+    assert hold is not None
+    work: Future[None] = Future()
+    calls: list[float] = []
+
+    def refuse(live: float) -> None:
+        """Count the call and fail; the image is ready after the last expected call.
+
+        Args:
+            live: The box's live time.
+
+        Raises:
+            Exception: Always.
+        """
+        calls.append(live)
+        if len(calls) == asked:
+            threading.Timer(0.2 if asked == 1 else 0, work.set_result, [None]).start()
+        if len(calls) >= asked and asked > 1:
+            work.exception(timeout=5)
+        raise error
+
+    monkeypatch.setattr(hold, "cover", refuse)
+    chat.runner._pay_while(work, hold, lambda: hold.covered)
+
+    assert work.done()
+    assert len(calls) == asked
 
 
 def test_a_settle_that_fails_is_done_again(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
