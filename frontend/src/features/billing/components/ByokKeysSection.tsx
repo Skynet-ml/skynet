@@ -552,7 +552,8 @@ function ProviderKeyRow({
   const addLabel = msg(hasKeys ? "settings.keys.add_another" : "settings.keys.add");
 
   return (
-    <div className="border-b border-border/40 py-3 last:border-b-0">
+    // The key cards start on the text line of the provider name.
+    <div className="border-b border-border/40 py-3 last:border-b-0 [&>ul]:ps-7">
       <div className="flex items-center justify-between gap-4">
         <div className="flex min-w-0 items-center gap-2">
           <ProviderLogo slug={provider.slug} size={20} />
@@ -614,7 +615,7 @@ function ProviderKeyRow({
       </div>
 
       {hasKeys && (
-        <ul className="mt-2.5 flex flex-col gap-2 ps-7">
+        <ul className="mt-2.5 flex flex-col gap-2 ps-8">
           {saved.map((key) => (
             <SavedKeyCard key={key.id} saved={key} onRemoved={() => addRef.current?.focus()} />
           ))}

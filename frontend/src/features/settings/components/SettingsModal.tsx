@@ -1133,6 +1133,7 @@ function ApiTab() {
                   variant="plain"
                   size="icon-sm"
                   disabled={busy}
+                  aria-busy={busy || undefined}
                   onClick={handleGenerate}
                   className="size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
                   aria-label={msg("settings.api.generate")}

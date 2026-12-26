@@ -182,7 +182,7 @@ function AddFundsControls() {
     p2: formatUsdWhole(CUSTOM_CENTS_MAX / 100, locale),
   });
   return (
-    <SettingsRow icon={Coins} label={msg("billing.action.add_funds")} description={description}>
+    <SettingsRow wide icon={Coins} label={msg("billing.action.add_funds")} description={description}>
       <div
         role="group"
         aria-label={msg("billing.plans.topup.pack_aria")}
@@ -815,7 +815,11 @@ function BillingDetails() {
         </dl>
       </section>
 
-      <section className="flex flex-col gap-2" aria-labelledby="payment-methods-heading">
+      {/* The purchases below start with a line, so this list ends with none. */}
+      <section
+        className="flex flex-col gap-2 [&>ul]:border-b-0"
+        aria-labelledby="payment-methods-heading"
+      >
         <div className="flex items-center justify-between gap-3">
           <SettingsHeading id="payment-methods-heading" icon={CreditCard}>
             {msg("billing.payment_methods.title")}
@@ -847,7 +851,7 @@ function BillingDetails() {
             className="border-t border-border/40"
           />
         ) : (
-          <ul className="divide-y divide-border/40 border-t border-border/40">
+          <ul className="divide-y divide-border/40 border-y border-border/40">
             {profile.payment_methods.map((method) => (
               <li key={method.id} className="flex items-center gap-3 py-3">
                 <CreditCard className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />

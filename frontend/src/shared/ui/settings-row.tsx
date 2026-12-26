@@ -29,7 +29,7 @@ interface SettingsRowProps {
   icon?: React.ComponentType<{ className?: string }>;
   /** Keep a switch or one icon button on the title line on a phone. A wider control goes below the text. */
   inline?: boolean;
-  /** Two menus on one line need the full row on a narrow phone, so there they start at the row's edge. */
+  /** A control on one line needs the full row on a narrow phone, so there it starts at the row's edge. */
   wide?: boolean;
   children: React.ReactNode;
 }
@@ -64,9 +64,8 @@ export function SettingsRow({
         className={cn(
           "flex min-w-0 flex-wrap items-center gap-2 [&>*]:max-w-full sm:w-auto sm:shrink-0 sm:justify-end",
           inline ? "shrink-0 justify-end" : "w-full",
-          // The icon and its gap: the control starts on the text line.
-          !inline && Icon && "ps-7 sm:ps-0",
-          wide && "max-[389px]:ps-0",
+          // The icon and its gap: the control starts on the text line where the phone has the room.
+          !inline && Icon && (wide ? "min-[390px]:ps-7 sm:ps-0" : "min-[340px]:ps-7 sm:ps-0"),
         )}
       >
         {children}
