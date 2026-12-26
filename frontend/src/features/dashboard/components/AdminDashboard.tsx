@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
+import { formatCentsUsd } from "@/features/billing";
 import { ApiError, getAdminDashboard, type AdminDashboardResponse } from "@/shared/lib/api";
+import { shareText } from "@/shared/lib/formatters";
 import { msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { HelpTip } from "@/shared/ui/help-tip";
@@ -23,7 +25,7 @@ import {
   type AdminRange,
 } from "../lib/admin-dashboard";
 import { DailyLines, StackedTimeline, type DailySeries } from "./AnalyticsCharts";
-import { KpiCard } from "./AnalyticsParts";
+import { KpiCard, LEGEND_HEIGHT } from "./AnalyticsParts";
 import { AnalyticsSection } from "./AnalyticsSection";
 import { SortableTable } from "@/shared/ui/sortable-table";
 
@@ -50,13 +52,6 @@ function formatDay(day: string): string {
 
 function formatCount(value: number): string {
   return new Intl.NumberFormat(getActiveIntlLocale()).format(value);
-}
-
-function formatMoney(cents: number): string {
-  return new Intl.NumberFormat(getActiveIntlLocale(), {
-    style: "currency",
-    currency: "USD",
-  }).format(cents / 100);
 }
 
 /** A KPI label with its definition on hover. */
@@ -118,7 +113,7 @@ const KPI_LABELS = [
 
 /** DashboardBody's own cards and panels with bones for the numbers and charts. */
 function DashboardSkeleton({ compact }: { compact: boolean }) {
-  const chart = <ChartSkeleton height={chartHeight(compact)} />;
+  const chart = <ChartSkeleton height={chartHeight(compact) + LEGEND_HEIGHT} />;
   return (
     <SkeletonStatus>
       <div className={compact ? "space-y-3" : "space-y-6"}>
@@ -222,9 +217,9 @@ function DashboardBody({ data, compact }: { data: AdminDashboardResponse; compac
     {
       label: msg("dashboard.admin.kpi.revenue"),
       help: msg("dashboard.admin.kpi.revenue_help"),
-      value: formatMoney(totals.revenue_cents),
+      value: formatCentsUsd(totals.revenue_cents, getActiveIntlLocale()),
       detail: msg("dashboard.admin.kpi.revenue_detail", {
-        usage: formatMoney(totals.usage_cents),
+        usage: formatCentsUsd(totals.usage_cents, getActiveIntlLocale()),
       }),
       accent: "default",
     },
@@ -322,7 +317,7 @@ function DashboardBody({ data, compact }: { data: AdminDashboardResponse; compac
                     key: "share",
                     label: msg("dashboard.admin.col.share"),
                     width: 80,
-                    render: (row) => `${row.share}%`,
+                    render: (row) => `${shareText(row.share)}%`,
                   },
                 ]}
               />

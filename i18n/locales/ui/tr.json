@@ -2492,6 +2492,7 @@
   "shared.api.route_missing": "Sunucu bu adımı desteklemiyor ({method} {path}). Uygulama ve sunucu farklı sürümler çalıştırıyor. Sunucuyu güncelleyin ve tekrar deneyin.",
   "auto.shared.lib.api.template.5": "Sunucu hatası: {p1}",
   "auto.shared.lib.formatters.literal.1": "şimdi",
+  "auto.shared.lib.formatters.one_day": "1 gün önce",
   "auto.shared.lib.formatters.template.1": "{p1} dk önce",
   "auto.shared.lib.formatters.template.2": "{p1} sa önce",
   "auto.shared.lib.formatters.template.3": "{p1} gün önce",

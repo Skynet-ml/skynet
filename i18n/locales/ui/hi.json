@@ -2492,6 +2492,7 @@
   "shared.api.route_missing": "सर्वर इस चरण का समर्थन नहीं करता ({method} {path})। ऐप और सर्वर अलग-अलग संस्करण चला रहे हैं। सर्वर अपडेट करें, फिर दोबारा कोशिश करें।",
   "auto.shared.lib.api.template.5": "सर्वर त्रुटि: {p1}",
   "auto.shared.lib.formatters.literal.1": "अभी",
+  "auto.shared.lib.formatters.one_day": "1 दिन पहले",
   "auto.shared.lib.formatters.template.1": "{p1} मिनट पहले",
   "auto.shared.lib.formatters.template.2": "{p1} घंटे पहले",
   "auto.shared.lib.formatters.template.3": "{p1} दिन पहले",

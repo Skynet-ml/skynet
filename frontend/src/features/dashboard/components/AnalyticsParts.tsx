@@ -4,7 +4,7 @@ import type { KeyboardEvent, ReactNode } from "react";
 import { AnimatedNumber } from "@/shared/ui/motion";
 import { ProgressBar } from "@/shared/ui/progress-bar";
 import { RangePicker } from "@/shared/ui/range-picker";
-import { modelDisplayName } from "@/shared/lib";
+import { modelDisplayName, shareText } from "@/shared/lib";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { ACCENT_DOT, ACCENT_TEXT, type StatAccent } from "../constants";
@@ -28,6 +28,13 @@ export function kpiLabels(): readonly string[] {
   ];
 }
 
+/** The legend row above a chart and its gap, in px, for the bones of that chart. */
+export const LEGEND_HEIGHT = 24.5;
+
+/** The KPI cards' grid. Its parent is the @container: the columns follow the panel, not the window. */
+export const KPI_GRID_CLASS =
+  "grid auto-rows-fr grid-cols-2 gap-3 @min-[38rem]:grid-cols-3 @min-[38rem]:gap-4 @min-[65rem]:grid-cols-5";
+
 export function KpiCard({
   label,
   value,
@@ -46,16 +53,21 @@ export function KpiCard({
   return (
     <div
       className={cn(
-        "flex h-full min-w-0 flex-col rounded-2xl border border-border/40 bg-card/60 transition-colors duration-300 hover:border-border/70",
+        "@container/kpi flex h-full min-w-0 flex-col rounded-2xl border border-border/40 bg-card/60 transition-colors duration-300 hover:border-border/70",
         compact ? "gap-2 rounded-xl p-3" : "min-h-[9.5rem] gap-4 p-5 sm:p-6",
       )}
     >
-      <div className="flex min-w-0 items-center gap-2">
-        <span className={`size-1.5 shrink-0 rounded-full ${ACCENT_DOT[accent]}`} aria-hidden />
-        <p
-          className="truncate text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70"
-          title={typeof label === "string" ? label : undefined}
-        >
+      {/* Two lines are kept free in a narrow card, so a label that wraps moves no value. */}
+      <div
+        className={cn(
+          "flex min-w-0 items-start gap-2 text-[0.625rem]",
+          !compact && "min-h-[2lh] @min-[15rem]/kpi:min-h-0",
+        )}
+      >
+        <span className="flex h-[1lh] shrink-0 items-center" aria-hidden>
+          <span className={`size-1.5 rounded-full ${ACCENT_DOT[accent]}`} />
+        </span>
+        <p className="min-w-0 break-words font-semibold uppercase tracking-[0.14em] text-muted-foreground/70">
           {label}
         </p>
       </div>
@@ -64,7 +76,9 @@ export function KpiCard({
           dir={valueDir}
           className={cn(
             "text-center font-bold leading-[0.9] tracking-tight tabular-nums",
-            compact ? "text-2xl" : "text-[2.5rem] sm:text-[3rem]",
+            compact
+              ? "text-2xl"
+              : "text-2xl @min-[8rem]/kpi:text-[1.75rem] @min-[9rem]/kpi:text-[2rem] @min-[13.5rem]/kpi:text-[3rem]",
             ACCENT_TEXT[accent],
           )}
         >
@@ -183,7 +197,7 @@ export function ShareBars({
               <span className="shrink-0 tabular-nums font-semibold">
                 {bar.value}
                 <span className="ms-1.5 text-[0.6875rem] font-normal text-muted-foreground">
-                  {Math.round(bar.pct)}%
+                  {shareText(bar.pct)}%
                 </span>
               </span>
             </div>

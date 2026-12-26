@@ -51,7 +51,7 @@ export function WalletCard({ call }: WalletCardProps) {
   }
 
   const headline = (
-    <div dir="ltr" className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
       <span className="text-[1.25rem] font-semibold tabular-nums text-foreground">
         {fmtUsd(view.totalCents)}
       </span>

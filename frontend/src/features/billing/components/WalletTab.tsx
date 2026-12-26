@@ -214,7 +214,7 @@ function AddFundsControls() {
                   aria-hidden="true"
                 />
               )}
-              <span dir="ltr" className="relative z-10">
+              <span className="relative z-10">
                 {formatUsdWhole(p.usd, locale)}
               </span>
             </button>
@@ -410,18 +410,18 @@ function TransactionHistory() {
                           p1: formatCentsUsd(transaction.cents, locale),
                         })}
                   </span>
-                  <span dir="ltr" className="text-xs text-muted-foreground">
+                  <span className="text-xs text-muted-foreground">
                     {formatResetDate(transaction.at, locale)}
                   </span>
                 </span>
-                <span className="ms-11 flex w-[calc(100%_-_2.75rem)] min-w-0 items-center justify-between gap-2 sm:ms-auto sm:w-auto sm:shrink-0 sm:justify-start">
+                <span className="ms-11 flex w-[calc(100%_-_2.75rem)] min-w-0 items-center gap-2 sm:ms-auto sm:w-auto sm:shrink-0">
                   <StatusPill tone={statusTone}>
                     {msg(TRANSACTION_STATUS_LABEL[transaction.status])}
                   </StatusPill>
-                  <span dir="ltr" className="text-sm font-semibold tabular-nums text-foreground">
+                  <span className="ms-auto text-sm font-semibold tabular-nums text-foreground">
                     {formatTransactionAmount(transaction.amount, transaction.currency, locale)}
                   </span>
-                  {transaction.document_url && (
+                  {transaction.document_url ? (
                     <Button
                       asChild
                       variant="ghost"
@@ -436,6 +436,12 @@ function TransactionHistory() {
                         />
                       </a>
                     </Button>
+                  ) : (
+                    // The receipt's place stays, so every amount ends on one line.
+                    <span
+                      aria-hidden="true"
+                      className="size-8 shrink-0 any-pointer-coarse:size-[44px]"
+                    />
                   )}
                 </span>
               </li>
@@ -953,7 +959,6 @@ export function WalletTab() {
             </span>
             {/* Keep the prior balance visible until the checkout webhook arrives. */}
             <span
-              dir="ltr"
               className={cn(
                 "text-sm font-medium text-foreground tabular-nums",
                 syncing && "animate-pulse text-muted-foreground",

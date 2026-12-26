@@ -1964,6 +1964,7 @@ export type MessageKey =
   | "auto.shared.lib.api.template.1"
   | "auto.shared.lib.api.template.5"
   | "auto.shared.lib.formatters.literal.1"
+  | "auto.shared.lib.formatters.one_day"
   | "auto.shared.lib.formatters.template.1"
   | "auto.shared.lib.formatters.template.2"
   | "auto.shared.lib.formatters.template.3"

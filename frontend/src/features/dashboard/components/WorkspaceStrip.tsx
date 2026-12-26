@@ -34,7 +34,7 @@ function WorkspaceSection({
   children: ReactNode;
 }) {
   const header = (
-    <span className="flex min-w-0 items-center gap-2">
+    <span className="flex w-full min-w-0 items-center gap-2">
       <span className="flex shrink-0 items-center justify-center text-muted-foreground">
         {icon}
       </span>
@@ -61,7 +61,7 @@ function WorkspaceSection({
         <button
           type="button"
           onClick={onOpen}
-          className="min-h-[44px] w-full cursor-pointer rounded-md text-start focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 lg:min-h-0"
+          className="flex min-h-[44px] w-full cursor-pointer items-center rounded-md text-start focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 lg:min-h-0"
         >
           {header}
         </button>
@@ -83,11 +83,17 @@ function ItemRow({ href, name, meta }: { href: string; name: string; meta: strin
       >
         {name}
       </span>
-      <span className="shrink-0 text-muted-foreground tabular-nums" dir="ltr">
-        {meta}
-      </span>
+      <span className="shrink-0 text-muted-foreground tabular-nums">{meta}</span>
     </Link>
   );
+}
+
+/**
+ * A gain with its plus sign. The mark stands where Intl puts it before a minus sign, so both signs
+ * stay before the number in right-to-left text.
+ */
+function signedAmount(cents: number, amount: string): string {
+  return cents > 0 ? `\u200e+${amount.replace(/^\u200f/, "")}` : amount;
 }
 
 function EmptyHint({ text }: { text: string }) {
@@ -258,10 +264,7 @@ export function WorkspaceStrip() {
           <LinkAccountPrompt />
         ) : (
           <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-1">
-            <span
-              dir="ltr"
-              className="text-xl font-bold leading-none tracking-tight text-foreground tabular-nums"
-            >
+            <span className="text-xl font-bold leading-none tracking-tight text-foreground tabular-nums">
               {shown.hosted && !shown.available ? "—" : formatCentsUsd(shown.totalCents, locale)}
             </span>
           </div>
@@ -279,10 +282,8 @@ export function WorkspaceStrip() {
                   "shrink-0 tabular-nums",
                   entry.cents > 0 ? "text-[var(--success)]" : "text-muted-foreground",
                 )}
-                dir="ltr"
               >
-                {entry.cents > 0 ? "+" : ""}
-                {formatCentsUsd(entry.cents, locale)}
+                {signedAmount(entry.cents, formatCentsUsd(entry.cents, locale))}
               </span>
             </div>
           ))

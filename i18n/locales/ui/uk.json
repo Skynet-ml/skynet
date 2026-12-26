@@ -2492,6 +2492,7 @@
   "shared.api.route_missing": "Сервер не підтримує цей крок ({method} {path}). Застосунок і сервер працюють на різних версіях. Оновіть сервер і спробуйте ще раз.",
   "auto.shared.lib.api.template.5": "Помилка сервера: {p1}",
   "auto.shared.lib.formatters.literal.1": "зараз",
+  "auto.shared.lib.formatters.one_day": "1 дн тому",
   "auto.shared.lib.formatters.template.1": "{p1} хв тому",
   "auto.shared.lib.formatters.template.2": "{p1} год тому",
   "auto.shared.lib.formatters.template.3": "{p1} дн тому",

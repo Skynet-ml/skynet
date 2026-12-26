@@ -2492,6 +2492,7 @@
   "shared.api.route_missing": "El servidor no admite este paso ({method} {path}). La app y el servidor usan versiones distintas. Actualiza el servidor y vuelve a intentarlo.",
   "auto.shared.lib.api.template.5": "Error del servidor: {p1}",
   "auto.shared.lib.formatters.literal.1": "ahora",
+  "auto.shared.lib.formatters.one_day": "hace 1 día",
   "auto.shared.lib.formatters.template.1": "hace {p1} min",
   "auto.shared.lib.formatters.template.2": "hace {p1} h",
   "auto.shared.lib.formatters.template.3": "hace {p1} días",

@@ -80,6 +80,6 @@ export function failureRows(reasons: AdminFailureReason[]): FailureRow[] {
     stage: reason.stage,
     error: reason.error_class ?? "",
     count: reason.count,
-    share: total === 0 ? 0 : Math.round((reason.count / total) * 100),
+    share: total === 0 ? 0 : (reason.count / total) * 100,
   }));
 }

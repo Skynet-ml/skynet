@@ -15,8 +15,10 @@ import { ANALYTICS_LAYOUT_KEY, analyticsShape } from "../lib/analytics-shape";
 import { AnalyticsEmpty } from "./AnalyticsEmpty";
 import { AnalyticsFilterChips } from "./AnalyticsFilterChips";
 import {
+  KPI_GRID_CLASS,
   KpiCard,
   kpiLabels,
+  LEGEND_HEIGHT,
   ModelBars,
   pointsAccent,
   pointsValue,
@@ -36,7 +38,7 @@ const RangeHistogram = dynamic(() => import("./AnalyticsCharts").then((m) => m.R
 });
 const StackedTimeline = dynamic(() => import("./AnalyticsCharts").then((m) => m.StackedTimeline), {
   ssr: false,
-  loading: () => <ChartSkeleton height={220} />,
+  loading: () => <ChartSkeleton height={220 + LEGEND_HEIGHT} />,
 });
 const SharingBreakdown = dynamic(() => import("./UsageCharts"), {
   ssr: false,
@@ -159,8 +161,8 @@ function AnalyticsTabImpl({
         >
           <StaggerContainer className="space-y-6" staggerDelay={0.03}>
             {kpis && (
-              <StaggerItem>
-                <div className="grid auto-rows-fr grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 xl:grid-cols-5">
+              <StaggerItem className="@container">
+                <div className={KPI_GRID_CLASS}>
                   <KpiCard
                     label={labels[0]}
                     accent="default"
@@ -181,6 +183,7 @@ function AnalyticsTabImpl({
                   <KpiCard
                     label={labels[2]}
                     accent={pointsAccent(kpis.avgImprovement)}
+                    valueDir="ltr"
                     value={pointsValue(kpis.avgImprovement)}
                   />
                   <KpiCard
@@ -194,6 +197,7 @@ function AnalyticsTabImpl({
                   <KpiCard
                     label={labels[4]}
                     accent={kpis.bestImprovement == null ? "default" : "warning"}
+                    valueDir="ltr"
                     value={pointsValue(kpis.bestImprovement)}
                   />
                 </div>
@@ -203,9 +207,9 @@ function AnalyticsTabImpl({
             <StaggerItem>
               <AnalyticsSection
                 title={msg("dashboard.analytics.section_distributions")}
-                className="border-border/60"
+                className="@container border-border/60"
               >
-                <div className="grid gap-6 md:grid-cols-2">
+                <div className="grid gap-6 @min-[48rem]:grid-cols-2">
                   <div className="min-w-0">
                     <PanelHeading>{msg("dashboard.analytics.improvement_histogram")}</PanelHeading>
                     <RangeHistogram

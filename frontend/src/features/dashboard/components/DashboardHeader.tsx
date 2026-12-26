@@ -78,7 +78,7 @@ export function DashboardHeader({ stats: next }: DashboardHeaderProps) {
     cells.push({
       label: msg("optimization.budget_reached.title"),
       value: stats.stopped,
-      accent: "warning",
+      accent: "paused",
     });
   }
   if (stats.shared > 0) {

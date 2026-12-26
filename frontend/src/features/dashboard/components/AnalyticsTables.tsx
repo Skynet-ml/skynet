@@ -13,7 +13,7 @@ import {
 import type { TableCollapse } from "@/shared/ui/primitives/table";
 import { ColumnHeader, useColumnFilters, useColumnResize } from "@/shared/ui/excel-filter";
 import { EmptyRow, TableFrame, Toolbar, sortRows } from "@/shared/ui/sortable-table";
-import { formatElapsed, modelDisplayName } from "@/shared/lib";
+import { formatElapsed, modelDisplayName, shareText } from "@/shared/lib";
 import type { DashboardAnalyticsJob } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -191,7 +191,7 @@ export function OptimizerTable({
                 <div className="flex items-center gap-2" dir="ltr">
                   <ProgressBar value={row.share} color="var(--color-chart-2)" className="w-16" />
                   <span className="text-[0.6875rem] tabular-nums text-muted-foreground">
-                    {Math.round(row.share)}%
+                    {shareText(row.share)}%
                   </span>
                 </div>
               </TableCell>

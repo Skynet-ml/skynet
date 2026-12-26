@@ -2492,6 +2492,7 @@
   "shared.api.route_missing": "服务器不支持此步骤（{method} {path}）。应用和服务器的版本不同。请更新服务器，然后重试。",
   "auto.shared.lib.api.template.5": "服务器错误：{p1}",
   "auto.shared.lib.formatters.literal.1": "刚刚",
+  "auto.shared.lib.formatters.one_day": "1 天前",
   "auto.shared.lib.formatters.template.1": "{p1} 分钟前",
   "auto.shared.lib.formatters.template.2": "{p1} 小时前",
   "auto.shared.lib.formatters.template.3": "{p1} 天前",

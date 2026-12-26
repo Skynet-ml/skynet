@@ -51,7 +51,7 @@ import type { ApiSource } from "@/shared/lib/api-route";
 import { OptimizationDetailSkeleton } from "./OptimizationDetailSkeleton";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
-import { formatBytes } from "@/shared/lib/formatters";
+import { formatBytes, formatElapsed } from "@/shared/lib/formatters";
 import { TERMS } from "@/shared/lib/terms";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -235,19 +235,12 @@ function RememberRunShape({ hintKey, shape }: { hintKey: string; shape: RunShape
 // Treat naive ISO timestamps (no trailing tz marker) as UTC — that matches the
 // backend, which stores UTC datetimes that Pydantic emits without a suffix.
 // Without this, browsers in a positive UTC offset parse them as local time
-// and the elapsed clock either jumps backward or stays at 00:00:00.
+// and the elapsed clock either jumps backward or stays at 0:00.
 function parseTimestampMs(value: string | null | undefined): number | null {
   if (!value) return null;
   const hasTz = /[zZ]|[+-]\d{2}:?\d{2}$/.test(value);
   const ms = Date.parse(hasTz ? value : `${value}Z`);
   return Number.isFinite(ms) ? ms : null;
-}
-
-function formatElapsed(seconds: number): string {
-  const h = String(Math.floor(seconds / 3600)).padStart(2, "0");
-  const m = String(Math.floor((seconds % 3600) / 60)).padStart(2, "0");
-  const s = String(seconds % 60).padStart(2, "0");
-  return `${h}:${m}:${s}`;
 }
 
 // Fold a (possibly delta) detail response into the held job. Every non-stream
@@ -310,7 +303,7 @@ function LiveElapsedBadge({
   }, [isActive]);
   // Anchor on the server-computed elapsed_seconds so the live counter is
   // immune to client/server clock skew — wall-clock derivation alone can go
-  // negative and stall the badge at 00:00:00.
+  // negative and stall the badge at 0:00.
   const [elapsedAnchor, setElapsedAnchor] = useState<{ ms: number; sec: number } | null>(null);
   useEffect(() => {
     if (elapsedSeconds != null && Number.isFinite(elapsedSeconds) && elapsedSeconds >= 0) {
@@ -327,7 +320,7 @@ function LiveElapsedBadge({
       if (start !== null && end !== null) {
         return formatElapsed(Math.max(0, Math.floor((end - start) / 1000)));
       }
-      return "00:00:00";
+      return formatElapsed(0);
     }
     // Take the larger of wallclock (now - started_at) and the server anchor so
     // a stale upstream `elapsed_seconds` (e.g. cached 0) doesn't reset the

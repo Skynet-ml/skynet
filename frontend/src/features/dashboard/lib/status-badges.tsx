@@ -31,6 +31,7 @@ export function formatScore(job: OptimizationSummaryResponse): React.ReactNode {
     const title = `${fmtScore(baseline)} → ${fmtScore(optimized)}`;
     return (
       <span
+        dir="ltr"
         className="inline-flex items-center gap-1 text-xs whitespace-nowrap"
         title={lowerIsBetter ? `${title} · ${msg("optimization.overview.lower_is_better")}` : title}
       >

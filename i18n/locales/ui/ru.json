@@ -2492,6 +2492,7 @@
   "shared.api.route_missing": "Сервер не поддерживает этот шаг ({method} {path}). Приложение и сервер работают на разных версиях. Обновите сервер и повторите попытку.",
   "auto.shared.lib.api.template.5": "Ошибка сервера: {p1}",
   "auto.shared.lib.formatters.literal.1": "сейчас",
+  "auto.shared.lib.formatters.one_day": "1 дн назад",
   "auto.shared.lib.formatters.template.1": "{p1} мин назад",
   "auto.shared.lib.formatters.template.2": "{p1} ч назад",
   "auto.shared.lib.formatters.template.3": "{p1} дн назад",

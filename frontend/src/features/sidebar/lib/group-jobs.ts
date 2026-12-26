@@ -1,7 +1,7 @@
 import type { SidebarJobItem } from "@/shared/lib/api";
 import { isActiveStatus } from "@/shared/constants/job-status";
+import { dayLabel } from "@/shared/lib/day-label";
 import { msg } from "@/shared/lib/messages";
-import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 
 export interface JobGroup {
   label: string;
@@ -9,11 +9,10 @@ export interface JobGroup {
 }
 
 /**
- * Bucket jobs into pinned → active → concrete calendar dates.
+ * Bucket jobs into pinned → active → days, with the day labels of the chat list.
  * Empty buckets are dropped.
  */
 export function groupJobsByRecency(jobs: SidebarJobItem[], now: Date = new Date()): JobGroup[] {
-  void now;
   const groups: JobGroup[] = [];
   const pinned: SidebarJobItem[] = [];
   const active: SidebarJobItem[] = [];
@@ -36,11 +35,7 @@ export function groupJobsByRecency(jobs: SidebarJobItem[], now: Date = new Date(
         ).padStart(2, "0")}`
       : "unknown";
     const label = validDate
-      ? created.toLocaleDateString(getActiveIntlLocale(), {
-          day: "2-digit",
-          month: "2-digit",
-          year: "numeric",
-        })
+      ? dayLabel(created, now)
       : msg("auto.features.sidebar.lib.group.jobs.literal.6");
     const group = dated.get(key) ?? { label, jobs: [] };
     group.jobs.push(job);

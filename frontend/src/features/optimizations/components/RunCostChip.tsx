@@ -40,7 +40,7 @@ export function RunCostChip({
     return (
       <span dir="ltr" className="flex items-center gap-1.5 tabular-nums">
         <Coins className="size-3.5" aria-hidden="true" />
-        {formatCentsUsd(cents, locale)}
+        <bdi>{formatCentsUsd(cents, locale)}</bdi>
       </span>
     );
   }
@@ -55,7 +55,7 @@ export function RunCostChip({
       className="flex min-h-[44px] items-center gap-1.5 tabular-nums transition-colors hover:text-foreground sm:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]"
     >
       <Coins className="size-3.5" aria-hidden="true" />
-      {formatCentsUsd(cents, locale)}
+      <bdi>{formatCentsUsd(cents, locale)}</bdi>
     </button>
   );
 }

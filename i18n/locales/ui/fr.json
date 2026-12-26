@@ -2492,6 +2492,7 @@
   "shared.api.route_missing": "Le serveur ne prend pas en charge cette étape ({method} {path}). L'app et le serveur utilisent des versions différentes. Mettez à jour le serveur, puis réessayez.",
   "auto.shared.lib.api.template.5": "Erreur du serveur : {p1}",
   "auto.shared.lib.formatters.literal.1": "maintenant",
+  "auto.shared.lib.formatters.one_day": "il y a 1 jour",
   "auto.shared.lib.formatters.template.1": "il y a {p1} min",
   "auto.shared.lib.formatters.template.2": "il y a {p1} h",
   "auto.shared.lib.formatters.template.3": "il y a {p1} jours",

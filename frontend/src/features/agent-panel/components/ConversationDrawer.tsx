@@ -45,7 +45,7 @@ import { useStableHandlers } from "@/shared/lib/use-stable-handlers";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/primitives/button";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
+import { dayLabel, dayStart } from "@/shared/lib/day-label";
 import { ConversationDrawerSkeleton, type ChatListShape } from "./ConversationDrawerSkeleton";
 import { ClippedTitle, RevealTitle, TITLE_MAX_CHARS } from "./RevealTitle";
 
@@ -99,12 +99,6 @@ interface ConversationGroup {
   rows: ConversationSummary[];
 }
 
-const DAY_MS = 86_400_000;
-
-function dayStart(date: Date): number {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-}
-
 // Pinned, then Today, Yesterday and one group for each older calendar date,
 // as the Codex chat list does.
 export function groupConversationsByRecency(
@@ -114,7 +108,6 @@ export function groupConversationsByRecency(
 ): ConversationGroup[] {
   const pinned: ConversationSummary[] = [];
   const dated = new Map<string, ConversationGroup>();
-  const today = dayStart(new Date());
 
   for (const row of rows) {
     if (row.pinned) {
@@ -131,18 +124,8 @@ export function groupConversationsByRecency(
     let key = "unknown";
     let label = msg("auto.features.agent.panel.components.conversationdrawer.section_unknown_date");
     if (!Number.isNaN(updated.getTime())) {
-      const day = dayStart(updated);
-      key = String(day);
-      label =
-        day >= today
-          ? msg("auto.features.agent.panel.components.conversationdrawer.section_today")
-          : day >= today - DAY_MS
-            ? msg("auto.features.agent.panel.components.conversationdrawer.section_yesterday")
-            : updated.toLocaleDateString(getActiveIntlLocale(), {
-                day: "numeric",
-                month: "short",
-                year: "numeric",
-              });
+      key = String(dayStart(updated));
+      label = dayLabel(updated);
     }
     const group = dated.get(key) ?? { key, label, rows: [] };
     group.rows.push(row);

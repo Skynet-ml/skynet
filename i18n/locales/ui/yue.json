@@ -1886,6 +1886,7 @@
   "shared.api.route_missing": "伺服器唔支援呢個步驟（{method} {path}）。應用程式同伺服器嘅版本唔同。請更新伺服器，然後再試。",
   "auto.shared.lib.api.template.5": "伺服器錯誤：{p1}",
   "auto.shared.lib.formatters.literal.1": "啱啱",
+  "auto.shared.lib.formatters.one_day": "1 日前",
   "auto.shared.lib.formatters.template.1": "{p1} 分鐘前",
   "auto.shared.lib.formatters.template.2": "{p1} 小時前",
   "auto.shared.lib.formatters.template.3": "{p1} 日前",

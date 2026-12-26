@@ -4,7 +4,7 @@ import * as React from "react";
 import { CaretLeft, CaretRight, Database, HardDrive, Warning } from "@/shared/ui/icons";
 import { getStorageUsage, type StorageUsageResponse } from "@/shared/lib/api";
 import { EmptyState } from "@/shared/ui/empty-state";
-import { formatStorageSize } from "@/shared/lib/formatters";
+import { formatStorageSize, shareText } from "@/shared/lib/formatters";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { StorageCategoryDrawer } from "./StorageCategoryDrawer";
@@ -120,7 +120,7 @@ export function StorageView() {
         )}
         <p className="mt-2 text-xs tabular-nums text-muted-foreground">
           {formatMsg("storage.page.percent", {
-            percent: used > 0 ? Math.max(1, Math.round(usagePct)) : 0,
+            percent: shareText(usagePct),
           })}
         </p>
       </section>
@@ -139,7 +139,7 @@ export function StorageView() {
             const label = msg(meta.label);
             const CategoryIcon = meta.icon;
             const empty = bytes === 0 && !count;
-            const share = used > 0 ? Math.round((bytes / used) * 100) : 0;
+            const share = used > 0 ? (bytes / used) * 100 : 0;
             const countText =
               count == null
                 ? null
@@ -183,7 +183,10 @@ export function StorageView() {
                   </span>
                   {!empty && (
                     <span className="mt-0.5 block text-xs tabular-nums text-muted-foreground">
-                      {[countText, formatMsg("storage.category.share", { percent: share })]
+                      {[
+                        countText,
+                        formatMsg("storage.category.share", { percent: shareText(share) }),
+                      ]
                         .filter(Boolean)
                         .join(" · ")}
                     </span>

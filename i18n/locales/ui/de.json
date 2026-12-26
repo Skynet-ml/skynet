@@ -2492,6 +2492,7 @@
   "shared.api.route_missing": "Der Server unterstützt diesen Schritt nicht ({method} {path}). App und Server laufen in verschiedenen Versionen. Aktualisiere den Server und versuche es erneut.",
   "auto.shared.lib.api.template.5": "Serverfehler: {p1}",
   "auto.shared.lib.formatters.literal.1": "jetzt",
+  "auto.shared.lib.formatters.one_day": "vor 1 Tag",
   "auto.shared.lib.formatters.template.1": "vor {p1} Min.",
   "auto.shared.lib.formatters.template.2": "vor {p1} Std.",
   "auto.shared.lib.formatters.template.3": "vor {p1} Tagen",
