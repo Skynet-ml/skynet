@@ -142,6 +142,7 @@ from .deferred_tools import (
     proxied_call,
     search_text,
 )
+from .host_shell import SYSTEM_NAME
 from .local_command_runner import END_OUTPUT_CHARS, chat_deleted, mark_chat_deleted
 from .model_text import mark_model_text, model_text, read_marks
 from .pi_bridge import _TURN_STOP, _LoopbackServer
@@ -2454,7 +2455,7 @@ def _account_refusal(factory: ProviderFactory, error: AccountError) -> ServiceEr
     Returns:
         The error for the chat.
     """
-    name = error.name or "This Mac"
+    name = error.name or f"This {SYSTEM_NAME}"
     if error.reason == "paused":
         return ServiceError(
             f"The {factory.label} account {name} is paused.",
@@ -2674,7 +2675,7 @@ async def run_host_cli_turn(
     """
     resolved = registry.resolve(model)
     if resolved is None:
-        raise ServiceError(f"No CLI on this Mac runs the model {model}.")
+        raise ServiceError(f"No CLI on this {SYSTEM_NAME} runs the model {model}.")
     factory, local_model = resolved
     if turn_settings is not None and turn_settings.interaction_mode == "plan" and not can_plan(model):
         # In its normal mode the CLI could change the files that the user only wanted a plan for.
@@ -2693,7 +2694,7 @@ async def run_host_cli_turn(
             ) from exc
         # After the update check: a CLI can be missing for a moment while its updater replaces it.
         if not await asyncio.to_thread(factory.available):
-            raise ServiceError(f"{factory.label} is not installed on this Mac.")
+            raise ServiceError(f"{factory.label} is not installed on this {SYSTEM_NAME}.")
         by_agent = turn_settings is not None and turn_settings.subagent
         if factory.provider_id == "antigravity" and not by_agent and not await antigravity_sign_in.SIGN_IN.joined():
             raise ServiceError(

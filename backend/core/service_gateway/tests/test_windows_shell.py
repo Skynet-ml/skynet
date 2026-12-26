@@ -1,0 +1,496 @@
+"""Tests for the chat's shell on Windows: simulated on any system, and real with the ``windows`` mark."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from core.config import settings
+from core.local.picked_folders import PICKED_FOLDERS_FILE
+from core.platform_compat import IS_WINDOWS
+from core.service_gateway.agents import cli_turn, generalist, host_shell, local_command_runner, os_sandbox
+from core.service_gateway.agents import schedule_tools as schedules
+from core.service_gateway.agents.host_shell import HostCommandRunner, host_shell_tools, scratch_host_runner
+from core.service_gateway.agents.local_command_runner import CommandSession, LocalCommandRunner
+from core.service_gateway.agents.stop_command import STOP_COMMAND_PROMPT, stop_command_tool
+
+_BACKEND = Path(__file__).parents[3]
+_PWSH = r"D:\Tools\PowerShell\7\pwsh.exe"
+_POWERSHELL = r"D:\Win\System32\WindowsPowerShell\v1.0\powershell.exe"
+_CMD = r"D:\Win\System32\cmd.exe"
+_UTF8 = (
+    "[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
+)
+_EXIT = "\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }"
+_MAC_WORDS = re.compile(r"\b(?:Macs?|macOS|zsh|Finder)\b")
+
+not_on_windows = pytest.mark.skipif(IS_WINDOWS, reason="pins the Mac behavior")
+real_windows = pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")
+
+
+@pytest.fixture
+def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Make a picked folder and a state folder for the command records.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Pytest's patcher.
+
+    Returns:
+        The picked folder.
+    """
+    picked = tmp_path / "project"
+    picked.mkdir()
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / PICKED_FOLDERS_FILE).write_text(json.dumps([str(picked)]), encoding="utf-8")
+    monkeypatch.setattr(settings, "local_state_dir", str(state))
+    monkeypatch.setenv("SKYNET_TEST_BACKEND_SECRET", "do-not-leak")
+    monkeypatch.setattr(host_shell, "_RUNNERS", {})
+    return picked
+
+
+@pytest.fixture
+def fake_windows(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """Simulate a Windows PC, on which no process may start.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+
+    Returns:
+        A function that sets the programs that the PC has.
+    """
+    for module in (host_shell, local_command_runner, os_sandbox):
+        monkeypatch.setattr(module, "IS_WINDOWS", True)
+    monkeypatch.setenv("PATH", r'bin;.;\Tools;C:x;"D:\Tools\PowerShell\7";D:\Other')
+    monkeypatch.delenv("SystemRoot", raising=False)
+    monkeypatch.setenv("SYSTEMROOT", r"D:\Win")
+
+    def no_start(*args: Any, **kwargs: Any) -> None:
+        """Fail on each start of a process.
+
+        Args:
+            *args: The command line.
+            **kwargs: The options.
+        """
+        raise AssertionError(f"a process started: {args}")
+
+    monkeypatch.setattr(local_command_runner.subprocess, "Popen", no_start)
+
+    def programs(*present: str) -> None:
+        """Set the programs that the PC has.
+
+        Args:
+            *present: Their full paths.
+        """
+        monkeypatch.setattr(host_shell, "_is_file", lambda path: path in present)
+
+    programs(_PWSH, _POWERSHELL, _CMD)
+    return programs
+
+
+def test_the_first_shell_that_exists_runs_the_command(folder: Path, fake_windows: Callable[..., None]) -> None:
+    """PowerShell 7 comes first, then Windows PowerShell by its full path, then ``cmd.exe``, with exact arguments."""
+    runner = HostCommandRunner(folder)
+    cmd = 'Write-Output "שלום"'
+    fake_windows(_PWSH, _POWERSHELL, _CMD)
+    assert runner._argv(cmd) == [_PWSH, "-NoLogo", "-Command", _UTF8 + cmd + _EXIT]
+    fake_windows(_POWERSHELL, _CMD)
+    assert runner._argv(cmd) == [_POWERSHELL, "-NoLogo", "-InputFormat", "None", "-Command", _UTF8 + cmd + _EXIT]
+    fake_windows(_CMD)
+    assert runner._argv("echo שלום\n") == [
+        _CMD,
+        "/d",
+        "/s",
+        "/c",
+        r'"D:\Win\System32\chcp.com" 65001 >nul & echo שלום',
+    ]
+
+
+def test_a_pwsh_in_a_folder_that_is_not_absolute_never_runs(folder: Path, fake_windows: Callable[..., None]) -> None:
+    """A repository can hold its own ``pwsh.exe``, so a relative entry of PATH does not count."""
+    fake_windows(r"bin\pwsh.exe", r".\pwsh.exe", r"\Tools\pwsh.exe", r"C:x\pwsh.exe", "pwsh.exe", _POWERSHELL)
+    assert host_shell.windows_shell() == ("Windows PowerShell 5.1", _POWERSHELL)
+
+
+def test_cmd_gets_its_quotes_as_they_are() -> None:
+    """``cmd.exe`` reads no backslash before a quote; ``/s`` takes off only the outer quotes."""
+    argv = [_CMD, "/d", "/s", "/c", 'echo "a b" & "c:\\x y\\z.exe" "q"']
+    assert local_command_runner._windows_command_line(argv) == (f'{_CMD} /d /s /c "echo "a b" & "c:\\x y\\z.exe" "q""')
+    argv = [_PWSH, "-NoLogo", "-Command", 'echo "a b"']
+    assert local_command_runner._windows_command_line(argv) == argv
+
+
+def test_cmd_refuses_a_second_line_and_starts_nothing(folder: Path, fake_windows: Callable[..., None]) -> None:
+    """``cmd.exe`` would drop the second line in silence."""
+    fake_windows(_CMD)
+    result = HostCommandRunner(folder).exec_command("cd sub\ndel *.tmp")
+    assert "cmd.exe runs one line only" in result
+
+
+def test_the_windows_variables_pass_and_no_backend_key(
+    folder: Path, fake_windows: Callable[..., None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Programs get the names that they need, in any case, and nothing of the backend's."""
+    needed = {
+        "SystemRoot": r"D:\Win",
+        "USERPROFILE": r"D:\Users\u",
+        "APPDATA": "a",
+        "LOCALAPPDATA": "b",
+        "ProgramFiles": "c",
+        "ProgramFiles(x86)": "d",
+        "ProgramData": "e",
+        "PATHEXT": ".EXE",
+        "ComSpec": _CMD,
+        "TEMP": "f",
+        "TMP": "g",
+    }
+    for name in list(os.environ):
+        if name != "PYTEST_CURRENT_TEST":
+            monkeypatch.delenv(name)
+    for index, (name, value) in enumerate(needed.items()):
+        monkeypatch.setenv(name.upper() if index % 2 else name.lower(), value)
+    backend_only = (
+        "SKYNET_TEST_BACKEND_SECRET",
+        "OPENROUTER_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "DATABASE_URL",
+        "PYTHONPATH",
+    )
+    for name in backend_only:
+        monkeypatch.setenv(name, "do-not-leak")
+    assert HostCommandRunner(folder).command_env() == needed | {"TERM": "dumb"}
+
+
+async def test_the_command_sandbox_setting_refuses_and_starts_nothing(
+    folder: Path, fake_windows: Callable[..., None], tmp_path: Path
+) -> None:
+    """With the setting on, a command does not run without the sandbox in silence."""
+    execute = host_shell_tools(HostCommandRunner(folder), sandbox_attachments=tmp_path)[0]
+    result = await execute.acall(cmd="Get-ChildItem")
+    assert "did not run" in result
+    assert "a Windows PC has no command sandbox yet" in result
+    assert "Tell the user" in result
+    assert not _MAC_WORDS.search(result)
+
+
+def test_the_scratch_shell_refuses_and_starts_nothing(
+    folder: Path, fake_windows: Callable[..., None], tmp_path: Path
+) -> None:
+    """A chat with no picked folder gets a clear message."""
+    result = scratch_host_runner("chat", tmp_path / "scratch").exec_command("dir")
+    assert "On Windows, commands run only in a folder that the user picks" in result
+    assert not _MAC_WORDS.search(result)
+
+
+def test_the_local_command_runner_refuses_and_starts_nothing(fake_windows: Callable[..., None], tmp_path: Path) -> None:
+    """The runner of the chat's own workspace needs ``sandbox-exec``, so it gives a clear message."""
+    result = LocalCommandRunner(tmp_path).exec_command("dir")
+    assert "On Windows, commands run only in a folder that the user picks" in result
+    assert not _MAC_WORDS.search(result)
+
+
+def test_a_stop_ends_the_process_tree_while_the_shell_runs(
+    fake_windows: Callable[..., None], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """On Windows the stop goes to ``kill_tree`` and never to the Unix session."""
+    killed: list[object] = []
+    monkeypatch.setattr(local_command_runner, "kill_tree", killed.append)
+    monkeypatch.setattr(local_command_runner, "end_session", lambda *_args, **_options: pytest.fail("Unix stop"))
+    monkeypatch.setattr(LocalCommandRunner, "_after_kill", lambda *_args: None)
+    runner = LocalCommandRunner(tmp_path)
+    session = runner.open()
+
+    class Shell:
+        """Stand in for the running shell."""
+
+        pid = 1
+        returncode = None
+
+    shell = Shell()
+    session.process = shell  # ty: ignore[invalid-assignment]
+    runner.stop(session, "test")
+    assert killed == [shell]
+
+
+def test_windows_input_gives_up_when_the_command_does_not_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A full pipe does not hold the turn, the input that fits arrives, and a closed pipe is no error."""
+    monkeypatch.setattr(local_command_runner, "IS_WINDOWS", True)
+    monkeypatch.setattr(local_command_runner, "STDIN_WAIT_SECONDS", 0.3)
+    reader, writer = os.pipe()
+    try:
+        assert local_command_runner._send_input(writer, "שלום\n".encode()) == 0
+        assert os.read(reader, 100).decode() == "שלום\n"
+        left = local_command_runner._send_input(writer, b"x" * 1_000_000)
+        assert 0 < left < 1_000_000
+    finally:
+        os.close(reader)
+        # The writer thread ends with the closed pipe, so its descriptor can close too.
+        for thread in threading.enumerate():
+            if thread.name == "command-input":
+                thread.join(5)
+        assert local_command_runner._send_input(writer, b"x") == 0
+        os.close(writer)
+
+
+# Prints every text of the changed modules that the model gets on Windows.
+_WINDOWS_TEXTS = """
+import core.platform_compat
+core.platform_compat.IS_WINDOWS = True
+from pathlib import Path
+from core.config import settings
+settings.local_mode = True
+from core.service_gateway.agents import generalist, host_shell, schedule_tools
+class Every(frozenset):
+    def __contains__(self, name):
+        return True
+print(generalist.chat_instructions(Every()))
+for screen in generalist.SCREEN_FOCUS:
+    print(generalist.screen_signature(screen).instructions)
+for shell in ("PowerShell 7", "Windows PowerShell 5.1", "cmd.exe"):
+    host_shell.windows_shell = lambda: (shell, "")
+    print(host_shell.windows_shell_prompt())
+print(host_shell.WINDOWS_SANDBOX_PROMPT, host_shell.FOLDER_REQUEST_PROMPT, host_shell.NO_FOLDER_SHELL_PROMPT)
+print(schedule_tools._APP_FACT)
+runner = host_shell.HostCommandRunner(Path("."))
+tools = [*host_shell.host_shell_tools(runner), *host_shell.host_shell_tools(runner, sandbox_attachments=Path("."))]
+for tool in [*tools, host_shell.use_folder_tool(None), host_shell.request_folder_tool()]:
+    print(tool.desc, tool.args, tool.arg_desc)
+"""
+
+
+@pytest.mark.windows
+def test_the_windows_instructions_name_no_part_of_a_mac() -> None:
+    """On Windows the instructions name the Windows PC and its shell, and never a Mac, macOS, zsh or Finder."""
+    done = subprocess.run(
+        [sys.executable, "-c", _WINDOWS_TEXTS],
+        cwd=_BACKEND,
+        env={**os.environ, "PYTHONPATH": str(_BACKEND), "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"},
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+        timeout=300,
+    )
+    assert done.returncode == 0, done.stderr
+    text = done.stdout
+    assert [text[max(0, m.start() - 60) : m.end() + 20] for m in _MAC_WORDS.finditer(text)] == []
+    assert "{system_name}" not in text
+    for part in (
+        "the user's Windows PC, in the chat's folder, in PowerShell 7, with",
+        "in Windows PowerShell 5.1, with",
+        "in cmd.exe, with",
+        "This is the Windows PC app.",
+        "native Windows PC apps (Notepad, File Explorer, Settings,",
+        "while the app is open and the Windows PC is awake.",
+    ):
+        assert part in text
+
+
+@not_on_windows
+def test_the_mac_text_and_command_line_do_not_change(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every text that now depends on the system is the same on the Mac as before Windows came, to the character."""
+    monkeypatch.setenv("SHELL", "/bin/zsh")
+    runner = HostCommandRunner(folder)
+    assert runner._argv("ls -la 'a b'") == ["/bin/zsh", "-l", "-i", "-c", "ls -la 'a b'"]
+    assert host_shell.HOST_SHELL_PROMPT == (
+        "Shell: exec_command runs a command on the user's Mac, in the chat's folder, with the user's own shell setup, "
+        "network and tools (git, gcloud, npm and others). Its commands can change the user's files and accounts, so "
+        "run what the request needs and nothing more. The user may have to approve a command before it runs; a "
+        "declined command did not run. A command that still runs after yield_time_ms returns a session ID: read its "
+        "later output with write_stdin and empty chars. " + STOP_COMMAND_PROMPT
+    )
+    plain = str(host_shell_tools(runner)[0].desc)
+    boxed = str(host_shell_tools(runner, sandbox_attachments=folder)[0].desc)
+    start = "Run a shell command on the user's Mac, in the chat's folder, with the user's shell setup"
+    assert plain.startswith(f"{start} and network. ")
+    assert boxed.startswith(f"{start}, in the command sandbox. ")
+    move = host_shell.use_folder_tool(lambda _path: pytest.fail("not called"))
+    assert str(move.desc).startswith(
+        "Move this chat to a folder on the user's Mac, by its absolute path, so commands run there. "
+    )
+    assert (
+        "       branch. On the Mac app the source can also be a local folder:\n" in generalist.GENERALIST_SYSTEM_PROMPT
+    )
+    assert "* This is the Mac app. It does not link" in generalist._LOCAL_REPO_HOSTS
+    assert "reads a private GitHub repository with this Mac's git sign-in" in generalist._LOCAL_REPO_HOSTS
+    assert "A private GitLab repository cannot run from the Mac app;" in generalist._LOCAL_REPO_HOSTS
+    assert generalist._LOCAL_NO_MODELS.startswith("* This is the Mac app. A run on this Mac uses only")
+    assert "When the model list comes back empty, this Mac has no such key" in generalist._LOCAL_NO_MODELS
+    assert generalist._LOCAL_TERMINAL.startswith("* The user's terminal: a real login shell on this Mac,")
+    assert generalist._LOCAL_COMPUTER.startswith(
+        "* Computer use: you can operate native Mac apps (Notes, Finder, System Settings, any desktop app). "
+    )
+    assert schedules._APP_FACT == (
+        " In this Mac app, schedules run only while the app is open and the Mac is awake. After a break, only the "
+        "latest missed run of the last 7 days starts. Tell the user this when you create a schedule."
+    )
+    assert cli_turn.SYSTEM_NAME == "Mac"
+
+
+@pytest.fixture
+def runner(folder: Path) -> Iterator[HostCommandRunner]:
+    """Give the runner of the picked folder, and stop its commands at the end.
+
+    Args:
+        folder: The picked folder.
+
+    Yields:
+        The runner.
+    """
+    made = HostCommandRunner(folder)
+    yield made
+    made.close()
+
+
+@pytest.fixture(params=["first", "Windows PowerShell 5.1", "cmd.exe"])
+def shell(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Run the test with each shell of the PC.
+
+    Args:
+        request: Pytest's request, with the shell.
+        monkeypatch: Pytest's patcher.
+
+    Returns:
+        The shell's name.
+    """
+    system = Path(os.environ["SYSTEMROOT"]) / "System32"
+    if request.param == "Windows PowerShell 5.1":
+        chosen = (request.param, str(system / "WindowsPowerShell" / "v1.0" / "powershell.exe"))
+    elif request.param == "cmd.exe":
+        chosen = (request.param, str(system / "cmd.exe"))
+    else:
+        chosen = host_shell.windows_shell()
+    monkeypatch.setattr(host_shell, "windows_shell", lambda: chosen)
+    return chosen[0]
+
+
+def _script(folder: Path, shell: str, code: str) -> str:
+    """Write a Python program with a space in its path, and give the command that runs it.
+
+    Args:
+        folder: The chat's folder.
+        shell: The shell's name.
+        code: The program.
+
+    Returns:
+        The command.
+    """
+    path = folder / "my program.py"
+    path.write_text(code, encoding="utf-8")
+    return f'{"" if shell == "cmd.exe" else "& "}"{sys.executable}" "{path}"'
+
+
+def _runs(pid: int) -> bool:
+    """Tell whether a process runs on Windows.
+
+    Args:
+        pid: The process.
+
+    Returns:
+        Whether the process list has it.
+    """
+    tasklist = Path(os.environ["SYSTEMROOT"]) / "System32" / "tasklist.exe"
+    listed = subprocess.run(
+        [str(tasklist), "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, check=True, timeout=60
+    )
+    return f'"{pid}"'.encode() in listed.stdout
+
+
+def _wait(check: Callable[[], bool], seconds: float = 30) -> bool:
+    """Wait until a check passes.
+
+    Args:
+        check: The check.
+        seconds: The longest wait.
+
+    Returns:
+        Whether it passed.
+    """
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if check():
+            return True
+        time.sleep(0.1)
+    return check()
+
+
+def _started(runner: HostCommandRunner, cmd: str) -> CommandSession:
+    """Start a command and require that it started.
+
+    Args:
+        runner: The runner.
+        cmd: The command.
+
+    Returns:
+        Its session.
+    """
+    session = runner.start(cmd)
+    assert isinstance(session, CommandSession), session
+    return session
+
+
+@pytest.mark.windows
+@real_windows
+def test_a_real_command_gives_hebrew_output(runner: HostCommandRunner, folder: Path, shell: str) -> None:
+    """The shell itself and a program that it starts both give Hebrew, in the folder and with no backend key."""
+    said = runner.exec_command("echo שלום", yield_time_ms=30_000)
+    assert "שלום" in said
+    assert "Process exited with code 0" in said
+    code = (
+        "import os, sys\n"
+        "print('secret=' + os.environ.get('SKYNET_TEST_BACKEND_SECRET', 'none'))\n"
+        "print(os.getcwd())\n"
+        "sys.stdout.buffer.write('עולם'.encode())\n"
+        "sys.exit(7)\n"
+    )
+    result = runner.exec_command(_script(folder, shell, code), yield_time_ms=30_000)
+    assert "secret=none" in result
+    assert str(folder.resolve()) in result
+    assert "עולם" in result
+    assert "Process exited with code 7" in result
+
+
+@pytest.mark.windows
+@real_windows
+def test_a_real_command_reads_hebrew_input(runner: HostCommandRunner, folder: Path, shell: str) -> None:
+    """A command starts while its input is open, and reads what ``write_stdin`` sends."""
+    code = "import sys\nprint('ready', flush=True)\nsys.stdout.buffer.write(b'got ' + sys.stdin.buffer.readline())\n"
+    session = _started(runner, _script(folder, shell, code))
+    assert _wait(lambda: "ready" in runner.write_stdin(session.id, yield_time_ms=250))
+    assert "got שלום" in runner.write_stdin(session.id, "שלום\n", yield_time_ms=30_000)
+
+
+@pytest.mark.windows
+@real_windows
+async def test_a_real_stop_ends_a_background_command_and_its_child(
+    runner: HostCommandRunner, folder: Path, shell: str
+) -> None:
+    """``stop_command`` lists a command that runs in the background, then ends it with the child that it started."""
+    pids = folder / "pids.txt"
+    code = (
+        "import os, pathlib, subprocess, sys, time\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'])\n"
+        "made = pathlib.Path('pids.tmp')\n"
+        "made.write_text(f'{os.getpid()} {child.pid}')\n"
+        "made.rename('pids.txt')\n"
+        "time.sleep(300)\n"
+    )
+    session = _started(runner, _script(folder, shell, code))
+    assert _wait(pids.exists)
+    running = [int(pid) for pid in pids.read_text().split()]
+    assert all(_runs(pid) for pid in running)
+    stop = stop_command_tool(runner)
+    assert f'"session_id": {session.id}' in await stop.acall()
+    assert "and every process it started" in await stop.acall(session_id=session.id)
+    assert _wait(lambda: not any(_runs(pid) for pid in running))
+    assert await stop.acall() == "No command runs."
