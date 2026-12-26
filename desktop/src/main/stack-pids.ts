@@ -1,6 +1,6 @@
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { isWindows, type Platform } from "./platform";
 import { STOP_GRACE_MS } from "./supervisor";
 
 /**
@@ -29,6 +29,7 @@ export interface SweepDeps {
   sleep(ms: number): Promise<void>;
   log(line: string): void;
   graceMs?: number;
+  platform?: Platform;
 }
 
 export function readPids(dataDir: string): PidEntry[] {
@@ -60,18 +61,7 @@ export function clearPids(dataDir: string): void {
   fs.rmSync(path.join(dataDir, PIDS_FILE), { force: true });
 }
 
-export function psStartOf(pid: number): string | null {
-  try {
-    const out = execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], {
-      encoding: "utf8",
-      timeout: 5_000,
-      env: { ...process.env, LC_ALL: "C" },
-    });
-    return out.trim() || null;
-  } catch {
-    return null;
-  }
-}
+export { startTimeOf as psStartOf } from "./platform/process-control";
 
 /**
  * Stop each recorded group whose leader still has the recorded start time,
@@ -82,7 +72,13 @@ export async function sweepOrphans(dataDir: string, deps: SweepDeps): Promise<nu
   const live = readPids(dataDir).filter((e) => deps.startOf(e.pgid) === e.started);
   for (const e of live) {
     deps.log(`stopping leftover ${e.role} (pgid ${e.pgid}) from an earlier session`);
-    signalGroup(e.pgid, "SIGTERM", deps);
+    signalGroup(e.pgid, isWindows(deps.platform) ? "SIGKILL" : "SIGTERM", deps);
+  }
+  // On Windows the crash of the app already asked the API to stop (pythonCommand), and a second
+  // kill of a number that Windows gave to another program would end that program.
+  if (isWindows(deps.platform)) {
+    clearPids(dataDir);
+    return live.length;
   }
   const deadline = Date.now() + (deps.graceMs ?? STOP_GRACE_MS);
   let remaining = live;
