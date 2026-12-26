@@ -27,14 +27,13 @@ import json
 import os
 import subprocess
 import tempfile
-import time
 from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any
 
 from ..config import HOSTED_TARGET_STAMP
 from ..platform_compat import IS_WINDOWS, lock_file
-from .vault_key import protect, unprotect
+from .vault_key import protect, unprotect, wait_while_busy
 
 
 def service_name(stamp_file: Path = HOSTED_TARGET_STAMP) -> str:
@@ -61,9 +60,8 @@ _TIMEOUT_SECONDS = 10
 # 1,500 characters become 3,000 hex digits, well under the 4 KB line buffer of ``security -i``.
 _PART_SIZE = 1500
 _PARTS_PREFIX = "skynet-keychain-parts:"
-# How long a save on Windows waits for another program, such as a virus scanner, that has the file open.
-_REPLACE_SECONDS = 2.0
-_REPLACE_POLL_SECONDS = 0.05
+# On Windows, a damaged store file gets this ending, so that a save does not remove the values that are still in it.
+_DAMAGED_SUFFIX = ".damaged"
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -189,6 +187,10 @@ class SecretStore:
 
         Returns:
             The secret, or ``None`` when neither the Keychain nor the file has it, or when Windows cannot decrypt it.
+
+        Raises:
+            OSError: On Windows, when the file is there but cannot be read. "No secret" would be wrong then: a token
+                refresh without its client secret ends the sign-in.
         """
         if IS_WINDOWS:
             return self._load_encrypted(account)
@@ -266,14 +268,19 @@ class SecretStore:
 
         Returns:
             The secret, or ``None`` when the file does not have it or Windows cannot decrypt it.
+
+        Raises:
+            OSError: When the file is there but cannot be read.
         """
         if not self.path.exists():
             return None
+        # Windows does not replace a file that a reader has open, so a reader takes the lock too.
+        with self._locked():
+            encrypted = self._read_file().get(account)
+        if encrypted is None:
+            return None
         try:
-            # Windows does not replace a file that a reader has open, so a reader takes the lock too.
-            with self._locked():
-                encrypted = self._read_file().get(account)
-            return None if encrypted is None else unprotect(base64.b64decode(encrypted, validate=True)).decode()
+            return unprotect(base64.b64decode(encrypted, validate=True)).decode()
         except (OSError, ValueError):
             return None
 
@@ -288,7 +295,7 @@ class SecretStore:
                 after an empty map would remove every other secret.
         """
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            data = json.loads(wait_while_busy(lambda: self.path.read_text(encoding="utf-8")))
         except (OSError, ValueError) as error:
             if IS_WINDOWS and isinstance(error, OSError) and not isinstance(error, FileNotFoundError):
                 raise
@@ -321,6 +328,9 @@ class SecretStore:
         with self._locked():
             exists = self.path.exists()
             data = self._read_file()
+            if IS_WINDOWS and exists and not data and self.path.stat().st_size > len("{}"):
+                damaged = self.path.with_name(f"{FALLBACK_FILE}{_DAMAGED_SUFFIX}")
+                wait_while_busy(lambda: self.path.replace(damaged))
             change(data)
             if not exists and not data:
                 return
@@ -331,25 +341,6 @@ class SecretStore:
                     json.dump(data, handle)
                     handle.flush()
                     os.fsync(handle.fileno())
-                self._replace_file(Path(temp_name))
+                wait_while_busy(lambda: Path(temp_name).replace(self.path))
             finally:
                 Path(temp_name).unlink(missing_ok=True)
-
-    def _replace_file(self, new: Path) -> None:
-        """Put the new file in the place of the old one.
-
-        Args:
-            new: The new file.
-
-        Raises:
-            OSError: When the old file stays. On Windows, only after a short wait for a program that has it open.
-        """
-        deadline = time.monotonic() + _REPLACE_SECONDS
-        while True:
-            try:
-                new.replace(self.path)
-                return
-            except PermissionError:
-                if not IS_WINDOWS or time.monotonic() >= deadline:
-                    raise
-            time.sleep(_REPLACE_POLL_SECONDS)

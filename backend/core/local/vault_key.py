@@ -6,8 +6,9 @@ the user cannot save a provider key. The file has the same protection as the
 desktop shell's other local secrets: it is readable only by the user.
 
 File modes do nothing on Windows. There, the Windows data protection API (DPAPI) encrypts the key for the Windows
-user, and a failed call is an error: the key never goes to the disk as plain text. ``keychain`` uses the same two
-functions, :func:`protect` and :func:`unprotect`. They are here because ``core.config`` cannot import ``keychain``.
+user, and a failed call is an error: the key never goes to the disk as plain text. ``keychain`` also uses
+:func:`protect`, :func:`unprotect` and :func:`wait_while_busy`. They are here because ``core.config`` cannot import
+``keychain``.
 
 Only standard-library, ``cryptography`` and ``core.platform_compat`` imports, because ``core.config``
 loads this module while it builds the settings.
@@ -18,7 +19,10 @@ from __future__ import annotations
 import ctypes
 import os
 import tempfile
+import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar
 
 from cryptography.fernet import Fernet
 
@@ -30,6 +34,11 @@ _LOCK_FILE = f"{VAULT_KEY_FILE}.lock"
 _SYSTEM32_ONLY = 0x0800
 # CRYPTPROTECT_UI_FORBIDDEN: the backend has no window, so a call that needs one must fail.
 _NO_DIALOG = 0x1
+# How long to wait on Windows for another program, such as a virus scanner, that has a file open.
+_BUSY_SECONDS = 2.0
+_BUSY_POLL_SECONDS = 0.05
+
+_T = TypeVar("_T")
 
 
 class _Blob(ctypes.Structure):
@@ -100,6 +109,28 @@ def _dpapi(name: str, data: bytes) -> bytes:
         local_free(result.data)
 
 
+def wait_while_busy(action: Callable[[], _T]) -> _T:
+    """Do a file action, and on Windows try it again for a short time while another program has the file open.
+
+    Args:
+        action: The action.
+
+    Returns:
+        Its result.
+
+    Raises:
+        PermissionError: When the action still fails. On other systems, after the first try.
+    """
+    deadline = time.monotonic() + _BUSY_SECONDS
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if not IS_WINDOWS or time.monotonic() >= deadline:
+                raise
+        time.sleep(_BUSY_POLL_SECONDS)
+
+
 def load_or_create_vault_key(state_dir: str | os.PathLike[str]) -> str:
     """Read the vault key from the state directory, creating it on first use.
 
@@ -161,11 +192,16 @@ def _install_key(path: Path, key: bytes, *, replace_empty: bool) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         if replace_empty:
-            Path(temp_name).replace(path)
+            wait_while_busy(lambda: Path(temp_name).replace(path))
         else:
             os.link(temp_name, path)
     finally:
-        Path(temp_name).unlink(missing_ok=True)
+        try:
+            wait_while_busy(lambda: Path(temp_name).unlink(missing_ok=True))
+        except PermissionError:
+            # The key can be in place already, and on Windows the file that stays holds only the encrypted key.
+            if not IS_WINDOWS:
+                raise
 
 
 def _read_key(path: Path) -> str | None:
@@ -179,10 +215,10 @@ def _read_key(path: Path) -> str | None:
 
     Raises:
         ValueError: When the file holds data that is not a valid Fernet key.
-        OSError: When Windows cannot decrypt the file.
+        OSError: When Windows cannot read or decrypt the file.
     """
     try:
-        data = path.read_bytes()
+        data = wait_while_busy(path.read_bytes)
     except FileNotFoundError:
         return None
     if IS_WINDOWS and data.strip():

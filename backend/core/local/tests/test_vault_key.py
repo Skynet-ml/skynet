@@ -65,7 +65,7 @@ class FakeDpapi:
             Returns:
                 Whether it worked.
             """
-            return self._call(args, lambda data: self.MARK + bytes(byte ^ 0xFF for byte in data))
+            return self._call(encrypt, args, lambda data: self.MARK + bytes(byte ^ 0xFF for byte in data))
 
         def decrypt(*args: Any) -> int:
             """Decrypt as ``CryptUnprotectData``.
@@ -77,6 +77,7 @@ class FakeDpapi:
                 Whether it worked.
             """
             return self._call(
+                decrypt,
                 args,
                 lambda data: (
                     bytes(byte ^ 0xFF for byte in data.removeprefix(self.MARK)) if data.startswith(self.MARK) else None
@@ -89,20 +90,27 @@ class FakeDpapi:
             Args:
                 address: The output.
             """
+            assert (functions.LocalFree.argtypes, functions.LocalFree.restype) == ([ctypes.c_void_p], ctypes.c_void_p)
             assert not any(self.memory.pop(address).raw)
 
-        return SimpleNamespace(CryptProtectData=encrypt, CryptUnprotectData=decrypt, LocalFree=free)
+        functions = SimpleNamespace(CryptProtectData=encrypt, CryptUnprotectData=decrypt, LocalFree=free)
+        return functions
 
-    def _call(self, args: tuple[Any, ...], change: Any) -> int:
+    def _call(self, function: Any, args: tuple[Any, ...], change: Any) -> int:
         """Read the input structure and fill the output structure.
 
         Args:
+            function: The called function, with the types that the module declared.
             args: The arguments of Windows.
             change: Gives the output, or ``None`` for input that it refuses.
 
         Returns:
             Whether it worked.
         """
+        # Without these types, ``ctypes`` cuts a 64-bit pointer to 32 bits on Windows.
+        blob, pointer = ctypes.POINTER(vault_key._Blob), ctypes.c_void_p
+        assert function.argtypes == [blob, pointer, blob, pointer, pointer, ctypes.c_uint32, blob]
+        assert function.restype is ctypes.c_int
         source, *unused, flags, result = args
         assert unused == [None] * 4
         assert flags == 1
@@ -326,6 +334,87 @@ def test_windows_keeps_a_key_that_it_cannot_decrypt(tmp_path: Path, monkeypatch:
 
     assert plain.decode("ascii") not in str(caught.value)
     assert (tmp_path / VAULT_KEY_FILE).read_bytes() == plain
+
+
+@pytest.mark.parametrize("busy", [1, None], ids=["for_a_moment", "all_the_time"])
+def test_windows_starts_while_a_program_has_the_temporary_file(
+    busy: int | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Give the installed key, also when the temporary file, which is encrypted, cannot go away.
+
+    Args:
+        busy: How many tries fail, or ``None`` for all of them.
+        tmp_path: The state directory.
+        monkeypatch: Sets the fake encryption and refuses the removal.
+    """
+    use_fake_dpapi(monkeypatch)
+    real, tries = Path.unlink, []
+
+    def unlink(path: Path, missing_ok: bool = False) -> None:
+        """Refuse the first tries.
+
+        Args:
+            path: The file.
+            missing_ok: Whether a missing file is fine.
+
+        Raises:
+            PermissionError: While the other program has the file.
+        """
+        tries.append(path)
+        if busy is None or len(tries) <= busy:
+            raise PermissionError
+        real(path, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", unlink)
+        patch.setattr(vault_key, "_BUSY_SECONDS", 30 if busy else 0.01, raising=False)
+        key = load_or_create_vault_key(tmp_path)
+
+    assert load_or_create_vault_key(tmp_path) == key
+    left = [file for file in tmp_path.iterdir() if file.name.startswith(".")]
+    assert len(left) == (0 if busy else 1)
+    assert all(key.encode("ascii") not in file.read_bytes() for file in left)
+
+
+@pytest.mark.parametrize("action", ["replace", "read_bytes"])
+def test_windows_waits_for_a_program_that_has_the_key_file(
+    action: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Try again when the first replacement of an empty key file, or the first read, fails.
+
+    Args:
+        action: The method of ``Path`` that fails first.
+        tmp_path: The state directory.
+        monkeypatch: Sets the fake encryption and refuses the first try.
+    """
+    use_fake_dpapi(monkeypatch)
+    (tmp_path / VAULT_KEY_FILE).touch()
+    real, tries = getattr(Path, action), []
+
+    def once_busy(path: Path, *args: Any) -> Any:
+        """Refuse the first try.
+
+        Args:
+            path: The file.
+            *args: The arguments of the method.
+
+        Returns:
+            The result of the method.
+
+        Raises:
+            PermissionError: On the first try.
+        """
+        tries.append(path)
+        if len(tries) == 1:
+            raise PermissionError
+        return real(path, *args)
+
+    monkeypatch.setattr(Path, action, once_busy)
+
+    key = load_or_create_vault_key(tmp_path)
+
+    assert len(tries) > 1
+    assert load_or_create_vault_key(tmp_path) == key
 
 
 @pytest.mark.windows

@@ -5,16 +5,20 @@ The ``windows`` cases use the real encryption of Windows. The other Windows case
 
 from __future__ import annotations
 
+import ctypes
 import json
 import stat
 import subprocess
 import sys
+import threading
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from .. import keychain
+from .. import keychain, vault_key
 from .test_vault_key import FakeDpapi, break_real_encryption, use_fake_dpapi
 
 LINE_LIMIT = 4096
@@ -286,7 +290,9 @@ def test_windows_save_keeps_a_file_that_it_cannot_read(
 
     with monkeypatch.context() as patch:
         patch.setattr(Path, "read_text", refuse)
-        assert store.load("MCP_OAUTH_A") is None
+        patch.setattr(vault_key, "_BUSY_SECONDS", 0.01)
+        with pytest.raises(PermissionError):
+            store.load("MCP_OAUTH_A")
         with pytest.raises(PermissionError):
             store.save("MCP_OAUTH_B", "new")
     assert _files(tmp_path) == before
@@ -328,8 +334,8 @@ def test_windows_waits_for_a_program_that_has_the_file(
         return real(path, target)
 
     monkeypatch.setattr(Path, "replace", replace)
-    monkeypatch.setattr(keychain, "_REPLACE_POLL_SECONDS", 0.001)
-    monkeypatch.setattr(keychain, "_REPLACE_SECONDS", 30 if busy else 0.01)
+    monkeypatch.setattr(vault_key, "_BUSY_POLL_SECONDS", 0.001)
+    monkeypatch.setattr(vault_key, "_BUSY_SECONDS", 30 if busy else 0.01)
     if busy:
         store.save("MCP_OAUTH_A", "new")
         assert store.load("MCP_OAUTH_A") == "new"
@@ -337,6 +343,162 @@ def test_windows_waits_for_a_program_that_has_the_file(
         with pytest.raises(PermissionError):
             store.save("MCP_OAUTH_A", "new")
         assert _files(tmp_path) == before
+
+
+def test_windows_load_waits_for_a_program_that_has_the_file(
+    tmp_path: Path, dpapi: FakeDpapi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Give the secret after a failed read, because "no secret" would end a good sign-in."""
+    store = keychain.SecretStore(tmp_path, runner=_no_security)
+    store.save("MCP_OAUTH_A", "good")
+    real, tries = Path.read_text, []
+
+    def read_text(path: Path, *args: Any, **kwargs: Any) -> str:
+        """Refuse the first read.
+
+        Args:
+            path: The file.
+            *args: The options.
+            **kwargs: The options by name.
+
+        Returns:
+            The text.
+
+        Raises:
+            PermissionError: On the first read.
+        """
+        tries.append(path)
+        if len(tries) == 1:
+            raise PermissionError
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+
+    assert store.load("MCP_OAUTH_A") == "good"
+    assert len(tries) == 2
+
+
+def test_windows_load_reads_under_the_lock(tmp_path: Path, dpapi: FakeDpapi, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hold the lock during the read, because Windows does not replace a file that a reader has open."""
+    store = keychain.SecretStore(tmp_path, runner=_no_security)
+    store.save("MCP_OAUTH_A", "good")
+    real_lock, real_read, held = store._locked, store._read_file, []
+
+    @contextmanager
+    def locked() -> Generator[None]:
+        """Take the lock and note it.
+
+        Yields:
+            Nothing.
+        """
+        with real_lock():
+            held.append("locked")
+            yield
+            held.append("unlocked")
+
+    def read_file() -> dict[str, str]:
+        """Note the read.
+
+        Returns:
+            The data.
+        """
+        held.append("read")
+        return real_read()
+
+    monkeypatch.setattr(store, "_locked", locked)
+    monkeypatch.setattr(store, "_read_file", read_file)
+
+    assert store.load("MCP_OAUTH_A") == "good"
+    assert held == ["locked", "read", "unlocked"]
+
+
+def test_windows_save_keeps_a_damaged_file(tmp_path: Path, dpapi: FakeDpapi) -> None:
+    """Put a damaged file aside, because it can still hold good encrypted values, and leave an empty one alone."""
+    store = keychain.SecretStore(tmp_path, runner=_no_security)
+    store.save("MCP_OAUTH_A", "good")
+    path = tmp_path / keychain.FALLBACK_FILE
+    damaged = path.read_bytes()[:-1]
+    path.write_bytes(damaged)
+
+    store.save("MCP_OAUTH_B", "new")
+    store.delete("MCP_OAUTH_B")
+    store.save("MCP_OAUTH_C", "newer")
+
+    assert store.load("MCP_OAUTH_C") == "newer"
+    files = _files(tmp_path)
+    assert files.pop(f"{keychain.FALLBACK_FILE}.damaged") == damaged
+    assert list(files) == [keychain.FALLBACK_FILE]
+
+
+def test_other_systems_do_not_wait_or_raise_for_the_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Off Windows, an unreadable file has no secret, and a refused replacement fails after one try."""
+    monkeypatch.setattr(keychain, "IS_WINDOWS", False)
+    monkeypatch.setattr(vault_key, "IS_WINDOWS", False)
+    store = keychain.SecretStore(tmp_path, runner=FakeSecurity(broken=True))
+    store.save("MCP_OAUTH_A", "good")
+    tries: list[str] = []
+
+    def refuse(path: Path, *_args: Any, **_kwargs: Any) -> Any:
+        """Refuse every try.
+
+        Args:
+            path: The file.
+            *_args: Unused.
+            **_kwargs: Unused.
+
+        Raises:
+            PermissionError: Always.
+        """
+        tries.append(path.name)
+        raise PermissionError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", refuse)
+        assert store.load("MCP_OAUTH_A") is None
+    assert tries == [keychain.FALLBACK_FILE]
+    tries.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", refuse)
+        with pytest.raises(PermissionError):
+            store.save("MCP_OAUTH_A", "new")
+    assert len(tries) == 1
+    assert store.load("MCP_OAUTH_A") == "good"
+
+
+@pytest.mark.windows
+@pytest.mark.skipif(sys.platform != "win32", reason="needs real Windows")
+def test_real_windows_waits_for_a_program_that_has_the_file(tmp_path: Path) -> None:
+    """Load and save while another handle has the file with no sharing, as a virus scanner can."""
+    kernel32 = ctypes.WinDLL("kernel32.dll")  # ty: ignore[missing-attribute]
+    pointer, number = ctypes.c_void_p, ctypes.c_uint32
+    kernel32.CreateFileW.argtypes = [ctypes.c_wchar_p, number, number, pointer, number, number, pointer]
+    kernel32.CreateFileW.restype = pointer
+    kernel32.CloseHandle.argtypes = [pointer]
+    store = keychain.SecretStore(tmp_path, runner=_no_security)
+    store.save("MCP_OAUTH_A", "old")
+
+    def hold() -> threading.Timer:
+        """Open the file for reading with no sharing, and close it a little later.
+
+        Returns:
+            The timer that closes it.
+        """
+        # GENERIC_READ, no sharing, OPEN_EXISTING.
+        handle = kernel32.CreateFileW(str(store.path), 0x8000_0000, 0, None, 3, 0, None)
+        assert handle != pointer(-1).value
+        timer = threading.Timer(0.3, kernel32.CloseHandle, [handle])
+        timer.start()
+        return timer
+
+    timer = hold()
+    with pytest.raises(PermissionError):
+        store.path.read_bytes()
+    assert store.load("MCP_OAUTH_A") == "old"
+    timer.join()
+    timer = hold()
+    store.save("MCP_OAUTH_A", "new")
+    timer.join()
+    assert store.load("MCP_OAUTH_A") == "new"
 
 
 @pytest.mark.windows
