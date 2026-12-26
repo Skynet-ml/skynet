@@ -1827,7 +1827,8 @@ def full_schema_engine(request: pytest.FixtureRequest) -> Iterator[Engine]:
     admin = create_engine(_PG_URL)
     with admin.begin() as connection:
         connection.execute(text(f'CREATE SCHEMA "{schema}"'))
-    engine = create_engine(_PG_URL, connect_args={"options": f"-csearch_path={schema},public"})
+    options = f"-csearch_path={schema},public -capplication_name={schema}"
+    engine = create_engine(_PG_URL, connect_args={"options": options})
     try:
         Base.metadata.create_all(engine)
         yield engine
@@ -2616,7 +2617,9 @@ def test_delete_stops_the_chats_before_the_pack_delete(
 
 
 def _waits_for_a_lock(engine: Engine) -> bool:
-    """Report whether a session of this database waits for a row lock.
+    """Report whether a session of this engine waits for a lock.
+
+    Other tests can use the same database at the same time, so their sessions do not count.
 
     Args:
         engine: Engine on the test database.
@@ -2629,7 +2632,8 @@ def _waits_for_a_lock(engine: Engine) -> bool:
             connection.scalar(
                 text(
                     "SELECT count(*) FROM pg_stat_activity "
-                    "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                    "WHERE datname = current_database() AND wait_event_type = 'Lock' "
+                    "AND application_name = current_setting('application_name')"
                 )
             )
         )
