@@ -19,12 +19,12 @@ from sqlalchemy.orm import Session
 from core.sandbox.environment import ExecResult
 from core.sandbox.providers.vercel import VercelEnvironment
 from core.service_gateway.agents import attachment_sandbox, chat_environment_setup
-from core.service_gateway.agents.chat_box_hold import BoxHold, settle_lost_holds
+from core.service_gateway.agents.chat_box_hold import BoxHold, BoxUnpaidError, settle_lost_holds
 from core.service_gateway.agents.chat_environment_setup import Prepared
 from core.service_gateway.agents.chat_storage_hold import PaidSnapshots
 from core.service_gateway.agents.chat_workspace import IDLE_CLOSE_SECONDS, VercelSnapshots, WorkspaceError
 from core.service_gateway.tests.chat_repo_rig import RepoChat
-from core.service_gateway.tests.chat_shell_box import box_cents, open_holds, wait_for_deletes, wallet_charges
+from core.service_gateway.tests.chat_shell_box import box_cents, fund, open_holds, wait_for_deletes, wallet_charges
 from core.service_gateway.tests.test_chat_environment_setup import Rig, run
 from core.storage.models import ChatWorkspaceModel, ExecutionOperationModel
 
@@ -189,6 +189,42 @@ def test_a_long_step_keeps_its_claim_and_its_hold(
     assert (rig.row().setup or {}).get("state") != "running"
     if not fails and step != "stop":
         assert others[0][1][0].snapshot_id == got[0].snapshot_id
+
+
+def test_a_refused_hold_is_not_asked_again_while_a_setup_is_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The balance ends during a long save: the wallet refuses once, and the setup keeps its copy."""
+    rig = Rig(tmp_path)
+    long = LongStep(rig, "save", monkeypatch)
+    cover = BoxHold.cover
+    refused: list[float] = []
+
+    def watched(hold: BoxHold, live: float) -> None:
+        """Count the refusals."""
+        try:
+            cover(hold, live)
+        except BoxUnpaidError:
+            refused.append(live)
+            raise
+
+    monkeypatch.setattr(BoxHold, "cover", watched)
+    signed: list[bool] = []
+
+    def inside() -> None:
+        """Take the balance away, and let ten minutes pass."""
+        fund(rig.engine, 0)
+        signed.append(_minutes_pass(rig))
+
+    long.inside = inside
+    prepared = rig.setup(hold=long.hold).prepare(again=True)
+    wait_for_deletes()
+
+    assert signed == [True]
+    assert len(refused) == 1
+    assert isinstance(prepared, Prepared)
+    assert prepared.snapshot_id
+    assert open_holds(rig.engine) == 0
 
 
 @pytest.mark.parametrize("step", STEPS)
