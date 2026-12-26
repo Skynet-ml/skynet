@@ -65,7 +65,7 @@ void test("Downloads social metadata uses the page locale and URL instead of the
   request.locale = "en";
   assert.equal(
     (await generateMetadata()).description,
-    "Use Skynet in your browser, on your Mac, or from any agent.",
+    "Use Skynet in your browser, on your computer, or from any agent.",
   );
   for (const [locale, ogLocale] of [
     ["zh-Hans", "zh_CN"],

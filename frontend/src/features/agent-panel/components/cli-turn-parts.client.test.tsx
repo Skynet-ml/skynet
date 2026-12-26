@@ -213,7 +213,7 @@ void test("an account limit offers the choice and continues only on a click", as
   const labels = () => [...m.container.querySelectorAll("button")].map((b) => b.textContent);
   try {
     const text = m.container.textContent ?? "";
-    assert.match(text, /This Mac reached its Claude Code usage limit\. Limit resets: /);
+    assert.match(text, /This computer reached its Claude Code usage limit\. Limit resets: /);
     assert.match(text, /starts a new session with the text of this chat/);
     assert.deepEqual(labels(), ["Wait", "Continue with Work", `Continue with ${"x".repeat(64)}`]);
     assert.deepEqual(picks, []);

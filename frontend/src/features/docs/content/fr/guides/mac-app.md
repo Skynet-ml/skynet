@@ -149,7 +149,7 @@ Après le délai d'inactivité ou la durée maximale, associez à nouveau le Mac
 
 ### État de l'association
 
-L'app affiche l'un de ces états : **Mode local**, **Connecté sur ce Mac**, **Se connecter pour synchroniser** ou **Connecté (hors ligne)**.
+L'app affiche l'un de ces états : **Mode local**, **Connecté sur cet ordinateur**, **Se connecter pour synchroniser** ou **Connecté (hors ligne)**.
 
 ## Services et données locaux
 

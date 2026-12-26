@@ -9,7 +9,7 @@
 
 import * as React from "react";
 
-import { resolveFileLink } from "@/shared/lib/file-links";
+import { baseName, resolveFileLink } from "@/shared/lib/file-links";
 import { msg } from "@/shared/lib/messages";
 import { useSameData } from "@/shared/lib/same-data";
 import { openInDefaultApp } from "@/shared/ui/agent/file-actions";
@@ -20,8 +20,6 @@ import { splitPastes } from "@/shared/ui/agent/pasted-text";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
 
 import { useWizardStateOptional } from "../hooks/use-wizard-state";
-
-const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
 // The chat holds only the text it extracted from these, not the file itself.
 const EXTRACTED = /\.(?:pdf|docx?|pptx?|xlsx?)$/i;

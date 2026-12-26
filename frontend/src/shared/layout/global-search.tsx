@@ -25,6 +25,7 @@ import {
   settingsSearchEntries,
   useSettingsModal,
 } from "@/features/settings";
+import { useIsMac } from "@/shared/hooks/use-is-mac";
 import { searchablePages, splitKeywords } from "@/shared/lib/app-pages";
 import { isGeneralistAgentEnabled } from "@/shared/lib/generalist-flag";
 import { fuzzyScoreEntry } from "@/shared/lib/fuzzy-score";
@@ -86,6 +87,7 @@ export function mergeChatRows(local: ChatRow[], server: ChatRow[]): ChatRow[] {
 
 /** Render the global navigation/search trigger and its command palette. */
 export function GlobalSearch() {
+  const modKey = useIsMac() ? msg("app.shell.search.command_key") : "Ctrl";
   const router = useRouter();
   const { locale } = useLocale();
   const dir = dirForLocale(locale);
@@ -386,7 +388,7 @@ export function GlobalSearch() {
           </span>
         </span>
         <span dir="ltr" className="hidden shrink-0 items-center gap-1 lg:flex" aria-hidden="true">
-          <Kbd>{msg("app.shell.search.command_key")}</Kbd>
+          <Kbd>{modKey}</Kbd>
           <Kbd>{msg("app.shell.search.k_key")}</Kbd>
         </span>
       </button>

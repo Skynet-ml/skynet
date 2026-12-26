@@ -50,7 +50,8 @@ MOVE = "*** Move to: "
 END_OF_FILE = "*** End of File"
 HUNK = "@@"
 NEW_FILE_MODE = 0o644
-_FOLDER_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+# Windows has neither flag. There, ``os.open`` refuses each folder, so a patch fails and never follows a link.
+_FOLDER_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 
 
 class PatchError(ValueError):

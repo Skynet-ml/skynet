@@ -13,6 +13,7 @@ import {
 import type { Icon } from "@/shared/ui/icons";
 import { Kbd } from "@/shared/ui/kbd";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
+import { useIsMac } from "@/shared/hooks/use-is-mac";
 import { buildBm25Index, isStrongMatch, searchBm25, type Bm25Field } from "@/shared/lib/bm25";
 import { cn } from "@/shared/lib/utils";
 import {
@@ -127,6 +128,7 @@ export function DocsSearch({
     | "agentSend"
   >;
 }) {
+  const modKey = useIsMac() ? "⌘" : "Ctrl";
   const router = useRouter();
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
@@ -267,7 +269,7 @@ export function DocsSearch({
               className="hidden shrink-0 items-center gap-1 lg:flex"
               aria-hidden="true"
             >
-              <Kbd>{"⌘"}</Kbd>
+              <Kbd>{modKey}</Kbd>
               <Kbd>{"K"}</Kbd>
             </span>
           </button>

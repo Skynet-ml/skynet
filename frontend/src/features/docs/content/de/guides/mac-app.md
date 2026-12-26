@@ -149,7 +149,7 @@ Nach dem Inaktivitätszeitlimit oder dem maximalen Alter verknüpfen Sie den Mac
 
 ### Status der Verknüpfung
 
-Die App zeigt einen dieser Status: **Lokaler Modus**, **Auf diesem Mac angemeldet**, **Zum Synchronisieren anmelden** oder **Angemeldet (offline)**.
+Die App zeigt einen dieser Status: **Lokaler Modus**, **Auf diesem Computer angemeldet**, **Zum Synchronisieren anmelden** oder **Angemeldet (offline)**.
 
 ## Lokale Dienste und Daten
 

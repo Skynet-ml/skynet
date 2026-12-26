@@ -33,6 +33,9 @@ _ALLOWED = [
     r"needs macOS (?:sandbox-exec|zsh|ps -E .*)",
     r"needs the macOS system folders",
     r"macOS only",
+    # The test needs a real Windows computer. The Windows CI job runs these.
+    r"needs real Windows",
+    r"only a Windows disk has short names",
     r"needs the sandbox runtime on a Mac",
     r"the local shells run in the Mac app only",
     r"the file system is case-sensitive",
