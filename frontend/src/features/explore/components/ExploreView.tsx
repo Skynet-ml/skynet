@@ -5,7 +5,6 @@ import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Button } from "@/shared/ui/primitives/button";
 import * as React from "react";
 import { useSession } from "next-auth/react";
-import { motion } from "motion/react";
 import {
   ClockCounterClockwise,
   FunnelX,
@@ -20,6 +19,7 @@ import { newRunHref } from "@/shared/lib/generalist-flag";
 import { msg, formatMsg } from "@/shared/lib/messages";
 import { sessionIdentity } from "@/shared/lib/session-identity";
 import { EmptyState } from "@/shared/ui/empty-state";
+import { useListEntrance } from "@/shared/ui/list-motion";
 import { usePublicDashboard } from "../hooks/use-public-dashboard";
 import { useFacetOptions } from "../hooks/use-facet-options";
 import { FACET_LIMIT, FACET_LIMIT_MAX, FACET_LIMIT_STEP } from "../lib/facet-options";
@@ -155,14 +155,18 @@ export function ExploreView() {
   // to "Mine" without first creating a public job.
   const isTrulyEmpty = isPublicCorpus && !corpusLoading && !corpusError && corpusTotal === 0;
 
+  const bones = status === "loading" || (isPublicCorpus && corpusLoading && points.length === 0);
+  const viewRef = React.useRef<HTMLDivElement>(null);
+  useListEntrance(
+    viewRef,
+    bones || (response.loading && response.results.length === 0),
+    "#explore-results > li",
+  );
+
   // Until the session resolves we don't yet know the default corpus (mine when
   // signed in, public when anonymous); show the skeleton rather than briefly
   // mounting the wrong tab and flashing its results.
-  if (status === "loading") {
-    return <ExploreSkeleton />;
-  }
-
-  if (isPublicCorpus && corpusLoading && points.length === 0) {
+  if (bones) {
     return <ExploreSkeleton />;
   }
 
@@ -192,7 +196,7 @@ export function ExploreView() {
 
   return (
     <>
-      <div className="flex flex-col gap-1.5 pb-16">
+      <div ref={viewRef} className="flex flex-col gap-1.5 pb-16">
         {isPublicCorpus && corpusError && (
           <div
             className="flex items-start gap-3 rounded-lg border border-border bg-accent-muted/50 px-4 py-3 text-xs text-foreground"
@@ -394,13 +398,7 @@ function ListPane({
         onSortChange={onSetSort}
         hasQuery={query.text.trim().length > 0}
       />
-      <motion.div
-        ref={listRef}
-        initial={{ opacity: 0, y: 4 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.18, ease: [0.2, 0.8, 0.2, 1] }}
-        className="border-t border-border/55"
-      >
+      <div ref={listRef} className="border-t border-border/55">
         <ResultsList
           results={response.results}
           highlight={query.text}
@@ -408,7 +406,7 @@ function ListPane({
           activeIndex={activeIndex}
           onResultOpen={onResultOpen}
         />
-      </motion.div>
+      </div>
       <Pagination
         page={query.page}
         size={query.size}

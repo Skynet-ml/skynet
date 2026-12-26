@@ -7,6 +7,7 @@ import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
+import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { prefetchResource, useCachedResource } from "@/shared/hooks/use-cached-resource";
 import { msg, formatMsg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
@@ -33,9 +34,9 @@ export function LinkedMacsList({
     );
   }
   return (
-    <ul className="flex flex-col gap-2.5 ps-7">
+    <RowList className="flex flex-col gap-2.5 ps-7">
       {links.map((link) => (
-        <li
+        <RemovableRow
           key={link.link_id}
           className="flex items-center justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5"
         >
@@ -61,9 +62,9 @@ export function LinkedMacsList({
           >
             {removing === link.link_id ? <Spinner /> : <Trash className="size-4" />}
           </Button>
-        </li>
+        </RemovableRow>
       ))}
-    </ul>
+    </RowList>
   );
 }
 

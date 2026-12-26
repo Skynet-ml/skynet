@@ -32,6 +32,7 @@ import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import { SettingsHeading } from "@/shared/ui/settings-row";
+import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { cn } from "@/shared/lib/utils";
 
 import { SECRET_NAME, secretNameFromSearch, withoutSecretParam } from "../lib/secret-prefill";
@@ -261,9 +262,9 @@ export function SavedSecretsSection() {
           />
         )
       ) : (
-        <ul className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50">
+        <RowList className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50">
           {secrets.map((secret) => (
-            <li
+            <RemovableRow
               key={secret.id}
               className={cn(
                 "flex items-center justify-between gap-3 px-3 py-2 transition-colors duration-200 motion-reduce:transition-none",
@@ -306,9 +307,9 @@ export function SavedSecretsSection() {
                   <Trash aria-hidden="true" />
                 </Button>
               </div>
-            </li>
+            </RemovableRow>
           ))}
-        </ul>
+        </RowList>
       )}
 
       {notice && (

@@ -19,6 +19,7 @@ import {
   LIST_ROW_TITLE_CLASS,
 } from "@/shared/ui/list-row";
 import { SelectCheckbox } from "@/shared/ui/select-checkbox";
+import { RemovableRow } from "@/shared/ui/list-motion";
 import { cn } from "@/shared/lib/utils";
 import { formatStorageSize } from "@/shared/lib/formatters";
 import { msg, type MessageKey } from "@/shared/lib/messages";
@@ -85,7 +86,7 @@ export function StorageItemRow({
   const href = meta.href(item.id);
 
   return (
-    <li
+    <RemovableRow
       className={cn(
         "group flex items-center gap-3 rounded-lg px-2 py-2.5 transition-colors duration-150",
         selected ? "bg-primary-fill/[0.08] hover:bg-primary-fill/[0.12]" : "hover:bg-muted/50",
@@ -144,6 +145,6 @@ export function StorageItemRow({
           <Trash className="size-4" />
         </Button>
       </div>
-    </li>
+    </RemovableRow>
   );
 }

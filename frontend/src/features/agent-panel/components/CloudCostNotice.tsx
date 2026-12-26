@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { X } from "@/shared/ui/icons";
+import { RemovableRow, RowPresence } from "@/shared/ui/list-motion";
 import { msg } from "@/shared/lib/messages";
 
 import type { ChatWorkspace } from "../lib/chat-workspace";
@@ -30,7 +31,6 @@ function dismissedChats(): string[] {
  */
 export function CloudCostNotice({ chatId, workspace }: { chatId: string | null; workspace: ChatWorkspace | null }) {
   const [dismissed, setDismissed] = React.useState(() => chatId !== null && dismissedChats().includes(chatId));
-  if (workspace?.provider !== "github" || dismissed) return null;
   const dismiss = (id: string) => {
     setDismissed(true);
     try {
@@ -41,19 +41,27 @@ export function CloudCostNotice({ chatId, workspace }: { chatId: string | null; 
     }
   };
   return (
-    <div role="status" className="flex items-start gap-2 px-4 py-1 text-xs text-muted-foreground">
-      <p className="min-w-0 flex-1">{msg("agent.workspace.cloud_cost")}</p>
-      {/* A new chat has no id to remember the answer with. */}
-      {chatId !== null && (
-        <button
-          type="button"
-          aria-label={msg("shared.dismiss")}
-          onClick={() => dismiss(chatId)}
-          className="shrink-0 rounded p-0.5 hover:text-foreground"
+    <RowPresence>
+      {workspace?.provider === "github" && !dismissed && (
+        <RemovableRow
+          as="div"
+          role="status"
+          className="flex items-start gap-2 px-4 py-1 text-xs text-muted-foreground"
         >
-          <X className="size-3.5" aria-hidden="true" />
-        </button>
+          <p className="min-w-0 flex-1">{msg("agent.workspace.cloud_cost")}</p>
+          {/* A new chat has no id to remember the answer with. */}
+          {chatId !== null && (
+            <button
+              type="button"
+              aria-label={msg("shared.dismiss")}
+              onClick={() => dismiss(chatId)}
+              className="shrink-0 rounded p-0.5 hover:text-foreground"
+            >
+              <X className="size-3.5" aria-hidden="true" />
+            </button>
+          )}
+        </RemovableRow>
       )}
-    </div>
+    </RowPresence>
   );
 }

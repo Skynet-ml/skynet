@@ -125,7 +125,7 @@ import {
   streamActive,
   type RunView,
 } from "../lib/run-view";
-import { ROW_MOTION, rowTransition } from "../lib/row-motion";
+import { RemovableRow, ROW_MOTION, RowPresence, rowTransition } from "@/shared/ui/list-motion";
 import {
   RUN_GROUPS_COLLAPSED_KEY,
   readCollapsedGroups,
@@ -617,6 +617,9 @@ export function Sidebar() {
     />
   );
 
+  // The confirm dialog stays open while its run leaves. A run that a filter hides goes at once.
+  const deletedRun = (key: string | undefined) => key === `local:${deleteConfirm?.id}`;
+
   // The first page lands into an empty list; remembering its groups lets that
   // first load draw the same date headings and rows instead of three bare bones.
   const runGroupsHint = useLayoutHint<number[]>(SIDEBAR_RUNS_LAYOUT_KEY);
@@ -792,22 +795,43 @@ export function Sidebar() {
                     exit={{ opacity: 0 }}
                     transition={{ duration: 0.14, ease: "easeOut" }}
                   >
-                    {byWorkspace &&
-                      workspaceGroups.map((group) => {
-                        const key = group.key ?? "none";
-                        const open = !collapsedGroups.has(key);
-                        return (
-                          <div key={key} className="mt-2 first:mt-0">
-                            <WorkspaceGroupHeader
-                              workspace={group.items[0] ? parseWorkspace(group.items[0]) : null}
-                              open={open}
-                              onToggle={() => toggleGroup(key)}
-                            />
-                            {open &&
-                              group.items.map((job) => renderJob(job, sharedKeys.has(runKey(job))))}
-                          </div>
-                        );
-                      })}
+                    {/* Each project holds the margins of its heading and rows (flow-root), so
+                        they do not come back as a jump when a project leaves the list. */}
+                    {byWorkspace && (
+                      <div className="pt-1">
+                        <RowPresence gone={deletedRun}>
+                          {workspaceGroups.map((group) => {
+                            const key = group.key ?? "none";
+                            const open = !collapsedGroups.has(key);
+                            const ids = group.items.map(runKey);
+                            return (
+                              <RemovableRow
+                                as="div"
+                                key={key}
+                                // The last run of a project takes the heading with it.
+                                rowId={ids.length === 1 ? ids[0] : undefined}
+                                className={cn("-mt-1 flow-root", open && "pb-0.5")}
+                              >
+                                <WorkspaceGroupHeader
+                                  workspace={group.items[0] ? parseWorkspace(group.items[0]) : null}
+                                  open={open}
+                                  onToggle={() => toggleGroup(key)}
+                                />
+                                {open && (
+                                  <RowPresence gone={deletedRun}>
+                                    {group.items.map((job) => (
+                                      <RemovableRow as="div" key={runKey(job)} rowId={runKey(job)}>
+                                        {renderJob(job, sharedKeys.has(runKey(job)))}
+                                      </RemovableRow>
+                                    ))}
+                                  </RowPresence>
+                                )}
+                              </RemovableRow>
+                            );
+                          })}
+                        </RowPresence>
+                      </div>
+                    )}
                     {/* One flat list, not a div per group, so a run keeps its
                         element when a sort moves it under another heading. */}
                     {!byWorkspace && (

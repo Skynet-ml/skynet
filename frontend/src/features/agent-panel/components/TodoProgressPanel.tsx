@@ -52,7 +52,7 @@ export function TodoProgressPanel({
         <motion.div
           key="todo-plan"
           className={cn("overflow-hidden", className)}
-          initial={reduce ? false : { opacity: 0 }}
+          initial={reduce ? false : { opacity: 0, height: 0 }}
           animate={{ opacity: 1, height: "auto" }}
           exit={reduce ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, height: 0 }}
           transition={{ duration: 0.2, ease: "easeOut" }}

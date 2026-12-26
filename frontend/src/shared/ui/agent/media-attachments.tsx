@@ -22,6 +22,7 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 
 import type { FilePreview } from "./file-preview";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { RemovableRow, RowPresence } from "@/shared/ui/list-motion";
 
 import { FilePage } from "./file-preview-body";
 import { OriginalFile } from "./original-file";
@@ -216,7 +217,9 @@ export function TileFrame({
   children: React.ReactNode;
 }) {
   return (
-    <div
+    <RemovableRow
+      as="div"
+      axis="x"
       data-media-tile=""
       className="group/tile relative shrink-0"
       onKeyDown={(e) => {
@@ -227,7 +230,7 @@ export function TileFrame({
     >
       {children}
       {onRemove && <RemoveButton name={name} onRemove={onRemove} />}
-    </div>
+    </RemovableRow>
   );
 }
 
@@ -245,7 +248,6 @@ export function TileRow({
   className?: string;
 }) {
   const row = React.useRef<HTMLDivElement | null>(null);
-  const refocus = React.useRef<number | null>(null);
   const [mask, setMask] = React.useState("");
   const measure = React.useCallback(() => {
     const el = row.current;
@@ -266,15 +268,7 @@ export function TileRow({
     if (!el) return;
     const frame = requestAnimationFrame(measure);
     // Tiles come and go without a resize, so the row measures again when its content changes.
-    const observer = new MutationObserver(() => {
-      measure();
-      const at = refocus.current;
-      refocus.current = null;
-      if (at === null) return;
-      const tiles = el.querySelectorAll<HTMLElement>("[data-media-tile]");
-      const next = tiles[Math.min(at, tiles.length - 1)];
-      next?.querySelector<HTMLElement>("button, a, [tabindex]")?.focus();
-    });
+    const observer = new MutationObserver(measure);
     observer.observe(el, { childList: true, subtree: true });
     window.addEventListener("resize", measure);
     return () => {
@@ -287,14 +281,6 @@ export function TileRow({
     <div
       ref={row}
       onScroll={measure}
-      onKeyDownCapture={(e) => {
-        if (e.key !== "Backspace" && e.key !== "Delete") return;
-        const tile = (e.target as Element).closest("[data-media-tile]");
-        if (!tile) return;
-        refocus.current = Array.from(e.currentTarget.querySelectorAll("[data-media-tile]")).indexOf(
-          tile,
-        );
-      }}
       // The padding leaves room for each tile's X; the negative margin keeps the row in place.
       className={cn(
         "-mx-2 -mt-2.5 flex w-[calc(100%+1rem)] items-end gap-2 overflow-x-auto overscroll-x-contain px-2 pt-2.5 pb-0.5",
@@ -1805,17 +1791,21 @@ export function MediaTiles({
   // A draft file that failed to upload still plays from its local URL, so it stays in the viewer.
   const visual = React.useMemo(() => media.filter((m) => m.kind !== "audio"), [media]);
   if (!media.length) return null;
-  const tiles = media.map((m) => (
-    <DraftTile
-      key={m.id}
-      media={m}
-      onOpen={(e) => {
-        opener.current = e.currentTarget;
-        setOpen(visual.indexOf(m));
-      }}
-      onRemove={onRemove && (() => onRemove(m.id))}
-    />
-  ));
+  const tiles = (
+    <RowPresence>
+      {media.map((m) => (
+        <DraftTile
+          key={m.id}
+          media={m}
+          onOpen={(e) => {
+            opener.current = e.currentTarget;
+            setOpen(visual.indexOf(m));
+          }}
+          onRemove={onRemove && (() => onRemove(m.id))}
+        />
+      ))}
+    </RowPresence>
+  );
   return (
     <>
       {bare ? tiles : <TileRow className={className}>{tiles}</TileRow>}

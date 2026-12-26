@@ -25,6 +25,7 @@ import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { cn } from "@/shared/lib/utils";
 import { FileTypeIcon } from "@/shared/ui/file-tree";
+import { RemovableRow, rowKey, RowList, RowPresence } from "@/shared/ui/list-motion";
 import { TextSelection, type Transaction } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 
@@ -616,6 +617,11 @@ export function Composer({
   // A "/name" that the user did not write is text: it opens no menu and runs nothing.
   const ownSlash =
     !draftParts.length || typedCommand({ text: draft.text, modelParts: draftParts }) !== null;
+  // True only for the render in which the user removes an attachment.
+  const [removing, setRemoving] = React.useState(false);
+  React.useEffect(() => {
+    if (removing) setRemoving(false);
+  }, [removing]);
   const setPastes = (pastes: string[], text = draft.text) =>
     putDraft(joinPastes({ ...draft, text, pastes }), draftTags);
   const setFiles = (files: AttachedFile[]) =>
@@ -1337,12 +1343,13 @@ export function Composer({
       )}
       {midTurn && (
         <PendingMessages
+          key={chatKey}
           queued={midTurn.queued}
           steering={midTurn.steering}
           canPromote={
             Boolean(streaming && onStop) || midTurn.canSteer || (midTurn.paused && !streaming)
           }
-          paused={midTurn.paused}
+          paused={midTurn.paused && !midTurn.interrupting}
           noPlanMode={noPlanMode}
           streaming={Boolean(streaming)}
           sendNowReason={headLength > maxLength ? tooLong(headLength) : undefined}
@@ -1722,38 +1729,66 @@ export function Composer({
                   ? dictation.state.message
                   : ""}
           </p>
-          {chips && !inline && <div className="flex flex-wrap gap-2 px-3 pt-3">{chips}</div>}
-          {(draft.files.length > 0 || Boolean(media?.items.length)) && !inline && (
-            <div className="flex px-3 pt-3">
-              <TileRow>
-                <DraftAttachments
-                  media={media?.items}
-                  onRemoveMedia={media?.onRemove}
-                  files={draft.files}
-                  originals={originals}
-                  onRemove={(i) => setFiles(draft.files.filter((_, j) => j !== i))}
-                />
-              </TileRow>
-            </div>
-          )}
-          {draft.pastes.length > 0 && !inline && (
-            <div className="flex flex-wrap gap-2 px-3 pt-3">
-              {draft.pastes.map((paste, i) => (
-                <PastedTextCard
-                  key={i}
-                  text={paste}
-                  onRemove={() => setPastes(draft.pastes.filter((_, j) => j !== i))}
-                  onRestore={() => {
-                    setPastes(
-                      draft.pastes.filter((_, j) => j !== i),
-                      draft.text ? `${draft.text.replace(/\s+$/, "")}\n\n${paste}` : paste,
-                    );
-                    refocus();
-                  }}
-                />
-              ))}
-            </div>
-          )}
+          {/* A removed attachment closes its place. A send or another chat clears them at once. */}
+          <RowPresence key={chatKey} gone={() => removing}>
+            {chips && !inline && (
+              <RemovableRow
+                as="div"
+                key="chips"
+                className="flex flex-wrap gap-2 px-3 pt-3"
+                // The host owns the chips, so a click that removes the last one is seen here.
+                onClick={() => setRemoving(true)}
+              >
+                {chips}
+              </RemovableRow>
+            )}
+            {(draft.files.length > 0 || Boolean(media?.items.length)) && !inline && (
+              <RemovableRow as="div" key="files" className="flex px-3 pt-3">
+                <TileRow>
+                  <DraftAttachments
+                    media={media?.items}
+                    onRemoveMedia={
+                      media?.onRemove &&
+                      ((id) => {
+                        setRemoving(true);
+                        media.onRemove?.(id);
+                      })
+                    }
+                    files={draft.files}
+                    originals={originals}
+                    onRemove={(i) => {
+                      setRemoving(true);
+                      setFiles(draft.files.filter((_, j) => j !== i));
+                    }}
+                  />
+                </TileRow>
+              </RemovableRow>
+            )}
+            {draft.pastes.length > 0 && !inline && (
+              <RemovableRow as="div" key="pastes" className="flex px-3 pt-3">
+                <RowList as="div" className="flex min-w-0 flex-1 flex-wrap gap-2">
+                  {draft.pastes.map((paste, i) => (
+                    <RemovableRow as="div" axis="x" key={rowKey(draft.pastes, i)} className="max-w-full">
+                      <PastedTextCard
+                        text={paste}
+                        onRemove={() => {
+                          setRemoving(true);
+                          setPastes(draft.pastes.filter((_, j) => j !== i));
+                        }}
+                        onRestore={() => {
+                          setPastes(
+                            draft.pastes.filter((_, j) => j !== i),
+                            draft.text ? `${draft.text.replace(/\s+$/, "")}\n\n${paste}` : paste,
+                          );
+                          refocus();
+                        }}
+                      />
+                    </RemovableRow>
+                  ))}
+                </RowList>
+              </RemovableRow>
+            )}
+          </RowPresence>
           {!dictating ? (
             // `contents` keeps the layout; the box only catches the pointer on skill and model tokens.
             <div

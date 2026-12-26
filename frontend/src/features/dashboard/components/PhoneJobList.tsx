@@ -10,6 +10,7 @@ import {
 } from "@/shared/ui/list-row";
 import { PingDot } from "@/shared/ui/ping-dot";
 import { StatusBadge } from "@/shared/ui/status-badge";
+import { ROW_MOTION, rowTransition } from "@/shared/ui/list-motion";
 import { formatId, formatRelativeTime } from "@/shared/lib";
 import { ACTIVE_STATUSES } from "@/shared/constants/job-status";
 import { formatMsg, msg } from "@/shared/lib/messages";
@@ -47,14 +48,10 @@ export function PhoneJobList({ items, showOwner, sessionUser, onOpenJob }: Phone
             <motion.li
               key={runKey(job)}
               layout="position"
-              initial={{ opacity: 0, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, transition: { duration: 0.15 } }}
-              transition={{
-                layout: { duration: 0.3, ease: [0.2, 0.8, 0.2, 1] },
-                opacity: { duration: 0.3, delay: Math.min(idx, 12) * 0.03 },
-                y: { duration: 0.3, delay: Math.min(idx, 12) * 0.03 },
-              }}
+              initial={ROW_MOTION.initial}
+              animate={ROW_MOTION.animate}
+              exit={ROW_MOTION.exit}
+              transition={rowTransition(idx)}
             >
               <button
                 type="button"

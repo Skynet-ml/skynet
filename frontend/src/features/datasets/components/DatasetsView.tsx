@@ -37,6 +37,7 @@ import { DatasetShareDialog } from "./DatasetShareDialog";
 import { DATASETS_LAYOUT_KEY, DatasetsSkeleton } from "./DatasetsSkeleton";
 import { rememberLayout } from "@/shared/lib/layout-hint";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
+import { RemovableRow, RowList, useListEntrance } from "@/shared/ui/list-motion";
 
 /** What the library shows while it has no datasets to list. */
 export type DatasetsViewState =
@@ -239,13 +240,18 @@ export function DatasetsView({
     if (datasetCount != null) rememberLayout(DATASETS_LAYOUT_KEY, datasetCount);
   }, [datasetCount]);
 
+  // A refetch, for example after a delete, keeps the list on screen.
+  const bones = loading && datasets.length === 0;
+  const listRef = React.useRef<HTMLElement>(null);
+  useListEntrance(listRef, bones);
+
   if (renderState && datasets.length === 0) {
     if (loading) return renderState({ kind: "loading" });
     if (error) return renderState({ kind: "error", retry: refetch });
     return renderState({ kind: "empty" });
   }
 
-  if (loading && !renderState) {
+  if (bones && !renderState) {
     return (
       <div className={cn("pb-16", className)}>
         <DatasetsSkeleton />
@@ -370,24 +376,31 @@ export function DatasetsView({
         ) : filtered.length === 0 ? (
           <EmptyState icon={MagnifyingGlass} title={msg("datasets.search.empty")} />
         ) : (
-          <div className={cn("flex flex-col", compact ? "gap-2" : "gap-2.5 p-0.5")}>
+          <RowList
+            as="div"
+            ref={listRef}
+            // The search filter hides rows at once; only a deleted row fades out.
+            gone={(id) => !datasets.some((d) => d.id === id)}
+            className={cn("flex flex-col", compact ? "gap-2" : "gap-2.5 p-0.5")}
+          >
             {dragging && (
-              <p className="pointer-events-none py-2 text-center text-sm font-medium text-primary/70">
+              <p key="drop" className="pointer-events-none py-2 text-center text-sm font-medium text-primary/70">
                 {msg("datasets.upload.drop")}
               </p>
             )}
             {filtered.map((dataset) => (
-              <DatasetCard
-                key={dataset.id}
-                dataset={dataset}
-                onOpen={openDataset}
-                onChanged={refetch}
-                compact={compact}
-                selected={selectedIds.has(dataset.id)}
-                onToggleSelect={(shiftKey) => toggleSelected(dataset.id, shiftKey)}
-              />
+              <RemovableRow as="div" key={dataset.id} rowId={dataset.id}>
+                <DatasetCard
+                  dataset={dataset}
+                  onOpen={openDataset}
+                  onChanged={refetch}
+                  compact={compact}
+                  selected={selectedIds.has(dataset.id)}
+                  onToggleSelect={(shiftKey) => toggleSelected(dataset.id, shiftKey)}
+                />
+              </RemovableRow>
             ))}
-          </div>
+          </RowList>
         )}
       </div>
 

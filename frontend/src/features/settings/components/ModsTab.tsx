@@ -19,6 +19,7 @@ import { Palette, Trash } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { SettingsHeading } from "@/shared/ui/settings-row";
+import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { MODS_KEY } from "../lib/mods-resource";
 
 /** The list while it loads: bones in the shape of a row. */
@@ -119,9 +120,9 @@ export function ModsTab() {
           description={msg("settings.mods.empty_description")}
         />
       ) : (
-        <ul className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50">
+        <RowList className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50">
           {mods.map((mod) => (
-            <li key={mod.name} className="flex items-center justify-between gap-3 px-3 py-2">
+            <RemovableRow key={mod.name} className="flex items-center justify-between gap-3 px-3 py-2">
               <div className="flex min-w-0 flex-col">
                 <span className="flex items-center gap-2">
                   <code dir="ltr" className="truncate font-mono text-sm">
@@ -157,9 +158,9 @@ export function ModsTab() {
                   <Trash aria-hidden="true" />
                 </Button>
               </div>
-            </li>
+            </RemovableRow>
           ))}
-        </ul>
+        </RowList>
       )}
     </section>
   );

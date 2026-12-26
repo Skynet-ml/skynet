@@ -26,6 +26,7 @@ import { BookOpenText, FileText, FolderPlus, Trash } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { SettingsHeading } from "@/shared/ui/settings-row";
+import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { skillUpload } from "../lib/skill-upload";
 
 /** The list while it loads: bones in the shape of a row. */
@@ -149,9 +150,9 @@ export function SkillsTab() {
           description={msg("settings.skills.empty_description")}
         />
       ) : (
-        <ul className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50">
+        <RowList className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50">
           {skills.map((skill) => (
-            <li key={skill.id} className="flex items-center justify-between gap-3 px-3 py-2">
+            <RemovableRow key={skill.id} className="flex items-center justify-between gap-3 px-3 py-2">
               <div className="flex min-w-0 flex-1 flex-col">
                 <span dir="auto" className="truncate text-sm">
                   {skill.name}
@@ -189,9 +190,9 @@ export function SkillsTab() {
                   <Trash aria-hidden="true" />
                 </Button>
               </div>
-            </li>
+            </RemovableRow>
           ))}
-        </ul>
+        </RowList>
       )}
       <ConfirmDialog
         open={confirm !== null}

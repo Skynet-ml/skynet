@@ -20,6 +20,7 @@ import { Skeleton } from "@/shared/ui/skeleton";
 import { TooltipBody, TooltipButton } from "@/shared/ui/tooltip-button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import { Sheet, SheetContent, SheetTitle } from "@/shared/ui/primitives/sheet";
+import { RowPresence, useRowMotion } from "@/shared/ui/list-motion";
 
 import { useInbox, type Inbox } from "../hooks/use-inbox";
 import { useNativeNotifications } from "../hooks/use-native-notifications";
@@ -77,8 +78,6 @@ const FORMATTERS: FactFormatters = {
   duration: compactDuration,
 };
 
-const EXIT_EASE = [0.2, 0.8, 0.2, 1] as const;
-
 function ItemRow({
   item,
   onOpen,
@@ -89,6 +88,8 @@ function ItemRow({
   onRemove: (item: NotificationItem) => void;
 }) {
   const reduceMotion = useReducedMotion();
+  const rowRef = React.useRef<HTMLLIElement>(null);
+  useRowMotion(rowRef);
   const EventIcon = EVENT_ICONS[item.event_type];
   const line = itemLine(item, FORMATTERS);
   const unread = item.read_at === null;
@@ -96,14 +97,10 @@ function ItemRow({
   const secondary = isNews ? (item.facts.detail ?? "") : item.title;
   return (
     <motion.li
+      ref={rowRef}
       layout={reduceMotion ? false : "position"}
-      exit={
-        reduceMotion
-          ? { opacity: 0, transition: { duration: 0 } }
-          : { opacity: 0, height: 0, transition: { duration: 0.2, ease: EXIT_EASE } }
-      }
       className={cn(
-        "group flex items-start overflow-hidden transition-colors",
+        "group flex items-start transition-colors",
         "hover:bg-accent/50 has-[:focus-visible]:bg-accent/60",
       )}
     >
@@ -368,7 +365,7 @@ function PanelBody({
                 exit={{ opacity: 0, transition: { duration: reduceMotion ? 0 : 0.15 } }}
               >
                 <ul className="flex flex-col divide-y divide-border/30">
-                  <AnimatePresence initial={false}>
+                  <RowPresence key={tab}>
                     {inbox.items.map((item) => (
                       <ItemRow
                         key={item.id}
@@ -377,7 +374,7 @@ function PanelBody({
                         onRemove={inbox.remove}
                       />
                     ))}
-                  </AnimatePresence>
+                  </RowPresence>
                 </ul>
                 <LoadMoreSentinel inbox={inbox} />
               </motion.div>
