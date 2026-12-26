@@ -11,7 +11,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-import stat
 from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import islice
@@ -19,6 +18,8 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+
+from ..safe_paths import check_links, is_redirect, open_below
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +106,22 @@ def _fields(text: str) -> dict[str, str]:
     return fields
 
 
+def _real(path: str | os.PathLike[str]) -> str:
+    """Follow the links of a path, but not to a server, because Windows would send the user's login there.
+
+    Args:
+        path: The path.
+
+    Returns:
+        The real path, or ``""`` when a link leads to a server.
+    """
+    try:
+        check_links(path)
+    except OSError:
+        return ""
+    return os.path.realpath(path)
+
+
 def _head(path: str, root: str) -> dict[str, str] | None:
     """Read the frontmatter of a file that is inside the project.
 
@@ -115,22 +132,14 @@ def _head(path: str, root: str) -> dict[str, str] | None:
     Returns:
         The fields, ``{}`` without a readable frontmatter, or ``None`` when the file does not count.
     """
-    real = os.path.realpath(path)
+    real = _real(path)
     if not real.startswith(root.rstrip(os.sep) + os.sep):
         return None
     try:
-        # A named pipe must not block the read.
-        handle = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with open_below(root, os.path.relpath(real, root).replace(os.sep, "/")) as file:
+            text = file.read(_HEAD_BYTES).decode("utf-8", "replace")
     except OSError:
         return None
-    try:
-        if not stat.S_ISREG(os.fstat(handle).st_mode):
-            return None
-        text = os.read(handle, _HEAD_BYTES).decode("utf-8", "replace")
-    except OSError:
-        return None
-    finally:
-        os.close(handle)
     match = _FRONTMATTER.match(text)
     try:
         return _fields(match.group(1)) if match else {}
@@ -157,7 +166,7 @@ def _walk(base: str, budget: Iterator[int], depth: int = 0) -> Iterator[os.DirEn
     for entry in seen:
         if not entry.is_dir(follow_symlinks=False):
             yield entry
-        elif depth < _MAX_DEPTH:
+        elif depth < _MAX_DEPTH and not is_redirect(entry):
             yield from _walk(entry.path, budget, depth + 1)
 
 
@@ -176,7 +185,7 @@ def _found(root: Path, files: _Files) -> Iterator[tuple[str, str, bool]]:
     for folder in files.skills:
         base = root / folder
         # `resolve()` raises on a link that leads to itself.
-        if os.path.realpath(base) != str(base):
+        if _real(base) != str(base):
             continue
         try:
             with os.scandir(base) as entries:
@@ -187,7 +196,7 @@ def _found(root: Path, files: _Files) -> Iterator[tuple[str, str, bool]]:
             yield str(base / name / "SKILL.md"), name, True
     for folder in files.commands:
         base = root / folder
-        if os.path.realpath(base) != str(base):
+        if _real(base) != str(base):
             continue
         for entry in _walk(str(base), budget):
             if entry.name.endswith(".md"):
@@ -209,7 +218,9 @@ def read_project_commands(provider_id: str, folder: Path) -> list[dict[str, Any]
     files = _FILES.get(provider_id)
     if files is None:
         return []
-    root = Path(os.path.realpath(folder))
+    if not (real := _real(folder)):
+        return []
+    root = Path(real)
     rows: list[dict[str, Any]] = []
     for path, name, skill in islice(_found(root, files), _MAX_FILES):
         try:

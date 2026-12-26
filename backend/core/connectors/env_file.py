@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..models.blackbox import REPO_SECRET_NAME_PATTERN
+from ..safe_paths import check_links, is_redirect, open_file, parent_of
 from .saved_secrets import MAX_SECRET_BYTES
 
 ENV_FILE = ".env"
@@ -269,7 +270,12 @@ def read_env_file(folder: str) -> EnvFile:
     if not base.is_absolute():
         raise EnvFileError("unsafe")
     try:
-        if base.is_symlink() or not base.is_dir():
+        # Before a look follows a link: Windows would send the user's login to the server that it leads to.
+        check_links(base / ENV_FILE)
+    except OSError as exc:
+        raise EnvFileError("unsafe") from exc
+    try:
+        if is_redirect(base) or not base.is_dir():
             raise EnvFileError("missing")
         root = base.resolve(strict=True)
         path = base / ENV_FILE
@@ -283,9 +289,10 @@ def read_env_file(folder: str) -> EnvFile:
     if root not in target.parents:
         raise EnvFileError("unsafe")
     try:
-        # O_NOFOLLOW on the resolved path stops a swap to a new link between
-        # the check above and the read.
-        fd = os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        # No link is followed below the resolved root, which stops a swap to
+        # a new link between the check above and the read.
+        with parent_of(root, target.relative_to(root).as_posix()) as (parent, name):
+            fd = open_file(parent, name)
     except OSError as exc:
         raise EnvFileError("unreadable") from exc
     try:

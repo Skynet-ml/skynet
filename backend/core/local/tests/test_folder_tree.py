@@ -11,6 +11,7 @@ import pytest
 
 from core.local import folder_tree
 from core.local.folder_tree import FolderTreeError
+from core.tests.windows_paths import make_junction, on_windows
 
 # SKY-995 imports this id: its setup agent's draft base for this folder must be the same id.
 SHARED_VECTOR_ID = "3f69ae325c7b8edd80580f2c9b10e6c286fff1fc"
@@ -310,3 +311,22 @@ def test_a_gitignore_that_is_a_pipe_gives_no_rules_without_blocking(
 
     assert not worker.is_alive()
     assert listed == [["a.txt", "b.log", "sub", "sub/.gitignore"]]
+
+
+@on_windows
+def test_windows_walks_and_reads_past_no_junction(tmp_path: Path) -> None:
+    """Leave out a junction, and refuse it as the root and on the way to a file.
+
+    Args:
+        tmp_path: Scratch folder.
+    """
+    outside = _write(tmp_path / "outside", {"secret.txt": "1\n"})
+    root = _write(tmp_path / "app", {"src/main.py": "x = 1\n"})
+    make_junction(root / "door", outside)
+
+    assert _names(root) == ["src", "src/main.py"]
+    for name in ("door/secret.txt", "src/main.py:stream", "NUL"):
+        with pytest.raises(OSError):
+            folder_tree.file_digest(root, name)
+    with pytest.raises(FolderTreeError):
+        folder_tree.folder_entries(root / "door")

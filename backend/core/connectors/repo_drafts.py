@@ -13,13 +13,28 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import posixpath
+import stat
 import tarfile
 import tempfile
+import unicodedata
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from ..models.blackbox import clean_draft_path, path_inside
+from ..platform_compat import IS_WINDOWS
+from ..safe_paths import (
+    check_names,
+    create_file,
+    entry_mode,
+    is_redirect,
+    list_names,
+    parent_of,
+    remove_file,
+    remove_folder,
+    set_mode,
+)
 
 # Compressed tree ceiling: the tree crosses into each sandbox as base64 text.
 # It lives here, not in ``github_repo``, as that module imports this one.
@@ -121,13 +136,13 @@ def apply_to_archive(
         members = {posixpath.normpath(member.name): member for member in source.getmembers()}
     for path in gone:
         existing = members.get(path)
-        if path_inside(path, readonly) or (existing is not None and not existing.isreg()):
+        if _is_readonly(path, readonly) or (existing is not None and not existing.isreg()):
             raise DraftFileError(f"{path} is read-only, a link or a folder in the repository, so it cannot be deleted.")
     kept = _kept_members(members, gone)
     # The packed tree need not list a folder on its own, so its files name it.
     folders = {"/".join(name.split("/")[:depth]) for name in kept for depth in range(1, name.count("/") + 1)}
     for path in files:
-        if path_inside(path, readonly):
+        if _is_readonly(path, readonly):
             raise DraftFileError(f"{path} is read-only in this repository, so the run cannot change it.")
         parts = path.split("/")
         for depth in range(1, len(parts)):
@@ -188,6 +203,50 @@ def _kept_members(members: Mapping[str, tarfile.TarInfo], gone: Iterable[str]) -
     return kept
 
 
+def _is_readonly(path: str, readonly: Iterable[str]) -> bool:
+    """Tell whether a draft path is in a read-only path.
+
+    Args:
+        path: The draft path.
+        readonly: The read-only paths.
+
+    Returns:
+        The answer. On Windows two paths that differ only in letter case are one path.
+    """
+    if IS_WINDOWS:
+        return path_inside(path.casefold(), [other.casefold() for other in readonly])
+    return path_inside(path, readonly)
+
+
+def _name_on_disk(folder: int, name: str) -> str:
+    """Find how the disk spells a file that exists, so a draft of ``Foo.py`` does not rename the user's ``foo.py``.
+
+    Args:
+        folder: The open folder.
+        name: A name that opens the file. The disk can ignore letter case and the Unicode form.
+
+    Returns:
+        The name in the folder list, or ``name`` when no single entry is spelled almost the same.
+    """
+    names = list_names(folder)
+    if name in names:
+        return name
+
+    def fold(text: str) -> str:
+        """Fold letter case and the Unicode form of a name.
+
+        Args:
+            text: The name.
+
+        Returns:
+            The form to compare.
+        """
+        return unicodedata.normalize("NFC", unicodedata.normalize("NFD", text).casefold())
+
+    same = [other for other in names if fold(other) == fold(name)]
+    return same[0] if len(same) == 1 else name
+
+
 def write_to_checkout(
     checkout: Path,
     drafts: Mapping[str, str] | None,
@@ -208,46 +267,61 @@ def write_to_checkout(
     Raises:
         DraftFileError: When a draft path is invalid or read-only, or a path or
             a folder above it is a link, or a file stands where a folder must be,
-            or a deleted path is read-only or not a regular file. The deletes
+            or a deleted path is read-only or not a regular file, or the disk refuses the write. The deletes
             apply first, so a draft can take the path of a deleted file or of a
             folder that the deletes empty.
     """
     files = clean_drafts(drafts)
     gone = clean_deleted(deleted, files)
     readonly = tuple(readonly_paths)
+    for path in (*gone, *files):
+        try:
+            check_names(checkout, path)
+        except OSError as exc:
+            raise DraftFileError(f"{path} goes through a link, or is not a name that Windows can keep.") from exc
     for path in gone:
         parts = path.split("/")
         target = checkout.joinpath(*parts)
-        linked = any(checkout.joinpath(*parts[:depth]).is_symlink() for depth in range(1, len(parts) + 1))
-        if path_inside(path, readonly) or linked or target.is_dir():
+        linked = any(is_redirect(checkout.joinpath(*parts[:depth])) for depth in range(1, len(parts) + 1))
+        if _is_readonly(path, readonly) or linked or target.is_dir():
             raise DraftFileError(f"{path} is read-only, a link or a folder in the repository, so it cannot be deleted.")
     for path in gone:
         # A file above the path means the path is missing too.
-        with contextlib.suppress(FileNotFoundError, NotADirectoryError):
-            checkout.joinpath(*path.split("/")).unlink()
+        with contextlib.suppress(FileNotFoundError, NotADirectoryError), parent_of(checkout, path) as (folder, name):
+            remove_file(folder, name)
         # Git keeps no empty folder, so a folder the deletes empty goes, and a draft file can take its path.
-        parent = checkout.joinpath(*path.split("/")).parent
-        while parent != checkout:
+        parent = path
+        while parent := posixpath.dirname(parent):
             try:
-                parent.rmdir()
+                with parent_of(checkout, parent) as (folder, name):
+                    remove_folder(folder, name)
             except OSError:
                 break
-            parent = parent.parent
     for path in files:
-        if path_inside(path, readonly):
+        if _is_readonly(path, readonly):
             raise DraftFileError(f"{path} is read-only in this repository, so the run cannot change it.")
         parts = path.split("/")
         for depth in range(1, len(parts)):
             parent = checkout.joinpath(*parts[:depth])
-            if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
+            if is_redirect(parent) or (parent.exists() and not parent.is_dir()):
                 raise DraftFileError(f"{path} lies under a link or a file in the repository, so it cannot be written.")
         target = checkout.joinpath(*parts)
-        if target.is_symlink() or target.is_dir():
+        if is_redirect(target) or target.is_dir():
             raise DraftFileError(f"{path} is a link or a folder in the repository, so it cannot be written.")
     for path, text in files.items():
-        target = checkout.joinpath(*path.split("/"))
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(text.encode("utf-8"))
+        try:
+            with parent_of(checkout, path, create=True) as (folder, name):
+                mode = None
+                with contextlib.suppress(FileNotFoundError):
+                    mode = stat.S_IMODE(entry_mode(folder, name))
+                    name = _name_on_disk(folder, name)
+                    remove_file(folder, name)
+                with os.fdopen(create_file(folder, name, 0o666), "wb") as file:
+                    file.write(text.encode("utf-8"))
+                    if mode is not None:
+                        set_mode(file.fileno(), mode)
+        except OSError as exc:
+            raise DraftFileError(f"{path} cannot be written in the repository.") from exc
     return list(files)
 
 

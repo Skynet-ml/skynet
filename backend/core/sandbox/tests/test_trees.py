@@ -337,7 +337,7 @@ def test_a_refused_archive_stores_no_blob(trees: TreeStore, monkeypatch: pytest.
     assert stored == []
 
 
-@pytest.mark.parametrize("name", [".git/config", "sub/.GIT/x", ".Git"])
+@pytest.mark.parametrize("name", [".git/config", "sub/.GIT/x", ".Git", ".git./config", "GIT~1/config"])
 def test_a_git_path_part_in_any_letter_case_is_a_bad_archive(trees: TreeStore, name: str) -> None:
     """A member with a ``.git`` part in any letter case is refused with a clear reason (SKY-810).
 

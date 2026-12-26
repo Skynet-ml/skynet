@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ..config import settings
 from ..connectors.github import REPO_NAME
+from ..safe_paths import check_links, check_name, is_redirect
 
 CLONES_FOLDER = "clones"
 
@@ -40,6 +41,12 @@ def clone_folder(state_dir: str, repository: str) -> Path:
     # REPO_NAME accepts "." and "..", which would move the folder out of the clones folder.
     if not REPO_NAME.fullmatch(repository) or any(part in {".", ".."} for part in parts):
         raise WorkspaceError(f"'{repository}' is not a GitHub repository name (owner/name).")
+    try:
+        # REPO_NAME also accepts "nul", which is a device on Windows, and "name.", which Windows reads as "name".
+        for part in parts:
+            check_name(part)
+    except OSError as exc:
+        raise WorkspaceError(f"Windows cannot keep a folder with the name of '{repository}'.") from exc
     return Path(state_dir) / CLONES_FOLDER / parts[0] / parts[1]
 
 
@@ -57,7 +64,12 @@ def existing_clone(state_dir: str, repository: str) -> Path | None:
         WorkspaceError: As :func:`clone_folder`.
     """
     folder = clone_folder(state_dir, repository)
-    if folder.is_symlink() or not (folder / ".git").is_dir():
+    try:
+        # A chat's command can change the clone. A look through a link to a server would send the user's login there.
+        check_links(folder / ".git")
+    except OSError:
+        return None
+    if is_redirect(folder) or not (folder / ".git").is_dir():
         return None
     return folder
 

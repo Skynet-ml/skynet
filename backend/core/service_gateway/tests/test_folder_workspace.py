@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import threading
@@ -33,6 +34,7 @@ from core.service_gateway.agents.folder_workspace import (
     sweep_stale_copies,
 )
 from core.service_gateway.agents.repo_browser import LocalFolderBrowser
+from core.tests.windows_paths import make_junction, make_server_link, on_windows
 
 on_mac = pytest.mark.skipif(
     sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").exists(), reason="needs macOS sandbox-exec"
@@ -922,3 +924,74 @@ def test_the_copy_streams_each_file_and_refuses_a_folder_past_its_cap(
     grown.mkdir()
     with pytest.raises(FolderTreeError, match="more than the setup shell can copy"):
         fw.copy_folder(source, grown, entries)
+
+
+@on_windows
+def test_windows_refuses_a_workspace_whose_folder_is_a_junction(tmp_path: Path) -> None:
+    """Make no copy of a folder that a junction names.
+
+    Args:
+        tmp_path: The scratch folder.
+    """
+    (tmp_path / "outside").mkdir()
+    make_junction(tmp_path / "door", tmp_path / "outside")
+    with pytest.raises(fw.FolderTreeError):
+        FolderWorkspace(tmp_path / "door", tmp_path / "session", tmp_path / "egress")
+    assert not (tmp_path / "session").exists()
+
+
+@pytest.mark.windows
+def test_a_link_to_a_server_is_not_followed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run no command, find no file and read no text through a link to a server.
+
+    Args:
+        tmp_path: The scratch folder.
+        monkeypatch: Pytest's patcher.
+    """
+    make_server_link(monkeypatch, tmp_path / "door", fw)
+    runner = object.__new__(fw._CopyRunner)
+    runner.folder = tmp_path
+    assert runner._workdir("door") is None
+    assert runner._workdir("door/sub") is None
+    workspace = object.__new__(FolderWorkspace)
+    workspace.folder = workspace.source = tmp_path
+    assert not workspace._gone("door")
+    assert workspace._gone("door/a.txt")
+    assert workspace.source_text("door/a.txt") is None
+
+
+@pytest.mark.windows
+def test_a_work_folder_with_dot_dot_stays_in_the_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Accept ``src/../lib`` on Windows as elsewhere, and refuse a way out.
+
+    Args:
+        tmp_path: The scratch folder.
+        monkeypatch: Pytest's patcher.
+    """
+    monkeypatch.setattr(fw, "IS_WINDOWS", True)
+    folder = tmp_path.resolve() / "copy"
+    for name in ("src", "lib"):
+        (folder / name).mkdir(parents=True)
+    runner = object.__new__(fw._CopyRunner)
+    runner.folder = folder
+    assert runner._workdir("src/../lib") == folder / "lib"
+    assert runner._workdir("src/../..") is None
+
+
+@on_windows
+def test_the_end_of_a_chat_deletes_a_read_only_file(state_dir: Path, tmp_path: Path) -> None:
+    """Delete the objects that git makes in the copy; Windows deletes no read-only file at the first try.
+
+    Args:
+        state_dir: The app's state folder.
+        tmp_path: The scratch folder.
+    """
+    root = tmp_path / "plain"
+    root.mkdir()
+    (root / "a.txt").write_text("a")
+    pick(state_dir, root)
+    workspace, _ = open_workspace("chat1", root)
+    (workspace.folder / "object").write_text("x")
+    (workspace.folder / "object").chmod(stat.S_IREAD)
+    close_workspace("chat1")
+    assert not workspace.session.exists()

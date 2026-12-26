@@ -41,6 +41,7 @@ from ..connectors.github_repo import (
     run_program,
 )
 from ..platform_compat import IS_WINDOWS, is_link
+from ..safe_paths import check_links
 from . import git_access
 from .clones import WorkspaceError, clone_folder, existing_clone
 
@@ -171,7 +172,7 @@ def ensure_clone(state_dir: str, repository: str, branch: str | None = None) -> 
 
     Raises:
         WorkspaceError: When the names are not valid, or a folder that is not a
-            clone is already at the clone's place.
+            clone is already at the clone's place, or a link leads the place to a server.
         RepoFetchError: When this is not local mode, or git cannot clone the repository.
     """
     folder = clone_folder(state_dir, repository)
@@ -180,6 +181,12 @@ def ensure_clone(state_dir: str, repository: str, branch: str | None = None) -> 
     with _lock(folder):
         if existing_clone(state_dir, repository) is not None:
             return folder, False
+        try:
+            check_links(folder)
+        except OSError as exc:
+            raise WorkspaceError(
+                f"A link on the way to {folder} leads to another place. Skynet does not use it."
+            ) from exc
         if is_link(folder) or (folder.exists() and (not folder.is_dir() or any(folder.iterdir()))):
             raise WorkspaceError(f"{folder} already holds files that are not a clone. Skynet does not change them.")
         method = git_access.method_for(PROVIDER)

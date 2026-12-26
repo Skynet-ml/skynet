@@ -197,7 +197,7 @@ def test_a_tree_with_names_that_windows_cannot_hold_stops(tmp_path: Path) -> Non
 def test_a_tree_cannot_write_into_the_git_folder(tmp_path: Path, name: str) -> None:
     """Git runs programs that its config names, so a second name of ``.git`` stops the unpack."""
     chunk = _chunk(tmp_path, {name: (0o644, b"[core]\n")}, {})
-    with pytest.raises(RuntimeError, match="Windows cannot hold the file name"):
+    with pytest.raises(RuntimeError, match=r"git's own files|Windows cannot hold"):
         unpack_tree([chunk], tmp_path / "tree")
     assert not list((tmp_path / "tree").iterdir())
 

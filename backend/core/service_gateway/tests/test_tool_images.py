@@ -14,12 +14,15 @@ import httpx
 import pytest
 from mcp import types
 
+from core import safe_paths
+from core.local import tool_images
 from core.service_gateway.agents import browser_tools as bt
 from core.service_gateway.agents import cli_turn
 from core.service_gateway.agents import tool_images as ti
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.pi_bridge import PiEventTranslator, ToolOutcome, _BridgeApp, _write_agent_dir
 from core.service_gateway.agents.pi_react import ReactOnPi
+from core.tests.windows_paths import make_server_link
 
 _TOKEN = "turn-token"
 
@@ -239,3 +242,33 @@ def test_cli_result_adds_mcp_image_content() -> None:
     ]
     assert not result.isError
     assert cli_turn._result("plain").content == [types.TextContent(type="text", text="plain")]
+
+
+def test_an_image_on_a_network_path_is_not_looked_at(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse a server and a device path before the first look, because a look sends the user's login.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+    """
+    monkeypatch.setattr(safe_paths, "IS_WINDOWS", True)
+    monkeypatch.setattr(tool_images.Path, "is_absolute", lambda _path: True)
+    monkeypatch.setattr(tool_images, "open_below", lambda *_: pytest.fail("the disk was touched"))
+    for path in ("\\\\server\\share\\a.png", "//server/share/a.png", "\\\\.\\pipe\\a", "\\\\?\\C:\\a.png", "C:a.png"):
+        image = tool_images.file_image(path)
+        assert image is not None
+        assert image.problem == "unreadable"
+
+
+@pytest.mark.windows
+def test_an_image_below_a_link_to_a_server_is_not_looked_at(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse the image before ``realpath`` follows the link.
+
+    Args:
+        tmp_path: The scratch folder.
+        monkeypatch: Pytest's patcher.
+    """
+    make_server_link(monkeypatch, tmp_path / "door", tool_images)
+    for path in (tmp_path / "door" / "a.png", tmp_path / "door" / "sub" / "a.png"):
+        image = tool_images.file_image(str(path))
+        assert image is not None
+        assert image.problem == "unreadable"

@@ -13,9 +13,7 @@ always leaves out git data, installed packages, Python virtual environments,
 
 from __future__ import annotations
 
-import errno
 import hashlib
-import io
 import os
 import re
 import stat
@@ -24,6 +22,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from ..safe_paths import is_redirect
+from ..safe_paths import open_below as open_no_follow
 
 # Always left out, with or without a .gitignore: tool state and installed
 # packages that a run never needs and that can be very large.
@@ -148,7 +149,7 @@ def folder_entries(
         FolderTreeError: When ``root`` is not a folder.
     """
     base = Path(root)
-    if base.is_symlink() or not base.is_dir():
+    if is_redirect(base) or not base.is_dir():
         raise FolderTreeError(f"The folder {base} does not exist or is not a folder.")
     entries: list[dict[str, Any]] = []
     complete = _visit(base, "", [], entries, limit)
@@ -237,45 +238,6 @@ def file_digest(root: Path, rel: str) -> bytes:
     return digest
 
 
-def open_no_follow(root: Path, rel: str) -> io.BufferedReader:
-    """Open a regular file below a folder for reading, without following a link at any part.
-
-    Each folder on the way is opened from the one above it, so a listed
-    folder that became a link since the listing cannot lead out of ``root``.
-
-    Args:
-        root: The folder; a link at its last part is refused.
-        rel: The file's ``/``-joined path below ``root``.
-
-    Returns:
-        The open file; the caller closes it.
-
-    Raises:
-        OSError: When a part cannot be opened or is a link, or the file is
-            not a regular file.
-    """
-    no_follow = getattr(os, "O_NOFOLLOW", 0)
-    folder_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | no_follow
-    parts = rel.split("/")
-    folder = os.open(root, folder_flags)
-    try:
-        for part in parts[:-1]:
-            below = os.open(part, folder_flags, dir_fd=folder)
-            os.close(folder)
-            folder = below
-        # Without O_NONBLOCK, a pipe swapped in since the listing blocks the open until a writer comes.
-        handle = os.open(parts[-1], os.O_RDONLY | no_follow | getattr(os, "O_NONBLOCK", 0), dir_fd=folder)
-    finally:
-        os.close(folder)
-    try:
-        if not stat.S_ISREG(os.fstat(handle).st_mode):
-            raise OSError(errno.EINVAL, "Not a regular file", str(root / rel))
-        return os.fdopen(handle, "rb")
-    except BaseException:
-        os.close(handle)
-        raise
-
-
 def _with_gitignore(folder: Path, rel: str, rules: list[tuple[str, list[_Rule]]]) -> list[tuple[str, list[_Rule]]]:
     """Add a folder's own ``.gitignore`` rules to the rules of the folders above it.
 
@@ -344,7 +306,7 @@ def is_listed_file(root: str | os.PathLike[str], rel: str) -> bool:
         True when the full listing holds ``rel`` as a file.
     """
     folder = Path(root)
-    if folder.is_symlink() or not folder.is_dir():
+    if is_redirect(folder) or not folder.is_dir():
         return False
     parts = rel.split("/")
     if any(part in ("", ".", "..") for part in parts):
@@ -364,12 +326,12 @@ def is_listed_file(root: str | os.PathLike[str], rel: str) -> bool:
         child = folder / name
         child_rel = f"{current}/{name}" if current else name
         try:
-            mode = child.lstat().st_mode
+            info = child.lstat()
         except OSError:
             return False
-        if stat.S_ISLNK(mode) or not _name_kept(name):
+        if is_redirect(child) or not _name_kept(name):
             return False
-        is_dir, is_file = stat.S_ISDIR(mode), stat.S_ISREG(mode)
+        is_dir, is_file = stat.S_ISDIR(info.st_mode), stat.S_ISREG(info.st_mode)
         if not _kind_kept(child, child_rel, is_dir, is_file, rules):
             return False
         if index == len(parts) - 1:
@@ -403,7 +365,7 @@ def _visit(
     except OSError:
         return True
     for child in children:
-        if child.is_symlink() or not _name_kept(child.name):
+        if is_redirect(child) or not _name_kept(child.name):
             continue
         child_rel = f"{rel}/{child.name}" if rel else child.name
         try:

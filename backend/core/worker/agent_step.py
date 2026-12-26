@@ -38,7 +38,7 @@ from ..sandbox.trees import (
     tree_to_tar,
 )
 from ..service_gateway.optimization.blackbox.protocol import escape_surrogates
-from ..service_gateway.optimization.blackbox.repo_tree import case_insensitive, fold_case
+from ..service_gateway.optimization.blackbox.repo_tree import case_insensitive, check_member, fold_case
 from ..service_gateway.optimization.blackbox.sandbox_contract import CommandResult
 from ..service_gateway.optimization.blackbox.tree_sandbox import StepRef
 from ..storage.tree_store import TreeStore, is_git_part
@@ -152,8 +152,22 @@ def _unpack(data: bytes, folder: Path) -> None:
                     f"This Mac's disk cannot hold both {first!r} and {name!r}: it reads the two names as one. "
                     "Rename one of them in the repository and start a new run."
                 )
-        # The ``data`` filter refuses an absolute link, which a stored tree can hold and a box unpacks.
-        archive.extractall(folder, filter="tar")
+
+        def keep(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo:
+            """Refuse an entry that can write git's own files, because the CLI runs git here.
+
+            Args:
+                member: The entry.
+                path: The folder.
+
+            Returns:
+                The entry to write.
+            """
+            check_member(member, path)
+            # The ``data`` filter refuses an absolute link, which a stored tree can hold and a box unpacks.
+            return tarfile.tar_filter(member, path)
+
+        archive.extractall(folder, filter=keep)
 
 
 def _pack(folder: Path) -> bytes:
