@@ -734,6 +734,23 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* No single word alone on the last line: titles get lines of even length, short text a full last
+   line. Text that streams in wraps the plain way, or words that stand already would jump. */
+@layer base {
+  h1,
+  h2,
+  h3,
+  h4 {
+    text-wrap-style: balance;
+  }
+  p {
+    text-wrap-style: pretty;
+  }
+  .md-root :is(h1, h2, h3, h4, p) {
+    text-wrap-style: auto;
+  }
+}
+
 /* Display font for titles; h3 stays in the UI face as the step below them. */
 h1,
 h2 {
