@@ -12,6 +12,7 @@ import {
   LIST_ROW_META_CLASS,
   LIST_ROW_TITLE_CLASS,
 } from "@/shared/ui/list-row";
+import { TOUCH_FIELD } from "@/shared/ui/touch";
 import { cn } from "@/shared/lib/utils";
 
 /** One slot of a row's action strip: an icon button, or the divider before delete. */
@@ -52,11 +53,10 @@ export function ListPageSkeleton({ toolbar, count, actions, trailing }: ListPage
       <div aria-hidden="true">
         <div className={LIST_TOOLBAR_CLASS}>
           <div className={LIST_TOOLBAR_SEARCH_CLASS}>
-            {/* SearchField's heights; on a touch phone its input makes it 44px. */}
             <Skeleton
-              borderRadius={16}
+              borderRadius={10}
               className="h-full"
-              containerClassName="flex leading-none max-lg:h-11 lg:h-9 max-sm:any-pointer-coarse:h-[44px]"
+              containerClassName={cn("flex leading-none", TOUCH_FIELD)}
             />
           </div>
           <div className={LIST_TOOLBAR_ACTIONS_CLASS}>{toolbar}</div>
