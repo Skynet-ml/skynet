@@ -745,7 +745,7 @@ def create_mcp_proxy_router() -> APIRouter:
         Args:
             connection_id: Connection id.
             payload: The chat, the tool and the hash of the exact arguments.
-            principal: The Mac's desktop token.
+            principal: The computer's desktop token.
 
         Returns:
             The approval secret, to send with the call.

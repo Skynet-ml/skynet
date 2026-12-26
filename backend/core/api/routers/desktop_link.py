@@ -756,7 +756,7 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
         summary="Email a one-time sign-in code to the desktop app user",
     )
     def start_email_sign_in(body: EmailCodeStartRequest, request: Request) -> EmailCodeStartResponse:
-        """Email a 6-digit code that signs the Mac app in to this address.
+        """Email a 6-digit code that signs the desktop app in to this address.
 
         The answer is the same whether or not an account exists, so the route
         does not reveal which emails have accounts. A repeat request inside the
@@ -904,7 +904,7 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
             principal: Desktop principal with the ``identity`` scope.
 
         Returns:
-            The account email, name, profile picture, link id, scopes and Mac name.
+            The account email, name, profile picture, link id, scopes and computer name.
         """
         with Session(job_store.engine) as session:
             account = _account(session, principal.username)
@@ -949,10 +949,10 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
             response: The answer, marked as not cacheable.
 
         Returns:
-            The account id, so the Mac can tell one linked account from
+            The account id, so the computer can tell one linked account from
             another, and the keys in key order. The id holds the user row's
             creation time: an account deleted and made again with the same
-            email is another account, so the Mac reads none of its old pairs
+            email is another account, so the computer reads none of its old pairs
             as deletes.
         """
         response.headers["Cache-Control"] = "no-store"

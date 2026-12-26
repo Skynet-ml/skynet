@@ -67,7 +67,7 @@ def create_local_mcp_router() -> APIRouter:
 
     @router.get("/local/mcp/servers/{name}/icon")
     async def server_icon(user: AuthenticatedUserDep, name: str) -> dict[str, str | None]:
-        """Return the logo of one server on this Mac.
+        """Return the logo of one server on this computer.
 
         Args:
             user: The signed-in local user.

@@ -706,7 +706,7 @@ def register_repository_routes(router: APIRouter, *, job_store) -> None:
             DomainError: 400 for a path outside the repository; 404 when the
                 run is unknown, inaccessible or not a repository run; 409
                 before its commit is pinned; the host's refusal (409/502) when
-                the file cannot be read; on the Mac, 404
+                the file cannot be read; in the desktop app, 404
                 ``connectors.mac_private_repo`` for a repository it cannot see.
         """
         job_data = load_job_for_user(job_store, optimization_id, current_user)

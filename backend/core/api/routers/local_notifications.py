@@ -175,7 +175,7 @@ def create_local_notifications_router(*, job_store) -> APIRouter:
         request: NativeNotificationClaimRequest | None = None,
         accept_language: AcceptLanguageDep = None,
     ) -> NativeNotificationClaim:
-        """Lease the caller's queued macOS notifications to the Mac app.
+        """Lease the caller's queued macOS notifications to the desktop app.
 
         Args:
             user: The signed-in local user.
@@ -195,7 +195,7 @@ def create_local_notifications_router(*, job_store) -> APIRouter:
     def confirm_native_notifications(
         body: NativeNotificationConfirmRequest, user: AuthenticatedUserDep
     ) -> NativeNotificationConfirm:
-        """Mark the claimed notifications the Mac app showed as sent.
+        """Mark the claimed notifications the desktop app showed as sent.
 
         Args:
             body: The ids the app showed.

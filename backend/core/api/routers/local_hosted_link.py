@@ -78,7 +78,7 @@ def _mac_name() -> str:
     so it is only the fallback when the Computer Name cannot be read.
 
     Returns:
-        The Computer Name, else the host name without ``.local``, else ``"Mac"``.
+        The Computer Name, else the host name without ``.local``, else ``"Computer"``.
     """
     # scutil writes UTF-8, but the app passes the login shell's LANG on, and an
     # ASCII locale would fail on the default name's curly apostrophe.
@@ -93,7 +93,7 @@ def _mac_name() -> str:
         ).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         name = ""
-    return (name or platform.node().removesuffix(".local") or "Mac")[:100]
+    return (name or platform.node().removesuffix(".local") or "Computer")[:100]
 
 
 def _device_hash() -> str | None:
@@ -140,11 +140,11 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
 
     @router.post("/local/hosted-link/start", include_in_schema=False, dependencies=_LOCAL_ONLY)
     def start(user: AuthenticatedUserDep, body: HostedLinkStartRequest | None = None) -> dict[str, str]:
-        """Return the hosted consent URL for the Mac UI to open in the browser.
+        """Return the hosted consent URL for the desktop app's UI to open in the browser.
 
         Args:
             user: The signed-in local user.
-            body: Optional Mac name, and the sign-in provider (Google or
+            body: Optional computer name, and the sign-in provider (Google or
                 GitHub) the browser goes to.
 
         Returns:
@@ -159,10 +159,10 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
 
     @router.post("/local/hosted-link/finish", include_in_schema=False, dependencies=_LOCAL_ONLY)
     def finish(user: AuthenticatedUserDep, body: HostedLinkFinishRequest, tasks: BackgroundTasks) -> dict[str, Any]:
-        """Finish the link from the ``skynet://`` URL the Mac app received.
+        """Finish the link from the ``skynet://`` URL the desktop app received.
 
         Args:
-            user: The signed-in local user (the Mac app).
+            user: The signed-in local user (the desktop app).
             body: The code and state from the URL.
             tasks: Background tasks; the provider keys sync after the answer (SKY-1363).
 
@@ -175,10 +175,10 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
 
     @router.post("/local/hosted-link/email/start", include_in_schema=False, dependencies=_LOCAL_ONLY)
     def email_start(_user: AuthenticatedUserDep, body: HostedEmailStartRequest) -> dict[str, int]:
-        """Ask hosted to email a one-time sign-in code for the Mac app.
+        """Ask hosted to email a one-time sign-in code for the desktop app.
 
         Args:
-            _user: The signed-in local user (the Mac app).
+            _user: The signed-in local user (the desktop app).
             body: The address to sign in with.
 
         Returns:
@@ -190,10 +190,10 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
     def email_verify(
         user: AuthenticatedUserDep, body: HostedEmailVerifyRequest, tasks: BackgroundTasks
     ) -> dict[str, Any]:
-        """Sign the Mac in with the emailed code and any second factor.
+        """Sign the computer in with the emailed code and any second factor.
 
         Args:
-            user: The signed-in local user (the Mac app).
+            user: The signed-in local user (the desktop app).
             body: The address, its code, and an authenticator or recovery code.
             tasks: Background tasks; the provider keys sync after the answer (SKY-1363).
 
@@ -215,7 +215,7 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
 
     @router.get("/local/hosted-link/status", include_in_schema=False, dependencies=_LOCAL_ONLY)
     def status(user: AuthenticatedUserDep) -> dict[str, Any]:
-        """Report whether the Mac is linked, without calling hosted.
+        """Report whether the computer is linked, without calling hosted.
 
         Args:
             user: The signed-in local user.
@@ -268,7 +268,7 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
             user: The signed-in local user.
 
         Returns:
-            ``{"hosted_revoked": bool}``; false means hosted was not told (the Mac
+            ``{"hosted_revoked": bool}``; false means hosted was not told (the computer
             was offline or the stored link cannot be read).
         """
         return {"hosted_revoked": hosted_link.unlink(engine, user.username)}
@@ -303,7 +303,7 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
     def skills_sync_files(
         version_id: str, digest: str, user: AuthenticatedUserDep, response: Response
     ) -> dict[str, Any]:
-        """Show the files of a version that needs an approval, as a difference from this Mac.
+        """Show the files of a version that needs an approval, as a difference from this computer.
 
         Args:
             version_id: The id of the version.

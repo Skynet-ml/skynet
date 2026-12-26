@@ -523,7 +523,7 @@ def create_accounts_router(*, job_store) -> APIRouter:
     def local_session(x_internal_auth: Annotated[str | None, Header()] = None) -> AccountInfo:
         """Sign in the single local-mode user, creating it on first use.
 
-        Only the Mac app's own frontend holds the internal secret, and the
+        Only the desktop app's own frontend holds the internal secret, and the
         hosted-safety check keeps local mode off any network-reachable
         deployment, so no password is needed. The row has an empty hash.
 
@@ -567,9 +567,9 @@ def create_accounts_router(*, job_store) -> APIRouter:
     ) -> dict[str, bool]:
         """Save the provider picture of a signed-in session on its account.
 
-        Hosted whoami gives the Mac app ``users.image_url``, but the web app
+        Hosted whoami gives the desktop app ``users.image_url``, but the web app
         shows the session picture. The frontend calls this once per session
-        so the two agree without a new sign-in or a new Mac link. Like
+        so the two agree without a new sign-in or a new computer link. Like
         provision, only an https URL that fits the column is kept.
 
         Args:

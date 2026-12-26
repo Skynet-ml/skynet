@@ -83,7 +83,7 @@ def create_managed_inference_router(*, job_store: Any) -> APIRouter:
 
     @router.post("/models/inference/v1/decisions", include_in_schema=False)
     def decision(body: dict[str, Any], user: UserDep) -> Response:
-        """Reserve and settle one tool-call review of the signed-in account's Mac app.
+        """Reserve and settle one tool-call review of the signed-in account's desktop app.
 
         Args:
             body: Decisions API request for the review model.

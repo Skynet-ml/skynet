@@ -1036,7 +1036,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         summary="Start an in-page Stripe Checkout form for a top-up pack or custom amount",
     )
     def create_embedded_checkout(body: CheckoutRequest, user: AuthenticatedUserDep) -> EmbeddedCheckoutResponse:
-        """Create a one-time embedded Checkout session that the Mac app shows in its own page.
+        """Create a one-time embedded Checkout session that the desktop app shows in its own page.
 
         The same webhook as the hosted checkout credits the wallet.
 
@@ -1118,7 +1118,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         """Return the caller's stored BYOK keys as masked, secret-free views.
 
         A pure DB read — no decryption, no provider call — so it serves even when
-        the vault key is unconfigured. A linked Mac app first pulls the
+        the vault key is unconfigured. A linked desktop app first pulls the
         account's keys.
 
         Args:
@@ -1178,7 +1178,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         Args:
             body: The provider slug and its plaintext secret.
             user: Authenticated owner of the key.
-            tasks: Background tasks; a linked Mac app syncs the key after the answer.
+            tasks: Background tasks; a linked desktop app syncs the key after the answer.
 
         Returns:
             The masked, verified view of the stored key.
@@ -1212,7 +1212,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         Args:
             body: The provider slug, its plaintext secret and options.
             user: Authenticated owner of the key.
-            tasks: Background tasks; a linked Mac app syncs the key after the answer.
+            tasks: Background tasks; a linked desktop app syncs the key after the answer.
 
         Returns:
             The masked, verified view of the new key.
@@ -1263,7 +1263,7 @@ def create_billing_router(*, job_store) -> APIRouter:
             key_id: Id of the key to change.
             body: The fields to change.
             user: Authenticated owner of the key.
-            tasks: Background tasks; a linked Mac app syncs the key after the answer.
+            tasks: Background tasks; a linked desktop app syncs the key after the answer.
 
         Returns:
             The masked view of the changed key.
@@ -1403,7 +1403,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         Args:
             body: The state and code from the callback.
             user: Authenticated caller.
-            tasks: Background tasks; a linked Mac app syncs the key after the answer.
+            tasks: Background tasks; a linked desktop app syncs the key after the answer.
 
         Returns:
             An empty 204 answer.
@@ -1438,7 +1438,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         Args:
             key_id: Key id, or provider slug whose first active key is removed.
             user: Authenticated owner of the key.
-            tasks: Background tasks; a linked Mac app syncs the delete after the answer.
+            tasks: Background tasks; a linked desktop app syncs the delete after the answer.
 
         Returns:
             The caller's remaining masked keys.
