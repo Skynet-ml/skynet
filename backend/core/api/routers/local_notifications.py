@@ -32,7 +32,7 @@ AcceptLanguageDep = Annotated[str | None, Header(include_in_schema=False)]
 
 
 class LocalNotificationChannels(BaseModel):
-    channels: dict[str, bool] = Field(description="Delivery channel -> whether this Mac can deliver on it now.")
+    channels: dict[str, bool] = Field(description="Delivery channel -> whether this computer can deliver on it now.")
     macos: dict[EventTypeValue, bool] = Field(description="Event type -> whether it shows as a macOS notification.")
     macos_held: bool = Field(description="Whether non-urgent macOS notifications wait the hold.")
 
@@ -53,7 +53,7 @@ class NativeNotificationItem(BaseModel):
 
 
 class NativeNotificationClaimRequest(BaseModel):
-    locale: str | None = Field(default=None, description="The Mac app's UI locale for the display text.")
+    locale: str | None = Field(default=None, description="The desktop app's UI locale for the display text.")
 
 
 class NativeNotificationClaim(BaseModel):
@@ -175,7 +175,7 @@ def create_local_notifications_router(*, job_store) -> APIRouter:
         request: NativeNotificationClaimRequest | None = None,
         accept_language: AcceptLanguageDep = None,
     ) -> NativeNotificationClaim:
-        """Lease the caller's queued macOS notifications to the Mac app.
+        """Lease the caller's queued macOS notifications to the desktop app.
 
         Args:
             user: The signed-in local user.
@@ -195,7 +195,7 @@ def create_local_notifications_router(*, job_store) -> APIRouter:
     def confirm_native_notifications(
         body: NativeNotificationConfirmRequest, user: AuthenticatedUserDep
     ) -> NativeNotificationConfirm:
-        """Mark the claimed notifications the Mac app showed as sent.
+        """Mark the claimed notifications the desktop app showed as sent.
 
         Args:
             body: The ids the app showed.

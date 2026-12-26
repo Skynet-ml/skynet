@@ -263,7 +263,7 @@ def master_dir(cli: CliProvider, settings: Settings) -> Path:
         LoginFolderError: ``local_state_dir`` is not set.
     """
     if not settings.local_state_dir:
-        raise LoginFolderError("The Mac app has no local state folder.")
+        raise LoginFolderError("The desktop app has no local state folder.")
     return _private_dir(_private_dir(Path(settings.local_state_dir) / _MASTERS_DIR) / cli)
 
 

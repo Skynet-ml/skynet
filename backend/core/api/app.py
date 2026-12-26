@@ -1484,7 +1484,7 @@ def create_app(
                 request,
                 status=507,
                 error_type="insufficient_storage",
-                detail="The disk is full. Free up space on your Mac and try again.",
+                detail="The disk is full. Free up space on this computer and try again.",
                 code="local.disk_full",
                 headers=_cors_headers_for(request),
             )

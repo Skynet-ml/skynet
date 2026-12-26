@@ -534,7 +534,7 @@ class GeneralistAgentRequest(BaseModel):
     command_sandbox: bool = Field(
         default=False,
         description=(
-            "Whether the commands that a managed or own-key model runs on the user's Mac run in the OS sandbox. "
+            "Whether the commands that a managed or own-key model runs on the user's computer run in the OS sandbox. "
             "A host CLI uses its own sandbox settings instead. A hosted chat ignores it."
         ),
     )
@@ -926,7 +926,7 @@ class NextPromptRequest(BaseModel):
     locale: str | None = Field(default=None, description="UI locale code; sets the suggestion's language.")
     model: str | None = Field(
         default=None,
-        description="The composer's model pick. Only the Mac app reads it, to run the suggestion on the same engine.",
+        description="The composer's model pick. Only the desktop app reads it, to run the suggestion on the same engine.",
     )
 
 

@@ -187,6 +187,6 @@ def test_the_mac_never_reads_a_host_token_from_the_vault(
         repo_hosts.host_token(None, "alice", provider)
 
     message = str(raised.value)
-    assert f"The Mac app reads only public {name} repositories and cannot push to {name}." in message
+    assert f"The desktop app reads only public {name} repositories and cannot push to {name}." in message
     assert "gh auth login" not in message
     assert "git credentials" not in message

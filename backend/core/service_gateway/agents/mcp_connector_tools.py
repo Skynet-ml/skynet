@@ -496,7 +496,7 @@ def _reconnect_message(connection: Connection) -> str:
     if connection.kind == KIND_LOCAL:
         return (
             f"reauthentication_required: sign in to the connector {connection.name} again on the Connectors page "
-            "of this Mac app, then ask again."
+            "of this desktop app, then ask again."
         )
     return (
         f"reauthentication_required: sign in to the connector {connection.name} again at "
@@ -722,7 +722,7 @@ def _call_result(
         if connection.through_proxy:
             raise RuntimeError(
                 f"The chat could not reach the connector {connection.name} through your Skynet account: the "
-                "account refused this Mac's link. Check the account link in Settings."
+                "account refused this computer's link. Check the account link in Settings."
             ) from error
         raise RuntimeError(_reconnect_message(connection)) from error
     except McpOAuthError as error:
@@ -875,9 +875,9 @@ def _proxy_import(
         return import_error(
             provider,
             "dataset.import.too_many_rows",
-            f"This {title} item has more rows than one read page holds. From this Mac the chat imports only "
+            f"This {title} item has more rows than one read page holds. From this computer the chat imports only "
             f"items of at most {READ_MAX_ROWS} rows through the Skynet account. Ask the user to import it in "
-            f"the Data tab, or to link {title} on this Mac.",
+            f"the Data tab, or to link {title} on this computer.",
         )
     if any(TOO_LARGE_KEY in row for row in rows):
         # The read tool sends a placeholder for a row too wide for the model; saving it would lose the row.

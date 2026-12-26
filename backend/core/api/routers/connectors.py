@@ -1261,10 +1261,10 @@ def create_connectors_router(*, job_store) -> APIRouter:
 
         Returns:
             The repositories with their visibility, description, language,
-            default branch and last push. On the Mac, the Mac's own git lists them.
+            default branch and last push. In the desktop app, the computer's own git lists them.
 
         Raises:
-            HTTPException: 502 on the Mac when its git or ``gh`` fails.
+            HTTPException: 502 in the desktop app when the computer's git or ``gh`` fails.
         """
         if method := git_access.method_for(github.PROVIDER):
             try:
@@ -1415,10 +1415,10 @@ def create_connectors_router(*, job_store) -> APIRouter:
             repo: The repository as ``owner/name``.
 
         Returns:
-            The default branch and up to 300 branch names. On the Mac, the Mac's own git lists them.
+            The default branch and up to 300 branch names. In the desktop app, the computer's own git lists them.
 
         Raises:
-            HTTPException: 502 on the Mac when its git cannot read the repository.
+            HTTPException: 502 in the desktop app when the computer's git cannot read the repository.
         """
         if method := git_access.method_for(github.PROVIDER):
             try:
@@ -1827,7 +1827,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
 
         Raises:
             DomainError: 400 when the provider rejects the credentials; 409
-                for a repository host on the Mac; 503 when the vault key is unset.
+                for a repository host in the desktop app; 503 when the vault key is unset.
         """
         module = registry.get_provider(provider)
         refuse_mac_repo_host(provider)
@@ -1888,7 +1888,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
 
         Raises:
             DomainError: 404 when the provider has no OAuth flow; 409 for a
-                repository host on the Mac; 503 when its OAuth app or the vault
+                repository host in the desktop app; 503 when its OAuth app or the vault
                 is not configured.
         """
         module = registry.get_provider(provider)
@@ -1970,7 +1970,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
             DomainError: 400 for a forged, expired or other-provider state, or
                 a refused code; 403 when another user started the sign-in;
                 404 when the provider has no OAuth flow; 409 for a repository
-                host on the Mac; 503 when its OAuth app or the vault is not configured.
+                host in the desktop app; 503 when its OAuth app or the vault is not configured.
         """
         module = registry.get_provider(provider)
         if provider not in registry.OAUTH_PROVIDERS:

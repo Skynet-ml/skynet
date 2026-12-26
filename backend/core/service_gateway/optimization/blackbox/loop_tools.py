@@ -430,7 +430,7 @@ class FileProposer:
             connectors = tuple(str(name) for name in mcp_route.get("connectors") or ())
         if self._cli is not None:
             self._entry = ""
-            self._name = f"{self._cli} CLI on this Mac"
+            self._name = f"{self._cli} CLI on this computer"
         elif harness == BLACKBOX_HARNESS_CUSTOM:
             self._entry = options.proposer.run_command or ""
             self._name = "[proposer] entry command"

@@ -398,7 +398,7 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
         dependencies=_LOCAL_ONLY,
     )
     async def terminal_write(req: TerminalWriteRequest, user: AuthenticatedUserDep) -> dict[str, Any]:
-        """Type keys into the chat's real shell on this Mac; the user watches it in the Terminal tab.
+        """Type keys into the chat's real shell on this computer; the user watches it in the Terminal tab.
 
         The shell is the user's login shell in their home folder. It keeps its state between
         calls (folder, variables, running programs), and the user can type in it too. Send
@@ -469,7 +469,7 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
         dependencies=_LOCAL_ONLY,
     )
     async def terminal_run(req: TerminalRunRequest, user: AuthenticatedUserDep) -> dict[str, Any]:
-        """Type one command line into the chat's real shell on this Mac and press Enter.
+        """Type one command line into the chat's real shell on this computer and press Enter.
 
         The Terminal tab opens beside the chat, so the user sees the command run and can take
         over: a browser sign-in, a password prompt, a long-running server. Use it in place of

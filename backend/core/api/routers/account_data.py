@@ -109,7 +109,7 @@ def create_account_data_router(*, job_store) -> APIRouter:
 
         A browser session authorizes the deletion: sign-in uses no password,
         so there is no password to confirm. A personal access token cannot
-        delete, so a leaked token cannot erase the account (SKY-1195). Mac
+        delete, so a leaked token cannot erase the account (SKY-1195). Computer
         link tokens never reach this route (``desktop_auth`` refuses them).
         Financial and audit rows are anonymized rather than deleted, to satisfy
         record-retention obligations.

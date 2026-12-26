@@ -1060,7 +1060,7 @@ def test_a_stored_claude_code_run_never_runs_outside_the_mac_app(
     ):
         worker._process_job("claude", 0)
     assert store._jobs["claude"]["status"] == "failed"
-    assert "runs only in the Mac app" in store._jobs["claude"]["message"]
+    assert "runs only in the desktop app" in store._jobs["claude"]["message"]
     gateway.assert_not_called()
 
 

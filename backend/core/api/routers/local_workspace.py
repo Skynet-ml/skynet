@@ -50,9 +50,9 @@ def create_local_workspace_router() -> APIRouter:
             ``created`` false, and does not change the folder.
 
         Raises:
-            DomainError: 404 ``local.not_available`` when the Mac app gave no state folder.
+            DomainError: 404 ``local.not_available`` when the desktop app gave no state folder.
             HTTPException: 409 when a folder that is not a clone is in the way or a name is
-                not valid, 502 when the Mac's git cannot clone the repository.
+                not valid, 502 when the computer's git cannot clone the repository.
         """
         if not settings.local_state_dir:
             raise DomainError("local.not_available", status=404)

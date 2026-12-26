@@ -276,7 +276,7 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         folder, the answer is ``error``. A sign-out also stops the processes that
         the CLI's chats keep, because they hold the old login.
 
-        The user's own CLI on this Mac stays signed in. For Antigravity the
+        The user's own CLI on this computer stays signed in. For Antigravity the
         chats' Google sign-in, which only Skynet uses, goes too.
 
         Args:
@@ -285,7 +285,7 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
 
         Returns:
             ``{status}`` from :func:`sign_out_cli`, or ``mac_signed_in`` when chats and
-            runs can still use a sign-in on this Mac.
+            runs can still use a sign-in on this computer.
         """
         del user
         if cli == "antigravity":
@@ -314,7 +314,7 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
             runs: Ask about the default account, which a run uses, not about the first account.
 
         Returns:
-            ``signed_in`` with ``source`` ``mac`` when runs can use the sign-in on this Mac,
+            ``signed_in`` with ``source`` ``mac`` when runs can use the sign-in on this computer,
             else ``{status}`` from :func:`login_state`. A Claude Code login made in Skynet
             also has ``expires_at``.
         """

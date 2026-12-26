@@ -130,7 +130,7 @@ ENGINE_RETIRED = (
     "The Meta-Harness and AutoSaddler engines are removed. Choose GEPA, Best-of-N, AutoResearch, ShinkaEvolve or Auto."
 )
 CLAUDE_CODE_LOCAL_ONLY = (
-    "Claude Code is no longer available as a cloud agent harness. It runs only in the Mac app, with your Claude "
+    "Claude Code is no longer available as a cloud agent harness. It runs only in the desktop app, with your Claude "
     "subscription. Choose another harness, such as codex."
 )
 SHINKA_NEEDS_API_MODEL = (
@@ -139,12 +139,13 @@ SHINKA_NEEDS_API_MODEL = (
 )
 REFLECTION_MODEL_REQUIRED = "reflection_model_config is required, unless your own CLI runs the proposer."
 LOCAL_CLI_LOCAL_ONLY = (
-    "Your own CLI runs only in the Mac app, with your own sign-in. Choose another harness, such as codex."
+    "Your own CLI runs only in the desktop app, with your own sign-in. Choose another harness, such as codex."
 )
 # A stored run of the time when a box mounted a copy of the CLI's login keeps its box harness, so its history stays
 # true. Nothing can start or resume it.
 BOX_LOGIN_RETIRED = (
-    "This run used your CLI sign-in inside a box. Skynet removed that. Start a new run: it uses your CLI on this Mac."
+    "This run used your CLI sign-in inside a box. Skynet removed that. "
+    "Start a new run: it uses your CLI on this computer."
 )
 # The harnesses that older clients pair with a ``subscription_cli``. A new request with one of them runs the CLI on
 # the Mac.

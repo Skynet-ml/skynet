@@ -257,7 +257,7 @@ def test_outside_local_mode_nothing_clones(tmp_path: Path, monkeypatch: pytest.M
     """Without the Mac's git access, the clone stops before git runs."""
     monkeypatch.setattr(git_access, "method_for", lambda provider: None)
 
-    with pytest.raises(RepoFetchError, match="Mac app"):
+    with pytest.raises(RepoFetchError, match="desktop app"):
         workspace.ensure_clone(str(tmp_path), "acme/app")
 
 

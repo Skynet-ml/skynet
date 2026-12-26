@@ -1003,7 +1003,7 @@ def host_loop_job(
             agent: CliAgent | None = None
             if proposer.get("subscription_cli"):
                 if not settings.local_mode:
-                    raise ValueError("A run with a CLI on your Mac runs only in the Mac app.")
+                    raise ValueError("A run with a CLI on your computer runs only in the desktop app.")
                 setup = proposer.get("cli_setup")
                 repo = payload["target"]["repo"]
                 original = [Path(repo["path"]).resolve()] if local_folder.is_local(repo) else []
