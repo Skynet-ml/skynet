@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ComponentType } from "react";
+import { useEffect, useRef, useState, type ComponentType, type CSSProperties } from "react";
 
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
@@ -161,6 +161,21 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
     });
   }, [maxCostCents, locale]);
 
+  // What the user types now. Its error waits until the user leaves the field; a value
+  // from anywhere else is not this text, so its error shows at once.
+  const [typed, setTyped] = useState<string | null>(null);
+  if (budgetUncapped && typed !== null) setTyped(null);
+  const typing = typed !== null;
+  useEffect(() => {
+    if (!typing) return;
+    // On iOS a tap on a button, such as Continue, leaves the focus in the field.
+    const leave = (event: Event) => {
+      if ((event.target as Element).id !== "totalBudgetInput") setTyped(null);
+    };
+    document.addEventListener("click", leave, true);
+    return () => document.removeEventListener("click", leave, true);
+  }, [typing]);
+
   const isolate = (value: string) => `${ISOLATE_START}${value}${ISOLATE_END}`;
   const dollars = (value: number) => isolate(formatCentsUsd(value, locale));
   const unit = msg("submit.cost_ceiling.cap_unit");
@@ -171,6 +186,11 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
   // what the run needs to start or a minimum the server reports.
   const startingLimit = startingLimitCents(floorCents ?? 0, minimum);
   const suggested = centsToBudgetText(startingLimit, locale);
+  const placeholder = formatMsg("submit.budget.placeholder", { suggested });
+  // The room the shown text needs, in digits: direction marks need none, an East Asian character two.
+  const shownLength = (text || placeholder)
+    .replace(/[\u2066-\u2069]/g, "")
+    .replace(/[\u2e80-\uffef]/g, "00").length;
 
   const parsed = parseBudgetInput(text, locale);
   // The +/- nudge the limit by a dollar and never below one cent; an empty
@@ -179,6 +199,7 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
     const base = parsed.kind === "value" ? parsed.value : startingLimit;
     const next = Math.max(1, base + direction * BUDGET_STEP_CENTS);
     setLimitEdited(true);
+    setTyped(null);
     setMaxCostCents(next);
     setText(centsToBudgetText(next, locale));
   };
@@ -226,6 +247,9 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
                 : null;
   const fieldHint = fieldError == null && parsed.kind === "empty" ? minimumMessage : null;
   const fieldMessage = fieldError ?? fieldHint;
+  const errorWaits = typed === text && parsed.kind !== "empty";
+  const shownError = errorWaits ? null : fieldError;
+  const shownMessage = errorWaits ? null : fieldMessage;
 
   const ledger = budget ? runLedger(budget) : null;
   const showLedger = !budgetUncapped && budget != null && ledger != null;
@@ -264,7 +288,8 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
       }
     >
       {!budgetUncapped && (
-        <div className="space-y-2">
+        // A waiting error holds its line, so nothing moves under the press that leaves the field.
+        <div className={cn("space-y-2", errorWaits && "[&_#totalBudgetMessage]:invisible")}>
           <Label htmlFor="totalBudgetInput" className="sr-only">
             {title}
           </Label>
@@ -272,7 +297,7 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
             data-field-bar
             className={cn(
               "overflow-hidden rounded-xl border bg-background/75 backdrop-blur-sm transition-[border-color,box-shadow] focus-within:ring-[3px]",
-              fieldError
+              shownError
                 ? "border-destructive focus-within:border-destructive focus-within:ring-destructive/20"
                 : "border-input/90 focus-within:border-ring focus-within:ring-ring/50",
             )}
@@ -289,26 +314,37 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
                   <Minus className="size-3" />
                 </button>
               </TooltipButton>
-              <Input
-                id="totalBudgetInput"
-                inputMode="numeric"
-                autoComplete="off"
-                aria-invalid={fieldError ? true : undefined}
-                aria-describedby={cn(fieldMessage && "totalBudgetMessage", "totalBudgetUnit")}
-                value={text}
-                onChange={(e) => {
-                  setLimitEdited(true);
-                  setText(e.target.value);
-                  const next = parseBudgetInput(e.target.value, locale);
-                  setMaxCostCents(next.kind === "value" ? next.value : null);
-                }}
-                placeholder={formatMsg("submit.budget.placeholder", { suggested })}
-                dir="ltr"
-                className="h-full rounded-none border-0 bg-transparent px-2 text-center text-lg tabular-nums shadow-none backdrop-blur-none md:text-lg focus-visible:border-transparent focus-visible:ring-0"
-              />
-              <span id="totalBudgetUnit" className="shrink-0 pe-1 text-muted-foreground" dir="auto">
-                {unit}
-              </span>
+              <div className="relative h-full min-w-0 flex-1">
+                {/* The field fills the space between the buttons, under the unit. Equal room
+                    on both sides centers the amount; a long one takes the room on its left. */}
+                <Input
+                  id="totalBudgetInput"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  aria-invalid={shownError ? true : undefined}
+                  aria-describedby={cn(shownMessage && "totalBudgetMessage", "totalBudgetUnit")}
+                  value={text}
+                  onChange={(e) => {
+                    setLimitEdited(true);
+                    setTyped(e.target.value);
+                    setText(e.target.value);
+                    const next = parseBudgetInput(e.target.value, locale);
+                    setMaxCostCents(next.kind === "value" ? next.value : null);
+                  }}
+                  onBlur={() => setTyped(null)}
+                  placeholder={placeholder}
+                  dir="ltr"
+                  style={{ "--amount": `${shownLength}ch` } as CSSProperties}
+                  className="h-full rounded-none border-0 bg-transparent pr-(--unit) pl-[clamp(0.5rem,100%-var(--unit)-var(--amount),var(--unit))] text-center text-lg tabular-nums shadow-none backdrop-blur-none [--unit:2.58rem] md:text-lg focus-visible:border-transparent focus-visible:ring-0"
+                />
+                <span
+                  id="totalBudgetUnit"
+                  className="pointer-events-none absolute inset-y-0 right-0 flex items-center pe-1 text-muted-foreground"
+                  dir="auto"
+                >
+                  {unit}
+                </span>
+              </div>
               <TooltipButton tooltip={msg("shared.number_input.increase")}>
                 <button
                   type="button"

@@ -1,6 +1,7 @@
 import type { ModelConfig } from "@/shared/types/api";
 import type { MessageKey } from "@/shared/lib/generated/ui-catalog";
 import { msg } from "@/shared/lib/messages";
+import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { Database, Gauge, Lightbulb, type FillableIcon, Engine } from "@/shared/ui/icons";
 
 import { WIZARD_STAGE_ORDER, type WizardStageId } from "./lib/wizard-steps";
@@ -35,21 +36,11 @@ export const WIZARD_STAGE_ICONS: Record<WizardStageId, FillableIcon> = {
 export const WIZARD_STAGES: ReadonlyArray<{ id: WizardStageId; label: () => string }> =
   WIZARD_STAGE_ORDER.map((id) => ({ id, label: STAGE_LABELS[id] }));
 
-/** RTL: forward = slide from left, backward = slide from right. */
+/** Where a step starts its slide: forward comes from the side the reader moves to, back from the other. */
+const slideFrom = (direction: number) => (direction > 0 === (getActiveDir() === "rtl") ? -80 : 80);
+
 export const slideVariants = {
-  enter: (direction: number) => ({
-    x: direction > 0 ? -80 : 80,
-    opacity: 0,
-    scale: 0.97,
-  }),
-  center: {
-    x: 0,
-    opacity: 1,
-    scale: 1,
-  },
-  exit: (direction: number) => ({
-    x: direction > 0 ? 80 : -80,
-    opacity: 0,
-    scale: 0.97,
-  }),
+  enter: (direction: number) => ({ x: slideFrom(direction), opacity: 0, scale: 0.97 }),
+  // A visited step waits, hidden, where its last move left it, so each entrance names its own start.
+  center: (direction: number) => ({ x: [slideFrom(direction), 0], opacity: [0, 1], scale: [0.97, 1] }),
 };

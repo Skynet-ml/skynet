@@ -198,7 +198,7 @@ export function SummaryTabs<Id extends string>({
         animate={{ height: size?.height ?? "auto" }}
         transition={{ duration: reduceMotion || size?.instant ? 0 : 0.2, ease: EASE }}
       >
-        <div ref={contentRef} className="p-4 sm:p-5">
+        <div ref={contentRef} className="p-4 sm:px-6 sm:py-5">
           <AnimatePresence mode="wait" initial={false}>
             <motion.dl
               key={current.id}

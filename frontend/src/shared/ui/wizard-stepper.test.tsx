@@ -12,7 +12,7 @@ import { Database, Lightbulb } from "@/shared/ui/icons";
 
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
-const { WizardStepper } = await import("./wizard-stepper");
+const { WizardStepper, stepNameBox } = await import("./wizard-stepper");
 
 /** Render the stepper on its second step, with the first step done. */
 function render(steps: ReadonlyArray<{ id: string; label: string; icon?: typeof Lightbulb }>) {
@@ -53,6 +53,27 @@ void describe("WizardStepper", () => {
       active.match(/<svg.*<\/svg>/s)?.[0],
       renderToStaticMarkup(<Database className="size-5" weight="bold" aria-hidden />),
     );
+  });
+
+  void it("centers the phone's step name on its circle, inside the stepper", () => {
+    for (const count of [2, 3, 4, 7]) {
+      for (let step = 0; step < count; step++) {
+        const { width, marginInlineStart } = stepNameBox(step, count);
+        const size = parseFloat(String(width));
+        const start = marginInlineStart === "auto" ? 100 - size : 0;
+        assert.ok(size > 0 && size <= 100, `${step} of ${count}: ${size}`);
+        assert.ok(Math.abs(start + size / 2 - (100 * (step + 0.5)) / count) < 1e-9);
+      }
+    }
+  });
+
+  void it("says the step name once in one live line", () => {
+    const html = render([
+      { id: "task", label: "Task" },
+      { id: "inputs", label: "Inputs" },
+    ]);
+    assert.equal(html.match(/aria-live/g)?.length, 1);
+    assert.match(html, /<p[^>]*aria-live="polite"[^>]*>Inputs<\/p>/);
   });
 
   void it("shows numbers and a check mark for steps without an icon", () => {
