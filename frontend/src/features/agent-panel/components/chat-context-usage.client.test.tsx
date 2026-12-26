@@ -114,7 +114,10 @@ void test("the ring shows the report's percent, and a click opens the popover wi
     "the popover has an accessible name",
   );
   assert.equal(popover.querySelector("[data-testid=context-percent]")?.textContent, "42%");
-  assert.equal(popover.querySelector("[data-testid=context-input]")?.textContent, "Input84.4K");
+  assert.equal(
+    popover.querySelector("[data-testid=context-total]")?.textContent,
+    "84.4K of 200K tokens used",
+  );
   const rows = [...popover.querySelectorAll("[data-testid=context-row]")].map((r) =>
     r.getAttribute("data-row"),
   );
@@ -125,6 +128,18 @@ void test("the ring shows the report's percent, and a click opens the popover wi
     "autocompact_buffer",
     "free_space",
   ]);
+  await cleanup();
+});
+
+void test("a report with no counts gives an empty ring that opens the empty state", async () => {
+  const nothing = { usedTokens: null, contextWindow: null, rows: undefined };
+  const { container, cleanup } = await mount(
+    report({ ...nothing, inputTokens: null, cachedInputTokens: null, outputTokens: null, costUsd: null }),
+  );
+  const ring = container.querySelector("button")!;
+  assert.equal(ring.getAttribute("aria-label"), "Context window");
+  await React.act(async () => ring.click());
+  assert.ok(document.querySelector("[data-testid=context-empty]"));
   await cleanup();
 });
 
