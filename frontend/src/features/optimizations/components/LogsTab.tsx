@@ -355,7 +355,7 @@ export function LogsTab({
                     {showSourceCol && (
                       <col
                         data-collapse="md"
-                        style={{ width: logResize.widths["source"] ?? "9%" }}
+                        style={{ width: logResize.widths["source"] ?? "11%" }}
                       />
                     )}
                     <col
@@ -389,6 +389,7 @@ export function LogsTab({
                         setOpenFilter={logFilters.setOpenFilter}
                         width={logResize.widths["timestamp"]}
                         onResize={logResize.setColumnWidth}
+                        align="start"
                         collapse="md"
                       />
                       <ColumnHeader
@@ -405,6 +406,7 @@ export function LogsTab({
                         setOpenFilter={logFilters.setOpenFilter}
                         width={logResize.widths["level"]}
                         onResize={logResize.setColumnWidth}
+                        align="start"
                         collapse="sm"
                       />
                       {showSourceCol && (
@@ -422,6 +424,7 @@ export function LogsTab({
                           setOpenFilter={logFilters.setOpenFilter}
                           width={logResize.widths["source"]}
                           onResize={logResize.setColumnWidth}
+                          align="start"
                           collapse="md"
                         />
                       )}
@@ -439,6 +442,7 @@ export function LogsTab({
                         setOpenFilter={logFilters.setOpenFilter}
                         width={logResize.widths["logger"]}
                         onResize={logResize.setColumnWidth}
+                        align="start"
                         collapse="lg"
                       />
                       {showCandidateCol && (
@@ -456,6 +460,7 @@ export function LogsTab({
                           setOpenFilter={logFilters.setOpenFilter}
                           width={logResize.widths["candidate"]}
                           onResize={logResize.setColumnWidth}
+                          align="start"
                           collapse="lg"
                         />
                       )}
@@ -474,6 +479,7 @@ export function LogsTab({
                           setOpenFilter={logFilters.setOpenFilter}
                           width={logResize.widths["case"]}
                           onResize={logResize.setColumnWidth}
+                          align="start"
                           collapse="lg"
                         />
                       )}
@@ -485,6 +491,7 @@ export function LogsTab({
                         onSort={toggleSort}
                         width={logResize.widths["message"]}
                         onResize={logResize.setColumnWidth}
+                        align="start"
                       />
                     </TableRow>
                   </TableHeader>
@@ -514,7 +521,7 @@ export function LogsTab({
                           >
                             <TableCell
                               collapse="md"
-                              className="text-xs font-mono text-muted-foreground truncate overflow-hidden"
+                              className="text-xs font-mono text-muted-foreground truncate overflow-hidden rtl:text-right"
                               style={
                                 logResize.widths["timestamp"]
                                   ? {
@@ -613,7 +620,7 @@ export function LogsTab({
                               </TableCell>
                             )}
                             <TableCell
-                              className="text-xs font-mono whitespace-pre-wrap break-all overflow-hidden hover:underline"
+                              className="text-xs font-mono whitespace-pre-wrap wrap-anywhere overflow-hidden hover:underline"
                               style={
                                 logResize.widths["message"]
                                   ? {
@@ -696,7 +703,7 @@ export function LogsTab({
                               <TableCell colSpan={columnCount} className="bg-muted/30 py-2">
                                 <pre
                                   dir="ltr"
-                                  className="max-h-64 overflow-auto whitespace-pre-wrap break-all text-start text-[0.6875rem] font-mono text-muted-foreground"
+                                  className="max-h-64 overflow-auto whitespace-pre-wrap wrap-anywhere text-start text-[0.6875rem] font-mono text-muted-foreground"
                                 >
                                   {JSON.stringify(log.fields, null, 2)}
                                 </pre>

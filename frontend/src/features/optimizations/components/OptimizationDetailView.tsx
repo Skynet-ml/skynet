@@ -970,7 +970,10 @@ export function OptimizationDetailView({
                   />
                 </div>
                 {job.name && (
-                  <h2 className="text-lg sm:text-xl font-bold tracking-tight" dir="auto">
+                  <h2
+                    className="text-lg sm:text-xl font-bold tracking-tight text-balance"
+                    dir="auto"
+                  >
                     {job.name}
                   </h2>
                 )}
@@ -978,7 +981,9 @@ export function OptimizationDetailView({
               {job.description && (
                 <p className="flex items-start gap-1.5 text-sm text-muted-foreground leading-relaxed">
                   <TextAlignLeft className="mt-1 size-3.5 shrink-0" aria-hidden="true" />
-                  <span dir="auto">{job.description}</span>
+                  <span className="text-balance" dir="auto">
+                    {job.description}
+                  </span>
                 </p>
               )}
               <button
@@ -1002,7 +1007,8 @@ export function OptimizationDetailView({
                   )}
                 </IconSwap>
                 <code className="break-all font-mono text-xs" dir="ltr">
-                  {job.optimization_id}
+                  {/* Inline padding grows the target to 24px without a taller row. */}
+                  <span className="py-[5px]">{job.optimization_id}</span>
                 </code>
               </button>
               <div className="flex items-center gap-3 flex-wrap text-sm text-muted-foreground">
@@ -1036,7 +1042,7 @@ export function OptimizationDetailView({
                       href="/storage"
                       title={msg("optimization.storage_label")}
                       dir="ltr"
-                      className="flex items-center gap-1.5 tabular-nums transition-colors hover:text-foreground"
+                      className="-my-[3px] flex min-h-[24px] items-center gap-1.5 tabular-nums transition-colors hover:text-foreground any-pointer-coarse:my-0"
                     >
                       <HardDrive className="size-3.5" />
                       {formatBytes(job.stored_bytes ?? 0)}

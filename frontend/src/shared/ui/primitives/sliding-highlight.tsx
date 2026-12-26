@@ -3,9 +3,9 @@
 import * as React from "react";
 
 // The row that is lit now: Radix menus mark it with data-highlighted, the
-// composer lists with aria-selected, and plain popover rows by hover or focus.
+// composer lists with aria-selected, and plain popover and checkbox rows by hover or focus.
 const ACTIVE_ROW =
-  '[data-highlighted], [role="option"][aria-selected="true"], .bui-menu-row:hover, .bui-menu-row:focus-visible';
+  '[data-highlighted], [role="option"][aria-selected="true"], .bui-menu-row:hover, .bui-menu-row:focus-visible, label:hover';
 
 /**
  * One hover fill that glides to the lit row of its parent menu. The parent

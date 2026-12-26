@@ -148,7 +148,7 @@ type JobsTabProps = {
   filters: Record<string, Set<string>>;
   setColumnFilter: (col: string, values: Set<string>) => void;
   openFilter: string | null;
-  setOpenFilter: (col: string | null) => void;
+  setOpenFilter: React.Dispatch<React.SetStateAction<string | null>>;
   filterOptions: Record<string, Array<{ value: string; label: string }>>;
   showSharedColumns: boolean;
   sessionUser: string;
@@ -565,7 +565,9 @@ export function JobsTab({
                                 data-label={msg("dashboard.col.role")}
                                 collapse={columnCollapse("role")}
                               >
-                                <RoleBadge role={job.role} />
+                                <div className="flex items-center justify-center">
+                                  <RoleBadge role={job.role} />
+                                </div>
                               </TableCell>
                             </>
                           )}
@@ -574,7 +576,10 @@ export function JobsTab({
                             data-label={msg("auto.features.dashboard.components.jobstab.literal.3")}
                             collapse={columnCollapse("status")}
                           >
-                            <StatusBadge status={job.status} compact />
+                            {/* Without the flex box the badge sits on the cell's baseline, below the row's center. */}
+                            <div className="flex items-center justify-center">
+                              <StatusBadge status={job.status} compact />
+                            </div>
                           </TableCell>
                           <TableCell
                             className="px-2 text-center text-xs text-muted-foreground truncate overflow-hidden whitespace-nowrap"

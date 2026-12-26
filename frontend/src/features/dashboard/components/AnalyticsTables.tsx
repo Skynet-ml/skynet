@@ -45,7 +45,7 @@ type OptimizerKey = keyof OptimizerRow;
 
 const OPTIMIZER_WIDTHS: Partial<Record<OptimizerKey, number>> = {
   name: 200,
-  count: 80,
+  count: 104,
   share: 90,
   successRate: 110,
   avgImprovement: 120,
@@ -104,6 +104,7 @@ export function OptimizerTable({
       width={resize.widths[key] ?? OPTIMIZER_WIDTHS[key]}
       onResize={resize.setColumnWidth}
       collapse={collapse}
+      align="start"
     />
   );
 
@@ -324,6 +325,7 @@ export function Leaderboard({
       width={resize.widths[key] ?? LEADER_WIDTHS[key]}
       onResize={resize.setColumnWidth}
       collapse={collapse}
+      align="start"
     />
   );
 

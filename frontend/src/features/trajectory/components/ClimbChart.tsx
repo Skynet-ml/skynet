@@ -96,6 +96,7 @@ const ZOOM_WHEEL_FACTOR = 0.0015;
 const ZOOM_BUTTON_IN = 1.25;
 const ZOOM_BUTTON_OUT = 0.8;
 const DRAG_THRESHOLD_PX = 4;
+const TOUCH_TARGET_PX = 44;
 
 const RING_R = CLIMB_LAYOUT.nodeRadius - CLIMB_LAYOUT.ringThickness / 2;
 const INNER_R = CLIMB_LAYOUT.nodeRadius - CLIMB_LAYOUT.ringThickness;
@@ -425,6 +426,13 @@ export function ClimbChart({
   const isTransformed = view.k !== restView.k || view.tx !== restView.tx || view.ty !== restView.ty;
   const atZoomFloor = view.k <= restView.k;
 
+  // A climb shrunk to fit a phone still needs a touch-sized node. The resting frame is
+  // the smallest one, and half the narrowest version slot never reaches into a neighbor.
+  const hitRadius = Math.max(
+    CLIMB_LAYOUT.nodeRadius,
+    Math.min(TOUCH_TARGET_PX / 2 / restView.k, CLIMB_LAYOUT.stepMin / 2),
+  );
+
   const transform = `translate(${view.tx}, ${view.ty}) scale(${view.k})`;
   // Gridlines run past the last version to the edge of whatever is in view.
   const gridEnd = Math.max(layout.width, (size.w - view.tx) / view.k);
@@ -514,6 +522,7 @@ export function ClimbChart({
             selectedId={selectedId}
             hoveredId={hoveredId}
             newestId={newestId}
+            hitRadius={hitRadius}
             reduceMotion={reduceMotion}
             onSelect={handleSelect}
             onHover={setHoveredId}
@@ -620,6 +629,7 @@ interface ClimbContentProps {
   selectedId: string | null;
   hoveredId: string | null;
   newestId: string | null;
+  hitRadius: number;
   reduceMotion: boolean;
   onSelect: (id: string) => void;
   onHover: (id: string | null) => void;
@@ -633,6 +643,7 @@ const ClimbContent = memo(function ClimbContent({
   selectedId,
   hoveredId,
   newestId,
+  hitRadius,
   reduceMotion,
   onSelect,
   onHover,
@@ -723,7 +734,7 @@ const ClimbContent = memo(function ClimbContent({
                 style={{ cursor: "pointer", transformOrigin: `${point.x}px ${point.y}px` }}
               >
                 {/* A ring has no fill, so without this disc a click in its middle hits nothing. */}
-                <circle data-node-hit cx={point.x} cy={point.y} r={R} fill="transparent" />
+                <circle data-node-hit cx={point.x} cy={point.y} r={hitRadius} fill="transparent" />
                 {isNewest && !reduceMotion ? (
                   <motion.circle
                     cx={point.x}
@@ -876,6 +887,7 @@ const ClimbContent = memo(function ClimbContent({
             transition={reduceMotion ? { duration: 0 } : { duration: 0.6, ease: "easeOut" }}
             style={{ cursor: "pointer" }}
           >
+            <circle data-node-hit cx={pending.x} cy={0} r={hitRadius} fill="transparent" />
             {pendingSelected ? (
               <circle
                 cx={pending.x}
@@ -1060,7 +1072,7 @@ function LegendToggle({
       aria-pressed={pressed}
       onClick={onToggle}
       className={cn(
-        "inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-1.5 py-0.5 transition-[opacity,color,background-color] duration-150 hover:bg-accent/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
+        "inline-flex min-h-[24px] cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-1.5 py-0.5 transition-[opacity,color,background-color] duration-150 hover:bg-accent/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
         !pressed && "opacity-40",
       )}
     >
