@@ -215,6 +215,9 @@ export function DatasetEditorView({
   // so overlapping saves can't land out of order.
   const dirtyRef = React.useRef(false);
   const savingRef = React.useRef(false);
+  // The dataset whose rows are in state. The session check gives a new token every
+  // few minutes, and a second load of the same rows would replace unsaved edits.
+  const loadedIdRef = React.useRef<string | null>(null);
   const debounceTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const retryTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   // Undo history: snapshots share row-object references with live state, so an
@@ -291,20 +294,25 @@ export function DatasetEditorView({
     if (status === "loading") return;
     if (session?.backendAccessToken) setApiAuthToken(session.backendAccessToken);
     let cancelled = false;
-    getDatasetRows(id)
-      .then((detail) => {
-        if (cancelled) return;
-        setState({
-          mode: "ready",
-          columns: detail.columns,
-          rows: detail.rows as Row[],
-          roles: (detail.column_schema?.column_roles ?? {}) as Record<string, ColumnRole>,
-          kinds: (detail.column_schema?.column_kinds ?? {}) as Record<string, "text" | "image">,
+    if (loadedIdRef.current !== id) {
+      getDatasetRows(id)
+        .then((detail) => {
+          if (cancelled) return;
+          loadedIdRef.current = id;
+          setState({
+            mode: "ready",
+            columns: detail.columns,
+            rows: detail.rows as Row[],
+            roles: (detail.column_schema?.column_roles ?? {}) as Record<string, ColumnRole>,
+            kinds: (detail.column_schema?.column_kinds ?? {}) as Record<string, "text" | "image">,
+          });
+        })
+        .catch(() => {
+          if (cancelled) return;
+          loadedIdRef.current = null;
+          setState({ mode: "notfound" });
         });
-      })
-      .catch(() => {
-        if (!cancelled) setState({ mode: "notfound" });
-      });
+    }
     // The library list skips datasets the caller hid, and the role comes from
     // that list, so opening the dataset shows it again first.
     unhideSharedItem("datasets", id)
