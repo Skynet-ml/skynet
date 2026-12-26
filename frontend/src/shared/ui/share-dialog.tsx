@@ -1,5 +1,6 @@
 "use client";
 
+import { PulseOnChange } from "@/shared/ui/count-badge";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { cn } from "@/shared/lib/utils";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
@@ -511,9 +512,9 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                 <div className="shrink-0 px-4 pb-1 pt-3 sm:px-6">
                   <p className="text-sm font-medium text-foreground">
                     {msg("share.people_with_access")}
-                    <span className="ms-1.5 text-xs font-normal tabular-nums text-muted-foreground">
+                    <PulseOnChange className="ms-1.5 text-xs font-normal tabular-nums text-muted-foreground">
                       {accessCount}
-                    </span>
+                    </PulseOnChange>
                   </p>
                 </div>
 

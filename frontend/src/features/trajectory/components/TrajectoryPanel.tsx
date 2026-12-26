@@ -1,5 +1,6 @@
 "use client";
 
+import { PulseOnChange } from "@/shared/ui/count-badge";
 import { PingDot } from "@/shared/ui/ping-dot";
 import { motion } from "motion/react";
 import { GitBranch } from "@/shared/ui/icons";
@@ -200,7 +201,7 @@ export function TrajectoryPanel({ job, blackbox, source, replay = false }: Traje
               className="flex shrink-0 items-center gap-1.5 rounded-md border border-border/50 bg-background/80 px-3 py-1 text-[0.6875rem] font-semibold uppercase tracking-wider rtl:tracking-normal text-muted-foreground/80 backdrop-blur"
             >
               <PingDot size="sm" />
-              <span className="tabular-nums">{candidates.length}</span>
+              <PulseOnChange className="tabular-nums">{candidates.length}</PulseOnChange>
               <span>{TERMS.candidatePlural}</span>
             </motion.div>
           ) : (

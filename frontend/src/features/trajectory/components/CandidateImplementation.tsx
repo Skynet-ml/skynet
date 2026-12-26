@@ -2,6 +2,7 @@
 
 import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { motion, useReducedMotion } from "motion/react";
+import { IconSwap } from "@/shared/ui/icon-swap";
 import { Brain, CaretLeft, CaretRight, GitDiff, Pause, Play, Terminal, Wrench } from "@/shared/ui/icons";
 import { getReplaySteps, type ReplayStep, type ReplayTreeDiff } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
@@ -613,11 +614,13 @@ export function CandidateImplementation({
             aria-label={msg(playing ? "replay.pause" : "replay.play")}
             className={cn(TRANSPORT_BUTTON, "text-foreground")}
           >
-            {playing ? (
-              <Pause className="size-4" weight="fill" aria-hidden />
-            ) : (
-              <Play className="size-4 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 rtl:group-hover/btn:-translate-x-0.5" weight="fill" aria-hidden />
-            )}
+            <IconSwap id={playing ? "pause" : "play"}>
+              {playing ? (
+                <Pause className="size-4" weight="fill" aria-hidden />
+              ) : (
+                <Play className="size-4 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 rtl:group-hover/btn:-translate-x-0.5" weight="fill" aria-hidden />
+              )}
+            </IconSwap>
           </button>
         </HoverTooltip>
         <HoverTooltip label={msg("replay.back")}>

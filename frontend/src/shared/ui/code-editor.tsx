@@ -1,4 +1,5 @@
 "use client";
+import { IconSwap } from "@/shared/ui/icon-swap";
 import { Button } from "@/shared/ui/primitives/button";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -499,11 +500,13 @@ export function CodeEditor({
             disabled={running || !value.trim()}
             className="group/editor-action"
           >
-            {running ? (
-              <Spinner className="size-3" />
-            ) : (
-              <Play className="size-3 transition-transform duration-150 ease-out group-hover/editor-action:translate-x-0.5 group-focus-visible/editor-action:translate-x-0.5 group-active/editor-action:scale-90 motion-reduce:transform-none motion-reduce:transition-none" />
-            )}
+            <IconSwap id={running ? "busy" : "run"}>
+              {running ? (
+                <Spinner className="size-3" />
+              ) : (
+                <Play className="size-3 transition-transform duration-150 ease-out group-hover/editor-action:translate-x-0.5 group-focus-visible/editor-action:translate-x-0.5 group-active/editor-action:scale-90 motion-reduce:transform-none motion-reduce:transition-none" />
+              )}
+            </IconSwap>
           </Button>
         )}
 
@@ -516,11 +519,13 @@ export function CodeEditor({
           disabled={formatting || !value.trim()}
           className="group/editor-action"
         >
-          {formatting ? (
-            <Spinner className="size-3" />
-          ) : (
-            <Eraser className="size-3 transition-transform duration-150 ease-out group-hover/editor-action:-rotate-12 group-focus-visible/editor-action:-rotate-12 group-active/editor-action:scale-90 motion-reduce:transform-none motion-reduce:transition-none" />
-          )}
+          <IconSwap id={formatting ? "busy" : "format"}>
+            {formatting ? (
+              <Spinner className="size-3" />
+            ) : (
+              <Eraser className="size-3 transition-transform duration-150 ease-out group-hover/editor-action:-rotate-12 group-focus-visible/editor-action:-rotate-12 group-active/editor-action:scale-90 motion-reduce:transform-none motion-reduce:transition-none" />
+            )}
+          </IconSwap>
         </Button>
 
         <Button

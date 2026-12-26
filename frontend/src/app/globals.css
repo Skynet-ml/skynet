@@ -1375,6 +1375,23 @@ html body[data-scroll-locked] {
   --removed-body-scroll-bar-size: 0px;
 }
 
+/* A count confirms a new value with one small pulse. */
+@keyframes count-pulse {
+  50% {
+    scale: 1.15;
+  }
+}
+
+.count-pulse {
+  animation: count-pulse var(--duration-base) var(--ease-snappy);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .count-pulse {
+    animation: none;
+  }
+}
+
 /* A choice card's icon tile lands when the card is chosen: a press, then a soft overshoot. */
 @keyframes choice-tile-pop {
   0% {

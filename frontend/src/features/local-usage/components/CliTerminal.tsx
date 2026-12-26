@@ -7,6 +7,7 @@ import type { CliProvider } from "@/features/billing";
 import { cliLabel } from "@/features/local-runtime";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { DrawnCheck, IconSwap } from "@/shared/ui/icon-swap";
 import { CliLogo } from "@/shared/ui/cli-logo";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { AccountInfo } from "./AccountInfo";
@@ -146,13 +147,15 @@ function Line({
     >
       {tone !== "dim" && (
         <span aria-hidden="true" className="flex h-5 w-3.5 shrink-0 items-center justify-center">
-          {tone === "run" ? (
-            <Spinner size="xs" className="text-primary" />
-          ) : tone === "ok" ? (
-            <Check className="size-3.5" />
-          ) : (
-            <Warning className="size-3.5" />
-          )}
+          <IconSwap id={tone}>
+            {tone === "run" ? (
+              <Spinner size="xs" className="text-primary" />
+            ) : tone === "ok" ? (
+              <DrawnCheck className="size-3.5" />
+            ) : (
+              <Warning className="size-3.5" />
+            )}
+          </IconSwap>
         </span>
       )}
       <span title={title} className={cn("min-w-0 flex-1", actions ? "truncate" : "break-words")}>

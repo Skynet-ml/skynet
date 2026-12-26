@@ -7,6 +7,7 @@ import { motion } from "motion/react";
 import Link from "next/link";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
+import { DrawnCheck, IconSwap } from "@/shared/ui/icon-swap";
 import {
   CopySimple,
   XCircle,
@@ -522,7 +523,7 @@ export function OptimizationDetailView({
   // later with the token now in place.
   const { status: sessionStatus } = useSession();
   const authReady = isShare || sessionStatus === "authenticated";
-  const { copy: copyRunId } = useCopyToClipboard();
+  const { copied: runIdCopied, copy: copyRunId } = useCopyToClipboard();
 
   const [loadedJob, setJob] = useState<OptimizationStatusResponse | null>(null);
   // A rename in the sidebar shows here at once, and goes back here too when it fails.
@@ -993,7 +994,13 @@ export function OptimizationDetailView({
                   if (await copyRunId(job.optimization_id)) notifyCopied();
                 }}
               >
-                <Hash className="size-3.5 shrink-0" aria-hidden="true" />
+                <IconSwap id={runIdCopied ? "copied" : "id"}>
+                  {runIdCopied ? (
+                    <DrawnCheck className="size-3.5" />
+                  ) : (
+                    <Hash className="size-3.5" aria-hidden="true" />
+                  )}
+                </IconSwap>
                 <code className="break-all font-mono text-xs" dir="ltr">
                   {job.optimization_id}
                 </code>

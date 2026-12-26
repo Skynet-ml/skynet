@@ -148,6 +148,56 @@ function AnalyticsTabImpl({
 
       {chartData.truncated && <InlineWarningRow message={msg("dashboard.analytics.truncated")} />}
 
+      {/* The cards stay mounted on a filter change, so their numbers roll. */}
+      {kpis && (
+        <div className="grid auto-rows-fr grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 xl:grid-cols-5">
+          <KpiCard
+            label={labels[0]}
+            accent="default"
+            value={<AnimatedNumber value={kpis.total} />}
+            detail={
+              kpis.runningCount > 0
+                ? formatMsg("dashboard.analytics.kpi_running_detail", {
+                    p1: kpis.runningCount,
+                  })
+                : undefined
+            }
+          />
+          <KpiCard
+            label={labels[1]}
+            accent="default"
+            value={
+              <AnimatedNumber
+                value={Math.round(kpis.successRate)}
+                format={(value) => `${Math.round(value)}%`}
+              />
+            }
+          />
+          <KpiCard
+            label={labels[2]}
+            accent={pointsAccent(kpis.avgImprovement)}
+            value={pointsValue(kpis.avgImprovement)}
+          />
+          <KpiCard
+            label={labels[3]}
+            accent="default"
+            valueDir="ltr"
+            value={
+              kpis.avgRuntimeSeconds == null ? (
+                "—"
+              ) : (
+                <AnimatedNumber value={kpis.avgRuntimeSeconds} format={formatElapsed} />
+              )
+            }
+          />
+          <KpiCard
+            label={labels[4]}
+            accent={kpis.bestImprovement == null ? "default" : "warning"}
+            value={pointsValue(kpis.bestImprovement)}
+          />
+        </div>
+      )}
+
       {/* No entry fade: the skeleton already draws this layout, and the tab
           remounts on every visit, so a mount fade blinks the whole panel.
           Filter changes still cross-fade. */}
@@ -160,48 +210,6 @@ function AnalyticsTabImpl({
           transition={{ duration: 0.3, ease: [0.2, 0.8, 0.2, 1] }}
         >
           <StaggerContainer className="space-y-6" staggerDelay={0.03}>
-            {kpis && (
-              <StaggerItem>
-                <div className="grid auto-rows-fr grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 xl:grid-cols-5">
-                  <KpiCard
-                    label={labels[0]}
-                    accent="default"
-                    value={<AnimatedNumber value={kpis.total} />}
-                    detail={
-                      kpis.runningCount > 0
-                        ? formatMsg("dashboard.analytics.kpi_running_detail", {
-                            p1: kpis.runningCount,
-                          })
-                        : undefined
-                    }
-                  />
-                  <KpiCard
-                    label={labels[1]}
-                    accent="default"
-                    value={<AnimatedNumber value={Math.round(kpis.successRate)} suffix="%" />}
-                  />
-                  <KpiCard
-                    label={labels[2]}
-                    accent={pointsAccent(kpis.avgImprovement)}
-                    value={pointsValue(kpis.avgImprovement)}
-                  />
-                  <KpiCard
-                    label={labels[3]}
-                    accent="default"
-                    valueDir="ltr"
-                    value={
-                      kpis.avgRuntimeSeconds == null ? "—" : formatElapsed(kpis.avgRuntimeSeconds)
-                    }
-                  />
-                  <KpiCard
-                    label={labels[4]}
-                    accent={kpis.bestImprovement == null ? "default" : "warning"}
-                    value={pointsValue(kpis.bestImprovement)}
-                  />
-                </div>
-              </StaggerItem>
-            )}
-
             <StaggerItem>
               <AnalyticsSection
                 title={msg("dashboard.analytics.section_distributions")}

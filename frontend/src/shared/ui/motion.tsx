@@ -3,6 +3,7 @@
 import { motion, useReducedMotion, type HTMLMotionProps } from "motion/react";
 import * as React from "react";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
+import { cn } from "@/shared/lib/utils";
 
 export const FadeIn = React.memo(function FadeIn({
   children,
@@ -159,93 +160,81 @@ export function TiltCard({
   );
 }
 
-export const AnimatedNumber = React.memo(function AnimatedNumber({
+const formatInteger = (value: number) => Math.round(value).toLocaleString(getActiveIntlLocale());
+
+/**
+ * The app-standard rolling number. It shows its first value at once and rolls to each later one
+ * from the figure on screen, so a change during a roll never jumps back. Screen readers get only
+ * the final value.
+ */
+export function AnimatedNumber({
   value,
   duration = 0.6,
-  decimals = 0,
-  prefix = "",
-  suffix = "",
+  format = formatInteger,
   className,
 }: {
   value: number;
   duration?: number;
-  /** Number of decimal places to display */
-  decimals?: number;
-  prefix?: string;
-  suffix?: string;
+  /** Text of a value; it also gets the fractions between two values. */
+  format?: (value: number) => string;
   className?: string;
 }) {
-  const shouldReduceMotion = useReducedMotion();
-  const [displayed, setDisplayed] = React.useState(value);
+  const reduce = useReducedMotion();
+  const [shown, setShown] = React.useState(value);
+  const from = React.useRef(value);
   const ref = React.useRef<HTMLSpanElement>(null);
-  const prevValue = React.useRef(value);
-  const animFrame = React.useRef(0);
   const hasBeenVisible = React.useRef(false);
+  // A test DOM has no animation frames; it shows the final figure.
+  const still = reduce || typeof requestAnimationFrame !== "function";
 
   React.useEffect(() => {
-    if (shouldReduceMotion) {
-      cancelAnimationFrame(animFrame.current);
-      setDisplayed(value);
-      prevValue.current = value;
+    if (still) {
+      from.current = value;
+      setShown(value);
       return;
     }
+    if (from.current === value) return;
     const el = ref.current;
     if (!el) return;
 
-    const runAnimation = () => {
-      cancelAnimationFrame(animFrame.current);
-      const from = prevValue.current;
-      const to = value;
-      if (from === to) {
-        setDisplayed(to);
-        prevValue.current = to;
-        return;
-      }
+    let frame = 0;
+    const roll = () => {
+      const origin = from.current;
       const start = performance.now();
-      const durationMs = duration * 1000;
-      const animate = (now: number) => {
-        const progress = Math.min((now - start) / durationMs, 1);
-        const eased = 1 - Math.pow(1 - progress, 3);
-        const current = from + (to - from) * eased;
-        setDisplayed(decimals > 0 ? parseFloat(current.toFixed(decimals)) : Math.round(current));
-        if (progress < 1) {
-          animFrame.current = requestAnimationFrame(animate);
-        } else {
-          prevValue.current = to;
-        }
-      };
-      animFrame.current = requestAnimationFrame(animate);
+      frame = requestAnimationFrame(function step(now) {
+        // The first frame can carry a time from before `start`.
+        const t = Math.min(Math.max((now - start) / (duration * 1000), 0), 1);
+        const current = t === 1 ? value : origin + (value - origin) * (1 - (1 - t) ** 3);
+        from.current = current;
+        setShown(current);
+        if (t < 1) frame = requestAnimationFrame(step);
+      });
     };
 
-    if (hasBeenVisible.current) {
-      runAnimation();
-      return () => cancelAnimationFrame(animFrame.current);
+    if (hasBeenVisible.current || typeof IntersectionObserver !== "function") {
+      roll();
+      return () => cancelAnimationFrame(frame);
     }
-
     const observer = new IntersectionObserver(
       ([entry]) => {
-        if (entry?.isIntersecting) {
-          hasBeenVisible.current = true;
-          runAnimation();
-          observer.disconnect();
-        }
+        if (!entry?.isIntersecting) return;
+        hasBeenVisible.current = true;
+        observer.disconnect();
+        roll();
       },
       { threshold: 0.3 },
     );
     observer.observe(el);
     return () => {
       observer.disconnect();
-      cancelAnimationFrame(animFrame.current);
+      cancelAnimationFrame(frame);
     };
-  }, [value, duration, decimals, shouldReduceMotion]);
+  }, [value, duration, still]);
 
-  const formatted =
-    decimals > 0 ? displayed.toFixed(decimals) : displayed.toLocaleString(getActiveIntlLocale());
   return (
-    <span ref={ref} className={className}>
-      {prefix}
-      {formatted}
-      {suffix}
+    <span ref={ref} className={cn("relative tabular-nums", className)}>
+      <span aria-hidden="true">{format(still ? value : shown)}</span>
+      <span className="sr-only select-none">{format(value)}</span>
     </span>
   );
-});
+}

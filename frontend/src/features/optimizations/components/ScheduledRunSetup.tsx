@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { ArrowLeft, ArrowRight, Check } from "@/shared/ui/icons";
+import { DrawnCheck, IconSwap } from "@/shared/ui/icon-swap";
+import { ArrowLeft, ArrowRight } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { Switch } from "@/shared/ui/primitives/switch";
@@ -123,7 +124,9 @@ export function ScheduledRunSetup({
                     !current && !done && "bg-muted text-muted-foreground",
                   )}
                 >
-                  {done ? <Check className="size-3.5" aria-hidden /> : i + 1}
+                  <IconSwap id={done ? "done" : "number"}>
+                    {done ? <DrawnCheck className="size-3.5" /> : i + 1}
+                  </IconSwap>
                 </span>
                 {msg(STEP_TITLES[s])}
               </button>

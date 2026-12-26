@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { cn } from "@/shared/lib/utils";
+import { IconSwap } from "@/shared/ui/icon-swap";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 const CANVAS_FOCUS_RING =
@@ -40,6 +41,9 @@ export function CanvasControlButton({
   pressed?: boolean;
   disabled?: boolean;
 }) {
+  // An icon has no name in a production build, so its changes are counted.
+  const [seen, setSeen] = React.useState({ Icon, changes: 0 });
+  if (seen.Icon !== Icon) setSeen({ Icon, changes: seen.changes + 1 });
   return (
     <TooltipButton tooltip={label}>
       <button
@@ -56,7 +60,9 @@ export function CanvasControlButton({
             : "text-muted-foreground hover:bg-accent hover:text-foreground",
         )}
       >
-        <Icon className="size-4" />
+        <IconSwap id={String(seen.changes)}>
+          <Icon className="size-4" />
+        </IconSwap>
       </button>
     </TooltipButton>
   );

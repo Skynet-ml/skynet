@@ -9,8 +9,7 @@
  * CLI shows all of them at once.
  */
 
-import { useEffect, useRef, useState, type PointerEvent } from "react";
-import { useReducedMotion } from "motion/react";
+import { useRef, useState, type PointerEvent } from "react";
 // The bare package, not shared/ui/skeleton: the root layout already loads the bone styles and
 // theme, and the stylesheet import would break the node tests that load this file.
 import Skeleton from "react-loading-skeleton";
@@ -21,6 +20,7 @@ import { cn } from "@/shared/lib/utils";
 import { modelLogoSlug } from "@/shared/lib/model-provider";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { ChartBar, ChartLineUp, type Icon } from "@/shared/ui/icons";
+import { AnimatedNumber } from "@/shared/ui/motion";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { Segmented } from "@/shared/ui/segmented";
 import {
@@ -48,38 +48,6 @@ import {
 import { tokenTypes, type ProviderUsage, type TokenReport } from "../lib/token-usage";
 
 type Metric = "cost" | "tokens";
-
-/** Exponential ease-out: fast at first, then a long, soft settle. */
-const easeOut = (t: number) => (t >= 1 ? 1 : 1 - 2 ** (-10 * t));
-
-/**
- * A figure that rolls from its old value to a new one when the period changes. An interrupted
- * roll starts again from the figure on screen, so a fast switch never jumps.
- */
-function Rolling({ value, format }: { value: number; format: (value: number) => string }) {
-  const reduce = useReducedMotion();
-  const [shown, setShown] = useState(value);
-  const from = useRef(value);
-  useEffect(() => {
-    // A test DOM has no animation frames; it shows the final figure.
-    if (reduce || from.current === value || typeof requestAnimationFrame !== "function") {
-      from.current = value;
-      return;
-    }
-    const start = performance.now();
-    const origin = from.current;
-    let frame = requestAnimationFrame(function step(now) {
-      // Stop on time, not on equality: the eased sum can miss the value by a rounding error.
-      const t = (now - start) / 700;
-      const current = t >= 1 ? value : origin + (value - origin) * easeOut(t);
-      from.current = current;
-      setShown(current);
-      if (t < 1) frame = requestAnimationFrame(step);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [value, reduce]);
-  return <>{format(reduce || typeof requestAnimationFrame !== "function" ? value : shown)}</>;
-}
 
 /** A metric value as text. */
 function formatValue(value: number, metric: Metric, locale: string): string {
@@ -393,7 +361,7 @@ function ShareBar({
             />
             <span className="text-muted-foreground">{msg(segment.key)}</span>
             <span className="tabular-nums">
-              <Rolling
+              <AnimatedNumber
                 value={segment.value}
                 format={(value) => formatValue(value, metric, locale)}
               />
@@ -468,7 +436,7 @@ function ModelTable({
                 {row.unpriced ? (
                   <span className="text-muted-foreground">{msg("localUsage.unpriced")}</span>
                 ) : (
-                  <Rolling value={row.cost} format={(value) => formatUsd(value, locale)} />
+                  <AnimatedNumber value={row.cost} format={(value) => formatUsd(value, locale)} />
                 )}
               </td>
               <td className="hidden py-2 ps-4 align-middle @sm:table-cell">
@@ -481,13 +449,19 @@ function ModelTable({
                       />
                     </span>
                     <span className="text-xs text-muted-foreground tabular-nums">
-                      <Rolling value={share} format={(value) => formatPercent(value, locale)} />
+                      <AnimatedNumber
+                        value={share}
+                        format={(value) => formatPercent(value, locale)}
+                      />
                     </span>
                   </span>
                 )}
               </td>
               <td className="py-2 text-end align-middle tabular-nums">
-                <Rolling value={row.tokens} format={(value) => formatTokens(value, locale)} />
+                <AnimatedNumber
+                  value={row.tokens}
+                  format={(value) => formatTokens(value, locale)}
+                />
               </td>
             </tr>
           );
@@ -682,7 +656,7 @@ export function TokenUsageBlocks({
                 {msg(key)}
               </dt>
               <dd className="text-sm font-medium tabular-nums text-foreground">
-                <Rolling value={value} format={format} />
+                <AnimatedNumber value={value} format={format} />
               </dd>
             </div>
           ))}
@@ -769,7 +743,7 @@ export function TokenUsageBlocks({
               {/* A dl group holds only dt and dd, so the meter sits inside the dd. */}
               <dd className="flex flex-col gap-3">
                 <span className="text-xl font-semibold tracking-tight tabular-nums">
-                  <Rolling value={value} format={format} />
+                  <AnimatedNumber value={value} format={format} />
                 </span>
                 <span className="flex items-center gap-2">
                   <span

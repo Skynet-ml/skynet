@@ -1,5 +1,6 @@
 "use client";
 import * as React from "react";
+import { IconSwap } from "@/shared/ui/icon-swap";
 import { ArrowsIn, ArrowsOut } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { msg } from "@/shared/lib/messages";
@@ -34,11 +35,13 @@ export function ExpandToggleButton({
       onClick={onToggle}
       className={className}
     >
-      {expanded ? (
-        <ArrowsIn className="size-[1.05rem] text-primary dark:text-white" aria-hidden="true" />
-      ) : (
-        <ArrowsOut className="size-[1.05rem] text-primary dark:text-white" aria-hidden="true" />
-      )}
+      <IconSwap id={expanded ? "collapse" : "expand"}>
+        {expanded ? (
+          <ArrowsIn className="size-[1.05rem] text-primary dark:text-white" aria-hidden="true" />
+        ) : (
+          <ArrowsOut className="size-[1.05rem] text-primary dark:text-white" aria-hidden="true" />
+        )}
+      </IconSwap>
     </Button>
   );
 }

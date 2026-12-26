@@ -122,14 +122,7 @@ function activateOnKey(e: KeyboardEvent, action: () => void) {
 
 export function pointsValue(value: number | null): ReactNode {
   if (value == null) return "—";
-  return (
-    <AnimatedNumber
-      value={parseFloat(value.toFixed(1))}
-      decimals={1}
-      prefix={value > 0 ? "+" : ""}
-      suffix="%"
-    />
-  );
+  return <AnimatedNumber value={parseFloat(value.toFixed(1))} format={pointsText} />;
 }
 
 function pointsText(value: number | null | undefined): string {

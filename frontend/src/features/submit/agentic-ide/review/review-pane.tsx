@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { DetachedFiles, FileTabsContext, type FileTabs } from "@/shared/lib/file-tabs";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { IconSwap } from "@/shared/ui/icon-swap";
 import type { FileTarget } from "@/shared/ui/agent/file-actions";
 import {
   ArrowsOutLineVertical,
@@ -869,7 +870,9 @@ export function ReviewPane({
             }
             onClick={onFull}
           >
-            {full ? <ArrowsIn className="size-4" /> : <ArrowsOut className="size-4" />}
+            <IconSwap id={full ? "exit" : "enter"}>
+              {full ? <ArrowsIn className="size-4" /> : <ArrowsOut className="size-4" />}
+            </IconSwap>
           </ToolButton>
         )}
       </div>

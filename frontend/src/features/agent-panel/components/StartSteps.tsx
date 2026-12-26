@@ -2,6 +2,7 @@
 
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { IconSwap } from "@/shared/ui/icon-swap";
 import type { StartStep, StartStepState } from "@/shared/ui/agent";
 import { CheckCircle, MinusCircle, XCircle } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
@@ -34,7 +35,7 @@ function stepText(step: StartStep): string {
   }
 }
 
-function StepMark({ state }: { state: StartStepState | "stopped" }) {
+function stepGlyph(state: StartStepState | "stopped") {
   if (state === "active") return <Spinner className="size-3.5 text-foreground" />;
   if (state === "done")
     return (
@@ -50,6 +51,10 @@ function StepMark({ state }: { state: StartStepState | "stopped" }) {
       className="size-3.5 rounded-full border-[1.5px] border-muted-foreground/60"
     />
   );
+}
+
+function StepMark({ state }: { state: StartStepState | "stopped" }) {
+  return <IconSwap id={state}>{stepGlyph(state)}</IconSwap>;
 }
 
 /**

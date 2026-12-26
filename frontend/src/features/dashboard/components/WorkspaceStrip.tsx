@@ -1,5 +1,6 @@
 "use client";
 
+import { AnimatedNumber } from "@/shared/ui/motion";
 import { StorageUsageBar } from "@/shared/ui/progress-bar";
 import { Fragment, type ReactElement, type ReactNode } from "react";
 import Link from "next/link";
@@ -260,7 +261,14 @@ export function WorkspaceStrip() {
               dir="auto"
               className="text-xl font-bold leading-none tracking-tight text-foreground tabular-nums"
             >
-              {shown.hosted && !shown.available ? "—" : formatCentsUsd(shown.totalCents, locale)}
+              {shown.hosted && !shown.available ? (
+                "—"
+              ) : (
+                <AnimatedNumber
+                  value={shown.totalCents}
+                  format={(value) => formatCentsUsd(value, locale)}
+                />
+              )}
             </span>
           </div>
         )}

@@ -5,6 +5,7 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { IconSwap } from "@/shared/ui/icon-swap";
 import { ownClipboard, type FileTarget } from "@/shared/ui/agent/file-actions";
 import { FileLinkContext, type FileLinks } from "@/shared/ui/agent/markdown-media";
 import { CopyGlyph, useCopyToClipboard } from "@/shared/ui/copy-button";
@@ -172,7 +173,9 @@ function FileCard({
               pressed={rich}
               onClick={() => setRich((r) => !r)}
             >
-              {rich ? <Eye className="size-4" /> : <Code className="size-4" />}
+              <IconSwap id={rich ? "eye" : "code"}>
+                {rich ? <Eye className="size-4" /> : <Code className="size-4" />}
+              </IconSwap>
             </ToolButton>
           )}
           {readable && !(markdown && rich) && (
