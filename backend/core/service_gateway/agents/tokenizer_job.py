@@ -29,6 +29,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -523,8 +524,11 @@ def warn(engine: Engine, now: datetime) -> None:
         distrusted = _distrusted(session)
         reasons = {row.model: row.reason for row in session.scalars(select(StoredTokenizerModel))}
         groups: dict[tuple[str, str], list[TokenCountCheckModel]] = {}
+        by_vendor: Counter[str] = Counter()
         for row in session.scalars(select(TokenCountCheckModel).order_by(TokenCountCheckModel.model)):
             groups.setdefault((row.model, row.tokenizer), []).append(row)
+            if now - _aware(row.last_used_at) <= timedelta(days=7):
+                by_vendor[row.model] += row.turns if row.method == "vendor" else -row.turns
         lines: list[str] = []
         for (model, tokenizer), rows in groups.items():
             wrong = [
@@ -539,8 +543,14 @@ def warn(engine: Engine, now: datetime) -> None:
                 )
             ]
             # The turns from before the model got its own tokenizer need nobody.
-            # A hidden model is no longer in use.
-            if not wrong or model in hidden_models() or counter_name(model, source_for(model)) != tokenizer:
+            # A hidden model is no longer in use. A model that its vendor counts
+            # most of the time has exact counts: a busy vendor explains the rest.
+            if (
+                not wrong
+                or by_vendor[model] > 0
+                or model in hidden_models()
+                or counter_name(model, source_for(model)) != tokenizer
+            ):
                 continue
             if any(row.warned_at and now - _aware(row.warned_at) < _WARN_AGAIN for row in rows):
                 continue
