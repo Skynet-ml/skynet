@@ -736,6 +736,10 @@ h3 {
 body:has([data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] {
   bottom: max(5.5rem, env(safe-area-inset-bottom));
 }
+/* From md up the selection bar sits 1.5rem from the bottom; it can wrap. */
+body:has([data-toast-clearance="selection"]) .Toastify__toast-container[class*="--bottom-"] {
+  bottom: max(5.5rem, calc(1.5rem + var(--selection-bar-height, 58px)));
+}
 /* A phone: the library makes the container the full screen width, on the screen
    edge and with no gap between toasts. Keep the desktop inset and gap. */
 @media only screen and (max-width: 480px) {
@@ -751,7 +755,7 @@ body:has([data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] 
     pointer-events: auto;
   }
 }
-/* The phone tab bar is 56px plus the safe area; a selection bar (58px) sits
+/* The phone tab bar is 56px plus the safe area; a selection bar sits
    12px above it. The margin of the last toast is the gap to the bar. */
 @media (max-width: 767px) {
   body:has(nav[data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] {
@@ -759,7 +763,9 @@ body:has([data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] 
   }
   body:has(nav[data-toast-clearance]):has([data-toast-clearance="selection"])
     .Toastify__toast-container[class*="--bottom-"] {
-    bottom: calc(56px + 12px + 58px + env(safe-area-inset-bottom));
+    bottom: calc(
+      56px + 12px + var(--selection-bar-height, 58px) + env(safe-area-inset-bottom)
+    );
   }
 }
 .Toastify__toast {

@@ -30,9 +30,10 @@ export function Pagination({ page, size, total, onPageChange }: PaginationProps)
 
   return (
     <div className="flex flex-wrap items-center justify-center gap-4 pt-2">
+      {/* Below lg the buttons shrink before the pager breaks into two lines. */}
       <nav
         aria-label={msg("explore.page.indicator")}
-        className="flex flex-wrap items-center justify-center gap-1"
+        className="flex min-w-0 max-w-full items-center justify-center gap-1 lg:flex-wrap"
       >
         <PageNavButton disabled={page <= 1} onClick={() => onPageChange(page - 1)} aria="prev">
           <PrevIcon className="size-4" aria-hidden="true" />
@@ -103,7 +104,7 @@ function PageNumber({
       onClick={onClick}
       aria-label={formatMsg("explore.page.jump", { page: value })}
       aria-current={active ? "page" : undefined}
-      className={`inline-flex size-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-lg px-2 text-[12.5px] tabular-nums transition-[background-color,color] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 lg:size-auto lg:h-8 lg:min-w-8 ${
+      className={`inline-flex size-[44px] max-lg:min-w-8! cursor-pointer items-center justify-center rounded-lg px-2 max-lg:px-0 text-[12.5px] tabular-nums transition-[background-color,color,scale] motion-safe:active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 lg:size-auto lg:h-8 lg:min-w-8 ${
         active
           ? "bg-foreground text-background"
           : "text-foreground/65 hover:bg-accent hover:text-foreground"
@@ -131,7 +132,7 @@ function PageNavButton({
       onClick={onClick}
       disabled={disabled}
       aria-label={msg(aria === "prev" ? "explore.page.prev" : "explore.page.next")}
-      className="inline-flex h-[44px] items-center gap-1 rounded-lg px-2.5 text-[12.5px] text-foreground/65 transition-[background-color,color,opacity] hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-foreground/65 enabled:cursor-pointer lg:h-8"
+      className="inline-flex h-[44px] items-center gap-1 rounded-lg px-2.5 text-[12.5px] text-foreground/65 transition-[background-color,color,opacity,scale] max-lg:w-[44px] max-lg:min-w-8! max-lg:justify-center max-lg:px-0 motion-safe:enabled:active:scale-95 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-foreground/65 enabled:cursor-pointer lg:h-8"
     >
       {children}
     </button>

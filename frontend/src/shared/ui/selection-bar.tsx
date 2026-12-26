@@ -47,8 +47,24 @@ export function SelectionAction({
  * beside the sidebar from md up, and above the tab bar on a phone.
  */
 export function SelectionBarFrame({ children }: { children: React.ReactNode }) {
+  const frame = React.useRef<HTMLDivElement>(null);
+  // The bar wraps on a narrow screen. globals.css puts toasts above this height.
+  React.useEffect(() => {
+    const element = frame.current;
+    if (!element) return;
+    const root = document.documentElement;
+    const observer = new ResizeObserver(() =>
+      root.style.setProperty("--selection-bar-height", `${element.offsetHeight}px`),
+    );
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty("--selection-bar-height");
+    };
+  }, []);
   return (
     <motion.div
+      ref={frame}
       initial={{ y: 24, opacity: 0, scale: 0.96 }}
       animate={{ y: 0, opacity: 1, scale: 1 }}
       exit={{ y: 24, opacity: 0, scale: 0.96 }}
