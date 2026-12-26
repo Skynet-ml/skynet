@@ -21,10 +21,13 @@ HEBREW_CHARS = {chr(c) for c in range(0x0590, 0x05FF + 1)}
 # user-facing copy rendered via the i18n catalog, so it is exempt from the
 # centralization guard. ``conduct.py`` is likewise prompt content: its Hebrew
 # example shows the model a gender-neutral way to address the user.
+# ``tokenizer_check.py`` holds a Hebrew sample that checks how a tokenizer counts
+# Hebrew text; no user sees it.
 _EXEMPT_MODULES = {
     Path("i18n.py"),
     Path("service_gateway/agents/generalist.py"),
     Path("service_gateway/agents/conduct.py"),
+    Path("service_gateway/agents/tokenizer_check.py"),
 }
 
 

@@ -540,24 +540,24 @@ def test_one_alert_names_the_used_models_with_no_exact_count(
     assert "gguf" not in alerts[0]
 
 
-def test_no_alert_for_a_model_that_its_vendor_counts(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A few estimates beside many vendor counts need nobody; mostly estimates do."""
+def test_the_alert_tells_how_many_turns_the_vendor_counted(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A few estimates beside many vendor counts look different from a model with no count at all."""
     alerts: list[str] = []
     monkeypatch.setattr(tokenizer_job, "send_alert", lambda _title, body, level: alerts.append(body))
     now = datetime.now(UTC)
+    model = "anthropic/claude-new"
+    counter = token_count.counter_name(model, None)
     with Session(engine) as session, session.begin():
-        for model, vendor_turns in (("anthropic/claude-good", 100), ("anthropic/claude-bad", 1)):
-            counter = token_count.counter_name(model, None)
-            for method, turns in (("vendor", vendor_turns), ("estimate", 5)):
-                session.add(
-                    TokenCountCheckModel(
-                        model=model, method=method, tokenizer=counter, turns=turns, checks=0, bad=0, last_used_at=now
-                    )
+        for method, turns in (("vendor", 995), ("estimate", 5)):
+            session.add(
+                TokenCountCheckModel(
+                    model=model, method=method, tokenizer=counter, turns=turns, checks=0, bad=0, last_used_at=now
                 )
+            )
     tokenizer_job.warn(engine, now)
     assert len(alerts) == 1
-    assert "claude-bad: estimate" in alerts[0]
-    assert "claude-good" not in alerts[0]
+    assert "estimate with claude, 5 turns" in alerts[0]
+    assert "995 turns counted by the vendor" in alerts[0]
 
 
 @pytest.mark.skipif(
