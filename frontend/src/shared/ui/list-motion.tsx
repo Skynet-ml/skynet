@@ -235,8 +235,8 @@ export function useRowMotion(
     let motion: Animation | undefined;
     let live = true;
     // The dialog that asked about the delete can close after the row, and then it leaves the
-    // focus on nothing. Wait for it, at most 500ms, with the row out of sight.
-    const finish = (waits = 10) => {
+    // focus on nothing. Wait for it, at most 2s, with the row out of sight.
+    const finish = (waits = 40) => {
       if (!live) return;
       row.style.display = "none";
       const asks = [...document.querySelectorAll("[role=dialog], [role=alertdialog]")].some(
