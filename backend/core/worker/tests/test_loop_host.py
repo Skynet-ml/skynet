@@ -2961,6 +2961,37 @@ def test_a_recovery_refunds_only_the_step_that_was_not_stored(tmp_path: Path, mo
     assert (budget.billed_cents, budget.reserved_cents) == (3, 0)
 
 
+def test_a_kept_step_whose_own_settle_failed_stays_billed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A database error stops the settle of a stored step; the lease close bills it, and the recovery keeps that.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Pytest's patch helper.
+    """
+    store = make_sqlite_store(tmp_path)
+    run, step_log = _claimed_run(store, tmp_path)
+    agent = run.spawn("agent")
+    work = functools.partial(StepResult, body={}, cost_cents=Decimal(1))
+    agent.step("model", 2, work)
+
+    def failed_settle(*_args: Any, **_kwargs: Any) -> None:
+        """Fail like a lost database connection."""
+        raise ConnectionError("the database is away")
+
+    with monkeypatch.context() as outage:
+        outage.setattr(BudgetService, "settle", failed_settle)
+        with pytest.raises(ConnectionError):
+            agent.step("model", 2, work)
+    run.close()
+    step_log.close()
+    _kill(store)
+
+    assert store.recover_orphaned_jobs() == 1
+
+    budget = _budget(store)
+    assert (budget.billed_cents, budget.reserved_cents) == (2, 0)
+
+
 def _lease_id(store: StepJobStore) -> str:
     """Return the id of the run's only lease slice.
 

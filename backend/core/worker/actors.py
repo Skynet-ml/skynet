@@ -23,7 +23,7 @@ from __future__ import annotations
 import threading
 import uuid
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from typing import Any
 
@@ -165,6 +165,8 @@ class _Lease:
     # Set before the first final settle. The settle can commit and lose its reply, so the lease takes no more
     # spend: a retry replays the same final settle with the same spend.
     closing: bool = False
+    # Step settles that the ledger did not confirm: the step id, the spend at that step and the evidence.
+    unsettled: list[tuple[str, Decimal, dict[str, Any]]] = field(default_factory=list)
 
 
 class User:
@@ -741,12 +743,9 @@ class Agent:
             # The settle does not wait for ``durable``. Evidence is unique per (lease operation, step id): a
             # replay on this lease with the same spend is a no-op, and with another spend it is a conflict.
             # A replay on another lease is a new key, so the ledger does not stop it.
-            self._settle(
-                lease,
-                evidence_key=step_id,
-                evidence={"step_id": step_id, "cost_cents": cost_text(cost)},
-                final=False,
-            )
+            evidence = {"step_id": step_id, "cost_cents": cost_text(cost)}
+            lease.unsettled.append((step_id, lease.spent_cents, evidence))
+            self._settle_steps(lease)
             return step_id
 
     def commit_unpaid(
@@ -812,12 +811,36 @@ class Agent:
         if self.run._is_blocked() or not self.run._budget_admits_work():
             raise LeaseExhaustedError(f"the budget of run {self.run.run_id} is blocked, closed or fenced")
 
-    def _settle(self, lease: _Lease, *, evidence_key: str, evidence: dict[str, Any], final: bool) -> None:
+    def _settle_steps(self, lease: _Lease) -> None:
+        """Send each unconfirmed step settle in step order, and keep the ones that the ledger did not answer.
+
+        A recovery keeps the charge of a stored step by its step id. So a settle that failed is sent again under
+        its own key, or the charge of its step goes back to the user (SKY-1427). An equal repeat bills nothing.
+
+        Args:
+            lease: The lease whose steps to settle.
+
+        Raises:
+            BudgetError: The ledger refused a settle. A refusal is an answer, so that settle is not sent again.
+        """
+        while lease.unsettled:
+            step_id, spent_cents, evidence = lease.unsettled[0]
+            try:
+                self._settle(lease, evidence_key=step_id, spent_cents=spent_cents, evidence=evidence, final=False)
+            except BudgetError:
+                lease.unsettled.pop(0)
+                raise
+            lease.unsettled.pop(0)
+
+    def _settle(
+        self, lease: _Lease, *, evidence_key: str, spent_cents: Decimal, evidence: dict[str, Any], final: bool
+    ) -> None:
         """Settle the lease's cumulative spend, and stop the run's paid work when the budget stops admitting work.
 
         Args:
             lease: The lease to settle.
             evidence_key: The evidence identity on the lease.
+            spent_cents: The lease's cumulative spend.
             evidence: The usage evidence.
             final: Whether the lease is done, so its unspent coverage goes back to the budget.
 
@@ -830,7 +853,7 @@ class Agent:
                 lease.operation_id,
                 self.run.workspace.user.username,
                 evidence_key=evidence_key,
-                actual_cents=lease.spent_cents,
+                actual_cents=spent_cents,
                 evidence=evidence,
                 final=final,
             )
@@ -896,5 +919,12 @@ class Agent:
         if lease is None:
             return
         lease.closing = True
-        self._settle(lease, evidence_key=LEASE_CLOSE_KEY, evidence={"closed": True}, final=True)
+        self._settle_steps(lease)
+        self._settle(
+            lease,
+            evidence_key=LEASE_CLOSE_KEY,
+            spent_cents=lease.spent_cents,
+            evidence={"closed": True},
+            final=True,
+        )
         self._lease = None
