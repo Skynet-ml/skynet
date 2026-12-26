@@ -143,11 +143,36 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  sandbox-image-amd64:
+    # The Windows app loads this image into Docker (SKY-1477).
+    name: desktop · amd64 sandbox image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the image tar
+        run: node desktop/scripts/build-sandbox-image.mjs "$RUNNER_TEMP/sandbox-image" --arch amd64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sandbox-image-amd64
+          path: |
+            ${{ runner.temp }}/sandbox-image/image.tar
+            ${{ runner.temp }}/sandbox-image/image.json
+          if-no-files-found: error
+          retention-days: 3
+
   windows:
-    # The Windows signal for the desktop app and the backend (SKY-1462). It does not build the installer.
-    name: desktop · windows tests
+    # The Windows signal for the desktop app and the backend (SKY-1462), and the installer (SKY-1477).
+    name: desktop · windows tests + installer
+    needs: sandbox-image-amd64
+    # The tests do not use the image, so they also run when its build fails.
+    if: ${{ !cancelled() }}
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -198,6 +223,81 @@ jobs:
           fi
           mapfile -t files <<<"$found"
           uv run --no-sync pytest -m windows "${files[@]}"
+      - uses: actions/download-artifact@v4
+        with:
+          name: sandbox-image-amd64
+          path: ${{ runner.temp }}/sandbox-image
+      - name: Build the installer
+        working-directory: desktop
+        env:
+          SKYNET_SANDBOX_IMAGE_DIR: ${{ runner.temp }}/sandbox-image
+        run: npm run build:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: skynet-desktop-windows
+          path: desktop/dist/Skynet-Setup-x64.exe
+          if-no-files-found: error
+          retention-days: 14
+      - name: Install without a window
+        run: |
+          $setup = Get-Item desktop/dist/Skynet-Setup-x64.exe
+          "Installer: $($setup.Length) bytes" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+          $run = Start-Process $setup.FullName -ArgumentList "/S" -Wait -PassThru
+          if ($run.ExitCode -ne 0) { throw "the installer ended with $($run.ExitCode)" }
+          # An entry in HKCU, and a folder in LOCALAPPDATA, show an install for the current user only.
+          $entry = Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\* |
+            Where-Object DisplayName -like "Skynet *"
+          if (-not $entry) { throw "no uninstall entry for the current user" }
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Depth 1 -Filter Skynet.exe
+          if (-not $exe) { throw "Skynet.exe is not in LOCALAPPDATA\Programs" }
+          "APP_DIR=$($exe.DirectoryName)" >> $env:GITHUB_ENV
+      - name: Check that the installed files have no Mac or Linux binary
+        shell: bash
+        run: |
+          node --input-type=module -e '
+            import { foreignBinaries } from "./desktop/scripts/prune-prebuilds.mjs";
+            const found = foreignBinaries(process.env.APP_DIR, "win32");
+            if (found.length) throw new Error(found.join(", "));
+          '
+      - name: Start the app with its own Postgres and no Docker
+        run: |
+          Stop-Service docker -ErrorAction SilentlyContinue
+          # The runner has git, Postgres, Python and Docker on PATH. A user's computer does not.
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          $env:SKYNET_DESKTOP_NO_UPDATE = "1"
+          $app = Start-Process "$env:APP_DIR\Skynet.exe" -PassThru
+          $log = "$env:APPDATA\Skynet\logs\desktop.log"
+          $healthy = $false
+          # The first start downloads Python and the packages.
+          $end = (Get-Date).AddMinutes(20)
+          while (-not $healthy -and (Get-Date) -lt $end -and -not $app.HasExited) {
+            Start-Sleep 5
+            $ports = Select-String -Path $log -Pattern "ports api=(\d+)" -ErrorAction SilentlyContinue | Select-Object -Last 1
+            if (-not $ports) { continue }
+            $url = "http://127.0.0.1:$($ports.Matches[0].Groups[1].Value)/health"
+            try { $healthy = (Invoke-WebRequest $url -TimeoutSec 5).StatusCode -eq 200 } catch { }
+          }
+          if (-not $healthy) { throw "the API did not become healthy" }
+          $postgres = Get-Process postgres -ErrorAction SilentlyContinue | Where-Object Path -like "$env:APP_DIR\*"
+          if (-not $postgres) { throw "the included Postgres does not run" }
+          # Close the window, as a user does, so the app stops Postgres before the uninstall.
+          $app.Refresh()
+          $null = $app.CloseMainWindow()
+          if (-not $app.WaitForExit(60000)) { throw "the app did not close in 60 seconds" }
+          if (Get-Process postgres -ErrorAction SilentlyContinue | Where-Object Path -like "$env:APP_DIR\*") {
+            throw "Postgres still runs after the app closed"
+          }
+      - name: Uninstall, and keep the user data
+        run: |
+          # The uninstaller continues in a copy of itself, so wait for the folder and not for the process.
+          Start-Process "$env:APP_DIR\Uninstall Skynet.exe" -ArgumentList "/currentuser", "/S" -Wait
+          $end = (Get-Date).AddMinutes(3)
+          while ((Test-Path "$env:APP_DIR\Skynet.exe") -and (Get-Date) -lt $end) { Start-Sleep 2 }
+          if (Test-Path "$env:APP_DIR\Skynet.exe") { throw "the uninstaller left the program files" }
+          if (-not (Test-Path "$env:APPDATA\Skynet\logs\desktop.log")) { throw "the uninstaller deleted the user data" }
+      - name: Show the app logs
+        if: failure()
+        run: Get-ChildItem "$env:APPDATA\Skynet\logs" -Filter *.log -ErrorAction SilentlyContinue | ForEach-Object { "== $($_.Name)"; Get-Content $_ -Tail 200 }
 
   release:
     name: desktop · publish release

@@ -1,17 +1,21 @@
-// Delete the native prebuilds that the arm64 Mac app cannot load (SKY-1343).
+// Delete the native prebuilds that the app cannot load: the arm64 Mac app (SKY-1343) or the x64 Windows app (SKY-1477).
 // A separate module, so the tests can import it without running a bundle step.
 import fs from "node:fs";
 import path from "node:path";
 
+/** @typedef {"darwin" | "win32"} Target The app: "darwin" is the arm64 Mac app, "win32" is the x64 Windows app. */
+
 /**
- * Keep a prebuild folder only if it is a Mac build that holds arm64, such as
- * `darwin-arm64` or the universal `darwin-x64+arm64`. electron-builder signs
- * each Mach-O file in the app, and a Linux or Windows binary in Resources can
- * fail signing or notarization.
+ * On the Mac, keep a prebuild folder only if it is a Mac build that holds arm64,
+ * such as `darwin-arm64` or the universal `darwin-x64+arm64`. electron-builder
+ * signs each Mach-O file in the app, and a Linux or Windows binary in Resources
+ * can fail signing or notarization. On Windows, keep only `win32-x64`.
  * @param {string} name Name of a folder inside a `prebuilds` folder.
+ * @param {Target} target The app that gets the files.
  * @returns {boolean} True when the app can load this build.
  */
-function runsOnTheApp(name) {
+function runsOnTheApp(name, target) {
+  if (target === "win32") return name === "win32-x64";
   return name.startsWith("darwin-") && name.includes("arm64");
 }
 
@@ -31,11 +35,12 @@ function packageOf(prebuilds, root) {
 /**
  * Delete every prebuild that the app cannot load, under each `prebuilds` folder in `root`.
  * A package can keep one `prebuilds` folder for each OS (pi-tui has
- * native/linux/prebuilds), so the check for an arm64 Mac build is per package.
+ * native/linux/prebuilds), so the check for a build that the app can load is per package.
  * @param {string} root Folder to search for `prebuilds` folders.
- * @throws {Error} When a package keeps no arm64 Mac build, because the app would then fail at run time.
+ * @param {Target} [target] The app that gets the files.
+ * @throws {Error} When a package keeps no build, because the app would then fail at run time.
  */
-export function pruneForeignPrebuilds(root) {
+export function pruneForeignPrebuilds(root, target = "darwin") {
   /** @type {Map<string, string[]>} Package folder to the prebuilds that it keeps. */
   const kept = new Map();
   const walk = (dir) => {
@@ -48,19 +53,43 @@ export function pruneForeignPrebuilds(root) {
       }
       const pkg = packageOf(child, root);
       if (!kept.has(pkg)) kept.set(pkg, []);
-      for (const target of fs.readdirSync(child)) {
-        if (runsOnTheApp(target)) kept.get(pkg).push(target);
-        else fs.rmSync(path.join(child, target), { recursive: true, force: true });
+      for (const build of fs.readdirSync(child)) {
+        if (runsOnTheApp(build, target)) kept.get(pkg).push(build);
+        else fs.rmSync(path.join(child, build), { recursive: true, force: true });
       }
     }
   };
   walk(root);
-  for (const [pkg, targets] of kept) {
-    if (targets.length === 0) throw new Error(`${pkg} has no arm64 Mac build`);
+  for (const [pkg, builds] of kept) {
+    if (builds.length === 0) throw new Error(`${pkg} has no ${target === "win32" ? "x64 Windows" : "arm64 Mac"} build`);
   }
 }
 
 const CPU_ARM64 = 0x0100000c;
+// x64 Windows also runs 32-bit programs, and Git for Windows has one.
+const PE_MACHINES_ON_X64 = [0x8664, 0x014c];
+
+/**
+ * Tell whether a file header is a native binary that the x64 Windows app cannot run.
+ * @param {Buffer} head The first bytes of the file.
+ * @returns {boolean} True for ELF, for every Mach-O or universal file, and for a Windows file of another CPU.
+ */
+function isForeignOnWindows(head) {
+  if (head.length < 8) return false;
+  const magic = head.readUInt32BE(0);
+  if (magic === 0x7f454c46) return true;
+  if ([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe].includes(magic)) return true;
+  if (magic === 0xcafebabe || magic === 0xcafebabf) {
+    // The same check for Java class files as in isForeignBinary.
+    const slices = head.readUInt32BE(4);
+    return slices > 0 && slices <= 20;
+  }
+  if (head.readUInt16BE(0) !== 0x4d5a || head.length < 64) return false;
+  // The word at byte 60 gives the place of the PE header. "PE\0\0" starts it, and the CPU comes next.
+  const pe = head.readUInt32LE(60);
+  if (pe + 6 > head.length || head.readUInt32BE(pe) !== 0x50450000) return false;
+  return !PE_MACHINES_ON_X64.includes(head.readUInt16LE(pe + 4));
+}
 
 /**
  * Tell whether a file header is a native binary that the arm64 Mac app cannot load.
@@ -89,14 +118,17 @@ function isForeignBinary(head) {
 }
 
 /**
- * List the ELF and Mach-O files under `root` that the arm64 Mac app cannot load.
+ * List the native binaries under `root` that the app cannot load.
  * @param {string} root Folder to search.
+ * @param {Target} [target] The app that gets the files.
  * @returns {string[]} The paths of the foreign binaries, relative to `root`.
  * @throws {Error} When a file cannot be read; the message names the file.
  */
-export function foreignBinaries(root) {
+export function foreignBinaries(root, target = "darwin") {
+  const isForeign = target === "win32" ? isForeignOnWindows : isForeignBinary;
   const found = [];
-  const head = Buffer.alloc(512);
+  // A PE header can start after the first 512 bytes.
+  const head = Buffer.alloc(target === "win32" ? 4096 : 512);
   const walk = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const file = path.join(dir, entry.name);
@@ -113,7 +145,7 @@ export function foreignBinaries(root) {
       } catch (error) {
         throw new Error(`cannot read ${path.relative(root, file)}: ${error.message}`, { cause: error });
       }
-      if (isForeignBinary(head.subarray(0, size))) found.push(path.relative(root, file));
+      if (isForeign(head.subarray(0, size))) found.push(path.relative(root, file));
     }
   };
   walk(root);

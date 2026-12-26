@@ -141,6 +141,35 @@ Some limits:
   folder. A branch migration can leave a database that the installed app does
   not know. Reset the local data in that case (see below).
 
+## Windows
+
+The Windows app is for x64 Windows 11. The installer is not signed, so Windows
+SmartScreen shows a warning. There are no automatic updates yet.
+
+- The installer `Skynet-Setup-x64.exe` installs for the current user, in
+  `%LOCALAPPDATA%\Programs`. It does not ask for an admin.
+- The app has its own Postgres 16, Git and `uv`. It opens without Docker. Only
+  optimization runs need Docker.
+- The first start needs a network connection to download Python and the packages.
+- The user data is in `%APPDATA%\Skynet`. The uninstaller keeps this folder. To
+  delete the data too, delete the folder after the uninstall.
+
+Build the installer on an x64 Windows computer with Node 22 and git. Turn on
+Developer Mode in the Windows settings first, because the build makes symbolic links:
+
+```sh
+cd desktop
+npm ci
+npm run build:win
+```
+
+The result is `dist/Skynet-Setup-x64.exe`. `build:win` downloads each Windows program at
+a fixed version and checks its SHA-256 (`scripts/bundle-resources.mjs`). Without a sandbox
+image, the app opens but cannot run optimizations. To include the image, build it on an
+x64 Linux computer with `node scripts/build-sandbox-image.mjs <dir> --arch amd64`, and set
+`SKYNET_SANDBOX_IMAGE_DIR` to that folder before `build:win`. The installer has only the
+amd64 image, because an NSIS installer has a limit of about 2 GB.
+
 ## Where things live
 
 | Path | Contents |
