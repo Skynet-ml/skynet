@@ -823,7 +823,11 @@ async def test_a_paused_account_with_no_email_has_its_own_text(monkeypatch: pyte
 
 @pytest.mark.parametrize("key", ["agent.cli.account_paused", "agent.cli.account_signed_out"])
 def test_every_language_has_its_own_text_for_an_account_with_no_email(key: str) -> None:
-    """A language without the text would show the English or Hebrew one."""
+    """A language without the text would show the English or Hebrew one.
+
+    Args:
+        key: The code of the text for a known email.
+    """
     locales = [
         "ar",
         "de",

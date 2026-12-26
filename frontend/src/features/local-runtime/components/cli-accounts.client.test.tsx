@@ -352,31 +352,60 @@ void test("a removal that fails after the sign-out shows the account as signed o
   }
 });
 
-void test("a finished sign-in offers no second one while the new state loads", async () => {
-  const signedIn: Record<string, boolean> = { first: true, work: false };
-  const m = await mount([first, work], signedIn);
-  const inRow = (name: RegExp) =>
-    [...m.row("work")!.querySelectorAll("button")].find((b) => name.test(b.getAttribute("aria-label") ?? b.textContent ?? ""));
+for (const [id, name] of [
+  ["work", "Work"],
+  ["first", "Unknown"],
+] as const)
+  void test(`a finished sign-in of ${id} offers no second one and keeps the focus`, async () => {
+    const signedIn: Record<string, boolean> = { first: true, work: true, [id]: false };
+    const m = await mount([first, work], signedIn);
+    const inRow = (name: RegExp) =>
+      [...m.row(id)!.querySelectorAll("button")].find((b) => name.test(b.getAttribute("aria-label") ?? b.textContent ?? ""));
+    let release = () => {};
+    loginRefusal = "no_sign_in";
+    try {
+      await act(async () => inRow(/^Sign in$/)!.click());
+      gate = new Promise((resolve) => {
+        release = resolve;
+      });
+      await act(async () => inRow(/Press Enter/)!.click());
+      await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+      assert.ok(!inRow(/Press Enter|Cancel/), "the sign-in closed");
+      assert.ok(!inRow(/^Sign in$/), "no second sign-in");
+      assert.equal(document.activeElement?.getAttribute("aria-label"), `Actions for ${name}`);
+      signedIn[id] = true;
+      release();
+      await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+      assert.match(m.row(id)?.textContent ?? "", /Signed in/);
+      // The first account has no action left, so its menu goes away and the row takes the focus.
+      const kept = id === "first" ? m.row(id) : m.button(`Actions for ${name}`);
+      assert.ok(kept);
+      assert.ok(document.activeElement === kept, "the focus stays");
+    } finally {
+      release();
+      gate = undefined;
+      loginRefusal = "start_failed";
+      await m.unmount();
+    }
+  });
+
+void test("the row takes the focus when its open menu goes away", async () => {
   let release = () => {};
-  loginRefusal = "no_sign_in";
+  gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const m = await mount([first], { first: true });
   try {
-    await act(async () => inRow(/^Sign in$/)!.click());
-    gate = new Promise((resolve) => {
-      release = resolve;
-    });
-    await act(async () => inRow(/Press Enter/)!.click());
-    await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 20)));
-    assert.ok(!inRow(/Press Enter|Cancel/), "the sign-in closed");
-    assert.ok(!inRow(/^Sign in$/), "no second sign-in");
-    assert.equal(document.activeElement?.getAttribute("aria-label"), "Actions for Work");
-    signedIn.work = true;
+    assert.deepEqual(await m.openMenu("Unknown"), ["Sign in"]);
     release();
     await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 20)));
-    assert.match(m.row("work")?.textContent ?? "", /Signed in/);
+    assert.ok(!m.button("Actions for Unknown"), "the menu went away");
+    // The menu gives the focus back in a timer after it goes away.
+    await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+    assert.ok(document.activeElement === m.row("first"), "the row has the focus");
   } finally {
     release();
     gate = undefined;
-    loginRefusal = "start_failed";
     await m.unmount();
   }
 });

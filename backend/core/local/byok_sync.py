@@ -23,9 +23,10 @@ local backend drives the sync, and only while the Mac is linked:
 - A custom key that only the Mac can use (see :func:`_local_only`) never
   leaves the Mac, and hosted never overwrites or deletes it. A hosted copy
   from before stays paired but gets no change, so a delete on the Mac also
-  removes the copy, and the copy never comes back. When the user changes the
-  secret or endpoint of such a key, the sync deletes the old hosted copy, so
-  no stale key stays on the account.
+  removes the copy, and the copy never comes back. When the secret or endpoint
+  of the two differs, the pair ends. The sync then deletes the hosted copy
+  only if it did not change on hosted since the last sync. A changed copy
+  stays and comes to the Mac as a key of its own.
 - When hosted refuses a local version, the sync does not send it again. A
   later hosted change then wins.
 
@@ -217,6 +218,21 @@ def _refused_local(stored: str | None, local: str) -> bool:
         True when the mark names this local version.
     """
     return stored is not None and stored.startswith(_REFUSED) and stored[1:32] == local[:31]
+
+
+def _hosted_unchanged(stored: str | None, remote: str) -> bool:
+    """Return whether hosted still holds the version that the last sync recorded.
+
+    Args:
+        stored: The stored digest or mark.
+        remote: The hosted key's digest now.
+
+    Returns:
+        True when the digest, or the hosted part of a refusal mark, is the same.
+    """
+    if stored is not None and stored.startswith(_REFUSED):
+        return stored[32:] == remote[:32]
+    return stored == remote
 
 
 def _hosted_keys(engine: Engine, username: str) -> tuple[str, list[SyncedKey]]:
@@ -506,11 +522,15 @@ def _sync_paired(
     mine: SyncedKey,
     theirs: SyncedKey | None,
     account: str,
+    claimed: set[str],
 ) -> bool:
     """Sync an active local key that has a pair, and send nothing about a key that must stay here.
 
-    A key that must stay here keeps its pair while hosted has a copy of it. A
-    later local delete then removes the copy, and the sync does not import it.
+    A key that must stay here keeps its pair while hosted has the same
+    endpoint and secret. A later local delete then removes the hosted copy,
+    and the sync does not import it. When the two are different keys, the pair
+    ends: an unchanged hosted copy is the old version of the local key, so it
+    is deleted; a copy that changed on hosted becomes a key of its own.
 
     Args:
         engine: Local database that holds the link.
@@ -519,6 +539,8 @@ def _sync_paired(
         mine: The local key.
         theirs: The hosted key it mirrors, or ``None`` when hosted deleted it.
         account: The linked account tag.
+        claimed: Ids of the hosted keys that have a pair; a hosted key that
+            becomes a key of its own leaves it.
 
     Returns:
         Whether the local key changed.
@@ -530,9 +552,10 @@ def _sync_paired(
         return _sync_pair(engine, username, vault, mine, theirs, mine.hosted_sync_digest, account)
     elif _identity(mine) == _identity(theirs):
         return False
-    elif mine.hosted_sync_digest != _digest(mine):
-        # The user made this key local, so hosted still holds the version from before.
+    elif _hosted_unchanged(mine.hosted_sync_digest, _digest(theirs)):
         return _delete_on_hosted(engine, username, vault, mine, theirs)
+    else:
+        claimed.discard(theirs.id)
     vault.mark_synced(username, mine.id, hosted_key_id=None, digest=None, hosted_account=None)
     return False
 
@@ -601,7 +624,7 @@ def _sync_once(engine: Engine, username: str) -> bool:
             )
         else:
             changed |= _guarded(
-                lambda mine=mine, theirs=theirs: _sync_paired(engine, username, vault, mine, theirs, account)
+                lambda mine=mine, theirs=theirs: _sync_paired(engine, username, vault, mine, theirs, account, claimed)
             )
 
     free = {
