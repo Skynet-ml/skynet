@@ -170,17 +170,24 @@ export function keepDocsLinks(markdown: string): string {
  */
 export const DOCS_PATH_HEADER = "x-docs-path";
 
-const DOCS_PAGE_PATH = /^\/docs(?:\/([^/]+))?(?:\/|$)/;
+const DOCS_PAGE_PATH = /^\/docs(?:\/|$)/;
 
 /**
  * The locale that a docs URL names, or null for a path outside /docs (or none).
  *
  * /docs and its English pages have no prefix; /docs/<locale>/... is that locale.
+ * An address that is no page and has no prefix names no locale, so its "Page
+ * not found" shows in the reader's language. `slugs` are the pages, "" for /docs.
  */
-export function docsPathLocale(pathname: string | null, locales: readonly string[]): string | null {
-  const match = DOCS_PAGE_PATH.exec(pathname ?? "");
-  if (!match) return null;
-  return match[1] && locales.includes(match[1]) ? match[1] : "en";
+export function docsPathLocale(
+  pathname: string | null,
+  locales: readonly string[],
+  slugs: readonly string[],
+): string | null {
+  if (!pathname || !DOCS_PAGE_PATH.test(pathname)) return null;
+  const [first, ...rest] = pathname.split("/").slice(2).filter(Boolean);
+  if (first && locales.includes(first)) return first;
+  return slugs.includes([first, ...rest].filter(Boolean).join("/")) ? "en" : null;
 }
 
 /**

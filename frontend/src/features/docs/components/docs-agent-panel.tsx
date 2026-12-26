@@ -35,6 +35,7 @@ import {
   type ThinkingSegment,
 } from "@/shared/lib/thinking-segments";
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING } from "@/shared/lib/focus-ring";
 import type { AgentToolCall, ModelTag } from "@/shared/ui/agent/types";
 import type { SuggestFetcher } from "@/shared/ui/agent/use-next-prompt";
 import { fillChrome, type DocsChrome } from "../lib/chrome";
@@ -577,7 +578,7 @@ export function DocsAgentPanel({
         )}
       </AnimatePresence>
 
-      {!open && <MinimizedPill onOpen={onOpen} active={streaming} label={labels.agentTitle} dir={dir} />}
+      {!open && <MinimizedPill onOpen={onOpen} active={streaming} label={labels.agentTitle} dir={dir} className={FOCUS_RING} />}
     </>,
     document.body,
   );

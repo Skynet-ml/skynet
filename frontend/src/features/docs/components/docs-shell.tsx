@@ -6,6 +6,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/
 import { APP_NAME } from "@/shared/lib/brand";
 import { cn } from "@/shared/lib/utils";
 import { FOCUS_RING, FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
+import { DocsHistory } from "./docs-history";
 import { DocsLanguagePicker } from "./docs-language-picker";
 import { DocsPageActions } from "./docs-page-actions";
 import { DocsSearch } from "./docs-search";
@@ -86,6 +87,7 @@ export function DocsShell({
 
   return (
     <div lang={locale} dir={dir} className="docs-root min-h-dvh bg-background text-foreground">
+      <DocsHistory />
       <a
         href="#docs-content"
         className={`sr-only focus:not-sr-only focus:fixed focus:start-3 focus:top-3 focus:z-50 focus:rounded-md focus:bg-card focus:px-3 focus:py-2 ${FOCUS_RING}`}
@@ -137,7 +139,7 @@ export function DocsShell({
                 <a
                   href="/"
                   aria-label={t.openApp}
-                  className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+                  className={`group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground ${FOCUS_RING}`}
                 >
                   <LinkSimple className="size-3.5" aria-hidden="true" />
                 </a>
