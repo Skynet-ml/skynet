@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { JSDOM } from "jsdom";
 
-import { safeTriangleRef } from "./safe-triangle.ts";
+import { guardSubmenu } from "./safe-triangle.ts";
 
 const dom = new JSDOM(
   `<div id="menu"><div id="row"></div><div id="next"></div></div>
@@ -38,7 +38,7 @@ function open(side: "left" | "right") {
   el("sub").dataset.side = side;
   el("sub").getBoundingClientRect = () =>
     ({ left, right: left + 100, top: 0, bottom: 200 }) as DOMRect;
-  cleanup = safeTriangleRef(el("sub")) ?? undefined;
+  cleanup = guardSubmenu(el("sub"));
 }
 
 beforeEach(() => {
@@ -57,9 +57,7 @@ void test("a slow move to the submenu hides the rows on its way, in both directi
     assert.equal(send("pointerout", "row", x(1), 28, 200, "next"), false, side);
     // 200 ms for each step: 1.4 s in all, far over the 300 ms of Radix.
     for (let step = 1; step < 8; step++) {
-      // The browser sends the first move together with the pointerout.
-      const ms = step === 1 ? 0 : 200;
-      assert.equal(send("pointermove", "next", x(step), 15 + step * 13, ms), false, side);
+      assert.equal(send("pointermove", "next", x(step), 15 + step * 13, 200), false, side);
     }
     assert.equal(send("pointerout", "next", x(10), 150, 200, "choice"), false);
     assert.equal(send("pointermove", "choice", x(10), 150, 0), true);
@@ -81,7 +79,8 @@ void test("a move away from the submenu, or straight down, reaches the next row"
 void test("a tremble of a few pixels keeps the submenu, a move back does not", () => {
   open("right");
   // No move before the exit: the submenu opened under a pointer at rest.
-  assert.equal(send("pointerout", "row", 50, 34, 10, "next"), false);
+  assert.equal(send("pointerout", "row", 50, 34, 900, "next"), false);
+  assert.equal(send("pointermove", "next", 50, 34, 0), false);
   assert.equal(send("pointermove", "next", 70, 50, 16), false);
   assert.equal(send("pointermove", "next", 67, 50, 16), false);
   assert.equal(send("pointermove", "next", 60, 45, 16), true);
@@ -93,7 +92,9 @@ void test("a rest on another row lets the pointer take that row", () => {
   send("pointermove", "row", 50, 15, 10);
   assert.equal(send("pointerout", "row", 55, 25, 16, "next"), false);
   assert.equal(send("pointermove", "next", 55, 25, 0), false);
-  assert.equal(send("pointermove", "next", 56, 26, 400), true);
+  // Moves with no change of place, as the browser sends them, are still a rest.
+  assert.equal(send("pointermove", "next", 55, 25, 250), false);
+  assert.equal(send("pointermove", "next", 56, 26, 100), true);
   assert.equal(send("pointermove", "next", 57, 27, 16), true);
 });
 

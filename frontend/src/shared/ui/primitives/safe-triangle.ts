@@ -1,3 +1,5 @@
+import * as React from "react";
+
 // How far the area starts behind the exit point (as in Radix), and how far a hand
 // may tremble back before the move counts as one away from the submenu.
 const BLEED_PX = 5;
@@ -5,17 +7,29 @@ const BLEED_PX = 5;
 const REST_MS = 300;
 
 /**
+ * Return the `ref` for a submenu's content: while it is open, the pointer can
+ * go to it at any speed.
+ */
+export function useSafeTriangle() {
+  // In state, not in a ref callback: Radix attaches its refs again on each
+  // render, and a move that is under way must not start again.
+  const [content, setContent] = React.useState<HTMLElement | null>(null);
+  React.useEffect(() => (content ? guardSubmenu(content) : undefined), [content]);
+  return setContent;
+}
+
+/**
  * Keep an open submenu while the pointer goes to it across the rows below.
  *
  * Radix has the same safe area, but drops it 300 ms after the pointer leaves
  * the row, so a slow move closes the submenu. This keeps the area for as long
  * as the pointer moves toward the submenu: the parent menu does not see those
- * moves, so no other row takes the focus. Pass it as the `ref` of a submenu's
- * content. Touch and keys are not mouse moves and work as before.
+ * moves, so no other row takes the focus. Touch and keys are not mouse moves
+ * and work as before. Returns the function that ends it.
  */
-export function safeTriangleRef(content: HTMLElement | null) {
-  const trigger = document.getElementById(content?.getAttribute("aria-labelledby") ?? "");
-  if (!content || !trigger) return;
+export function guardSubmenu(content: HTMLElement) {
+  const trigger = document.getElementById(content.getAttribute("aria-labelledby") ?? "");
+  if (!trigger) return;
 
   let last: { x: number; y: number } | null = null;
   // Where the pointer left the row; null while it is on the row or gave up.
@@ -54,12 +68,14 @@ export function safeTriangleRef(content: HTMLElement | null) {
       // The submenu can open under a pointer at rest, so there may be no earlier move.
       exit = last ?? { x: event.clientX, y: event.clientY };
       reach = 0;
+      movedAt = event.timeStamp;
     } else if (trigger.contains(target)) exit = null;
     else if (exit && event.timeStamp - movedAt > REST_MS) exit = null;
 
     if (isSafe(event)) event.stopPropagation();
     else exit = null;
-    if (event.type === "pointermove") {
+    // The browser also sends moves for a mouse at rest, when the page below it changes.
+    if (event.type === "pointermove" && (event.clientX !== last?.x || event.clientY !== last.y)) {
       last = { x: event.clientX, y: event.clientY };
       movedAt = event.timeStamp;
     }

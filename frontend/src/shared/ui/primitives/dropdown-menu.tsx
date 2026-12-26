@@ -9,7 +9,7 @@ import {
   menuRowClass,
   menuSeparatorClass,
 } from "@/shared/ui/primitives/menu-surface";
-import { safeTriangleRef } from "@/shared/ui/primitives/safe-triangle";
+import { useSafeTriangle } from "@/shared/ui/primitives/safe-triangle";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 
 // The shared menu look, with the size and origin that Radix measured for this primitive.
@@ -134,6 +134,7 @@ function DropdownMenuSubContent({
   collisionPadding = 8,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.SubContent>) {
+  const safeTriangleRef = useSafeTriangle();
   return (
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.SubContent
