@@ -25,7 +25,8 @@ from sqlalchemy.pool import StaticPool
 
 from ...api.auth import AuthenticatedUser, get_authenticated_user
 from ...api.routers.billing import create_billing_router
-from ...billing.byok_vault import NO_KEY, ProviderKeyVault
+from ...billing.byok_upstreams import NO_KEY
+from ...billing.byok_vault import ProviderKeyVault
 from ...config import settings
 from ...storage.models import BillingProviderKeyModel, UserConnectorModel
 from .. import byok_sync, hosted_link
@@ -579,6 +580,8 @@ _LOCAL_ENTRIES = [
     ("https://[::1]/v1", _LOCAL_SECRET),
     ("https://[fe80::1]/v1", _LOCAL_SECRET),
     ("https://[::ffff:10.0.0.5]/v1", _LOCAL_SECRET),
+    ("https://[64:ff9b::a00:5]/v1", _LOCAL_SECRET),
+    ("https://[2002:a00:5::1]/v1", _LOCAL_SECRET),
     ("https://localhost/v1", _LOCAL_SECRET),
     ("https://gpu-box/v1", _LOCAL_SECRET),
     ("https://GPU.local./v1", _LOCAL_SECRET),
@@ -784,10 +787,11 @@ def test_hosted_cannot_delete_or_overwrite_a_local_only_entry(
     assert list(store.keys) == ([] if change == "delete" else [hosted_id])
 
 
-def test_a_rename_of_a_private_entry_keeps_the_same_hosted_key(
-    engine: Engine, hosted: FakeHosted, store: FakeKeyStore, dns: dict[str, str]
+@pytest.mark.parametrize("side", ["local", "hosted"])
+def test_a_label_edit_of_a_private_entry_stays_on_its_side(
+    engine: Engine, hosted: FakeHosted, store: FakeKeyStore, dns: dict[str, str], side: str
 ) -> None:
-    """Only a new key or endpoint makes the hosted copy stale, so a rename does not delete it."""
+    """The entry and its old hosted copy stay as they are, with no write and no second local copy."""
     base = "https://gpu.example.com/v1"
     dns["gpu.example.com"] = "8.8.4.4"
     _link(engine, hosted)
@@ -795,11 +799,41 @@ def test_a_rename_of_a_private_entry_keeps_the_same_hosted_key(
     _sync(engine)
 
     dns["gpu.example.com"] = "192.168.1.20"
-    _save(engine, _LOCAL_SECRET, base, key_id=key_id, label="Renamed")
-    _sync(engine)
+    if side == "local":
+        _save(engine, _LOCAL_SECRET, base, key_id=key_id, label="Renamed")
+    else:
+        [remote] = store.keys.values()
+        remote["label"] = "Renamed"
+    store.sent.clear()
+    store.calls.clear()
+    for _ in range(3):
+        _sync(engine)
 
-    assert _remote(store) == [(_LOCAL_SECRET, "Box", False)]
-    assert _local(engine) == [(_LOCAL_SECRET, "Renamed", False)]
+    labels = ("Renamed", "Box") if side == "local" else ("Box", "Renamed")
+    assert _local(engine) == [(_LOCAL_SECRET, labels[0], False)]
+    assert _remote(store) == [(_LOCAL_SECRET, labels[1], False)]
+    assert {call[0] for call in store.calls} == {"GET"}
+    assert "".join(store.sent) == ""
+
+
+def test_a_hosted_copy_of_an_entry_whose_name_does_not_resolve_changes_nothing(
+    engine: Engine, hosted: FakeHosted, store: FakeKeyStore, dns: dict[str, str]
+) -> None:
+    """The sync cannot tell if the entry is local, so it makes no pair and no copy until the name resolves."""
+    base = "https://gpu.example.com/v1"
+    _link(engine, hosted)
+    _save(engine, _LOCAL_SECRET, base)
+    key_id = store.add(_LOCAL_SECRET, provider="custom", label="Web")
+    store.keys[key_id]["api_base"] = base
+
+    _sync(engine)
+    _sync(engine)
+    assert _local(engine) == [(_LOCAL_SECRET, "Box", False)]
+    assert _remote(store) == [(_LOCAL_SECRET, "Web", False)]
+
+    dns["gpu.example.com"] = "8.8.4.4"
+    _sync(engine)
+    assert _local(engine) == _remote(store) == [(_LOCAL_SECRET, "Box", False)]
 
 
 def test_a_keyless_hosted_entry_is_not_copied_to_the_mac(

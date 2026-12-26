@@ -21,7 +21,8 @@ local backend drives the sync, and only while the Mac is linked:
 - A key that comes from hosted keeps hosted's status; the Mac makes no
   provider call for it.
 - A custom key that only the Mac can use (see :func:`_local_only`) never
-  leaves the Mac, and hosted never overwrites or deletes it. When the user
+  leaves the Mac, and hosted never overwrites or deletes it. It has no pair,
+  and the sync does not copy a hosted key that matches it. When the user
   changes a synced key into such a key, the sync deletes the old hosted copy,
   so no stale key stays on the account.
 - When hosted refuses a local version, the sync does not send it again. A
@@ -49,8 +50,9 @@ from urllib.parse import urlsplit
 from sqlalchemy import Engine
 
 from ..api.errors import DomainError
-from ..billing.byok_vault import NO_KEY, ProviderKeyVault, SyncedKey
-from ..billing.mcp_broker import EndpointResolutionError, _pinned_address
+from ..billing.byok_upstreams import NO_KEY
+from ..billing.byok_vault import ProviderKeyVault, SyncedKey
+from ..billing.mcp_broker import EndpointResolutionError, _pinned_address, is_public_address
 from ..config import settings
 from . import hosted_link
 
@@ -135,12 +137,12 @@ def _saved_as_local(key: SyncedKey) -> bool:
     if parsed.scheme != "https":
         return True
     try:
-        return not ipaddress.ip_address(host).is_global
+        return not is_public_address(ipaddress.ip_address(host))
     except ValueError:
         pass
     try:
         # The resolver also accepts short and numeric forms, such as 127.1.
-        return not ipaddress.ip_address(socket.inet_aton(host)).is_global
+        return not is_public_address(ipaddress.ip_address(socket.inet_aton(host)))
     except (OSError, ValueError):
         return "." not in host or host.endswith(_LOCAL_NAMES)
 
@@ -580,8 +582,11 @@ def _sync_once(engine: Engine, username: str) -> bool:
         match = by_identity.pop(_identity(mine), None)
         if match is not None:
             free.pop(match.id, None)
+            # A key that must stay here gets no pair: the next sync would send its label.
             changed |= _guarded(
-                lambda mine=mine, match=match: _sync_pair(engine, username, vault, mine, match, None, account)
+                lambda mine=mine, match=match: (
+                    not _local_only(mine) and _sync_pair(engine, username, vault, mine, match, None, account)
+                )
             )
             continue
         if mine.hosted_key_id is None and _refused_local(mine.hosted_sync_digest, _digest(mine)):

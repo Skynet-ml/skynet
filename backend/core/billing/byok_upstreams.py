@@ -12,6 +12,9 @@ from ..config import settings
 from ..provider_registry import LITELLM_TO_BYOK_PROVIDER
 from .operation_pricing import UnpricedOperationError
 
+# The saved value of a custom endpoint with no key, such as a local Ollama. The key column needs a value.
+NO_KEY = "no-key"
+
 
 @dataclass(frozen=True)
 class ProviderUpstream:
@@ -105,6 +108,22 @@ def validate_custom_base(base: str) -> None:
         ) from error
 
 
+# Other host names of the providers above.
+_HOST_ALIASES = frozenset({"api.together.xyz", "api.cohere.com"})
+
+
+def bearer_headers(secret: str) -> dict[str, str]:
+    """Return the authorization header for a saved key.
+
+    Args:
+        secret: The saved key, or ``NO_KEY``.
+
+    Returns:
+        The bearer header, or no header for an endpoint with no key.
+    """
+    return {} if secret == NO_KEY else {"Authorization": f"Bearer {secret}"}
+
+
 def is_hosted_provider_base(base: str) -> bool:
     """Return whether an endpoint is on the host of a known provider.
 
@@ -115,7 +134,7 @@ def is_hosted_provider_base(base: str) -> bool:
         True when a fixed provider destination has the same host.
     """
     hosts = {urlsplit(upstream.base_url).hostname for upstream in UPSTREAMS.values()}
-    return (urlsplit(base).hostname or "").rstrip(".") in hosts
+    return (urlsplit(base).hostname or "").rstrip(".") in hosts | _HOST_ALIASES
 
 
 def byok_model_prefix(name: str, explicit_provider: str | None, *, custom: bool = False) -> str | None:

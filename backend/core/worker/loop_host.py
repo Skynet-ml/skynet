@@ -51,7 +51,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..billing.budgets import CHUNK_CENTS, BudgetService
-from ..billing.byok_upstreams import resolve_upstream
+from ..billing.byok_upstreams import bearer_headers, resolve_upstream
 from ..billing.data_policy import DEFAULT_DATA_POLICY, DataPolicy, apply_data_policy
 from ..billing.mcp_broker import _pinned_address, _PinnedTransport
 from ..billing.model_dispatch import (
@@ -412,7 +412,7 @@ class LeaseModelClient:
         for attempt in range(_MODEL_RETRIES + 1):
             answer: httpx.Response | None = None
             try:
-                answer = self._client.post(url, headers={"Authorization": f"Bearer {self._key}"}, json=body)
+                answer = self._client.post(url, headers=bearer_headers(self._key), json=body)
             except _MODEL_RETRY_ERRORS as error:
                 failure: httpx.HTTPError = error
             except (httpx.HTTPError, ValueError, TypeError) as error:

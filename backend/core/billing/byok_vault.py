@@ -44,7 +44,9 @@ from ..config import settings
 from ..provider_registry import LITELLM_TO_BYOK_PROVIDER
 from ..storage.models import BillingProviderKeyModel
 from .byok_upstreams import (
+    NO_KEY,
     UPSTREAMS,
+    bearer_headers,
     canonical_base,
     deepseek_base,
     is_hosted_provider_base,
@@ -60,10 +62,6 @@ STATUS_UNVERIFIED = "unverified"
 STATUS_VERIFIED = "verified"
 STATUS_INVALID = "invalid"
 logger = logging.getLogger(__name__)
-
-# Stored for a local model server that has no key, such as Ollama. The column
-# and the bearer header need a value, and such a server ignores it.
-NO_KEY = "no-key"
 
 
 def _bearer_probe(url: str) -> dict[str, str]:
@@ -1428,7 +1426,7 @@ class ProviderKeyVault:
                     headers[extra_name] = probe["extra_header_value"]
         elif api_base:
             urls = self._model_probe_urls(api_base)
-            headers = {"Authorization": f"Bearer {secret}"}
+            headers = bearer_headers(secret)
         else:
             return STATUS_UNVERIFIED
         for url in urls:

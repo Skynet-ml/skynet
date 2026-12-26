@@ -42,11 +42,14 @@ interface Validation {
 
 /** What is wrong with one key. */
 interface KeyProblem {
+  /** The key's place in the list, from 1. It names a key that has no provider and no label. */
+  entry?: number;
   provider?: string;
   label?: string;
   reasons: string[];
 }
 
+const ENTRY_FIELDS = new Set(["provider", "api_key", "api_base", "label", "params"]);
 const OFFERED_SET = new Set(BYOK_PROVIDERS.map((p) => p.slug));
 const LABEL_FOR: Record<string, string> = Object.fromEntries(
   BYOK_PROVIDERS.map((p) => [p.slug, p.label]),
@@ -148,8 +151,8 @@ function isHttpUrl(value: string): boolean {
  *
  * Accepts a JSON array (or a single object). Each item is checked for the
  * required `provider`/`api_key`, a provider in our offered set (or `custom`
- * with an `api_base`), and a well-formed `api_base`. Problems land in
- * `errors`. The clean rows are
+ * with an `api_base`), a well-formed `api_base`, a text `api_key`, and no
+ * unknown field. Problems land in `errors`. The clean rows are
  * collected in `connections` so a paste with one bad item can still preview the
  * good ones (import stays gated on zero errors).
  */
@@ -169,9 +172,9 @@ function validate(raw: string): Validation {
   const errors: KeyProblem[] = [];
   const connections: ParsedConnection[] = [];
 
-  list.forEach((entry) => {
-    if (typeof entry !== "object" || entry === null) {
-      errors.push({ reasons: [msg("settings.keys.json_err_not_object")] });
+  list.forEach((entry, i) => {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      errors.push({ entry: i + 1, reasons: [msg("settings.keys.json_err_not_object")] });
       return;
     }
     const e = entry as Record<string, unknown>;
@@ -184,8 +187,10 @@ function validate(raw: string): Validation {
     if (!provider) {
       reasons.push(formatMsg("settings.keys.json_err_missing", { field: "provider" }));
     }
-    // A model server on the user's own machine, such as Ollama, has no key.
-    if (!apiKey && !(provider === CUSTOM_PROVIDER_SLUG && isLocalMode())) {
+    if (e.api_key !== undefined && typeof e.api_key !== "string") {
+      reasons.push(formatMsg("settings.keys.json_err_type", { field: "api_key" }));
+    } else if (!apiKey && !(provider === CUSTOM_PROVIDER_SLUG && isLocalMode())) {
+      // Only a model server on the user's own machine, such as Ollama, may have no key.
       reasons.push(formatMsg("settings.keys.json_err_missing", { field: "api_key" }));
     }
     if (provider && provider !== CUSTOM_PROVIDER_SLUG && !OFFERED_SET.has(provider)) {
@@ -197,9 +202,15 @@ function validate(raw: string): Validation {
     if (apiBase && !isHttpUrl(apiBase)) {
       reasons.push(msg("settings.keys.json_err_base"));
     }
+    // A misspelled "api_key" would otherwise read as a server without a key.
+    for (const field of Object.keys(e)) {
+      if (!ENTRY_FIELDS.has(field)) {
+        reasons.push(formatMsg("settings.keys.json_err_unknown", { field }));
+      }
+    }
 
     if (reasons.length > 0) {
-      errors.push({ provider, label, reasons });
+      errors.push({ entry: i + 1, provider, label, reasons });
     } else {
       connections.push({
         provider,
@@ -259,7 +270,13 @@ function ProblemTitle({ provider, label }: KeyProblem) {
 function KeyProblems({ title, problems }: { title?: string; problems: KeyProblem[] }) {
   const renderProblem = (problem: KeyProblem) => (
     <InlineErrorRow
-      title={(problem.provider || problem.label) && <ProblemTitle {...problem} />}
+      title={
+        problem.provider || problem.label ? (
+          <ProblemTitle {...problem} />
+        ) : (
+          problem.entry && formatMsg("settings.keys.json_entry", { n: problem.entry })
+        )
+      }
       message={problem.reasons.map((reason, i) => (
         <p key={i} dir="auto">
           {reason}
@@ -289,7 +306,7 @@ function KeyProblems({ title, problems }: { title?: string; problems: KeyProblem
  *
  * Collapsed by default under the provider rows. Expanded, it's a small import
  * wizard: paste a JSON array, optionally pull in an example or pretty-print it,
- * then Validate to see a per-item error/warning pass and a masked preview table
+ * then Validate to see a per-item error pass and a masked preview table
  * before committing. Import sends every row through the same vault `addKey` as
  * the manual form (encrypt-at-rest + verify on entry), so each row is one more
  * key of its provider and never replaces a saved one — the
@@ -443,6 +460,7 @@ export function ByokJsonImport() {
                   variant="ghost"
                   size="icon-sm"
                   onClick={handleUseExample}
+                  disabled={busy}
                   className="text-muted-foreground hover:text-foreground"
                   aria-label={msg("settings.keys.json_use_example")}
                 >
@@ -461,7 +479,7 @@ export function ByokJsonImport() {
                   variant="ghost"
                   size="icon-sm"
                   onClick={handleFormat}
-                  disabled={!text.trim()}
+                  disabled={busy || !text.trim()}
                   className="text-muted-foreground hover:text-foreground"
                   aria-label={msg("settings.keys.json_format")}
                 >
@@ -473,7 +491,7 @@ export function ByokJsonImport() {
                   variant="ghost"
                   size="icon-sm"
                   onClick={handleValidate}
-                  disabled={!text.trim()}
+                  disabled={busy || !text.trim()}
                   className="text-muted-foreground hover:text-foreground"
                   aria-label={msg("settings.keys.json_validate")}
                 >
@@ -485,6 +503,8 @@ export function ByokJsonImport() {
               dir="ltr"
               spellCheck={false}
               value={text}
+              // The import replaces the text when it ends, so an edit now would be lost.
+              readOnly={busy}
               onChange={(e) => changeText(e.target.value)}
               placeholder={exampleJson()}
               data-tab-fill={exampleJson()}

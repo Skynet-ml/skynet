@@ -29,7 +29,8 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
-from ...billing.mcp_broker import is_metadata_address
+from ...billing.byok_upstreams import bearer_headers
+from ...billing.mcp_broker import address_forms, is_metadata_address
 from ...billing.openrouter_quotes import fetch_endpoint_prices, price_text_request, resolve_model_slug
 from ...billing.operation_pricing import ChargePolicy, UnpricedOperationError
 from ...billing.vercel_usage import sandbox_hold_cents
@@ -95,7 +96,10 @@ def _validate_discover_url(raw_url: str) -> tuple[str, str | None, str | None]:
         for addr in addresses:
             if addr.is_loopback:
                 continue
-            if addr.is_link_local or addr.is_private or addr.is_reserved or addr.is_multicast:
+            if any(
+                form.is_link_local or form.is_private or form.is_reserved or form.is_multicast
+                for form in address_forms(addr)
+            ):
                 return raw_url, None, "Refusing to probe link-local/private/reserved address"
     return raw_url, infos[0][4][0], None
 
@@ -229,7 +233,7 @@ def discover_models_at_endpoint(
     candidates = [f"{base}/v1/models", f"{base}/models"]
     headers = {"Accept": "application/json"}
     if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+        headers.update(bearer_headers(api_key))
 
     last_error: str | None = None
     for url in candidates:
