@@ -514,8 +514,10 @@ describe("the real program runner", () => {
 
   it("lets the server live on when pg_ctl does not end in time", async () => {
     const out = path.join(state, "server.pid");
-    // The server is in the process group of its parent, as a kill of the tree needs on a Mac.
-    const script = `const c = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], { stdio: 'ignore' });
+    // On a Mac the server is in the process group of its parent, so a kill of the tree would end it.
+    // On Windows, Node puts a child that is not detached into a job that ends with Node. The server of the
+    // real pg_ctl is in no such job. A kill of the tree finds a detached child too.
+    const script = `const c = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], { stdio: 'ignore', detached: process.platform === 'win32' });
       require('fs').writeFileSync(${JSON.stringify(out)}, String(c.pid))`;
     expect((await node(script, { ignoreOutput: true, timeoutMs: 2000 })).code).not.toBe(0);
     const pid = Number(fs.readFileSync(out, "utf8"));
@@ -547,7 +549,11 @@ describe("process information", () => {
 });
 
 // Needs the real programs: set SKYNET_POSTGRES_BIN_DIR to their folder.
-/** Run SQL on a server that asks for no password, and return its raw answer. The Postgres of the app has no psql. */
+/**
+ * Run SQL on a server that asks for no password, and return its raw answer. The Postgres of the app has no psql.
+ * It fails when the connection ends before the full answer. On Windows the server can reset a connection that it
+ * ends, so this client is the side that ends it.
+ */
 function query(port: number, sql: string): Promise<string> {
   const packet = (type: string, body: Buffer) => {
     const size = Buffer.alloc(4);
@@ -556,15 +562,30 @@ function query(port: number, sql: string): Promise<string> {
   };
   return new Promise((resolve, reject) => {
     // Protocol 3.0.
-    const hello = Buffer.concat([Buffer.from([0, 3, 0, 0]), Buffer.from("user\0postgres\0database\0postgres\0\0")]);
-    const socket = net.connect(port, "127.0.0.1", () => {
-      // The server answers the query and then the end of the session.
-      socket.write(Buffer.concat([packet("", hello), packet("Q", Buffer.from(`${sql}\0`)), packet("X", Buffer.alloc(0))]));
-    });
+    const hello = Buffer.concat([Buffer.from([0, 3, 0, 0]), Buffer.from("user\0skynet\0database\0postgres\0\0")]);
+    const socket = net.connect(port, "127.0.0.1", () => socket.write(packet("", hello)));
+    let rest = Buffer.alloc(0);
     let answer = "";
-    socket.setEncoding("utf8").on("data", (text: string) => (answer += text));
-    socket.on("error", reject);
-    socket.on("close", () => resolve(answer));
+    let ready = 0;
+    socket.on("data", (data: Buffer) => {
+      rest = Buffer.concat([rest, data]);
+      while (rest.length >= 5 && rest.length > rest.readInt32BE(1)) {
+        const end = rest.readInt32BE(1) + 1;
+        const type = String.fromCharCode(rest[0]);
+        answer += rest.toString("utf8", 5, end);
+        rest = rest.subarray(end);
+        // "Z": the server is ready for a query, first after the login and then after the answer.
+        if (type !== "Z") continue;
+        if (++ready === 1) socket.write(packet("Q", Buffer.from(`${sql}\0`)));
+        else {
+          resolve(answer);
+          socket.end(packet("X", Buffer.alloc(0)));
+        }
+      }
+    });
+    const fail = (why: string) => reject(new Error(`${why} before the full answer: ${JSON.stringify(answer)}`));
+    socket.on("error", (err) => fail(err.message));
+    socket.on("close", () => fail("The connection ended"));
   });
 }
 
@@ -614,6 +635,8 @@ describe.runIf(process.platform === "win32" && process.env[PG_BIN_ENV])("real Po
     const log = fs.readFileSync(real.logFile, "utf8");
     expect(log).toContain("database system is ready");
     expect(log).not.toContain("private-row");
+    // The server writes this line only when one of its processes crashes.
+    expect(log).not.toMatch(/server process \(PID/);
   });
 
   it("ends the real initdb at a quit", { timeout: 60_000 }, async () => {
