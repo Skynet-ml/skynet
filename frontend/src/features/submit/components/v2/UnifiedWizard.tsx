@@ -621,7 +621,7 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
       className={
         pane
           ? "flex h-full min-h-0 w-full min-w-0 flex-col gap-3 p-3"
-          : `mx-auto flex h-[calc(100dvh-var(--header-height)-3rem)] w-full min-w-0 flex-col gap-4 md:-mt-4 md:gap-5 ${
+          : `mx-auto flex h-[calc(100dvh-var(--header-height)-var(--tabbar-height,0px)-3rem)] w-full min-w-0 flex-col gap-4 max-md:min-h-80 md:-mt-4 md:gap-5 ${
               current === "metric" ? "max-w-screen-2xl" : "max-w-6xl"
             }`
       }

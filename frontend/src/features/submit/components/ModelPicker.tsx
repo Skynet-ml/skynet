@@ -396,9 +396,9 @@ export function ModelPicker({
           aria-haspopup="listbox"
         >
           {value ? (
-            <span className="flex min-w-0 flex-1 items-center gap-2" dir="ltr">
+            <span className="flex min-w-0 flex-1 items-center gap-2">
               <ProviderLogo slug={modelProviderSlug(value)} size={16} />
-              <span className="truncate text-[0.8125rem]">
+              <span className="truncate text-[0.8125rem]" dir="ltr">
                 {selectedModel?.display_name || selectedModel?.label || value}
               </span>
             </span>

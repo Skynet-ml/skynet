@@ -328,14 +328,22 @@ function HourClock({
                 top: DIAL / 2 + RING * Math.sin(angle),
               }}
               className={cn(
-                "absolute grid size-6 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full text-[11px] font-medium tabular-nums transition-[background-color,color,transform] duration-150 active:scale-90",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
-                lit
-                  ? "bg-primary-fill text-primary-foreground shadow-sm"
-                  : "text-muted-foreground hover:bg-background hover:text-foreground",
+                "group/hour absolute grid size-6 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full focus-visible:outline-none",
+                // The hours stand 28px apart, so on touch 28px is the largest target that does not cover the next hour.
+                "[@media(any-pointer:coarse)]:min-h-7! [@media(any-pointer:coarse)]:min-w-7!",
               )}
             >
-              {hour}
+              <span
+                className={cn(
+                  "grid size-6 place-items-center rounded-full text-[11px] font-medium tabular-nums transition-[background-color,color,transform] duration-150 group-active/hour:scale-90",
+                  "group-focus-visible/hour:ring-2 group-focus-visible/hour:ring-primary/45",
+                  lit
+                    ? "bg-primary-fill text-primary-foreground shadow-sm"
+                    : "text-muted-foreground group-hover/hour:bg-background group-hover/hour:text-foreground",
+                )}
+              >
+                {hour}
+              </span>
             </button>
           );
         })}

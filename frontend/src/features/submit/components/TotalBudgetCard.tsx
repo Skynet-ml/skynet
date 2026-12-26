@@ -284,6 +284,10 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
                   <Minus className="size-3" />
                 </button>
               </TooltipButton>
+              {/* As wide as the unit after the field, so the amount stays centered. */}
+              <span aria-hidden="true" className="invisible shrink-0 pe-1" dir="auto">
+                {unit}
+              </span>
               <Input
                 id="totalBudgetInput"
                 inputMode="numeric"

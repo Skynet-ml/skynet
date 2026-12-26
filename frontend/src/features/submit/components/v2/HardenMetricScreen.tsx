@@ -448,9 +448,11 @@ function ModelSelect({
         <SelectContent>
           {models.map((m) => (
             <SelectItem key={m.value} value={m.value}>
-              <span className="flex items-center gap-2">
+              <span className="flex min-w-0 items-center gap-2">
                 <ProviderLogo slug={modelLogoSlug(m.value)} size={16} />
-                {m.label}
+                <span className="truncate" dir="ltr">
+                  {m.label}
+                </span>
               </span>
             </SelectItem>
           ))}

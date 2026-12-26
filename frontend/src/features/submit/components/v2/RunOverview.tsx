@@ -109,8 +109,9 @@ export function RunOverview({
       : DASH;
 
   return (
-    <div className="flex max-h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-border bg-card/80 shadow-lg backdrop-blur-xl">
-      <header className="shrink-0 space-y-3 border-b border-border/40 px-4 py-3 sm:px-5">
+    <div className="flex max-h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-border/50 bg-card/80 backdrop-blur-xl">
+      {/* A div: the phone rule for `header` in globals.css would move the title off the line of StepFrame's. */}
+      <div className="shrink-0 space-y-3 border-b border-border/40 px-4 py-3 sm:px-6">
         <div className="space-y-1">
           <h3 className="text-lg font-semibold tracking-tight text-foreground">
             {t("submit.v2.overview.title")}
@@ -141,7 +142,7 @@ export function RunOverview({
           </p>
         )}
         <HostedBlockNotice />
-      </header>
+      </div>
       <SummaryTabs
         tabs={tabs.map((id) => ({
           id,
@@ -182,7 +183,7 @@ export function RunOverview({
                     icon={<FolderOpen className={ICON} aria-hidden />}
                     label={t("submit.v2.repo.folder.label")}
                   >
-                    <span className="break-all font-mono" dir="ltr">
+                    <span className="wrap-anywhere font-mono" dir="ltr">
                       {task.repo.localPath?.trim()}
                     </span>
                   </Row>
@@ -191,12 +192,13 @@ export function RunOverview({
                     icon={<GitBranch className={ICON} aria-hidden />}
                     label={t("submit.v2.repo.repository_label")}
                   >
-                    <span className="break-all font-mono" dir="ltr">
+                    <span className="wrap-anywhere font-mono" dir="ltr">
                       {task.repo.repository}
+                      {/* The no-break space keeps the "@" with what it points at. */}
                       {task.repo.commit.trim()
-                        ? ` @ ${task.repo.commit.trim().slice(0, 7)}`
+                        ? ` @\u00a0${task.repo.commit.trim().slice(0, 7)}`
                         : task.repo.branch.trim()
-                          ? ` @ ${task.repo.branch.trim()}`
+                          ? ` @\u00a0${task.repo.branch.trim()}`
                           : ""}
                     </span>
                   </Row>
