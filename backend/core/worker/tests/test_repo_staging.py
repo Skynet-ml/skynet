@@ -11195,7 +11195,7 @@ def test_the_local_image_check_runs_the_configured_docker(
 
 @pytest.mark.windows
 def test_the_suite_patch_keeps_line_endings_and_text(tmp_path: Path) -> None:
-    """Write no CR into the patch on Windows, and keep the CR and the Hebrew that a file has.
+    """Write no CR into the patch of an LF file on Windows, and keep the Hebrew that the file has.
 
     Args:
         tmp_path: The folder for the archive and the scratch repository.

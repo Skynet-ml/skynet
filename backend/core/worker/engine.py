@@ -1053,7 +1053,9 @@ class BackgroundWorker:
                 )
                 run_gateway = budget_gateway
                 budget_gateway.run_log = partial(_connector_notice, optimization_id)
-                current_image = protected_image(settings)
+                # The first run after an install can load the image into Docker for many minutes (SKY-1472).
+                with self._renewing_lease(worker_id):
+                    current_image = protected_image(settings)
                 sandbox_image = (
                     self._job_store.pin_sandbox_image(optimization_id, current_image)
                     if current_image is not None

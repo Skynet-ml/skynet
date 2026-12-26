@@ -442,12 +442,7 @@ def test_a_docker_box_names_its_backend_only_on_windows(monkeypatch: pytest.Monk
 
     monkeypatch.setattr(docker_provider, "IS_WINDOWS", False)
     assert DockerEnvironment.backend_owner() is None
-    assert (
-        docker_provider.OWNER_LABEL
-        not in DockerEnvironment(
-            SandboxSpec(name="box", lifetime_seconds=60, network_disabled=True), image="img"
-        )._labels
-    )
+    assert docker_provider.OWNER_LABEL not in DockerEnvironment(spec, image="img")._labels
 
 
 @pytest.mark.windows

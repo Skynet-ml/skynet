@@ -203,9 +203,23 @@ def test_the_check_reports_ready_and_loads_nothing(engine: _Engine, settings: Se
     """Answer the availability check fast, and report a missing archive."""
     assert sandbox_mod.docker_sandbox_unavailable_reason(settings) is None
     assert engine.loads == []
+    empty = settings.model_copy(update={"local_sandbox_image_dir": str(Path(settings.local_state_dir) / "none")})
+    assert "no valid sandbox image" in str(sandbox_mod.docker_sandbox_unavailable_reason(empty))
     sandbox_mod._probe_cache.clear()
     (Path(settings.local_sandbox_image_dir) / "amd64" / "image.tar").unlink()
     assert "no valid sandbox image" in str(sandbox_mod.docker_sandbox_unavailable_reason(settings))
+
+
+def test_the_settings_runtime_uses_the_image_from_the_folder(engine: _Engine, settings: Settings) -> None:
+    """Load the app's image for a runtime that comes from the settings."""
+    token = sandbox_mod._RUNTIME_OVERRIDE.set(None)
+    try:
+        runtime = sandbox_mod.sandbox_runtime_from_settings(settings)
+    finally:
+        sandbox_mod._RUNTIME_OVERRIDE.reset(token)
+    assert isinstance(runtime, sandbox_mod.AsyncBridgeRuntime)
+    assert runtime._options["image"] == _IDS["amd64"]
+    assert len(engine.loads) == 1
 
 
 def test_a_named_image_and_the_mac_provider_ignore_the_folder(engine: _Engine, settings: Settings) -> None:

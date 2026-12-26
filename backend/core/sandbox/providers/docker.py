@@ -561,7 +561,9 @@ class DockerEnvironment(SandboxEnvironment):
         # A tag must not replace the labels that the sweeps select on, or
         # mark a box as a proxy that the job sweep does not count. The job
         # label comes only from ``JOB_TAG``, so a box without one is in no job.
-        tags = {key: value for key, value in spec.tags.items() if key not in (ROLE_LABEL, DOCKER_JOB_LABEL)}
+        tags = {
+            key: value for key, value in spec.tags.items() if key not in (ROLE_LABEL, DOCKER_JOB_LABEL, OWNER_LABEL)
+        }
         self._labels = {**tags, **SANDBOX_LABELS, **({DOCKER_JOB_LABEL: owner} if owner else {})}
         backend = self.backend_owner()
         if backend is not None:
