@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import ntpath
 import os
 import re
 import shutil
@@ -585,6 +586,21 @@ def run_program(argv: list[str], *, timeout: float | None = None, **options: Any
     return subprocess.CompletedProcess(argv, process.returncode, output, errors)
 
 
+def extended_path(path: str) -> str:
+    """Write a Windows path in the extended form, which Windows takes as it is.
+
+    Args:
+        path: The path.
+
+    Returns:
+        The absolute path with no ``.``, ``..`` or ``/``, because Windows resolves none of them in this form.
+    """
+    full = ntpath.abspath(path)
+    if full.startswith("\\\\?\\"):
+        return full
+    return "\\\\?\\UNC\\" + full[2:] if full.startswith("\\\\") else "\\\\?\\" + full
+
+
 def long_path(path: Path) -> Path:
     """Give a folder's path in the form that has no 260-character limit on Windows.
 
@@ -595,12 +611,7 @@ def long_path(path: Path) -> Path:
         The extended path on Windows, else the path as it is.
     """
     # Only the path library of Windows knows this form, so a simulated Windows must not get it.
-    if os.name != "nt":
-        return path
-    full = str(Path(path).absolute())
-    if full.startswith("\\\\?\\"):
-        return Path(full)
-    return Path("\\\\?\\UNC\\" + full[2:] if full.startswith("\\\\") else "\\\\?\\" + full)
+    return Path(extended_path(str(path))) if os.name == "nt" else path
 
 
 def remove_tree(folder: Path) -> None:
@@ -701,9 +712,13 @@ def write_drafts(
     if IS_WINDOWS:
         # Windows ignores the case of a name.
         kept = [path.casefold() for path in (*readonly, *linked_paths(checkout, environment))]
+        seen: set[str] = set()
         for path in clean_drafts(drafts):
             if windows_alias(checkout, path):
                 raise DraftFileError(f"{path} is not a name that Windows can keep.")
+            if path.casefold() in seen:
+                raise DraftFileError(f"{path} and another draft have names that differ only in case.")
+            seen.add(path.casefold())
             if path_inside(path.casefold(), kept):
                 raise DraftFileError(f"{path} is read-only or a link in this repository, so the run cannot change it.")
     return write_to_checkout(checkout, drafts, readonly)
@@ -1096,13 +1111,19 @@ def _indexed_member(checkout: Path, modes: Mapping[str, str]) -> Callable[[tarfi
 
         Returns:
             The entry, or ``None`` for git metadata.
+
+        Raises:
+            RepoFetchError: When a link's target is not UTF-8.
         """
         if _without_git(member) is None:
             return None
         mode = modes.get(member.name)
         member.mode = 0o755 if member.isdir() or mode == "100755" else 0o644
         if mode == "120000" and member.isreg():
-            member.linkname = (checkout / member.name).read_bytes().decode("utf-8")
+            try:
+                member.linkname = (checkout / member.name).read_bytes().decode("utf-8")
+            except UnicodeDecodeError as error:
+                raise RepoFetchError(f"The link {member.name} has a target that is not UTF-8.") from error
             member.type = tarfile.SYMTYPE
             member.size = 0
         return member
@@ -1681,14 +1702,22 @@ def patched_repo_zip(
     except DraftFileError as error:
         raise RepoFetchError(f"A draft file of the run cannot be written: {error}") from None
     # The zip takes its modes from the index on Windows, so the drafts and the patch go there too.
-    indexed = ["--index"] if IS_WINDOWS else []
     if IS_WINDOWS:
         _git(["add", "--all", "--force"], checkout, environment)
     if patch.strip():
         patch_file = workdir / "version.patch"
         # Text mode would write CRLF line ends on Windows.
         patch_file.write_bytes((patch if patch.endswith("\n") else patch + "\n").encode("utf-8"))
-        _git(["apply", *indexed, "--whitespace=nowarn", str(patch_file)], checkout, environment)
+        apply = ["apply", *(["--index"] if IS_WINDOWS else []), "--whitespace=nowarn", str(patch_file)]
+        try:
+            _git(apply, checkout, environment)
+        except RepoFetchError:
+            if not IS_WINDOWS:
+                raise
+            # A version's patch has the line ends that .gitattributes asks for, but the commit can hold CRLF.
+            # Without --index, git compares them in that form by itself.
+            _git(["add", "--renormalize", "."], checkout, environment)
+            _git(apply, checkout, environment)
     modes = index_modes(checkout, environment) if IS_WINDOWS else {}
     folder = repository.rsplit("/", 1)[-1]
     archive = workdir / f"{folder}.zip"

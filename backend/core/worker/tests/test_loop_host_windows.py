@@ -144,3 +144,11 @@ def test_a_candidate_leaves_out_ignored_files_and_shows_a_case_change(monkeypatc
         "Readme",
         "gone",
     ]
+
+
+@pytest.mark.parametrize("after", [{}, {"p/__pycache__/m.pyc": (0o755, b"x")}])
+def test_bytecode_that_the_base_tracks_is_never_a_change(monkeypatch: pytest.MonkeyPatch, after: _Tree) -> None:
+    """The patch leaves bytecode out, also when the candidate deletes it or changes its mode."""
+    kept: _Tree = {"a.txt": (0o644, b"a\n")}
+    base = _tar({**kept, "p/__pycache__/m.pyc": (0o644, b"x")}, {})
+    assert _patch(monkeypatch, base, _tar({**kept, **after}, {})) == ""

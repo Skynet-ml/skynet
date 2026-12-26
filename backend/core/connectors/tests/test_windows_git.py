@@ -615,3 +615,90 @@ def test_a_lookup_error_names_the_git_command(tmp_path: Path) -> None:
     with pytest.raises(RepoFetchError, match="git ls-remote") as raised:
         git_access._lookup(["git", "ls-remote", str(tmp_path / "none")], "credential_helper", {})
     assert "core." not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("path", "extended"),
+    [
+        (r"C:\a\tree\.", r"\\?\C:\a\tree"),
+        (r"C:\a\.\b\..\tree", r"\\?\C:\a\tree"),
+        ("C:/a//tree/", r"\\?\C:\a\tree"),
+        (r"\\?\C:\a\tree", r"\\?\C:\a\tree"),
+        (r"\\server\share\a\..\tree", r"\\?\UNC\server\share\tree"),
+    ],
+)
+def test_the_extended_path_has_no_part_that_windows_does_not_resolve(path: str, extended: str) -> None:
+    """Windows takes this form as it is, so a "." or a "/" in it is an error."""
+    assert github_repo.extended_path(path) == extended
+
+
+def test_two_drafts_with_one_name_in_two_cases_are_refused(tmp_path: Path) -> None:
+    """The second one would replace the first one without an error."""
+    checkout = _checkout(tmp_path / "repo")
+    with pytest.raises(DraftFileError, match="only in case"):
+        github_repo.write_drafts(checkout, {"A.md": "x", "a.md": "y"}, (), dict(os.environ))
+    assert not (checkout / "A.md").exists()
+
+
+def test_a_link_to_a_name_that_is_not_utf8_gives_a_clear_error(tmp_path: Path) -> None:
+    """The caller shows a fetch error to the user, and no other one."""
+    checkout = _checkout(tmp_path / "repo")
+    (checkout / "link").write_bytes(b"caf\xe9")
+    member = tarfile.TarInfo("link")
+    with pytest.raises(RepoFetchError, match="not UTF-8"):
+        github_repo._indexed_member(checkout, {"link": "120000"})(member)
+
+
+@pytest.mark.parametrize("ending", [b"\n", b"\r\n"])
+def test_the_zip_is_the_same_as_on_a_mac_when_the_commit_holds_crlf_in_a_text_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: bytes
+) -> None:
+    """A version's patch has LF, the patch of a commit has CRLF, and both make the zip of a Mac."""
+    bare = _checkout(tmp_path / "origin")
+    _git(bare, "config", "uploadpack.allowAnySHA1InWant", "true")
+    files = {
+        ".gitattributes": ("100644", b"* text=auto\n"),
+        "a.txt": ("100644", b"one\r\ntwo\r\n"),
+        "other.txt": ("100644", b"x\r\n"),
+        "run.sh": ("100755", _SCRIPT),
+    }
+    rows = [
+        f"{mode} {_git(bare, 'hash-object', '-w', '--no-filters', '--stdin', data=data)}\t{name}\0"
+        for name, (mode, data) in files.items()
+    ]
+    _git(bare, "update-index", "-z", "--index-info", data="".join(rows).encode())
+    _git(bare, "commit", "--quiet", "-m", "init")
+    patch = (
+        b"diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n one\n-two\n+three\n".replace(
+            b"one\n-two\n+three\n", b"one" + ending + b"-two" + ending + b"+three" + ending
+        ).decode()
+        + "diff --git a/new.sh b/new.sh\nnew file mode 100755\n--- /dev/null\n+++ b/new.sh\n@@ -0,0 +1 @@\n+x\n"
+    )
+
+    def packed(name: str) -> dict[str, tuple[bytes, bool]]:
+        """Make the zip.
+
+        Args:
+            name: Folder for the work.
+
+        Returns:
+            The bytes of each file, and whether it is a script.
+        """
+        archive = github_repo.patched_repo_zip(
+            "acme/app", _git(bare, "rev-parse", "HEAD"), patch, None, tmp_path / name, remote=str(bare)
+        )
+        with zipfile.ZipFile(archive) as tree:
+            return {
+                info.filename: (tree.read(info), bool((info.external_attr >> 16) & 0o100)) for info in tree.infolist()
+            }
+
+    found = packed("windows")
+    assert found["app/a.txt"] == (b"one" + ending + b"three" + ending, False)
+    assert found["app/other.txt"] == (b"x\r\n", False)
+    assert found["app/run.sh"] == (_SCRIPT, True)
+    assert found["app/new.sh"] == (b"x\n", True)
+    if not IS_WINDOWS:
+        monkeypatch.setattr(github_repo, "IS_WINDOWS", False)
+        # The user's own autocrlf setting of this test is not a setting of the Mac.
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        assert packed("mac") == found

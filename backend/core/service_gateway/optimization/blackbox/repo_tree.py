@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import base64
 import logging
+import ntpath
+import os
 import posixpath
 import re
 import shutil
@@ -826,6 +828,20 @@ def _index_entries(checkout: Path) -> dict[str, tuple[str, str]]:
     return entries
 
 
+def _extended_path(path: str) -> str:
+    """Write a Windows path in the extended form, which has no 260-character limit.
+
+    Args:
+        path: The path.
+
+    Returns:
+        The absolute path with no ``.``, ``..`` or ``/``, because Windows resolves none of them in this form.
+        A network path stays in the usual form.
+    """
+    full = ntpath.abspath(path)
+    return full if full.startswith("\\\\") else f"\\\\?\\{full}"
+
+
 def _extract_on_windows(tree: tarfile.TarFile, destination: Path) -> dict[str, str]:
     """Unpack a tree where the disk holds no git links: each link becomes a text file with its target.
 
@@ -838,10 +854,7 @@ def _extract_on_windows(tree: tarfile.TarFile, destination: Path) -> dict[str, s
     Returns:
         The git mode for each file of the archive.
     """
-    root = destination.absolute()
-    if sys.platform == "win32" and not str(root).startswith("\\\\"):
-        # The extended form has no 260-character limit.
-        root = Path(f"\\\\?\\{root}")
+    root = Path(_extended_path(str(destination))) if sys.platform == "win32" else destination.absolute()
     modes: dict[str, str] = {}
     links: dict[str, str] = {}
 
@@ -853,13 +866,15 @@ def _extract_on_windows(tree: tarfile.TarFile, destination: Path) -> dict[str, s
             folder: Folder the tree goes in.
 
         Returns:
-            The entry to write, or ``None`` for a link.
+            The entry to write under its plain path, or ``None`` for a link and for the folder itself.
 
         Raises:
             RuntimeError: When Windows would write the entry to another file.
         """
         checked = tarfile.data_filter(member, folder)
         path = _member_path(member.name)
+        if path == ".":
+            return None
         if any(_WINDOWS_ALIAS.fullmatch(part) for part in path.split("/")):
             raise RuntimeError(f"Windows cannot hold the file name {path!r} of this repository.")
         if member.issym():
@@ -869,7 +884,9 @@ def _extract_on_windows(tree: tarfile.TarFile, destination: Path) -> dict[str, s
         if not member.isdir():
             links.pop(path, None)
             modes[path] = "100755" if member.mode & 0o100 else "100644"
-        return checked
+        # The extended form of the root takes a "." or a "/" in a name as it is.
+        target = os.path.normpath(checked.linkname) if checked.islnk() else checked.linkname
+        return checked.replace(name=path, linkname=target, deep=False)
 
     tree.extractall(root, filter=keep)
     for path, target in links.items():
@@ -1023,8 +1040,12 @@ def fill_checkout(checkout: Path, tree: tarfile.TarFile) -> None:
         return
     modes = _extract_on_windows(tree, checkout)
     forget_file_stats(checkout)
+    # ``version_patch`` leaves bytecode out, so its base entry stays as it is.
+    modes = {path: mode for path, mode in modes.items() if not is_bytecode_cache(path)}
     # Git keeps the old name of a file when only the case changes, so a name that is gone leaves the index first.
-    gone = "".join(f"{path}\0" for path in _index_entries(checkout) if path not in modes)
+    gone = "".join(
+        f"{path}\0" for path in _index_entries(checkout) if path not in modes and not is_bytecode_cache(path)
+    )
     _git(["update-index", "--force-remove", "-z", "--stdin"], checkout, gone)
     _git(["add", "--all", "--", ".", _BYTECODE_CACHE_EXCLUDE], checkout)
     # What is still not in the index is what ``version_patch`` leaves out.

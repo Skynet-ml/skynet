@@ -10,6 +10,7 @@ import io
 import subprocess
 import tarfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -207,3 +208,70 @@ def test_no_git_gives_a_clear_message(tmp_path: Path, monkeypatch: pytest.Monkey
     monkeypatch.setattr(repo_tree.shutil, "which", lambda _name: found)
     with pytest.raises(RuntimeError, match="Install Git for Windows"):
         reset_tree(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("path", "extended"),
+    [
+        (r"C:\a\tree\.", r"\\?\C:\a\tree"),
+        (r"C:\a\.\b\..\tree", r"\\?\C:\a\tree"),
+        ("C:/a//tree/", r"\\?\C:\a\tree"),
+        (r"\\?\C:\a\tree", r"\\?\C:\a\tree"),
+        (r"\\server\share\a\..\tree", r"\\server\share\tree"),
+    ],
+)
+def test_the_extended_path_has_no_part_that_windows_does_not_resolve(path: str, extended: str) -> None:
+    """Windows takes this form as it is, so a "." or a "/" in it is an error."""
+    assert repo_tree._extended_path(path) == extended
+
+
+def test_the_unpack_gives_each_entry_its_plain_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Python joins the name to the folder as it is, and the extended form of the folder takes no "." part."""
+    archive = tmp_path / "tree.tar"
+    with tarfile.open(archive, "w") as tree:
+        for name, kind, target in (
+            (".", tarfile.DIRTYPE, ""),
+            ("./docs", tarfile.DIRTYPE, ""),
+            ("./docs/./a.txt", tarfile.REGTYPE, ""),
+            ("./docs/b.txt", tarfile.LNKTYPE, "./docs/a.txt"),
+        ):
+            entry = tarfile.TarInfo(name)
+            entry.type, entry.linkname, entry.mode = kind, target, 0o755
+            tree.addfile(entry)
+    names: list[tuple[str, str]] = []
+    real = tarfile.TarFile.extractall
+
+    def extractall(self: tarfile.TarFile, path: Path, *, filter: Any) -> None:
+        """Keep the name and the target of each entry that goes to the disk.
+
+        Args:
+            self: The archive.
+            path: Folder the tree goes in.
+            filter: The filter of the code under test.
+        """
+
+        def keep(member: tarfile.TarInfo, folder: str) -> tarfile.TarInfo | None:
+            """Keep one entry's name.
+
+            Args:
+                member: The entry.
+                folder: Folder the tree goes in.
+
+            Returns:
+                The result of the filter.
+            """
+            checked = filter(member, folder)
+            if checked is not None:
+                names.append((checked.name, checked.linkname.replace("\\", "/")))
+            return checked
+
+        real(self, path, filter=keep)
+
+    monkeypatch.setattr(tarfile.TarFile, "extractall", extractall)
+    destination = tmp_path / "out"
+    destination.mkdir()
+    with tarfile.open(archive) as tree:
+        modes = repo_tree._extract_on_windows(tree, destination)
+    assert names == [("docs", ""), ("docs/a.txt", ""), ("docs/b.txt", "docs/a.txt")]
+    assert set(modes) == {"docs/a.txt", "docs/b.txt"}
+    assert (destination / "docs" / "b.txt").is_file()
