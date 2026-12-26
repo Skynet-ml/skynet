@@ -510,6 +510,41 @@ def test_a_growth_with_encrypted_reasoning_is_not_compared(block: dict[str, str]
     assert (generalist._growth_parts(first, last) is not None) == compared
 
 
+@pytest.mark.parametrize(("share", "bad"), [(1.0, False), (0.7, True), (1.6, True)])
+def test_a_turn_with_reasoning_and_many_tool_calls_reports_only_a_wrong_count(share: float, bad: bool) -> None:
+    """The template writes each call id twice, and that is no fault of the tokenizer."""
+    model = "openrouter/openai/gpt-6-astra"
+    source = source_for(model)
+    ids = [f"call_{hashlib.sha256(bytes([n])).hexdigest()[:24]}" for n in range(40)]
+    calls = [{"id": one, "function": {"name": "run", "arguments": '{"code": "x"}'}} for one in ids]
+    asked = {"role": "user", "content": "go"}
+    thinking = "I read the file and then I run the code. " * 60
+    answer = {"role": "assistant", "content": "", "reasoning_content": thinking, "tool_calls": calls}
+    results = [{"role": "tool", "tool_call_id": one, "content": "one line of output " * 40} for one in ids]
+    texts = [thinking, *ids, *ids]
+    texts += [text for call in calls for text in call["function"].values()]
+    texts += [result["content"] for result in results]
+    marks = 10 * (1 + len(results))
+    grown = sum(token_count.count_parts(model, [[text] for text in texts], 60, source=source)) + marks
+    first = {"provider": "Host", "messages": [asked], "usage": {"prompt_tokens": 1_000}}
+    usage = {"prompt_tokens": 1_000 + round(grown * share)}
+    last = {"provider": "Host", "messages": [asked, answer, *results], "usage": usage}
+    gaps: list[float | None] = []
+    generalist.turn_context_usage(
+        [first, last],
+        model=model,
+        connector_names=set(),
+        skill_names=[],
+        skill_texts=[],
+        window=200_000,
+        max_output=8_192,
+        previous=None,
+        on_count=lambda _tokenizer, gap: gaps.append(gap),
+    )
+    assert len(gaps) == 1
+    assert ((gaps[0] or 0) > stored_tokenizers.MAX_GAP) == bad
+
+
 def test_a_tokenizer_that_misses_the_vendors_count_loses_its_place(
     engine: Engine, store: LocalObjectStore, site: _Site
 ) -> None:

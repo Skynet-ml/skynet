@@ -6418,6 +6418,20 @@ def _message_texts(message: Mapping[str, Any]) -> list[str]:
     return texts
 
 
+def _tool_call_ids(message: Mapping[str, Any]) -> list[str]:
+    """Read the ids that tie tool calls to their results in one chat message.
+
+    Args:
+        message: One LiteLLM chat message.
+
+    Returns:
+        The id of each tool call, or the id that a tool result answers.
+    """
+    calls = message.get("tool_calls") or []
+    ids = [call.get("id") if isinstance(call, Mapping) else getattr(call, "id", None) for call in calls]
+    return [value for value in (*ids, message.get("tool_call_id")) if isinstance(value, str)]
+
+
 def _hidden_reasoning(message: Mapping[str, Any]) -> bool:
     """Tell whether a message replays reasoning that has no readable text.
 
@@ -6540,8 +6554,8 @@ def _growth_parts(first: Mapping[str, Any], last: Mapping[str, Any]) -> tuple[li
         last: The turn's last measured call.
 
     Returns:
-        The content of the first and the last call, then their reasoning and
-        tool calls, each without the messages that both share, and the number
+        The content of the first and the last call, then their reasoning,
+        tool calls and ids, each without the messages that both share, and the number
         of added messages. ``None`` when the two calls cannot be compared.
     """
     provider = first.get("provider")
@@ -6568,9 +6582,13 @@ def _growth_parts(first: Mapping[str, Any], last: Mapping[str, Any]) -> tuple[li
     if any(_image_parts(message) or _hidden_reasoning(message) for messages in rests for message in messages):
         return None
     content = [[text for m in messages for text in _content_texts(m.get("content"))] for messages in rests]
-    # ``_message_texts`` starts with the texts of the content.
+    # ``_message_texts`` starts with the texts of the content. A template can also write the tool call ids.
     others = [
-        [text for m in messages for text in _message_texts(m)[len(_content_texts(m.get("content"))) :]]
+        [
+            text
+            for m in messages
+            for text in (*_message_texts(m)[len(_content_texts(m.get("content"))) :], *_tool_call_ids(m))
+        ]
         for messages in rests
     ]
     parts = [*content, *others]
