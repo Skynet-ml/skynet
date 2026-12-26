@@ -18,6 +18,13 @@ interface ChatLoad {
 
 const NO_ANSWER: SavedChat = { detail: null, missing: false };
 
+/** The first of two answers that has a chat, or `own` when neither has one. */
+function firstWithChat(own: Promise<SavedChat>, earlier: Promise<SavedChat>): Promise<SavedChat> {
+  const withChat = (answer: Promise<SavedChat>) =>
+    answer.then((chat) => (chat.detail ? chat : Promise.reject(chat)));
+  return Promise.any([withChat(own), withChat(earlier)]).catch(() => own);
+}
+
 /**
  * The saved chat that loads now. The user can go on to another chat, a new chat or the setup
  * while the server answers, so only the newest pick gets its answer; an older one reads as no chat.
@@ -56,12 +63,10 @@ export function useLoadingChat(
       // The setup and the reload of the chat on view read too, and they have their own checks.
       if (!picking.current) return read(id);
       // A second pick of the chat that loads keeps what the user typed since the first one,
-      // and the first answer counts if the second request fails.
+      // and the first request that has the chat opens it.
       const first = current.current?.id === id ? current.current : null;
-      const answer = read(id).then(async (own) => {
-        const earlier = own.detail ? null : await first?.answer;
-        return earlier?.detail ? earlier : own;
-      });
+      const own = read(id);
+      const answer = first ? firstWithChat(own, first.answer) : own;
       const load = { id, answer, giveDraft: first ? first.giveDraft : drafts.current?.catchDraft() };
       show(load);
       const chat = await answer;

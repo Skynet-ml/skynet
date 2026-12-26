@@ -260,7 +260,7 @@ export function ConversationList({
         return (
           <div key={group.key} className="mt-2 first:mt-0">
             {group.label && !flat && (
-              <div className="flex items-center gap-1.5 ps-2.5 pe-2 py-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
+              <div className="flex items-center gap-1.5 px-2 py-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
                 {group.key === "pinned" ? (
                   <PushPin className="size-3 shrink-0" aria-hidden="true" />
                 ) : (

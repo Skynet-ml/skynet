@@ -128,7 +128,9 @@ test("a chat picked two times opens one time, with the text typed since the firs
     ["the first fails, then the second answers", ["fail", "ok"], [1, 2], "a answer 2"],
     ["the second answers, then the first fails", ["fail", "ok"], [2, 1], "a answer 2"],
     ["the second answers, then the first", ["ok", "ok"], [2, 1], "a answer 2"],
-    ["the first answers, then the second", ["ok", "ok"], [1, 2], "a answer 2"],
+    ["the first answers, then the second", ["ok", "ok"], [1, 2], "a answer 1"],
+    ["the first answers, and the second never does", ["ok", "ok"], [1], "a answer 1"],
+    ["the second answers, and the first never does", ["ok", "ok"], [2], "a answer 2"],
     ["the first answers, then the second fails", ["ok", "fail"], [1, 2], "a answer 1"],
     ["the second fails, then the first answers", ["ok", "fail"], [2, 1], "a answer 1"],
   ];
@@ -136,9 +138,28 @@ test("a chat picked two times opens one time, with the text typed since the firs
     const p = await mount();
     await p.pick("a");
     await p.pick("a");
-    for (const n of order) await p[results[n - 1]](n);
+    for (const n of order) {
+      await p[results[n - 1]](n);
+      // The first answer that has the chat opens it at once.
+      const open = results[n - 1] === "ok" || p.log.opened.length > 0;
+      assert.equal(p.seen.hook.loadingChat, open ? null : "a", name);
+    }
     assert.equal(p.seen.hook.loadingChat, null, name);
     assert.deepEqual(p.log, { opened: [opened], active: ["a"], given: ["a from pick 1"], toasts: [] }, name);
+    await p.unmount();
+  }
+});
+
+test("a chat picked two times ends its loading only when both requests fail", async () => {
+  for (const order of [[1, 2], [2, 1]]) {
+    const p = await mount();
+    await p.pick("a");
+    await p.pick("a");
+    await (order[0] === 1 ? p.fail(1) : p.gone(2));
+    assert.equal(p.seen.hook.loadingChat, "a");
+    await (order[1] === 1 ? p.fail(1) : p.gone(2));
+    assert.equal(p.seen.hook.loadingChat, null);
+    assert.deepEqual([p.log.opened, p.log.active, p.log.given], [[], [], []]);
     await p.unmount();
   }
 });
