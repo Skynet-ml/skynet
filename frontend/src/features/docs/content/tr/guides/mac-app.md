@@ -149,7 +149,7 @@ Boşta kalma süresi veya en uzun ömür dolduktan sonra Mac'i yeniden bağlayı
 
 ### Bağlantı durumu
 
-Uygulama şu durumlardan birini gösterir: **Yerel mod**, **Bu Mac’te oturum açık**, **Eşitlemek için giriş yapın** veya **Oturum açık (çevrimdışı)**.
+Uygulama şu durumlardan birini gösterir: **Yerel mod**, **Bu bilgisayarda oturum açık**, **Eşitlemek için giriş yapın** veya **Oturum açık (çevrimdışı)**.
 
 ## Yerel hizmetler ve veriler
 

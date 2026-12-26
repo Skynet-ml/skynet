@@ -1778,7 +1778,7 @@ void test("unlinked mac: remote servers ask to sign in; old rows and dataset row
   await mount();
   assert.match(
     document.body.textContent ?? "",
-    /Sign in to add remote servers\. They are the same on this Mac and on the web\./,
+    /Sign in to add remote servers\. They are the same on this computer and on the web\./,
   );
   assert.ok(buttonByText("Sign in to sync"));
   assert.ok(!document.querySelector('[aria-label="Connect Linear"]'), "no remote presets");

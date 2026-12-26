@@ -149,7 +149,7 @@ Después de la caducidad por inactividad o de la antigüedad máxima, vuelve a v
 
 ### Estado del vínculo
 
-La app muestra uno de estos estados: **Modo local**, **Sesión iniciada en este Mac**, **Inicia sesión para sincronizar** o **Sesión iniciada (sin conexión)**.
+La app muestra uno de estos estados: **Modo local**, **Sesión iniciada en este ordenador**, **Inicia sesión para sincronizar** o **Sesión iniciada (sin conexión)**.
 
 ## Servicios y datos locales
 

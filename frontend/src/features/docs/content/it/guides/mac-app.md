@@ -149,7 +149,7 @@ Dopo il timeout di inattività o la durata massima, collega di nuovo il Mac.
 
 ### Stato del collegamento
 
-L'app mostra uno di questi stati: **Modalità locale**, **Accesso effettuato su questo Mac**, **Accedi per sincronizzare** o **Accesso effettuato (offline)**.
+L'app mostra uno di questi stati: **Modalità locale**, **Accesso effettuato su questo computer**, **Accedi per sincronizzare** o **Accesso effettuato (offline)**.
 
 ## Servizi e dati locali
 

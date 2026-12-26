@@ -271,7 +271,7 @@ void test("each waiting version is approved alone, with its exact digest", () =>
       state = waiting;
       await React.act(async () => new Promise((done) => setTimeout(done, 3200)));
       await settle();
-      await click(`Add ${HEBREW} to this Mac`);
+      await click(`Add ${HEBREW} to this computer`);
       assert.deepEqual(changes().at(-1)!.body, {
         on: true,
         approved: [{ name: HEBREW, digest: "d2", side: "web" }],
@@ -304,7 +304,7 @@ void test("errors, skipped skills and kept copies are shown, and a copy comes ba
       assert.match(text(), /Last sync: /);
       assert.ok(text().includes(msg("settings.skills.sync.offline")));
       assert.match(text(), /one\u2069 is off in the web chat, so it was not added/);
-      assert.match(text(), /two\u2069 is off only in the web chat. It is still active on this Mac/);
+      assert.match(text(), /two\u2069 is off only in the web chat. It is still active on this computer/);
       assert.match(text(), /three\u2069 did not sync/);
       assert.match(text(), /From the web, /);
       await click("Restore old");
@@ -328,9 +328,9 @@ void test("a kept version of another device shows the warning and sends its exac
       ],
     }),
     async () => {
-      assert.ok(text().includes(`${iso("deploy")} is different from the version on this Mac.`));
+      assert.ok(text().includes(`${iso("deploy")} is different from the version on this computer.`));
       assert.ok(!button("Restore deploy"));
-      await click("Add deploy to this Mac");
+      await click("Add deploy to this computer");
       assert.deepEqual(changes().at(-1), {
         call: "POST /local/skills-sync/copies/c2/restore",
         body: { approved: "d2" },
@@ -357,9 +357,9 @@ void test("a waiting version shows its source, its files and their texts as plai
     running({ waiting: [{ ...version("v-text", "deploy", { replaces: "mine" }), side: "web" }] }),
     async () => {
       const row = document.querySelector("li")!;
-      assert.ok(text().includes(`${iso("deploy")} is different from the version on this Mac.`));
+      assert.ok(text().includes(`${iso("deploy")} is different from the version on this computer.`));
       assert.ok(text().includes(msg("settings.skills.sync.source_mac")));
-      assert.match(text(), /commands that an agent runs on this Mac/);
+      assert.match(text(), /commands that an agent runs on this computer/);
       const parts = [...row.querySelectorAll("li")].map((node) => node.textContent);
       assert.deepEqual(parts, [
         "Added <b>x</b>.sh<img src=x>\nrm",
@@ -386,7 +386,7 @@ void test("a waiting version shows its source, its files and their texts as plai
       assert.ok(
         requests.some(({ call }) => call === "GET /local/skills-sync/files/v-text?digest=d-v-text"),
       );
-      await click("Add deploy to this Mac");
+      await click("Add deploy to this computer");
       assert.deepEqual(changes().at(-1)!.body, {
         on: true,
         approved: [{ name: "deploy", digest: "d-v-text", side: "web" }],
@@ -432,7 +432,7 @@ void test("the kept copies stay in reach while the sync is off", () => {
       call: "POST /local/skills-sync/copies/c1/restore",
       body: {},
     });
-    await click("Add release to this Mac");
+    await click("Add release to this computer");
     assert.deepEqual(changes().at(-1), {
       call: "POST /local/skills-sync/copies/c2/restore",
       body: { approved: "d-c2" },
@@ -452,13 +452,13 @@ void test("a version cannot be approved before its files are on the screen", () 
     }),
     async () => {
       for (const name of ["gone", "moved", "linked"])
-        assert.ok(button(`Add ${name} to this Mac`)!.disabled, name);
+        assert.ok(button(`Add ${name} to this computer`)!.disabled, name);
       const failure = msg("settings.skills.sync.review_failed");
       assert.equal(text().split(failure).length, 3, "the failed read and the other folder state");
       assert.ok(!text().includes("moved text"));
       files["v-gone"] = added();
       await click(msg("settings.retry"));
-      assert.ok(!button("Add gone to this Mac")!.disabled);
+      assert.ok(!button("Add gone to this computer")!.disabled);
     },
     200,
     {
@@ -486,14 +486,14 @@ void test("each source and each state of this Mac has its own true text", () =>
     }),
     async () => {
       const rows = ["one", "two", "three", "four"].map(
-        (name) => button(`Add ${name} to this Mac`)!.closest("li")!.textContent!,
+        (name) => button(`Add ${name} to this computer`)!.closest("li")!.textContent!,
       );
       const risk = msg("settings.skills.sync.review_risk");
       const expected = [
-        ["one\u2069 is not on this Mac.", "source_mac", true],
-        ["two\u2069 is different from the version on this Mac.", "source_this_mac", true],
+        ["one\u2069 is not on this computer.", "source_mac", true],
+        ["two\u2069 is different from the version on this computer.", "source_this_mac", true],
         ["three\u2069 cannot be added: an item with this name", "source_api_token", true],
-        ["four\u2069 has the same files as on this Mac.", "source_unknown", false],
+        ["four\u2069 has the same files as on this computer.", "source_unknown", false],
       ] as const;
       expected.forEach(([state_, source, warns], index) => {
         assert.ok(rows[index]!.includes(state_), rows[index]);
@@ -519,7 +519,7 @@ void test("a new version under an open view shows its own files before it can be
         reads.map(({ call }) => call),
         ["d1", "d2"].map((digest) => `GET /local/skills-sync/files/v-next?digest=${digest}`),
       );
-      await click("Add deploy to this Mac");
+      await click("Add deploy to this computer");
       assert.deepEqual(changes().at(-1)!.body, {
         on: true,
         approved: [{ name: "deploy", digest: "d2", side: "web" }],
@@ -561,9 +561,9 @@ void test("one action at a time: every button, the switch and the poll wait for 
     async () => {
       const labels = [
         "Send deploy anyway",
-        "Add web to this Mac",
+        "Add web to this computer",
         "Restore old",
-        "Add kept to this Mac",
+        "Add kept to this computer",
         switchLabel(),
       ];
       for (const label of labels) assert.ok(!button(label)!.disabled, label);
@@ -642,7 +642,7 @@ void test("each skip reason and a running sync have their own text", () => {
     full: "no room for more skills",
     unreadable: "its files cannot be read",
     other: "is not allowed",
-    off: "was not added to this Mac",
+    off: "was not added to this computer",
     web_off: "is off only in the web chat",
   };
   const skipped = Object.keys(reasons).map((reason) => ({ name: `n-${reason}`, reason }));

@@ -41,6 +41,7 @@ import {
 } from "@/shared/ui/sidebar-row";
 import { chatRowStatus } from "@/shared/ui/sidebar-row-status";
 import { SidebarRowStatusMark } from "@/shared/ui/sidebar-row-status-mark";
+import { isMac } from "@/shared/hooks/use-is-mac";
 import { useStableHandlers } from "@/shared/lib/use-stable-handlers";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/primitives/button";
@@ -348,7 +349,7 @@ function openTarget(
     const folder = workspace.path;
     if (!reveal || !folder) return null;
     return {
-      label: msg("sidebar.chats.open_in_finder"),
+      label: msg(isMac() ? "sidebar.chats.open_in_finder" : "sidebar.chats.show_in_folder"),
       icon: FolderOpen,
       open: () =>
         void reveal(folder)

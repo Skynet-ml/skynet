@@ -738,7 +738,7 @@ function CommentHead({ children }: { children?: React.ReactNode }) {
 /** Hears when a comment box opens (1) and closes (-1), so its owner can keep the diff under it. */
 export const CommentBoxes = React.createContext<((change: 1 | -1) => void) | null>(null);
 
-/** The open box for a note on one line. "Add comment" (⌘↵) queues it for the agent's next message; Esc closes it when it has no new words. */
+/** The open box for a note on one line. "Add comment" (⌘↵ or Ctrl+↵) queues it for the agent's next message; Esc closes it when it has no new words. */
 function CommentDraft({
   onSave,
   onCancel,

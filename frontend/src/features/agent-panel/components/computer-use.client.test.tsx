@@ -122,7 +122,7 @@ void it("names the app only in its own chat, and Stop stops from each chat", asy
   );
   assert.equal(
     host.querySelector('[role="status"]')?.textContent?.replace("Stop", ""),
-    "Skynet has access to your Mac",
+    "Skynet has access to your computer",
   );
   await act(async () =>
     emit({ pending: [], using: { chat: "c1", name: "Notes", bundleId: "com.apple.Notes" } }),
@@ -166,7 +166,7 @@ void it("shows the screen bar while the agent holds the whole screen", async () 
 
 void it("keeps Stop while a chat has idle access, and hides the bar when the access ends", async () => {
   await act(async () => emit({ pending: [], using: null, access: true }));
-  assert.match(host.textContent ?? "", /Skynet has access to your Mac/);
+  assert.match(host.textContent ?? "", /Skynet has access to your computer/);
   await act(async () => button("Stop").dispatchEvent(new MouseEvent("click", { bubbles: true })));
   assert.deepEqual(calls.at(-1), ["stop"]);
   await act(async () => emit({ pending: [], using: null, access: false }));
