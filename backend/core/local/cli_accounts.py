@@ -1,9 +1,10 @@
-"""Keep several named accounts (subscriptions) of Claude Code and Codex on this Mac.
+"""Keep several accounts (subscriptions) of Claude Code and Codex on this Mac.
 
 Each added account is one empty private folder that the vendor's own CLI signs in to:
 ``CLAUDE_CONFIG_DIR`` for Claude Code and ``CODEX_HOME`` for Codex. The present sign-in is the
 first account, :data:`FIRST`; it has no folder here, and nothing here changes it. The list is
-``<local_state_dir>/cli-accounts/accounts.json`` and holds names only, no path and no secret.
+``<local_state_dir>/cli-accounts/accounts.json`` and holds no path and no secret. It keeps the last
+known email of each sign-in, which is what the app shows for an account.
 
 A chat keeps its choice in its own folder (:data:`CHOICE_FILE`), apart from the CLI session
 file, which a failed turn deletes. :func:`choose` is the one place that decides a chat's
@@ -14,8 +15,8 @@ A file that cannot be read is an error and stays as it is: Skynet must not guess
 an account that the user picks repairs a chat, and the damaged file is then kept under a new name.
 
 Nothing here reads, copies, moves or logs a credential. Sign-in, sign-out and status are the
-vendor's own commands; only the exit code of the status command is read, as its output can
-name the user.
+vendor's own commands. Only the exit code of a command is read, and the email that Claude Code's
+status command prints; no output is logged, as it can name the user.
 """
 
 from __future__ import annotations
@@ -47,7 +48,7 @@ from core.platform_compat import IS_WINDOWS, is_link, kill_tree, new_group_kwarg
 
 logger = logging.getLogger(__name__)
 
-# The user's present sign-in. Its folder is the vendor's own, so it can be renamed but not removed.
+# The user's present sign-in. Its folder is the vendor's own, so it cannot be removed.
 FIRST = "first"
 
 CHOICE_FILE = "cli-accounts.json"
@@ -57,7 +58,6 @@ _LOST = ""
 # In the choice file, before a provider id: the user's pick for subagents. It is apart from the chat's own
 # account, whose change ends the CLI's session.
 _PICK = "subagent:"
-NAME_MAX_LENGTH = 64
 MAX_ACCOUNTS = 20
 _STATUS_SECONDS = 20.0
 _LOGOUT_SECONDS = 30.0
@@ -108,9 +108,10 @@ class CliAccount:
     Attributes:
         id: :data:`FIRST`, or the random id that also names the account's folder.
         provider_id: The CLI's chat provider.
-        name: The user's name for it; empty for the first account until the user names it.
+        name: A name that an older Skynet asked the user for; empty for a newer account.
         default: Whether new chats use it.
         paused: Whether new chats and subagents must not use it.
+        email: The last known email of its sign-in; empty when it is signed out or the CLI gives none.
     """
 
     id: str
@@ -118,6 +119,16 @@ class CliAccount:
     name: str
     default: bool = False
     paused: bool = False
+    email: str = ""
+
+    @property
+    def label(self) -> str:
+        """Return what the app shows for the account.
+
+        Returns:
+            The email, else the name from an older Skynet, else an empty string.
+        """
+        return self.email or self.name
 
 
 class AccountError(Exception):
@@ -128,11 +139,11 @@ class AccountError(Exception):
 
         Args:
             reason: ``unknown_provider``, ``removed``, ``paused``, ``unreadable`` (the account list),
-                ``chat_unreadable`` (the account of this chat), ``signed_out``, ``bad_name``, ``too_many``,
-                ``first_account``, ``is_default``, ``in_use``, ``not_installed``, ``logout_failed``,
-                ``trash_failed`` or ``not_available`` (on Windows).
-            name: The account's name, when it is known.
-            account_id: The account's id, for ``signed_out``.
+                ``chat_unreadable`` (the account of this chat), ``signed_out``, ``too_many``, ``first_account``,
+                ``is_default``, ``in_use``, ``not_installed``, ``logout_failed``, ``trash_failed`` or
+                ``not_available`` (on Windows).
+            name: The account's :attr:`CliAccount.label`, when it is known.
+            account_id: The account's id, for ``signed_out`` and ``paused``.
         """
         super().__init__(reason)
         self.reason = reason
@@ -204,6 +215,7 @@ def _rows(provider_id: str, rows: Any) -> list[CliAccount]:
             raise AccountError("unreadable")
         if not all(isinstance(row.get(flag), bool) for flag in ("default", "paused")):
             raise AccountError("unreadable")
+        email = row.get("email")
         found.append(
             CliAccount(
                 row["id"],
@@ -211,6 +223,7 @@ def _rows(provider_id: str, rows: Any) -> list[CliAccount]:
                 row["name"],
                 default=row["default"],
                 paused=row["paused"],
+                email=email if isinstance(email, str) else "",
             )
         )
     return found
@@ -314,24 +327,6 @@ def find(provider_id: str, account_id: str) -> CliAccount:
     raise AccountError("removed")
 
 
-def _clean_name(name: str) -> str:
-    """Trim an account name.
-
-    Args:
-        name: The name the user typed.
-
-    Returns:
-        The name.
-
-    Raises:
-        AccountError: ``bad_name`` for a name that is blank, too long, or has a control character.
-    """
-    text = name.strip()
-    if not text or len(text) > NAME_MAX_LENGTH or not text.isprintable():
-        raise AccountError("bad_name")
-    return text
-
-
 def _change(provider_id: str, edit: Callable[[list[CliAccount]], list[CliAccount]]) -> list[CliAccount]:
     """Change a provider's accounts and save them.
 
@@ -355,20 +350,19 @@ def _change(provider_id: str, edit: Callable[[list[CliAccount]], list[CliAccount
         return saved[provider_id]
 
 
-def add(provider_id: str, name: str) -> CliAccount:
+def add(provider_id: str) -> CliAccount:
     """Add an account with a new empty private folder. The user signs in to it afterwards.
 
     Args:
         provider_id: The provider.
-        name: The user's name for it.
 
     Returns:
         The account.
 
     Raises:
-        AccountError: ``unknown_provider``, ``bad_name``, ``too_many`` or ``unreadable``.
+        AccountError: ``unknown_provider``, ``too_many`` or ``unreadable``.
     """
-    account = CliAccount(uuid.uuid4().hex, provider_id, _clean_name(name))
+    account = CliAccount(uuid.uuid4().hex, provider_id, "")
     made: list[Path] = []
 
     def edit(rows: list[CliAccount]) -> list[CliAccount]:
@@ -399,15 +393,35 @@ def add(provider_id: str, name: str) -> CliAccount:
     return account
 
 
-def update(
-    provider_id: str, account_id: str, *, name: str | None = None, default: bool = False, paused: bool | None = None
-) -> list[CliAccount]:
-    """Rename an account, make it the default, or pause or resume it.
+def keep_email(provider_id: str, account_id: str, email: str) -> None:
+    """Save the email of an account's sign-in, so the app shows it without asking the CLI again.
 
     Args:
         provider_id: The provider.
         account_id: The account.
-        name: The new name, or ``None`` to keep it.
+        email: The email, or an empty string to forget it.
+    """
+    try:
+        with _lock:
+            # An answer from before a sign-out must not bring the email back.
+            if email and is_leaving(provider_id, account_id):
+                return
+            if find(provider_id, account_id).email != email:
+                _change(
+                    provider_id,
+                    lambda rows: [replace(row, email=email) if row.id == account_id else row for row in rows],
+                )
+    except (AccountError, OSError):
+        # The email is only a label, so the caller's own answer still counts.
+        logger.warning("The email of a CLI account was not saved.")
+
+
+def update(provider_id: str, account_id: str, *, default: bool = False, paused: bool | None = None) -> list[CliAccount]:
+    """Make an account the default, or pause or resume it.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account.
         default: Whether to make it the default. A paused account then resumes.
         paused: Whether to pause it, or ``None`` to keep the state.
 
@@ -415,10 +429,9 @@ def update(
         The provider's accounts after the change.
 
     Raises:
-        AccountError: ``removed``, ``bad_name``, ``unreadable``, or ``is_default`` for a pause of the default
+        AccountError: ``removed``, ``unreadable``, or ``is_default`` for a pause of the default
             account, as new chats would then have no account.
     """
-    text = None if name is None else _clean_name(name)
 
     def edit(rows: list[CliAccount]) -> list[CliAccount]:
         """Apply the change to the account.
@@ -437,13 +450,12 @@ def update(
                 changed.append(replace(row, default=row.default and not default))
                 continue
             if default and (provider_id, account_id) in _removing:
-                raise AccountError("removed", row.name)
+                raise AccountError("removed", row.label)
             if paused and (row.default or default):
-                raise AccountError("is_default", row.name)
+                raise AccountError("is_default", row.label)
             changed.append(
                 replace(
                     row,
-                    name=row.name if text is None else text,
                     default=row.default or default,
                     paused=False if default else row.paused if paused is None else paused,
                 )
@@ -744,7 +756,7 @@ def choose(
         return next(account for account in accounts(provider_id) if account.default)
     account = find(provider_id, wanted)
     if account.paused and (subagent or wanted != present):
-        raise AccountError("paused", account.name)
+        raise AccountError("paused", account.label, account.id)
     return account
 
 
@@ -906,7 +918,7 @@ def run_on_windows(
         stdin=subprocess.DEVNULL,
         stdout=stdout,
         stderr=subprocess.DEVNULL,
-        text=True,
+        encoding="utf-8",
         errors="replace",
         **new_group_kwargs(),
     )
@@ -920,8 +932,10 @@ def run_on_windows(
     return subprocess.CompletedProcess(argv, process.returncode, output)
 
 
-def _command(provider_id: str, account_id: str, args: tuple[str, ...], seconds: float) -> int | None:
-    """Run one of the vendor's account commands on an account's folder and drop its output.
+def _command(
+    provider_id: str, account_id: str, args: tuple[str, ...], seconds: float
+) -> subprocess.CompletedProcess[str] | None:
+    """Run one of the vendor's account commands on an account's folder.
 
     Args:
         provider_id: The provider.
@@ -930,7 +944,7 @@ def _command(provider_id: str, account_id: str, args: tuple[str, ...], seconds: 
         seconds: The time limit.
 
     Returns:
-        The exit code, or ``None`` when the command could not run or took too long.
+        The ended command, or ``None`` when it could not run or took too long. Never log its output.
 
     Raises:
         AccountError: ``not_installed`` or ``removed``.
@@ -949,16 +963,18 @@ def _command(provider_id: str, account_id: str, args: tuple[str, ...], seconds: 
     }
     try:
         if IS_WINDOWS:
-            return run_on_windows([binary, *args], env, seconds).returncode
+            return run_on_windows([binary, *args], env, seconds, subprocess.PIPE)
         return subprocess.run(
             [binary, *args],
             env=env,
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
+            encoding="utf-8",
+            errors="replace",
             timeout=seconds,
             check=False,
-        ).returncode
+        )
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -979,12 +995,16 @@ def signed_in(provider_id: str, account_id: str) -> bool | None:
     find(provider_id, account_id)
     if account_id == FIRST and provider_id == "claude-code" and claude_login_token(settings):
         # A chat on the first account uses the sign-in made in Skynet, not the Mac's own one.
+        keep_email(provider_id, account_id, "")
         return True
     return own_sign_in(provider_id, account_id)
 
 
 def own_sign_in(provider_id: str, account_id: str) -> bool | None:
     """Ask the vendor's CLI whether an account's own folder is signed in, without a sign-in made in Skynet.
+
+    The answer also updates the account's saved email: a signed-out account has none, and Claude Code
+    prints the email of a signed-in one.
 
     Args:
         provider_id: The provider.
@@ -996,9 +1016,31 @@ def own_sign_in(provider_id: str, account_id: str) -> bool | None:
     Raises:
         AccountError: ``not_installed`` or ``removed``.
     """
-    code = _command(provider_id, account_id, VENDORS[provider_id].status, _STATUS_SECONDS)
+    status = _command(provider_id, account_id, VENDORS[provider_id].status, _STATUS_SECONDS)
     # Both CLIs answer 1 when signed out. Another code is a failure, such as an old CLI without the command.
-    return {0: True, 1: False}.get(code) if code is not None else None
+    answer = {0: True, 1: False}.get(status.returncode) if status is not None else None
+    if answer is False:
+        keep_email(provider_id, account_id, "")
+    elif answer and status is not None and provider_id == "claude-code":
+        keep_email(provider_id, account_id, _printed_email(status.stdout))
+    return answer
+
+
+def _printed_email(output: str | None) -> str:
+    """Read the email in the JSON that ``claude auth status`` prints.
+
+    Args:
+        output: The command's output.
+
+    Returns:
+        The email, or an empty string when there is none, as for an API key.
+    """
+    try:
+        printed = json.loads(output or "")
+    except ValueError:
+        return ""
+    email = printed.get("email") if isinstance(printed, dict) else None
+    return email if isinstance(email, str) else ""
 
 
 def _to_trash(path: Path) -> None:
@@ -1047,13 +1089,13 @@ async def remove(provider_id: str, account_id: str) -> list[CliAccount]:
     """
     account = find(provider_id, account_id)
     if account_id == FIRST:
-        raise AccountError("first_account", account.name)
+        raise AccountError("first_account", account.label)
     key = (provider_id, account_id)
     with _lock:
         if find(provider_id, account_id).default:
-            raise AccountError("is_default", account.name)
+            raise AccountError("is_default", account.label)
         if _in_use[key] or key in _removing:
-            raise AccountError("in_use", account.name)
+            raise AccountError("in_use", account.label)
         _removing.add(key)
     try:
         # A symlink, broken or not, goes on to ``folder``, which refuses it.
@@ -1105,7 +1147,7 @@ async def sign_out(provider_id: str, account_id: str) -> None:
     """
     account = find(provider_id, account_id)
     if account_id == FIRST:
-        raise AccountError("first_account", account.name)
+        raise AccountError("first_account", account.label)
     env = folder_env(provider_id, account_id)
     with _lock:
         _signing_out.add((provider_id, account_id))
@@ -1114,7 +1156,7 @@ async def sign_out(provider_id: str, account_id: str) -> None:
     try:
         await asyncio.to_thread(_command, provider_id, account_id, VENDORS[provider_id].logout, _LOGOUT_SECONDS)
         if await asyncio.to_thread(signed_in, provider_id, account_id) is not False:
-            raise AccountError("logout_failed", account.name)
+            raise AccountError("logout_failed", account.label)
     finally:
         with _lock:
             _signing_out.discard((provider_id, account_id))

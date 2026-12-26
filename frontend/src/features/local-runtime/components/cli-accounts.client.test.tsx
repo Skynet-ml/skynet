@@ -91,6 +91,8 @@ let gate: Promise<void> | undefined;
 let loginRefusal = "start_failed";
 /** Whether the provider list answers with an error. */
 let providersFail = false;
+/** The emails that a sign-in check gives, by account; the others keep the name of their row. */
+let emails: Record<string, string> = {};
 
 /** Mount the section on a fake backend; `refuse` is the reason the next change gets. */
 async function mount(rows: CliAccount[], signedIn: Record<string, boolean | null> = {}, refuse?: string) {
@@ -107,7 +109,12 @@ async function mount(rows: CliAccount[], signedIn: Record<string, boolean | null
     }
     if (path.endsWith("/status")) {
       await gate;
-      return json({ signed_in: signedIn[path.split("/").at(-2)!] ?? null });
+      const id = path.split("/").at(-2)!;
+      // The check saves the email with the account, so the next list has it too.
+      accounts = accounts.map((row) => (row.id === id ? { ...row, name: emails[id] ?? row.name } : row));
+      const account = accounts.find((row) => row.id === id);
+      if (!account) return json({ detail: "not here" }, 404);
+      return json({ signed_in: signedIn[id] ?? null, name: account.name });
     }
     if (path.endsWith("/login")) {
       logins.push(path.split("/").at(-2)!);
@@ -119,8 +126,8 @@ async function mount(rows: CliAccount[], signedIn: Record<string, boolean | null
       sent.push({ method, path, body });
       if (refuse) return json({ detail: refuse }, 409);
       const id = path.split("/").at(-1);
-      if (method === "POST" && body) {
-        const account = { id: "new", name: String(body.name), default: false, paused: false };
+      if (method === "POST") {
+        const account = { id: "new", name: "", default: false, paused: false };
         accounts = [...accounts, account];
         return json({ account });
       }
@@ -165,18 +172,6 @@ async function mount(rows: CliAccount[], signedIn: Record<string, boolean | null
       return [...document.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent);
     },
     pick: (name: string) => click(find('[role="menuitem"]', name)),
-    type: async (value: string) => {
-      const input = host.querySelector("input")!;
-      const set = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!;
-      await act(async () => {
-        set.call(input, value);
-        input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-      });
-      await act(async () => {
-        input.form!.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
-      });
-      await flush();
-    },
     unmount: async () => {
       await act(async () => root.unmount());
       host.remove();
@@ -190,7 +185,7 @@ const work: CliAccount = { id: "work", name: "Work", default: false, paused: fal
 void test("each account shows its own state, and a CLI that is not installed is left out", async () => {
   const m = await mount([first, { ...work, paused: true }], { first: true, work: false });
   try {
-    assert.match(m.row("first")?.textContent ?? "", /This computer.*Default · Signed in/);
+    assert.match(m.row("first")?.textContent ?? "", /Unknown.*Default · Signed in/);
     assert.match(m.row("work")?.textContent ?? "", /Work.*Paused · Not signed in/);
     assert.equal(m.host.querySelectorAll('[role="group"]').length, 1);
   } finally {
@@ -198,30 +193,57 @@ void test("each account shows its own state, and a CLI that is not installed is 
   }
 });
 
-void test("the CLI's own account can only be renamed here", async () => {
+void test("the CLI's own account has no menu while it is signed in and the default", async () => {
   const m = await mount([first, work], { first: true, work: true });
   try {
-    assert.deepEqual(await m.openMenu("This computer"), ["Rename"]);
+    assert.ok(!m.button("Actions for Unknown"));
+    assert.ok(m.button("Actions for Work"));
   } finally {
     await m.unmount();
   }
 });
 
-void test("a new account says that it starts empty, then opens its own sign-in", async () => {
+void test("a new account asks for no name, says that it starts empty and opens its own sign-in", async () => {
   const m = await mount([first], { first: true, new: false });
   try {
     await m.click("Add account");
-    assert.match(m.host.textContent ?? "", /none of your MCP servers, skills or settings/);
-    await m.type("  Work  ");
     assert.deepEqual(m.sent, [
-      { method: "POST", path: "/local/host-cli/accounts", body: { provider: "claude-code", name: "Work" } },
+      { method: "POST", path: "/local/host-cli/accounts", body: { provider: "claude-code" } },
     ]);
     const row = m.row("new");
     assert.ok(row);
+    assert.match(row.textContent ?? "", /New account.*none of your MCP servers, skills or settings/);
     assert.ok([...row.querySelectorAll("button")].some((b) => b.textContent === "Cancel"), "the sign-in is open");
     // The plain command would sign the CLI's own account in.
     assert.doesNotMatch(row.textContent ?? "", /claude-code login/);
-    assert.equal(m.host.querySelector("input"), null);
+    assert.ok(!m.host.querySelector("input"));
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("a cancelled sign-in takes a new account away only when it is surely signed out", async () => {
+  for (const [state, stays] of [[false, false], [true, true], [null, true]] as const) {
+    const signedIn: Record<string, boolean | null> = { first: true, new: false };
+    const m = await mount([first], signedIn);
+    try {
+      await m.click("Add account");
+      signedIn.new = state;
+      await m.click("Cancel");
+      assert.equal(m.row("new") !== null, stays, `signed in: ${state}`);
+      assert.equal(m.sent.some((change) => change.method === "DELETE"), !stays);
+    } finally {
+      await m.unmount();
+    }
+  }
+});
+
+void test("accounts show their email, and those without one are told apart", async () => {
+  const added = (id: string, name = ""): CliAccount => ({ id, name, default: false, paused: false });
+  const m = await mount([first, added("a"), added("b", "me@example.com"), added("c")]);
+  try {
+    const shown = ["first", "a", "b", "c"].map((id) => m.row(id)?.querySelector("p")?.textContent);
+    assert.deepEqual(shown, ["Unknown", "New account", "me@example.com", "New account 2"]);
   } finally {
     await m.unmount();
   }
@@ -260,19 +282,7 @@ void test("a removal says what it deletes and waits for the confirmation", async
     assert.deepEqual(m.sent, [
       { method: "DELETE", path: "/local/host-cli/accounts/claude-code/work", body: null },
     ]);
-    assert.equal(m.row("work"), null);
-  } finally {
-    await m.unmount();
-  }
-});
-
-void test("a refused name keeps the form open", async () => {
-  const m = await mount([first], { first: true }, "too_many");
-  try {
-    await m.click("Add account");
-    await m.type("Work");
-    assert.equal(m.sent.length, 1);
-    assert.equal(m.host.querySelector("input")?.value, "Work");
+    assert.ok(!m.row("work"));
   } finally {
     await m.unmount();
   }
@@ -296,20 +306,14 @@ void test("each account signs in under its own id, the first one too", async () 
   }
 });
 
-void test("the keyboard focus stays in the list through a rename, a pause, an add and a removal", async () => {
-  const m = await mount([first, work], { first: true, work: true });
+void test("the keyboard focus stays in the list through a pause, an add and a removal", async () => {
+  const m = await mount([first, work], { first: true, work: true, new: false });
   const settle = () => act(async () => new Promise<void>((resolve) => setTimeout(resolve, 20)));
   const focused = () => {
     const el = document.activeElement;
     return el?.getAttribute("aria-label") ?? el?.textContent;
   };
   try {
-    await m.openMenu("Work");
-    await m.pick("Rename");
-    await settle();
-    assert.equal(focused(), "Account name");
-    await m.click("Cancel");
-    assert.equal(focused(), "Actions for Work");
     await m.openMenu("Work");
     await m.pick("Pause");
     await settle();
@@ -322,7 +326,7 @@ void test("the keyboard focus stays in the list through a rename, a pause, an ad
     const dialog = document.querySelector('[role="alertdialog"], [role="dialog"]')!;
     await act(async () => [...dialog.querySelectorAll("button")].find((b) => b.textContent === "Remove")!.click());
     await settle();
-    assert.equal(m.row("work"), null);
+    assert.ok(!m.row("work"));
     assert.equal(focused(), "Add account");
   } finally {
     await m.unmount();
@@ -370,6 +374,31 @@ void test("a finished sign-in offers no second one while the new state loads", a
     release();
     gate = undefined;
     loginRefusal = "start_failed";
+    await m.unmount();
+  }
+});
+
+void test("a sign-in with the email of another account says so", async () => {
+  const { toast } = await import("react-toastify");
+  const said: unknown[] = [];
+  const info = toast.info;
+  toast.info = ((text: unknown) => said.push(text)) as unknown as typeof toast.info;
+  const signedIn: Record<string, boolean> = { first: true, work: false };
+  loginRefusal = "no_sign_in";
+  const m = await mount([{ ...first, name: "me@example.com" }, work], signedIn);
+  const button = (name: RegExp) =>
+    [...m.row("work")!.querySelectorAll("button")].find((b) => name.test(b.getAttribute("aria-label") ?? b.textContent ?? ""))!;
+  try {
+    await act(async () => button(/^Sign in$/).click());
+    signedIn.work = true;
+    emails = { work: "me@example.com" };
+    await act(async () => button(/Press Enter/).click());
+    await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 30)));
+    assert.deepEqual(said, ["Another account here is already signed in as me@example.com."]);
+  } finally {
+    emails = {};
+    loginRefusal = "start_failed";
+    toast.info = info;
     await m.unmount();
   }
 });

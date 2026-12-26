@@ -135,7 +135,7 @@ def test_local_skills_lists_the_skills_of_the_asked_claude_account(
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
     monkeypatch.setattr(settings, "local_mode", True)
-    work = cli_accounts.add("claude-code", "Work").id
+    work = cli_accounts.add("claude-code").id
     added = Path(cli_accounts.folder_env("claude-code", work)["CLAUDE_CONFIG_DIR"])
     for root, name in ((tmp_path / "home" / ".claude", "first-skill"), (added, "work-skill")):
         folder = root / "skills" / name
@@ -1005,3 +1005,14 @@ def test_local_git_access_lists_repositories_and_branches_with_the_detected_meth
     assert gone.status_code == 502
     assert "gh auth login" in gone.json()["detail"]
     assert local_client.get("/local/git-access/branches", params={"repo": "not a repo"}).status_code == 422
+
+
+def test_the_settings_tell_the_default_of_a_number(
+    local_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The screen shows what Claude Code uses while the user gives no value."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    fields = local_client.get("/local/host-cli/providers/claude-code/settings").json()["fields"]
+    [compact] = [field for field in fields if field["key"] == "autoCompactTokens"]
+    assert (compact["value"], compact["default"]) == (None, 400_000)

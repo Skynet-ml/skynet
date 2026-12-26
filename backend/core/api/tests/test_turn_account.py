@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from sqlalchemy.engine import Engine
 
 from ...config import settings
-from ...local import cli_accounts, cli_quota
+from ...local import cli_quota
 from ...models import ModelConfig
 from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ..routers import generalist_agent as agent_mod
+from .test_generalist_persistence import _assistant_rows, _drain, wrapper_engine  # noqa: F401
 
 _CLI_PICKS = [("claude-code/claude-haiku-5-5", "claude-code"), ("codex-cli/gpt-6.3-astra", "codex-cli")]
 
@@ -71,11 +74,10 @@ def test_a_cli_turn_names_the_account_of_its_chat(pick: str, provider: str) -> N
     folder = local_workspace("c1")
     folder.mkdir(parents=True)
     (folder / "cli-session.json").write_text(json.dumps({"provider": provider}))
-    cli_accounts.update(provider, cli_accounts.FIRST, name="Mine")
     assert _account(pick) == {
         "kind": "cli",
         "provider": provider,
-        "name": "Mine",
+        "name": None,
         "email": "user@example.com",
         "plan": "pro",
     }
@@ -101,3 +103,39 @@ def test_an_own_key_turn_names_the_provider_and_the_label_of_its_key(monkeypatch
 def test_a_managed_turn_names_skynet_credits() -> None:
     """A turn off the own-key route runs on Skynet credits."""
     assert _account("openrouter/openai/gpt-6") == {"kind": "managed"}
+
+
+@pytest.mark.parametrize("late", [False, True])
+async def test_the_stored_chat_holds_no_email_of_a_cli_account(wrapper_engine: Engine, late: bool) -> None:  # noqa: F811
+    """The local UI gets the email with the live turn; the stored chat keeps only the CLI and its plan.
+
+    Args:
+        wrapper_engine: The chat's database.
+        late: Whether the stats of the turn come again after its end.
+    """
+    folder = local_workspace("c1")
+    folder.mkdir(parents=True)
+    (folder / "cli-session.json").write_text(json.dumps({"provider": "claude-code"}))
+    stats = {"cents": 3, "account": _account("claude-code/claude-haiku-5-5")}
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Reply and give the stats.
+
+        Yields:
+            The events of the turn.
+        """
+        yield {"event": "message_patch", "data": {"chunk": "Hi"}}
+        yield {"event": "done", "data": {"assistant_message": "Hi", "model": "test-model", "stats": stats}}
+        if late:
+            yield {"event": "turn_stats", "data": {"stats": {**stats, "cents": 4}}}
+
+    events = await _drain(turn(), wrapper_engine)
+    live = [event["data"]["stats"]["account"]["email"] for event in events if "stats" in event["data"]]
+    assert live == ["user@example.com"] * (1 + late)
+    [row] = _assistant_rows(wrapper_engine)
+    assert row.router_metadata is not None
+    assert row.router_metadata["stats"] == {
+        "cents": 4 if late else 3,
+        "account": {"kind": "cli", "provider": "claude-code", "plan": "pro"},
+    }
+    assert "user@example.com" not in json.dumps(row.router_metadata)

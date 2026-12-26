@@ -13,6 +13,7 @@ import {
   type ChatAccount,
   type CliAccount,
   type CliAccounts,
+  FIRST_ACCOUNT,
   listAccountsOf,
   noteSignIn,
   tellAccountsChanged,
@@ -21,8 +22,19 @@ import { hostCliProvider } from "../lib/local-models";
 
 const BASE = "/local/host-cli/accounts";
 
-/** An account's name; the first account has none until the user names it. */
-export const cliAccountName = (account: { name: string }) => account.name || msg("cli_accounts.this_mac");
+/** What to show for an account: its email. Without one, `rows` (all accounts of its CLI) number the new accounts. */
+export function cliAccountName(
+  account: { id: string; name: string },
+  rows: ReadonlyArray<{ id: string; name: string }>,
+): string {
+  if (account.name) return account.name;
+  if (account.id === FIRST_ACCOUNT) return msg("cli_accounts.unknown_name");
+  const at = rows.filter((row) => !row.name && row.id !== FIRST_ACCOUNT).findIndex((row) => row.id === account.id);
+  return at > 0 ? `${msg("cli_accounts.new")} ${at + 1}` : msg("cli_accounts.new");
+}
+
+// The last name that the backend gave for each sign-in, in a list or in a sign-in check.
+const names: Record<string, string> = {};
 
 /** A refused change; `message` is the backend's reason. */
 export class CliAccountError extends Error {
@@ -67,19 +79,19 @@ const accountPath = (provider: string, id: string) =>
   `${BASE}/${encodeURIComponent(provider)}/${encodeURIComponent(id)}`;
 
 /** Add an account; it is not signed in yet. */
-export async function addCliAccount(provider: string, name: string): Promise<CliAccount> {
+export async function addCliAccount(provider: string): Promise<CliAccount> {
   const body = await change<{ account: CliAccount }>(provider, BASE, {
     method: "POST",
-    body: JSON.stringify({ provider, name }),
+    body: JSON.stringify({ provider }),
   });
   return body.account;
 }
 
-/** Rename, pause or resume an account, or make it the default for new chats. */
+/** Pause or resume an account, or make it the default for new chats. */
 export async function updateCliAccount(
   provider: string,
   id: string,
-  patch: { name?: string; default?: true; paused?: boolean },
+  patch: { default?: true; paused?: boolean },
 ): Promise<void> {
   await change(provider, accountPath(provider, id), { method: "PATCH", body: JSON.stringify(patch) });
 }
@@ -94,14 +106,21 @@ export async function removeCliAccount(provider: string, id: string): Promise<vo
   await change(provider, accountPath(provider, id), { method: "DELETE" }, accountLogin(provider, id));
 }
 
-/** Whether an account is signed in; null when its CLI does not say. */
-export async function cliAccountSignedIn(provider: string, id: string): Promise<boolean | null> {
+/** The state of an account's sign-in (null when its CLI does not say), and its email. */
+export async function cliAccountStatus(
+  provider: string,
+  id: string,
+): Promise<{ signed_in: boolean | null; name: string }> {
   const login = accountLogin(provider, id);
   try {
-    const { signed_in } = await call<{ signed_in: boolean | null }>(`${accountPath(provider, id)}/status`);
+    const status = await call<{ signed_in: boolean | null; name: string }>(`${accountPath(provider, id)}/status`);
     // The limit card also offers an account whose CLI does not say.
-    noteSignIn(login, signed_in !== false);
-    return signed_in;
+    noteSignIn(login, status.signed_in !== false);
+    // The check can find a new email. The open lists then load again, once.
+    const before = names[login];
+    names[login] = status.name;
+    if (before !== undefined && before !== status.name) tellAccountsChanged(undefined, undefined, provider);
+    return status;
   } catch (error) {
     // A failed read leaves the sign-in unknown, but the limit card then does not offer the account,
     // so it counts as not usable and the next good answer reaches the card.
@@ -110,14 +129,26 @@ export async function cliAccountSignedIn(provider: string, id: string): Promise<
   }
 }
 
+/** Whether an account is signed in; null when its CLI does not say. */
+export const cliAccountSignedIn = async (provider: string, id: string): Promise<boolean | null> =>
+  (await cliAccountStatus(provider, id)).signed_in;
+
+/** Load the lists, and keep the names that they show. */
+async function callLists(path: string): Promise<CliAccounts> {
+  const data = await call<CliAccounts>(path);
+  for (const [provider, rows] of Object.entries(data.accounts))
+    for (const row of rows) names[accountLogin(provider, row.id)] = row.name;
+  return data;
+}
+
 /** The accounts, and the ones `chat` uses. A chat that the server lost has a list but no known account. */
 export async function loadAccounts(chat: string | null): Promise<{ data: CliAccounts; lost: boolean }> {
-  if (!chat) return { data: await call<CliAccounts>(BASE), lost: false };
+  if (!chat) return { data: await callLists(BASE), lost: false };
   try {
-    return { data: await call<CliAccounts>(`${BASE}?chat=${encodeURIComponent(chat)}`), lost: false };
+    return { data: await callLists(`${BASE}?chat=${encodeURIComponent(chat)}`), lost: false };
   } catch (error) {
     if (!(error instanceof CliAccountError) || error.status !== 404) throw error;
-    const data = await call<CliAccounts>(BASE);
+    const data = await callLists(BASE);
     // With one account there is nothing to mistake.
     const chat_unreadable = Object.keys(data.accounts).filter((cli) => data.accounts[cli]!.length > 1);
     return { data: { ...data, chat_unreadable }, lost: true };

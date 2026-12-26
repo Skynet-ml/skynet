@@ -161,11 +161,11 @@ void describe("LocalCliUsageView with several accounts", () => {
   void it("shows the limits of each account under its own name", () => {
     const html = render({ report: withAccounts("ok"), tokens: tokens() });
     assert.deepEqual(bars(html), [[100, 22], [37]]);
-    assert.match(html, /cli_accounts\.this_mac/);
+    assert.match(html, /cli_accounts\.unknown_name/);
     assert.match(html, /localUsage\.tokens\.allAccounts/);
     const named = render({ report: withAccounts("ok", "Home") });
     assert.match(named, />Home</);
-    assert.doesNotMatch(named, /cli_accounts\.this_mac/);
+    assert.doesNotMatch(named, /cli_accounts\.unknown_name/);
   });
 
   void it("says that an added account is signed out and keeps the others", () => {
@@ -176,7 +176,7 @@ void describe("LocalCliUsageView with several accounts", () => {
 
   void it("shows no account name with one account", () => {
     const html = render({ report, tokens: tokens() });
-    assert.doesNotMatch(html, /cli_accounts\.this_mac|localUsage\.tokens\.allAccounts/);
+    assert.doesNotMatch(html, /cli_accounts\.unknown_name|localUsage\.tokens\.allAccounts/);
   });
 });
 

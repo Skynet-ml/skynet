@@ -60,17 +60,16 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     return TestClient(app)
 
 
-def _add(client: TestClient, name: str = "Work") -> str:
+def _add(client: TestClient) -> str:
     """Add a Codex account.
 
     Args:
         client: The client.
-        name: Its name.
 
     Returns:
         Its id.
     """
-    response = client.post(_URL, json={"provider": "codex-cli", "name": name})
+    response = client.post(_URL, json={"provider": "codex-cli"})
     assert response.status_code == 200, response.text
     return response.json()["account"]["id"]
 
@@ -79,13 +78,14 @@ def test_the_routes_are_404_outside_the_mac_app(client: TestClient, monkeypatch:
     """A hosted deployment has no accounts."""
     monkeypatch.setattr(settings, "local_mode", False)
     assert client.get(_URL).status_code == 404
-    assert client.post(_URL, json={"provider": "codex-cli", "name": "Work"}).status_code == 404
+    assert client.post(_URL, json={"provider": "codex-cli"}).status_code == 404
     assert client.delete(f"{_URL}/codex-cli/first").status_code == 404
 
 
 def test_the_list_shows_names_and_states_but_no_path(client: TestClient, tmp_path: Path) -> None:
     """The answer has the accounts of both CLIs and the ones that the chat uses."""
     work = _add(client)
+    cli_accounts.keep_email("codex-cli", work, "work@example.com")
     cli_accounts.remember("codex-cli", work, local_workspace("mine"))
     response = client.get(_URL, params={"chat": "mine"})
     assert response.json() == {
@@ -93,7 +93,7 @@ def test_the_list_shows_names_and_states_but_no_path(client: TestClient, tmp_pat
             "claude-code": [{"id": "first", "name": "", "default": True, "paused": False}],
             "codex-cli": [
                 {"id": "first", "name": "", "default": True, "paused": False},
-                {"id": work, "name": "Work", "default": False, "paused": False},
+                {"id": work, "name": "work@example.com", "default": False, "paused": False},
             ],
         },
         "chat": {"codex-cli": work},
@@ -112,12 +112,12 @@ def test_change_status_sign_out_and_remove(client: TestClient, tmp_path: Path) -
     """One account goes through every route."""
     work = _add(client)
     url = f"{_URL}/codex-cli/{work}"
-    rows = client.patch(url, json={"name": "Team", "paused": True}).json()["accounts"]
-    assert rows[1] == {"id": work, "name": "Team", "default": False, "paused": True}
+    rows = client.patch(url, json={"paused": True}).json()["accounts"]
+    assert rows[1] == {"id": work, "name": "", "default": False, "paused": True}
     (cli_accounts.folder("codex-cli", work) / "in").touch()
-    assert client.get(f"{url}/status").json() == {"signed_in": True}
+    assert client.get(f"{url}/status").json() == {"signed_in": True, "name": ""}
     assert client.post(f"{url}/logout").json() == {"signed_in": False}
-    assert client.get(f"{url}/status").json() == {"signed_in": False}
+    assert client.get(f"{url}/status").json() == {"signed_in": False, "name": ""}
     assert [row["id"] for row in client.delete(url).json()["accounts"]] == ["first"]
     assert (tmp_path / "trashed").is_dir()
 
@@ -125,11 +125,10 @@ def test_change_status_sign_out_and_remove(client: TestClient, tmp_path: Path) -
 @pytest.mark.parametrize(
     ("method", "path", "body", "status", "reason"),
     [
-        ("POST", "", {"provider": "antigravity", "name": "x"}, 404, "unknown_provider"),
-        ("POST", "", {"provider": "codex-cli", "name": " "}, 409, "bad_name"),
-        ("PATCH", "/codex-cli/nope", {"name": "x"}, 404, "removed"),
+        ("POST", "", {"provider": "antigravity"}, 404, "unknown_provider"),
+        ("PATCH", "/codex-cli/nope", {"paused": True}, 404, "removed"),
         ("PATCH", "/codex-cli/first", {"paused": True}, 409, "is_default"),
-        ("PATCH", "/muse/first", {"name": "x"}, 404, "unknown_provider"),
+        ("PATCH", "/muse/first", {"paused": True}, 404, "unknown_provider"),
         ("GET", "/muse/first/status", None, 404, "unknown_provider"),
         ("GET", "/codex-cli/nope/status", None, 404, "removed"),
         ("POST", "/codex-cli/first/logout", None, 409, "first_account"),
@@ -152,7 +151,7 @@ def test_a_damaged_list_is_an_error_and_stays(client: TestClient, tmp_path: Path
     listed = tmp_path / "state/cli-accounts/accounts.json"
     listed.write_text("{")
     assert (client.get(_URL).status_code, client.get(_URL).json()) == (409, {"detail": "unreadable"})
-    response = client.post(_URL, json={"provider": "codex-cli", "name": "Team"})
+    response = client.post(_URL, json={"provider": "codex-cli"})
     assert (response.status_code, response.json()) == (409, {"detail": "unreadable"})
     assert listed.read_text() == "{"
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -87,13 +88,14 @@ def _add(provider: str, name: str, used: int | None) -> tuple[str, Path]:
 
     Args:
         provider: The provider.
-        name: The account's name.
+        name: The label that the app shows for the account, kept as its email.
         used: The session percent that the fake CLI reports, or ``None`` for a signed-out account.
 
     Returns:
         The account's id and folder.
     """
-    account = cli_accounts.add(provider, name).id
+    account = cli_accounts.add(provider).id
+    cli_accounts.keep_email(provider, account, name)
     folder = cli_accounts.folder(provider, account)
     if used is not None:
         (folder / "used").write_text(str(used))
@@ -150,8 +152,8 @@ def test_each_account_shows_its_own_limits(calls: Path, provider: str, cli: str)
     reads = _reads(calls)
     assert {line.split("|")[0] for line in reads} >= {str(work), str(home)}
     assert "token" not in "".join(reads)
-    cli_accounts.update(provider, cli_accounts.FIRST, name="Mine")
-    assert cli_quota.read_account_quotas()[cli]["account_name"] == "Mine"
+    cli_accounts.keep_email(provider, cli_accounts.FIRST, "mine@example.com")
+    assert cli_quota.read_account_quotas()[cli]["account_name"] == "mine@example.com"
     # A second look uses the cache.
     _shown(cli)
     assert len(_reads(calls)) == len(reads) == 3
@@ -224,14 +226,14 @@ async def test_leaving_an_account_stops_its_read_first(
     running, others = (cli_quota._account_processes[key] for key in keys)
     run = cli_accounts._command
 
-    def after_the_read(*args: Any) -> int | None:
+    def after_the_read(*args: Any) -> subprocess.CompletedProcess[str] | None:
         """Run the vendor's own command, once the read's CLI ended.
 
         Args:
             args: The arguments of ``_command``.
 
         Returns:
-            The exit code of the command.
+            The result of the command.
         """
         running.wait(10)
         return run(*args)
@@ -248,7 +250,8 @@ async def test_leaving_an_account_stops_its_read_first(
     if how == "sign_out":
         (folder / "slow").unlink()
         (other / "slow").unlink()
-        assert _shown(cli) == [("Work", "reconnect", []), ("Home", "ok", [7.0])]
+        # The next sign-in can be another person, so the sign-out forgets the email.
+        assert _shown(cli) == [("", "reconnect", []), ("Home", "ok", [7.0])]
 
 
 @_BOTH
@@ -261,14 +264,14 @@ async def test_a_read_that_starts_during_the_sign_out_stops(
     seen: list[dict[str, Any]] = []
     run = cli_accounts._command
 
-    def poll_first(*args: Any) -> int | None:
+    def poll_first(*args: Any) -> subprocess.CompletedProcess[str] | None:
         """Poll the usage before the vendor's own command.
 
         Args:
             args: The arguments of ``_command``.
 
         Returns:
-            The exit code of the command.
+            The result of the command.
         """
         if not seen:
             seen.append(cli_quota.read_account_quotas(wait_seconds=30)[cli]["accounts"][0]["quota"])
@@ -280,7 +283,7 @@ async def test_a_read_that_starts_during_the_sign_out_stops(
     assert seen[0]["status"] == "unavailable"
     assert time.monotonic() - started < 15
     (folder / "slow").unlink()
-    assert _shown(cli) == [("Work", "reconnect", [])]
+    assert _shown(cli) == [("", "reconnect", [])]
 
 
 @_BOTH
@@ -299,7 +302,7 @@ async def test_a_sign_in_shows_the_new_limits_at_once(
         await _until(lambda: cli_quota._account_key(provider, account) not in cli_quota._cache)
     finally:
         host_login.cancel(key)
-    assert _shown(cli) == [("Work", "ok", [5.0])]
+    assert [row[1:] for row in _shown(cli)] == [("ok", [5.0])]
 
 
 def test_the_fake_answers_are_valid_json() -> None:
@@ -310,3 +313,60 @@ def test_the_fake_answers_are_valid_json() -> None:
         if line.strip().startswith("echo '{") and "$used" not in line
     ]
     assert [json.loads(line)["id"] for line in lines] == [1, 3, 3, 2]
+
+
+@pytest.mark.parametrize("first", [False, True])
+def test_codex_gives_the_email_of_the_asked_account(calls: Path, monkeypatch: pytest.MonkeyPatch, first: bool) -> None:
+    """The first account is asked on its own folder, and an added one on its separate folder."""
+    asked: list[str | None] = []
+
+    def answer(_binary: str, requests: list[dict[str, Any]], account: Any = None) -> dict[Any, dict[str, Any]]:
+        """Answer as a codex that is signed in.
+
+        Args:
+            _binary: Unused.
+            requests: The requests.
+            account: The added account.
+
+        Returns:
+            The answer.
+        """
+        asked.append(account and account.id)
+        assert [request["method"] for request in requests] == ["account/read"]
+        return {requests[0]["id"]: {"result": {"account": {"email": "new@example.com", "planType": "pro"}}}}
+
+    monkeypatch.setattr(cli_quota, "_host_codex_requests", answer)
+    account = cli_accounts.FIRST if first else cli_accounts.add("codex-cli").id
+    cli_quota.keep_codex_email(cli_accounts.find("codex-cli", account))
+    assert cli_accounts.find("codex-cli", account).email == "new@example.com"
+    assert asked == [None if first else account]
+
+
+@pytest.mark.parametrize(
+    ("answers", "email"),
+    [
+        ({}, "old@example.com"),
+        ({2: {"error": {"code": -32601, "message": "Method not found"}}}, "old@example.com"),
+        ({2: {"result": {"account": None, "requiresOpenaiAuth": True}}}, ""),
+        ({2: {"result": {"account": {"type": "apiKey"}}}}, ""),
+    ],
+    ids=["no_answer", "old_codex", "signed_out", "api_key"],
+)
+def test_codex_forgets_an_email_only_on_an_answer_without_one(
+    calls: Path, monkeypatch: pytest.MonkeyPatch, answers: dict[Any, dict[str, Any]], email: str
+) -> None:
+    """A read that failed keeps the saved email; an account that has none loses it."""
+    work = cli_accounts.add("codex-cli").id
+    cli_accounts.keep_email("codex-cli", work, "old@example.com")
+    monkeypatch.setattr(cli_quota, "_host_codex_requests", lambda *_args: answers)
+    cli_quota.keep_codex_email(cli_accounts.find("codex-cli", work))
+    assert cli_accounts.find("codex-cli", work).email == email
+
+
+def test_a_codex_that_is_not_installed_keeps_the_saved_email(calls: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """There is nobody to ask, so nothing changes."""
+    work = cli_accounts.add("codex-cli").id
+    cli_accounts.keep_email("codex-cli", work, "old@example.com")
+    monkeypatch.setattr(cli_accounts, "find_cli", lambda _name: None)
+    cli_quota.keep_codex_email(cli_accounts.find("codex-cli", work))
+    assert cli_accounts.find("codex-cli", work).email == "old@example.com"

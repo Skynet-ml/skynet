@@ -1459,7 +1459,8 @@ def _turn_account(
 
     Returns:
         ``kind`` (``managed``, ``own_key`` or ``cli``), with the provider and the names that are
-        known; ``None`` when a read failed. It never holds a key or a part of one.
+        known; ``None`` when a read failed. It never holds a key or a part of one. The chat stores it
+        without the name and the email: see :func:`_without_account_names`.
     """
     try:
         resolved = registry.resolve(model)
@@ -1473,9 +1474,10 @@ def _turn_account(
             )
             if account_id is not None:
                 known = cli_quota.cached_account(provider_id, account_id) or {}
+                used = cli_accounts.find(provider_id, account_id)
                 account |= {
-                    "name": cli_accounts.find(provider_id, account_id).name or None,
-                    "email": known.get("email"),
+                    "name": used.name or None,
+                    "email": known.get("email") or used.email or None,
                     "plan": known.get("plan"),
                 }
             return account
@@ -1489,6 +1491,24 @@ def _turn_account(
         # The details are only for display, so a failed read must not break the finished turn.
         logger.exception("Failed to read the account of a turn")
         return None
+
+
+def _without_account_names(stats: dict[str, Any]) -> dict[str, Any]:
+    """Leave the email and the name of the CLI account out of the stats that the chat stores.
+
+    Only ``accounts.json`` and the local UI hold them. The stored chat can go to other readers.
+
+    Args:
+        stats: The stats of a turn, as the client gets them.
+
+    Returns:
+        The stats to store.
+    """
+    account = stats.get("account")
+    if not isinstance(account, dict):
+        return stats
+    kept = {key: value for key, value in account.items() if key not in ("name", "email")}
+    return {**stats, "account": kept}
 
 
 def _with_wake_replies(job_store, conversation_id: str, turns: list[ChatTurn]) -> list[ChatTurn]:
@@ -3695,7 +3715,7 @@ async def _wrap_with_persistence(
                 raw_served = data.get("served_model")
                 served_model_used = raw_served if isinstance(raw_served, str) and raw_served else None
                 raw_stats = data.get("stats")
-                turn_stats = raw_stats if isinstance(raw_stats, dict) else None
+                turn_stats = _without_account_names(raw_stats) if isinstance(raw_stats, dict) else None
                 # A stop that the CLI still confirms decides whether its row is saved as stopped. Only here:
                 # the salvage after a cancel cannot wait, as its scope cancels every await.
                 await _wait_for_pending_stops(tool_calls)
@@ -3724,7 +3744,7 @@ async def _wrap_with_persistence(
             elif name == "thinking_summary" and persisted:
                 late_labels = True
             elif name == "turn_stats" and persisted and isinstance(data.get("stats"), dict):
-                late_stats = data["stats"]
+                late_stats = _without_account_names(data["stats"])
             elif name == "todo_update":
                 # A list the CLI removed leaves the panel, as an empty one does.
                 steps = [] if data.get("status") == "superseded" else data.get("steps", [])

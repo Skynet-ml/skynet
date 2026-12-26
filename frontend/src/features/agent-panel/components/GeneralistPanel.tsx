@@ -2569,7 +2569,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       accounts={
         cliProvider && (cliAccount || cliAccountsFailed)
           ? {
-              rows: (cliAccount?.rows ?? []).map((row) => ({ ...row, name: cliAccountName(row) })),
+              rows: (cliAccount?.rows ?? []).map((row, _, all) => ({ ...row, name: cliAccountName(row, all) })),
               current: cliAccount?.current?.id ?? null,
               note: !cliAccount
                 ? msg("cli_accounts.load_failed")
@@ -2580,7 +2580,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                     : cliAccount.switches
                       ? msg("cli_accounts.menu.switch", {
                           cli: HOST_CLI_PROVIDERS[cliProvider] ?? cliProvider,
-                          name: cliAccountName(cliAccount.current),
+                          name: cliAccountName(cliAccount.current, cliAccount.rows),
                         })
                       : null,
               onRetry: cliAccount ? undefined : chatAccounts.reload,

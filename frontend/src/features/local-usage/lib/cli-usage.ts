@@ -103,7 +103,7 @@ export interface CliUsageEntry {
   windows: Record<CliUsageWindow, CliUsageTotals>;
   /** The plan use of the CLI's first account, the CLI's own sign-in on this computer. */
   quota: CliQuota;
-  /** The name the user gave to the first account; empty when it has none. */
+  /** The email of the first account; empty when it is not known. */
   account_name?: string;
   /** The plan use of each account the user added. Absent in a report stored before the app read them. */
   accounts?: CliAccountUsage[];
@@ -112,6 +112,7 @@ export interface CliUsageEntry {
 /** The plan use of one account the user added to a CLI. */
 export interface CliAccountUsage {
   id: string;
+  /** The email of its sign-in; empty when it is not known. */
   name: string;
   quota: CliQuota;
 }

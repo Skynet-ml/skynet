@@ -2,9 +2,10 @@ import type { MessageKey } from "@/shared/lib/messages";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { hostCliProvider } from "./local-models.ts";
 
-/** One sign-in of a CLI on this Mac. The first account is the CLI's own; its name is empty until renamed. */
+/** One sign-in of a CLI on this Mac. The first account is the CLI's own. */
 export interface CliAccount {
   id: string;
+  /** The email of its sign-in; empty while no email is known. `cliAccountName` gives the text to show. */
   name: string;
   default: boolean;
   /** New chats and subagents cannot use it; a chat already on it continues. */
@@ -189,7 +190,6 @@ export function carriedAccounts(
 
 const ERROR_KEYS: Record<string, MessageKey> = {
   removed: "cli_accounts.error.removed",
-  bad_name: "cli_accounts.error.bad_name",
   too_many: "cli_accounts.error.too_many",
   is_default: "cli_accounts.error.is_default",
   not_installed: "cli_accounts.error.not_installed",

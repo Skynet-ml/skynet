@@ -129,7 +129,7 @@ async def test_only_the_first_account_gets_skynets_claude_token(
 ) -> None:
     """An added account's turn gets its folder and no token; the first account's turn gets no folder."""
     factory = _install(monkeypatch, provider)
-    work = cli_accounts.add(provider, "Work").id
+    work = cli_accounts.add(provider).id
     await _send(provider, tmp_path / "a", tmp_path)
     await _send(provider, tmp_path / "b", tmp_path, account=work)
     first, added = _configs(factory)
@@ -143,7 +143,7 @@ async def test_a_switch_starts_a_new_session_with_the_chats_text(
 ) -> None:
     """The next turn on the same account resumes; a switch does not, and gives the earlier text instead."""
     factory = _install(monkeypatch, provider)
-    work = cli_accounts.add(provider, "Work").id
+    work = cli_accounts.add(provider).id
     chat = tmp_path / "chat"
     for account in (None, None, work, None):
         await _send(provider, chat, tmp_path, account=account)
@@ -179,7 +179,7 @@ async def test_a_switch_ends_the_old_cli_before_the_new_session(
     # The fake CLI declares no rollback.
     monkeypatch.setattr(cli_turn, "rollback_refused", lambda *_args: False)
     _install(monkeypatch, "claude-code", script)
-    work = cli_accounts.add("claude-code", "Work").id
+    work = cli_accounts.add("claude-code").id
     for account in (None, None, work):
         await _send("claude-code", tmp_path / "chat", tmp_path, account=account, rewind=rewind and account == work)
     reason = "chat_rewound" if rewind else "settings_changed"
@@ -193,7 +193,7 @@ async def test_a_switch_whose_turn_fails_first_still_ends_the_old_cli(
     ended: list[tuple[str, str | None]] = []
     monkeypatch.setattr(cli_turn, "end_session", lambda session, reason=None: ended.append((session, reason)))
     _install(monkeypatch, "claude-code")
-    work = cli_accounts.add("claude-code", "Work").id
+    work = cli_accounts.add("claude-code").id
     await _send("claude-code", tmp_path / "chat", tmp_path)
 
     def fail(*_args: Any) -> None:
@@ -216,7 +216,7 @@ async def test_a_switch_whose_turn_fails_first_still_ends_the_old_cli(
 async def test_a_new_default_does_not_move_a_chat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """The first turn fixes the account of the chat."""
     factory = _install(monkeypatch, "codex-cli")
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
     await _send("codex-cli", tmp_path / "chat", tmp_path)
     cli_accounts.update("codex-cli", work, default=True)
     await _send("codex-cli", tmp_path / "chat", tmp_path)
@@ -242,7 +242,7 @@ async def test_two_chats_run_on_two_accounts_at_once(monkeypatch: pytest.MonkeyP
         yield TurnCompleted(resume_id="s-1", stop_reason="end_turn")
 
     factory = _install(monkeypatch, "claude-code", script)
-    ids = [cli_accounts.add("claude-code", name).id for name in ("Work", "Team")]
+    ids = [cli_accounts.add("claude-code").id for _ in range(2)]
     await asyncio.gather(*(_send("claude-code", tmp_path / row, tmp_path, account=row) for row in ids))
     used = {config.env["CLAUDE_CONFIG_DIR"] for config in _configs(factory)}
     assert used == {str(cli_accounts.folder("claude-code", row)) for row in ids}
@@ -270,7 +270,7 @@ async def test_a_running_turn_blocks_the_removal_of_its_account(
         yield TurnCompleted(resume_id=None, stop_reason="end_turn")
 
     _install(monkeypatch, "codex-cli", script)
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
     await _send("codex-cli", tmp_path / "chat", tmp_path, account=work)
     assert reasons == ["in_use"]
 
@@ -284,11 +284,13 @@ async def test_a_turn_on_a_missing_or_paused_account_starts_no_cli(
     with pytest.raises(ServiceError) as error:
         await _send("codex-cli", tmp_path / "chat", tmp_path)
     assert error.value.code == "agent.cli.account_removed"
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
+    cli_accounts.keep_email("codex-cli", work, "work@example.com")
     cli_accounts.update("codex-cli", work, paused=True)
     with pytest.raises(ServiceError) as error:
         await _send("codex-cli", tmp_path / "new", tmp_path, account=work)
-    assert (error.value.code, error.value.params["name"]) == ("agent.cli.account_paused", "Work")
+    assert (error.value.code, error.value.params["name"]) == ("agent.cli.account_paused", "work@example.com")
+    assert "@" not in str(error.value)
     assert factory.sessions == []
 
 
@@ -299,7 +301,7 @@ async def test_auto_follows_the_settings_of_the_chats_own_claude_account(
     """``disableAutoMode`` of one account ends Auto there only: in the turn, its spare, the driver and the menu."""
     first_folder = tmp_path / "first"
     first_folder.mkdir()
-    work = cli_accounts.add("claude-code", "Work").id
+    work = cli_accounts.add("claude-code").id
     folders = {"first": first_folder, "added": cli_accounts.folder("claude-code", work)}
     if off in folders:
         (folders[off] / "settings.json").write_text('{"disableAutoMode": "disable"}')
@@ -385,7 +387,7 @@ async def test_the_driver_reads_auto_from_the_account_that_the_chat_keeps(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A stored chat with no new pick uses its own account, and a removed account never runs Auto."""
-    work = cli_accounts.add("claude-code", "Work").id
+    work = cli_accounts.add("claude-code").id
     monkeypatch.setattr(claude, "claude_env", lambda: {"CLAUDE_CONFIG_DIR": str(tmp_path / "first")})
     monkeypatch.setattr(claude, "_MANAGED_SETTINGS_DIR", tmp_path / "managed")
     monkeypatch.setattr(registry, "PROVIDERS", {"claude-code": claude.PROVIDER})
@@ -411,7 +413,7 @@ async def test_a_turn_gives_the_driver_the_chats_folder_for_auto(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """The chat's account has no Auto and the default has it, so the turn of that chat asks first."""
-    work = cli_accounts.add("claude-code", "Work").id
+    work = cli_accounts.add("claude-code").id
     (cli_accounts.folder("claude-code", work) / "settings.json").write_text('{"disableAutoMode": "disable"}')
     monkeypatch.setattr(claude, "claude_env", lambda: {"CLAUDE_CONFIG_DIR": str(tmp_path / "first")})
     monkeypatch.setattr(claude, "_MANAGED_SETTINGS_DIR", tmp_path / "managed")
@@ -467,7 +469,7 @@ async def test_a_spare_starts_on_the_drafts_account(
         return True
 
     monkeypatch.setattr(factory, "prewarm", prewarm, raising=False)
-    work = cli_accounts.add(provider, "Work").id
+    work = cli_accounts.add(provider).id
     for account in (None, work):
         assert await cli_turn.prewarm_host_cli(f"{provider}/m1", ChatMode.SUPERVISED, CliTurnSettings(account=account))
         await _send(provider, tmp_path / str(account), tmp_path, account=account)
@@ -487,16 +489,17 @@ async def test_a_limit_offers_the_other_accounts_once_and_starts_nothing(
         TurnCompleted(resume_id="s-1", stop_reason="end_turn"),
     )
     factory = _install(monkeypatch, "claude-code", limited)
-    work = cli_accounts.add("claude-code", "Work").id
-    cli_accounts.update("claude-code", cli_accounts.add("claude-code", "Old").id, paused=True)
+    work = cli_accounts.add("claude-code").id
+    cli_accounts.keep_email("claude-code", work, "work@example.com")
+    cli_accounts.update("claude-code", cli_accounts.add("claude-code").id, paused=True)
     events: list[dict[str, Any]] = []
     await _send("claude-code", tmp_path / "chat", tmp_path, events=events)
     [offer] = [event["data"] for event in events if event["event"] == "provider_notice"]
     assert offer["kind"] == "account_limit"
     assert offer["limit"] == {
         "provider": "claude-code",
-        "account": {"id": FIRST, "name": ""},
-        "others": [{"id": work, "name": "Work"}],
+        "account": {"id": FIRST},
+        "others": [{"id": work}],
         "resets_at": 4102444800.0,
     }
     assert len(factory.sessions) == 1
@@ -510,7 +513,7 @@ async def test_a_limit_with_nothing_to_choose_makes_no_offer(
     """One account has nothing to offer, and a subagent cannot ask the user."""
     _install(monkeypatch, "codex-cli", _events(UsageLimitReached(), TurnCompleted("s-1", "end_turn")))
     if subagent:
-        cli_accounts.add("codex-cli", "Work")
+        cli_accounts.add("codex-cli")
     events: list[dict[str, Any]] = []
     await _send("codex-cli", None if subagent else tmp_path / "chat", tmp_path, events=events, subagent=subagent)
     assert not [event for event in events if event["event"] == "provider_notice"]
@@ -519,7 +522,7 @@ async def test_a_limit_with_nothing_to_choose_makes_no_offer(
 async def test_a_subagent_uses_the_account_of_its_chat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A subagent has no session file; it reads the chat's account and refuses a paused one."""
     factory = _install(monkeypatch, "codex-cli")
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
     chat = tmp_path / "chat"
     cli_accounts.remember("codex-cli", work, chat)
     await _send("codex-cli", None, tmp_path, account_chat=chat, subagent=True)
@@ -535,7 +538,7 @@ async def test_a_subagent_never_takes_the_default_for_a_pick_that_is_not_known(
 ) -> None:
     """The composer sends an empty pick for a moved chat whose account it could not read."""
     factory = _install(monkeypatch, "codex-cli")
-    cli_accounts.add("codex-cli", "Work")
+    cli_accounts.add("codex-cli")
     with pytest.raises(ServiceError) as error:
         await _send("codex-cli", None, tmp_path, account="", account_chat=tmp_path / "chat", subagent=True)
     assert error.value.code == "agent.cli.account_choice_unreadable"
@@ -548,7 +551,7 @@ async def test_a_helper_with_its_own_session_follows_the_chats_account(
 ) -> None:
     """A helper resumes its session on the chat's account; after a switch it starts a new one with its history."""
     factory = _install(monkeypatch, provider)
-    work = cli_accounts.add(provider, "Work").id
+    work = cli_accounts.add(provider).id
     chat = tmp_path / "chat"
     helper = cli_turn.helper_session_file(chat / "cli-session.json", "h1", 0)
     restarts: list[int] = []
@@ -588,7 +591,7 @@ async def test_a_helper_with_its_own_session_refuses_a_damaged_choice_of_the_cha
 ) -> None:
     """The helper's own folder has no choice, so the chat's unreadable one must stop it, not the default."""
     factory = _install(monkeypatch, "claude-code")
-    cli_accounts.add("claude-code", "Work")
+    cli_accounts.add("claude-code")
     chat = tmp_path / "chat"
     content = _damage(chat / "cli-accounts.json")
     with pytest.raises(ServiceError) as error:
@@ -626,7 +629,7 @@ async def test_a_damaged_file_starts_no_cli_and_stays(
 ) -> None:
     """Skynet cannot know who pays, so it names the file problem and changes nothing."""
     factory = _install(monkeypatch, provider)
-    cli_accounts.add(provider, "Work")
+    cli_accounts.add(provider)
     content = _damage(tmp_path / damaged)
     with pytest.raises(ServiceError) as error:
         await _send(provider, tmp_path / "chat", tmp_path)
@@ -641,7 +644,7 @@ async def test_a_pick_repairs_a_chat_with_a_damaged_file(
 ) -> None:
     """The pick starts a new session, the damaged file stays under a new name, and the other CLI still asks."""
     factory = _install(monkeypatch, "codex-cli")
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
     chat = tmp_path / "chat"
     content = _damage(chat / name)
     await _send("codex-cli", chat, tmp_path, account=work)
@@ -663,7 +666,7 @@ async def test_a_refused_switch_leaves_the_chat_as_it_was(
 ) -> None:
     """The session and the choice change only after the target account is known to work."""
     factory = _install(monkeypatch, provider)
-    work = cli_accounts.add(provider, "Work").id
+    work = cli_accounts.add(provider).id
     chat = tmp_path / "chat"
     await _send(provider, chat, tmp_path)
     before = {path.name: path.read_bytes() for path in chat.iterdir()}
@@ -689,7 +692,8 @@ async def test_a_failed_turn_names_the_signed_out_account(
     """Only a clear "signed out" replaces the CLI's own text, which would tell the user a wrong command."""
     failed = _events(TurnCompleted(resume_id=None, stop_reason="error", error="Please run /login"))
     _install(monkeypatch, provider, failed)
-    work = cli_accounts.add(provider, "Work").id
+    work = cli_accounts.add(provider).id
+    cli_accounts.keep_email(provider, work, "work@example.com")
     cli_accounts.remember(provider, work, tmp_path / "chat")
 
     def status(_provider: str, _account: str) -> bool | None:
@@ -710,7 +714,9 @@ async def test_a_failed_turn_names_the_signed_out_account(
     with pytest.raises(ServiceError) as error:
         await _send(provider, tmp_path / "chat", tmp_path)
     if answer is False:
-        assert (error.value.code, error.value.params["name"]) == ("agent.cli.account_signed_out", "Work")
+        assert (error.value.code, error.value.params["name"]) == ("agent.cli.account_signed_out", "work@example.com")
+        # Only the params, for the local UI, name the account: the text can reach the chat and the logs.
+        assert "@" not in str(error.value)
         assert {"provider": provider, "account": work}.items() <= error.value.params.items()
     else:
         assert "Please run /login" in str(error.value)
@@ -727,7 +733,8 @@ async def test_a_typed_sign_out_names_the_account_and_runs_no_status_command(
     asked: list[str] = []
     failed = _events(TurnCompleted(None, "error", "no login", signed_out=signed_out))
     _install(monkeypatch, provider, failed)
-    account = cli_accounts.add(provider, "Work").id if added else FIRST
+    account = cli_accounts.add(provider).id if added else FIRST
+    cli_accounts.keep_email(provider, account, "work@example.com" if added else "")
     cli_accounts.remember(provider, account, tmp_path / "chat")
     monkeypatch.setattr(cli_accounts, "signed_in", lambda _provider, asks: asked.append(asks) or True)
     with pytest.raises(ServiceError) as error:
@@ -739,7 +746,7 @@ async def test_a_typed_sign_out_names_the_account_and_runs_no_status_command(
         label = registry.PROVIDERS[provider].label
         assert (error.value.code, error.value.params) == (
             "agent.cli.account_signed_out",
-            {"cli": label, "name": "Work", **ids},
+            {"cli": label, "name": "work@example.com", **ids},
         )
     else:
         assert (error.value.code, error.value.params) == ("agent.cli.account_signed_out", ids)
@@ -766,7 +773,7 @@ async def test_a_limit_with_an_unreadable_list_makes_no_offer(monkeypatch: pytes
         yield TurnCompleted("s-1", "end_turn")
 
     _install(monkeypatch, "codex-cli", script)
-    cli_accounts.add("codex-cli", "Work")
+    cli_accounts.add("codex-cli")
     events: list[dict[str, Any]] = []
     await _send("codex-cli", tmp_path / "chat", tmp_path, events=events)
     assert not [event for event in events if event["event"] == "provider_notice"]
@@ -775,7 +782,7 @@ async def test_a_limit_with_an_unreadable_list_makes_no_offer(monkeypatch: pytes
 async def test_a_spare_does_not_start_during_a_removal(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """The spare holds the account while it starts, and a removal that runs already wins."""
     factory = _install(monkeypatch, "codex-cli")
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
     reasons: list[str] = []
 
     async def prewarm(_config: SessionConfig) -> bool:
@@ -803,11 +810,11 @@ async def test_a_spare_does_not_start_during_a_removal(monkeypatch: pytest.Monke
 async def test_a_paused_first_account_has_a_name_in_the_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """The first account can have no name of its own; the text must not show an empty one."""
     _install(monkeypatch, "codex-cli")
-    cli_accounts.update("codex-cli", cli_accounts.add("codex-cli", "Work").id, default=True)
+    cli_accounts.update("codex-cli", cli_accounts.add("codex-cli").id, default=True)
     cli_accounts.update("codex-cli", FIRST, paused=True)
     with pytest.raises(ServiceError) as error:
         await _send("codex-cli", tmp_path / "chat", tmp_path, account=FIRST)
-    assert (error.value.code, error.value.params["name"]) == ("agent.cli.account_paused", "This Mac")
+    assert (error.value.code, error.value.params["name"]) == ("agent.cli.account_paused", "Unknown")
 
 
 @_BOTH
@@ -822,11 +829,12 @@ async def test_a_turn_that_raises_names_the_signed_out_account(
         yield
 
     _install(monkeypatch, provider, broken)
-    work = cli_accounts.add(provider, "Work").id
+    work = cli_accounts.add(provider).id
+    cli_accounts.keep_email(provider, work, "work@example.com")
     monkeypatch.setattr(cli_accounts, "signed_in", lambda _provider, _account: False)
     with pytest.raises(ServiceError) as error:
         await _send(provider, tmp_path / "chat", tmp_path, account=work)
-    assert (error.value.code, error.value.params["name"]) == ("agent.cli.account_signed_out", "Work")
+    assert (error.value.code, error.value.params["name"]) == ("agent.cli.account_signed_out", "work@example.com")
 
 
 @_BOTH
@@ -841,7 +849,7 @@ async def test_a_delete_stops_a_chat_on_an_added_account(
     ended: list[str] = []
     monkeypatch.setattr(cli_turn, "end_session", ended.append)
     factory = _install(monkeypatch, provider)
-    work = cli_accounts.add(provider, "Work").id
+    work = cli_accounts.add(provider).id
     chat, other = (attachment_sandbox.local_workspace(name) for name in ("deleted-chat", "other-chat"))
     for folder in (chat, other):
         await _send(provider, folder, tmp_path, conversation_id=folder.name, account=work)

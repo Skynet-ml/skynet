@@ -54,6 +54,7 @@ export {
 } from "./hooks/use-cli-accounts";
 export {
   ACCOUNTS_CHANGED_EVENT,
+  FIRST_ACCOUNT,
   noteSignIn,
   pickedCliAccount,
   skillsAccount,

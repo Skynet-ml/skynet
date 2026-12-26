@@ -172,8 +172,8 @@ const limited: AgentMessage = {
         provider: "claude-code",
         account: { id: "first", name: "" },
         others: [
-          { id: "a1", name: "Work" },
-          { id: "a2", name: "x".repeat(64) },
+          { id: "a1", name: "" },
+          { id: "a2", name: "" },
         ],
         resetsAt: 1_800_000_000_000,
       },
@@ -195,7 +195,7 @@ const flush = () =>
   });
 const rows = ["first", "a1", "a2"].map((id) => ({
   id,
-  name: id === "a1" ? "Work" : "x".repeat(64),
+  name: { first: "", a1: "work@example.com", a2: "x".repeat(64) }[id]!,
   disabled: false,
 }));
 
@@ -213,9 +213,9 @@ void test("an account limit offers the choice and continues only on a click", as
   const labels = () => [...m.container.querySelectorAll("button")].map((b) => b.textContent);
   try {
     const text = m.container.textContent ?? "";
-    assert.match(text, /This computer reached its Claude Code usage limit\. Limit resets: /);
+    assert.match(text, /^This account reached its Claude Code usage limit\. Limit resets: /);
     assert.match(text, /starts a new session with the text of this chat/);
-    assert.deepEqual(labels(), ["Wait", "Continue with Work", `Continue with ${"x".repeat(64)}`]);
+    assert.deepEqual(labels(), ["Wait", "Continue with work@example.com", `Continue with ${"x".repeat(64)}`]);
     assert.deepEqual(picks, []);
     await click(m.container.querySelectorAll("button")[1]);
     await flush();
@@ -227,6 +227,31 @@ void test("an account limit offers the choice and continues only on a click", as
   } finally {
     await m.unmount();
   }
+});
+
+void test("a limit notice shows the emails of the accounts that this computer knows now", async () => {
+  Object.assign(signedIn, { a1: true, a2: true });
+  const show = async (message: AgentMessage, accounts?: typeof rows) => {
+    const m = await mount(<parts.CliTurnParts message={message} accounts={accounts} onContinueWith={() => {}} />);
+    await flush();
+    const text = m.container.querySelector("p")?.textContent ?? "";
+    const labels = [...m.container.querySelectorAll("button")].map((b) => b.textContent);
+    await m.unmount();
+    return { text, labels };
+  };
+  const emails = ["home@example.com", "", ""];
+  const known = await show(
+    limited,
+    rows.map((row, i) => ({ ...row, name: emails[i]! })),
+  );
+  assert.match(known.text, /^home@example\.com reached its Claude Code usage limit/);
+  assert.deepEqual(known.labels, ["Wait", "Continue with New account", "Continue with New account 2"]);
+  // The account is gone, or the list did not load.
+  assert.match((await show(limited)).text, /^This account reached its Claude Code usage limit/);
+  // A notice that an older version stored still names its account.
+  const [notice] = limited.notices!;
+  const old = { ...notice!, limit: { ...notice!.limit!, account: { id: "gone", name: "Old name" } } };
+  assert.match((await show({ ...limited, notices: [old] }, rows)).text, /^Old name reached its/);
 });
 
 void test("an account limit offers only the accounts that can take the chat now", async () => {
@@ -253,7 +278,7 @@ void test("an account limit offers only the accounts that can take the chat now"
   signedIn.a1 = true;
   const m = await show(rows.slice(0, 2));
   await flush();
-  assert.deepEqual(labels(m), ["Wait", "Continue with Work"]);
+  assert.deepEqual(labels(m), ["Wait", "Continue with work@example.com"]);
   signedIn.a1 = false;
   asked = [];
   await click(m.container.querySelectorAll("button")[1]);

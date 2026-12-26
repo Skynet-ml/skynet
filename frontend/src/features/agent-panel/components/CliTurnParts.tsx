@@ -242,6 +242,8 @@ function AccountLimitRow({
     else setReady((now) => now.filter((other) => other !== id));
   };
   const cli = HOST_CLI_PROVIDERS[limit.provider] ?? limit.provider;
+  // The chat stores only the ids. A notice of an older version can still hold a name.
+  const reached = accounts.find((row) => row.id === limit.account.id)?.name || limit.account.name;
   const time =
     limit.resetsAt === null ? null : formatReset(new Date(limit.resetsAt).toISOString(), getActiveIntlLocale());
   return (
@@ -249,7 +251,9 @@ function AccountLimitRow({
       <Warning className="mt-[0.2rem] size-3.5 shrink-0 text-amber-700 dark:text-amber-300" aria-hidden="true" />
       <div className="flex min-w-0 flex-col gap-1.5">
         <p dir="auto" className="font-medium text-amber-700 dark:text-amber-300">
-          {msg("cli_accounts.limit.reached", { name: cliAccountName(limit.account), cli })}
+          {reached
+            ? msg("cli_accounts.limit.reached", { name: reached, cli })
+            : msg("cli_accounts.limit.reached_unknown", { cli })}
           {time && ` ${msg("cli_accounts.limit.resets", { time })}`}
         </p>
         {open && (
@@ -272,7 +276,7 @@ function AccountLimitRow({
                   onClick={() => void continueWith(other.id)}
                 >
                   <span className="truncate" dir="auto">
-                    {msg("cli_accounts.limit.continue", { name: cliAccountName(other) })}
+                    {msg("cli_accounts.limit.continue", { name: cliAccountName(other, accounts) })}
                   </span>
                 </Button>
               ))}

@@ -888,7 +888,34 @@ def _read_codex_account(account: CliAccount) -> dict[str, Any]:
     if binary is None:
         return _quota("unavailable")
     quota = _codex_quota(*_codex_rate_limits(lambda requests: _host_codex_requests(binary, requests, account)))
+    if quota.get("account"):
+        cli_accounts.keep_email(account.provider_id, account.id, quota["account"]["email"])
     return {**quota, "credits": None}
+
+
+def keep_codex_email(account: CliAccount) -> None:
+    """Ask the user's own ``codex`` for the email of a signed-in account, and save it with the account.
+
+    ``codex login status`` tells only whether the account is signed in.
+
+    Args:
+        account: The account.
+
+    Raises:
+        AccountError: ``removed`` when the folder of an added account is gone.
+    """
+    binary = cli_accounts.find_cli("codex")
+    if binary is None:
+        return
+    added = None if account.id == cli_accounts.FIRST else account
+    answers = _host_codex_requests(binary, [{"id": 2, "method": "account/read", "params": {}}], added)
+    read = answers.get(2, {}).get("result")
+    if not isinstance(read, dict):
+        # No answer, or a codex too old for this request: the saved email stays.
+        return
+    info = read.get("account")
+    known = _account(info.get("email"), None) if isinstance(info, dict) else None
+    cli_accounts.keep_email(account.provider_id, account.id, (known or {}).get("email") or "")
 
 
 def _read_claude_account(account: CliAccount) -> dict[str, Any]:
@@ -1112,15 +1139,15 @@ def read_cli_quotas(settings: Settings, *, wait_seconds: float = _WAIT_SECONDS) 
 def read_account_quotas(*, wait_seconds: float = _WAIT_SECONDS) -> dict[str, dict[str, Any]]:
     """Read the limits of every account that the user added, with the caching of :func:`read_cli_quotas`.
 
-    :func:`read_cli_quotas` has the limits of each CLI's first account, so the answer has only its name.
+    :func:`read_cli_quotas` has the limits of each CLI's first account, so the answer has only its label.
 
     Args:
         wait_seconds: How long to wait for the reads before an answer.
 
     Returns:
         ``{account_name, accounts: [{id, name, quota}]}`` for ``claude`` and ``codex``, in the order of
-        the account list. ``account_name`` is empty when the user gave the first account no name. A list
-        that cannot be read gives no accounts, so the first account still shows.
+        the account list. ``account_name`` and ``name`` are the account's email, and are
+        empty while no email is known. A list that cannot be read gives no accounts, so the first account still shows.
     """
     try:
         # The first account leads each list.
@@ -1138,11 +1165,11 @@ def read_account_quotas(*, wait_seconds: float = _WAIT_SECONDS) -> dict[str, dic
     )
     return {
         cli: {
-            "account_name": first.name,
+            "account_name": first.label,
             "accounts": [
                 {
                     "id": account.id,
-                    "name": account.name,
+                    "name": account.label,
                     "quota": quotas[_account_key(account.provider_id, account.id)],
                 }
                 for account in added
