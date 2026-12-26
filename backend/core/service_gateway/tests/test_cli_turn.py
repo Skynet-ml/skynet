@@ -28,6 +28,7 @@ from core.local.chat_providers.base import (
     ApprovalDecision,
     ApprovalRequested,
     ChatMode,
+    ContextItem,
     ProviderEvent,
     ProviderModel,
     ReasoningDelta,
@@ -36,7 +37,9 @@ from core.local.chat_providers.base import (
     ToolFinished,
     ToolStarted,
     TurnCompleted,
+    UsageUpdated,
 )
+from core.local.chat_providers.context_split import row_items
 from core.models import ModelConfig
 from core.service_gateway.agents import cli_turn, deferred_tools, generalist
 from core.service_gateway.agents.agent_program import SUBMIT_TOOL, AgentProgram
@@ -293,6 +296,41 @@ async def test_a_slash_command_reaches_the_cli_as_typed(monkeypatch: pytest.Monk
     # Only the first command opened a session that lacks the chat, so only it tells the user.
     assert [turn.count("provider_notice") for turn in names] == [1, 0, 0, 0, 0]
     assert not any("cli_session" in turn for turn in (names[0], names[1], names[3]))
+
+
+async def test_a_cli_context_split_reaches_the_event(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The turn's ``context_usage`` holds the CLI's parts and count method; a total alone adds neither (SKY-1456).
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    rows = (("system_prompt", 100), ("connector_tools", 90), ("memory_files", 600))
+    parts = {
+        "connector_tools": [ContextItem("search", 90, "docs")],
+        "memory_files": [ContextItem(f"notes/{index}.md", 10) for index in range(60)],
+    }
+    split = UsageUpdated(790, rows=rows, row_items=row_items(rows, parts), count_method="cli")
+    sent = []
+    for usage in (split, UsageUpdated(790)):
+        _install(monkeypatch, _events(usage, TurnCompleted(resume_id="s", stop_reason="end_turn")))
+        events: list[dict[str, Any]] = []
+        await _turn(_program(), tmp_path, events)
+        sent.append([event["data"] for event in events if event["event"] == "context_usage"][-1])
+    system, connector, memory = sent[0]["rows"]
+    assert system == {"id": "system_prompt", "tokens": 100}
+    assert connector == {
+        "id": "connector_tools",
+        "tokens": 90,
+        "items": [{"name": "search", "tokens": 90, "source": "docs"}],
+    }
+    # At most 50 items: the last one has no name and holds the other 11 files.
+    assert len(memory["items"]) == 50
+    assert memory["items"][0] == {"name": "notes/0.md", "tokens": 10}
+    assert memory["items"][-1] == {"name": "", "tokens": 110}
+    assert sent[0]["count_method"] == "cli"
+    assert sent[1]["rows"] == []
+    assert "count_method" not in sent[1]
 
 
 @pytest.mark.parametrize("message", ["/tmp/notes is the folder", "/tmp/a.txt"])
