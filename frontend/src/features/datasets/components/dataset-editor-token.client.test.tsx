@@ -11,6 +11,7 @@ import { after, afterEach, beforeEach, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import type { EditorLayout } from "./DatasetEditorSkeleton";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/chat",
@@ -75,6 +76,8 @@ const { SessionProvider } = await import("@/shared/providers/session-provider");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { DatasetEditorView } = await import("./DatasetEditorView");
+const { editorLayoutKey } = await import("./DatasetEditorSkeleton");
+const { layoutHint } = await import("@/shared/lib/layout-hint");
 const { msg } = await import("@/shared/lib/messages");
 
 const sessionWith = (token: string, email = "user@example.test") => ({
@@ -390,4 +393,12 @@ for (const role of ["owner", "viewer"])
     assert.equal(cell() === null, role === "viewer");
     const label = `[aria-label="${msg("export.table.aria")}"]`;
     assert.equal(document.querySelectorAll(label).length, 1);
+  });
+
+for (const role of ["owner", "viewer"])
+  void test(`the loading page of the next visit has the actions of the ${role}`, async () => {
+    library = [{ id: `next-${role}`, name: "Tickets", role }];
+    await show(`next-${role}`);
+    const hint = layoutHint<EditorLayout>(editorLayoutKey(`next-${role}`));
+    assert.equal(hint?.viewer, role === "viewer");
   });

@@ -67,8 +67,9 @@ import {
   EDITOR_PAGE_SIZE,
   EDITOR_TITLE_CLASS,
   editorLayoutKey,
+  type EditorLayout,
 } from "./DatasetEditorSkeleton";
-import { rememberLayout } from "@/shared/lib/layout-hint";
+import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { DatasetRowsView } from "./DatasetRowsView";
 import { DatasetShareDialog } from "./DatasetShareDialog";
 import { DatasetUsageButton } from "./DatasetUsageButton";
@@ -271,6 +272,10 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
   const [optimizations, setOptimizations] = React.useState<DatasetOptimizationRef[] | null>(null);
   const [readerIndex, setReaderIndex] = React.useState<number | null>(null);
   const readOnly = summary?.role === "viewer";
+  // The role loads after the rows. Until then the title row has the actions of the last visit, so
+  // it does not change its height; what the user may edit does not depend on this.
+  const lastViewer = useLayoutHint<EditorLayout>(editorLayoutKey(id))?.viewer;
+  const viewerActions = summary ? readOnly : lastViewer;
   const name =
     summary?.name ??
     (typeof window !== "undefined"
@@ -375,14 +380,15 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
     }
     // The library list skips datasets the caller hid, and the role comes from
     // that list, so opening the dataset shows it again first.
-    unhideSharedItem("datasets", id)
+    const role = unhideSharedItem("datasets", id)
       .catch(() => {})
       .then(() => listDatasetEntries())
       .then((res) => !cancelled && setSummary(res.datasets.find((d) => d.id === id) ?? null))
       .catch(() => {});
     listDatasetOptimizations(id)
-      .then((res) => !cancelled && setOptimizations(res.optimizations))
-      .catch(() => !cancelled && setOptimizations([]));
+      .catch(() => ({ optimizations: [] }))
+      // With the role: a viewer has fewer actions, so the count must not wrap the others for a moment.
+      .then((res) => role.then(() => !cancelled && setOptimizations(res.optimizations)));
     return () => {
       cancelled = true;
     };
@@ -500,6 +506,7 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
             Math.min(state.rows.length - page * EDITOR_PAGE_SIZE, EDITOR_PAGE_SIZE),
           ),
           pager: state.rows.length > EDITOR_PAGE_SIZE,
+          viewer: viewerActions,
         }
       : null;
   const readyShapeJson = readyShape && JSON.stringify(readyShape);
@@ -1049,7 +1056,7 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
           </p>
         </div>
         <div className={EDITOR_ACTIONS_CLASS}>
-          {!readOnly && (
+          {!viewerActions && (
             <div className={EDITOR_HISTORY_CLASS}>
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -1087,7 +1094,7 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
           )}
           <DatasetUsageButton optimizations={optimizations} />
           {/* The read-only table below has its own export button. */}
-          {!readOnly && (
+          {!viewerActions && (
             <ExportTableMenu
               iconOnly
               disabled={rows.length === 0}

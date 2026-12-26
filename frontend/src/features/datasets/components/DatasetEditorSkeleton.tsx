@@ -21,6 +21,7 @@ export const EDITOR_PAGE_SIZE = 100;
 /** The line of the back link and the autosave state. It is higher than each of its texts. */
 export const EDITOR_BACK_CLASS =
   "flex min-h-8 items-center justify-between gap-2 any-pointer-coarse:min-h-[44px]";
+
 /**
  * The title row of the editor and of its skeleton. The width of the page decides if the actions go
  * below the title, not the width of the actions, which are wider on touch.
@@ -33,18 +34,19 @@ export const EDITOR_TITLE_CLASS =
 export const EDITOR_ACTIONS_CLASS =
   "flex flex-wrap items-center gap-2 lg:gap-3 any-pointer-coarse:@max-[280px]:gap-x-0";
 /**
- * Undo and redo. On touch they have their own line on each page that is too narrow for the widest
- * actions (Russian, with a count of three digits: 370px). With a lower limit, the usage count,
- * which loads after the page, wraps the actions in some languages and moves the table.
+ * Undo and redo. On the narrowest touch phones they have their own line. A wider page keeps one
+ * line of actions; in languages with a long usage label the usage count can still wrap it.
  */
 export const EDITOR_HISTORY_CLASS =
-  "flex items-center gap-0.5 any-pointer-coarse:@max-[380px]:basis-full";
+  "flex items-center gap-0.5 any-pointer-coarse:@max-[310px]:basis-full";
 
-/** What the editor last rendered for a dataset: its columns, rows on the page, and pager. */
-interface EditorLayout {
+/** What the editor last rendered for a dataset: its columns, rows on the page, pager, and role. */
+export interface EditorLayout {
   cols: number;
   rows: number;
   pager: boolean;
+  /** True when the user can only read the dataset, so the page has no undo, redo or share. */
+  viewer?: boolean;
 }
 
 export function editorLayoutKey(id: string): string {
@@ -98,10 +100,12 @@ export function DatasetEditorSkeleton({ datasetId }: { datasetId?: string } = {}
             </p>
           </div>
           <div className={EDITOR_ACTIONS_CLASS}>
-            <div className={EDITOR_HISTORY_CLASS}>
-              <IconBone />
-              <IconBone />
-            </div>
+            {!layout?.viewer && (
+              <div className={EDITOR_HISTORY_CLASS}>
+                <IconBone />
+                <IconBone />
+              </div>
+            )}
             <div className="relative flex">
               {/* The usage button's own label, not visible, gives the bone its width in each language. */}
               <Button variant="ghost" size="sm" className="invisible gap-1.5">
@@ -114,8 +118,12 @@ export function DatasetEditorSkeleton({ datasetId }: { datasetId?: string } = {}
                 className="flex-1"
               />
             </div>
-            <IconBone />
-            <IconBone />
+            {!layout?.viewer && (
+              <>
+                <IconBone />
+                <IconBone />
+              </>
+            )}
           </div>
         </div>
 
