@@ -20,7 +20,6 @@ import type {
 } from "@/shared/types/hardening";
 import { hardeningSurvived } from "@/shared/types/hardening";
 import { ArrowLeft, Check, ShieldCheck, XCircle } from "@/shared/ui/icons";
-import { Segmented } from "@/shared/ui/segmented";
 import { Spinner } from "@/shared/ui/spinner";
 import { NumberInput } from "@/shared/ui/number-input";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
@@ -35,6 +34,7 @@ import {
   SelectValue,
 } from "@/shared/ui/primitives/select";
 import { Textarea } from "@/shared/ui/primitives/textarea";
+import { Segmented } from "@/shared/ui/segmented";
 import { hardeningDefaultModel, type HardeningState } from "../../hooks/use-hardening";
 import { hardeningErrorKey } from "../../lib/hardening-error";
 import { v2Msg } from "./ArtifactConfirmCard";
