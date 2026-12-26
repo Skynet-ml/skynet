@@ -136,6 +136,7 @@ export function DocsSearch({
   const [panelOpen, setPanelOpen] = React.useState(false);
   const [request, setRequest] = React.useState<DocsAgentRequest | null>(null);
   const inputRef = React.useRef<HTMLInputElement | null>(null);
+  const listRef = React.useRef<HTMLDivElement | null>(null);
 
   React.useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -206,16 +207,18 @@ export function DocsSearch({
 
   React.useEffect(() => {
     setActiveIndex(defaultIndex);
-    // The list keeps its scroll position when the query changes, which can hide this row.
-    document.getElementById(`docs-search-${defaultIndex}`)?.scrollIntoView({ block: "nearest" });
+    // The arrow keys can leave the list scrolled, and a new query starts at the best matches.
+    if (listRef.current) listRef.current.scrollTop = 0;
   }, [defaultIndex, query]);
 
   const activeId = filteredItems[activeIndex] ? `docs-search-${activeIndex}` : undefined;
-  // Only the keyboard and a new query scroll the list. The rows listen to mousemove, not mouseenter: a scroll
+  // Only the arrow keys scroll to a row. The rows listen to mousemove, not mouseenter: a scroll
   // moves rows under a still pointer, and mouseenter would then take the selection back.
   const moveTo = (position: number) => {
     setActiveIndex(position);
-    document.getElementById(`docs-search-${position}`)?.scrollIntoView({ block: "nearest" });
+    // The first row has its group label above it, so it shows the top of the list.
+    if (position === 0 && listRef.current) listRef.current.scrollTop = 0;
+    else document.getElementById(`docs-search-${position}`)?.scrollIntoView({ block: "nearest" });
   };
 
   const selectItem = (item: SearchItem) => {
@@ -322,6 +325,7 @@ export function DocsSearch({
           </div>
 
           <div
+            ref={listRef}
             id="docs-search-results"
             role="listbox"
             aria-label={labels.search}

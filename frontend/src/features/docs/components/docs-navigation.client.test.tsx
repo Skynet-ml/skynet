@@ -188,7 +188,7 @@ void test("a clicked section stays marked at the end of the page until the user 
   }
 });
 
-void test("only the keyboard scrolls the search list", async () => {
+void test("the arrow keys and a new query scroll the search list, the mouse does not", async () => {
   const view = await mount(
     <AppRouterContext.Provider value={{ push() {} } as never}>
       <LocaleProvider initialLocale="en">
@@ -224,31 +224,36 @@ void test("only the keyboard scrolls the search list", async () => {
     assert.equal(input.getAttribute("aria-activedescendant"), "docs-search-2");
     assert.equal(scrolled.length, 1);
 
-    // A new query, and its delete, select the default row and bring it into view.
+    // jsdom has no layout, so the test sets the scroll position that the keys leave.
+    const list = document.getElementById("docs-search-results");
+    assert.ok(list);
+    const press = (key: string) =>
+      React.act(async () =>
+        input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })),
+      );
     const type = (value: string) =>
       React.act(async () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
         input.dispatchEvent(new Event("input", { bubbles: true }));
       });
-    const selected = () => input.getAttribute("aria-activedescendant");
-    const inView = () => scrolled.at(-1)?.id;
-    await type("zzz");
-    assert.equal(selected(), "docs-search-0");
-    assert.match(document.getElementById("docs-search-0")?.textContent ?? "", /zzz/);
-    assert.equal(inView(), "docs-search-0");
-    await type("");
-    await React.act(async () =>
-      input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })),
-    );
-    assert.equal(inView(), "docs-search-1");
-    await type("Two");
-    assert.equal(inView(), selected());
-    await React.act(async () =>
-      input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })),
-    );
-    await type("");
-    assert.equal(selected(), "docs-search-0");
-    assert.equal(inView(), "docs-search-0");
+
+    // The keys wrap from the last row to the first, which shows the top of the list.
+    list.scrollTop = 90;
+    await press("ArrowDown");
+    assert.equal(input.getAttribute("aria-activedescendant"), "docs-search-0");
+    assert.equal(list.scrollTop, 0);
+    await press("ArrowUp");
+    assert.equal(scrolled.at(-1)?.id, "docs-search-2");
+
+    // A new query and its delete go back to the top and scroll to no row.
+    const before = scrolled.length;
+    for (const value of ["Two", "zzz", ""]) {
+      list.scrollTop = 90;
+      await type(value);
+      assert.equal(list.scrollTop, 0, value);
+    }
+    assert.equal(input.getAttribute("aria-activedescendant"), "docs-search-0");
+    assert.equal(scrolled.length, before);
   } finally {
     await view.unmount();
   }
