@@ -42,7 +42,7 @@ from typing import Any
 import httpx
 
 from ..async_tasks import log_failure
-from ..platform_compat import pty
+from ..platform_compat import IS_WINDOWS, pty
 from . import cli_busy, cli_settings
 from .chat_providers import acp_registry, kept_clis, registry
 from .claude_code import find_cli, search_path
@@ -62,6 +62,7 @@ _FAILED_CACHE_SECONDS = 300.0
 _UPDATE_SECONDS = 600.0
 _STOP_SECONDS = 3.0
 _REASON_CHARS = 300
+_NOT_ON_WINDOWS = "CLI updates from the app are not available on Windows yet."
 
 # A version read must not start the CLI's own background update.
 _VERSION_ENV = {
@@ -468,7 +469,7 @@ def _check(provider_id: str, binary: str) -> dict[str, Any] | None:
         status = "unknown"
     else:
         status = "available" if _order(latest) > _order(current) else "current"
-    automatic = plan.argv is not None
+    automatic = plan.argv is not None and not IS_WINDOWS
     return {
         "id": provider_id,
         "current": current,
@@ -523,7 +524,7 @@ def _check_acp(factory: acp_registry.RegistryProviderFactory) -> dict[str, Any]:
         "current": agent["version"] if agent and installed else _newest_installed(factory.installed_versions()),
         "latest": latest,
         "status": status,
-        "automatic": True,
+        "automatic": not IS_WINDOWS,
         "manual": None,
     }
 
@@ -937,11 +938,15 @@ async def start_update(provider_id: str) -> dict[str, Any]:
         The progress, as :func:`read_update` gives it. A call while the update runs starts
         nothing and returns that update. ``busy`` when a chat turn or a background task of
         the CLI runs, or a turn that it began by itself waits for its chat.
+        On Windows it starts nothing and returns ``error`` with the reason.
     """
     job = _jobs.get(provider_id)
     if job is not None and job["status"] == "running":
         return dict(job)
     idle = {"bytes": None, "total": None, "version": None, "reason": None}
+    if IS_WINDOWS:
+        _jobs[provider_id] = {"status": "error", **idle, "reason": _NOT_ON_WINDOWS}
+        return dict(_jobs[provider_id])
     if kept_clis.works(provider_id):
         return {"status": "busy", **idle}
     if not cli_busy.begin_update(provider_id):

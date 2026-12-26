@@ -28,6 +28,7 @@ from typing import Any
 from core.config import SECRETS_FILE_ENV, app_env, settings
 from core.local import cli_settings
 from core.local.claude_code import search_path
+from core.platform_compat import IS_WINDOWS
 from core.service_gateway.agents.host_shell import (
     _ALWAYS_DENIED,
     _EXEC_ROOTS,
@@ -313,6 +314,19 @@ _ACP_STATES: dict[str, _State] = {
 
 class CliSandboxError(Exception):
     """The profile cannot close a CLI, so its turn must not start. The message is for the user."""
+
+
+def refuse_on_windows() -> None:
+    """Stop a CLI step on Windows, where nothing here can protect the run from the CLI.
+
+    Raises:
+        CliSandboxError: On Windows.
+    """
+    if IS_WINDOWS:
+        raise CliSandboxError(
+            "Optimization steps with a CLI are not available on Windows yet, because Skynet cannot protect the run "
+            "from the CLI there."
+        )
 
 
 def _state(provider_id: str) -> _State:
@@ -701,8 +715,9 @@ def turn_profile(
         The profile. Its parameter ``PRIVATE`` is the folder with the provider's own files for this turn.
 
     Raises:
-        CliSandboxError: When the CLI's state folder holds the whole home folder.
+        CliSandboxError: When the CLI's state folder holds the whole home folder, and always on Windows.
     """
+    refuse_on_windows()
     home = Path(os.path.realpath(Path.home()))
     state = _state(provider_id)
     main = state_folder(provider_id, env)
@@ -837,8 +852,9 @@ def write_launcher(
         The script's path.
 
     Raises:
-        CliSandboxError: When this Mac has no ``sandbox-exec``.
+        CliSandboxError: When this Mac has no ``sandbox-exec``, and always on Windows.
     """
+    refuse_on_windows()
     if not SANDBOX_EXEC.is_file():
         raise CliSandboxError("This Mac has no sandbox-exec, so Skynet cannot protect the run from the CLI.")
     rules = folder / PROFILE_FILE

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import stat
+import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
@@ -14,6 +17,7 @@ from core.config import settings
 from core.local import cli_accounts, host_login
 from core.local.chat_providers import kept_clis, registry
 from core.local.cli_accounts import FIRST, AccountError
+from core.platform_compat import IS_WINDOWS
 
 # Records the account folder, the arguments and the token of each call, and keeps a sign-in as a marker file.
 _FAKE_CLI = """#!/bin/sh
@@ -598,3 +602,165 @@ def test_a_damaged_file_gives_scheduled_runs_no_account_until_a_pick(
     for provider in cli_accounts.VENDORS:
         with pytest.raises(AccountError):
             cli_accounts.choose(provider, None, chat)
+
+
+@pytest.fixture
+def windows(calls: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Simulate Windows with the fake CLI.
+
+    Args:
+        calls: The file with the calls of the fake CLI.
+        monkeypatch: The patcher.
+
+    Returns:
+        That file.
+    """
+    monkeypatch.setattr(cli_accounts, "IS_WINDOWS", True)
+    return calls
+
+
+@_BOTH
+async def test_windows_moves_a_removed_account_to_the_apps_trash(
+    windows: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    """The folder leaves the list whole, goes to the app's own trash, and the Mac trash never runs."""
+    monkeypatch.setattr(cli_accounts, "_TRASH_BINARY", str(tmp_path / "must-not-run"))
+    account = cli_accounts.add(provider, "Work")
+    folder = cli_accounts.folder(provider, account.id)
+    (folder / "chat.jsonl").write_text("mine")
+    assert [entry.id for entry in await cli_accounts.remove(provider, account.id)] == [FIRST]
+    [kept] = (tmp_path / "state" / "trash").iterdir()
+    assert (kept / "chat.jsonl").read_text() == "mine"
+    assert kept.name.startswith(folder.name)
+    assert not folder.exists()
+
+
+async def test_windows_keeps_an_account_that_it_cannot_move(
+    windows: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder that a program holds stays whole and on the list."""
+
+    def held(_self: Path, _target: Path) -> None:
+        """Fail like Windows when a program holds a file."""
+        raise PermissionError("in use")
+
+    account = cli_accounts.add("codex-cli", "Work")
+    folder = cli_accounts.folder("codex-cli", account.id)
+    (folder / "chat.jsonl").write_text("mine")
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", held)
+        with pytest.raises(AccountError) as error:
+            await cli_accounts.remove("codex-cli", account.id)
+    assert _reason(error) == "trash_failed"
+    assert (folder / "chat.jsonl").read_text() == "mine"
+    assert [entry.id for entry in cli_accounts.accounts("codex-cli")] == [FIRST, account.id]
+
+
+@_BOTH
+def test_the_sign_in_command_sets_the_account_without_env(windows: Path, provider: str) -> None:
+    """Python removes the old token and folder in any case, and sets the account's own folder."""
+    account = cli_accounts.add(provider, "Work")
+    variable = cli_accounts.VENDORS[provider].folder_variable
+    base = {"PATH": "p", "Claude_Code_OAuth_Token": "old", variable.lower(): "elsewhere"}
+    argv, env = cli_accounts.login_command(provider, account.id, "cli.exe", base)
+    assert argv == ["cli.exe", *cli_accounts.VENDORS[provider].login]
+    assert env == {"PATH": "p", variable: str(cli_accounts.folder(provider, account.id))}
+    assert cli_accounts.login_command(provider, FIRST, "cli.exe", base)[1] == {"PATH": "p"}
+    assert cli_accounts.login_command(provider, FIRST, "cli.exe", {}, ("in", "--x"))[0] == ["cli.exe", "in", "--x"]
+
+
+def test_windows_types_no_sign_in_line(windows: Path) -> None:
+    """The line needs ``/usr/bin/env``; without it the sign-in could go to another account."""
+    account = cli_accounts.add("claude-code", "Work")
+    with pytest.raises(AccountError) as error:
+        cli_accounts.login_line("claude-code", account.id, "claude.exe")
+    assert _reason(error) == "not_available"
+
+
+def test_windows_gives_an_account_command_the_system_variables(windows: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Windows program needs these to start; a key of the app stays out."""
+    seen: list[dict[str, str]] = []
+
+    def run(_argv: list[str], *, env: dict[str, str], **_options: object) -> subprocess.CompletedProcess[str]:
+        """Record the environment.
+
+        Args:
+            _argv: Unused.
+            env: The environment.
+            **_options: Unused.
+
+        Returns:
+            A good end.
+        """
+        seen.append(env)
+        return subprocess.CompletedProcess([], 0)
+
+    account = cli_accounts.add("codex-cli", "Work")
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    monkeypatch.setenv("APP_SECRET_KEY", "not-for-the-cli")
+    assert cli_accounts.own_sign_in("codex-cli", account.id) is True
+    [env] = seen
+    assert {name.upper(): value for name, value in env.items()}["SYSTEMROOT"] == r"C:\Windows"
+    assert env["CODEX_HOME"] == str(cli_accounts.folder("codex-cli", account.id))
+    assert "APP_SECRET_KEY" not in env
+
+
+def test_a_junction_names_no_account_folder(calls: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows says that a junction is a folder, so the check must ask for a link too."""
+    account = cli_accounts.add("codex-cli", "Work")
+    folder = cli_accounts.folder("codex-cli", account.id)
+    monkeypatch.setattr(cli_accounts, "is_link", lambda path: Path(path) == folder)
+    with pytest.raises(AccountError) as error:
+        cli_accounts.folder("codex-cli", account.id)
+    assert _reason(error) == "removed"
+    with pytest.raises(AccountError) as error:
+        cli_accounts._private_dir(folder)
+    assert _reason(error) == "unreadable"
+
+
+_real_windows = pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")
+
+
+@pytest.mark.windows
+@_real_windows
+def test_real_trash_moves_a_folder_whole_or_not_at_all(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """While a program holds a file nothing moves; after that the whole folder moves."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    folder = tmp_path / "account"
+    folder.mkdir()
+    for name in ("a", "b"):
+        (folder / name).write_text(name)
+    with (folder / "b").open(), pytest.raises(AccountError) as error:
+        cli_accounts._to_trash(folder)
+    assert _reason(error) == "trash_failed"
+    assert sorted(path.name for path in folder.iterdir()) == ["a", "b"]
+    cli_accounts._to_trash(folder)
+    [kept] = (tmp_path / "state" / "trash").iterdir()
+    assert sorted(path.name for path in kept.iterdir()) == ["a", "b"]
+    assert not folder.exists()
+
+
+@pytest.mark.windows
+@_real_windows
+def test_real_junction_is_refused(tmp_path: Path) -> None:
+    """A junction to another folder is not a private folder."""
+    target, link = tmp_path / "target", tmp_path / "link"
+    target.mkdir()
+    subprocess.run(["cmd.exe", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+    with pytest.raises(AccountError) as error:
+        cli_accounts._private_dir(link)
+    assert _reason(error) == "unreadable"
+
+
+@pytest.mark.windows
+@_real_windows
+def test_real_account_command_starts_on_its_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A real program starts with the small environment, can use the network library and sees the folder."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    monkeypatch.setattr(cli_accounts, "find_cli", lambda _name: sys.executable)
+    monkeypatch.setattr(cli_accounts, "search_path", lambda: os.environ["PATH"])
+    account = cli_accounts.add("codex-cli", "Work")
+    folder = cli_accounts.folder("codex-cli", account.id)
+    code = f"import os, socket, sys; socket.socket().close(); sys.exit(os.environ['CODEX_HOME'] != {str(folder)!r})"
+    assert cli_accounts._command("codex-cli", account.id, ("-c", code), 60) == 0
