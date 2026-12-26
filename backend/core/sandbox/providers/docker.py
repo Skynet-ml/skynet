@@ -19,6 +19,10 @@ or it reaches only its allowlisted hosts on port 443 through the proxy.
 A box image is a local image, or a registry image pinned by digest
 (SKY-889). Docker pulls only a digest image that this machine does not
 have, before any box object exists; ``docker run`` itself never pulls.
+
+The host can be Windows (SKY-1472): the boxes are Linux containers there too,
+the limits are the same, and files cross only as tar streams over stdin and
+stdout, never as a host mount.
 """
 
 from __future__ import annotations
@@ -42,6 +46,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ...platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
 from ..capabilities import EnvironmentCapabilities, NetworkMode, SandboxSpecError
 from ..egress_record import LOG_LINES, PROXY_SOURCE, READY_MARKER, box_secrets, record_calls
 from ..environment import JOB_TAG, ExecResult, NetworkPolicy, OutputSink, SandboxEnvironment
@@ -114,6 +119,13 @@ _SHELL = ("bash", "--noprofile", "--norc", "-c")
 # Reads NUL-terminated NAME=value pairs from stdin, so secrets never appear
 # on a command line that ``ps`` or ``docker inspect`` shows.
 _ENV_LOADER = 'pairs=(); while IFS= read -r -d "" pair; do pairs+=("$pair"); done; exec env -- "${pairs[@]}" "$@"'
+# A Windows command line holds at most 32,767 characters, and some commands carry a
+# whole script. So on Windows the command is the first record on stdin. A cut
+# record means that the client died, and part of a command must never run.
+_WINDOWS_ENV_LOADER = (
+    'IFS= read -r -d "" command || exit 137; pairs=(); while IFS= read -r -d "" pair; do pairs+=("$pair"); done; '
+    'exec env -- "${pairs[@]}" "$@" "$command"'
+)
 # Runs the command as its own process group, so a timeout or a cancel can
 # kill every process that the command started. Killing the ``docker exec``
 # client does not stop the command in the box. Job control (``set -m``) gives
@@ -213,13 +225,18 @@ class _Egress:
 
 
 async def _kill(process: asyncio.subprocess.Process) -> None:
-    """Kill a CLI process and wait for it to end.
+    """Kill a CLI process with the processes that it started, and wait for it to end.
 
     Args:
-        process: The process to kill.
+        process: The process to kill, started with ``new_group_kwargs``.
     """
-    with contextlib.suppress(ProcessLookupError):
-        process.kill()
+    # Another process can have the id of an ended one.
+    if process.returncode is None:
+        if IS_WINDOWS:
+            # ``taskkill`` blocks, and the event loop serves other boxes.
+            await asyncio.to_thread(kill_tree, process)
+        else:
+            kill_tree(process)
     await process.wait()
 
 
@@ -254,6 +271,7 @@ async def _docker(
             stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            **new_group_kwargs(),
         )
     except OSError as error:
         raise SandboxInfraError(f"The Docker CLI {docker_bin!r} could not start: {error}") from error
@@ -613,6 +631,7 @@ class DockerEnvironment(SandboxEnvironment):
             The exit code, the captured output and whether the timeout fired.
 
         Raises:
+            SandboxSpecError: The environment, or on Windows the command, holds a NUL.
             SandboxInfraError: The command ran past its kill deadline, the box
                 could not record the command's process group, or Docker is missing.
                 A timeout, a cancel or an error kills the command's whole
@@ -630,8 +649,16 @@ class DockerEnvironment(SandboxEnvironment):
         stream = _env_stream({**self.spec.env, **(env or {})})
         user = ["-u", "root"] if sudo else []
         workdir = _sandbox_path(cwd) if cwd else WORKSPACE_DIR
-        wrapper = [*_SHELL, _EXEC_WRAPPER, "skynet-exec", state, limit, *_SHELL, command]
-        argv = ["exec", "-i", *user, "-w", workdir, name, *_SHELL, _ENV_LOADER, "skynet-env", *wrapper]
+        loader = _ENV_LOADER
+        wrapper = [*_SHELL, _EXEC_WRAPPER, "skynet-exec", state, limit, *_SHELL]
+        if IS_WINDOWS:
+            if "\0" in command:
+                raise SandboxSpecError("A sandbox command cannot contain NUL characters.")
+            loader = _WINDOWS_ENV_LOADER
+            stream = command.encode("utf-8") + b"\0" + stream
+        else:
+            wrapper.append(command)
+        argv = ["exec", "-i", *user, "-w", workdir, name, *_SHELL, loader, "skynet-env", *wrapper]
         try:
             process = await asyncio.create_subprocess_exec(
                 self._docker_bin,
@@ -639,6 +666,7 @@ class DockerEnvironment(SandboxEnvironment):
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                **new_group_kwargs(),
             )
         except OSError as error:
             raise SandboxInfraError(f"The Docker CLI {self._docker_bin!r} could not start: {error}") from error

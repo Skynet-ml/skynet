@@ -11162,9 +11162,55 @@ def test_the_local_user_read_fails_closed(
         return subprocess.CompletedProcess(command, returncode, stdout=stdout, stderr="")
 
     monkeypatch.setattr(repo_staging.subprocess, "run", run)
+    monkeypatch.setattr(repo_staging.settings, "docker_bin", "/app/docker")
 
     assert _LOCAL_IMAGE_USER("img@sha256:" + "a" * 64) == user
-    assert calls == [["docker", "image", "inspect", "--format", "{{json .Config.User}}", "img@sha256:" + "a" * 64]]
+    assert calls == [["/app/docker", "image", "inspect", "--format", "{{json .Config.User}}", "img@sha256:" + "a" * 64]]
+
+
+@pytest.mark.parametrize(("returncode", "held"), [(0, True), (1, False)])
+def test_the_local_image_check_runs_the_configured_docker(
+    monkeypatch: pytest.MonkeyPatch, returncode: int, held: bool
+) -> None:
+    """Ask the Docker program from the settings, which need not be on PATH (SKY-1472).
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+        returncode: The exit code of ``docker image inspect``.
+        held: Whether the store holds the image.
+    """
+    calls: list[list[str]] = []
+
+    def run(command: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        """Answer ``docker image inspect``."""
+        calls.append(command)
+        return subprocess.CompletedProcess(command, returncode)
+
+    monkeypatch.setattr(repo_staging.subprocess, "run", run)
+    monkeypatch.setattr(repo_staging.settings, "docker_bin", "/app/docker")
+
+    assert repo_staging._local_image_exists("img") is held
+    assert calls == [["/app/docker", "image", "inspect", "img"]]
+
+
+@pytest.mark.windows
+def test_the_suite_patch_keeps_line_endings_and_text(tmp_path: Path) -> None:
+    """Write no CR into the patch on Windows, and keep the CR and the Hebrew that a file has.
+
+    Args:
+        tmp_path: The folder for the archive and the scratch repository.
+    """
+    archive = tmp_path / "base.tar"
+    with tarfile.open(archive, "w") as tree:
+        data = b"one\n"
+        info = tarfile.TarInfo("suite/a/why.md")
+        info.size = len(data)
+        tree.addfile(info, io.BytesIO(data))
+
+    assert repo_staging._suite_patch(archive, {"suite/a/why.md": "one\n"}, tmp_path) == ""
+    patch = repo_staging._suite_patch(archive, {"suite/a/why.md": "one\nשלום\n"}, tmp_path)
+    assert "\r" not in patch
+    assert "\n one\n+שלום\n" in patch
 
 
 @pytest.mark.parametrize(
@@ -11290,8 +11336,10 @@ def test_a_cloud_deployment_without_every_build_setting_has_no_builder(
     setattr(config, unset, None)
 
     assert repo_staging.image_builder(config) is None
-    local = SimpleNamespace(local_mode=True, local_sandbox_provider="docker")
-    assert isinstance(repo_staging.image_builder(local), LocalDockerImageBuilder)
+    local = SimpleNamespace(local_mode=True, local_sandbox_provider="docker", docker_bin="/app/docker")
+    builder = repo_staging.image_builder(local)
+    assert isinstance(builder, LocalDockerImageBuilder)
+    assert builder._docker == "/app/docker"
 
 
 def _fake_container_cli(tmp_path: Path, *, build_code: int = 0, inspect: str = "") -> tuple[Path, Path]:

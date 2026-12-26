@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from core.config import Settings
+from core.local import cli_probe
 from core.local.claude_code import claude_env
 from core.local.cli_probe import antigravity_signed_out, cli_env, docker_status
 from core.local.codex_cli import codex_env
 from core.local.terminal import shell_env
+from core.platform_compat import IS_WINDOWS
 
 # Every name from the review rounds, written out, plus unrelated backend
 # variables and NODE_OPTIONS: none may reach a probe command.
@@ -147,6 +151,90 @@ def test_docker_status(tmp_path: Path) -> None:
     down.write_text("#!/bin/sh\necho 'Cannot connect to the Docker daemon' >&2\nexit 1\n", encoding="utf-8")
     down.chmod(0o755)
     assert docker_status(_settings(tmp_path, docker_bin=str(down))) == (False, "Cannot connect to the Docker daemon")
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ((0, "linux\n"), (True, None)),
+        ((0, "windows\n"), (False, cli_probe.DOCKER_WINDOWS_CONTAINERS)),
+        ((0, "\n"), (False, cli_probe.DOCKER_NOT_RUNNING)),
+        ((1, ""), (False, cli_probe.DOCKER_NOT_RUNNING)),
+        (None, (False, cli_probe.DOCKER_NOT_RUNNING)),
+    ],
+)
+def test_docker_status_on_windows_names_the_step(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    answer: tuple[int, str] | None,
+    expected: tuple[bool, str | None],
+) -> None:
+    """Tell apart no engine, Windows containers and ready, and give the CLI its folders but no key.
+
+    Args:
+        monkeypatch: Pytest patch helper.
+        tmp_path: The folder for the settings.
+        answer: The exit code and output of ``docker info``; ``None`` is a timeout.
+        expected: The status.
+    """
+    seen: list[tuple[list[str], dict[str, str]]] = []
+
+    def run(args: list[str], *, env: dict[str, str], **_: Any) -> subprocess.CompletedProcess[str]:
+        """Answer ``docker info``."""
+        seen.append((args, env))
+        if answer is None:
+            raise subprocess.TimeoutExpired(args, 15)
+        return subprocess.CompletedProcess(args, answer[0], stdout=answer[1], stderr="error")
+
+    monkeypatch.setattr(cli_probe, "IS_WINDOWS", True)
+    monkeypatch.setattr(cli_probe.shutil, "which", lambda name: name)
+    monkeypatch.setattr(cli_probe.subprocess, "run", run)
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    monkeypatch.setenv("DOCKER_CONTEXT", "desktop-linux")
+    monkeypatch.setenv("OPENAI_API_KEY", "secret")
+
+    assert docker_status(_settings(tmp_path, docker_bin="docker")) == expected
+    ((args, env),) = seen
+    assert args == ["docker", "info", "--format", "{{.OSType}}"]
+    assert env["DOCKER_CONTEXT"] == "desktop-linux"
+    assert r"C:\Windows" in env.values()
+    assert "OPENAI_API_KEY" not in env
+
+
+def test_docker_status_on_windows_without_docker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Say to install an engine when there is no Docker program.
+
+    Args:
+        monkeypatch: Pytest patch helper.
+        tmp_path: The folder with no Docker program.
+    """
+    monkeypatch.setattr(cli_probe, "IS_WINDOWS", True)
+    assert docker_status(_settings(tmp_path)) == (False, cli_probe.DOCKER_NOT_INSTALLED)
+
+
+@pytest.mark.windows
+@pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")
+@pytest.mark.parametrize(
+    ("script", "expected"),
+    [
+        ("@echo linux", (True, None)),
+        ("@echo windows", (False, cli_probe.DOCKER_WINDOWS_CONTAINERS)),
+        ("@exit /b 1", (False, cli_probe.DOCKER_NOT_RUNNING)),
+        (None, (False, cli_probe.DOCKER_NOT_INSTALLED)),
+    ],
+)
+def test_docker_status_on_real_windows(tmp_path: Path, script: str | None, expected: tuple[bool, str | None]) -> None:
+    """Start a fake Docker program on Windows and read each state.
+
+    Args:
+        tmp_path: The folder for the fake.
+        script: The fake's batch code; ``None`` makes no fake.
+        expected: The status.
+    """
+    fake = tmp_path / "docker.cmd"
+    if script is not None:
+        fake.write_text(script + "\r\n", encoding="utf-8")
+    assert docker_status(_settings(tmp_path, docker_bin=str(fake))) == expected
 
 
 def test_each_cli_gets_only_its_own_folder_variable(monkeypatch: pytest.MonkeyPatch) -> None:
