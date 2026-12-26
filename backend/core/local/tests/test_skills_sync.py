@@ -40,6 +40,7 @@ from ...api.routers.skills import create_skills_router
 from ...config import settings
 from ...service_gateway.agents import web_skills
 from ...storage.models import AccountSkillDeletionModel, AccountSkillModel, Base
+from ...tests.windows_paths import make_junction, on_windows
 from .. import hosted_link, skills_sync
 from .fake_hosted import FakeHosted
 from .test_hosted_link import _USER, _link
@@ -3072,3 +3073,25 @@ def test_a_damaged_state_file_does_not_lose_the_copies(mac: Mac, web: Web) -> No
     copy = _keep_one(mac, web)
     (mac.state_dir / "skills-sync" / "state.json").write_text("{")
     assert mac.status() == {**_OFF, "copies": [copy]}
+
+
+@on_windows
+def test_windows_refuses_a_skill_with_a_junction(tmp_path: Path) -> None:
+    """Send no file through a junction, and keep it out of a copy.
+
+    Args:
+        tmp_path: The scratch folder.
+    """
+    outside, skill = tmp_path / "outside", tmp_path / "greet"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("secret")
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("---\nname: greet\ndescription: Greets.\n---\n")
+    make_junction(skill / "door", outside)
+    make_junction(tmp_path / "linked", outside)
+
+    for folder in (skill, tmp_path / "linked"):
+        local = skills_sync._local_skill(folder)
+        assert local is not None
+        assert local.refusal == "link"
+    assert skills_sync._is_special(skill / "door")

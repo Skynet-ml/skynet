@@ -20,6 +20,7 @@ from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -28,6 +29,7 @@ from sqlalchemy.orm import Session
 from vercel.sandbox import SandboxApiError, SandboxFilesystemWriteError
 
 from ...billing.budgets import BudgetFencedError, BudgetInsufficientError, BudgetService
+from ...billing.operation_pricing import UnpricedOperationError
 from ...billing.runtime import UsagePendingError
 from ...billing.signals import TRAFFIC_UNMEASURED, TRAFFIC_USED, BudgetReached
 from ...config import settings
@@ -447,7 +449,7 @@ def test_a_candidate_commit_in_the_mac_app_is_fetched_with_the_macs_git(
     with pytest.raises(repo_judge.JudgeError) as refused:
         repo_judge._candidate_patch({"provider": "github", "repository": "acme/app"}, base, "c" * 40, None, None)
     assert refused.value.code == "judge.candidate_refused"
-    assert "This Mac's git used" in refused.value.detail
+    assert "This computer's git used" in refused.value.detail
 
 
 def test_a_mac_judge_refusal_gives_the_sign_in_advice_once(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2094,6 +2096,47 @@ def _open_request() -> repo_judge.BlackboxRunRequest:
             "max_cost_cents": 500,
         }
     )
+
+
+def test_a_failed_image_load_opens_nothing_and_a_retry_opens_the_session(
+    store: SQLiteJobStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sandbox image that Docker cannot load leaves no row and no budget, so the same call works later (SKY-1472)."""
+    _fake_open_gates(monkeypatch)
+    image = MagicMock(side_effect=UnpricedOperationError("Start Docker."))
+    monkeypatch.setattr(repo_judge, "protected_image", image)
+    key = repo_judge.judge_key("d1", "e" * 16)
+
+    def open_once() -> str:
+        """Open the session with the same arguments each time.
+
+        Returns:
+            The session id.
+        """
+        return repo_judge.open_session(
+            _open_request(),
+            key,
+            "budget-key",
+            AuthenticatedUser(username=USER, role="user", groups=()),
+            job_store=store,
+            token=None,
+            floor_cents=100,
+            draft_id="d1",
+        )
+
+    with pytest.raises(repo_judge.JudgeError, match="Start Docker") as refused:
+        open_once()
+    assert refused.value.code == "judge.sandbox_unavailable"
+    assert store.find_job_by_idempotency_key(USER, key) is None
+    assert BudgetService(engine=store.engine).find_by_creation_key(USER, "budget-key") is None
+
+    image.side_effect = None
+    image.return_value = "sha256:" + "a" * 64
+    pinned: list[tuple[str, str]] = []
+    monkeypatch.setattr(store, "pin_sandbox_image", lambda *args: pinned.append(args), raising=False)
+    session_id = open_once()
+    assert pinned == [(session_id, image.return_value)]
+    assert not repo_judge.is_opening(cast(dict[str, Any], store.get_job(session_id)))
 
 
 def test_open_session_refuses_an_empty_wallet(store: SQLiteJobStore, monkeypatch: pytest.MonkeyPatch) -> None:

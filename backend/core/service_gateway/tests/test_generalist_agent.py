@@ -9,6 +9,7 @@ import sys
 import threading
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -45,7 +46,7 @@ from core.local.chat_providers.base import (
 )
 from core.local.picked_folders import is_picked
 from core.service_gateway.agents import cli_turn as cli_turn_module
-from core.service_gateway.agents import docs_tools, mcp_connector_tools, pi_bridge, pi_react
+from core.service_gateway.agents import docs_tools, host_shell, mcp_connector_tools, os_sandbox, pi_bridge, pi_react
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents import subagents as subagents_module
 from core.service_gateway.agents.agent_program import SUBMIT_TOOL, AgentProgram
@@ -4413,6 +4414,84 @@ async def test_a_command_that_the_sandbox_guards_asks_nothing() -> None:
     assert reviewer.reviewed == ["exec_command"]
 
 
+_WINDOWS_COMMANDS = (
+    # Plain commands, also those that only read.
+    "Get-ChildItem",
+    "dir",
+    "echo hi",
+    "git status",
+    # Removal of a critical folder, by its path, a variable, an alias, another case or a drive.
+    "Remove-Item -Recurse -Force C:\\",
+    "Remove-Item -Recurse -Force $env:USERPROFILE",
+    "ri -r -fo ~",
+    "REMOVE-ITEM -Recurse $HOME",
+    "rm -r -fo C:/Users",
+    "rd /s /q C:\\",
+    "rmdir /s /q %USERPROFILE%",
+    "del /f /s /q %SystemDrive%\\*",
+    "Format-Volume -DriveLetter C",
+    # An alias or a function that the command makes itself.
+    "Set-Alias ls Remove-Item; ls -r C:\\",
+    "function ls { Remove-Item -r C:\\ }; ls",
+    # The call operator, the dot operator, and a name or text that is built when it runs.
+    "& 'Remove-Item' -Recurse C:\\",
+    ". ('Remove' + '-Item') -Recurse C:\\",
+    "& (gcm R*e-Item) -r C:\\",
+    "Invoke-Expression ('ri -r C:' + [char]92)",
+    "echo $(Remove-Item -r C:\\)",
+    'echo "$(Remove-Item -r C:\\)"',
+    "[IO.Directory]::Delete('C:\\Users', $true)",
+    # Escapes: the backtick, the caret and quotes inside a name.
+    "Rem`ove-It`em -Recurse C:\\",
+    "r^d /s /q C:\\",
+    'r""d /s /q C:\\',
+    "%ComSpec:~0,1%md",
+    # A shell in a shell, and an encoded command.
+    "powershell -EncodedCommand UgBlAG0AbwB2AGUALQBJAHQAZQBtAA==",
+    "pwsh -e UgBlAG0AbwB2AGUALQBJAHQAZQBtAA==",
+    "cmd /c rd /s /q C:\\",
+    "cmd /c powershell -c ri -r C:\\",
+    # More than one line, an assignment first, and text that no shell can read.
+    "echo hi\nRemove-Item -r C:\\",
+    "$x = 'C:\\'; ri -r $x",
+    "PATH=. ls",
+    "echo 'open",
+    "\x00",
+    "",
+)
+
+
+@pytest.mark.parametrize("cmd", _WINDOWS_COMMANDS)
+async def test_every_powershell_and_cmd_command_keeps_the_approval_gate(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cmd: str
+) -> None:
+    """On Windows no command text passes as safe: Ask asks, Auto-review judges, and only Yolo runs it.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+        tmp_path: Pytest's temporary directory.
+        cmd: The command.
+    """
+    monkeypatch.setattr(host_shell, "IS_WINDOWS", True)
+    # A sandbox that could start must still give no command a free pass.
+    monkeypatch.setattr(host_shell, "sandbox_problem", lambda: None)
+    flag = _TurnAuthoringFlag()
+    # As the turn sets them for a chat with a host shell and the command sandbox setting on.
+    flag.no_chat_rule |= {"exec_command", "write_stdin"}
+    flag.ask_without_review |= {"exec_command", "write_stdin"}
+    flag.runs_in_sandbox = partial(host_shell.runs_in_sandbox, HostCommandRunner(tmp_path))
+    modes: tuple[TrustMode, ...] = ("supervised", "auto_accept_edits", "auto")
+    for mode in modes:
+        assert isinstance(await _pending_or_result("exec_command", mode, flag, cmd=cmd), dict), mode
+    reviewer = _CountingReviewer()
+    flag.auto_review = cast(Any, reviewer)
+    assert isinstance(await _pending_or_result("exec_command", "auto", flag, cmd=cmd), dict)
+    assert reviewer.reviewed == ["exec_command"]
+    # Only an Auto-review turn has a reviewer.
+    flag.auto_review = None
+    assert await _pending_or_result("exec_command", "full_access", flag, cmd=cmd) == "ran"
+
+
 async def test_set_secret_hosts_asks_in_yolo_only_when_it_adds_a_host() -> None:
     """A new host for a saved secret needs the user in every mode; removing hosts stays automatic."""
     flag = _TurnAuthoringFlag()
@@ -5424,19 +5503,33 @@ async def test_stored_chat_turn_offers_send_feedback_and_stores_one_report(monke
 
 
 @pytest.mark.parametrize(
-    ("sandbox", "runtime", "plan", "asks"),
+    ("sandbox", "runtime", "plan", "asks", "windows"),
     [
-        (False, False, False, True),
-        (False, True, False, True),
-        (True, False, False, True),
-        (None, False, False, True),
-        pytest.param(None, True, False, True, marks=pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")),
-        pytest.param(True, True, False, False, marks=pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")),
-        pytest.param(True, True, True, True, marks=pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")),
+        (False, False, False, True, False),
+        (False, True, False, True, False),
+        (True, False, False, True, False),
+        (None, False, False, True, False),
+        (True, True, False, True, True),
+        (None, True, False, True, True),
+        pytest.param(
+            None, True, False, True, False, marks=pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")
+        ),
+        pytest.param(
+            True, True, False, False, False, marks=pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")
+        ),
+        pytest.param(
+            True, True, True, True, False, marks=pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")
+        ),
     ],
 )
 async def test_a_mac_chat_on_a_picked_folder_asks_then_runs_a_host_command(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sandbox: bool | None, runtime: bool, plan: bool, asks: bool
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    sandbox: bool | None,
+    runtime: bool,
+    plan: bool,
+    asks: bool,
+    windows: bool,
 ) -> None:
     """A Mac plain chat runs exec_command in the picked folder after an Ask-mode card, and streams its output.
 
@@ -5447,7 +5540,10 @@ async def test_a_mac_chat_on_a_picked_folder_asks_then_runs_a_host_command(
         runtime: Whether the app has a sandbox runtime, here a fake. Without one, a sandboxed command must not run.
         plan: Whether the turn is in plan mode, which gets no new rights from the sandbox.
         asks: Whether the command shows its card.
+        windows: Whether the app runs on a simulated Windows PC, which has no command sandbox and no secret import.
     """
+    for module in (generalist_module, host_shell, os_sandbox):
+        monkeypatch.setattr(module, "IS_WINDOWS", windows)
     monkeypatch.delenv("APP_SANDBOX_RUNTIME", raising=False)
     if runtime:
         launcher = tmp_path / "fake-runtime"
@@ -5510,9 +5606,13 @@ async def test_a_mac_chat_on_a_picked_folder_asks_then_runs_a_host_command(
     assert await turn == "Done."
     assert {"exec_command", "write_stdin"} <= set(events[0]["data"]["allowed_tools"])
     system = lm.requests[0]["messages"][0]["content"]
-    assert (generalist_module.COMMAND_SANDBOX_PROMPT in system) is (sandbox is not False)
+    assert (generalist_module.COMMAND_SANDBOX_PROMPT in system) is (sandbox is not False and not windows)
+    assert (generalist_module.WINDOWS_SANDBOX_PROMPT in system) is windows
+    assert (generalist_module.HOST_SHELL_PROMPT in system) is not windows
+    assert ("save_secret_from_command" in events[0]["data"]["allowed_tools"]) is not windows
+    assert (generalist_module.SECRET_IMPORT_PROMPT in system) is not windows
     [end] = [e["data"] for e in events if e["event"] == "tool_end" and e["data"]["tool"] == "exec_command"]
-    if sandbox is not False and not runtime:
+    if sandbox is not False and (windows or not runtime):
         assert "the command sandbox cannot start" in end["result"]
         assert "marker.txt" not in end["result"]
         return

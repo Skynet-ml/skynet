@@ -28,7 +28,6 @@ import os
 import platform
 import re
 import shutil
-import signal
 import stat
 import sys
 import tempfile
@@ -44,9 +43,11 @@ from core.config import settings
 from core.local import cli_settings
 from core.local.chat_providers.acp import AcpChatProvider, AcpError, prompt_usage
 from core.local.chat_providers.base import Notice, ProviderEvent, ProviderModel, ToolKind, UsageUpdated
-from core.local.claude_code import find_cli, search_path
+from core.local.chat_providers.kept_clis import kill_cli
+from core.local.claude_code import cli_argv, find_cli, search_path, windows_env
 from core.local.cli_commands import CliCommand
 from core.local.cli_probe import cli_env
+from core.platform_compat import IS_WINDOWS, new_group_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -510,7 +511,8 @@ def _executable_in_root(root: Path, executable: Path, make_executable: bool = Fa
     if make_executable:
         real.chmod(0o755)
     info = real.stat()
-    if not stat.S_ISREG(info.st_mode) or not info.st_mode & 0o111:
+    # Windows has no executable bit.
+    if not stat.S_ISREG(info.st_mode) or not (IS_WINDOWS or info.st_mode & 0o111):
         raise RegistryError("archive_invalid", "The agent's command is not a regular executable file.")
     return real
 
@@ -531,20 +533,18 @@ async def _run(command: str, args: list[str], env: dict[str, str], limit: int = 
         RegistryError: When it fails, times out or prints too much.
     """
     proc = await asyncio.create_subprocess_exec(
-        command,
+        *cli_argv(command),
         *args,
         env=env,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        start_new_session=True,
+        **new_group_kwargs(),
     )
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), _INSTALL_TIMEOUT_SECONDS)
     except (TimeoutError, asyncio.CancelledError):
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        await proc.wait()
+        await kill_cli(proc)
         raise
     name = Path(command).name
     if proc.returncode != 0:
@@ -553,6 +553,18 @@ async def _run(command: str, args: list[str], env: dict[str, str], limit: int = 
     if len(stdout) > limit:
         raise RegistryError("install_failed", f"{name} printed too much output.")
     return stdout.decode(errors="replace")
+
+
+def _bin_folder(root: Path) -> Path:
+    """Return the folder with the commands of a managed package prefix (T3 ``AcpRegistrySupport.ts``).
+
+    Args:
+        root: The prefix, ``npm`` or ``python``.
+
+    Returns:
+        ``<root>/bin``, or the prefix itself for npm on Windows.
+    """
+    return root if IS_WINDOWS and root.name == "npm" else root / "bin"
 
 
 class Catalog:
@@ -708,8 +720,9 @@ class Catalog:
         """
         versions = set()
         for root in (self.tools_dir / agent["id"]).glob("[!.]*/[!.]*"):
-            files = root / "bin" if root.name in ("npm", "python") else root
-            if files.is_dir() and any(files.iterdir()):
+            files = _bin_folder(root) if root.name in ("npm", "python") else root
+            # The npm prefix on Windows also holds the packages of an install that failed.
+            if files.is_dir() and any(files.glob("*.cmd") if files == root and root.name == "npm" else files.iterdir()):
                 versions.add(unquote(root.parent.name))
         return versions
 
@@ -916,19 +929,22 @@ class Catalog:
         Raises:
             RegistryError: When an entry is unsafe or a tool fails.
         """
-        env = {**cli_env(), "PATH": search_path()}
-        if kind == "zip":
+        env = {**cli_env(), **windows_env(), "PATH": search_path()}
+        # The tar of Windows reads zip files too, and a full path keeps out another tar on PATH (T3 does the same).
+        tar = str(Path(os.environ["SYSTEMROOT"]) / "System32/tar.exe") if IS_WINDOWS else "tar"
+        unzip = kind == "zip" and not IS_WINDOWS
+        if unzip:
             listing = await _run("unzip", ["-Z1", str(archive)], env)
         else:
-            flag = "-tzf" if kind == "tar_gz" else "-tjf"
-            listing = await _run("tar", [flag, str(archive)], env)
+            flag = {"tar_gz": "-tzf", "zip": "-tf"}.get(kind, "-tjf")
+            listing = await _run(tar, [flag, str(archive)], env)
         if not safe_archive_entries(listing):
             raise RegistryError("archive_invalid", f"The {agent_id} archive has an unsafe path.")
-        if kind == "zip":
+        if unzip:
             await _run("unzip", ["-q", str(archive), "-d", str(root)], env)
         else:
-            flag = "-xzf" if kind == "tar_gz" else "-xjf"
-            await _run("tar", [flag, str(archive), "-C", str(root)], env)
+            flag = {"tar_gz": "-xzf", "zip": "-xf"}.get(kind, "-xjf")
+            await _run(tar, [flag, str(archive), "-C", str(root)], env)
 
     def _package_root(self, agent: dict[str, Any], kind: str) -> Path:
         """Return the managed package prefix (T3 ``packageInstallRoot``).
@@ -956,22 +972,26 @@ class Catalog:
             The command, or ``None`` when it is not installed.
         """
         root = self._package_root(agent, kind)
+        folder = _bin_folder(root)
         name, version = _package_identity(spec, kind)
         if kind == "uvx":
-            return next(
-                (root / "bin" / n for n in _command_candidates(agent["id"], name) if (root / "bin" / n).is_file()), None
-            )
-        manifest_path = root / "lib" / "node_modules" / name / "package.json"
+            suffix = ".exe" if IS_WINDOWS else ""
+            files = (folder / f"{n}{suffix}" for n in _command_candidates(agent["id"], name))
+            return next((file for file in files if file.is_file()), None)
+        manifest_path = (root if IS_WINDOWS else root / "lib") / "node_modules" / name / "package.json"
         try:
             if manifest_path.stat().st_size > _MAX_MANIFEST_BYTES:
                 return None
-            manifest = json.loads(manifest_path.read_text())
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
         if not isinstance(manifest, dict) or manifest.get("name") != name or manifest.get("version") != version:
             return None
         command = _npm_command_name(agent["id"], name, manifest)
-        return root / "bin" / command if command and (root / "bin" / command).is_file() else None
+        if not command:
+            return None
+        file = folder / (f"{command}.cmd" if IS_WINDOWS else command)
+        return file if file.is_file() else None
 
     async def _ensure_package(self, agent: dict[str, Any], kind: str, spec: str) -> tuple[Path, str]:
         """Install an npm or uv package into Skynet's own prefix (T3 ``ensureGlobalPackage``).
@@ -994,10 +1014,10 @@ class Catalog:
         existing = self._installed_package(agent, kind, spec)
         root = self._package_root(agent, kind)
         if existing is not None:
-            return existing, str(root / "bin")
+            return existing, str(_bin_folder(root))
         root.mkdir(parents=True, exist_ok=True)
         path = os.pathsep.join([str(Path(manager).parent), search_path()])
-        env = {k: v for k, v in cli_env().items() if k.lower() != "npm_config_prefix"} | {"PATH": path}
+        env = {k: v for k, v in cli_env().items() if k.lower() != "npm_config_prefix"} | windows_env() | {"PATH": path}
         if kind == "npx":
             env["npm_config_prefix"] = str(root)
             args = ["install", "--global", spec, "--prefix", str(root)]
@@ -1008,7 +1028,7 @@ class Catalog:
         installed = self._installed_package(agent, kind, spec)
         if installed is None:
             raise RegistryError("install_failed", f"{spec} installed, but its command was not found.")
-        return installed, str(root / "bin")
+        return installed, str(_bin_folder(root))
 
 
 def _launch_identity(agent: dict[str, Any], target: str | None) -> str:
@@ -1523,7 +1543,7 @@ class RegistryProviderFactory:
         """
         if not self.installed():
             return
-        with tempfile.TemporaryDirectory(prefix="skynet-acp-") as empty:
+        with tempfile.TemporaryDirectory(prefix="skynet-acp-", ignore_cleanup_errors=True) as empty:
             async with contextlib.aclosing(self._session_class().list_commands(Path(empty))) as lists:
                 async for listed in lists:
                     yield listed

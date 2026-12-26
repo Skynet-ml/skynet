@@ -51,3 +51,16 @@ mac:
 dmg:
   sign: false
   artifactName: ${productName}-${arch}.${ext}
+# The Windows app (SKY-1477): x64 only, not signed, and with no automatic update yet.
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: build/icon.ico
+nsis:
+  # One click, for the current user only: Windows asks for no admin.
+  oneClick: true
+  perMachine: false
+  # The uninstaller keeps the user's data in %APPDATA%\Skynet and %LOCALAPPDATA%\Skynet.
+  deleteAppDataOnUninstall: false
+  artifactName: ${productName}-Setup-${arch}.${ext}

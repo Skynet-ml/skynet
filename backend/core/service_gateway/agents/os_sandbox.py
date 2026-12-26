@@ -597,6 +597,8 @@ def sandbox_problem() -> str | None:
     Returns:
         The reason, or None when the sandbox can start.
     """
+    if IS_WINDOWS:
+        return "a Windows PC has no command sandbox yet"
     launcher = app_env(SANDBOX_RUNTIME_ENV)
     if not launcher or not os.access(launcher, os.X_OK):
         return "the app has no sandbox runtime"

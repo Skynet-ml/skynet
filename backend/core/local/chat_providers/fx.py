@@ -19,9 +19,7 @@ import base64
 import contextlib
 import difflib
 import json
-import os
 import re
-import signal
 import tempfile
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -63,10 +61,11 @@ from core.local.chat_providers.base import (
     UserInputRequested,
     mcp_name,
 )
-from core.local.chat_providers.kept_clis import record_cli
-from core.local.claude_code import find_cli, search_path
+from core.local.chat_providers.kept_clis import kill_cli, record_cli, stop_cli
+from core.local.claude_code import cli_argv, find_cli, search_path, windows_env
 from core.local.cli_commands import LiveCommands, acp_command_rows, command_word
 from core.local.cli_probe import cli_env
+from core.platform_compat import IS_WINDOWS, new_group_kwargs
 
 PROVIDER_ID = "fx"
 DEFAULT_MODEL = "default"
@@ -131,7 +130,7 @@ def _env() -> dict[str, str]:
     Returns:
         The environment, with the usual CLI install folders on PATH.
     """
-    return {**cli_env(), **cli_settings.user_env("fx"), "PATH": search_path()}
+    return {**cli_env(), **windows_env(), **cli_settings.user_env("fx"), "PATH": search_path()}
 
 
 def session_mode(mode: ChatMode, advertised: list[str]) -> str:
@@ -792,14 +791,14 @@ class FxChatSession:
         if binary is None:
             raise FxRpcError("the fx CLI is not installed")
         self._proc = await asyncio.create_subprocess_exec(
-            binary,
+            *cli_argv(binary),
             "acp",
             cwd=str(cwd),
             env=env,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
+            **new_group_kwargs(),
             limit=_STDOUT_LIMIT,
         )
         record_cli(self._proc)
@@ -1534,15 +1533,8 @@ class FxChatSession:
     async def close(self) -> None:
         """Kill fx's process group. Safe to call twice."""
         proc, self._proc = self._proc, None
-        if proc is not None and proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGTERM)
-            try:
-                await asyncio.wait_for(proc.wait(), _STOP_GRACE_SECONDS)
-            except TimeoutError:
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                await proc.wait()
+        if proc is not None:
+            await stop_cli(proc, _STOP_GRACE_SECONDS)
         tasks = [*self._tasks, *self._steers]
         for task in tasks:
             task.cancel()
@@ -1565,14 +1557,14 @@ class FxChatSession:
         if binary is None:
             return {}
         proc = await asyncio.create_subprocess_exec(
-            binary,
+            *cli_argv(binary),
             *args,
             cwd=cwd,
             env=env,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
-            start_new_session=True,
+            **new_group_kwargs(),
         )
         try:
             stdout, _ = await asyncio.wait_for(proc.communicate(), _PROBE_TIMEOUT_SECONDS)
@@ -1580,9 +1572,7 @@ class FxChatSession:
             return {}
         finally:
             # Also on cancel: list_models cancels a slow probe, and fx runs in its own process group.
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            await proc.wait()
+            await kill_cli(proc)
         try:
             parsed = json.loads(stdout)
         except ValueError:
@@ -1595,7 +1585,7 @@ class FxChatSession:
         Returns:
             The models; only ``default`` when no backend is signed in or the CLI is missing.
         """
-        with tempfile.TemporaryDirectory(prefix="skynet-fx-") as folder:
+        with tempfile.TemporaryDirectory(prefix="skynet-fx-", ignore_cleanup_errors=True) as folder:
             status = await self._probe(["status", "--json"], _env(), folder)
             saved = status.get("model")
             modes = [ChatMode.SUPERVISED, ChatMode.AUTO]
@@ -1668,4 +1658,6 @@ class _FxFactory:
         return FxChatSession()
 
 
-PROVIDER = _FxFactory()
+# fx has no Windows version, and the registry leaves out a module with no provider.
+if not IS_WINDOWS:
+    PROVIDER = _FxFactory()

@@ -9,9 +9,11 @@ from pathlib import Path
 
 import pytest
 
+from ... import safe_paths
 from ...config import settings
 from ...connectors.github_publish import RepoPublishError, push_candidates
 from ...connectors.github_repo import RepoFetchError, clone_snapshot
+from ...tests.windows_paths import act_as_junction, make_junction, make_server_link, on_windows
 from .. import clones, git_access
 
 
@@ -395,3 +397,91 @@ def test_a_clone_with_a_git_file_is_not_read(mac: dict[str, Path | str], tmp_pat
     (clone / ".git").write_text(f"gitdir: {tmp_path / 'elsewhere.git'}\n")
 
     assert git_access.remote_and_env("credential_helper", "acme/app")[0] == "https://github.com/acme/app.git"
+
+
+@pytest.mark.parametrize("repository", ["acme/nul", "acme/NUL", "con/app", "acme/com1.app", "acme/app."])
+def test_a_repository_name_that_windows_cannot_keep_gets_no_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: str
+) -> None:
+    """Refuse a device name and a dot at the end on Windows only.
+
+    Args:
+        tmp_path: The state folder.
+        monkeypatch: Pytest's patcher.
+        repository: The repository name.
+    """
+    monkeypatch.setattr(safe_paths, "IS_WINDOWS", True)
+    with pytest.raises(clones.WorkspaceError, match="Windows cannot keep"):
+        clones.clone_folder(str(tmp_path), repository)
+    monkeypatch.setattr(safe_paths, "IS_WINDOWS", False)
+    assert clones.clone_folder(str(tmp_path), repository).name == repository.lower().split("/")[1]
+
+
+def test_a_clone_folder_that_is_a_simulated_junction_is_not_a_clone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refuse a junction, which ``is_symlink`` does not see.
+
+    Args:
+        tmp_path: The state folder.
+        monkeypatch: Pytest's patcher.
+    """
+    folder = clones.clone_folder(str(tmp_path), "acme/app")
+    (folder / ".git").mkdir(parents=True)
+    assert clones.existing_clone(str(tmp_path), "acme/app") == folder
+    act_as_junction(monkeypatch, folder)
+    assert not folder.is_symlink()
+    assert clones.existing_clone(str(tmp_path), "acme/app") is None
+
+
+@on_windows
+def test_windows_takes_no_junction_as_a_clone(tmp_path: Path) -> None:
+    """Refuse a real junction to a repository in another place.
+
+    Args:
+        tmp_path: The state folder.
+    """
+    other = tmp_path / "other"
+    (other / ".git").mkdir(parents=True)
+    folder = clones.clone_folder(str(tmp_path), "acme/app")
+    folder.parent.mkdir(parents=True)
+    make_junction(folder, other)
+    assert clones.existing_clone(str(tmp_path), "acme/app") is None
+
+
+@pytest.mark.windows
+@pytest.mark.parametrize("name", ["", ".git"])
+def test_a_clone_that_leads_to_a_server_is_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Take no clone whose folder or ``.git`` is a link to a server.
+
+    Args:
+        tmp_path: The state folder.
+        monkeypatch: Pytest's patcher.
+        name: The link in the clone, or empty for the clone itself.
+    """
+    link = clones.clone_folder(str(tmp_path), "acme/app") / name
+    link.parent.mkdir(parents=True)
+    make_server_link(monkeypatch, link, clones)
+    assert clones.existing_clone(str(tmp_path), "acme/app") is None
+
+
+@pytest.mark.windows
+@pytest.mark.parametrize("name", ["objects/info/alternates", "commondir"])
+def test_a_git_link_to_a_server_is_refused_before_a_look(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Read the link itself first, because a look at its target would send the user's login to the server.
+
+    Args:
+        tmp_path: The scratch folder.
+        monkeypatch: Pytest's patcher.
+        name: The file in the git folder that is the link.
+    """
+    link = tmp_path / ".git" / name
+    link.parent.mkdir(parents=True)
+    (tmp_path / ".git" / "objects" / "info").mkdir(parents=True, exist_ok=True)
+    make_server_link(monkeypatch, link)
+    with pytest.raises(RepoFetchError, match="another folder"):
+        git_access._check_clone(tmp_path)

@@ -31,7 +31,6 @@ import hashlib
 import logging
 import os
 import re
-import shutil
 import tempfile
 import threading
 import time
@@ -41,6 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from ...config import settings
+from ...connectors.github_repo import remove_tree as remove_own_folder
 from ...connectors.saved_secrets import SavedSecretStore
 from ...local.folder_tree import (
     EXEC_MARKER,
@@ -55,6 +55,18 @@ from ...local.folder_tree import (
 )
 from ...local.picked_folders import is_picked
 from ...models.blackbox import DRAFT_FILE_BYTES, clean_draft_path
+from ...platform_compat import IS_WINDOWS
+from ...safe_paths import (
+    check_links,
+    create_file,
+    is_redirect,
+    make_folder,
+    open_folder,
+    parent_of,
+    remove_folder,
+    remove_tree,
+    set_mode,
+)
 from .apply_patch import apply_patch, remove_inside, write_inside
 from .local_command_runner import LOST_CHAT_CLOSED, LocalCommandRunner, chat_deleted, clamp_yield_ms
 from .local_egress_proxy import LocalEgressProxy, SetupSecret
@@ -114,7 +126,16 @@ class _CopyRunner(LocalCommandRunner):
         Returns:
             The directory, or None when it leaves the copy.
         """
-        path = (self.folder / (workdir or ".")).resolve()
+        path = self.folder / (workdir or ".")
+        if IS_WINDOWS:
+            # ``check_links`` refuses "..". Windows itself removes it from the text of a path before it follows a link.
+            path = Path(os.path.normpath(path))
+        try:
+            # A command can make a link in the copy. Windows would send the user's login to the server of a link.
+            check_links(path)
+        except OSError:
+            return None
+        path = path.resolve()
         return path if path == self.folder or self.folder in path.parents else None
 
 
@@ -130,23 +151,13 @@ def _write_new(root: Path, rel: str, chunks: Iterable[bytes], mode: int) -> None
     Raises:
         OSError: When a part of the path is a link, or the file exists.
     """
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    *folders, name = rel.split("/")
-    fd = os.open(root, flags)
-    try:
-        for folder in folders:
-            with contextlib.suppress(FileExistsError):
-                os.mkdir(folder, dir_fd=fd)
-            child = os.open(folder, flags, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        out = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=fd)
-        with os.fdopen(out, "wb") as handle:
-            for chunk in chunks:
-                handle.write(chunk)
-            os.fchmod(handle.fileno(), mode)
-    finally:
-        os.close(fd)
+    with (
+        parent_of(root, rel, create=True) as (folder, name),
+        os.fdopen(create_file(folder, name, mode), "wb") as handle,
+    ):
+        for chunk in chunks:
+            handle.write(chunk)
+        set_mode(handle.fileno(), mode)
 
 
 def copy_folder(source: Path, folder: Path, entries: list[dict[str, Any]]) -> dict[str, bytes]:
@@ -255,17 +266,10 @@ def _make_folder(root: Path, rel: str) -> None:
         root: The copy's root.
         rel: The folder's ``/``-joined path.
     """
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    fd = os.open(root, flags)
-    try:
-        for part in rel.split("/"):
-            with contextlib.suppress(FileExistsError):
-                os.mkdir(part, dir_fd=fd)
-            child = os.open(part, flags, dir_fd=fd)
-            os.close(fd)
-            fd = child
-    finally:
-        os.close(fd)
+    with parent_of(root, rel, create=True) as (folder, name):
+        with contextlib.suppress(FileExistsError):
+            make_folder(folder, name)
+        os.close(open_folder(folder, name))
 
 
 class FolderWorkspace:
@@ -304,7 +308,7 @@ class FolderWorkspace:
         entries, _ = folder_entries(source, limit=None)
         # The same id the folder browser gives, so the drafts' workspace_base compares with it.
         self.base = folder_source_id(source, entries)
-        shutil.rmtree(session, ignore_errors=True)
+        remove_own_folder(session)
         self.folder.mkdir(parents=True)
         try:
             self.snapshot = copy_folder(source, self.folder, entries)
@@ -320,7 +324,7 @@ class FolderWorkspace:
                 self._egress.stop()
                 raise
         except BaseException:
-            shutil.rmtree(session, ignore_errors=True)
+            remove_own_folder(session)
             raise
 
     def source_changed(self) -> bool:
@@ -381,13 +385,14 @@ class FolderWorkspace:
         path = self.folder
         for part in rel.split("/"):
             try:
+                check_links(path)
                 names = {child.name for child in path.iterdir()}
             except OSError:
                 return True
             if part not in names:
                 return True
             path = path / part
-        return path.is_dir() and not path.is_symlink()
+        return not is_redirect(path) and path.is_dir()
 
     def reset(self, files: Mapping[str, str], deleted: Iterable[str] = ()) -> None:
         """Make the copy hold the user's folder with the setup draft on top, as the run will see it.
@@ -418,10 +423,10 @@ class FolderWorkspace:
                 rel = clean_draft_path(path)
                 remove_inside(self.folder, rel)
                 # The run keeps no folder that the deletes empty, so a draft file can take its path.
-                parent = (self.folder / rel).parent
-                while parent != self.folder:
-                    parent.rmdir()
-                    parent = parent.parent
+                while "/" in rel:
+                    rel = rel.rpartition("/")[0]
+                    with parent_of(self.folder, rel) as (folder, name):
+                        remove_folder(folder, name)
         for path, text in files.items():
             with contextlib.suppress(ValueError, OSError):
                 write_inside(self.folder, clean_draft_path(path), text.encode("utf-8", "surrogatepass"))
@@ -460,6 +465,10 @@ class FolderWorkspace:
             The text, ``""`` when the folder has no such file, or None when
             the file cannot be read as UTF-8 text.
         """
+        try:
+            check_links(self.source / rel)
+        except OSError:
+            return None
         if not os.path.lexists(self.source / rel):
             return ""
         found = _read_source(self.source, rel)
@@ -573,12 +582,13 @@ class FolderWorkspace:
             return
         try:
             held, new = self._attachments(set(self._held))
-            root = self.session.resolve()
             for media_id in self._held - held:
-                gone = (self.session / ATTACHMENTS_DIR / media_id).resolve()
                 # A command can make ``attachments`` a link; never delete outside the session.
-                if root in gone.parents:
-                    shutil.rmtree(gone, ignore_errors=True)
+                with (
+                    contextlib.suppress(OSError),
+                    parent_of(self.session, f"{ATTACHMENTS_DIR}/{media_id}") as (folder, name),
+                ):
+                    remove_tree(folder, name)
             self._held &= held
             for file in new:
                 name = "file" if file.name in ("", ".", "..") else file.name
@@ -657,7 +667,7 @@ class FolderWorkspace:
         self.stop_commands()
         self.wait_stops()
         self._egress.stop()
-        shutil.rmtree(self.session, ignore_errors=True)
+        remove_own_folder(self.session)
 
 
 _WORKSPACES: dict[str, FolderWorkspace] = {}
@@ -701,11 +711,11 @@ def sweep_stale_copies() -> None:
     The app's start calls this before any setup chat opens a copy.
     """
     root = _state_root()
-    shutil.rmtree(root / SESSIONS_DIR, ignore_errors=True)
+    remove_own_folder(root / SESSIONS_DIR)
     egress = root / EGRESS_DIR
-    if egress.is_dir() and not egress.is_symlink():
+    if not is_redirect(egress) and egress.is_dir():
         for stale in egress.glob("egress-*"):
-            shutil.rmtree(stale, ignore_errors=True)
+            remove_own_folder(stale)
 
 
 def open_workspace(
@@ -808,7 +818,7 @@ def close_workspace(key: str) -> None:
             if workspace is not None:
                 workspace.close()
             elif settings.local_mode:
-                shutil.rmtree(session_folder(key), ignore_errors=True)
+                remove_own_folder(session_folder(key))
         except Exception:
             logger.exception("A setup folder copy failed to close")
 

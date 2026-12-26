@@ -17,8 +17,9 @@ import math
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from numbers import Real
-from pathlib import PurePosixPath
+from pathlib import PurePosixPath, PureWindowsPath
 
+from ..platform_compat import IS_WINDOWS
 from .resources import HostMount, ResourceMode, ResourceRequest, SandboxSpec
 
 
@@ -167,8 +168,10 @@ def _validate_mounts(mounts: tuple[HostMount, ...], caps: EnvironmentCapabilitie
     if not caps.host_mounts:
         # Refused, not ignored: a box without its mount would run without the folder it needs.
         raise SandboxSpecError(f"The {caps.name} sandbox cannot mount host folders.")
+    # The host path follows the rules of this computer; the box is always Linux.
+    host_path = PureWindowsPath if IS_WINDOWS else PurePosixPath
     for mount in mounts:
-        if not PurePosixPath(mount.host_path).is_absolute() or not PurePosixPath(mount.guest_path).is_absolute():
+        if not host_path(mount.host_path).is_absolute() or not PurePosixPath(mount.guest_path).is_absolute():
             raise SandboxSpecError("A host mount needs an absolute host path and an absolute sandbox path.")
 
 

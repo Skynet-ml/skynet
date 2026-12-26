@@ -23,6 +23,9 @@ An install uses the same terminal. A built-in CLI's install is the vendor's own 
 (``provider_choices.INSTALL_COMMANDS``), typed into the shell the same way. A registry agent
 installs through Skynet's registry catalog, and its progress lines go to the same terminal.
 
+On Windows the terminal runs the sign-in command itself, with no shell around it. Skynet cannot install
+a built-in CLI there yet.
+
 Nothing here reads, stores or returns a credential: the CLI keeps its own login.
 """
 
@@ -30,8 +33,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ntpath
 import shlex
 import shutil
+import sys
 import tempfile
 import time
 from collections import defaultdict
@@ -43,10 +48,11 @@ from core.local import cli_session, cli_settings, provider_usage
 from core.local.chat_providers import kept_clis, provider_choices, registry
 from core.local.chat_providers.acp import AcpError
 from core.local.chat_providers.acp_registry import RegistryError, RegistryProviderFactory
-from core.local.claude_code import find_cli
-from core.local.cli_accounts import FIRST, VENDORS, AccountError, folder_env, login_changed, login_line
+from core.local.claude_code import cli_argv, find_cli
+from core.local.cli_accounts import FIRST, VENDORS, AccountError, folder_env, login_changed, login_command, login_line
 from core.local.cli_login_folders import _ANSI, _DEVICE_CODE, _URL, LOGIN_SECONDS
-from core.local.terminal import TerminalSession, shell_env
+from core.local.terminal import TerminalSession, find_program, shell_env
+from core.platform_compat import IS_WINDOWS
 
 # The cleaned text keeps the URL whole for the open-page button; the terminal wraps it.
 _RAW_LIMIT = 64_000
@@ -100,6 +106,24 @@ _ENTERPRISE_SCRIPT = (
     'pattern="^[a-z0-9]([a-z0-9-]*[a-z0-9])?[.]ghe[.]com$"; '
     '[[ $host =~ $pattern ]] || { echo "Not a ghe.com address."; exit 1; }; "$@" --host "https://$host"'
 )
+# The same two prompts for Windows, which has no bash. Python runs them and gets the command in ``sys.argv``.
+_WINDOWS_SCRIPTS = {
+    _KEY_SCRIPT: (
+        "import getpass, subprocess, sys\n"
+        "key = getpass.getpass('OpenAI API key (hidden): ')\n"
+        "if not key: sys.exit('No key.')\n"
+        "sys.exit(subprocess.run(sys.argv[1:], input=key.encode()).returncode)\n"
+    ),
+    _ENTERPRISE_SCRIPT: (
+        "import re, subprocess, sys\n"
+        "host = ''.join(input('GitHub Enterprise Cloud address (company.ghe.com): ').lower().split())\n"
+        "host = host.removeprefix('https://').split('/')[0]\n"
+        "if not re.fullmatch('[a-z0-9]([a-z0-9-]*[a-z0-9])?[.]ghe[.]com', host): sys.exit('Not a ghe.com address.')\n"
+        "sys.exit(subprocess.run([*sys.argv[1:], '--host', 'https://' + host]).returncode)\n"
+    ),
+}
+# The endings of the files that a command name can mean on Windows.
+_WINDOWS_ENDINGS = (".exe", ".cmd", ".bat")
 # T3's methods of each CLI, its default first. A CLI that is not here has one way, or asks in the terminal.
 _METHODS: dict[str, tuple[_Method, ...]] = {
     "claude-code": (
@@ -266,18 +290,88 @@ def _built_in_method(vendor: str, method_id: str | None) -> _Method | None:
     return next((method for method in methods if method_id in (None, method.id)), None)
 
 
-def _spawn(session: _Session, env: dict[str, str]) -> None:
+def _windows_binary(name: str, path: str) -> str:
+    """Find an agent's program on Windows.
+
+    ``shutil.which`` also looks in the current folder there.
+
+    Args:
+        name: The full path, or the name of a command.
+        path: The ``PATH``.
+
+    Returns:
+        The full path.
+
+    Raises:
+        LoginError: ``start_failed`` when no absolute folder of the ``PATH`` has the program.
+    """
+    if ntpath.isabs(name):
+        return name
+    if ntpath.basename(name) == name:
+        endings = ("",) if name.lower().endswith(_WINDOWS_ENDINGS) else _WINDOWS_ENDINGS
+        for folder in path.split(";"):
+            for ending in endings:
+                if found := find_program(name + ending, folder):
+                    return found
+    raise LoginError("start_failed")
+
+
+def _windows_command(session: _Session, argv: list[str], method: _Method | None = None) -> list[str]:
+    """Turn a sign-in command into one that Windows can start with no shell.
+
+    Args:
+        session: The sign-in, whose terminal shows why a command cannot start.
+        argv: The login command.
+        method: The sign-in method, for its prompt.
+
+    Returns:
+        The command.
+
+    Raises:
+        LoginError: ``start_failed`` when the command is a batch file that Skynet cannot read.
+    """
+    try:
+        command = [*cli_argv(argv[0]), *argv[1:]]
+    except OSError as exc:
+        session.feed(f"Skynet cannot start this command file: {exc}.\r\n".encode())
+        raise LoginError("start_failed") from exc
+    if method is not None and method.script is not None:
+        command = [sys.executable, "-I", "-c", _WINDOWS_SCRIPTS[method.script], *command]
+    return command
+
+
+async def _run_command(session: _Session, env: dict[str, str], argv: list[str], method: _Method | None = None) -> None:
+    """Start the terminal and run the login command in it.
+
+    Args:
+        session: The sign-in.
+        env: The environment.
+        argv: The login command.
+        method: The sign-in method, for its prompt.
+
+    Raises:
+        LoginError: ``start_failed`` when the terminal cannot start.
+    """
+    if IS_WINDOWS:
+        _spawn(session, env, _windows_command(session, argv, method))
+        return
+    _spawn(session, env)
+    await _type_command(session, _with_script(method, argv) if method else argv)
+
+
+def _spawn(session: _Session, env: dict[str, str], argv: list[str] | None = None) -> None:
     """Start the sign-in's login shell.
 
     Args:
         session: The sign-in.
         env: The environment.
+        argv: The program to run in the terminal in place of the shell.
 
     Raises:
         LoginError: ``start_failed`` when the shell cannot start.
     """
     try:
-        session.start(env)
+        session.start(env, argv=argv)
     except OSError as exc:
         raise LoginError("start_failed") from exc
 
@@ -409,6 +503,16 @@ def _usable_acp_methods(methods: Any) -> list[dict[str, Any]]:
     return list(found.values())[:_MAX_ACP_METHODS]
 
 
+def _probe_folder() -> tempfile.TemporaryDirectory[str]:
+    """Make the start folder of a probe. Close the probe before the folder goes.
+
+    Returns:
+        The folder. Windows cannot delete it while a last child of the agent still ends, and that must not fail
+        a sign-in that works.
+    """
+    return tempfile.TemporaryDirectory(prefix="skynet-login-", ignore_cleanup_errors=True)
+
+
 async def _acp_methods(provider: RegistryProviderFactory) -> list[dict[str, Any]]:
     """Read an installed agent's sign-ins from its ``initialize`` answer; nothing installs or signs in.
 
@@ -427,14 +531,15 @@ async def _acp_methods(provider: RegistryProviderFactory) -> list[dict[str, Any]
             return _ACP_METHODS[key]
         probe = _probe_class(provider)()
         try:
-            with tempfile.TemporaryDirectory(prefix="skynet-login-") as folder:
-                await asyncio.wait_for(probe._start(Path(folder), {}), _METHODS_SECONDS)
-                _ACP_METHODS[key] = _usable_acp_methods(probe._init.get("authMethods"))
-                return _ACP_METHODS[key]
+            with _probe_folder() as folder:
+                try:
+                    await asyncio.wait_for(probe._start(Path(folder), {}), _METHODS_SECONDS)
+                    _ACP_METHODS[key] = _usable_acp_methods(probe._init.get("authMethods"))
+                    return _ACP_METHODS[key]
+                finally:
+                    await probe.close()
         except (AcpError, OSError, TimeoutError):
             return []
-        finally:
-            await probe.close()
 
 
 async def login_methods(provider_id: str) -> dict[str, Any]:
@@ -508,7 +613,7 @@ async def _find_provider(provider_id: str) -> Any:
         raise LoginError("unknown_provider")
     if account_id:
         try:
-            login_line(vendor, account_id, "")
+            login_command(vendor, account_id, "", {})
         except AccountError as error:
             raise LoginError(error.reason) from error
     return provider
@@ -526,35 +631,38 @@ async def _start_acp(session: _Session, provider: RegistryProviderFactory) -> No
     """
     probe = _probe_class(provider)()
     try:
-        with tempfile.TemporaryDirectory(prefix="skynet-login-") as folder:
-            await asyncio.wait_for(probe._start(Path(folder), {}), _ACP_PROBE_SECONDS)
-            methods = probe._init.get("authMethods")
-            if session.method_id is not None:
-                methods = [each for each in _usable_acp_methods(methods) if each["id"] == session.method_id]
-            terminal = _terminal_method(methods)
-            if terminal is not None:
-                env = probe.launch_env()
-                command = terminal["command"] or probe._binary
-                command = shutil.which(command, path=env.get("PATH")) or command
-                argv = [command, *([] if terminal["command"] else probe.launch_args()), *terminal["args"]]
-                session.method = terminal["name"]
-                _spawn(session, shell_env({**env, **terminal["env"]}, env.get("PATH")))
-                await _type_command(session, argv)
-                return
-            agent = _agent_method(methods)
-            if agent is None:
-                raise LoginError("no_sign_in")
-            session.mode, session.method = "agent", str(agent.get("name") or agent["id"])
-            await probe._request("authenticate", {"methodId": agent["id"]}, LOGIN_SECONDS)
-            session.status = "done"
+        with _probe_folder() as folder:
+            try:
+                await asyncio.wait_for(probe._start(Path(folder), {}), _ACP_PROBE_SECONDS)
+                methods = probe._init.get("authMethods")
+                if session.method_id is not None:
+                    methods = [each for each in _usable_acp_methods(methods) if each["id"] == session.method_id]
+                terminal = _terminal_method(methods)
+                if terminal is not None:
+                    env = probe.launch_env()
+                    command = terminal["command"] or probe._binary
+                    if IS_WINDOWS:
+                        command = _windows_binary(command, env.get("PATH", ""))
+                    else:
+                        command = shutil.which(command, path=env.get("PATH")) or command
+                    argv = [command, *([] if terminal["command"] else probe.launch_args()), *terminal["args"]]
+                    session.method = terminal["name"]
+                    await _run_command(session, shell_env({**env, **terminal["env"]}, env.get("PATH")), argv)
+                    return
+                agent = _agent_method(methods)
+                if agent is None:
+                    raise LoginError("no_sign_in")
+                session.mode, session.method = "agent", str(agent.get("name") or agent["id"])
+                await probe._request("authenticate", {"methodId": agent["id"]}, LOGIN_SECONDS)
+                session.status = "done"
+            finally:
+                await probe.close()
     except (AcpError, OSError, TimeoutError) as exc:
         raise LoginError("start_failed") from exc
-    finally:
-        await probe.close()
 
 
 async def _start_account(session: _Session) -> None:
-    """Type the vendor's own login command for one account of the Mac.
+    """Run the vendor's own login command for one account of this computer.
 
     Args:
         session: The sign-in; a provider id without an account means the first account.
@@ -568,12 +676,16 @@ async def _start_account(session: _Session) -> None:
         raise LoginError("not_installed")
     # Without a pick the vendor's bare command runs, as an older CLI may not know the method's flag.
     method = _built_in_method(provider_id, session.method_id) if session.method_id else None
+    login = method.args if method else None
+    env = shell_env(provider_id=provider_id)
     try:
-        argv = login_line(provider_id, account_id, binary, method.args if method else None)
+        if IS_WINDOWS:
+            argv, env = login_command(provider_id, account_id, binary, env, login)
+        else:
+            argv = login_line(provider_id, account_id, binary, login)
     except AccountError as error:
         raise LoginError(error.reason) from error
-    _spawn(session, shell_env(provider_id=provider_id))
-    await _type_command(session, _with_script(method, argv) if method else argv)
+    await _run_command(session, env, argv, method)
 
 
 async def _install_agent(session: _Session, provider: RegistryProviderFactory) -> None:
@@ -602,7 +714,13 @@ async def _install_cli(session: _Session, provider: Any) -> None:
     Args:
         session: The install.
         provider: The chat provider.
+
+    Raises:
+        LoginError: ``install_failed`` on Windows, because the install commands are for a Unix shell.
     """
+    if IS_WINDOWS:
+        session.feed(f"Skynet cannot install {provider.binary} on Windows yet. Install it, then sign in.\r\n".encode())
+        raise LoginError("install_failed")
     _spawn(session, shell_env(provider_id=session.provider_id))
     await _type_line(session, provider_choices.INSTALL_COMMANDS[session.provider_id])
     remaining = LOGIN_SECONDS - (time.monotonic() - session.started)
@@ -651,9 +769,8 @@ async def _run(session: _Session, provider: Any, previous: _Session | None = Non
             if binary is None:
                 raise LoginError("not_installed")
             method = _built_in_method(session.provider_id, session.method_id)
-            _spawn(session, shell_env(provider_id=session.provider_id))
             argv = [binary, *(method.args if method else args)]
-            await _type_command(session, _with_script(method, argv) if method else argv)
+            await _run_command(session, shell_env(provider_id=session.provider_id), argv, method)
             if session.provider_id == "pi":
                 await asyncio.sleep(_PI_PROMPT_SECONDS)
                 session.write("/login\r")

@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from core.service_gateway.agents.apply_patch import PatchError, apply_patch, parse_patch
+from core.tests.windows_paths import make_junction, on_windows
 
 
 def _snapshot(root: Path) -> dict[str, bytes]:
@@ -335,3 +336,32 @@ def test_a_write_below_a_replaced_folder_is_refused_and_changes_nothing(tmp_path
             _patch("*** Delete File: pkg/a.py", "*** Add File: pkg", "+x", "*** Delete File: pkg", *lines),
         )
     assert _snapshot(tmp_path) == before
+
+
+@on_windows
+def test_windows_patches_no_file_through_a_trick_path(tmp_path: Path) -> None:
+    """Refuse a junction, a stream, a device and a backslash, and still patch a Hebrew name.
+
+    Args:
+        tmp_path: The scratch folder.
+    """
+    root, outside = tmp_path / "copy", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (outside / "a.txt").write_text("outside\n")
+    (root / "a.txt").write_text("inside\n")
+    make_junction(root / "door", outside)
+    for name in ("door/b.txt", "a.txt:stream", "NUL", "..\\b.txt", "b.txt.", ".git\\config", ".env."):
+        with pytest.raises((PatchError, OSError)):
+            apply_patch(root, _patch(f"*** Add File: {name}", "+x"))
+    with pytest.raises((PatchError, OSError)):
+        apply_patch(root, _patch("*** Update File: door/a.txt", "@@", "-outside", "+inside"))
+    assert sorted(path.name for path in root.iterdir()) == ["a.txt", "door"]
+    assert [path.name for path in outside.iterdir()] == ["a.txt"]
+    assert (outside / "a.txt").read_text() == "outside\n"
+
+    name = "\u05e9\u05dc\u05d5\u05dd.txt"
+    apply_patch(root, _patch(f"*** Add File: {name}", "+x"))
+    assert (root / name).read_text() == "x\n"
+    apply_patch(root, _patch(f"*** Delete File: {name}"))
+    assert not (root / name).exists()

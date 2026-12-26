@@ -76,6 +76,10 @@ test-unit:
 desktop-release version *args:
     cd desktop && npm ci && node scripts/release-mac.mjs "$@"
 
+# Build the Windows installer, on an x64 Windows computer (desktop/README.md, "Windows")
+desktop-windows:
+    cd desktop && npm ci && npm run build:win
+
 # Start a local AWS Emulator in Docker (docs/agents/aws-emulator.md)
 aws-emulator:
     bash scripts/aws-emulator.sh start

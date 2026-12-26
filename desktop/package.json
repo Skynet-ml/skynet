@@ -3,7 +3,7 @@
   "productName": "Skynet",
   "version": "0.1.0",
   "private": true,
-  "description": "Skynet for Mac: runs the Skynet stack locally on your own model subscriptions.",
+  "description": "Skynet: runs the Skynet stack locally on your own model subscriptions.",
   "license": "AGPL-3.0-only",
   "author": "Skynet maintainers",
   "homepage": "https://github.com/Skynet-ml/skynet",
@@ -22,6 +22,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "build:mac": "npm run build && npm run bundle:stack && electron-builder --mac --publish never",
+    "build:win": "npm run build && npm run bundle:stack && electron-builder --win --publish never",
     "release:mac": "npm run build && npm run bundle:stack && electron-builder --mac --publish always"
   },
   "devDependencies": {

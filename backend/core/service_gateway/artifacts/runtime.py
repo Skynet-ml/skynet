@@ -553,6 +553,7 @@ class ArtifactRuntime:
 
         Raises:
             RuntimeFailedError: The deployment has no pinned sandbox image.
+            UnpricedOperationError: Docker or the app's own sandbox image is not ready.
         """
         image = protected_image(self._settings)
         if image is None:

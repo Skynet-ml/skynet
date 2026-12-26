@@ -737,7 +737,7 @@ def create_mcp_proxy_router() -> APIRouter:
     @router.post(
         "/desktop/v1/connectors/{connection_id}/approvals",
         response_model=CallApprovalResponse,
-        summary="Approve one connector tool call that a person allowed in a chat on the Mac",
+        summary="Approve one connector tool call that a person allowed in a chat of the desktop app",
     )
     def approve_call(connection_id: str, payload: CallApprovalRequest, principal: DesktopDep) -> CallApprovalResponse:
         """Issue one approval, bound to the caller, the chat, the connection, the tool and the arguments.
@@ -745,7 +745,7 @@ def create_mcp_proxy_router() -> APIRouter:
         Args:
             connection_id: Connection id.
             payload: The chat, the tool and the hash of the exact arguments.
-            principal: The Mac's desktop token.
+            principal: The computer's desktop token.
 
         Returns:
             The approval secret, to send with the call.

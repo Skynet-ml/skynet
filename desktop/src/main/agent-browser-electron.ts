@@ -42,6 +42,8 @@ import {
   TicketBook,
   updatePrompt,
 } from "./chrome-cookies";
+import { isWindows } from "./platform";
+import { openMenuOnAltIn } from "./updater";
 
 // The Electron side of the agent browser: each tab is a WebContentsView in its
 // own locked session, laid over the app window where the web app's Browser
@@ -409,6 +411,8 @@ export async function setupAgentBrowser(options: {
           })
           .catch((err: Error) => options.log(`agent browser: shortcut failed: ${failure(err)}`));
       });
+      // An agent's keys arrive as the user's keys do, and an agent must never open the menu.
+      if (isWindows()) openMenuOnAltIn(tab.view.webContents, liveWindow, () => browser.inUse(tab.id));
       views.add(tab);
       layout();
       return tab;

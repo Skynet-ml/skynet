@@ -42,8 +42,8 @@ from typing import Any
 import httpx
 
 from ..async_tasks import log_failure
-from ..platform_compat import pty
-from . import cli_busy, cli_settings
+from ..platform_compat import IS_WINDOWS, pty
+from . import cli_accounts, cli_busy, cli_settings
 from .chat_providers import acp_registry, kept_clis, registry
 from .claude_code import find_cli, search_path
 from .cli_probe import cli_env, cli_folder_env
@@ -62,6 +62,7 @@ _FAILED_CACHE_SECONDS = 300.0
 _UPDATE_SECONDS = 600.0
 _STOP_SECONDS = 3.0
 _REASON_CHARS = 300
+_NOT_ON_WINDOWS = "CLI updates from the app are not available on Windows yet."
 
 # A version read must not start the CLI's own background update.
 _VERSION_ENV = {
@@ -282,6 +283,32 @@ def _brew_plan(cli: _Cli, real: str) -> _Plan | None:
     )
 
 
+def _windows_npm_plan(cli: _Cli, real: str, package: str | None) -> _Plan | None:
+    """Plan the update of an npm install on Windows, which has no ``lib`` folder.
+
+    Args:
+        cli: The CLI.
+        real: The real path of its binary.
+        package: The npm package that the path names, if any.
+
+    Returns:
+        The plan with only a manual command, or ``None`` when npm does not own the binary.
+    """
+    if package:
+        prefix = real[: real.replace("\\", "/").index(f"/node_modules/{package}/")]
+    else:
+        # npm puts a ``.cmd`` file on PATH, whose path does not name the package.
+        prefix = str(Path(real).parent)
+        beside = (name for name in cli.npm if Path(prefix, "node_modules", name).is_dir())
+        package = next(beside, None) if real.lower().endswith(".cmd") else None
+    if package is None:
+        return None
+    # A folder name can hold a character such as ``&``, which ends a command in cmd and in PowerShell.
+    folder = prefix if re.fullmatch(r"[\w\\/:.~-]+", prefix) else f'"{prefix}"'
+    command = ("npm", "install", "-g", *cli.npm_flags, "--prefix", folder, f"{package}@latest")
+    return _Plan(_NPM_LATEST.format(name=package), "version", manual=" ".join(command))
+
+
 def _node_plan(cli: _Cli, real: str) -> _Plan | None:
     """Plan the update of an npm, pnpm or Bun install.
 
@@ -294,12 +321,17 @@ def _node_plan(cli: _Cli, real: str) -> _Plan | None:
     """
     if not cli.npm:
         return None
+    native = real
+    if IS_WINDOWS:
+        real = real.replace("\\", "/")
     package = next((name for name in cli.npm if f"/node_modules/{name}/" in real), None)
     for marker, tool in (("/pnpm/", "pnpm"), ("/.bun/", "bun")):
         # pnpm puts a small script on PATH, whose path does not name the package.
         name = package or (cli.npm[0] if len(cli.npm) == 1 else None)
         if marker in real and name:
             return _Plan(_NPM_LATEST.format(name=name), "version", manual=f"{tool} add -g {name}@latest")
+    if IS_WINDOWS:
+        return _windows_npm_plan(cli, native, package)
     prefix = real.partition(f"/lib/node_modules/{package}/")[0]
     if package is None or prefix == real:
         return None
@@ -408,6 +440,7 @@ def _child_env(provider_id: str, path: str, extra: dict[str, str]) -> dict[str, 
         The environment.
     """
     return {
+        **(cli_accounts.windows_env() if IS_WINDOWS else {}),
         **cli_env(),
         **cli_settings.user_env(provider_id),
         "PATH": os.pathsep.join([str(Path(path).parent), search_path()]),
@@ -429,17 +462,21 @@ def _installed_version(provider_id: str, path: str) -> str | None:
         # The launcher can start an update on any call; it keeps the version in this file.
         with contextlib.suppress(OSError):
             return _parse(Path(os.path.realpath(path)).with_name(".muse-version").read_text(encoding="utf-8"))
+    argv, env = [path, "--version"], _child_env(provider_id, path, _VERSION_ENV)
     try:
-        result = subprocess.run(
-            [path, "--version"],
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=_VERSION_SECONDS,
-            env=_child_env(provider_id, path, _VERSION_ENV),
-            stdin=subprocess.DEVNULL,
-            check=False,
-        )
+        if IS_WINDOWS:
+            result = cli_accounts.run_on_windows(argv, env, _VERSION_SECONDS, subprocess.PIPE)
+        else:
+            result = subprocess.run(
+                argv,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=_VERSION_SECONDS,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                check=False,
+            )
     except (OSError, subprocess.SubprocessError):
         return None
     # fx's development channel has its own newest version, which the stable source does not give.
@@ -468,7 +505,7 @@ def _check(provider_id: str, binary: str) -> dict[str, Any] | None:
         status = "unknown"
     else:
         status = "available" if _order(latest) > _order(current) else "current"
-    automatic = plan.argv is not None
+    automatic = plan.argv is not None and not IS_WINDOWS
     return {
         "id": provider_id,
         "current": current,
@@ -523,7 +560,7 @@ def _check_acp(factory: acp_registry.RegistryProviderFactory) -> dict[str, Any]:
         "current": agent["version"] if agent and installed else _newest_installed(factory.installed_versions()),
         "latest": latest,
         "status": status,
-        "automatic": True,
+        "automatic": not IS_WINDOWS,
         "manual": None,
     }
 
@@ -536,6 +573,8 @@ async def read_updates() -> list[dict[str, Any]]:
         ``status`` is ``available``, ``current``, or ``unknown`` when a version could not be
         read. ``automatic`` tells whether :func:`start_update` can update it; ``manual`` is
         the command to show when it cannot, or ``None`` when the install's owner is not known.
+        On Windows, an ACP agent with a newer version has no entry: Skynet installed it, so
+        the user has no way to update it.
     """
     checks = [
         asyncio.to_thread(_check, provider_id, registry.PROVIDERS[provider_id].binary)
@@ -555,7 +594,8 @@ async def read_updates() -> list[dict[str, Any]]:
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(_ACP_INDEX_SECONDS):
                 await acp_registry.refresh_providers()
-        return await asyncio.to_thread(lambda: [_check_acp(factory) for factory in agents.values()])
+        entries = await asyncio.to_thread(lambda: [_check_acp(factory) for factory in agents.values()])
+        return [entry for entry in entries if not IS_WINDOWS or entry["status"] != "available"]
 
     found, acp = await asyncio.gather(asyncio.gather(*checks), check_agents())
     return [*(entry for entry in found if entry is not None), *acp]
@@ -937,11 +977,15 @@ async def start_update(provider_id: str) -> dict[str, Any]:
         The progress, as :func:`read_update` gives it. A call while the update runs starts
         nothing and returns that update. ``busy`` when a chat turn or a background task of
         the CLI runs, or a turn that it began by itself waits for its chat.
+        On Windows it starts nothing and returns ``error`` with the reason.
     """
     job = _jobs.get(provider_id)
     if job is not None and job["status"] == "running":
         return dict(job)
     idle = {"bytes": None, "total": None, "version": None, "reason": None}
+    if IS_WINDOWS:
+        _jobs[provider_id] = {"status": "error", **idle, "reason": _NOT_ON_WINDOWS}
+        return dict(_jobs[provider_id])
     if kept_clis.works(provider_id):
         return {"status": "busy", **idle}
     if not cli_busy.begin_update(provider_id):

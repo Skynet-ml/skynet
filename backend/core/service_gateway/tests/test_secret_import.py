@@ -17,6 +17,7 @@ import pytest
 
 from core.api.errors import DomainError
 from core.config import settings
+from core.service_gateway.agents import command_groups
 from core.service_gateway.agents.generalist import _needs_approval, chat_rule_allowed
 from core.service_gateway.agents.host_shell import HostCommandRunner
 from core.service_gateway.agents.local_command_runner import (
@@ -154,6 +155,8 @@ def test_a_stopped_command_ends_and_saves_nothing(
     state = tmp_path / "state"
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(settings, "local_state_dir", str(state))
+    # pytest can give this case the path of a deleted folder, which the module still holds as its own.
+    monkeypatch.setattr(command_groups, "_own_folder", None)
     (runner.workspace / "value").write_text(VALUE, encoding="utf-8")
     pid, go = runner.workspace / "pid", runner.workspace / "go"
     saved: list[Any] = []
@@ -181,6 +184,9 @@ def test_a_stopped_command_ends_and_saves_nothing(
         command = "cat value; cat value >&2; echo $$ > pid; while [ ! -e go ]; do sleep 0.05; done"
         run = asyncio.create_task(tool.func(name="API_KEY", command=command))
         while not (pid.exists() and pid.read_text().strip()):  # noqa: ASYNC110
+            await asyncio.sleep(0.02)
+        # The command can write its pid before the runner records it.
+        while not (sessions[0].process and any(state.rglob(str(sessions[0].process.pid)))):  # noqa: ASYNC110
             await asyncio.sleep(0.02)
         records.extend((path.name, path.read_bytes()) for path in state.rglob("*") if path.is_file())
         if by == "stop":

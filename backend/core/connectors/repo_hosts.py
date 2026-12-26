@@ -95,7 +95,7 @@ def mac_advice(provider: str | None) -> str:
         return mac_git_advice()
     name = label(module.PROVIDER)
     return (
-        f"The Mac app reads only public {name} repositories and cannot push to {name}."
+        f"The desktop app reads only public {name} repositories and cannot push to {name}."
         " Use a public repository, run a local folder, or run this repository on the web."
     )
 

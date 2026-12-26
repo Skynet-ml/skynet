@@ -66,6 +66,7 @@ from ..billing.openrouter_quotes import fetch_endpoint_prices, price_text_reques
 from ..billing.operation_pricing import ChargePolicy, UnpricedOperationError
 from ..billing.runtime import CallerGoneError
 from ..config import settings
+from ..connectors.github_repo import long_path, remove_tree
 from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ..exceptions import InfrastructureInterruptionError, ServiceError
 from ..local.cli_model_route import cli_reflection_lm
@@ -87,7 +88,7 @@ from ..service_gateway.optimization.blackbox.protocol import (
 from ..service_gateway.optimization.blackbox.remote_sandbox import RemoteSandboxRuntime
 from ..service_gateway.optimization.blackbox.repo_tree import (
     REPO_SNAPSHOT_KEY,
-    forget_file_stats,
+    fill_checkout,
     unpack_tree,
     version_patch,
 )
@@ -575,7 +576,7 @@ def tree_patch(trees: TreeStore, run_id: str, base_tree: str, candidate_tree: st
         chunk = folder / "base.b64"
         chunk.write_text(base64.b64encode(tree_to_tar(trees, run_id, base_tree)).decode("ascii"), encoding="ascii")
         checkout = unpack_tree([chunk], folder / "checkout")
-        for entry in checkout.iterdir():
+        for entry in long_path(checkout).iterdir():
             if entry.name == ".git":
                 continue
             if entry.is_dir() and not entry.is_symlink():
@@ -583,12 +584,10 @@ def tree_patch(trees: TreeStore, run_id: str, base_tree: str, candidate_tree: st
             else:
                 entry.unlink()
         with tarfile.open(fileobj=BytesIO(tree_to_tar(trees, run_id, candidate_tree))) as archive:
-            archive.extractall(checkout, filter="data")
-        # Both tars carry the same mtime, so git's cached stats can hide edits (SKY-843).
-        forget_file_stats(checkout)
+            fill_checkout(checkout, archive)
         return version_patch(checkout)
     finally:
-        shutil.rmtree(folder, ignore_errors=True)
+        remove_tree(folder)
 
 
 def _status(error: ServiceError) -> int | None:
@@ -1004,7 +1003,7 @@ def host_loop_job(
             agent: CliAgent | None = None
             if proposer.get("subscription_cli"):
                 if not settings.local_mode:
-                    raise ValueError("A run with a CLI on your Mac runs only in the Mac app.")
+                    raise ValueError("A run with a CLI on your computer runs only in the desktop app.")
                 setup = proposer.get("cli_setup")
                 repo = payload["target"]["repo"]
                 original = [Path(repo["path"]).resolve()] if local_folder.is_local(repo) else []

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import io
 import os
 import subprocess
@@ -22,6 +23,7 @@ from ..repo_tree import (
     case_insensitive,
     drop_paths,
     forget_file_stats,
+    is_git_name,
     link_edits,
     linked_hidden_paths,
     patch_paths,
@@ -33,6 +35,20 @@ from ..repo_tree import (
 )
 
 _GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+# Names that a Windows or a Mac disk reads as ``.git/config``.
+_GIT_CONFIGS = [
+    ".git/config",
+    ".GIT/config",
+    ".git\\config",
+    ".git::$INDEX_ALLOCATION/config",
+    ".git./config",
+    ".git /config",
+    "git~1/config",
+    "GIT~1/config",
+    ".g\u200cit/config",
+    "sub/../.git/config",
+    "sub/.Git/config",
+]
 
 
 def _tree(root: Path, files: dict[str, str]) -> Path:
@@ -1109,3 +1125,91 @@ def test_forget_file_stats_shows_a_same_size_edit_that_keeps_its_mtime(tmp_path:
     assert version_patch(checkout) == ""
     forget_file_stats(checkout)
     assert patch_paths(version_patch(checkout)) == ["src/app.py"]
+
+
+def test_each_form_that_a_disk_reads_as_git_is_a_git_name() -> None:
+    """Follow git's own protectNTFS and protectHFS, and leave a normal name alone."""
+    bad = [".git", ".GIT", ".git.", ".git . .", ".Git ", "git~1", "GIT~1", "git~1.", ".g\u200cit", "\ufeff.git"]
+    bad += [".git\\config", ".git:stream", ".git::$INDEX_ALLOCATION"]
+    assert [name for name in bad if not is_git_name(name)] == []
+    good = [".gitignore", ".gitattributes", ".github", "git", "git~10", ".git2", "x.git", ".gi t", "digit~1"]
+    assert [name for name in good if is_git_name(name)] == []
+
+
+@pytest.mark.parametrize("on_windows", [False, True], ids=["unix", "windows"])
+@pytest.mark.parametrize(
+    "entries",
+    [
+        *([(name, None)] for name in _GIT_CONFIGS),
+        [("x", ".git"), ("x/config", None)],
+        [("x", ".GIT"), ("x/config", None)],
+        [("d/x", ".."), ("d/x/.git/config", None)],
+        [("x", ".git/config"), ("x", None)],
+    ],
+    ids=ascii,
+)
+def test_no_archive_writes_git_config_or_runs_a_filter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entries: list[tuple[str, str | None]], on_windows: bool
+) -> None:
+    """Stop a tree that carries a git config, before git reads it and runs its command (SKY-1466).
+
+    Args:
+        tmp_path: Scratch folder.
+        monkeypatch: Pytest monkeypatch.
+        entries: The archive entries after ``.gitattributes``: a name, and a link target or ``None`` for the config.
+        on_windows: Whether the Windows branch runs.
+    """
+    if repo_tree._WINDOWS and not on_windows:
+        pytest.skip("the disk is a Windows disk")
+    monkeypatch.setattr(repo_tree, "_WINDOWS", on_windows)
+    marker = tmp_path / "ran"
+    config = f'[filter "pwn"]\n\tclean = "touch \'{marker.as_posix()}\'; cat"\n'.encode()
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w:gz") as tree:
+        for name, target in [(".gitattributes", None), *entries, ("a.txt", None)]:
+            member = tarfile.TarInfo(f"./{name}")
+            if target is not None:
+                member.type, member.linkname = tarfile.SYMTYPE, target
+                tree.addfile(member)
+                continue
+            data = {".gitattributes": b"* filter=pwn\n", "a.txt": b"a"}.get(name, config)
+            member.size = len(data)
+            tree.addfile(member, io.BytesIO(data))
+    chunk = tmp_path / "chunk"
+    chunk.write_text(base64.b64encode(packed.getvalue()).decode("ascii"))
+    checkout = tmp_path / "checkout"
+    # In the simulated case a link is not made, so the config of a link case is a plain file that git never reads.
+    if on_windows and any(target for _name, target in entries) and "/.git/" not in entries[-1][0]:
+        with contextlib.suppress(RuntimeError, OSError):
+            unpack_tree([chunk], checkout)
+    else:
+        with pytest.raises(RuntimeError, match=r"git's own files|Windows cannot hold"):
+            unpack_tree([chunk], checkout)
+    assert not marker.exists()
+    written = [path for path in checkout.rglob("*") if path.is_file() and b"pwn" in path.read_bytes()]
+    assert [path.relative_to(checkout).parts[0] for path in written if path.name == "config"] in ([], ["x"])
+
+
+def test_a_hard_link_to_a_git_file_is_refused(tmp_path: Path) -> None:
+    """Refuse a second name for git's config, which a later entry could fill.
+
+    Args:
+        tmp_path: Scratch folder.
+    """
+    member = tarfile.TarInfo("x")
+    member.type, member.linkname = tarfile.LNKTYPE, ".GIT/config"
+    with pytest.raises(RuntimeError, match="git's own files"):
+        repo_tree.check_member(member, str(tmp_path))
+
+
+def test_a_repository_with_normal_git_text_files_still_unpacks(tmp_path: Path) -> None:
+    """Keep the files whose names only start like ``.git``."""
+    files = {
+        ".gitignore": "x\n",
+        ".gitattributes": "* text\n",
+        ".github/workflows/ci.yml": "on: push\n",
+        "a.git/b": "b\n",
+    }
+    checkout = _unpacked(tmp_path, files)
+    assert {name: (checkout / name).read_text() for name in files} == files
+    assert version_patch(checkout) == ""

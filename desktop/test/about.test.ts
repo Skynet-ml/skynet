@@ -80,16 +80,16 @@ describe("readBuildInfo", () => {
 
 describe("aboutTarget", () => {
   it("opens only the docs and the support mail", () => {
-    expect(aboutTarget("skynet-about:help", BUILD, DOCS)).toBe(DOCS);
-    expect(aboutTarget("skynet-about:support", BUILD, DOCS)).toBe(
+    expect(aboutTarget("skynet-about:help", BUILD, DOCS, "darwin")).toBe(DOCS);
+    expect(aboutTarget("skynet-about:support", BUILD, DOCS, "darwin")).toBe(
       "mailto:support@skynetml.com?subject=Skynet%20for%20Mac%20support%20(version%200.1.0%20a26bf4)",
     );
-    expect(aboutTarget("skynet-about:support", { ...BUILD, commit: "" }, DOCS)).toContain("(version%200.1.0)");
+    expect(aboutTarget("skynet-about:support", { ...BUILD, commit: "" }, DOCS, "darwin")).toContain("(version%200.1.0)");
   });
 
   it("refuses every other URL", () => {
     for (const url of ["https://example.com/", DOCS, "mailto:x@example.com", "file:///etc/hosts", "skynet-about:help?x", "skynet-about:other", "javascript:alert(1)", ""]) {
-      expect(aboutTarget(url, BUILD, DOCS)).toBeNull();
+      expect(aboutTarget(url, BUILD, DOCS, "darwin")).toBeNull();
     }
   });
 });
@@ -102,12 +102,12 @@ describe("showAbout", () => {
   });
 
   it("keeps one window, and opens a new one after it closes", () => {
-    showAbout(BUILD, DOCS);
-    showAbout(BUILD, DOCS);
+    showAbout(BUILD, DOCS, "darwin");
+    showAbout(BUILD, DOCS, "darwin");
     expect(windows).toHaveLength(1);
     expect(windows[0].focus).toHaveBeenCalledOnce();
     closeAbout();
-    showAbout(BUILD, DOCS);
+    showAbout(BUILD, DOCS, "darwin");
     expect(windows).toHaveLength(2);
   });
 
@@ -116,7 +116,7 @@ describe("showAbout", () => {
   });
 
   it("keeps the app's own name in the title", () => {
-    showAbout(BUILD, DOCS);
+    showAbout(BUILD, DOCS, "darwin");
     const event = { preventDefault: vi.fn() };
     windows[0].handlers["page-title-updated"](event);
     expect(windows[0].options.title).toBe("About Skynet");
@@ -124,12 +124,12 @@ describe("showAbout", () => {
   });
 
   it("is sandboxed and has no preload", () => {
-    showAbout(BUILD, DOCS);
+    showAbout(BUILD, DOCS, "darwin");
     expect(windows[0].options.webPreferences).toEqual({ contextIsolation: true, sandbox: true, nodeIntegration: false });
   });
 
   it("blocks every navigation and new window, and opens only the known actions outside", () => {
-    showAbout(BUILD, DOCS);
+    showAbout(BUILD, DOCS, "darwin");
     const navigate = (url: string) => {
       const event = { preventDefault: vi.fn() };
       windows[0].pageHandlers["will-navigate"](event, url);
@@ -147,11 +147,33 @@ describe("showAbout", () => {
   });
 
   it("passes the build to the page, without a time when there is none", () => {
-    showAbout(BUILD, DOCS);
+    showAbout(BUILD, DOCS, "darwin");
     expect(windows[0].loadFile.mock.calls[0][1]).toEqual({ query: { version: "0.1.0", commit: "a26bf4", builtAt: "1766448000000" } });
     closeAbout();
-    showAbout({ version: "0.1.0", commit: "", builtAt: null }, DOCS);
+    showAbout({ version: "0.1.0", commit: "", builtAt: null }, DOCS, "darwin");
     expect(windows[1].loadFile.mock.calls[0][1]).toEqual({ query: { version: "0.1.0", commit: "" } });
+  });
+});
+
+describe("on Windows", () => {
+  afterEach(() => {
+    closeAbout();
+    windows.length = 0;
+  });
+
+  it("names Windows in the support mail", () => {
+    expect(aboutTarget("skynet-about:support", BUILD, DOCS, "win32")).toBe(
+      "mailto:support@skynetml.com?subject=Skynet%20for%20Windows%20support%20(version%200.1.0%20a26bf4)",
+    );
+  });
+
+  it("opens the page with the Windows name and draws the window buttons over it", () => {
+    showAbout(BUILD, DOCS, "win32");
+    expect(windows[0].loadFile.mock.calls[0][1]).toEqual({
+      query: { version: "0.1.0", commit: "a26bf4", builtAt: "1766448000000" },
+      hash: "windows",
+    });
+    expect(windows[0].options).toMatchObject({ titleBarStyle: "hidden", titleBarOverlay: { symbolColor: "#1d1b1b" } });
   });
 });
 
@@ -166,7 +188,12 @@ describe("about page", () => {
     expect(csp).toBe("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'");
     const links = [...html.matchAll(/<a [^>]*href="([^"]+)"/g)].map((m) => m[1]);
     expect(links).toEqual(["skynet-about:help", "skynet-about:support"]);
-    for (const link of links) expect(aboutTarget(link, BUILD, DOCS)).not.toBeNull();
+    for (const link of links) expect(aboutTarget(link, BUILD, DOCS, "darwin")).not.toBeNull();
+  });
+
+  it("shows one system name: Mac, or Windows when #windows is the target", () => {
+    expect(html).toContain('<span class="mac">for Mac</span><span id="windows">for Windows</span>');
+    expect(css).toMatch(/#windows:not\(:target\),\s*\.mac:has\(\+ #windows:target\) \{\s*display: none;/);
   });
 
   it("has every locale key it reads", () => {

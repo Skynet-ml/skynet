@@ -42,6 +42,7 @@ from ..billing.budgets import (
     BudgetService,
     BudgetSnapshot,
 )
+from ..billing.operation_pricing import UnpricedOperationError
 from ..billing.protected_execution import protected_image
 from ..billing.runtime import UsagePendingError
 from ..billing.signals import TRAFFIC_UNMEASURED, TRAFFIC_USED, BudgetReached
@@ -306,6 +307,7 @@ def open_session(
         DomainError: 402 without balance, 404 when the caller cannot read the
             library dataset, 409 for a quota or budget conflict, 422 when that
             dataset has no rows.
+        JudgeError: When Docker cannot get the desktop app's sandbox image.
         JudgePendingError: When a concurrent call opens the same session.
     """
     payload = request
@@ -341,6 +343,11 @@ def open_session(
             repo.commit = git_access.resolve_commit(mac_git, repo.repository, repo.branch)
         else:
             repo.commit = repo_hosts.resolve_commit(provider, token, repo.repository, repo.branch)
+    # Before the budget and the row: getting the image can fail, and a retry then opens the session (SKY-1472).
+    try:
+        image = protected_image(settings)
+    except UnpricedOperationError as error:
+        raise JudgeError("judge.sandbox_unavailable", str(error)[:_MESSAGE_CHARS]) from error
     budgets = BudgetService(engine=job_store.engine)
     try:
         budget = budgets.find_by_creation_key(username, budget_key) if budget_key else None
@@ -423,7 +430,6 @@ def open_session(
         except BudgetError:
             logger.warning("judge session %s: the budget did not close", session_id)
         return session_id
-    image = protected_image(settings)
     if image is not None:
         job_store.pin_sandbox_image(session_id, image)
     logger.info("Opened judge session %s for draft %s", session_id, draft_id)

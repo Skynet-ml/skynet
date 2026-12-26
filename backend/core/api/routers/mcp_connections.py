@@ -723,8 +723,8 @@ def create_mcp_connections_router() -> APIRouter:
                 that resolves to a private or loopback address; 409 when the
                 server needs a pre-registered client or a connection has the name
                 of one that must be new, ``connectors.mac_uses_git``
-                for a repository host's dataset link on the Mac, or
-                ``mcp_connection.mac_uses_hosted`` for a remote server on the Mac;
+                for a repository host's dataset link in the desktop app, or
+                ``mcp_connection.mac_uses_hosted`` for a remote server in the desktop app;
                 502 when discovery fails.
         """
         if body.kind == KIND_DATASET:
@@ -786,7 +786,7 @@ def create_mcp_connections_router() -> APIRouter:
         Raises:
             DomainError: 404 for an unknown connection; 409 for a dataset
                 connection, whose credential the user links again in
-                Connectors, or for any connection on the Mac, which signs in
+                Connectors, or for any connection in the desktop app, which signs in
                 remote servers on the hosted account; the sign-in failures of the add route.
         """
         view = _owned(user, connection_id)

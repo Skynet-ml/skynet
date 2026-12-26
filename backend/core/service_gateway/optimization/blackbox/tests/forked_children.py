@@ -18,7 +18,9 @@ from typing import Any
 from core.service_gateway import safe_exec
 from core.service_gateway.optimization.blackbox import runner
 
-_SERVER = multiprocessing.get_context("forkserver")
+# Windows has no fork server, so there each child is a new interpreter.
+_FORKS = "forkserver" in multiprocessing.get_all_start_methods()
+_SERVER = multiprocessing.get_context("forkserver") if _FORKS else multiprocessing.get_context("spawn")
 
 Queue = _SERVER.Queue
 ERROR_FILE = "stderr.txt"
@@ -30,7 +32,8 @@ def preload() -> None:
     A pytest process has one fork server list, and other test folders set their own. A call at
     import would replace theirs during collection.
     """
-    _SERVER.set_forkserver_preload([safe_exec.__name__, __name__])
+    if _FORKS:
+        _SERVER.set_forkserver_preload([safe_exec.__name__, __name__])
 
 
 def _run_with_environment(environment: dict[str, str], target: Callable[..., None], *args: Any) -> None:

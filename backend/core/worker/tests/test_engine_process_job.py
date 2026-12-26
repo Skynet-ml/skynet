@@ -25,6 +25,7 @@ import pytest
 from sqlalchemy import event as sql_event
 
 from core.api.errors import DomainError
+from core.billing.operation_pricing import UnpricedOperationError
 from core.billing.vercel_usage import PROPOSER_REGISTRY_HOSTS
 from core.connectors.github_repo import RepoSnapshot
 from core.exceptions import DETERMINISTIC_FAILURE, INFRASTRUCTURE_INTERRUPTION, ServiceError
@@ -1059,7 +1060,7 @@ def test_a_stored_claude_code_run_never_runs_outside_the_mac_app(
     ):
         worker._process_job("claude", 0)
     assert store._jobs["claude"]["status"] == "failed"
-    assert "runs only in the Mac app" in store._jobs["claude"]["message"]
+    assert "runs only in the desktop app" in store._jobs["claude"]["message"]
     gateway.assert_not_called()
 
 
@@ -1142,6 +1143,72 @@ def test_gateway_domain_failure_has_plain_detail(worker: BackgroundWorker, store
         worker._process_job("gateway-domain", 0)
     gateway.protect_payload.assert_called_once()
     assert store._jobs["gateway-domain"]["message"] == DomainError("submission.byok_novelty_unsupported").detail
+
+
+def test_a_long_image_load_keeps_the_lease(
+    worker: BackgroundWorker, store: FakeJobStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Renew the run's lease while Docker loads the sandbox image for longer than the lease (SKY-1472)."""
+    store.engine = MagicMock()
+    store.seed_job(
+        "slow-image",
+        payload=_BLACKBOX_PAYLOAD,
+        payload_overview=_BLACKBOX_OVERVIEW,
+        execution_budget_id="budget",
+        execution_budget_generation=0,
+    )
+    worker.enqueue_job("slow-image")
+    worker._claimed_jobs.add("slow-image")
+    worker._thread_current_job[0] = "slow-image"
+    monkeypatch.setattr(worker, "_lease_seconds", 0.3)
+    renewed = threading.Event()
+    loading = threading.Event()
+
+    def extend(job_id: str, _pod: str, _seconds: float) -> bool:
+        """Record a renewal that another thread makes during the load.
+
+        Args:
+            job_id: The run.
+            _pod: The worker's name.
+            _seconds: The lease window.
+
+        Returns:
+            ``True``: the worker still owns the run.
+        """
+        if job_id == "slow-image" and loading.is_set() and threading.current_thread().name.startswith("lease-renew-"):
+            renewed.set()
+        return True
+
+    def load(_settings: Any) -> None:
+        """Hold the image load until the lease is renewed, then fail the run.
+
+        Args:
+            _settings: The settings.
+
+        Raises:
+            UnpricedOperationError: Always, so the test starts no run.
+        """
+        loading.set()
+        kept.append(renewed.wait(5))
+        loading.clear()
+        raise UnpricedOperationError("Docker could not load the sandbox image.")
+
+    kept: list[bool] = []
+    monkeypatch.setattr(store, "extend_lease", extend, raising=False)
+    with (
+        patch("core.worker.engine.notify_job_completed"),
+        patch("core.worker.engine.record_server_event"),
+        patch("core.worker.engine.validate_blackbox_payload"),
+        patch("core.worker.engine.payload_uses_token_source", return_value=False),
+        patch("core.worker.engine.ModelGateway"),
+        patch("core.worker.engine.BudgetService"),
+        patch("core.worker.engine.BudgetRuntime"),
+        patch("core.worker.engine.protected_image", side_effect=load),
+        patch.object(worker, "_close_budget_gateway", return_value=(None, None)),
+    ):
+        worker._process_job("slow-image", 0)
+    assert kept == [True]
+    assert store._jobs["slow-image"]["status"] == "failed"
 
 
 def _fail_protected_run(

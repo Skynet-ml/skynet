@@ -86,7 +86,7 @@ def test_a_cli_that_cannot_work_is_refused(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(cli_session, "chat_sign_in", broken)
     assert "account of your chats" in (run_clis.cli_problem("codex-cli") or "")
     monkeypatch.setitem(registry.PROVIDERS, "pi", SimpleNamespace(label="Pi", available=lambda: False))
-    assert run_clis.cli_problem("pi") == "Pi is not installed on this Mac."
+    assert run_clis.cli_problem("pi") == "Pi is not installed on this computer."
 
 
 @pytest.mark.parametrize(

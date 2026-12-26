@@ -350,7 +350,7 @@ def create_skills_router(*, job_store) -> APIRouter:
         Args:
             request: The multipart upload.
             user: The authenticated caller.
-            account: The account that the Mac sync means. A Mac can change its account while a sync runs.
+            account: The account that the desktop app's sync means. A computer can change its account while a sync runs.
 
         Returns:
             The new skill, which is on.
@@ -360,9 +360,11 @@ def create_skills_router(*, job_store) -> APIRouter:
         files = await limited_files(request, user.username)
         return await run_in_threadpool(add, user.username, _writer(request, user), files)
 
-    @router.get("/agent/skills/sync", response_model=SkillSyncState, summary="State of the skills for the Mac sync")
+    @router.get(
+        "/agent/skills/sync", response_model=SkillSyncState, summary="State of the skills for the desktop app's sync"
+    )
     def sync_state(user: AuthenticatedUserDep, response: Response) -> SkillSyncState:
-        """List what the Mac app needs to compare its skills with the account's.
+        """List what the desktop app needs to compare its skills with the account's.
 
         Args:
             user: The authenticated caller.
@@ -465,7 +467,8 @@ def create_skills_router(*, job_store) -> APIRouter:
         Args:
             skill_id: The skill's id.
             user: The authenticated caller.
-            digest: The files that the skill must still have. The Mac sync sends it, so it never deletes a newer one.
+            digest: The files that the skill must still have. The desktop app's sync sends it, so it never
+                deletes a newer one.
         """
         delete_account_skill(job_store.engine, user.username, skill_id, digest)
 

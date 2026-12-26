@@ -261,7 +261,7 @@ def save_secret_tool(
         save_secret_from_command,
         name=SAVE_SECRET_FROM_COMMAND_TOOL,
         desc=(
-            "Run a shell command on the user's Mac that prints one secret value, and save that output as a saved "
+            "Run a shell command on the user's computer that prints one secret value, and save that output as a saved "
             "secret on the user's account. You never see the value: the result is {name, status, bytes} or, on a "
             "failure, the exit code, and the error output when the command printed nothing. A saved secret with "
             "the same name gets the new value."

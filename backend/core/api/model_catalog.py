@@ -256,7 +256,7 @@ class ModelCatalogResponse(BaseModel):
         default_factory=dict,
         description=(
             "Open-weight OpenRouter models that this list leaves out because their Hugging Face repository has no "
-            "usable tokenizer: repository by model name. The Mac app leaves them out of its own list too."
+            "usable tokenizer: repository by model name. The desktop app leaves them out of its own list too."
         ),
     )
 

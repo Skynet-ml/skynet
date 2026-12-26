@@ -6,6 +6,10 @@ Each mark carries a random nonce that only the shell knows (the variable is not 
 so a program's output cannot fake one. Other shells run with no hooks; the caller then
 asks ``ps`` whether a command holds the terminal.
 
+On Windows, PowerShell gets the same two marks: one from a wrapper around the user's ``prompt``,
+and one from a wrapper around the function that reads a line (the method of VS Code). ``cmd.exe``
+has no hooks.
+
 The hooks also make the environment name (``(base)``) and the folder in the user's own prompt
 bold. The prompt goes back to the user's text while a command runs, because ``conda activate``
 and Python virtual environments read and change it.
@@ -14,12 +18,15 @@ and Python virtual environments read and change it.
 from __future__ import annotations
 
 import functools
+import ntpath
 import os
 import re
 import secrets
 import shutil
 import tempfile
 from pathlib import Path
+
+from core.platform_compat import IS_WINDOWS
 
 # ``ESC ] 6973 ; <nonce> ; P ; <exit code> BEL`` at a prompt, ``... ; C BEL`` at a command start.
 _MARK = re.compile(r"\x1b\]6973;([0-9a-f]{32});(P;(-?\d+)|C)\x07")
@@ -126,6 +133,27 @@ trap '__sk_debug "$_"' DEBUG
 PROMPT_COMMAND="__sk_prompt${{PROMPT_COMMAND:+; $PROMPT_COMMAND}}; __sk_bold; __sk_arm"
 """
 
+# The setup runs after the user's profile, as one ``-Command`` argument: no double quotes and no newlines.
+# Windows PowerShell 5.1 must run it too. Without PSReadLine there is no function to wrap; then no mark
+# shows, and the agent does not type into a shell that it cannot follow.
+# The ``Write-Error`` gives the user's prompt the ``$?`` of the last command again.
+_POWERSHELL_UTF8 = (
+    "[Console]::InputEncoding=[Console]::OutputEncoding=$OutputEncoding=New-Object System.Text.UTF8Encoding $false"
+)
+_POWERSHELL_SETUP = (
+    f"{_POWERSHELL_UTF8}; "
+    f"$global:__sk_nonce=$env:{_NONCE_ENV}; Remove-Item Env:{_NONCE_ENV}; "
+    "if(Test-Path Function:PSConsoleHostReadLine){ "
+    "$global:__sk_prompt=$function:prompt; $global:__sk_read=$function:PSConsoleHostReadLine; "
+    "function global:prompt{ $ok=$global:?; $code=$global:LASTEXITCODE; "
+    "if($ok){$code=0}elseif(-not $code){$code=1}; "
+    "[Console]::Write(('{0}]6973;{1};P;{2}{3}' -f [char]27,$global:__sk_nonce,$code,[char]7)); "
+    "if(-not $ok){Write-Error 'failed' -ErrorAction Ignore}; & $global:__sk_prompt }; "
+    "function global:PSConsoleHostReadLine{ $line=& $global:__sk_read; "
+    "if(([string]$line).Trim()){[Console]::Write(('{0}]6973;{1};C{2}' -f [char]27,$global:__sk_nonce,[char]7))}; "
+    "$line } }"
+)
+
 
 @functools.cache
 def _folder() -> Path:
@@ -175,6 +203,11 @@ def launch(shell: str, env: dict[str, str]) -> tuple[list[str], dict[str, str], 
     Returns:
         The argv, the environment and the nonce; the nonce is ``None`` for a shell with no hooks.
     """
+    if IS_WINDOWS:
+        if ntpath.basename(shell).lower() == "cmd.exe":
+            return [shell, "/k", "chcp 65001 >nul"], env, None
+        nonce = secrets.token_hex(16)
+        return [shell, "-NoLogo", "-NoExit", "-Command", _POWERSHELL_SETUP], {**env, _NONCE_ENV: nonce}, nonce
     name = Path(shell).name
     if name not in {"zsh", "bash"}:
         return [shell, "-l"], env, None

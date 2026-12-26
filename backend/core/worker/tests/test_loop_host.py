@@ -3488,5 +3488,30 @@ def test_a_hosted_worker_refuses_a_run_with_a_cli_before_the_job_starts(
     [event] = _host(payload, owner, engine, tmp_path, generation=1, model=_Model())
 
     assert event["type"] == "error"
-    assert "only in the Mac app" in json.dumps(event)
+    assert "only in the desktop app" in json.dumps(event)
     assert started == []
+
+
+@pytest.mark.parametrize("name", [".GIT/config", ".git./config", "git~1/config"])
+def test_tree_patch_refuses_a_stored_tree_that_writes_git_config(
+    trees: TreeStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Stop a candidate with a git config, so git on the worker runs no filter of it (SKY-1466).
+
+    Args:
+        trees: The tree store over the step log.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Pytest monkeypatch.
+        name: A name that some disk reads as ``.git/config``.
+    """
+    seed = _seed(trees).tree_id
+    marker = tmp_path / "ran"
+    config = f'[filter "pwn"]\n\tclean = "touch \'{marker}\'; cat"\n'
+    bad = _archive({".gitattributes": "* filter=pwn\n", name: config, "src/app.py": "x = 2\n"})
+    real = loop_host.tree_to_tar
+    monkeypatch.setattr(
+        loop_host, "tree_to_tar", lambda store, run, tree: bad if tree == "bad" else real(store, run, tree)
+    )
+    with pytest.raises(RuntimeError, match="git's own files"):
+        tree_patch(trees, RUN_ID, seed, "bad")
+    assert not marker.exists()

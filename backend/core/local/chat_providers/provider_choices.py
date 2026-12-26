@@ -18,6 +18,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from core.platform_compat import IS_WINDOWS
+
 CHOICES_FILE = "providers.json"
 LABEL_MAX_LENGTH = 64
 
@@ -39,6 +41,18 @@ INSTALL_COMMANDS = {
     "muse": "curl -fsSL https://dev.meta.ai/install.sh | bash",
     "fx": "curl -fsSL https://fx.sh/setup.sh | bash",
 }
+if IS_WINDOWS:
+    # The PowerShell or package manager command of each vendor. fx has no Windows version.
+    INSTALL_COMMANDS = {
+        "claude-code": "irm https://claude.ai/install.ps1 | iex",
+        "codex-cli": "irm https://chatgpt.com/codex/install.ps1 | iex",
+        "antigravity": "irm https://antigravity.google/cli/install.ps1 | iex",
+        "copilot": "winget install GitHub.Copilot",
+        "opencode": "npm install -g @opencode/cli",
+        "kiro": "irm https://cli.kiro.dev/install.ps1 | iex",
+        "pi": "irm https://pi.dev/install.ps1 | iex",
+        "muse": "irm https://dev.meta.ai/install.ps1 | iex",
+    }
 
 # Each built-in CLI's docs, linked from Add provider.
 INSTALL_URLS = {

@@ -222,7 +222,7 @@ def create_local_runtime_router() -> APIRouter:
         claude_account: str | None = None,
         provider: str | None = None,
     ) -> dict[str, Any]:
-        """List the models of every host CLI chat provider installed on this Mac.
+        """List the models of every host CLI chat provider installed on this computer.
 
         Args:
             user: The signed-in local user.
@@ -316,7 +316,7 @@ def create_local_runtime_router() -> APIRouter:
 
     @router.get("/local/run-clis", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     async def run_clis_list(user: AuthenticatedUserDep, provider: str | None = None) -> dict[str, Any]:
-        """List the CLIs that an optimization run can use on this Mac.
+        """List the CLIs that an optimization run can use on this computer.
 
         Args:
             user: The signed-in local user.
@@ -359,7 +359,7 @@ def create_local_runtime_router() -> APIRouter:
         "/local/host-cli/providers/registry", include_in_schema=False, dependencies=[Depends(require_local_mode)]
     )
     async def host_cli_registry(user: AuthenticatedUserDep, query: str = Query("", max_length=200)) -> dict[str, Any]:
-        """Search the ACP registry agents that run on this Mac; nothing is installed.
+        """Search the ACP registry agents that run on this computer; nothing is installed.
 
         Args:
             user: The signed-in local user.
@@ -387,7 +387,7 @@ def create_local_runtime_router() -> APIRouter:
             ``{providers: [...]}``, the list after the change.
 
         Raises:
-            HTTPException: 404 for an unknown provider, or when the Mac app gave no state folder;
+            HTTPException: 404 for an unknown provider, or when the desktop app gave no state folder;
                 422 for a label that is too long.
         """
         try:
@@ -412,7 +412,7 @@ def create_local_runtime_router() -> APIRouter:
             ``{providers: [...]}``, the list after the change.
 
         Raises:
-            HTTPException: 404 for an unknown provider, or when the Mac app gave no state folder;
+            HTTPException: 404 for an unknown provider, or when the desktop app gave no state folder;
                 409 with ``{code, name}`` when the settings file does not read.
         """
         try:
@@ -443,7 +443,7 @@ def create_local_runtime_router() -> APIRouter:
             The settings, in the shape of ``_cli_settings_view``.
 
         Raises:
-            HTTPException: 404 for an unknown provider, or when the Mac app gave no state folder.
+            HTTPException: 404 for an unknown provider, or when the desktop app gave no state folder.
         """
         try:
             await registry.check_provider(provider_id)
@@ -470,7 +470,7 @@ def create_local_runtime_router() -> APIRouter:
             The settings after the change, in the shape of ``_cli_settings_view``.
 
         Raises:
-            HTTPException: 404 for an unknown provider, or when the Mac app gave no state folder;
+            HTTPException: 404 for an unknown provider, or when the desktop app gave no state folder;
                 422 with ``{code, name}`` for a setting that Skynet refuses, and 409 with it when
                 the settings file does not read.
         """
@@ -493,7 +493,7 @@ def create_local_runtime_router() -> APIRouter:
     async def start_host_login(
         provider_id: str, user: AuthenticatedUserDep, body: HostLoginStart | None = None
     ) -> dict[str, Any]:
-        """Start the provider's own sign-in command in a terminal on this Mac.
+        """Start the provider's own sign-in command in a terminal on this computer.
 
         Args:
             provider_id: The provider, such as ``opencode`` or ``acp:gemini``, or ``<provider id>@<account id>``.
@@ -544,7 +544,7 @@ def create_local_runtime_router() -> APIRouter:
         dependencies=[Depends(require_local_mode)],
     )
     async def start_host_install(provider_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
-        """Start the provider's install in the sign-in terminal on this Mac.
+        """Start the provider's install in the sign-in terminal on this computer.
 
         The install shares the sign-in's terminal, so the ``login`` state, input, output and
         cancel routes serve it too.
@@ -686,7 +686,7 @@ def create_local_runtime_router() -> APIRouter:
     async def local_git_repositories(
         user: AuthenticatedUserDep, search: Annotated[str, Query(max_length=200)] = ""
     ) -> dict[str, Any]:
-        """List the repositories the picker offers, with the Mac's own git (SKY-1249).
+        """List the repositories the picker offers, with the computer's own git (SKY-1249).
 
         Args:
             user: The signed-in local user.
@@ -696,7 +696,7 @@ def create_local_runtime_router() -> APIRouter:
             ``{repositories: [...]}`` in the shape of ``GET /connectors/github/repos``.
 
         Raises:
-            HTTPException: 502 when the Mac's git or ``gh`` fails.
+            HTTPException: 502 when the computer's git or ``gh`` fails.
         """
         method = await asyncio.to_thread(git_access.detected_method)
         try:
@@ -709,7 +709,7 @@ def create_local_runtime_router() -> APIRouter:
     async def local_git_branches(
         user: AuthenticatedUserDep, repo: Annotated[str, Query(pattern=REPO_NAME.pattern)]
     ) -> dict[str, Any]:
-        """List a repository's branches with the Mac's own git (SKY-1249).
+        """List a repository's branches with the computer's own git (SKY-1249).
 
         Args:
             user: The signed-in local user.
@@ -719,7 +719,7 @@ def create_local_runtime_router() -> APIRouter:
             ``{default_branch, branches}`` in the shape of ``GET /connectors/github/branches``.
 
         Raises:
-            HTTPException: 502 when the Mac's git cannot read the repository.
+            HTTPException: 502 when the computer's git cannot read the repository.
         """
         method = await asyncio.to_thread(git_access.detected_method)
         try:

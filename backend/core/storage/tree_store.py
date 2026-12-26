@@ -22,6 +22,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import TypeVar
 
+from ..service_gateway.optimization.blackbox.repo_tree import is_git_name
 from .step_log_store import OBJECT_ID, ObjectTooLargeError, StepLogStore
 
 ContentT = TypeVar("ContentT")
@@ -53,11 +54,12 @@ def object_id_of(stored: bytes) -> str:
 
 
 def is_git_part(name: str) -> bool:
-    """Tell whether a path part is ``.git`` in any letter case.
+    """Tell whether a path part is ``.git`` in any letter case, or a form that a Mac or Windows disk reads as it.
 
     Case-insensitive file systems (macOS, Windows) treat ``.GIT`` as ``.git``
-    (SKY-810). New trees refuse such a part; writers of stored trees leave it
-    out, because a tree stored before SKY-810 can hold one.
+    (SKY-810), and Windows also ``.git.`` and ``git~1`` (SKY-1466). New trees
+    refuse such a part; writers of stored trees leave it out, because a tree
+    stored before SKY-810 can hold one.
 
     Args:
         name: One path part.
@@ -65,7 +67,7 @@ def is_git_part(name: str) -> bool:
     Returns:
         Whether the part is a ``.git`` name.
     """
-    return name.lower() == ".git"
+    return is_git_name(name)
 
 
 def encode_blob(data: bytes) -> bytes:

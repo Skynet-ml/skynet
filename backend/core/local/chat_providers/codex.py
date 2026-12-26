@@ -23,9 +23,7 @@ import base64
 import contextlib
 import itertools
 import json
-import os
 import re
-import signal
 import tempfile
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
@@ -77,6 +75,7 @@ from core.local.chat_providers.base import (
 )
 from core.local.chat_providers.context_split import Counter, Parts, count_parts, estimated_split, shown_path
 from core.local.chat_providers.elicitation import CANCEL, elicitation_input
+from core.local.claude_code import cli_argv
 from core.local.cli_accounts import AccountError, listing_env
 from core.local.cli_commands import (
     CliCommand,
@@ -88,6 +87,7 @@ from core.local.cli_commands import (
     split_command,
 )
 from core.local.codex_cli import TOKEN_ENV, codex_env, find_codex
+from core.platform_compat import new_group_kwargs
 
 PROVIDER_ID = "codex-cli"
 _CLIENT_NAME = "skynet"
@@ -1179,7 +1179,7 @@ class CodexChatSession:
         if binary is None:
             raise CodexRpcError("the codex CLI is not installed")
         self._proc = await asyncio.create_subprocess_exec(
-            binary,
+            *cli_argv(binary),
             "app-server",
             *cli_settings.launch_flags("codex-cli"),
             "-c",
@@ -1189,7 +1189,7 @@ class CodexChatSession:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
+            **new_group_kwargs(),
             limit=_STDOUT_LIMIT,
         )
         kept_clis.record_cli(self._proc)
@@ -2565,15 +2565,8 @@ class CodexChatSession:
             with contextlib.suppress(CodexRpcError):
                 await self._request("thread/backgroundTerminals/clean", {"threadId": thread}, _STOP_CALL_SECONDS)
         proc, self._proc = self._proc, None
-        if proc is not None and proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGTERM)
-            try:
-                await asyncio.wait_for(proc.wait(), _STOP_GRACE_SECONDS)
-            except TimeoutError:
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                await proc.wait()
+        if proc is not None:
+            await kept_clis.stop_cli(proc, _STOP_GRACE_SECONDS)
         tasks = [*self._tasks, *self._background]
         for task in tasks:
             task.cancel()
@@ -2607,12 +2600,13 @@ class CodexChatSession:
         Returns:
             The hooks.
         """
-        try:
-            with tempfile.TemporaryDirectory(prefix="skynet-codex-") as empty:
+        with tempfile.TemporaryDirectory(prefix="skynet-codex-", ignore_cleanup_errors=True) as empty:
+            try:
                 await self._start(Path(empty), {**codex_env(), **env})
                 return clean_hooks(_hook_rows(await self._request("hooks/list", {"cwds": [str(folder)]})))
-        finally:
-            await self.close()
+            finally:
+                # Windows removes no folder that a live process works in.
+                await self.close()
 
     async def list_models(self, account: str | None = None) -> list[ProviderModel]:
         """Read the CLI's models with ``model/list``, page by page (T3 ``CodexProvider.ts``).
@@ -2627,32 +2621,34 @@ class CodexChatSession:
         signed_out = False
         try:
             env = {**codex_env(), **listing_env(PROVIDER_ID, account)}
-            with tempfile.TemporaryDirectory(prefix="skynet-codex-") as folder:
-                await self._start(Path(folder), env)
-                cursor: str | None = None
-                while True:
-                    result = await self._request("model/list", {"cursor": cursor} if cursor else {})
-                    models.extend(
-                        ProviderModel(
-                            str(row["model"]),
-                            str(row.get("displayName") or row["model"]),
-                            _model_efforts(row),
-                            _model_fast(row),
-                            default=row.get("isDefault") is True,
+            with tempfile.TemporaryDirectory(prefix="skynet-codex-", ignore_cleanup_errors=True) as folder:
+                try:
+                    await self._start(Path(folder), env)
+                    cursor: str | None = None
+                    while True:
+                        result = await self._request("model/list", {"cursor": cursor} if cursor else {})
+                        models.extend(
+                            ProviderModel(
+                                str(row["model"]),
+                                str(row.get("displayName") or row["model"]),
+                                _model_efforts(row),
+                                _model_fast(row),
+                                default=row.get("isDefault") is True,
+                            )
+                            for row in result.get("data") or []
                         )
-                        for row in result.get("data") or []
-                    )
-                    cursor = result.get("nextCursor")
-                    if not cursor:
-                        break
-                # An older codex answers with an error, which must not lose the models.
-                with contextlib.suppress(CodexRpcError):
-                    read = await self._request("account/read", {}, _ACCOUNT_READ_SECONDS)
-                    signed_out = read.get("account") is None and read.get("requiresOpenaiAuth") is True
+                        cursor = result.get("nextCursor")
+                        if not cursor:
+                            break
+                    # An older codex answers with an error, which must not lose the models.
+                    with contextlib.suppress(CodexRpcError):
+                        read = await self._request("account/read", {}, _ACCOUNT_READ_SECONDS)
+                        signed_out = read.get("account") is None and read.get("requiresOpenaiAuth") is True
+                finally:
+                    # Windows removes no folder that a live process works in.
+                    await self.close()
         except (AccountError, CodexRpcError, OSError, KeyError, TypeError, AttributeError):
             return []
-        finally:
-            await self.close()
         return SignedOutModels(models) if signed_out else models
 
 
@@ -2739,7 +2735,7 @@ class _CodexFactory:
         Returns:
             The commands.
         """
-        with tempfile.TemporaryDirectory(prefix="skynet-codex-") as empty:
+        with tempfile.TemporaryDirectory(prefix="skynet-codex-", ignore_cleanup_errors=True) as empty:
             return await CodexChatSession().list_commands(Path(empty), env)
 
     async def list_hooks(self, folder: Path, env: Mapping[str, str]) -> list[CliHook]:

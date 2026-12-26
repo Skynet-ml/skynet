@@ -1,6 +1,6 @@
 import net from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { allocatePorts, canBind, findFreePort, PORT_RANGES } from "../src/main/ports";
+import { allocatePorts, canBind, findFreePort, PORT_RANGES, POSTGRES_PORT_RANGE } from "../src/main/ports";
 
 const servers: net.Server[] = [];
 
@@ -57,5 +57,13 @@ describe("allocatePorts", () => {
       api: { start: 48100, end: 48119 },
       frontend: { start: 48120, end: 48139 },
     });
+  });
+});
+
+describe("POSTGRES_PORT_RANGE", () => {
+  it("does not overlap the range of another service", () => {
+    for (const range of Object.values(PORT_RANGES)) {
+      expect(POSTGRES_PORT_RANGE.start > range.end || POSTGRES_PORT_RANGE.end < range.start).toBe(true);
+    }
   });
 });

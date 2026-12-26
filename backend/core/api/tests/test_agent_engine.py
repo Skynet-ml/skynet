@@ -261,7 +261,7 @@ def test_a_hosted_run_refuses_a_cli(checked: list[Any], metric: bool) -> None:
     """
     # The model refuses a hosted proposer with a CLI first; a stand-in passes it, as the evaluation preflight does.
     request = _cli_request(metric=True) if metric else SimpleNamespace(proposer=SimpleNamespace(subscription_cli="pi"))
-    with pytest.raises(AppError, match="only in the Mac app") as refused:
+    with pytest.raises(AppError, match="only in the desktop app") as refused:
         agent_engine.check_subscription_clis(request)
     assert refused.value.status_code == 422
     assert checked == []

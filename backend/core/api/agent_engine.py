@@ -50,7 +50,7 @@ def check_subscription_clis(payload: Any) -> None:
     problem = None
     if not settings.local_mode:
         if cli is not None or metric_model is not None:
-            problem = "A CLI subscription runs only in the Mac app."
+            problem = "A CLI subscription runs only in the desktop app."
     elif cli is not None and proposer.uses_box_login:
         problem = BOX_LOGIN_RETIRED
     elif cli is not None:

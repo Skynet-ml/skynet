@@ -20,9 +20,11 @@ from __future__ import annotations
 
 import asyncio
 import codecs
+import contextlib
 import contextvars
 import itertools
 import logging
+import ntpath
 import os
 import subprocess
 import sys
@@ -33,8 +35,9 @@ from collections import deque
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
+from ...platform_compat import IS_WINDOWS, new_group_kwargs
 from .command_groups import end_session, forget, remember, remember_calls, session_lives
 from .tool_output import tool_stream
 
@@ -61,6 +64,12 @@ _SHELL = "/bin/bash"
 STDIN_WAIT_SECONDS = 10
 # How often the runner looks for the processes that a command left after its shell ended.
 _LEFT_POLL_SECONDS = 1.0
+# How long Windows may take to end the hidden console (conhost.exe) of a shell that ended.
+_CONSOLE_END_SECONDS = 2.0
+# The most input that one write on Windows holds, so little can still go out after the wait ends.
+_WINDOWS_INPUT_BYTES = 512
+# The PC's code page for programs that do not use UTF-8. Python has this codec only on Windows.
+_OLD_CODE_PAGE = "oem"
 # How often a command that a web worker left running looks for a Stop that reached another worker.
 _STOP_POLL_SECONDS = 1.0
 # How long a stopped command's output may take to close.
@@ -220,6 +229,8 @@ class CommandSession:
         self.on_end: Callable[[CommandSession], None] | None = None
         self._last = ""
         self._shell_ended = False
+        # Held on Windows while a thread writes input, also after the call gave up on it.
+        self.input_lock = threading.Lock()
 
     @property
     def done(self) -> bool:
@@ -851,8 +862,13 @@ class LocalCommandRunner(SessionTable):
         """Return why commands cannot run on this machine, or None.
 
         Returns:
-            The error text when macOS ``sandbox-exec`` is missing; None otherwise.
+            The error text on Windows or when macOS ``sandbox-exec`` is missing; None otherwise.
         """
+        if IS_WINDOWS:
+            return (
+                "Error: the command did not run. On Windows, commands run only in a folder that the user picks for "
+                "the chat."
+            )
         if sys.platform != "darwin" or not SANDBOX_EXEC.exists():
             return "Error: commands need macOS sandbox-exec, and this machine has none."
         return None
@@ -986,16 +1002,18 @@ class LocalCommandRunner(SessionTable):
             self.stop(session, LOST_APP_CLOSED)
         if session.reason is not None:
             return None
-        process = session.process = subprocess.Popen(
-            argv,
+        started = subprocess.Popen(
+            _windows_command_line(argv) if IS_WINDOWS else argv,
             cwd=cwd,
             env=self.command_env(),
             stdin=stdin,
             stdout=stdout,
             stderr=stderr,
-            start_new_session=True,
             pass_fds=pass_fds,
+            **new_group_kwargs(),
         )
+        # The unpacked arguments hide from the type checker that the streams are bytes.
+        process = session.process = cast("subprocess.Popen[bytes]", started)
         remember(process.pid)
         if session.call_id is not None:
             remember_calls(process.pid, [session.call_id])
@@ -1042,11 +1060,22 @@ class LocalCommandRunner(SessionTable):
         if session is None:
             return f"Error: Unknown session {session_id}. It ended, or it never existed."
         if chars and session.process is not None and session.process.stdin is not None and not session.done:
-            left = _send_input(session.process.stdin.fileno(), chars.encode())
+            fd = session.process.stdin.fileno()
+            if not IS_WINDOWS:
+                left = _send_input(fd, chars.encode())
+            elif session.input_lock.acquire(blocking=False):
+                left = _send_input_on_thread(fd, chars.encode(), session.input_lock)
+            else:
+                # A second writer could put this input before the bytes that still wait.
+                return (
+                    "Error: the command does not read its input. Earlier input still waits, so nothing of this "
+                    "input was sent. Read its output with empty chars, or end it."
+                )
             if left:
+                late = f" Up to {_WINDOWS_INPUT_BYTES} of them can still arrive." if IS_WINDOWS else ""
                 return (
                     f"Error: the command did not read its input within {STDIN_WAIT_SECONDS} seconds, "
-                    f"so {left} bytes were not sent. Read its output with empty chars, or end it."
+                    f"so {left} bytes were not sent.{late} Read its output with empty chars, or end it."
                 )
         return self.collect(
             session, started=started, yield_ms=clamp_yield_ms(yield_time_ms), max_output_tokens=max_output_tokens
@@ -1072,6 +1101,11 @@ class LocalCommandRunner(SessionTable):
             session.append(decoder.decode(chunk))
         session.append(decoder.decode(b"", final=True))
         exit_code = process.wait()
+        if IS_WINDOWS:
+            # The job also holds the shell's console process, which ends a moment after the shell.
+            deadline = time.monotonic() + _CONSOLE_END_SECONDS
+            while session_lives(process.pid) and time.monotonic() < deadline:
+                time.sleep(0.02)
         if session_lives(process.pid):
             # A redirected background child does not hold the output, so it outlives the shell and the pipe.
             session.shell_ended(exit_code)
@@ -1088,6 +1122,10 @@ class LocalCommandRunner(SessionTable):
         process = session.process
         if process is not None:
             end_session(process.pid, leader_reaped=process.returncode is not None)
+            if IS_WINDOWS:
+                # Windows can refuse the job, and taskkill can fail; the shell must end also then.
+                with contextlib.suppress(OSError):
+                    process.kill()
             timer = threading.Timer(_END_GRACE_SECONDS, self._after_kill, args=(session, process))
             timer.daemon = True
             timer.start()
@@ -1109,13 +1147,29 @@ class LocalCommandRunner(SessionTable):
         session.finish(exit_code)
 
 
+def _decode_old_code_page(error: UnicodeError) -> tuple[str, int]:
+    """Read bytes that are not UTF-8 in the PC's old code page, which Windows PowerShell uses for a syntax error.
+
+    Args:
+        error: The decoding error.
+
+    Returns:
+        The text of the bytes, and the position after them.
+    """
+    assert isinstance(error, UnicodeDecodeError)
+    return error.object[error.start : error.end].decode(_OLD_CODE_PAGE, "replace"), error.end
+
+
+codecs.register_error("skynet-old-code-page", _decode_old_code_page)
+
+
 def _decoder() -> codecs.IncrementalDecoder:
     """Return a UTF-8 decoder that keeps a character split across two chunks.
 
     Returns:
         The incremental decoder.
     """
-    return codecs.getincrementaldecoder("utf-8")(errors="replace")
+    return codecs.getincrementaldecoder("utf-8")(errors="skynet-old-code-page" if IS_WINDOWS else "replace")
 
 
 def _send_input(fd: int, data: bytes) -> int:
@@ -1141,3 +1195,49 @@ def _send_input(fd: int, data: bytes) -> int:
         except OSError:
             return 0
     return 0
+
+
+def _send_input_on_thread(fd: int, data: bytes, lock: threading.Lock) -> int:
+    """Do the work of :func:`_send_input` on Windows, where Python 3.11 cannot make a pipe non-blocking.
+
+    Args:
+        fd: The command's stdin.
+        data: The input.
+        lock: The session's input lock, which the caller took. The thread releases it when its last write ends.
+
+    Returns:
+        The bytes that were not sent; 0 when all were sent or the command closed its stdin.
+    """
+    left = data
+    stopped = threading.Event()
+
+    def send() -> None:
+        """Write the input in small pieces until the wait ends."""
+        nonlocal left
+        try:
+            while left and not stopped.is_set():
+                left = left[os.write(fd, left[:_WINDOWS_INPUT_BYTES]) :]
+        except OSError:
+            left = b""
+        finally:
+            lock.release()
+
+    writer = threading.Thread(target=send, name="command-input", daemon=True)
+    writer.start()
+    writer.join(STDIN_WAIT_SECONDS)
+    stopped.set()
+    return len(left)
+
+
+def _windows_command_line(argv: list[str]) -> list[str] | str:
+    """Give ``cmd.exe`` its command as it is, because it does not read the quotes that ``Popen`` writes.
+
+    Args:
+        argv: The command line.
+
+    Returns:
+        One string for ``cmd.exe /s /c``, with quotes around the command that ``/s`` takes off; else ``argv``.
+    """
+    if ntpath.basename(argv[0]).lower() != "cmd.exe":
+        return argv
+    return f'{subprocess.list2cmdline(argv[:-1])} "{argv[-1]}"'

@@ -284,7 +284,7 @@ def create_app_theme_router(*, job_store: Any) -> APIRouter:
 
     @router.put("/account/app-theme", summary="Replace the caller's custom color theme")
     def put_app_theme(user: AuthenticatedUserDep, theme: Annotated[dict[str, Any], Body()]) -> dict[str, Any]:
-        """Store an already derived theme; a linked Mac app writes through this route.
+        """Store an already derived theme; a linked desktop app writes through this route.
 
         Args:
             user: Authenticated caller.

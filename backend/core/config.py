@@ -486,7 +486,7 @@ class Settings(BaseSettings):
     local_mode: bool = Field(
         default=False,
         validation_alias=AliasChoices("APP_LOCAL_MODE", "SKYNET_LOCAL_MODE"),
-        description="Run as a single-user app on this machine (the Mac app). Never valid on a hosted deployment.",
+        description="Run as a single-user app on this machine (the desktop app). Never valid on a hosted deployment.",
     )
     local_state_dir: str = Field(
         default="",
@@ -507,18 +507,18 @@ class Settings(BaseSettings):
     hosted_target: str = Field(
         default="",
         validation_alias="APP_HOSTED_TARGET",
-        description="Hosted Skynet the Mac app links to: production or staging. Unset reads the build stamp; "
+        description="Hosted Skynet the desktop app links to: production or staging. Unset reads the build stamp; "
         "no stamp means production. Dev builds set staging.",
     )
     hosted_app_url: str = Field(
         default="",
         validation_alias="APP_HOSTED_APP_URL",
-        description="Hosted web app origin for the Mac account link. Unset uses the hosted target default.",
+        description="Hosted web app origin for the desktop app's account link. Unset uses the hosted target default.",
     )
     hosted_api_url: str = Field(
         default="",
         validation_alias="APP_HOSTED_API_URL",
-        description="Hosted API origin for the Mac account link. Unset uses the hosted target default.",
+        description="Hosted API origin for the desktop app's account link. Unset uses the hosted target default.",
     )
     hosted_allow_insecure_url: bool = Field(
         default=False,
@@ -532,6 +532,12 @@ class Settings(BaseSettings):
         description="Image of the local proposer sandbox: a Docker image id (sha256:<64 hex>) for docker, or "
         "skynet-local-sandbox:<tag> or skynet-local-sandbox@sha256:<64 hex> for apple_container. "
         "Empty means not built.",
+    )
+    local_sandbox_image_dir: str = Field(
+        default="",
+        validation_alias="APP_LOCAL_SANDBOX_IMAGE_DIR",
+        description="Folder with the desktop app's Docker sandbox images: amd64/ and arm64/, each with image.tar and "
+        "image.json. The docker provider loads the image from it when APP_LOCAL_SANDBOX_IMAGE is empty.",
     )
     # A pattern, not a Literal: ty checks ``Settings(**dict_of_str)`` calls
     # field by field, and a Literal field fails each of them.

@@ -1,4 +1,4 @@
-"""Tests for the sync job-box sweep, the idle Docker network cleanup and the orphan Apple container cleanup.
+"""Tests for the sync job-box sweep, the idle Docker network cleanup and the orphan box cleanups.
 
 A fake provider stands in for Vercel, and fake Docker and ``container`` CLI
 calls stand in for the daemon and the Mac service, so no test opens a network
@@ -12,7 +12,8 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from pathlib import Path
 from typing import Any, ClassVar
 
 import pytest
@@ -23,7 +24,8 @@ from core.sandbox.factory import PROVIDERS, ProviderEntry
 from core.sandbox.providers import apple_container as apple_provider
 from core.sandbox.providers import docker as docker_provider
 from core.sandbox.providers.apple_container import JOB_LABEL, OWNER_LABEL, AppleContainerEnvironment
-from core.sandbox.providers.docker import DOCKER_JOB_LABEL, _CliResult
+from core.sandbox.providers.docker import DOCKER_JOB_LABEL, DockerEnvironment, _CliResult
+from core.sandbox.resources import SandboxSpec
 from core.sandbox.tests.fake_provider import InMemorySandbox
 from core.worker import engine
 
@@ -393,6 +395,7 @@ def test_first_local_worker_runs_the_cleanup_of_its_provider(monkeypatch: pytest
     monkeypatch.setattr(engine.settings, "local_sandbox_provider", provider)
     monkeypatch.setattr(engine.settings, "container_bin", "/opt/container")
     monkeypatch.setattr(engine, "remove_idle_sandbox_networks", lambda docker_bin: events.append("networks") or 0)
+    monkeypatch.setattr(engine, "remove_orphan_docker_sandboxes", lambda docker_bin: events.append("orphans") or 0)
     monkeypatch.setattr(
         engine, "remove_orphan_container_sandboxes", lambda container_bin: events.append(container_bin) or 0
     )
@@ -401,6 +404,106 @@ def test_first_local_worker_runs_the_cleanup_of_its_provider(monkeypatch: pytest
     engine.get_worker(job_store=None)  # ty: ignore[invalid-argument-type]
 
     if provider == "docker":
-        assert events == ["networks", "start", "networks", "start"]
+        assert events == ["orphans", "networks", "start", "networks", "start"]
     else:
         assert events == ["/opt/container", "start", "start"]
+
+
+@pytest.fixture
+def windows_backend(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Path]:
+    """Make this process a Windows backend with its own state folder, and release its lock at the end.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+        tmp_path: The state folder.
+
+    Yields:
+        The state folder.
+    """
+    monkeypatch.setattr(docker_provider, "IS_WINDOWS", True)
+    monkeypatch.setattr(docker_provider.settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(sweep, "_owner_lock", None)
+    yield tmp_path
+    if sweep._owner_lock is not None:
+        sweep._owner_lock.close()
+
+
+def test_a_docker_box_names_its_backend_only_on_windows(monkeypatch: pytest.MonkeyPatch, windows_backend: Path) -> None:
+    """A box carries the backend's owner label on Windows, a tag cannot replace it, and a Mac box has none."""
+    spec = SandboxSpec(
+        name="box", lifetime_seconds=60, network_disabled=True, tags={docker_provider.OWNER_LABEL: "other"}
+    )
+
+    labels = DockerEnvironment(spec, image="img")._labels
+    assert labels[docker_provider.OWNER_LABEL] == DockerEnvironment.backend_owner()
+
+    monkeypatch.setattr(docker_provider.settings, "local_state_dir", str(windows_backend / "other"))
+    assert DockerEnvironment.backend_owner() != labels[docker_provider.OWNER_LABEL]
+
+    monkeypatch.setattr(docker_provider, "IS_WINDOWS", False)
+    assert DockerEnvironment.backend_owner() is None
+    assert docker_provider.OWNER_LABEL not in DockerEnvironment(spec, image="img")._labels
+
+
+@pytest.mark.windows
+def test_docker_orphan_cleanup_removes_only_the_job_boxes_of_this_backend(
+    monkeypatch: pytest.MonkeyPatch, windows_backend: Path
+) -> None:
+    """The cleanup asks for job boxes with this backend's label, removes them, then their networks."""
+    fake = _install_docker(
+        monkeypatch,
+        {"ps": _CliResult(0, b"box1 \nproxy1 egress\n", b""), "network ls": _CliResult(0, b"net1\n", b"")},
+    )
+
+    assert sweep.remove_orphan_docker_sandboxes("/opt/docker") == 1
+
+    args = [call for _, call in fake.calls]
+    owner = f"label={docker_provider.OWNER_LABEL}={DockerEnvironment.backend_owner()}"
+    for call in (args[0], args[-2]):
+        assert [call[i + 1] for i, arg in enumerate(call) if arg == "--filter"] == [owner, f"label={DOCKER_JOB_LABEL}"]
+    assert args[1:-2] == [["rm", "-f", "box1"], ["rm", "-f", "proxy1"]]
+    assert args[-1] == ["network", "rm", "net1"]
+
+
+@pytest.mark.windows
+def test_docker_orphan_cleanup_keeps_the_boxes_of_a_live_backend(
+    monkeypatch: pytest.MonkeyPatch, windows_backend: Path
+) -> None:
+    """The cleanup does nothing while another process holds the state folder, and works after a kill of it."""
+    fake = _install_docker(monkeypatch, {"ps": _CliResult(0, b"box1 \n", b"")})
+    code = (
+        "import sys\nfrom core.platform_compat import lock_file\n"
+        "handle = open(sys.argv[1], 'ab')\nlock_file(handle)\nprint('held', flush=True)\nsys.stdin.read()\n"
+    )
+    other = subprocess.Popen(
+        [sys.executable, "-c", code, str(windows_backend / "sandbox-owner.lock")],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        cwd=Path(sweep.__file__).parents[2],
+    )
+    try:
+        assert other.stdout is not None
+        assert other.stdout.readline().strip() == b"held"
+        assert sweep.remove_orphan_docker_sandboxes("docker") == 0
+        assert fake.calls == []
+    finally:
+        other.kill()
+        other.communicate()
+
+    assert sweep.remove_orphan_docker_sandboxes("docker") == 1
+
+
+def test_docker_orphan_cleanup_does_nothing_off_windows(monkeypatch: pytest.MonkeyPatch, windows_backend: Path) -> None:
+    """A Mac or Linux backend starts no Docker command and writes no lock file."""
+    fake = _install_docker(monkeypatch, {})
+    monkeypatch.setattr(docker_provider, "IS_WINDOWS", False)
+
+    assert sweep.remove_orphan_docker_sandboxes("docker") == 0
+
+    assert fake.calls == []
+    assert list(windows_backend.iterdir()) == []
+
+
+def test_docker_orphan_cleanup_lets_the_worker_start_without_docker(windows_backend: Path) -> None:
+    """A computer with no Docker program gives no error."""
+    assert sweep.remove_orphan_docker_sandboxes(str(windows_backend / "no-docker")) == 0

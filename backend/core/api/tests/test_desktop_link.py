@@ -1225,10 +1225,10 @@ def test_new_link_sends_a_notice(harness: Any, mailbox: Mailbox) -> None:
     assert len(mailbox) == 1
     to, subject, body, html_body = mailbox[0]
     assert to == "alice@example.test"
-    assert "linked" in subject.lower()
+    assert subject == "A computer was linked to your Skynet account"
     assert body == (
-        'The Mac "Alice\'s MacBook Pro" is now linked to your Skynet account.\n\n'
-        "If you did not link this Mac, open Settings > Security on the Skynet website and remove it."
+        'The computer "Alice\'s MacBook Pro" is now linked to your Skynet account.\n\n'
+        "If you did not link this computer, open Settings > Security on the Skynet website and remove it."
     )
     assert "skyl_" not in body
     assert html_body.startswith("<!doctype html>")
@@ -1251,15 +1251,15 @@ def test_reuse_revocation_sends_a_notice(harness: Any, mailbox: Mailbox) -> None
     assert len(mailbox) == 1
     to, subject, body, html_body = mailbox[0]
     assert to == "alice@example.test"
-    assert "removed" in subject.lower()
+    assert subject == "Skynet removed a linked computer"
     assert body == (
-        'Skynet removed the link to the Mac "Alice\'s MacBook Pro". '
-        "An old sign-in token of this Mac was used again. Someone can have a copy of it.\n\n"
-        "To continue, link the Mac again from the Skynet app."
+        'Skynet removed the link to the computer "Alice\'s MacBook Pro". '
+        "An old sign-in token of this computer was used again. Someone can have a copy of it.\n\n"
+        "To continue, link the computer again from the Skynet app."
     )
     assert html_body.startswith("<!doctype html>")
     assert "Alice&#x27;s MacBook Pro" in html_body
-    assert "link the Mac again from the Skynet app" in html_body
+    assert "link the computer again from the Skynet app" in html_body
     assert 'class="sk-btn-a"' not in html_body
 
 

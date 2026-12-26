@@ -346,7 +346,7 @@ def create_agent_settings_router(*, job_store: Any = None) -> APIRouter:
     def list_settings(user: AuthenticatedUserDep) -> dict[str, Any]:
         """Return every settings area with its tab, fields and allowed actions.
 
-        The Mac app leaves out the areas on the tabs it does not show.
+        The desktop app leaves out the areas on the tabs it does not show.
 
         Args:
             user: Authenticated caller.

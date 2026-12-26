@@ -37,6 +37,7 @@ from starlette.types import Receive, Scope, Send
 from ..config import settings
 from ..models.blackbox import CliSetup
 from ..sandbox import sync_bridge
+from ..service_gateway.agents.command_groups import process_alive
 from . import cli_accounts, cli_reaper, cli_run_options, cli_sandbox, cli_settings, run_clis
 from .chat_providers import acp_registry, base, pi, registry
 from .chat_providers.base import (
@@ -220,11 +221,7 @@ class _Processes:
             Whether no process that the launcher started is left.
         """
         pids = self.pids()
-        for pid in pids:
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(pid, 0)
-                return False
-        return bool(pids)
+        return bool(pids) and not any(process_alive(pid) for pid in pids)
 
     def kill(self) -> bool:
         """Kill what is left of the turn, and let its launcher start no other CLI.
@@ -394,7 +391,7 @@ async def _program(factory: ProviderFactory, provider: ChatProvider) -> list[str
             raise _TurnError(f"Skynet could not install {factory.label}.") from exc
     binary = find_cli(factory.binary)
     if binary is None:
-        raise _TurnError(f"{factory.label} is not installed on this Mac.")
+        raise _TurnError(f"{factory.label} is not installed on this computer.")
     return pi._pi_command(binary) if factory.provider_id == "pi" else [binary]
 
 
@@ -436,13 +433,15 @@ def default_model(cli: str) -> str | None:
         The model id, or ``None`` for a CLI that picks its default by itself.
 
     Raises:
-        ValueError: When the CLI does not name its default; the message is for the user.
+        ValueError: When the CLI does not name its default, or on Windows; the message is for the user.
     """
     if cli not in _NEEDS_MODEL:
         return None
     try:
+        # No turn can run there, so the CLI does not start for its models either.
+        cli_sandbox.refuse_on_windows()
         return sync_bridge.run(_default_model, registry.PROVIDERS[cli], cli_accounts.choose(cli).id)
-    except (_TurnError, cli_accounts.AccountError) as exc:
+    except (_TurnError, cli_accounts.AccountError, cli_sandbox.CliSandboxError) as exc:
         raise ValueError(_failure(cli, exc)) from exc
 
 
@@ -971,6 +970,11 @@ def run_turn(
     Returns:
         The reply. A failure is in ``error``; this function does not raise for it.
     """
+    try:
+        # Before the guard, the model list or any other process starts.
+        cli_sandbox.refuse_on_windows()
+    except cli_sandbox.CliSandboxError as exc:
+        return CliTurnReply(model=model, error=str(exc))
     # The real path: the profile and Claude Code's folder name both use it.
     folder = Path(workdir).resolve()
     request = _Request(cli, model, prompt, system, effort, folder, tools, setup, tuple(closed), tuple(discard))

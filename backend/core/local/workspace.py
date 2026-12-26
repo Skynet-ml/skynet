@@ -9,9 +9,11 @@ adds its result branches to the clone (SKY-875, see :mod:`.clones`).
 The clone uses the Mac's own git access (``git_access.method_for``), as every
 other local GitHub read does. Its settings reach git only through the
 environment, so no credential and no Skynet setting is written into the
-folder. The one exception is the ``gh`` method: the folder's git config names
+folder. The exception is the ``gh`` method: the folder's git config names
 ``gh auth git-credential`` as its helper, so a push from the folder uses the
-same ``gh`` login. That entry names a program, not a token.
+same ``gh`` login. That entry names a program, not a token. On Windows the
+folder's git config also holds ``WINDOWS_GIT_SETTINGS``, so a later git
+command of the user or the agent shows no change that nobody made.
 
 A folder that is already there and is not a clone of this module is never
 changed or deleted.
@@ -19,20 +21,33 @@ changed or deleted.
 
 from __future__ import annotations
 
+import contextlib
 import os
-import shlex
 import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 from ..connectors.github import PROVIDER
-from ..connectors.github_repo import RepoFetchError, _uses_lfs
+from ..connectors.github_repo import (
+    WINDOWS_GIT_SETTINGS,
+    RepoFetchError,
+    _uses_lfs,
+    git_command,
+    git_environment,
+    remove_tree,
+    run_program,
+)
+from ..platform_compat import IS_WINDOWS, is_link
+from ..safe_paths import check_links
 from . import git_access
 from .clones import WorkspaceError, clone_folder, existing_clone
 
 _CLONE_TIMEOUT_SECONDS = 600.0
+# A virus scanner keeps new files open for a moment, and Windows moves no folder with an open file.
+_RENAME_WAITS_SECONDS = (0.1, 0.4, 1.0, 2.0)
 _LOCKS_GUARD = threading.Lock()
 _LOCKS: dict[Path, threading.Lock] = {}
 
@@ -62,19 +77,19 @@ def _git(argv: list[str], environment: dict[str, str], method: git_access.GitMet
         RepoFetchError: When git is missing, runs out of time, or fails.
     """
     try:
-        result = subprocess.run(
-            ["git", *argv],
-            env={**os.environ, **environment},
+        result = run_program(
+            [*git_command(), *argv],
+            env=git_environment({**os.environ, **environment}),
             stdin=subprocess.DEVNULL,
-            capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=_CLONE_TIMEOUT_SECONDS,
-            check=False,
         )
     except subprocess.TimeoutExpired as error:
         raise git_access.access_error(RepoFetchError(f"git {argv[0]} ran out of time."), method) from error
     except OSError as error:
-        raise RepoFetchError("git is not installed on this Mac.") from error
+        raise RepoFetchError("git is not installed on this computer.") from error
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip().splitlines()
         message = f"git {argv[0]} failed: {detail[-1] if detail else 'no output'}"
@@ -98,9 +113,8 @@ def _lfs_pull(target: Path, environment: dict[str, str], method: git_access.GitM
         RepoFetchError: When Git LFS is not installed or the pull fails.
     """
     if shutil.which("git-lfs") is None:
-        raise RepoFetchError(
-            "The repository uses Git LFS. Install it on this Mac (brew install git-lfs), then try again."
-        )
+        place = "from https://git-lfs.com" if IS_WINDOWS else "on this computer (brew install git-lfs)"
+        raise RepoFetchError(f"The repository uses Git LFS. Install it {place}, then try again.")
     pull = {key: value for key, value in environment.items() if key != "GIT_LFS_SKIP_SMUDGE"}
     # The filter goes into the clone's own config: without it, `lfs pull` skips the checkout, and the
     # user's later `git status` and `git commit` would treat each LFS file as a changed full file.
@@ -116,6 +130,29 @@ def _lfs_pull(target: Path, environment: dict[str, str], method: git_access.GitM
     for key in ("lfs.url", "lfs.pushurl"):
         _git(["-C", str(target), "config", "--local", key, lfs_url], install, method)
     _git(["-C", str(target), "-c", f"lfs.url={lfs_url}", "lfs", "pull"], pull, method)
+
+
+def _move(target: Path, folder: Path) -> None:
+    """Move the finished clone to its place, which may be an empty folder.
+
+    Args:
+        target: The clone.
+        folder: Its place.
+
+    Raises:
+        OSError: When the place holds files, or the move fails.
+    """
+    if IS_WINDOWS:
+        # Unix replaces an empty folder; Windows replaces none. This also fails for a folder with files.
+        with contextlib.suppress(FileNotFoundError):
+            folder.rmdir()
+        for wait in _RENAME_WAITS_SECONDS:
+            try:
+                target.rename(folder)
+                return
+            except PermissionError:
+                time.sleep(wait)
+    target.rename(folder)
 
 
 def ensure_clone(state_dir: str, repository: str, branch: str | None = None) -> tuple[Path, bool]:
@@ -135,7 +172,7 @@ def ensure_clone(state_dir: str, repository: str, branch: str | None = None) -> 
 
     Raises:
         WorkspaceError: When the names are not valid, or a folder that is not a
-            clone is already at the clone's place.
+            clone is already at the clone's place, or a link leads the place to a server.
         RepoFetchError: When this is not local mode, or git cannot clone the repository.
     """
     folder = clone_folder(state_dir, repository)
@@ -144,11 +181,17 @@ def ensure_clone(state_dir: str, repository: str, branch: str | None = None) -> 
     with _lock(folder):
         if existing_clone(state_dir, repository) is not None:
             return folder, False
-        if folder.is_symlink() or (folder.exists() and (not folder.is_dir() or any(folder.iterdir()))):
+        try:
+            check_links(folder)
+        except OSError as exc:
+            raise WorkspaceError(
+                f"A link on the way to {folder} leads to another place. Skynet does not use it."
+            ) from exc
+        if is_link(folder) or (folder.exists() and (not folder.is_dir() or any(folder.iterdir()))):
             raise WorkspaceError(f"{folder} already holds files that are not a clone. Skynet does not change them.")
         method = git_access.method_for(PROVIDER)
         if method is None:
-            raise RepoFetchError("Only the Mac app clones a repository into a local folder.")
+            raise RepoFetchError("Only the desktop app clones a repository into a local folder.")
         remote, environment = git_access.host_remote_and_env(method, repository)
         folder.parent.mkdir(parents=True, exist_ok=True)
         # Clone next to the folder and rename at the end, so a failed clone leaves nothing at the folder.
@@ -156,20 +199,26 @@ def ensure_clone(state_dir: str, repository: str, branch: str | None = None) -> 
         try:
             target = scratch / folder.name
             picked = [f"--branch={branch}"] if branch is not None else []
+            if IS_WINDOWS:
+                picked += [f"--config={setting}" for setting in WINDOWS_GIT_SETTINGS]
             _git(["clone", "--quiet", *picked, "--", remote, str(target)], environment, method)
             if method == "gh":
                 key = f"credential.{git_access.GITHUB_HTTPS}.helper"
-                helper = f"!{shlex.quote(git_access._require_gh())} auth git-credential"
                 # The empty entry first clears the user's other helpers for github.com, as `gh auth setup-git` does.
                 _git(["-C", str(target), "config", "--add", key, ""], environment, method)
-                _git(["-C", str(target), "config", "--add", key, helper], environment, method)
+                _git(["-C", str(target), "config", "--add", key, git_access.gh_helper()], environment, method)
             if _uses_lfs(target):
                 _lfs_pull(target, environment, method, git_access.lfs_url(method, repository))
             # The rename replaces only an empty folder; a folder that got files meanwhile makes it fail.
             try:
-                target.rename(folder)
+                _move(target, folder)
             except OSError as error:
+                if IS_WINDOWS and isinstance(error, PermissionError):
+                    raise WorkspaceError(
+                        f"Windows did not let Skynet put the clone at {folder}. Another program, such as a virus "
+                        "scanner, can hold it. Try again."
+                    ) from error
                 raise WorkspaceError(f"{folder} got files during the clone. Skynet does not change them.") from error
         finally:
-            shutil.rmtree(scratch, ignore_errors=True)
+            remove_tree(scratch)
     return folder, True
