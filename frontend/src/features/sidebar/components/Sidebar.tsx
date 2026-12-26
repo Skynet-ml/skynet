@@ -54,6 +54,7 @@ import {
 } from "@/shared/lib/api";
 import { runHref, sourceFromParam, type ApiSource } from "@/shared/lib/api-route";
 import type { SidebarJobItem } from "@/shared/lib/api";
+import { NO_EDITS_IN_ROWS, runEditId, runEdits, type EditsInRows } from "@/shared/lib/list-edits";
 import {
   STATUS_DOT_COLOR,
   STATUS_DOT_FALLBACK,
@@ -194,6 +195,11 @@ export function Sidebar() {
   // One list on screen, two lists on the server. Each pages on its own; the
   // view's owner filter picks which rows show.
   const [lists, setLists] = React.useState<RunLists>(NO_RUNS);
+  // The renames and pins that each list's rows already hold.
+  const [editsInLists, setEditsInLists] = React.useState<Record<RunList, EditsInRows>>({
+    mine: NO_EDITS_IN_ROWS,
+    shared: NO_EDITS_IN_ROWS,
+  });
   const [listsDone, setListsDone] = React.useState<Record<RunList, boolean>>({
     mine: false,
     shared: false,
@@ -342,6 +348,7 @@ export function Sidebar() {
   const ownActiveRef = React.useRef(false);
   const fetchData = React.useCallback(async (read: { mine: boolean; shared: boolean } = BOTH_LISTS) => {
     const started = { ...pageSeqRef.current };
+    const saved = runEdits.savedNow();
     try {
       // A linked Mac lists the side picked in the header. A failed or
       // skipped list keeps the rows already shown.
@@ -379,6 +386,10 @@ export function Sidebar() {
       };
       loadedItemsRef.current = next;
       setLists(next);
+      setEditsInLists((prev) => ({
+        mine: mine ? saved : prev.mine,
+        shared: shared ? saved : prev.shared,
+      }));
       setJobsSide(web);
       setFailed((prev) => ({
         mine: read.mine ? false : prev.mine,
@@ -470,9 +481,17 @@ export function Sidebar() {
     }
   }, [loadedAll, paged, lists, listPage, web, isCurrentSide]);
 
+  const edits = runEdits.useEdits();
   const { jobs, sharedKeys } = React.useMemo(
-    () => mergeRunLists(lists, paged),
-    [lists, paged],
+    () =>
+      mergeRunLists(
+        {
+          mine: runEdits.show(lists.mine, editsInLists.mine, runEditId),
+          shared: runEdits.show(lists.shared, editsInLists.shared, runEditId),
+        },
+        paged,
+      ),
+    [lists, editsInLists, edits, paged],
   );
   // The Dashboard badge counts the caller's own active runs; the live stream
   // also runs for an active shared run while the polls read the shared list.
@@ -1099,6 +1118,10 @@ export function JobRow({
   };
   const [renaming, setRenaming] = React.useState(false);
   const [renameValue, setRenameValue] = React.useState("");
+  // Enter triggers handleRename, then setRenaming(false) blurs the input,
+  // which fires onBlur → handleRename again. Guard against the double-fire
+  // until the field opens again.
+  const renameSubmittedRef = React.useRef(false);
   const renameRef = React.useRef<HTMLInputElement>(null);
   // Row actions call local routes, so hosted runs offer none.
   const hasMenu = job.source !== "hosted";
@@ -1123,7 +1146,9 @@ export function JobRow({
   );
 
   React.useEffect(() => {
-    if (renaming) renameRef.current?.focus();
+    if (!renaming) return;
+    renameSubmittedRef.current = false;
+    renameRef.current?.focus();
   }, [renaming]);
 
   const [shareOpen, setShareOpen] = React.useState(false);
@@ -1194,39 +1219,35 @@ export function JobRow({
     }
   };
 
-  // Enter triggers handleRename, then setRenaming(false) blurs the input,
-  // which fires onBlur → handleRename again. Guard against the double-fire.
-  const renameSubmittedRef = React.useRef(false);
   const handleRename = async () => {
     if (renameSubmittedRef.current) return;
     renameSubmittedRef.current = true;
     const newName = renameValue.trim();
-    if (!newName || newName === (job.name ?? "")) {
-      setRenaming(false);
-      renameSubmittedRef.current = false;
-      return;
-    }
+    setRenaming(false);
+    if (!newName || newName === (job.name ?? "")) return;
     try {
-      await renameOptimization(job.optimization_id, newName);
+      await runEdits.change([job.optimization_id], { name: newName }, async () => {
+        await renameOptimization(job.optimization_id, newName);
+      });
       toast.success(msg("sidebar.rename.success"));
-      window.dispatchEvent(
-        new CustomEvent("optimization-renamed", {
-          detail: { optimizationId: job.optimization_id, name: newName },
-        }),
-      );
       window.dispatchEvent(new Event("optimizations-changed"));
       onRefresh();
     } catch {
       toast.error(msg("sidebar.rename.failed"));
     }
-    setRenaming(false);
-    renameSubmittedRef.current = false;
   };
 
   const handlePin = async () => {
+    setMenuOpen(false);
+    const pinned = !job.pinned;
     try {
-      const res = await togglePinOptimization(job.optimization_id);
-      toast.success(res.pinned ? msg("sidebar.pin.on") : msg("sidebar.pin.off"));
+      await runEdits.change([job.optimization_id], { pinned }, async () => {
+        const res = await togglePinOptimization(job.optimization_id);
+        // The route only flips the pin. After a failed pin before this one, or a pin
+        // in another tab, one flip gives the wrong side, so flip again.
+        if (res.pinned !== pinned) await togglePinOptimization(job.optimization_id);
+      });
+      toast.success(pinned ? msg("sidebar.pin.on") : msg("sidebar.pin.off"));
       window.dispatchEvent(
         new CustomEvent("optimization-updated", {
           detail: { optimizationId: job.optimization_id },
@@ -1235,9 +1256,8 @@ export function JobRow({
       window.dispatchEvent(new Event("optimizations-changed"));
       onRefresh();
     } catch {
-      toast.error(msg("sidebar.generic_error"));
+      toast.error(msg(pinned ? "sidebar.pin.failed" : "sidebar.unpin.failed"));
     }
-    setMenuOpen(false);
   };
 
   if (renaming) {
@@ -1256,7 +1276,6 @@ export function JobRow({
             if (e.key === "Escape") {
               renameSubmittedRef.current = true;
               setRenaming(false);
-              renameSubmittedRef.current = false;
             }
           }}
           onBlur={handleRename}

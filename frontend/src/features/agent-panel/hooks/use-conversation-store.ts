@@ -7,10 +7,9 @@
 // to the panel: when a row is opened, the panel calls ``getConversation``
 // directly and seeds its useGeneralistAgent messages from the result.
 //
-// Mutations (rename / pin / delete) refresh the active list optimistically and
-// reconcile against the server response. A failed mutation reverts the
-// optimistic edit and surfaces no error toast — the drawer just shows the
-// original row again on the next list refetch.
+// Mutations (rename / pin / delete) show in the active list optimistically and
+// reconcile against the server response. A failed rename, pin, unread mark or
+// workspace change reverts only that edit and says so in one toast.
 //
 // Unread tracking: the server stores when the user last read each chat
 // (``last_seen_at``), so every tab and device agrees. A row is "unread" when
@@ -21,8 +20,11 @@
 // next list read brings the server's time.
 
 import * as React from "react";
+import { toast } from "react-toastify";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { useIsCurrentSide, useSourceSwap } from "@/shared/hooks/use-source-swap";
+import { NO_EDITS_IN_ROWS, chatEdits } from "@/shared/lib/list-edits";
+import { msg } from "@/shared/lib/messages";
 
 import type { ChatActivityIds } from "@/shared/ui/sidebar-row-status";
 import {
@@ -32,7 +34,6 @@ import {
   markConversationSeen,
   markConversationUnseen,
   patchConversation,
-  type ConversationPatch,
   type ConversationSummary,
   type ListConversationsParams,
 } from "../lib/conversation-api";
@@ -164,6 +165,7 @@ async function saveUnreadMark(id: string, mark: UnreadMark, seenHere?: string): 
   dropUnreadMark(id);
   if (seenHere) lastSeenSnapshot = { ...lastSeenSnapshot, [id]: seenHere };
   for (const listener of lastSeenListeners) listener();
+  toast.error(msg("sidebar.chats.unread_failed"));
 }
 
 function latest(a: string | null | undefined, b: string | undefined): number | null {
@@ -214,7 +216,14 @@ export interface UseConversationStoreArgs {
 
 export function useConversationStore(args: UseConversationStoreArgs): ConversationStoreState {
   const { enabled, poll = false } = args;
-  const [conversations, setConversations] = React.useState<ConversationSummary[]>([]);
+  const [rows, setConversations] = React.useState<ConversationSummary[]>([]);
+  // The renames and pins that the rows on hand already hold.
+  const [editsInRows, setEditsInRows] = React.useState(NO_EDITS_IN_ROWS);
+  const edits = chatEdits.useEdits();
+  const conversations = React.useMemo(
+    () => chatEdits.show(rows, editsInRows, (row) => row.id),
+    [rows, editsInRows, edits],
+  );
   const [loading, setLoading] = React.useState(false);
   const [loadFailed, setLoadFailed] = React.useState(false);
   const [activeId, setActiveId] = React.useState<string | null>(null);
@@ -254,6 +263,7 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
       lastParams.current = params;
       const seq = ++listSeq.current;
       const savedMarks = new Set([...markedUnreadSnapshot.values()].filter((mark) => mark.saved));
+      const savedEdits = chatEdits.savedNow();
       setLoading(true);
       // No row of the panel shows the preview text.
       const rows = await listConversations({ ...params, previews: false });
@@ -269,6 +279,7 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
           if (replacedCutTitles.current.get(row.id) !== row.title) replacedCutTitles.current.delete(row.id);
         }
         setMarksInRows(savedMarks);
+        setEditsInRows(savedEdits);
         setConversations((prev) =>
           rows.map((row) => {
             if (replacedCutTitles.current.get(row.id) !== row.title) return row;
@@ -317,50 +328,45 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
     async (id: string, title: string) => {
       const trimmed = title.trim();
       if (!trimmed) return;
-      const replacedCut = replacedCutTitles.current.get(id);
-      replacedCutTitles.current.delete(id);
-      const prevTitle = conversations.find((row) => row.id === id)?.title;
-      setConversations((rows) =>
-        rows.map((row) => (row.id === id ? { ...row, title: trimmed } : row)),
-      );
-      const patch: ConversationPatch = { title: trimmed };
-      const updated = await patchConversation(id, patch);
-      if (updated) {
-        applyPatch(updated);
+      const before = rows.find((row) => row.id === id)?.title;
+      try {
+        await chatEdits.change([id], { title: trimmed }, async () => {
+          const updated = await patchConversation(id, { title: trimmed });
+          if (!updated) throw new Error("rename failed");
+          replacedCutTitles.current.delete(id);
+          applyPatch(updated);
+        });
         announce();
-        return;
+      } catch {
+        toast.error(msg("sidebar.rename.failed"));
+        // The server may have saved a model title while the rename was in
+        // flight, so the earlier title can be stale: read the saved one. A
+        // title that came to the row since then is newer than this read.
+        const detail = await getConversation(id);
+        if (!detail?.title) return;
+        const { title: saved } = detail;
+        setConversations((rows) =>
+          rows.map((row) => (row.id === id && row.title === before ? { ...row, title: saved } : row)),
+        );
       }
-      // The server may have saved a model title while the rename was in
-      // flight, so the earlier title can be stale: read the saved one, and
-      // undo only this row's edit.
-      if (replacedCut !== undefined) replacedCutTitles.current.set(id, replacedCut);
-      const detail = await getConversation(id);
-      const restored = detail?.title || prevTitle;
-      if (restored === undefined) return;
-      setConversations((rows) =>
-        rows.map((row) => (row.id === id && row.title === trimmed ? { ...row, title: restored } : row)),
-      );
     },
-    [conversations, applyPatch, announce],
+    [rows, applyPatch, announce],
   );
 
   const togglePin = React.useCallback(
     async (id: string, pinned: boolean) => {
-      const before = conversations.find((row) => row.id === id);
-      setConversations((rows) =>
-        rows.map((row) => (row.id === id ? { ...row, pinned } : row)),
-      );
-      const updated = await patchConversation(id, { pinned });
-      if (updated) {
-        applyPatch(updated);
+      try {
+        await chatEdits.change([id], { pinned }, async () => {
+          const updated = await patchConversation(id, { pinned });
+          if (!updated) throw new Error("pin failed");
+          applyPatch(updated);
+        });
         announce();
-      } else if (before) {
-        setConversations((rows) =>
-          rows.map((row) => (row.id === id ? { ...row, pinned: before.pinned } : row)),
-        );
+      } catch {
+        toast.error(msg(pinned ? "sidebar.pin.failed" : "sidebar.unpin.failed"));
       }
     },
-    [conversations, applyPatch, announce],
+    [applyPatch, announce],
   );
 
   const setWorkspace = React.useCallback(
@@ -390,6 +396,7 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
           rows.map((row) => (row.id === id ? { ...row, workspace: before.workspace } : row)),
         );
       }
+      if (!updated) toast.error(msg("agent.workspace.save_failed"));
       return updated !== null;
     },
     [conversations, applyPatch, announce],

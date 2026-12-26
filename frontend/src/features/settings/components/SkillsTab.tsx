@@ -58,7 +58,7 @@ function SkillsSkeleton() {
  * agent can load. The user adds a skill from its folder or its SKILL.md.
  */
 export function SkillsTab() {
-  const { data, failed, loading, reload, stale } = useCachedResource(
+  const { data, failed, loading, reload, set, stale } = useCachedResource(
     ACCOUNT_SKILLS_KEY,
     listAccountSkills,
   );
@@ -66,6 +66,8 @@ export function SkillsTab() {
   useRememberedCount(ACCOUNT_SKILLS_KEY, skills && !failed ? skills.length : null);
   // One action at a time, so two uploads cannot race for one name.
   const [busy, setBusy] = React.useState(false);
+  // The switch the user just moved: it shows the new side until the server answers.
+  const [moved, setMoved] = React.useState<{ id: string; on: boolean } | null>(null);
   const [confirm, setConfirm] = React.useState<AccountSkill | null>(null);
   const folderInput = React.useRef<HTMLInputElement>(null);
   const fileInput = React.useRef<HTMLInputElement>(null);
@@ -79,9 +81,20 @@ export function SkillsTab() {
       if (!stale() && !isStorageQuotaError(err)) toast.error(userErrorMessage(err));
     } finally {
       setBusy(false);
+      setMoved(null);
       // Also after a refusal: another tab can have changed the skills.
       reload();
     }
+  };
+
+  const toggle = (skill: AccountSkill, on: boolean) => {
+    if (busy) return;
+    setMoved({ id: skill.id, on });
+    void run(async () => {
+      const saved = await setAccountSkillEnabled(skill.id, on);
+      // The kept list changes with the answer, so the switch does not jump back before the reload.
+      if (skills) set({ skills: skills.map((row) => (row.id === saved.id ? saved : row)) });
+    });
   };
 
   const pick = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -174,9 +187,11 @@ export function SkillsTab() {
               </div>
               <div className="flex shrink-0 items-center gap-1">
                 <Switch
-                  checked={skill.enabled}
-                  disabled={busy}
-                  onCheckedChange={(on) => void run(() => setAccountSkillEnabled(skill.id, on))}
+                  checked={moved?.id === skill.id ? moved.on : skill.enabled}
+                  // The moved switch keeps its color and the focus; `toggle` ignores a second click.
+                  disabled={busy && moved?.id !== skill.id}
+                  aria-busy={moved?.id === skill.id || undefined}
+                  onCheckedChange={(on) => toggle(skill, on)}
                   aria-label={formatMsg("settings.skills.toggle_aria", { name: skill.name })}
                 />
                 <Button

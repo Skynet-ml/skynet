@@ -13,11 +13,16 @@ const stubs: Record<string, string> = {
     "export const markConversationSeen = async (id) => { (globalThis.storeTestSeen ??= []).push(id); return true; };" +
     "export const markConversationUnseen = async (...a) => globalThis.storeTestUnseen ? globalThis.storeTestUnseen(...a) : true;",
   "@/shared/ui/resource-mode-switch": "export const useResourceMode = () => ({ web: globalThis.storeTestWeb });",
+  "@/shared/lib/messages": "export const msg = (key) => key;",
+  "react-toastify": "export const toast = { error: (text) => (globalThis.storeTestToasts ??= []).push(text) };",
 };
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === "@/shared/hooks/use-source-swap") {
       return { shortCircuit: true, url: new URL("../../../shared/hooks/use-source-swap.ts", import.meta.url).href };
+    }
+    if (specifier === "@/shared/lib/list-edits") {
+      return { shortCircuit: true, url: new URL("../../../shared/lib/list-edits.ts", import.meta.url).href };
     }
     if (stubs[specifier]) {
       return { shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(stubs[specifier])}` };
@@ -834,4 +839,104 @@ test("a hidden tab reads no chat, and shows the sandbox start of the turn when i
   await look("visible");
   assert.equal(count.reads, 1);
   assert.deepEqual(await run(600), { lists: 40, reads: 0 });
+});
+
+test("a failed pin, rename or unread mark goes back alone and says what failed", async () => {
+  const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  const row = (id: string, over: object = {}) => ({
+    id,
+    title: `Title ${id}`,
+    pinned: false,
+    archivedAt: null,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+    lastSeenAt: "2026-01-02T00:00:00Z",
+    preview: null,
+    ...over,
+  });
+  const patches: Array<(value: unknown) => void> = [];
+  const lists: Array<(rows: unknown[]) => void> = [];
+  let unseen: (ok: boolean) => void = () => {};
+  const toasts: string[] = [];
+  Object.assign(globalThis, {
+    storeTestWeb: true,
+    storeTestToasts: toasts,
+    storeTestList: () => new Promise((resolve) => lists.push(resolve)),
+    storeTestGet: async () => null,
+    storeTestPatch: () => new Promise((resolve) => patches.push(resolve)),
+    storeTestUnseen: () => new Promise((resolve) => (unseen = resolve)),
+  });
+  let current: ReturnType<typeof useConversationStore>;
+  function Probe() {
+    current = useConversationStore({ enabled: true });
+    return null;
+  }
+  const root = createRoot(document.getElementById("root")!);
+  const shown = (id: string) => {
+    const found = current!.conversations.find((r) => r.id === id)!;
+    return [found.title, found.pinned];
+  };
+  const act = (work: () => unknown) => React.act(async () => void work());
+  try {
+    await act(() => root.render(React.createElement(Probe)));
+    await act(() => lists[0]!([row("p"), row("q")]));
+
+    // The row changes before any answer, and each failure takes back only its own change.
+    await act(() => current!.togglePin("p", true));
+    await act(() => current!.rename("p", "Mine"));
+    assert.deepEqual(shown("p"), ["Mine", true]);
+    await act(() => patches[0]!(null));
+    assert.deepEqual(shown("p"), ["Mine", false]);
+    assert.deepEqual(toasts, ["sidebar.pin.failed"]);
+    await act(() => patches[1]!(null));
+    assert.deepEqual(shown("p"), ["Title p", false]);
+    assert.deepEqual(toasts, ["sidebar.pin.failed", "sidebar.rename.failed"]);
+
+    await act(() => current!.markUnread("p"));
+    assert.ok(current!.unreadIds.has("p"));
+    await act(() => unseen(false));
+    assert.ok(!current!.unreadIds.has("p"));
+    assert.equal(toasts.at(-1), "sidebar.chats.unread_failed");
+
+    // A list read from before the pin answers last: it must not take the pin back.
+    await act(() => current!.refresh());
+    await act(() => current!.togglePin("q", true));
+    await act(() => patches[2]!(row("q", { pinned: true })));
+    await act(() => lists[1]!([row("p"), row("q")]));
+    assert.deepEqual(shown("q"), ["Title q", true]);
+    // A read from after the save is the truth again, also when another tab took the pin off.
+    await act(() => current!.refresh());
+    await act(() => lists[2]!([row("p"), row("q")]));
+    assert.deepEqual(shown("q"), ["Title q", false]);
+
+    await act(() => current!.setWorkspace("p", null));
+    await act(() => patches[3]!(null));
+    assert.equal(toasts.at(-1), "agent.workspace.save_failed");
+
+    // The read after a failed rename answers after a newer rename and its list read.
+    let detail: (value: unknown) => void = () => {};
+    Object.assign(globalThis, { storeTestGet: () => new Promise((resolve) => (detail = resolve)) });
+    await act(() => current!.rename("p", "One"));
+    await act(() => current!.rename("p", "Two"));
+    await act(() => patches[4]!(null));
+    await act(() => patches[5]!(row("p", { title: "Two" })));
+    await act(() => current!.refresh());
+    await act(() => lists[3]!([row("p", { title: "Two" }), row("q")]));
+    await act(() => detail({ title: "Title p" }));
+    assert.deepEqual(shown("p"), ["Two", false]);
+    // With no newer title, the read shows the title the server saved during the rename.
+    await act(() => current!.rename("q", "One"));
+    await act(() => patches[6]!(null));
+    await act(() => detail({ title: "Model title" }));
+    assert.deepEqual(shown("q"), ["Model title", false]);
+  } finally {
+    for (const key of ["storeTestPatch", "storeTestUnseen", "storeTestToasts"])
+      delete (globalThis as Record<string, unknown>)[key];
+    await React.act(async () => root.unmount());
+  }
 });

@@ -92,8 +92,8 @@ const inboxSide = (account: string) => `${webPicked() ? "web" : "local"}:${accou
  * The counts are polled while the user is signed in. The list is read first,
  * when the polled counts change, and on each poll while the panel is open, so
  * the panel opens on a list that is already there. Opening reads it again. A
- * read is applied on screen at once and sent in the background; a removal
- * too, rolled back with a toast if the server refuses it.
+ * read is applied on screen at once and sent in the background, and rolled
+ * back if the server refuses it; a removal too, with a toast.
  */
 export function useInbox({
   account,
@@ -158,6 +158,56 @@ export function useInbox({
     [],
   );
 
+  // Items read on screen but maybe not on the server yet, with their read time:
+  // a list read racing the POST must not bring the dots back.
+  const reading = React.useRef(new Map<string, string>());
+  const withReading = React.useCallback(
+    (list: NotificationItem[]) =>
+      reading.current.size
+        ? list.map((item) => {
+            const at = item.read_at ? undefined : reading.current.get(item.id);
+            return at ? { ...item, read_at: at } : item;
+          })
+        : list,
+    [],
+  );
+  /** Show `list` as read, send it, and put the dots of `list` back when the server refuses. */
+  const sendRead = React.useCallback(
+    (list: NotificationItem[], send: () => Promise<unknown>, onRefused?: () => void) => {
+      const now = new Date().toISOString();
+      const ids = new Set(list.map((item) => item.id));
+      for (const id of ids) reading.current.set(id, now);
+      setItems((prev) =>
+        prev.map((it) => (ids.has(it.id) && !it.read_at ? { ...it, read_at: now } : it)),
+      );
+      return send()
+        .then(
+          () => {
+            // The first list of another tab is not on screen yet: keep its answer.
+            if (!headLoaded.current) return;
+            // A list read that started before the save still has the dots: drop
+            // it, and let the next poll read the list.
+            listShown.current = listReads.current + 1;
+            headDue.current = true;
+          },
+          () => {
+            if (tabRef.current === identity) {
+              setItems((prev) =>
+                prev.map((it) =>
+                  ids.has(it.id) && it.read_at === now ? { ...it, read_at: null } : it,
+                ),
+              );
+            }
+            onRefused?.();
+          },
+        )
+        .finally(() => {
+          for (const id of ids) if (reading.current.get(id) === now) reading.current.delete(id);
+        });
+    },
+    [identity],
+  );
+
   const refreshHead = React.useCallback(() => {
     const requested = identity;
     const read = (listReads.current += 1);
@@ -165,7 +215,7 @@ export function useInbox({
       .then((page) => {
         if (tabRef.current !== requested || read < listShown.current) return;
         listShown.current = read;
-        const head = withoutRemoving(page.items);
+        const head = withReading(withoutRemoving(page.items));
         setItems((prev) => (headLoaded.current ? mergeHead(prev, head) : head));
         // Once the user scrolled past the first page, keep the deeper cursor.
         if (!headLoaded.current) setCursor(page.next_cursor);
@@ -180,7 +230,7 @@ export function useInbox({
         // A failed background poll keeps what is on screen.
         if (!headLoaded.current) setStatus("error");
       });
-  }, [tab, identity, withoutRemoving]);
+  }, [tab, identity, withoutRemoving, withReading]);
 
   const refreshCounts = React.useCallback(() => {
     const requested = identity;
@@ -199,6 +249,7 @@ export function useInbox({
     headDue.current = true;
     listCounts.current = null;
     removing.current.clear();
+    reading.current.clear();
     setCounts(NO_UNREAD);
     setLoadingMore(false);
     setItems([]);
@@ -243,12 +294,12 @@ export function useInbox({
     listNotifications(tab, cursor)
       .then((page) => {
         if (tabRef.current !== requested) return;
-        setItems((prev) => appendPage(prev, withoutRemoving(page.items)));
+        setItems((prev) => appendPage(prev, withReading(withoutRemoving(page.items))));
         setCursor(page.next_cursor);
       })
       .catch(() => undefined)
       .finally(() => { if (tabRef.current === requested) setLoadingMore(false); });
-  }, [cursor, loadingMore, tab, identity, withoutRemoving]);
+  }, [cursor, loadingMore, tab, identity, withoutRemoving, withReading]);
 
   const retry = React.useCallback(() => {
     setStatus("loading");
@@ -257,27 +308,26 @@ export function useInbox({
 
   const markRead = React.useCallback((item: NotificationItem) => {
     if (item.read_at) return;
-    const now = new Date().toISOString();
-    setItems((prev) => prev.map((it) => (it.id === item.id ? { ...it, read_at: now } : it)));
     setCounts((prev) => ({
       focused: item.focused ? Math.max(0, prev.focused - 1) : prev.focused,
       everything: Math.max(0, prev.everything - 1),
     }));
-    markNotificationRead(item.id).catch(() => undefined);
-  }, []);
+    // No message: the user only opened the item.
+    void sendRead([item], () => markNotificationRead(item.id), () => void refreshCounts());
+  }, [sendRead, refreshCounts]);
 
   const markAllRead = React.useCallback(() => {
-    const now = new Date().toISOString();
-    setItems((prev) => prev.map((it) => (it.read_at ? it : { ...it, read_at: now })));
     setCounts((prev) =>
       tab === "everything"
         ? NO_UNREAD
         : { focused: 0, everything: Math.max(0, prev.everything - prev.focused) },
     );
-    markAllNotificationsRead(tab)
-      .catch(() => undefined)
-      .finally(refreshCounts);
-  }, [tab, identity, refreshCounts]);
+    void sendRead(
+      items.filter((item) => !item.read_at),
+      () => markAllNotificationsRead(tab),
+      () => toast.error(msg("notifications.read_all_error")),
+    ).finally(refreshCounts);
+  }, [items, tab, sendRead, refreshCounts]);
 
   const remove = React.useCallback(
     (item: NotificationItem) => {

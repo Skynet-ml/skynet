@@ -209,19 +209,27 @@ function editableRule(schedule: ChatSchedule): ScheduleRule | null {
   return schedule.rule && { ...schedule.rule, timezone: schedule.timezone };
 }
 
-/** One write at a time: the controls wait for its answer, and a toast tells how it went. */
+/**
+ * One write at a time: the controls wait for its answer, and a toast tells how it went.
+ * The switch alone shows its new side, `moved`, before the answer.
+ */
 export function useScheduleWrite() {
   const [busy, setBusy] = React.useState(false);
-  const run = (work: () => Promise<void>, success?: MessageKey) => {
+  const [moved, setMoved] = React.useState<boolean | null>(null);
+  const run = (work: () => Promise<void>, success?: MessageKey, on: boolean | null = null) => {
     setBusy(true);
+    setMoved(on);
     work()
       .then(() => {
         if (success) toast.success(msg(success));
       })
       .catch(failed)
-      .finally(() => setBusy(false));
+      .finally(() => {
+        setBusy(false);
+        setMoved(null);
+      });
   };
-  return { busy, run };
+  return { busy, moved, run };
 }
 
 type ScheduleWrite = ReturnType<typeof useScheduleWrite>;
@@ -231,6 +239,7 @@ export function ScheduleControl({
   schedule,
   source,
   busy,
+  moved,
   run,
 }: { schedule: ChatSchedule; source: ApiSource } & ScheduleWrite) {
   if (schedule.running) {
@@ -251,14 +260,18 @@ export function ScheduleControl({
   if (!toggle) return null;
   return (
     <Switch
-      checked={toggle === "on"}
-      disabled={busy}
-      onCheckedChange={(on) =>
+      checked={moved ?? toggle === "on"}
+      // The moved switch keeps its color and the focus; it ignores a second click.
+      disabled={busy && moved === null}
+      aria-busy={moved !== null || undefined}
+      onCheckedChange={(on) => {
+        if (busy) return;
         run(
           () => actOnSchedule(source, schedule.id, on ? "resume" : "pause"),
           on ? "continuous_tab.toast.resumed" : "continuous_tab.toast.paused",
-        )
-      }
+          on,
+        );
+      }}
       aria-label={msg("continuous_tab.toggle")}
     />
   );

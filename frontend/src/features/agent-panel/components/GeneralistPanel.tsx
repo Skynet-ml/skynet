@@ -1949,7 +1949,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       void setChatWorkspace(id, workspace).then((ok) => {
         if (ok) setWorkspaceOverride({ id, workspace });
         if (ok) sendWithPicks(formatMsg("agent.folder_request.picked", { path }));
-        else toast.error(msg("submit.v2.repo.folder.pick_failed"));
       });
     };
     window.addEventListener(FOLDER_PICKED_EVENT, onPicked);
