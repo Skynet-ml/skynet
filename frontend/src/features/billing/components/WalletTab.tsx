@@ -15,6 +15,7 @@ import {
   UserCircle,
   Wallet,
 } from "@/shared/ui/icons";
+import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 // The bare package, not shared/ui/skeleton: the root layout already loads the bone
 // styles and theme, and the stylesheet import would break the node tests that load this file.
 import Skeleton from "react-loading-skeleton";
@@ -72,7 +73,6 @@ import {
 
 // Slide transition for the top-up pack selector's shared-layout pill — matches the
 // runs-source segmented control in explore/SearchBar so the two read identically.
-const PILL_TRANSITION = { type: "tween", duration: 0.18, ease: [0.22, 1, 0.36, 1] } as const;
 
 const TRANSACTION_STATUS_LABEL: Record<BillingTransaction["status"], MessageKey> = {
   paid: "billing.transactions.status.paid",
@@ -210,7 +210,7 @@ function AddFundsControls() {
                 <motion.span
                   layoutId="credit-pack-pill"
                   className="absolute inset-0 rounded-md bg-background"
-                  transition={PILL_TRANSITION}
+                  transition={HIGHLIGHT_TRANSITION}
                   aria-hidden="true"
                 />
               )}
@@ -227,7 +227,7 @@ function AddFundsControls() {
             <motion.span
               layoutId="credit-pack-pill"
               className="absolute inset-0 rounded-md bg-background"
-              transition={PILL_TRANSITION}
+              transition={HIGHLIGHT_TRANSITION}
               aria-hidden="true"
             />
           )}

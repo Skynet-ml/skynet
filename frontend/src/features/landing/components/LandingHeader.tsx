@@ -99,7 +99,7 @@ export function LandingHeader() {
             <span
               aria-hidden="true"
               className={cn(
-                "absolute start-0 top-0 size-8 rounded-md bg-muted transition-transform duration-[450ms] max-[860px]:size-7",
+                "absolute start-0 top-0 size-8 rounded-[calc(var(--radius-lg)-1px-0.25rem)] bg-muted transition-transform duration-[450ms] max-[860px]:size-7",
                 EASE,
                 dark && "translate-x-full rtl:-translate-x-full",
               )}
@@ -115,7 +115,7 @@ export function LandingHeader() {
                   aria-checked={resolved === mode}
                   aria-label={msg(mode === "light" ? "landing.theme_light" : "landing.theme_dark")}
                   onClick={() => setTheme(mode)}
-                  className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 relative grid size-8 cursor-pointer place-items-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-muted/60 hover:text-foreground aria-checked:hover:bg-transparent aria-checked:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 motion-reduce:transition-none max-[860px]:size-7"
+                  className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 relative grid size-8 cursor-pointer place-items-center rounded-[calc(var(--radius-lg)-1px-0.25rem)] text-muted-foreground transition-colors duration-150 ease-out hover:bg-muted/60 hover:text-foreground aria-checked:hover:bg-transparent aria-checked:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 motion-reduce:transition-none max-[860px]:size-7"
                 >
                   {mode === "light" ? <Sun className="size-4" /> : <Moon className="size-4" />}
                 </button>

@@ -19,11 +19,10 @@ import {
   TabsList,
   TabsTrigger,
 } from "@/shared/ui/primitives/tabs";
-import { FadeIn } from "@/shared/ui/motion";
+import { FadeIn, HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { sessionIdentity } from "@/shared/lib/session-identity";
-import { TERMS } from "@/shared/lib/terms";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { useColumnFilters, useColumnResize } from "@/shared/ui/excel-filter";
 import { ACTIVE_STATUSES, getStatusLabel } from "@/shared/constants/job-status";
@@ -441,7 +440,7 @@ export function DashboardView() {
 
   const tabPillTransition = prefersReducedMotion
     ? { duration: 0 }
-    : { type: "tween" as const, duration: 0.2, ease: [0.2, 0.8, 0.2, 1] as const };
+    : HIGHLIGHT_TRANSITION;
 
   return (
     <>
@@ -468,7 +467,7 @@ export function DashboardView() {
                     )}
                     <span className="relative z-10 inline-flex items-center gap-1.5">
                       <Table className="size-3.5" />
-                      {TERMS.optimizationPlural}
+                      {msg("sidebar.mode.optimizations")}
                     </span>
                   </TabsTrigger>
                   <TabsTrigger value="analytics" className={UNDERLINE_TABS_TRIGGER_CLASS}>

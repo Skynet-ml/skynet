@@ -33,6 +33,7 @@ import { cn } from "@/shared/lib/utils";
 import { openInDefaultApp, type FileTarget } from "@/shared/ui/agent/file-actions";
 import type { FileLinks } from "@/shared/ui/agent/markdown-media";
 import { lineCommentId } from "@/shared/ui/agent/line-comments";
+import { SlidingRow } from "@/shared/ui/sliding-row";
 
 import type { RepoSource } from "../lib/repo-files";
 import { repoBaseText } from "../lib/repo-run";
@@ -914,7 +915,7 @@ export function AgenticIde({
   const tabClass = (active: boolean) =>
     cn(
       "flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors",
-      active ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground",
+      active ? "text-foreground" : "text-muted-foreground hover:text-foreground",
     );
   const showPane = tabs ? tab === "pane" : paneOpen;
   // The step docks the chat here only while the IDE is on screen. Off screen the
@@ -984,7 +985,9 @@ export function AgenticIde({
       className="flex h-full min-h-0 flex-col"
     >
       {tabs && (
-        <div
+        <SlidingRow
+          activeKey={tab}
+          pillClassName="rounded-md bg-muted"
           className="flex h-10 shrink-0 items-center gap-1 border-b border-border/60 px-2"
           role="tablist"
         >
@@ -993,6 +996,7 @@ export function AgenticIde({
             type="button"
             role="tab"
             aria-selected={tab === "chat"}
+            data-active={tab === "chat"}
             className={tabClass(tab === "chat")}
             onClick={() => setTab("chat")}
           >
@@ -1002,12 +1006,13 @@ export function AgenticIde({
             type="button"
             role="tab"
             aria-selected={tab === "pane"}
+            data-active={tab === "pane"}
             className={tabClass(tab === "pane")}
             onClick={() => setTab("pane")}
           >
             {msg("submit.agentic_ide.pane_tab")}
           </button>
-        </div>
+        </SlidingRow>
       )}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {/* Full view keeps the same chat mounted, floating at the bottom center. It does not

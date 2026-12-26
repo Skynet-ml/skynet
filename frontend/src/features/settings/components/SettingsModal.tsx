@@ -99,6 +99,7 @@ import { SOURCE_CODE_URL } from "@/features/legal/legal-config";
 import { LegalDialog, type LegalDialogKind } from "@/features/legal/LegalDialog";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { LanguageSwitcher } from "@/shared/ui/language-switcher";
+import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 import {
   deleteStorageQuotaOverride,
   generateApiToken,
@@ -1387,11 +1388,7 @@ export function SettingsModal() {
                             <motion.div
                               layoutId="settings-rail-active"
                               className="absolute inset-0 rounded-lg bg-primary-fill"
-                              transition={
-                                prefersReduced
-                                  ? { duration: 0 }
-                                  : { type: "spring", stiffness: 350, damping: 28 }
-                              }
+                              transition={prefersReduced ? { duration: 0 } : HIGHLIGHT_TRANSITION}
                             />
                           )}
                           <span className="relative z-10 flex min-w-0 flex-1 items-center gap-2.5">

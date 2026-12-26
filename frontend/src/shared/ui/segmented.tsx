@@ -1,9 +1,11 @@
 "use client";
 
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { cn } from "@/shared/lib/utils";
+import { useIndicator } from "@/shared/hooks/use-indicator";
+import { HIGHLIGHT_EASE_CLASS } from "@/shared/ui/motion";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { radioNavigationIndex } from "@/shared/lib/radio-navigation";
 
@@ -38,6 +40,7 @@ export function Segmented<T extends string>({
   label,
   size = "default",
   iconOnly = false,
+  fitLabels = false,
   className,
   segmentClassName,
   controls,
@@ -51,6 +54,11 @@ export function Segmented<T extends string>({
   size?: "default" | "sm";
   /** Show only the icons; each option's label names it for screen readers. */
   iconOnly?: boolean;
+  /**
+   * Below ``sm``, give each column the width of its label, so one long label
+   * takes the free space of the short ones. Wider screens keep equal columns.
+   */
+  fitLabels?: boolean;
   /** Layout for the track (width, alignment). */
   className?: string;
   /** Layout for every segment (e.g. a fixed width). */
@@ -68,6 +76,9 @@ export function Segmented<T extends string>({
   const inset = sm ? 2 : 4;
   const count = options.length;
   const segment = `((100% - ${2 * inset + inset * (count - 1)}px) / ${count})`;
+  // Columns that fit their labels are not equal, so there the pill is measured.
+  const { ref, box, moved } = useIndicator<HTMLDivElement>(value);
+  const radius = sm ? "rounded-md" : "rounded-sm";
 
   const moveTo = (from: number, key: string, target: HTMLElement) => {
     const rtl = getActiveDir() === "rtl";
@@ -87,24 +98,37 @@ export function Segmented<T extends string>({
 
   return (
     <div
+      ref={fitLabels ? ref : undefined}
       className={cn(
         "relative grid rounded-lg bg-muted",
+        fitLabels
+          ? "grid-cols-[repeat(var(--segments),auto)] sm:grid-cols-[repeat(var(--segments),minmax(0,1fr))]"
+          : "grid-cols-[repeat(var(--segments),minmax(0,1fr))]",
         sm ? "inline-grid w-auto gap-0.5 p-0.5" : "w-full gap-1 p-1",
         className,
       )}
-      style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
+      style={{ "--segments": count } as CSSProperties}
       role="radiogroup"
       aria-label={label}
     >
-      {selectedIndex >= 0 && (
+      {selectedIndex >= 0 && (!fitLabels || box) && (
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute rounded-md bg-primary-fill transition-[inset-inline-start] duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+          className={cn(
+            "pointer-events-none absolute bg-primary-fill",
+            radius,
+            (!fitLabels || moved) &&
+              cn("transition-[inset-inline-start,left,width]", HIGHLIGHT_EASE_CLASS),
+          )}
           style={{
             top: inset,
             bottom: inset,
-            width: `calc(${segment})`,
-            insetInlineStart: `calc(${inset}px + ${selectedIndex} * (${segment} + ${inset}px))`,
+            ...(fitLabels && box
+              ? { left: box.x, width: box.width }
+              : {
+                  width: `calc(${segment})`,
+                  insetInlineStart: `calc(${inset}px + ${selectedIndex} * (${segment} + ${inset}px))`,
+                }),
           }}
         />
       )}
@@ -116,6 +140,7 @@ export function Segmented<T extends string>({
             type="button"
             role="radio"
             aria-checked={selected}
+            data-active={selected}
             aria-label={o.ariaLabel ?? (iconOnly ? o.label : undefined)}
             aria-controls={controls}
             title={o.title ?? (iconOnly && !o.tip ? o.label : undefined)}
@@ -126,7 +151,8 @@ export function Segmented<T extends string>({
             }}
             onClick={() => onChange(o.value)}
             className={cn(
-              "relative min-w-0 cursor-pointer rounded-md text-center font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 disabled:cursor-not-allowed disabled:opacity-40",
+              "relative min-w-0 cursor-pointer text-center font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 disabled:cursor-not-allowed disabled:opacity-40",
+              radius,
               sm ? "min-h-[44px] px-2.5 py-1 text-xs" : "min-h-[44px] px-2 py-2 text-sm sm:px-3",
               "lg:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]",
               selected

@@ -2,7 +2,15 @@
 
 import { notifyCopied } from "@/shared/lib/notify";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { motion } from "motion/react";
 import Link from "next/link";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -33,7 +41,7 @@ import { toast } from "react-toastify";
 import { Button } from "@/shared/ui/primitives/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/shared/ui/primitives/tabs";
 import { PingDot } from "@/shared/ui/ping-dot";
-import { FadeIn } from "@/shared/ui/motion";
+import { FadeIn, HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { CopyButton, useCopyToClipboard } from "@/shared/ui/copy-button";
 import {
@@ -73,8 +81,10 @@ import {
   measureOverview,
   rememberRunShape,
   runShapeHint,
+  useRunShapeHint,
   type RunShape,
 } from "../lib/run-kind-hint";
+import { tabRevealDelta } from "../lib/tab-reveal";
 import { runCostCents } from "../lib/run-billing";
 import { requestedDetailTab, shownDetailTab } from "../lib/detail-tabs";
 import { LogsTab } from "./LogsTab";
@@ -105,10 +115,44 @@ function DetailTabUnderline() {
   return (
     <motion.span
       layoutId="detail-tab-underline"
-      transition={{ type: "tween", duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+      transition={HIGHLIGHT_TRANSITION}
       className="pointer-events-none absolute inset-x-0 -bottom-0.5 h-0.5 bg-primary"
       aria-hidden="true"
     />
+  );
+}
+
+/**
+ * The tab row, which scrolls sideways when its tabs do not fit. It keeps the
+ * active tab in view when the page opens, when the tab changes and when the
+ * set of tabs changes. Only the row moves, never the page.
+ */
+function DetailTabsList({
+  activeTab,
+  tabIds,
+  children,
+}: {
+  activeTab: string;
+  tabIds: readonly string[];
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const tabKey = tabIds.join();
+  useLayoutEffect(() => {
+    const row = ref.current;
+    const active = row?.querySelector('[role="tab"][data-state="active"]');
+    if (row && active) {
+      row.scrollLeft += tabRevealDelta(row.getBoundingClientRect(), active.getBoundingClientRect());
+    }
+  }, [activeTab, tabKey]);
+  return (
+    <TabsList
+      ref={ref}
+      variant="line"
+      className="w-full justify-start gap-0 overflow-x-auto border-b border-border pb-0 no-scrollbar"
+    >
+      {children}
+    </TabsList>
   );
 }
 
@@ -154,6 +198,28 @@ export function levelShowsDetailTab(
   currentTab: string,
 ): boolean {
   return isShare || levelAllows || tab === linkedTab || tab === currentTab;
+}
+
+/**
+ * Tells whether a black-box run shows the Code tab.
+ *
+ * The payload that holds the metric code arrives after the page. A tab that
+ * comes late moves the tabs after it, so the row keeps its place until then.
+ *
+ * Args:
+ *   hasMetricCode: The loaded payload holds metric code.
+ *   payloadPending: The payload did not load and did not fail yet.
+ *   lastTabs: The tabs of the last visit to this run, if there was one.
+ *
+ * Returns:
+ *   True when the tab row shows the tab.
+ */
+export function showsMetricCodeTab(
+  hasMetricCode: boolean,
+  payloadPending: boolean,
+  lastTabs: readonly string[] | undefined,
+): boolean {
+  return hasMetricCode || (payloadPending && (lastTabs?.includes("code") ?? true));
 }
 
 /**
@@ -539,6 +605,8 @@ export function OptimizationDetailView({
     void unhideSharedItem("optimizations", id, source).catch(() => {});
   }, [memberRole, id, source]);
   const [payload, setPayload] = useState<OptimizationPayloadResponse | null>(null);
+  const [payloadSettled, setPayloadSettled] = useState(false);
+  const shapeHint = useRunShapeHint(id);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -666,9 +734,19 @@ export function OptimizationDetailView({
   useEffect(() => {
     if (skipNetwork) return;
     if (!authReady) return;
+    let current = true;
+    setPayloadSettled(false);
     getOptimizationPayload(id, source)
-      .then(setPayload)
-      .catch(() => {});
+      .then((data) => {
+        if (current) setPayload(data);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (current) setPayloadSettled(true);
+      });
+    return () => {
+      current = false;
+    };
   }, [id, source, skipNetwork, authReady]);
 
   useEffect(() => {
@@ -944,7 +1022,10 @@ export function OptimizationDetailView({
   const showLogsTab = levelShowsTab("logs");
   const showBestVersionTab = jobIsBlackbox && !!job.blackbox_result;
   // A remote-scorer black-box run has no code to show at all.
-  const showCodeTab = (!jobIsBlackbox || !!metricCode) && levelShowsTab("code");
+  const showCodeTab =
+    (!jobIsBlackbox ||
+      showsMetricCodeTab(!!metricCode, !skipNetwork && !payloadSettled, shapeHint?.tabIds)) &&
+    levelShowsTab("code");
   const showConfigTab = levelShowsTab("config");
   // Usage reads the run's billing records, which only an authenticated viewer can fetch.
   // The billing reads behind it have no hosted route.
@@ -954,6 +1035,15 @@ export function OptimizationDetailView({
   // run; the backend still decides whether this run can carry a plan.
   const showContinuousTab =
     !skipNetwork && jobIsBlackbox && (job.status === "success" || endedRunHasPlan);
+  const tabIds = [
+    "overview",
+    ...(showBestVersionTab ? ["best"] : []),
+    ...(showCodeTab ? ["code"] : []),
+    ...(showLogsTab ? ["logs"] : []),
+    ...(showUsageTab ? ["usage"] : []),
+    ...(showContinuousTab ? ["continuous"] : []),
+    ...(showConfigTab ? ["config"] : []),
+  ];
 
   return (
     <div className="space-y-6 pb-12">
@@ -1233,21 +1323,10 @@ export function OptimizationDetailView({
                   Number(showBestVersionTab) +
                   Number(showLogsTab) +
                   Number(showUsageTab),
-                tabIds: [
-                  "overview",
-                  ...(showBestVersionTab ? ["best"] : []),
-                  ...(showCodeTab ? ["code"] : []),
-                  ...(showLogsTab ? ["logs"] : []),
-                  ...(showUsageTab ? ["usage"] : []),
-                  ...(showContinuousTab ? ["continuous"] : []),
-                  ...(showConfigTab ? ["config"] : []),
-                ],
+                tabIds,
               }}
             />
-            <TabsList
-              variant="line"
-              className="w-full justify-start gap-0 overflow-x-auto border-b border-border pb-0 no-scrollbar"
-            >
+            <DetailTabsList activeTab={activeDetailTab} tabIds={tabIds}>
               <TabsTrigger value="overview" className={tabCls}>
                 {activeDetailTab === "overview" && <DetailTabUnderline />}
                 <TrendUp className="size-3.5" />
@@ -1298,7 +1377,7 @@ export function OptimizationDetailView({
                   {msg("auto.app.optimizations.id.page.19")}
                 </TabsTrigger>
               )}
-            </TabsList>
+            </DetailTabsList>
 
             <TabsContent ref={overviewRef} value="overview" className="space-y-6 mt-4">
               <OverviewTab

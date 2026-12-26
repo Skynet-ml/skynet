@@ -4,6 +4,17 @@ import { motion, useReducedMotion, type HTMLMotionProps } from "motion/react";
 import * as React from "react";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 
+// One motion for the highlight of every tab row and segment control: a slide
+// that stops at its item. The class is the same timing for CSS transitions
+// (--duration-dialog-in, --ease-snappy).
+export const HIGHLIGHT_TRANSITION = {
+  type: "tween",
+  duration: 0.2,
+  ease: [0.2, 0.8, 0.2, 1],
+} as const;
+export const HIGHLIGHT_EASE_CLASS =
+  "duration-[var(--duration-dialog-in)] ease-[var(--ease-snappy)] motion-reduce:transition-none";
+
 export const FadeIn = React.memo(function FadeIn({
   children,
   delay = 0,

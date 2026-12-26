@@ -105,24 +105,34 @@ type Actions = {
   canManageShare: boolean;
   headerActionCounts: { wide: number | null; phone: number | null };
 };
-const { CancelRunButton, detailTabHref, levelShowsDetailTab, runHeaderActions } =
-  await jiti.import<{
-    detailTabHref: (pathname: string, search: string, tab: string) => string;
-    levelShowsDetailTab: (
-      tab: string,
-      isShare: boolean,
-      levelAllows: boolean,
-      linkedTab: string,
-      currentTab: string,
-    ) => boolean;
-    CancelRunButton: React.ComponentType<{ id: string; source: "local"; onCancelled: () => void }>;
-    runHeaderActions: (args: {
-      job: Job;
-      source: "local" | "hosted";
-      isShare: boolean;
-      shareCanInteract: boolean;
-    }) => Actions;
-  }>("./OptimizationDetailView");
+const {
+  CancelRunButton,
+  detailTabHref,
+  levelShowsDetailTab,
+  runHeaderActions,
+  showsMetricCodeTab,
+} = await jiti.import<{
+  showsMetricCodeTab: (
+    hasMetricCode: boolean,
+    payloadPending: boolean,
+    lastTabs: readonly string[] | undefined,
+  ) => boolean;
+  detailTabHref: (pathname: string, search: string, tab: string) => string;
+  levelShowsDetailTab: (
+    tab: string,
+    isShare: boolean,
+    levelAllows: boolean,
+    linkedTab: string,
+    currentTab: string,
+  ) => boolean;
+  CancelRunButton: React.ComponentType<{ id: string; source: "local"; onCancelled: () => void }>;
+  runHeaderActions: (args: {
+    job: Job;
+    source: "local" | "hosted";
+    isShare: boolean;
+    shareCanInteract: boolean;
+  }) => Actions;
+}>("./OptimizationDetailView");
 
 void describe("run page header actions (SKY-827)", () => {
   // wide counts on the owner's local run: share + clone + restart + pause + cancel + delete.
@@ -323,6 +333,14 @@ void describe("the detail tab lives in the URL (SKY-1031)", () => {
       true,
       "the URL tab after Back",
     );
+  });
+
+  void it("the Code tab holds its place until the payload loads or fails", () => {
+    assert.equal(showsMetricCodeTab(false, true, undefined), true, "first visit, payload pending");
+    assert.equal(showsMetricCodeTab(false, true, ["overview", "code"]), true, "it was there last");
+    assert.equal(showsMetricCodeTab(false, true, ["overview"]), false, "the run had no code");
+    assert.equal(showsMetricCodeTab(false, false, ["overview", "code"]), false, "failed or empty");
+    assert.equal(showsMetricCodeTab(true, false, ["overview"]), true, "loaded with code");
   });
 
   void it("captures the first linked tab once, so a later click keeps it", () => {

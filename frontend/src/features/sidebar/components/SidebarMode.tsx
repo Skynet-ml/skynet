@@ -125,6 +125,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
 import { mergeChatActivity } from "@/shared/ui/sidebar-row-status";
+import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 
 const CHATS_LAYOUT_KEY = "sidebar:chats";
 const NO_IDS: ReadonlySet<string> = new Set();
@@ -285,7 +286,7 @@ export function SidebarModeToggle({
             data-setup={key === "chats" ? "agent" : undefined}
             onClick={() => onChange(key)}
             className={cn(
-              "group relative flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-lg px-2 transition-colors duration-200 lg:min-h-8",
+              "group relative flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-[calc(var(--radius-xl)-1px-0.25rem)] px-2 transition-colors duration-200 lg:min-h-8",
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
               selected ? "text-primary-foreground" : "text-foreground/60 hover:text-foreground",
             )}
@@ -294,8 +295,8 @@ export function SidebarModeToggle({
               <motion.span
                 layoutId={thumbId}
                 aria-hidden="true"
-                className="absolute inset-0 rounded-lg bg-primary-fill shadow-[0_4px_14px_-6px] shadow-primary-fill/70"
-                transition={{ type: "spring", stiffness: 520, damping: 38, mass: 0.8 }}
+                className="absolute inset-0 rounded-[inherit] bg-primary-fill shadow-[0_4px_14px_-6px] shadow-primary-fill/70"
+                transition={HIGHLIGHT_TRANSITION}
               />
             )}
             <span

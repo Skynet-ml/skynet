@@ -18,6 +18,7 @@ import {
 } from "@/shared/lib/model-catalog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
+import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 import {
   formatNumber as number,
   ModelDetailsTip,
@@ -465,11 +466,7 @@ export function ModelPicker({
                 <motion.span
                   layoutId="model-picker-ranking-active"
                   className="absolute inset-0 rounded-md bg-primary-fill"
-                  transition={
-                    prefersReduced
-                      ? { duration: 0 }
-                      : { type: "spring", stiffness: 350, damping: 28 }
-                  }
+                  transition={prefersReduced ? { duration: 0 } : HIGHLIGHT_TRANSITION}
                 />
               )}
               <span className="relative">{msg(RANKING_LABEL_KEYS[r])}</span>
