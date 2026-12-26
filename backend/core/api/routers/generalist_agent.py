@@ -111,7 +111,7 @@ from ...service_gateway.agents.background_calls import (
     save_command_ends,
 )
 from ...service_gateway.agents.chat_environment import had_variables
-from ...service_gateway.agents.chat_pull_requests import FollowedPull
+from ...service_gateway.agents.chat_pull_requests import FollowedPull, others_could_write
 from ...service_gateway.agents.chat_start_steps import START_STEPS_EVENT
 from ...service_gateway.agents.chat_stop import (
     TurnCause,
@@ -4818,6 +4818,34 @@ def _readable_texts(engine: Any, conversation_id: str | None, texts: list[str]) 
     return hidden if owner is None or had_variables(engine, owner, conversation_id) else texts
 
 
+def _sole_author(engine: Engine, conversation_id: str, username: str) -> str | None:
+    """Tell whether the sender of a turn wrote every message of the chat.
+
+    A vendor may count a chat only when each author allows it (SKY-1333). This asks for the simplest safe
+    case: a private chat with one author.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        conversation_id: The saved conversation.
+        username: The sender.
+
+    Returns:
+        The sender, or None when another person wrote or could write in the chat, or that is not known.
+    """
+    mark = AgentMessageModel.router_metadata[AUTHOR_KEY].as_string()
+    with Session(engine) as session:
+        chat = session.get(AgentConversationModel, conversation_id)
+        if chat is None or chat.username != username or others_could_write(session, conversation_id):
+            return None
+        # Older messages have no mark, and an editor who left before the chat kept a record could have sent one.
+        unknown = select(AgentMessageModel.id).where(
+            AgentMessageModel.conversation_id == conversation_id,
+            AgentMessageModel.role == "user",
+            or_(mark.is_(None), mark != author_mark(username)),
+        )
+        return None if session.scalar(unknown.limit(1)) is not None else username
+
+
 def _with_texts(turns: list[ChatTurn], texts: list[str]) -> list[ChatTurn]:
     """Copy turns with other texts.
 
@@ -6397,6 +6425,13 @@ def create_generalist_agent_router(
                 todos=todos,
                 todo_counts=(last or {}).get("todo"),
                 follow_up=follow_up,
+                # The turn's own quotes, and a history that the browser sent for no saved chat, have unknown authors.
+                sole_author=partial(_sole_author, engine, conversation_id, current_user.username)
+                if engine is not None
+                and conversation_id
+                and command_variables
+                and (req.conversation_id or not (req.chat_history or req.compaction_summary))
+                else None,
                 command_variables=command_variables,
             ):
                 if event.get("event") == "context_usage":

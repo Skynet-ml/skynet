@@ -7,7 +7,7 @@ Builds ``dspy.LM`` instances from ``ModelConfig`` while filtering out
 import contextlib
 import logging
 import threading
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
 from dataclasses import asdict, dataclass
 from typing import Any, NamedTuple
 
@@ -32,6 +32,11 @@ try:
     from litellm.litellm_core_utils.streaming_handler import CustomStreamWrapper
 except ImportError:  # pragma: no cover - depends on litellm internals
     CustomStreamWrapper = None
+
+try:
+    from litellm.llms.openrouter.chat.transformation import OpenRouterChatCompletionStreamingHandler
+except ImportError:  # pragma: no cover - depends on litellm internals
+    OpenRouterChatCompletionStreamingHandler = None
 
 logger = logging.getLogger("app.service_gateway.language_models")
 
@@ -427,6 +432,8 @@ class _WholeCharacterStream:
         """
         self._stream = stream
         self._joiner = HalfCharacterJoiner()
+        # The OpenRouter provider that serves the reply. LiteLLM drops it when it joins the chunks.
+        self.provider: str | None = None
 
     async def send(self, item: Any) -> None:
         """Repair a model chunk, and send the item.
@@ -434,6 +441,9 @@ class _WholeCharacterStream:
         Args:
             item: A LiteLLM chunk, or another item of the stream.
         """
+        provider = getattr(item, "provider", None)
+        if isinstance(provider, str):
+            self.provider = provider
         for choice in getattr(item, "choices", None) or []:
             self._repair(getattr(choice, "delta", None), (getattr(choice, "index", 0),))
         await self._stream.send(item)
@@ -465,16 +475,37 @@ class _WholeCharacterStream:
         return value
 
 
-def _whole_character_stream() -> contextlib.AbstractContextManager[Any]:
-    """Return a context in which DSPy streams whole characters, when it streams.
+@contextlib.contextmanager
+def _whole_character_stream() -> Generator[_WholeCharacterStream | None]:
+    """Run a call in a context in which DSPy streams whole characters, when it streams.
 
-    Returns:
-        The context.
+    Yields:
+        The stream, or ``None`` when DSPy does not stream.
     """
     stream = dspy.settings.send_stream
     if stream is None:
-        return contextlib.nullcontext()
-    return dspy.context(send_stream=_WholeCharacterStream(stream))
+        yield None
+        return
+    whole = _WholeCharacterStream(stream)
+    with dspy.context(send_stream=whole):
+        yield whole
+
+
+def _with_provider(response: Any, stream: _WholeCharacterStream | None) -> Any:
+    """Put the provider that the chunks named on the reply built from them.
+
+    A reply that did not stream already names it.
+
+    Args:
+        response: The LiteLLM response.
+        stream: The stream of the call, or ``None``.
+
+    Returns:
+        The response.
+    """
+    if stream is not None and stream.provider and isinstance(response, litellm.ModelResponse):
+        response.provider = stream.provider
+    return response
 
 
 class MeteredLM(dspy.LM):
@@ -570,8 +601,9 @@ class MeteredLM(dspy.LM):
         kwargs = self._wire_kwargs(kwargs)
         try:
             gate = _job_lm_gate
-            with gate or contextlib.nullcontext(), _whole_character_stream():
-                return super().forward(*args, **kwargs)
+            with gate or contextlib.nullcontext(), _whole_character_stream() as stream:
+                resp = super().forward(*args, **kwargs)
+                return _with_provider(resp, stream)
         except Exception as error:
             route = getattr(self, "budget_route", None)
             if route:
@@ -595,8 +627,8 @@ class MeteredLM(dspy.LM):
         Returns:
             The upstream ``dspy.LM.aforward`` result.
         """
-        with _whole_character_stream():
-            return await super().aforward(*args, **self._wire_kwargs(kwargs))
+        with _whole_character_stream() as stream:
+            return _with_provider(await super().aforward(*args, **self._wire_kwargs(kwargs)), stream)
 
     def update_history(self, entry: object) -> None:
         """Fold one call's usage into the running totals and discard the entry.
@@ -1064,6 +1096,7 @@ def usage_by_model_from_history(*language_models: object) -> dict[str, tuple[int
 
 # Shared with deploy/litellm/custom_callbacks.py, which patches the same handler.
 _SERVED_MODEL_PATCH_FLAG = "_skynet_served_model_patch"
+_PROVIDER_PATCH_FLAG = "_skynet_provider_patch"
 
 
 def canonical_model_id(model: str) -> str:
@@ -1118,6 +1151,35 @@ def install_openrouter_served_model_patch() -> None:
 
     setattr(_adopting_handler, _SERVED_MODEL_PATCH_FLAG, True)
     CustomStreamWrapper.handle_openai_chat_completion_chunk = _adopting_handler
+
+
+def install_openrouter_provider_patch() -> None:
+    """Make LiteLLM streams keep the provider that OpenRouter names in each chunk.
+
+    LiteLLM's OpenRouter chunk parser drops the ``provider`` field, but keeps it
+    on a reply that did not stream. The exact context count reads it: a chat
+    goes to a vendor's count endpoint only when that vendor served the chat
+    (SKY-1333). The proxy has the same patch in
+    ``deploy/litellm/custom_callbacks.py``. Idempotent; called once from
+    ``create_app``.
+    """
+    if OpenRouterChatCompletionStreamingHandler is None:
+        logger.warning("litellm openrouter internals moved; exact context counts disabled")
+        return
+    parser = OpenRouterChatCompletionStreamingHandler.chunk_parser
+    if getattr(parser, _PROVIDER_PATCH_FLAG, False):
+        return
+
+    def _provider_keeping_parser(self, chunk):
+        """Parse the chunk, and copy its provider to the parsed chunk."""
+        parsed: Any = parser(self, chunk)
+        provider = chunk.get("provider")
+        if isinstance(provider, str):
+            parsed.provider = provider
+        return parsed
+
+    setattr(_provider_keeping_parser, _PROVIDER_PATCH_FLAG, True)
+    OpenRouterChatCompletionStreamingHandler.chunk_parser = _provider_keeping_parser
 
 
 def served_model_from(language_model: object) -> str | None:

@@ -87,7 +87,10 @@ from ..service_gateway.embedding_pipeline import (
     purge_orphan_embeddings,
     start_embedding_index_sweeper,
 )
-from ..service_gateway.language_models import install_openrouter_served_model_patch
+from ..service_gateway.language_models import (
+    install_openrouter_provider_patch,
+    install_openrouter_served_model_patch,
+)
 from ..service_gateway.service_builder import wire_registry_aliases
 from ..storage import get_job_store
 from ..storage.tree_compactor import start_tree_compactor
@@ -915,6 +918,7 @@ def create_app(
         The fully wired :class:`FastAPI` application.
     """
     install_openrouter_served_model_patch()
+    install_openrouter_provider_patch()
     registry = registry or ServiceRegistry()
     # Mirror the alias-backed factories from the resolver into the registry
     # so ``get_registry_snapshot`` reflects the actually-supported names

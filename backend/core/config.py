@@ -825,6 +825,21 @@ class Settings(BaseSettings):
         alias="BROWSERBASE_PROJECT_ID",
         description="Optional Browserbase project ID sent with the `browser` connector's requests.",
     )
+    anthropic_count_api_key: SecretStr | None = Field(
+        default=None,
+        alias="ANTHROPIC_COUNT_API_KEY",
+        description="Skynet-owned Anthropic API key, used only to count the tokens of each context part of a managed chat that Anthropic itself served. Unset keeps the local estimate.",
+    )
+    openai_count_api_key: SecretStr | None = Field(
+        default=None,
+        alias="OPENAI_COUNT_API_KEY",
+        description="Skynet-owned OpenAI API key, used only to count the tokens of each context part of a managed chat that OpenAI itself served. Unset keeps the local estimate.",
+    )
+    gemini_count_api_key: SecretStr | None = Field(
+        default=None,
+        alias="GEMINI_COUNT_API_KEY",
+        description="Skynet-owned Google Gemini API key, used only to count the tokens of each context part of a managed chat that Google Gemini itself served. Unset keeps the local estimate. Use a key of a paid project: Google can train on the prompts of a free one.",
+    )
     # Every *_CENTS variable still reads its pre-rename *_CREDITS name so existing deployments keep their values.
     openrouter_balance_floor_cents: int = Field(
         default=1000,
