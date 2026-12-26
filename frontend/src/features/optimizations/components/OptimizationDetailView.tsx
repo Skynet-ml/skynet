@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  Fragment,
 } from "react";
 import { motion } from "motion/react";
 import Link from "next/link";
@@ -1113,9 +1114,17 @@ export function OptimizationDetailView({
                     <Hash className="size-3.5" aria-hidden="true" />
                   )}
                 </IconSwap>
-                <code className="break-all font-mono text-xs" dir="ltr">
+                <code className="wrap-anywhere text-start font-mono text-xs" dir="ltr">
                   {/* Inline padding grows the target to 24px without a taller row. */}
-                  <span className="py-[5px]">{job.optimization_id}</span>
+                  <span className="py-[5px]">
+                    {/* A long id breaks between its groups, not inside one. */}
+                    {job.optimization_id.split("-").map((group, i) => (
+                      <Fragment key={i}>
+                        {i > 0 && <>-<wbr /></>}
+                        {group}
+                      </Fragment>
+                    ))}
+                  </span>
                 </code>
               </button>
               <div className="flex items-center gap-3 flex-wrap text-sm text-muted-foreground [&>:focus-visible]:rounded-sm [&>:focus-visible]:ring-2 [&>:focus-visible]:ring-ring">
