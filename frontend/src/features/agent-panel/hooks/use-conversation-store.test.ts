@@ -591,7 +591,7 @@ test("seen and unread writes of one chat reach the server in the user's order", 
   }
 });
 
-test("a failed delete puts back only its own row, in its place", async () => {
+test("a row goes only when the server confirms its delete, and a failed delete keeps it", async () => {
   const ends = new Map<string, (ok: boolean) => void>();
   Object.assign(globalThis, {
     storeTestList: async () => ["d-1", "d-2", "d-3"].map((id) => listRow(id)),
@@ -605,6 +605,10 @@ test("a failed delete puts back only its own row, in its place", async () => {
       void remove("d-1");
       void remove("d-2");
     });
+    assert.deepEqual(
+      store().conversations.map((row) => row.id),
+      ["d-1", "d-2", "d-3"],
+    );
     // The list read after d-1's delete is still open when d-2's delete fails.
     Object.assign(globalThis, { storeTestList: () => new Promise(() => {}) });
     await React.act(async () => ends.get("d-1")!(true));

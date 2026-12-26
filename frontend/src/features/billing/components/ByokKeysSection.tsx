@@ -18,6 +18,7 @@ import { toast } from "react-toastify";
 import {
   finishOAuth,
   getByokRouting,
+  getProviderKeys,
   startOpenRouterOAuth,
   updateByokKeyRouting,
   type ByokKeyMode,
@@ -26,9 +27,10 @@ import {
   type ByokRouting,
 } from "@/shared/lib/api";
 import { parseOAuthFinish } from "@/shared/lib/oauth-finish";
+import { cancelDelete, deleteWithUndo, isDeleteHeld } from "@/shared/ui/undo-delete";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
-import { msg } from "@/shared/lib/messages";
+import { formatMsg, msg } from "@/shared/lib/messages";
 import { invalidateByokModelCatalog } from "@/shared/lib/model-catalog";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { Button } from "@/shared/ui/primitives/button";
@@ -45,7 +47,7 @@ import {
 import { Switch } from "@/shared/ui/primitives/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { useByokKeys, type ByokKey } from "../providers/byok-provider";
-import { BYOK_PROVIDERS, type ByokProviderInfo } from "../lib/byok";
+import { BYOK_PROVIDERS, heldKeyId, type ByokProviderInfo } from "../lib/byok";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { SETTINGS_DESCRIPTION_CLASS } from "@/shared/ui/settings-row";
 import { ByokJsonImport } from "./ByokJsonImport";
@@ -423,10 +425,10 @@ function SavedKeyCard({
   onRemoved,
 }: {
   saved: ByokKey;
-  /** Called after the key is removed, so focus can move off the removed card. */
+  /** Moves the focus off the removed card. */
   onRemoved: () => void;
 }) {
-  const { updateKey, removeKey } = useByokKeys();
+  const { updateKey, removeKey, reload } = useByokKeys();
   const keyRouting = React.useContext(ByokRoutingContext)?.routing?.keys.find(
     (key) => key.id === saved.id,
   );
@@ -447,14 +449,26 @@ function SavedKeyCard({
     }
   };
 
-  const handleRemove = async () => {
-    try {
-      await removeKey(saved.id);
-      onRemoved();
-      toast.success(msg("settings.keys.removed_toast"));
-    } catch {
-      toast.error(msg("settings.keys.remove_failed_toast"));
-    }
+  const handleRemove = (event: React.MouseEvent) => {
+    const id = heldKeyId(saved);
+    const gone = deleteWithUndo({
+      id,
+      message: formatMsg("settings.keys.remove_undo", {
+        key: `${saved.label ? `${saved.label} · ` : ""}••••${saved.last4}`,
+      }),
+      failed: msg("settings.keys.remove_failed_toast"),
+      send: async () => {
+        const now = (await getProviderKeys()).keys.find((key) => key.id === saved.id);
+        if (!isDeleteHeld(id)) return;
+        if (now && heldKeyId(now) === id) return removeKey(saved.id);
+        // A new secret took the place of this one meanwhile: it stays.
+        if (now) cancelDelete(id);
+        await reload();
+      },
+      event,
+      focusAfter: onRemoved,
+    });
+    if (gone) onRemoved();
   };
 
   return (

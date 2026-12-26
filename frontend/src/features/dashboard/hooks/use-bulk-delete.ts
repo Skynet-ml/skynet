@@ -76,19 +76,6 @@ export function useBulkDelete({
           .map((j) => j.optimization_id)
       : [];
 
-    setData((prev) => {
-      if (!prev) return prev;
-      const items = prev.items.filter((j) => !idSet.has(j.optimization_id));
-      const removed = prev.items.length - items.length;
-      return { ...prev, items, total: Math.max(0, prev.total - removed) };
-    });
-    setSelectedIds(new Set());
-    setBulkDeleteOpen(false);
-    // Jump back to page 1 so the user lands on the freshly-reduced
-    // list instead of being stranded at an offset that just shifted
-    // 50 different rows into view.
-    setPageOffset(0);
-
     try {
       if (activeIds.length > 0) {
         await Promise.allSettled(activeIds.map((id) => cancelJob(id)));
@@ -99,6 +86,20 @@ export function useBulkDelete({
       // successful delete. Only real failures are surfaced.
       const realSkips = res.skipped.filter((s) => s.reason !== "not_found");
       const effectivelyDeleted = res.deleted.length + (res.skipped.length - realSkips.length);
+      // Only now, and only the rows that the server deleted.
+      for (const skip of realSkips) idSet.delete(skip.optimization_id);
+      setData((prev) => {
+        if (!prev) return prev;
+        const items = prev.items.filter((j) => !idSet.has(j.optimization_id));
+        const removed = prev.items.length - items.length;
+        return { ...prev, items, total: Math.max(0, prev.total - removed) };
+      });
+      setSelectedIds(new Set());
+      setBulkDeleteOpen(false);
+      // Jump back to page 1 so the user lands on the freshly-reduced
+      // list instead of being stranded at an offset that just shifted
+      // 50 different rows into view.
+      setPageOffset(0);
       if (effectivelyDeleted > 0 && realSkips.length === 0) {
         toast.success(
           effectivelyDeleted === 1
@@ -145,6 +146,7 @@ export function useBulkDelete({
       await fetchJobs();
       window.dispatchEvent(new Event("optimizations-changed"));
     } catch (err) {
+      setBulkDeleteOpen(false);
       toast.error(userErrorMessage(err, msg("dashboard.delete_failed")));
       void fetchJobs();
     } finally {

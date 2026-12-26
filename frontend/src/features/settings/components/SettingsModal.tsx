@@ -112,6 +112,7 @@ import {
   type StorageQuotaOverride,
 } from "@/shared/lib/api";
 
+import { cancelHeldDeletes } from "@/shared/ui/undo-delete";
 import { useSettingsModal } from "../hooks/use-settings-modal";
 import { AdminMetricsCard } from "./AdminMetricsCard";
 import { NotificationsTab, prefetchNotifications } from "./NotificationsTab";
@@ -1282,6 +1283,8 @@ export function SettingsModal() {
   // Another account in the same page starts every tab new, so none shows the former one's data.
   const account = useResourceAccount(sessionIdentity(session));
   const isAdmin = session?.user?.role === "admin";
+  // The same goes for a delete that still waits for its Undo time: it was not the new account's.
+  React.useEffect(() => cancelHeldDeletes, [account]);
   const prefersReduced = useReducedMotion();
   const [activeTab, setActiveTab] = React.useState<SettingsTab>("account");
   const selectTab = React.useCallback((tab: SettingsTab) => {

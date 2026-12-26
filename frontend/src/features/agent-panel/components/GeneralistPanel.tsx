@@ -2837,6 +2837,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     // As the sidebar's delete: the stream stops first, as a running turn would save to the chat.
     window.dispatchEvent(new CustomEvent(CONVERSATION_DELETED_EVENT, { detail: id }));
     if (await store.remove(id)) toast.success(msg("auto.features.agent.panel.components.conversationdrawer.deleted"));
+    else toast.error(msg("sidebar.chats.delete_failed"));
   };
   const slash = React.useMemo(() => {
     if (!cliProvider) return { commands: slashCommands, run: runSlash };

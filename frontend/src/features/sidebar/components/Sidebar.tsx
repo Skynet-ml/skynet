@@ -2,6 +2,7 @@
 
 import { CountBadge, CountPill } from "@/shared/ui/count-badge";
 import * as React from "react";
+import { flushSync } from "react-dom";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { motion, AnimatePresence } from "motion/react";
@@ -501,17 +502,19 @@ export function Sidebar() {
     if (!deleteConfirm) return;
     const { id } = deleteConfirm;
     setDeleteLoading(true);
-    // loadMore builds on the ref, so the ref drops the row too.
-    loadedItemsRef.current = removeRun(loadedItemsRef.current, id);
-    setLists((prev) => removeRun(prev, id));
     try {
       await deleteJob(id);
+      // A poll that started before the delete still has the row.
+      pageSeqRef.current.mine += 1;
+      // loadMore builds on the ref, so the ref drops the row too.
+      loadedItemsRef.current = removeRun(loadedItemsRef.current, id);
+      // The row goes while `deleteConfirm` still names it, so its exit can differ from a filter's.
+      flushSync(() => setLists((prev) => removeRun(prev, id)));
       toast.success(msg("sidebar.delete.success"));
       window.dispatchEvent(new Event("optimizations-changed"));
       if (pathname === `/optimizations/${id}` && activeSource === "local") router.push("/");
     } catch {
       toast.error(msg("sidebar.delete.failed"));
-      void fetchData();
     } finally {
       setDeleteLoading(false);
       setDeleteConfirm(null);

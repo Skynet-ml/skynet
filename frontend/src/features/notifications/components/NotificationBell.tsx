@@ -170,7 +170,7 @@ function ClearAllButton({
 }: {
   tab: NotificationTab;
   disabled: boolean;
-  onClear: () => void;
+  onClear: (event: React.MouseEvent<HTMLElement>) => void;
 }) {
   const label = msg(
     tab === "focused" ? "notifications.clear.focused" : "notifications.clear.everything",
@@ -380,6 +380,10 @@ function PanelBody({
   );
 }
 
+function keepForToast(event: Event): void {
+  if ((event.target as Element | null)?.closest?.("[data-modal-safe-portal]")) event.preventDefault();
+}
+
 /**
  * The header bell: an unread count over the inbox, opening a panel with a
  * Focused and an Everything view. A popover on larger screens, a
@@ -458,7 +462,11 @@ export function NotificationBell({ className }: { className?: string }) {
       <>
         {trigger}
         <Sheet open={open} onOpenChange={setOpen}>
-          <SheetContent side="bottom" className="h-dvh max-h-dvh gap-0 pt-12">
+          <SheetContent
+            side="bottom"
+            className="h-dvh max-h-dvh gap-0 pt-12"
+            onInteractOutside={keepForToast}
+          >
             <SheetTitle className="sr-only">{msg("notifications.bell.label")}</SheetTitle>
             {body}
           </SheetContent>
@@ -481,6 +489,8 @@ export function NotificationBell({ className }: { className?: string }) {
           e.preventDefault();
           (e.target as HTMLElement | null)?.focus({ preventScroll: true });
         }}
+        // Undo sits outside the panel. Its press keeps the panel open, so the list comes back in view.
+        onInteractOutside={keepForToast}
         className="flex h-[min(32rem,var(--radix-popover-content-available-height))] w-[380px] flex-col overflow-hidden p-0 outline-none"
       >
         {body}

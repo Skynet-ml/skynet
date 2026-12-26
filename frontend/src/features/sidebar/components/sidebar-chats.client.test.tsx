@@ -1010,6 +1010,61 @@ void test("the Optimizations heading opens its menu by keyboard", async () => {
   }
 });
 
+void test("a chat stays, dimmed, until the server confirms its delete, and a refusal says so", async () => {
+  const server = serveChats(200);
+  const real = globalThis.fetch;
+  let answer: (response: Response) => void = () => {};
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "DELETE") return new Promise<Response>((resolve) => (answer = resolve));
+    return String(input).includes("/agent/conversations")
+      ? new Response(JSON.stringify([rawChat("slow", "Slow chat")]), { status: 200 })
+      : new Response("null", { status: 404 });
+  }) as typeof fetch;
+  const errors: string[] = [];
+  const realError = toast.error;
+  toast.error = ((content: string) => {
+    errors.push(content);
+    return "";
+  }) as typeof toast.error;
+  const view = await mount(true, { groupBy: "none" });
+  const row = () => view.container.querySelector<HTMLElement>("[inert]");
+  const remove = async () => {
+    await rightClick(view.container.querySelector("li button")!);
+    const item = [...rowMenus().at(-1)!.querySelectorAll<HTMLElement>("button")].find(
+      (el) => el.textContent === "Delete",
+    );
+    await React.act(async () => item!.click());
+    const confirm = [
+      ...document.querySelectorAll<HTMLElement>(
+        '[role="dialog"] button, [role="alertdialog"] button',
+      ),
+    ].find((b) => b.textContent?.startsWith("Delete"));
+    assert.ok(confirm, document.body.innerHTML);
+    await React.act(async () => confirm.click());
+    await settle();
+  };
+  try {
+    await settle();
+    await remove();
+    assert.ok(row()?.textContent?.includes("Slow chat"), view.container.innerHTML);
+    await React.act(async () => answer(new Response("null", { status: 500 })));
+    await settle();
+    assert.equal(row(), null);
+    assert.ok(view.container.textContent!.includes("Slow chat"));
+    assert.deepEqual(errors, ["Couldn't delete the chat. Try again."]);
+    await remove();
+    await React.act(async () => answer(new Response(null, { status: 204 })));
+    await settle();
+    // The list read after it still has the chat, as a read from before the delete does.
+    assert.equal(view.container.textContent!.includes("Slow chat"), false);
+  } finally {
+    toast.error = realError;
+    view.unmount();
+    globalThis.fetch = real;
+    server.restore();
+  }
+});
+
 void test("the group delete dialog names only the shown chats, and deletes only them", async () => {
   const server = serveChats(200);
   const old = { ...rawChat("b", "Old"), updated_at: "2026-01-01T00:00:00Z", last_seen_at: NOW };
@@ -1021,7 +1076,7 @@ void test("the group delete dialog names only the shown chats, and deletes only 
       return new Response(null, { status: 204 });
     }
     return url.includes("/agent/conversations")
-      ? new Response(JSON.stringify([rawChat("a", "New"), old]), { status: 200 })
+      ? new Response(JSON.stringify([rawChat("shown", "New"), old]), { status: 200 })
       : new Response("null", { status: 404 });
   }) as typeof fetch;
   // The activity filter hides the old chat of the same group.
@@ -1045,7 +1100,7 @@ void test("the group delete dialog names only the shown chats, and deletes only 
     assert.ok(confirm, dialog.innerHTML);
     await React.act(async () => confirm.click());
     await settle();
-    assert.deepEqual(deleted, ["a"]);
+    assert.deepEqual(deleted, ["shown"]);
   } finally {
     view.unmount();
     server.restore();

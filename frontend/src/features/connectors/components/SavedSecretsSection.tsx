@@ -14,6 +14,13 @@ import { prefetchResource, useCachedResource } from "@/shared/hooks/use-cached-r
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { isSecretHost, MAX_SECRET_HOSTS, parseSecretHosts } from "@/shared/lib/secret-hosts";
+import {
+  cancelDelete,
+  deleteWithUndo,
+  isDeleteHeld,
+  saveOverDelete,
+  useHeldDeletes,
+} from "@/shared/ui/undo-delete";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { Info, Key, PencilSimple, Plus, Trash } from "@/shared/ui/icons";
@@ -28,6 +35,9 @@ import { SECRET_NAME, secretNameFromSearch, withoutSecretParam } from "../lib/se
 
 // The list holds names and approved hosts only; a saved value never comes back from the server.
 const SECRETS_KEY = "settings:secrets";
+
+/** A secret saved again keeps its id, so the time of the save tells the two apart. */
+const heldId = (secret: SavedSecret) => `secret:${secret.id}:${secret.updated_at}`;
 
 /** The list while it loads: bones in the shape of a row. */
 function SecretsSkeleton() {
@@ -72,7 +82,8 @@ export function SavedSecretsSection() {
     failed: loadFailed,
     reload: load,
   } = useCachedResource(SECRETS_KEY, listSavedSecrets);
-  const secrets = data?.secrets ?? null;
+  const held = useHeldDeletes();
+  const secrets = data?.secrets.filter((secret) => !held.has(heldId(secret))) ?? null;
   useRememberedCount(SECRETS_KEY, secrets && !loadFailed ? secrets.length : null);
   const [name, setName] = React.useState("");
   const [value, setValue] = React.useState("");
@@ -131,8 +142,11 @@ export function SavedSecretsSection() {
       editing?.name === name
         ? []
         : (secrets?.find((secret) => secret.name === name)?.allowed_hosts ?? []);
+    const replaced = data?.secrets.find((secret) => secret.name === name);
     try {
-      await saveSecret(name, value, [...new Set([...approved, ...hosts])], sentHeader);
+      await saveOverDelete(replaced && heldId(replaced), () =>
+        saveSecret(name, value, [...new Set([...approved, ...hosts])], sentHeader),
+      );
       clearForm();
       toast.success(msg("settings.secrets.saved"));
       load();
@@ -176,14 +190,34 @@ export function SavedSecretsSection() {
     setFormOpen(true);
   };
 
-  const remove = async (secret: SavedSecret) => {
+  const remove = (secret: SavedSecret, event: React.MouseEvent<HTMLElement>) => {
     setNotice(null);
-    try {
-      await deleteSavedSecret(secret.id);
-      load();
-    } catch {
-      setNotice(msg("settings.secrets.delete_failed"));
-    }
+    const label = event.currentTarget.getAttribute("aria-label");
+    const row = event.currentTarget.closest("li");
+    const near = row?.nextElementSibling ?? row?.previousElementSibling;
+    deleteWithUndo({
+      id: heldId(secret),
+      message: formatMsg("settings.secrets.delete_undo", { name: secret.name }),
+      failed: msg("settings.secrets.delete_failed"),
+      send: async () => {
+        const now = (await listSavedSecrets()).secrets.find(({ id }) => id === secret.id);
+        if (!isDeleteHeld(heldId(secret))) return;
+        // Saved again meanwhile, for example from a chat: the new value stays.
+        if (now && heldId(now) !== heldId(secret)) cancelDelete(heldId(secret));
+        else if (now) await deleteSavedSecret(secret.id);
+        await prefetchResource(SECRETS_KEY, listSavedSecrets, true).catch(() => undefined);
+      },
+      event,
+      focusAfter: () => {
+        const buttons = [...(sectionRef.current?.querySelectorAll("button") ?? [])];
+        // After Undo the row is back; else the next row, or "Add secret" when the list is empty.
+        const target =
+          buttons.find((button) => button.getAttribute("aria-label") === label) ??
+          buttons.findLast((button) => near?.contains(button)) ??
+          buttons.at(-1);
+        target?.focus();
+      },
+    });
   };
 
   return (
@@ -244,7 +278,7 @@ export function SavedSecretsSection() {
                   type="button"
                   variant="ghost"
                   size="icon"
-                  onClick={() => remove(secret)}
+                  onClick={(event) => remove(secret, event)}
                   aria-label={formatMsg("settings.secrets.delete_aria", { name: secret.name })}
                 >
                   <Trash aria-hidden="true" />

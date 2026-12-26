@@ -518,6 +518,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     async (id: string) => {
       if (await deleteChat(id, store.remove))
         toast.success(msg("auto.features.agent.panel.components.conversationdrawer.deleted"));
+      else toast.error(msg("sidebar.chats.delete_failed"));
     },
     [store],
   );
