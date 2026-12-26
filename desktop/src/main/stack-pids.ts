@@ -24,8 +24,9 @@ export interface PidEntry {
 
 export interface SweepDeps {
   /** The start time of a pid, or null when no such process exists. */
-  startOf(pid: number): string | null;
-  kill(target: number, signal: NodeJS.Signals): void;
+  startOf(pid: number): Promise<string | null>;
+  /** Signal the group of this leader. */
+  kill(pgid: number, signal: NodeJS.Signals): void;
   sleep(ms: number): Promise<void>;
   log(line: string): void;
   graceMs?: number;
@@ -69,7 +70,11 @@ export { startTimeOf as psStartOf } from "./platform/process-control";
  * is left alone: only processes this app started are signalled.
  */
 export async function sweepOrphans(dataDir: string, deps: SweepDeps): Promise<number> {
-  const live = readPids(dataDir).filter((e) => deps.startOf(e.pgid) === e.started);
+  const running = async (entries: PidEntry[]): Promise<PidEntry[]> => {
+    const starts = await Promise.all(entries.map((e) => deps.startOf(e.pgid)));
+    return entries.filter((e, i) => starts[i] === e.started);
+  };
+  const live = await running(readPids(dataDir));
   for (const e of live) {
     deps.log(`stopping leftover ${e.role} (pgid ${e.pgid}) from an earlier session`);
     signalGroup(e.pgid, isWindows(deps.platform) ? "SIGKILL" : "SIGTERM", deps);
@@ -84,7 +89,7 @@ export async function sweepOrphans(dataDir: string, deps: SweepDeps): Promise<nu
   let remaining = live;
   while (remaining.length && Date.now() < deadline) {
     await deps.sleep(250);
-    remaining = remaining.filter((e) => deps.startOf(e.pgid) === e.started);
+    remaining = await running(remaining);
   }
   for (const e of remaining) signalGroup(e.pgid, "SIGKILL", deps);
   // The leader can exit before its children (uv before python); sweep each group once more.
@@ -95,7 +100,7 @@ export async function sweepOrphans(dataDir: string, deps: SweepDeps): Promise<nu
 
 function signalGroup(pgid: number, signal: NodeJS.Signals, deps: SweepDeps): void {
   try {
-    deps.kill(-pgid, signal);
+    deps.kill(pgid, signal);
   } catch {
     // The group is already gone.
   }
