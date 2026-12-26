@@ -11,7 +11,12 @@ import {
   type RunShape,
   type StageShape,
 } from "../lib/run-kind-hint";
-import { PHONE_DETAIL_TABS, requestedDetailTab, shownDetailTab } from "../lib/detail-tabs";
+import {
+  openDetailTab,
+  PHONE_DETAIL_TABS,
+  requestedDetailTab,
+  shownDetailTab,
+} from "../lib/detail-tabs";
 import { detailTabGate, useExperienceLevel } from "@/features/experience";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
 import { PipelineStagesBone } from "./PipelineStages";
@@ -104,7 +109,7 @@ const SPACED_PANELS = new Set(["best", "code", "artifact", "usage", "config"]);
 // A deep link to another tab (`?tab=data`): that tab's own loading skeleton
 // where it has one, else a block the height that panel last rendered at this
 // width. A tab this run does not offer renders nothing, as the loaded page does.
-function TabBodyBone({
+export function TabBodyBone({
   tab,
   shape,
   optimizationId,
@@ -151,7 +156,10 @@ export function OptimizationDetailSkeleton() {
   const remembered = isPhone ? shape?.actions?.phone : shape?.actions?.wide;
   const headerActions = remembered === undefined ? (isPhone ? 1 : 3) : remembered;
   const searchParams = useSearchParams();
-  const tab = shownDetailTab(requestedDetailTab(searchParams.get("tab")), isPhone);
+  const tab = openDetailTab(
+    shownDetailTab(requestedDetailTab(searchParams.get("tab")), isPhone),
+    shape?.tabIds?.includes("code") ?? true,
+  );
   let tabBones: Array<{ key: string | number; active: boolean; phone: boolean }>;
   // The same level gate as the loaded tab bar, so a level changed since the
   // last visit (or a first visit) draws the tabs the page will actually show.

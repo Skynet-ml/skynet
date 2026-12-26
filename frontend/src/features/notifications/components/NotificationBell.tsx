@@ -19,6 +19,7 @@ import { Bell, Checks, Gear, Trash, X, type FillableIcon, FunnelSimple, ListBull
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { TooltipBody, TooltipButton } from "@/shared/ui/tooltip-button";
+import { SlidingRow } from "@/shared/ui/sliding-row";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import { Sheet, SheetContent, SheetTitle } from "@/shared/ui/primitives/sheet";
 import { RowPresence, useRowMotion } from "@/shared/ui/list-motion";
@@ -256,7 +257,13 @@ function PanelBody({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-center justify-between gap-2 border-b border-border/40 px-3 py-2">
-        <div role="tablist" aria-label={msg("notifications.tab.label")} className="flex gap-1">
+        <SlidingRow
+          activeKey={tab}
+          pillClassName="rounded-lg bg-primary-fill"
+          role="tablist"
+          aria-label={msg("notifications.tab.label")}
+          className="flex gap-1"
+        >
           {TABS.map(({ value, icon: TabIcon, label, tip }) => {
             const active = value === tab;
             const unread = value === "focused" ? inbox.counts.focused : inbox.counts.everything;
@@ -270,11 +277,12 @@ function PanelBody({
                   type="button"
                   role="tab"
                   aria-selected={active}
+                  data-active={active}
                   aria-label={msg(label)}
                   onClick={() => onTab(value)}
                   className={cn(
                     ICON_BUTTON,
-                    active && "bg-primary-fill text-white hover:bg-primary-fill hover:text-white",
+                    active && "text-white hover:bg-transparent hover:text-white",
                   )}
                 >
                   <TabIcon
@@ -295,7 +303,7 @@ function PanelBody({
               </TooltipButton>
             );
           })}
-        </div>
+        </SlidingRow>
         <div className="flex gap-1">
           <TooltipButton tooltip={msg("notifications.mark_all_read")}>
             <button

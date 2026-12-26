@@ -36,3 +36,8 @@ export function requestedDetailTab(requested: string | null): string {
 export function shownDetailTab(tab: string, isPhone: boolean): string {
   return isPhone && !PHONE_DETAIL_TABS.has(tab) ? "overview" : tab;
 }
+
+/** The tab that is open: a run that turns out to have no code lands its Code tab on Overview. */
+export function openDetailTab(tab: string, showCodeTab: boolean): string {
+  return tab === "code" && !showCodeTab ? "overview" : tab;
+}

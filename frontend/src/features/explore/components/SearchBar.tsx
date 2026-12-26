@@ -318,6 +318,7 @@ function CorpusToggle({
   return (
     <Segmented<ExploreCorpus>
       size="sm"
+      fitLabels
       label={msg("explore.corpus.aria")}
       className="w-full sm:w-auto"
       segmentClassName="max-sm:px-1"

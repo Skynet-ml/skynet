@@ -36,6 +36,7 @@ import {
   SelectValue,
 } from "@/shared/ui/primitives/select";
 import { Textarea } from "@/shared/ui/primitives/textarea";
+import { Segmented } from "@/shared/ui/segmented";
 import { hardeningDefaultModel, type HardeningState } from "../../hooks/use-hardening";
 import { hardeningErrorKey } from "../../lib/hardening-error";
 import { v2Msg } from "./ArtifactConfirmCard";
@@ -63,6 +64,12 @@ const MAX_CAP_USD = 100;
 const JEV_ROUTER = "openrouter/typesafe/jev-router";
 
 type T = (key: string, params?: Record<string, string | number>) => string;
+
+const viewOptions = (t: T) =>
+  (["black_box", "white_box"] as const).map((value) => ({
+    value,
+    label: t(`submit.v2.harden.view.${value}`),
+  }));
 
 // The job waits for the user only in these; the server stops no other status.
 const STOPPABLE: ReadonlySet<HardeningStatus> = new Set(["waiting_review", "waiting_fix"]);
@@ -354,18 +361,14 @@ function SettingsForm({
         )}
         <div className="space-y-1 text-sm sm:col-span-2">
           <span className="text-muted-foreground">{t("submit.v2.harden.view")}</span>
-          <div className="flex gap-2">
-            {(["black_box", "white_box"] as const).map((v) => (
-              <Button
-                key={v}
-                size="sm"
-                variant={view === v ? "secondary" : "ghost"}
-                aria-pressed={view === v}
-                onClick={() => setView(v)}
-              >
-                {t(`submit.v2.harden.view.${v}`)}
-              </Button>
-            ))}
+          <div>
+            <Segmented<HardeningView>
+              size="sm"
+              label={t("submit.v2.harden.view")}
+              value={view}
+              onChange={setView}
+              options={viewOptions(t)}
+            />
           </div>
         </div>
       </div>
@@ -405,14 +408,15 @@ function SettingsFormSkeleton({ t }: { t: T }) {
           ))}
           <div className="space-y-1 text-sm sm:col-span-2">
             <span className="text-muted-foreground">{t("submit.v2.harden.view")}</span>
-            <div className="flex gap-2">
-              {(["black_box", "white_box"] as const).map((v) => (
-                <Ghost key={v}>
-                  <Button size="sm" tabIndex={-1}>
-                    {t(`submit.v2.harden.view.${v}`)}
-                  </Button>
-                </Ghost>
-              ))}
+            <div inert>
+              <Ghost>
+                <Segmented<HardeningView>
+                  size="sm"
+                  value={null}
+                  onChange={() => {}}
+                  options={viewOptions(t)}
+                />
+              </Ghost>
             </div>
           </div>
         </div>

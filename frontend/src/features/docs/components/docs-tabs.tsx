@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { cn } from "@/shared/lib/utils";
-import { useIndicator } from "../lib/use-indicator";
+import { useIndicator } from "@/shared/hooks/use-indicator";
 
 /**
  * Tabs for docs content: code in several languages, or setup steps for

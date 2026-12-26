@@ -5,6 +5,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { Tabs as TabsPrimitive } from "radix-ui";
 
 import { cn } from "@/shared/lib/utils";
+import { HIGHLIGHT_EASE_CLASS } from "@/shared/ui/motion";
 
 function Tabs({
   className,
@@ -23,12 +24,13 @@ function Tabs({
 }
 
 const tabsListVariants = cva(
-  "group/tabs-list inline-flex w-fit items-center justify-center rounded-lg border border-border/70 p-1.5 text-muted-foreground group-data-[orientation=horizontal]/tabs:h-11 group-data-[orientation=vertical]/tabs:h-fit group-data-[orientation=vertical]/tabs:flex-col data-[variant=line]:rounded-none data-[variant=line]:border-none data-[variant=line]:p-0 data-[variant=line]:shadow-none",
+  "group/tabs-list inline-flex w-fit items-center justify-center rounded-lg border border-border/70 p-1.5 text-muted-foreground group-data-[orientation=vertical]/tabs:h-fit group-data-[orientation=vertical]/tabs:flex-col data-[variant=line]:rounded-none data-[variant=line]:p-0 data-[variant=line]:shadow-none",
   {
     variants: {
       variant: {
-        default: "bg-muted/60 backdrop-blur-sm",
-        line: "gap-1 bg-transparent",
+        default: "bg-muted/60 backdrop-blur-sm group-data-[orientation=horizontal]/tabs:h-11",
+        // No fixed height: the row follows its triggers, so the underline stays inside.
+        line: "gap-1 border-0 bg-transparent",
       },
     },
     defaultVariants: {
@@ -42,9 +44,8 @@ const tabsListVariants = cva(
 // slides between equal-width slots (see `underlineTabStyle`), or a motion
 // layout span inside the active trigger.
 const UNDERLINE_TABS_LIST_CLASS =
-  "relative inline-flex h-auto w-full gap-0 rounded-none border-0 border-b border-border bg-transparent p-0 backdrop-blur-none";
-const UNDERLINE_TABS_INDICATOR_CLASS =
-  "pointer-events-none absolute -bottom-px z-0 h-0.5 bg-primary transition-[inset-inline-start] duration-200 ease-out motion-reduce:transition-none";
+  "relative inline-flex h-auto group-data-[orientation=horizontal]/tabs:h-auto w-full gap-0 rounded-none border-0 border-b border-border bg-transparent p-0 backdrop-blur-none";
+const UNDERLINE_TABS_INDICATOR_CLASS = `pointer-events-none absolute -bottom-px z-0 h-0.5 bg-primary transition-[inset-inline-start] ${HIGHLIGHT_EASE_CLASS}`;
 const UNDERLINE_TABS_TRIGGER_CLASS =
   "relative z-10 min-h-[44px] lg:min-h-10 rounded-none px-2.5 py-2 text-sm font-normal cursor-pointer border-none bg-transparent text-foreground/70 shadow-none transition-colors active:translate-y-0 active:scale-100 data-[state=active]:bg-transparent data-[state=active]:font-medium data-[state=active]:text-primary data-[state=active]:shadow-none data-[state=active]:border-none hover:text-foreground data-[state=active]:hover:text-primary focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-primary/45 gap-1.5";
 

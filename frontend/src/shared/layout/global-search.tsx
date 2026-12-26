@@ -39,6 +39,7 @@ import { cn } from "@/shared/lib/utils";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { Spinner } from "@/shared/ui/spinner";
+import { SlidingRow } from "@/shared/ui/sliding-row";
 import {
   Dialog,
   DialogContent,
@@ -507,7 +508,9 @@ export function GlobalSearch() {
           </div>
 
           <div className="flex min-w-0 shrink-0 select-none items-center gap-2 overflow-x-auto border-t border-border/60 px-2 py-1">
-            <div
+            <SlidingRow
+              activeKey={scope}
+              pillClassName="rounded-md bg-accent"
               role="radiogroup"
               aria-label={msg("app.shell.search.scope_aria")}
               className="flex min-w-0 flex-1 items-center gap-0.5"
@@ -518,6 +521,7 @@ export function GlobalSearch() {
                   type="button"
                   role="radio"
                   aria-checked={scope === value}
+                  data-active={scope === value}
                   // The input keeps the focus, so typing and the arrow keys go on.
                   tabIndex={-1}
                   onMouseDown={(event) => event.preventDefault()}
@@ -525,14 +529,14 @@ export function GlobalSearch() {
                   className={cn(
                     "h-6 min-w-0 flex-1 cursor-pointer truncate rounded-md px-2 text-xs transition-colors duration-100",
                     scope === value
-                      ? "bg-accent font-medium text-foreground"
+                      ? "font-medium text-foreground"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
                   {scopeLabels[value]}
                 </button>
               ))}
-            </div>
+            </SlidingRow>
           </div>
         </DialogContent>
       </Dialog>

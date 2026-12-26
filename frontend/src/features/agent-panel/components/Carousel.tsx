@@ -176,11 +176,13 @@ export function Carousel<T>({
               enter: (d: 1 | -1) => ({
                 x: reduceMotion ? 0 : d * 28,
                 opacity: 0,
+                scale: reduceMotion ? 1 : 0.94,
               }),
-              center: { x: 0, opacity: 1 },
+              center: { x: 0, opacity: 1, scale: 1 },
               exit: (d: 1 | -1) => ({
                 x: reduceMotion ? 0 : d * -28,
                 opacity: 0,
+                scale: reduceMotion ? 1 : 0.94,
               }),
             }}
             initial="enter"

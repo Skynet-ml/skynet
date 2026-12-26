@@ -4,11 +4,14 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode 
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { HelpTip } from "@/shared/ui/help-tip";
 import { ModelChip } from "@/shared/ui/model-chip";
+import { HIGHLIGHT_EASE_CLASS } from "@/shared/ui/motion";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import type { ModelConfig } from "@/shared/types/api";
 
 const EASE = [0.2, 0.8, 0.2, 1] as const;
+// The card's rounded-2xl less its border and the row's padding, so the corners share a center.
+const TAB_RADIUS = "rounded-[calc(var(--radius-2xl)-1px-0.25rem)]";
 
 /** A saved or proposed run fact, with the same compact label/value layout. */
 export function SummaryRow({
@@ -150,7 +153,11 @@ export function SummaryTabs<Id extends string>({
       >
         <div
           aria-hidden
-          className="pointer-events-none absolute bottom-1 top-1 rounded-lg bg-background shadow-sm transition-[inset-inline-start] duration-200 ease-out motion-reduce:transition-none"
+          className={cn(
+            "pointer-events-none absolute bottom-1 top-1 bg-background shadow-sm transition-[inset-inline-start]",
+            HIGHLIGHT_EASE_CLASS,
+            TAB_RADIUS,
+          )}
           style={{
             width: `calc((100% - 8px - ${(tabs.length - 1) * 2}px) / ${tabs.length})`,
             insetInlineStart: `calc(4px + ${index} * ((100% - 8px - ${(tabs.length - 1) * 2}px) / ${tabs.length} + 2px))`,
@@ -168,17 +175,20 @@ export function SummaryTabs<Id extends string>({
             aria-selected={current.id === tab.id}
             aria-controls={`${baseId}-panel`}
             tabIndex={current.id === tab.id ? 0 : -1}
+            title={tab.label}
             onClick={() => setActive(tab.id)}
             onKeyDown={onKeyDown}
             className={cn(
-              "relative z-10 flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg py-2.5 text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0 [&_svg]:size-3.5 [&_svg]:shrink-0",
+              "@container relative z-10 flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 py-2.5 text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0 [&_svg]:size-3.5 [&_svg]:shrink-0",
+              TAB_RADIUS,
               current.id === tab.id
                 ? "text-foreground"
                 : "text-muted-foreground hover:text-foreground/80",
             )}
           >
             {tab.icon}
-            <span className="sr-only sm:not-sr-only">{tab.label}</span>
+            {/* A narrower tab has no room for the longest English or Hebrew word beside the icon. */}
+            <span className="sr-only @min-[5.75rem]:not-sr-only">{tab.label}</span>
           </button>
         ))}
       </div>

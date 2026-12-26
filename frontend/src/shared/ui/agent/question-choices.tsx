@@ -1,6 +1,7 @@
 "use client";
 
 import { Skeleton } from "@/shared/ui/skeleton";
+import { SlidingRow } from "@/shared/ui/sliding-row";
 import DOMPurify from "dompurify";
 import * as React from "react";
 
@@ -329,7 +330,6 @@ export function AskQuestions({
 }: AskQuestionsProps) {
   const id = React.useId();
   const rootRef = React.useRef<HTMLDivElement>(null);
-  const tabsRef = React.useRef<HTMLDivElement>(null);
   const [step, setStep] = React.useState(0);
   /** The option that holds the roving tab stop. */
   const [active, setActive] = React.useState(0);
@@ -345,7 +345,9 @@ export function AskQuestions({
     if (!focusStep.current) return;
     focusStep.current = false;
     // The picker is in view here, so "nearest" only scrolls the tab row.
-    tabsRef.current?.children[step]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    rootRef.current
+      ?.querySelector('[role="tab"][data-active="true"]')
+      ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     rootRef.current?.querySelector<HTMLElement>("[data-step-start]")?.focus();
   }, [step]);
 
@@ -471,8 +473,10 @@ export function AskQuestions({
         </p>
       )}
       {several && (
-        <div
-          ref={tabsRef}
+        <SlidingRow
+          activeKey={step}
+          // The idle tabs have a fill: the highlight goes over it and under the labels.
+          pillClassName="z-0 rounded-md bg-ink-fill"
           role="tablist"
           aria-label={msg("agent.choices.steps")}
           className="flex gap-1 overflow-x-auto pb-0.5 [scrollbar-width:thin]"
@@ -488,25 +492,28 @@ export function AskQuestions({
                 role="tab"
                 id={`${id}-tab-${index}`}
                 aria-selected={current}
+                data-active={current}
                 aria-controls={panelId}
                 tabIndex={current ? 0 : -1}
                 title={label}
                 onClick={() => goTo(index)}
                 className={cn(
-                  "flex max-w-40 shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium",
+                  "flex min-h-6 max-w-40 shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium",
                   "transition-colors duration-100 motion-reduce:transition-none",
                   "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
-                  current ? "border on-primary on-ink-fill" : cn(BADGE_IDLE, "hover:border-primary-fill/40"),
+                  current
+                    ? "border border-transparent text-on-ink-fill"
+                    : cn(BADGE_IDLE, "hover:border-primary-fill/40"),
                 )}
               >
-                {done && <Check aria-hidden className="size-3 shrink-0" />}
-                <span dir="auto" className="min-w-0 truncate">
+                {done && <Check aria-hidden className="relative z-10 size-3 shrink-0" />}
+                <span dir="auto" className="relative z-10 min-w-0 truncate">
                   {label}
                 </span>
               </button>
             );
           })}
-        </div>
+        </SlidingRow>
       )}
       {question && (
         <div
@@ -553,7 +560,10 @@ export function AskQuestions({
                     if (question.multiSelect) event.currentTarget.focus();
                     pick(option.label);
                   }}
-                  className={cn(CARD, checked ? "on-primary on-ink-fill" : "border-border bg-background")}
+                  className={cn(
+                    CARD,
+                    checked ? "on-primary on-ink-fill" : "border-border bg-background",
+                  )}
                 >
                   {badge(index + 1, checked)}
                   <span className="flex min-w-0 flex-col gap-0.5 wrap-anywhere">
@@ -587,9 +597,7 @@ export function AskQuestions({
               dangerouslySetInnerHTML={{ __html: sanitizePreview(preview) }}
             />
           )}
-          {hintText && (
-            <p className="px-0.5 pt-0.5 text-xs text-muted-foreground/70">{hintText}</p>
-          )}
+          {hintText && <p className="px-0.5 pt-0.5 text-xs text-muted-foreground/70">{hintText}</p>}
           {question.multiSelect && (
             <Button
               type="button"

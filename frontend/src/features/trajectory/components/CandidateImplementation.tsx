@@ -14,6 +14,7 @@ import { MessageMarkdown } from "@/shared/ui/agent/message-markdown";
 import { ReplyLoop } from "@/shared/ui/agent/reply-loop";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { Skeleton } from "@/shared/ui/skeleton";
+import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 import { HoverTooltip } from "@/shared/ui/tooltip-button";
 import { cn } from "@/shared/lib/utils";
 import {
@@ -261,7 +262,7 @@ export function TabUnderline({ layoutId }: { layoutId: string }) {
   return (
     <motion.span
       layoutId={layoutId}
-      transition={reduce ? { duration: 0 } : { type: "tween", duration: 0.24, ease: EASE_OUT }}
+      transition={reduce ? { duration: 0 } : HIGHLIGHT_TRANSITION}
       className="pointer-events-none absolute inset-x-0 -bottom-0.5 h-0.5 bg-primary"
       aria-hidden="true"
     />

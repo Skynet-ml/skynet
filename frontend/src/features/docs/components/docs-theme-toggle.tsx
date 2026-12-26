@@ -5,7 +5,7 @@ import { useColorTheme } from "@/shared/providers/theme-provider";
 import { cn } from "@/shared/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import type { ColorTheme } from "@/shared/lib/color-theme";
-import { useIndicator } from "../lib/use-indicator";
+import { useIndicator } from "@/shared/hooks/use-indicator";
 
 /** Light, dark or system colours. Shares the app's stored choice. */
 export function DocsThemeToggle({

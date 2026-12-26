@@ -35,8 +35,11 @@ export function useIndicator<T extends HTMLElement>(activeKey: unknown) {
     measure();
     if (measured.current) setMoved(true);
     measured.current = true;
+    if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     observer.observe(container);
+    // A label that changes its width moves the child without a resize of the row.
+    for (const child of container.children) observer.observe(child);
     return () => observer.disconnect();
   }, [activeKey]);
 

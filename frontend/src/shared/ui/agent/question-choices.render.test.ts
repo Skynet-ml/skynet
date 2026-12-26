@@ -469,8 +469,12 @@ async function renderTests() {
     framed(picked!);
     assert.equal(badge(picked!).textContent, "1");
     plain(other!);
-    // The step tabs stand on no filled row, so they keep their own fill and get no row hover.
-    assert.match(single.all("[role=tab]")[0]!.className, /\bon-primary on-ink-fill\b/);
+    // The step tabs stand on no filled row: one ink highlight slides behind the current tab, and
+    // they get no row hover.
+    assert.match(single.all("[role=tab]")[0]!.className, /\btext-on-ink-fill\b/);
+    const highlights = single.all("[role=tablist] [data-sliding-highlight]");
+    assert.equal(highlights.length, 1);
+    assert.match(highlights[0]!.className, /\bbg-ink-fill\b/);
     assert.doesNotMatch(single.all("[role=tab]")[1]!.className, /group-hover:/);
     await single.unmount();
 

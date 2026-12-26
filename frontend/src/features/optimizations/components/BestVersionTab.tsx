@@ -49,6 +49,7 @@ import { readOnlyEditorHeight } from "@/shared/ui/code-editor-height";
 import { LazyCodeEditor as CodeEditor } from "@/shared/ui/lazy-code-editor";
 import { CandidatePreview } from "./CandidatePreview";
 import { VersionRail } from "@/shared/ui/version-rail";
+import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 import { RepoVersionBrowser } from "./RepoVersionBrowser";
 import {
   ADDED_BG,
@@ -245,8 +246,6 @@ function ChangesView({ versions, index }: { versions: CandidateVersion[]; index:
   );
 }
 
-const PILL_TRANSITION = { type: "tween", duration: 0.18, ease: [0.22, 1, 0.36, 1] } as const;
-
 /**
  * Preview / Code / Changes as a proper tab list: one tab stop, ← and → move
  * between the views (mirrored in RTL) and never leak out to the version
@@ -310,7 +309,7 @@ function ViewToggle({
               <motion.span
                 layoutId="blackbox-view-pill"
                 className="absolute inset-0 rounded-md bg-background"
-                transition={PILL_TRANSITION}
+                transition={HIGHLIGHT_TRANSITION}
                 aria-hidden="true"
               />
             )}

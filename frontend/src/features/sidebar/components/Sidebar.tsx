@@ -133,6 +133,7 @@ import {
   toggleCollapsedGroup,
 } from "../lib/collapsed-groups";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
+import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 import { SharedItemMenuItems, useSharedItemActions } from "@/shared/ui/shared-item-menu";
 import { menuSeparatorClass } from "@/shared/ui/primitives/menu-surface";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
@@ -1054,7 +1055,7 @@ function NavItem({
         <motion.div
           layoutId="sidebar-active"
           className="absolute inset-0 rounded-lg bg-sidebar-accent"
-          transition={{ type: "spring", stiffness: 350, damping: 28 }}
+          transition={HIGHLIGHT_TRANSITION}
         />
       )}
       <span className="sidebar-expand-in relative z-10 flex items-center gap-2.5 flex-1 min-w-0">
