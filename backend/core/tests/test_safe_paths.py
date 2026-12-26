@@ -544,13 +544,14 @@ def test_a_folder_that_becomes_a_junction_after_the_check_is_refused(
     assert _read(root, "sub/secret.txt") == b"inside"
     real = safe_paths._open_at
 
-    def swap_first(folder: int, name: str, *rest: int) -> int:
+    def swap_first(folder: int, name: str, *rest: int, **options: bool) -> int:
         """Swap the folder, then open the name.
 
         Args:
             folder: The open folder.
             name: The name.
             *rest: The other arguments.
+            **options: The keyword arguments.
 
         Returns:
             The descriptor.
@@ -558,7 +559,7 @@ def test_a_folder_that_becomes_a_junction_after_the_check_is_refused(
         if name == "sub" and not (work / "old").exists():
             (work / "sub").rename(work / "old")
             _link(work / "sub", work.parent / "outside")
-        return real(folder, name, *rest)
+        return real(folder, name, *rest, **options)
 
     monkeypatch.setattr(safe_paths, "_open_at", swap_first)
     with pytest.raises(OSError) as caught:
