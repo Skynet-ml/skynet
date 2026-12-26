@@ -449,6 +449,12 @@ export function TrajectoryTree({
       if (pinchMove(e)) return;
       const ps = panStateRef.current;
       if (!ps || ps.pointerId !== e.pointerId) return;
+      if (e.buttons === 0) {
+        // The release went elsewhere: the page moved the canvas away from the pointer.
+        panStateRef.current = null;
+        setIsDragging(false);
+        return;
+      }
       const dx = e.clientX - ps.startClientX;
       const dy = e.clientY - ps.startClientY;
       if (!ps.moved && Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
