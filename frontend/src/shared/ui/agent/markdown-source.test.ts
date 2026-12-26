@@ -203,6 +203,10 @@ test("prepareMath leaves a Windows link target as written", () => {
         prepareMath(`${link} and \\(x\\)`),
         `${link} and \`\` ${INLINE_MATH_MARK}x \`\``,
       );
+  assert.equal(
+    prepareMath(String.raw`[m](C:\a.py)\(x\)`),
+    `${String.raw`[m](C:\a.py)`}\`\` ${INLINE_MATH_MARK}x \`\``,
+  );
 });
 
 test("repairStreamingMarkdown looks only at prose after the last code fence", () => {

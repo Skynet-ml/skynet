@@ -49,7 +49,7 @@ function splitFences(text: string): Array<{ code: boolean; text: string; open?: 
 // Code spans come first in the alternation so math inside them stays code.
 // The second branch skips a `C:\` link target, where `\(` starts a folder name.
 const MATH =
-  /(`+)[\s\S]*?\1|\](?:\(|: *)(?:<[A-Za-z]:\\[^\n>]*>|[A-Za-z]:\\\S*)|\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)/g;
+  /(`+)[\s\S]*?\1|\](?:\(|: *)(?:<[A-Za-z]:\\[^\n>]*>|[A-Za-z]:\\[^\s()]*(?:\([^\s()]*\)[^\s()]*)*)|\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)/g;
 
 /**
  * Turn `$$…$$`, `\[…\]` and `\(…\)` into nodes the renderer draws as math:
