@@ -267,7 +267,9 @@ export function ConversationList({
               key={group.key}
               // The last row of a date takes the heading with it.
               rowId={ids.length === 1 ? ids[0] : undefined}
-              className="mt-2 first:mt-0"
+              // The group holds the 2px margin of its last row (flow-root) and gives it back,
+              // so the margin does not come back as a jump when a row leaves the list.
+              className="mt-2 flow-root first:mt-0 lg:-mb-0.5"
             >
               {group.label && !flat && (
                 <div className="flex items-center gap-1.5 px-2 py-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">

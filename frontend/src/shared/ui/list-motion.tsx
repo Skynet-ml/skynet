@@ -162,7 +162,7 @@ function sizes(row: HTMLElement, axis: "x" | "y") {
       borderTopWidth: style.borderTopWidth,
       borderBottomWidth: style.borderBottomWidth,
       marginTop: style.marginTop,
-      marginBottom: `${Math.max(px(style.marginBottom), spill)}px`,
+      marginBottom: spill ? `${Math.max(px(style.marginBottom), spill)}px` : style.marginBottom,
     },
     shut: {
       height: "0px",
