@@ -1,6 +1,7 @@
 /*
  * The 5-minute session check gives a new token while a dataset is open. The
- * unsaved cells stay, and the save uses the new token.
+ * unsaved cells stay, and the save uses the new token. Without unsaved cells the
+ * rows load again. Another account never sees or saves the former user's rows.
  * dataset-editor-token.render.test.ts runs this file through jiti.
  */
 import assert from "node:assert/strict";
@@ -68,34 +69,41 @@ const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { DatasetEditorView } = await import("./DatasetEditorView");
 
-const sessionWith = (token: string) => ({
-  user: { email: "user@example.test", name: "User" },
+const sessionWith = (token: string, email = "user@example.test") => ({
+  user: { email, name: "User" },
   expires: "2099-01-01T00:00:00.000Z",
   backendAccessToken: token,
 });
 
 let token = "";
+let email: string | undefined;
+let rows: Array<{ q: string }> | null = null;
+let rowsStatus = 403;
+let holdSave: Promise<void> | null = null;
+let saveStatus = 200;
 let rowsFail = false;
 let holdRows: Promise<void> | null = null;
 let loads: string[] = [];
 let saves: Array<{ url: string; auth: string | null; cell: unknown }> = [];
 globalThis.fetch = async (input, init) => {
   const url = String(input);
-  if (url.includes("/api/auth/session")) return Response.json(sessionWith(token));
+  if (url.includes("/api/auth/session")) return Response.json(sessionWith(token, email));
   const dataset = /\/datasets\/library\/([^/]+)\/rows$/.exec(url)?.[1];
   if (dataset && init?.method === "PUT") {
     const body = JSON.parse(String(init.body)) as { rows: Array<{ q: unknown }> };
     const auth = new Headers(init.headers).get("Authorization");
     saves.push({ url: dataset, auth, cell: body.rows[0]?.q });
-    return Response.json({ id: dataset });
+    const status = saveStatus;
+    await holdSave;
+    return Response.json({ id: dataset }, { status });
   }
   if (dataset) {
     loads.push(dataset);
     await holdRows;
-    if (rowsFail) return Response.json({ detail: "no" }, { status: 403 });
+    if (rowsFail) return Response.json({ detail: "no" }, { status: rowsStatus });
     return Response.json({
       columns: ["q"],
-      rows: [{ q: `saved ${dataset}` }],
+      rows: rows ?? [{ q: `saved ${dataset}` }],
       column_schema: null,
     });
   }
@@ -110,6 +118,11 @@ let show = async (_id: string) => {};
 let close = () => {};
 beforeEach(() => {
   token = "old";
+  email = undefined;
+  rows = null;
+  rowsStatus = 403;
+  holdSave = null;
+  saveStatus = 200;
   rowsFail = false;
   holdRows = null;
   loads = [];
@@ -147,6 +160,7 @@ async function type(text: string) {
   await React.act(async () => {
     cell()!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
   });
+  await wait(50); // The editor focuses the cell in the next frame.
   await React.act(async () => {
     const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
     setValue.call(cell(), text);
@@ -186,7 +200,7 @@ void test("a new token during the first load still opens the dataset", async () 
   let release = () => {};
   holdRows = new Promise((resolve) => (release = resolve));
   await show("a");
-  assert.equal(cell(), null);
+  assert.equal(cell()?.value, undefined);
   await rotate("new");
   release();
   await wait(20);
@@ -197,7 +211,7 @@ void test("a new token loads a dataset that failed to load, also after a good on
   await show("a");
   rowsFail = true;
   await show("b");
-  assert.equal(cell(), null);
+  assert.equal(cell()?.value, undefined);
   rowsFail = false;
   await rotate("new");
   assert.equal(cell()?.value, "saved b");
@@ -206,4 +220,115 @@ void test("a new token loads a dataset that failed to load, also after a good on
   rowsFail = false;
   await show("b");
   assert.equal(cell()?.value, "saved b");
+});
+
+const OTHER = "other@example.test";
+const cells = () =>
+  [...document.querySelectorAll<HTMLInputElement>("[data-cell]")].map((input) => input.value);
+const undoButton = () => document.querySelector<HTMLButtonElement>('button[aria-label="Undo"]');
+const savesWithOtherToken = () => saves.filter((save) => save.auth !== "Bearer old");
+
+/** Hold an answer until the returned function runs. */
+function hold(set: (gate: Promise<void>) => void) {
+  let release = () => {};
+  set(new Promise((resolve) => (release = resolve)));
+  return release;
+}
+
+void test("another account does not see the former user's rows or save them", async () => {
+  await show("a");
+  await type("typed by A");
+  email = OTHER;
+  rowsFail = true;
+  await rotate("token-b");
+  assert.equal(cell()?.value, undefined);
+  await wait(900);
+  assert.deepEqual(savesWithOtherToken(), []);
+});
+
+for (const status of [200, 500]) {
+  void test(`a save that ends (${status}) after the account changed does not run again`, async (t) => {
+    const release = hold((gate) => (holdSave = gate));
+    saveStatus = status;
+    await show("a");
+    await type("first");
+    await wait(900);
+    assert.equal(saves.length, 1);
+    await type("second");
+    email = OTHER;
+    await rotate("token-b");
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    release();
+    await React.act(async () => {
+      for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+    });
+    await React.act(async () => t.mock.timers.tick(11_000));
+    t.mock.timers.reset();
+    assert.deepEqual(savesWithOtherToken(), []);
+  });
+}
+
+void test("an expired token is not replaced by the token of another account", async () => {
+  await show("a");
+  await type("typed by A");
+  saveStatus = 401;
+  token = "token-b";
+  email = OTHER;
+  await wait(900);
+  assert.equal(saves.length, 1);
+  assert.deepEqual(savesWithOtherToken(), []);
+});
+
+void test("a new token loads fresh rows when nothing is unsaved, and clears the undo steps", async () => {
+  await show("a");
+  await type("mine");
+  await React.act(async () => cell()!.blur());
+  await wait(900);
+  rows = [{ q: "mine" }];
+  await rotate("same rows");
+  assert.equal(undoButton()?.disabled, false);
+  rows = [{ q: "mine" }, { q: "theirs" }];
+  await rotate("new rows");
+  assert.deepEqual(cells(), ["mine", "theirs"]);
+  assert.equal(undoButton()?.disabled, true);
+});
+
+void test("fresh rows do not replace an edit made after the request, also when it is saved", async () => {
+  await show("a");
+  const release = hold((gate) => (holdRows = gate));
+  rows = [{ q: "from the server" }];
+  await rotate("new");
+  assert.equal(loads.length, 2);
+  await type("typed");
+  await React.act(async () => cell()!.blur());
+  await wait(900);
+  assert.equal(saves.length, 1);
+  release();
+  await wait(20);
+  assert.equal(cell()?.value, "typed");
+});
+
+void test("fresh rows do not replace a cell that is open for edit", async () => {
+  await show("a");
+  await React.act(async () => {
+    cell()!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  });
+  await wait(50);
+  rows = [{ q: "from the server" }];
+  await rotate("new");
+  assert.equal(cell()?.value, "saved a");
+  await React.act(async () => cell()!.blur());
+  await rotate("newer");
+  assert.equal(cell()?.value, "from the server");
+});
+
+void test("a failed refresh keeps the rows, and lost access closes them", async () => {
+  await show("a");
+  rowsFail = true;
+  rowsStatus = 503;
+  await rotate("new");
+  assert.equal(cell()?.value, "saved a");
+  rowsStatus = 404;
+  await rotate("newer");
+  assert.equal(cell()?.value, undefined);
 });

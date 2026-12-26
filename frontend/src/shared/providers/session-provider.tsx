@@ -10,7 +10,8 @@ import type { ComponentProps } from "react";
 import * as React from "react";
 import { askSession } from "@/shared/lib/ask-session";
 import { endSession } from "@/shared/lib/end-session";
-import { setApiAuthToken, setApiAuthTokenRefresher } from "@/shared/lib/api";
+import { setApiAuthAccount, setApiAuthToken, setApiAuthTokenRefresher } from "@/shared/lib/api";
+import { sessionIdentity } from "@/shared/lib/session-identity";
 import { ACCOUNT_MISSING_EVENT, signOutOnce } from "@/shared/lib/account-missing";
 
 type SessionProviderProps = ComponentProps<typeof NextAuthSessionProvider>;
@@ -64,10 +65,12 @@ function KeepSession({ children }: { children: React.ReactNode }) {
 
 function ApiAuthTokenBridge() {
   const { data: session } = useSession();
+  const account = sessionIdentity(session);
 
   React.useEffect(() => {
     setApiAuthToken(session?.backendAccessToken);
-  }, [session?.backendAccessToken]);
+    setApiAuthAccount(account);
+  }, [session?.backendAccessToken, account]);
 
   // On a 401 the API layer calls this to mint a fresh bearer by re-fetching
   // the session — recovers a tab whose cached token expired while idle
@@ -79,10 +82,11 @@ function ApiAuthTokenBridge() {
     }
     setApiAuthTokenRefresher(async () => {
       const fresh = await getSession();
-      return fresh?.backendAccessToken;
+      // Another window can sign in as another user; this page still acts for the first one.
+      return sessionIdentity(fresh) === account ? fresh?.backendAccessToken : undefined;
     });
     return () => setApiAuthTokenRefresher(undefined);
-  }, [session?.backendAccessToken]);
+  }, [session?.backendAccessToken, account]);
 
   // The backend says this browser's account no longer exists (deleted, or
   // never provisioned). No token refresh can fix that, so end the session and
