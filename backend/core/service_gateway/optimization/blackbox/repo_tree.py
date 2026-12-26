@@ -115,8 +115,12 @@ _INDEX_MODE = re.compile(r"^index [0-9a-f]+\.\.[0-9a-f]+(?: (100644|100755|12000
 # ``git apply`` still reads the old ``rename old``/``rename new`` spelling, so
 # a hand-written patch could move a file past every path rule (SKY-906).
 _PATH_PREFIXES = ("rename from ", "rename to ", "rename old ", "rename new ", "copy from ", "copy to ")
-# A name that Windows can read as another one, such as ``git~1`` for ``.git``. Git runs programs that .git/config names.
-_WINDOWS_ALIAS = re.compile(r".*:.*|.*[. ]|git~\d+", re.IGNORECASE | re.DOTALL)
+# A name that Windows can read as another one, such as ``git~1`` for ``.git``, or as a device, such as ``nul``. Git
+# runs programs that .git/config names, and a file written to a device is lost without an error.
+_WINDOWS_ALIAS = re.compile(
+    r".*:.*|.*[. ]|git~\d+|(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\..*)?",
+    re.IGNORECASE | re.DOTALL,
+)
 # A line that leaves a link at a path. A line of a hunk never starts with these words.
 _PATCH_LINK = re.compile(r"(?m)^(?:new file mode|new mode|index \S+) 120000\s*$")
 _HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
