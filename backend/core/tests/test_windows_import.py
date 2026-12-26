@@ -45,9 +45,11 @@ for name in sys.argv[1:]:
 sys.exit(f"these modules did not load: {failed}" if failed else 0)
 """
 # Takes the Unix-only names away from Skynet's own modules. The libraries keep the modules, because on Unix they take
-# their Unix code. The standard library must load before the names of ``os`` and ``signal`` go.
+# their Unix code. The standard library and ``platformdirs``, which imports ``os.getuid`` on Linux, must
+# load before the names of ``os`` and ``signal`` go.
 _HIDE_UNIX = """
 import asyncio, builtins, ctypes, multiprocessing.util, os, shutil, signal, socketserver, subprocess, sys, tempfile
+import platformdirs
 real_import, real_library = builtins.__import__, ctypes.CDLL
 def without_unix(name, globals=None, locals=None, fromlist=(), level=0):
     owner = str((globals or {}).get("__name__"))
