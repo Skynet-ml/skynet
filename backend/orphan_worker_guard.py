@@ -12,11 +12,17 @@ import threading
 
 # Tests replace attributes of os, subprocess and time. These names keep the real functions for the guard thread.
 from os import _exit, getpid, getppid, kill
-from signal import SIGKILL
 from subprocess import DEVNULL, PIPE, Popen
 from time import sleep
+from typing import Any
 
 import pytest
+
+try:
+    from signal import SIGKILL
+except ImportError:
+    # Windows does not have this signal.
+    SIGKILL: Any = None
 
 _POLL_SECONDS = 1.0
 # The 5 seconds of execnet, and time for the fixtures, which drop database schemas and containers.
@@ -88,10 +94,13 @@ def _watch(controller: int) -> None:
 def install(config: pytest.Config) -> None:
     """Start the guard in an xdist worker, and do nothing in each other process.
 
+    It does nothing on Windows. A process there keeps the id of its parent after the parent ends, so the guard could
+    not see that the controller is gone.
+
     Args:
         config: The pytest configuration. Only a worker's has ``workerinput``.
     """
-    if hasattr(config, "workerinput"):
+    if SIGKILL is not None and hasattr(config, "workerinput"):
         controller = getppid()
         atexit.register(_at_exit, getpid(), controller)
         threading.Thread(target=_watch, args=(controller,), name="orphan-worker-guard", daemon=True).start()
