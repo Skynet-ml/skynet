@@ -132,6 +132,7 @@ def answer_context(message):
     if os.environ.get("FAKE_CONTEXT_REPORT"):
         report = {"totalTokens": 1200, "maxTokens": 200000, "autoCompactThreshold": 167000,
                   "categories": [{"name": "Messages", "tokens": 1200}, {"name": "Free space", "tokens": 165800}]}
+        report |= json.loads(os.environ.get("FAKE_CONTEXT_PARTS", "{}"))
     out({"type": "control_response", "response": {"subtype": "success", "request_id": message["request_id"],
          "response": report}})
 
@@ -2153,6 +2154,97 @@ async def test_the_cli_context_report_after_the_result_becomes_the_last_usage(fa
     assert (usage.used_tokens, usage.context_window, usage.auto_compact_threshold) == (1200, 200000, 167000)
     assert usage.rows == (("messages", 1200),)
     assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
+
+
+@pytest.mark.parametrize("with_ids", [True, False])
+async def test_the_cli_context_report_names_the_parts_of_each_row(
+    fake_cli: Path, tmp_path: Path, with_ids: bool
+) -> None:
+    """Each row gets the parts that Claude Code counted, with and without category ids (SKY-1456).
+
+    Args:
+        fake_cli: Installs the fake ``claude``.
+        tmp_path: The test's temporary folder.
+        with_ids: Whether the CLI is new enough to send category ids.
+    """
+    categories = [
+        ("system_prompt", "System prompt", 100),
+        ("system_tools", "System tools", 200),
+        ("mcp_tools", "MCP tools", 90),
+        ("mcp_tools_deferred", "MCP tools (deferred)", 999),
+        ("mcp_instructions", "MCP server instructions", 20),
+        ("custom_agents", "Custom agents", 30),
+        ("memory_files", "Memory files", 70),
+        ("skills", "Skills", 40),
+        ("messages", "Messages", 650),
+        ("autocompact_buffer", "Autocompact buffer", 33000),
+        ("free_space", "Free space", 165800),
+    ]
+    home = Path.home()
+    encoded = str(home).replace("/", "-").replace(".", "-").replace("_", "-")
+    parts = {
+        "categories": [
+            {"name": name, "tokens": tokens, "isDeferred": key.endswith("_deferred")}
+            | ({"id": key} if with_ids else {})
+            for key, name, tokens in categories
+        ],
+        "systemTools": [{"name": "Read", "tokens": 50}, {"name": "Bash", "tokens": 120}],
+        "deferredBuiltinTools": [
+            {"name": "WebFetch", "tokens": 30, "isLoaded": True},
+            {"name": "Monitor", "tokens": 80, "isLoaded": False},
+        ],
+        "mcpTools": [
+            {"name": "mcp__docs__search", "serverName": "docs", "tokens": 90, "isLoaded": True},
+            {"name": "mcp__docs__write", "serverName": "docs", "tokens": 400, "isLoaded": False},
+        ],
+        "mcpInstructions": [{"serverName": "docs", "tokens": 20}],
+        "agents": [{"agentType": "reviewer", "source": "projectSettings", "tokens": 30}],
+        "memoryFiles": [
+            {"path": str(tmp_path / "CLAUDE.md"), "type": "Project", "tokens": 10},
+            {"path": str(home / ".claude" / "CLAUDE.md"), "type": "User", "tokens": 40},
+            {"path": f"{home}/.claude/projects/{encoded}-app/memory/MEMORY.md", "type": "AutoMem", "tokens": 15},
+            {"path": "/elsewhere/person/CLAUDE.md", "type": "Managed", "tokens": 5},
+        ],
+        "skills": {"skillFrontmatter": [{"name": "deploy", "source": "userSettings", "tokens": 40}]},
+        "messageBreakdown": {
+            "userMessageTokens": 100,
+            "assistantMessageTokens": 200,
+            "toolCallTokens": 50,
+            "toolResultTokens": 300,
+            "attachmentTokens": 0,
+            "toolCallsByType": [],
+        },
+    }
+    session = claude.PROVIDER.create()
+    env = {"FAKE_SCENARIO": "text", "FAKE_CONTEXT_REPORT": "1", "FAKE_CONTEXT_PARTS": json.dumps(parts)}
+    events = await _collect(session, _config(tmp_path, "text", env=env))
+    await session.close()
+    usage = [event for event in events if isinstance(event, UsageUpdated)][-1]
+    assert (usage.count_method, usage.buffer_tokens) == ("cli", 33000)
+    assert usage.rows == (
+        ("system_prompt", 100),
+        ("builtin_tools", 200),
+        ("connector_tools", 90),
+        ("connector_instructions", 20),
+        ("custom_agents", 30),
+        ("memory_files", 70),
+        ("skills", 40),
+        ("messages", 650),
+    )
+    assert dict(usage.row_items) == {
+        "builtin_tools": (("Bash", 120, ""), ("Read", 50, ""), ("WebFetch", 30, "")),
+        "connector_tools": (("search", 90, "docs"),),
+        "connector_instructions": (("docs", 20, ""),),
+        "custom_agents": (("reviewer", 30, ""),),
+        "memory_files": (
+            ("~/.claude/CLAUDE.md", 40, ""),
+            ("~/.claude/projects/-app/memory/MEMORY.md", 15, ""),
+            ("CLAUDE.md", 10, ""),
+            ("CLAUDE.md", 5, ""),
+        ),
+        "skills": (("deploy", 40, ""),),
+        "messages": (("tool_results", 300, ""), ("assistant", 250, ""), ("user", 100, "")),
+    }
 
 
 async def test_the_context_report_keeps_the_last_calls_cache_writes(fake_cli: Path, tmp_path: Path) -> None:

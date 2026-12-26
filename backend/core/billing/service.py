@@ -20,6 +20,7 @@ import logging
 import math
 import os
 import re
+import secrets
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta, tzinfo
@@ -120,6 +121,13 @@ def grant_cents() -> int:
 # treats such a row as having no real Stripe customer yet and provisions one.
 LOCAL_CUSTOMER_PREFIX = "local:"
 
+# Ledger owner and kinds of a refund or dispute that arrived before its top-up
+# (SKY-1455). The owner is not an account. The rows move no money and stay in the
+# append-only ledger; they apply once, because a payment gets only one top-up.
+_EARLY_CLAWBACK_OWNER = "payment-without-topup"
+_EARLY_REFUND = "early_refund"
+_EARLY_DISPUTE = "early_dispute"
+
 # Width of the ``billing_customers.stripe_customer_id`` column.
 _CUSTOMER_ID_MAX_LENGTH = 64
 
@@ -142,6 +150,39 @@ def local_customer_id(username: str) -> str:
     """
     digest = hashlib.sha256(username.encode("utf-8")).hexdigest()
     return f"{LOCAL_CUSTOMER_PREFIX}{digest[: _CUSTOMER_ID_MAX_LENGTH - len(LOCAL_CUSTOMER_PREFIX)]}"
+
+
+def anonymized_username(username: str) -> str:
+    """Derive the stable, PII-free tombstone prefix for a deleted identity.
+
+    The token is a truncated SHA-256 of the username, so every deletion of the
+    same person shares this prefix while carrying no recoverable email.
+
+    Args:
+        username: The account's lowercased-email identity.
+
+    Returns:
+        A ``deleted-user-<hash>`` token with no personal data.
+    """
+    digest = hashlib.sha256(username.encode("utf-8")).hexdigest()[:16]
+    return f"deleted-user-{digest}"
+
+
+def deletion_tombstone(username: str) -> str:
+    """Build the tombstone for one deletion of ``username``.
+
+    One email can be deleted, signed up again and deleted again. The wallet
+    keeps its tombstone as its primary key, so each deletion needs its own
+    name (SKY-602). The random part makes it unique; the hash part still
+    links every deletion of one email.
+
+    Args:
+        username: The account's lowercased-email identity.
+
+    Returns:
+        A ``deleted-user-<hash>-<random>`` token with no personal data.
+    """
+    return f"{anonymized_username(username)}-{secrets.token_hex(4)}"
 
 
 def _is_customerless(customer_id: str) -> bool:
@@ -877,6 +918,10 @@ class StripeBillingService:
 
         Returns:
             The Stripe customer id (``cus_…``).
+
+        Raises:
+            DomainError: 401 ``auth.account_not_found`` when the account was
+                deleted during the Stripe call; no wallet is made then.
         """
         with Session(self._engine) as session:
             row = session.get(BillingCustomerModel, username)
@@ -886,7 +931,8 @@ class StripeBillingService:
         customer = stripe_mod.Customer.create(email=username, metadata={"username": username})
         now = datetime.now(UTC)
         with Session(self._engine) as session:
-            existing = session.get(BillingCustomerModel, username)
+            # The lock waits for an open deletion, which renames the wallet.
+            existing = session.get(BillingCustomerModel, username, with_for_update=True)
             if existing is not None:
                 # A local debit may have created a placeholder row before the
                 # account reached Stripe; upgrade it in place to the real id so the
@@ -897,6 +943,10 @@ class StripeBillingService:
                     session.commit()
                     return customer.id
                 return existing.stripe_customer_id
+            # A new wallet of a deleted account would keep its email and take the payment as
+            # spendable credit. The lock holds a deletion back until this wallet is there to close.
+            if session.get(UserModel, username, with_for_update={"read": True, "key_share": True}) is None:
+                raise DomainError("auth.account_not_found", status=401)
             session.add(
                 BillingCustomerModel(
                     username=username,
@@ -1206,8 +1256,9 @@ class StripeBillingService:
             The hosted Customer Portal URL.
 
         Raises:
-            DomainError: 502 when Stripe cannot create the portal session; 503
-                when Stripe is not configured.
+            DomainError: 401 when the account was deleted meanwhile; 502 when
+                Stripe cannot create the portal session; 503 when Stripe is not
+                configured.
         """
         stripe_mod = self._stripe()
         customer_id = self.get_or_create_customer(username)
@@ -1306,6 +1357,10 @@ class StripeBillingService:
 
         Returns:
             The hosted Stripe Checkout URL, or the embedded session's client secret.
+
+        Raises:
+            DomainError: 401 when the account was deleted meanwhile; 503 when
+                Stripe is not configured.
         """
         stripe_mod = self._stripe()
         metadata = {"username": username, "pack_id": pack_id, "cents": str(cents)}
@@ -2027,7 +2082,13 @@ class StripeBillingService:
         """Credit a completed one-time pack purchase to the buyer's balance.
 
         An account carrying refund/chargeback debt repays it from the purchase
-        first; only the remainder becomes spendable.
+        first; only the remainder becomes spendable. A refund or dispute that
+        arrived before this event is applied to the new top-up.
+
+        A purchase of a deleted account goes on its closed wallet and is
+        forfeited there with a ``closure`` row, as the deletion does with a
+        balance. A later refund reverses that row (:meth:`_write_clawback`).
+        The operator gets an alert to refund it; the code never refunds.
 
         Args:
             session: Open session (caller commits).
@@ -2037,7 +2098,8 @@ class StripeBillingService:
         Returns:
             ``(username, cents, pack_id)`` for a credited purchase, or ``None``
             when the session was not a paid one-time payment worth crediting,
-            or when its PaymentIntent already has a top-up row.
+            when its PaymentIntent already has a top-up row, or when the
+            account is deleted.
         """
         if obj.get("mode") != "payment" or obj.get("payment_status") != "paid":
             return None
@@ -2051,6 +2113,8 @@ class StripeBillingService:
             return None
         # Locked before the purchase check, so two events of one purchase
         # serialize here and the second sees the first's top-up row.
+        if payment_intent is not None:
+            self._lock_payment(session, payment_intent)
         customer = session.get(BillingCustomerModel, username, with_for_update=True)
         # The completion and the async success are two event ids for one
         # purchase, so the event-id ledger alone cannot stop a second credit.
@@ -2062,13 +2126,21 @@ class StripeBillingService:
             is not None
         ):
             return None
+        stripe_customer = _stripe_id(obj.get("customer"))
+        deleted, closed_wallet = self._deleted_buyer(
+            session, username, customer, stripe_customer, int(obj.get("created") or 0)
+        )
+        if deleted:
+            customer = closed_wallet
+            username = deletion_tombstone(username) if customer is None else customer.username
         if customer is None:
             customer = BillingCustomerModel(
                 username=username,
                 # A session without a customer must not store "": the column is
                 # unique, so a second customerless buyer would fail the webhook.
-                stripe_customer_id=_stripe_id(obj.get("customer")) or local_customer_id(username),
+                stripe_customer_id=stripe_customer or local_customer_id(username),
                 balance_cents=0,
+                grant_remaining=0 if deleted else None,
             )
             session.add(customer)
         repaid = min(int(customer.debt_cents or 0), cents)
@@ -2097,7 +2169,179 @@ class StripeBillingService:
                     stripe_event_id=event_id,
                 )
             )
+        if deleted and customer.balance_cents:
+            session.add(
+                WalletLedgerModel(
+                    username=username,
+                    delta_cents=-int(customer.balance_cents),
+                    kind="closure",
+                    description="Paid after account deletion",
+                    stripe_event_id=event_id,
+                )
+            )
+            customer.balance_cents = 0
+        # The clawback reads the wallet again under its lock, which would drop unsaved changes.
+        session.flush()
+        if payment_intent is not None:
+            self._apply_early_clawbacks(session, payment_intent)
+        if deleted:
+            self._report_payment_of_deleted_account(session, username, cents, payment_intent, event_id)
+            return None
         return username, cents, pack_id
+
+    @staticmethod
+    def _lock_payment(session: Session, payment_intent: str) -> None:
+        """Run the webhook transactions of one PaymentIntent one after the other.
+
+        A refund that overlaps its top-up finds no row to lock, so a row lock
+        cannot order the two events. Callers take this lock before any wallet.
+
+        Args:
+            session: Open session; the lock holds until the caller commits.
+            payment_intent: The Stripe PaymentIntent id.
+        """
+        if session.get_bind().dialect.name == "postgresql":
+            session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(payment_intent, 0))))
+
+    @staticmethod
+    def _deleted_buyer(
+        session: Session,
+        username: str,
+        wallet: BillingCustomerModel | None,
+        stripe_customer: str | None,
+        opened_at: int,
+    ) -> tuple[bool, BillingCustomerModel | None]:
+        """Find out if a deleted account opened a checkout, and lock its closed wallet.
+
+        The email alone does not tell: the same email can have a new account.
+        The customer id of a hosted checkout names the wallet. An embedded
+        checkout has no customer, so its open time is compared with the sign-up
+        of the current account.
+
+        The caller locks the open wallet before this locks the ``users`` row, as
+        account deletion does. A deletion that is not committed yet makes this
+        wait for its result. The closed wallet comes last. No later deletion locks
+        it: deletions of one account run one after the other, and each locks only
+        the open wallet.
+
+        Args:
+            session: Open session (caller commits).
+            username: Lowercased buyer from the checkout metadata.
+            wallet: The buyer's open wallet, already locked, or ``None``.
+            stripe_customer: Customer id on the Checkout Session, if any.
+            opened_at: Unix time when the Checkout Session was created.
+
+        Returns:
+            Whether a deleted account opened the checkout, and its closed
+            wallet. The wallet is ``None`` when the account had none.
+        """
+        if wallet is not None and wallet.stripe_customer_id == stripe_customer:
+            return False, None
+        closed = session.scalars(
+            select(BillingCustomerModel)
+            .where(BillingCustomerModel.username.startswith(anonymized_username(username)))
+            .order_by(BillingCustomerModel.created_at.desc())
+        ).all()
+        owner = next((row for row in closed if row.stripe_customer_id == stripe_customer), None)
+        if owner is None:
+            account = session.get(UserModel, username, with_for_update={"read": True, "key_share": True})
+            if account is not None:
+                signed_up = account.created_at
+                signed_up = signed_up if signed_up.tzinfo else signed_up.replace(tzinfo=UTC)
+                # Stripe gives whole seconds, so compare whole seconds.
+                if not 0 < opened_at < int(signed_up.timestamp()):
+                    return False, None
+            owner = closed[0] if closed else None
+        if owner is not None:
+            session.refresh(owner, with_for_update=True)
+        return True, owner
+
+    def _apply_early_clawbacks(self, session: Session, payment_intent: str) -> None:
+        """Apply the refunds and disputes that arrived before their top-up.
+
+        Args:
+            session: Open session with the top-up flushed (caller commits).
+            payment_intent: The PaymentIntent that the top-up belongs to.
+        """
+        early = session.scalars(
+            select(WalletLedgerModel)
+            .where(
+                WalletLedgerModel.stripe_payment_intent_id == payment_intent,
+                WalletLedgerModel.username == _EARLY_CLAWBACK_OWNER,
+            )
+            .order_by(WalletLedgerModel.id)
+        ).all()
+        for row in early:
+            event_id, cents = str(row.stripe_event_id), int(row.uncollected_cents or 0)
+            if row.kind == _EARLY_REFUND:
+                self._on_charge_refunded(
+                    session, event_id, {"payment_intent": payment_intent, "amount_refunded": cents}
+                )
+            else:
+                self._on_dispute_created(session, event_id, {"payment_intent": payment_intent, "amount": cents})
+            session.flush()
+
+    def _keep_early_clawback(self, session: Session, event_id: str, payment_intent: str, cents: int, kind: str) -> None:
+        """Keep a refund or dispute whose PaymentIntent has no top-up yet.
+
+        Stripe does not deliver events in order, and it does not send this one
+        again. Without the row, a late top-up would credit money that already
+        went back. A charge that never was a top-up leaves the row unused.
+
+        Args:
+            session: Open session (caller commits).
+            event_id: Stripe event id of the refund or dispute.
+            payment_intent: The Stripe PaymentIntent id.
+            cents: Refunded (cumulative) or disputed cents.
+            kind: Ledger kind of the kept row.
+        """
+        logger.warning(
+            "%s of %d cents for payment_intent %s without a top-up (event %s); kept for a late top-up",
+            kind,
+            cents,
+            payment_intent,
+            event_id,
+        )
+        session.add(
+            WalletLedgerModel(
+                username=_EARLY_CLAWBACK_OWNER,
+                delta_cents=0,
+                kind=kind,
+                description="Waits for its top-up",
+                stripe_event_id=event_id,
+                stripe_payment_intent_id=payment_intent,
+                uncollected_cents=cents,
+            )
+        )
+
+    def _report_payment_of_deleted_account(
+        self, session: Session, wallet: str, cents: int, payment_intent: str | None, event_id: str
+    ) -> None:
+        """Tell the operator to refund a payment of a deleted account, unless it already went back.
+
+        Args:
+            session: Open session with the purchase flushed.
+            wallet: Name of the closed wallet; it holds no personal data.
+            cents: Cents that the purchase would have granted.
+            payment_intent: The Stripe PaymentIntent id, if any.
+            event_id: Stripe event id of the purchase.
+        """
+        returned = self._pi_clawback_context(session, payment_intent)[2] if payment_intent else 0
+        if returned >= cents:
+            return
+        logger.warning(
+            "payment for deleted account %s: cents=%d returned=%d payment_intent=%s event=%s; refund it by hand",
+            wallet,
+            cents,
+            returned,
+            payment_intent,
+            event_id,
+        )
+        send_alert(
+            "Billing: a deleted account paid for a top-up; refund it in Stripe",
+            body=f"wallet={wallet} cents={cents} returned={returned} payment_intent={payment_intent} event={event_id}",
+            level="WARNING",
+        )
 
     def _pi_clawback_context(self, session: Session, payment_intent: str) -> tuple[str | None, int, int]:
         """Sum a PaymentIntent's ledger into (account, cents granted, cents already reversed).
@@ -2170,8 +2414,8 @@ class StripeBillingService:
         Fires on every ``charge.refunded`` event. ``amount_refunded`` is the
         charge's cumulative refunded cents, so the cents to
         remove now are that cumulative figure — capped at what the top-up granted —
-        minus what earlier refunds already reversed. A charge Skynet never credited
-        (no matching top-up) is logged and skipped.
+        minus what earlier refunds already reversed. A refund without a matching
+        top-up is kept for a late top-up (:meth:`_keep_early_clawback`).
 
         Args:
             session: Open session (caller commits).
@@ -2182,13 +2426,10 @@ class StripeBillingService:
         refunded = int(obj.get("amount_refunded") or 0)
         if not payment_intent or refunded <= 0:
             return
+        self._lock_payment(session, payment_intent)
         username, granted, clawed = self._locked_clawback_context(session, payment_intent)
         if username is None:
-            logger.warning(
-                "refund for unrecognized payment_intent %s (event %s); nothing to claw back",
-                payment_intent,
-                event_id,
-            )
+            self._keep_early_clawback(session, event_id, payment_intent, refunded, _EARLY_REFUND)
             return
         delta = max(0, min(refunded, granted) - clawed)
         if delta <= 0:
@@ -2209,8 +2450,8 @@ class StripeBillingService:
         Fires on ``charge.dispute.created``. ``amount`` is the disputed cents; the
         funds have left Skynet's Stripe balance, so the
         matching cents are removed, capped at the top-up's still-unreversed cents
-        so a dispute after a partial refund never double-counts. A dispute on a charge
-        Skynet never credited is logged and skipped.
+        so a dispute after a partial refund never double-counts. A dispute without
+        a matching top-up is kept for a late top-up (:meth:`_keep_early_clawback`).
 
         Args:
             session: Open session (caller commits).
@@ -2221,13 +2462,10 @@ class StripeBillingService:
         disputed = int(obj.get("amount") or 0)
         if not payment_intent or disputed <= 0:
             return
+        self._lock_payment(session, payment_intent)
         username, granted, clawed = self._locked_clawback_context(session, payment_intent)
         if username is None:
-            logger.warning(
-                "dispute for unrecognized payment_intent %s (event %s); nothing to claw back",
-                payment_intent,
-                event_id,
-            )
+            self._keep_early_clawback(session, event_id, payment_intent, disputed, _EARLY_DISPUTE)
             return
         delta = max(0, min(disputed, granted - clawed))
         if delta <= 0:

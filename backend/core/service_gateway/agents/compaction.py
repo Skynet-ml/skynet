@@ -83,10 +83,13 @@ CONTEXT_PARTS = (
     "builtin_tools",
     "connector_tools",
     "connector_instructions",
+    "custom_agents",
     "skills",
     "memory_files",
 )
 MESSAGES_ROW = "messages"
+# The items a context row names at most. The last one then holds the rest and has no name.
+MAX_ROW_ITEMS = 50
 # The summary must fit the reply room it was written in. The client sends it
 # back every turn, and the request fields cap it at this length.
 SUMMARY_MAX_CHARS = RESERVE_TOKENS * _CHARS_PER_TOKEN
@@ -754,15 +757,39 @@ def split_system_and_tools(
     return system_and_tools, dict(zip(names, shares, strict=True))
 
 
-def context_rows(total: int, parts: dict[str, int]) -> list[dict[str, Any]]:
+def share_items(items: list[dict[str, Any]], size: int, tokens: int) -> list[dict[str, Any]]:
+    """Share the tokens of a context row among the things it holds, the largest first.
+
+    Args:
+        items: ``{name, tokens, source?}`` of each thing, with its size in the unit of ``size``.
+        size: The size of the whole row. What no item holds, such as a heading, stays out of the items.
+        tokens: The tokens of the row.
+
+    Returns:
+        At most :data:`MAX_ROW_ITEMS` items, whose tokens sum to ``tokens`` or less.
+    """
+    # An item without a name is the rest of an earlier share, so it stays last.
+    ordered: list[dict[str, Any]] = sorted(items, key=lambda item: (not item["name"], -item["tokens"]))
+    if len(ordered) > MAX_ROW_ITEMS:
+        kept, others = ordered[: MAX_ROW_ITEMS - 1], ordered[MAX_ROW_ITEMS - 1 :]
+        ordered = [*kept, {"name": "", "tokens": sum(item["tokens"] for item in others)}]
+    weights = [item["tokens"] for item in ordered]
+    shares = largest_remainder([*weights, max(0, size - sum(weights))], tokens)
+    return [{**item, "tokens": share} for item, share in zip(ordered, shares, strict=False)]
+
+
+def context_rows(
+    total: int, parts: dict[str, int], items: dict[str, list[dict[str, Any]]] | None = None
+) -> list[dict[str, Any]]:
     """Build a turn's context rows, which sum to the total: the stored parts, then the messages.
 
     Args:
         total: The last model call's input tokens.
         parts: The stored tokens of each part that the route measures.
+        items: The stored items of the parts that have some, from :func:`share_items`.
 
     Returns:
-        ``{id, tokens}`` rows for the stored parts in :data:`CONTEXT_PARTS`
+        ``{id, tokens, items?}`` rows for the stored parts in :data:`CONTEXT_PARTS`
         order, then :data:`MESSAGES_ROW` with the rest of ``total``. Parts
         larger than ``total`` shrink to it.
     """
@@ -771,5 +798,8 @@ def context_rows(total: int, parts: dict[str, int]) -> list[dict[str, Any]]:
     if sum(tokens) > total:
         # A provider can count the same prompt lower on a later call.
         tokens = largest_remainder(tokens, total)
-    rows = [{"id": part, "tokens": count} for part, count in zip(names, tokens, strict=True)]
+    rows: list[dict[str, Any]] = []
+    for part, count in zip(names, tokens, strict=True):
+        named = share_items((items or {}).get(part, []), int(parts[part]), count)
+        rows.append({"id": part, "tokens": count, **({"items": named} if named else {})})
     return [*rows, {"id": MESSAGES_ROW, "tokens": total - sum(tokens)}]

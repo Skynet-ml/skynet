@@ -7,7 +7,6 @@ const stubs: Record<string, string> = {
   "@/shared/lib/oauth-return": "export const forgetOAuthReturn = () => {};",
   "@/shared/lib/i18n": "export const I18N_KEY = {}; export const tI18n = key => key;",
   "@/shared/lib/report-error": "export const reportHandledError = () => {};",
-  "@/shared/lib/account-missing": "export const ACCOUNT_MISSING_CODE = 'missing'; export const announceAccountMissing = () => {}; export const isAccountMissingResponse = () => false;",
   "@/shared/lib/runtime-env": "export const getRuntimeEnv = () => ({ apiUrl: 'https://desktop.test' }); export const isLocalMode = () => globalThis.accountTestLocal;",
   "@/shared/hooks/use-linked-account": "export const wasLinked = () => globalThis.accountTestLinked === true;",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
@@ -21,6 +20,9 @@ registerHooks({
     }
     if (specifier === "@/shared/lib/resource-mode") {
       return { shortCircuit: true, url: new URL("./resource-mode.ts", import.meta.url).href };
+    }
+    if (specifier === "@/shared/lib/account-missing") {
+      return { shortCircuit: true, url: new URL("./account-missing.ts", import.meta.url).href };
     }
     if (stubs[specifier]) {
       return { shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(stubs[specifier])}` };
@@ -135,5 +137,63 @@ test("a missing hosted link fails without a local account fallback", async () =>
     ]);
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test("a 401 retry never sends one account's request, or its sign-out, as another account", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  const events: string[] = [];
+  Object.assign(globalThis, {
+    accountTestLocal: false,
+    window: { dispatchEvent: (event: Event) => events.push(event.type) },
+  });
+  const signIn = (account: string) => {
+    api.setApiAuthToken(`${account}-old`);
+    api.setApiAuthAccount(account);
+    api.setApiAuthTokenRefresher(async () => `${account}-fresh`);
+  };
+  const senders = {
+    stream: () => api.fetchWithAuthRetry("https://desktop.test/agent", { method: "POST" }),
+    request: () => api.getBillingProfile().catch(() => null),
+  };
+  try {
+    for (const [name, sendOne] of Object.entries(senders)) {
+      for (const switchAt of ["never", "send", "refresh"]) {
+        const label = `${name}, switch at ${switchAt}`;
+        const tokens: (string | null)[] = [];
+        signIn("a");
+        if (switchAt === "refresh") {
+          api.setApiAuthTokenRefresher(async () => {
+            signIn("b");
+            return "a-fresh";
+          });
+        }
+        globalThis.fetch = async (_url, init) => {
+          tokens.push(new Headers(init?.headers).get("Authorization"));
+          if (switchAt === "send" && tokens.length === 1) signIn("b");
+          return Response.json({ code: "auth.account_not_found" }, { status: 401 });
+        };
+        events.length = 0;
+        await sendOne();
+        const stays = switchAt === "never";
+        assert.deepEqual(tokens, stays ? ["Bearer a-old", "Bearer a-fresh"] : ["Bearer a-old"], label);
+        assert.deepEqual(events, stays ? ["account-missing"] : [], label);
+
+        if (switchAt !== "refresh") continue;
+        globalThis.fetch = async (_url, init) => {
+          tokens.push(new Headers(init?.headers).get("Authorization"));
+          return Response.json({});
+        };
+        await sendOne();
+        assert.equal(tokens.at(-1), "Bearer b-old", `${label}: the new account keeps its own token`);
+      }
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    Object.assign(globalThis, { window: originalWindow });
+    api.setApiAuthToken(undefined);
+    api.setApiAuthAccount("");
+    api.setApiAuthTokenRefresher(undefined);
   }
 });

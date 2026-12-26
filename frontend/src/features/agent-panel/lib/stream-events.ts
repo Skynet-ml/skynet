@@ -14,7 +14,12 @@ import type {
 import type { AccountLimit, TodoList, TodoStep } from "@/shared/ui/agent/types";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { parseStartSteps } from "./start-steps.ts";
-import type { ContextReport, ContextRowReport } from "@/shared/ui/agent/context-usage";
+import type {
+  ContextCountMethod,
+  ContextItem,
+  ContextReport,
+  ContextRowReport,
+} from "@/shared/ui/agent/context-usage";
 
 /** True when `value` is the auto-review's `{denied: true}` block. */
 function isDenial(value: unknown): value is { denied: true } {
@@ -181,9 +186,24 @@ function contextRows(value: unknown): ContextRowReport[] {
     const item = record(raw);
     const id = text(item.id);
     const tokens = num(item.tokens);
-    return id && tokens !== null && tokens >= 0 ? [{ id, tokens }] : [];
+    if (!id || tokens === null || tokens < 0) return [];
+    const items = contextItems(item.items);
+    return [items.length ? { id, tokens, items } : { id, tokens }];
   });
 }
+
+/** What a row holds. An empty name is the sum of the items the backend left out. */
+function contextItems(value: unknown): ContextItem[] {
+  return list(value).flatMap((raw) => {
+    const item = record(raw);
+    const tokens = num(item.tokens);
+    if (typeof item.name !== "string" || tokens === null || tokens < 0) return [];
+    const source = text(item.source);
+    return [source ? { name: item.name, tokens, source } : { name: item.name, tokens }];
+  });
+}
+
+const COUNT_METHODS: readonly unknown[] = ["vendor", "tokenizer", "estimate", "cli"];
 
 /** A `context_usage` event's numbers. */
 function contextUsage(data: Record<string, unknown>): ContextReport {
@@ -202,6 +222,8 @@ function contextUsage(data: Record<string, unknown>): ContextReport {
   if (threshold != null) report.autoCompactThreshold = threshold;
   if (buffer != null) report.bufferTokens = buffer;
   if (Array.isArray(data.rows)) report.rows = contextRows(data.rows);
+  const countMethod = data.count_method ?? data.countMethod;
+  if (COUNT_METHODS.includes(countMethod)) report.countMethod = countMethod as ContextCountMethod;
   return report;
 }
 

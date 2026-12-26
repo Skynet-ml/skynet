@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import html
 import itertools
 import json
 import os
@@ -50,6 +51,7 @@ from core.local.chat_providers.base import (
     ChatMode,
     CommandsListed,
     ContextCompacted,
+    ContextItem,
     FileChange,
     InputOption,
     InputQuestion,
@@ -72,6 +74,7 @@ from core.local.chat_providers.base import (
     UserInputRequested,
     mcp_name,
 )
+from core.local.chat_providers.context_split import Counter, Parts, count_parts, estimated_split, shown_path
 from core.local.chat_providers.kept_clis import record_cli
 from core.local.claude_code import find_cli, search_path
 from core.local.cli_commands import CliCommand, clean, command_word, resolve_command, split_command
@@ -127,6 +130,9 @@ SUBAGENT_COMMAND = "skynet-subagents"
 _SUBAGENT_DIALOG = "skynet-subagent:"
 # The status key under which the extension sends every tool name of the session.
 _TOOLS_STATUS = "skynet-tools"
+_CONTEXT_STATUS = "skynet-context"
+_SKILL_LIST = re.compile(r"<available_skills>.*?</available_skills>", re.DOTALL)
+_SKILL = re.compile(r"<skill>\s*<name>(.*?)</name>.*?</skill>", re.DOTALL)
 # A subagent starts no other subagent: neither Skynet's nor one from the user's own Pi extension.
 _CHILD_EXCLUDED_TOOLS = f"subagent,{SUBAGENT_TOOL}"
 # Pi's thinking levels above `off`, lowest first (pi-ai `getSupportedThinkingLevels`).
@@ -174,6 +180,7 @@ const SUBAGENT_TOOL = "skynet_subagent";
 const SUBAGENT_COMMAND = "skynet-subagents";
 const SUBAGENT_DIALOG = "skynet-subagent:";
 const TOOLS_STATUS = "skynet-tools";
+const CONTEXT_STATUS = "skynet-context";
 const CODE_MODE_TOOL = "codemode";
 const CODE_MODE_ENTRY = "skynet-code-mode";
 const ANTHROPIC_FAST_MODE_MODELS = new Set(["claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-5"]);
@@ -517,6 +524,27 @@ export default async function skynetMcpExtension(pi: ExtensionAPI) {
   pi.on("agent_start", (_event, ctx) => {
     if (typeof pi.getAllTools !== "function") return;
     ctx.ui.setStatus(TOOLS_STATUS, JSON.stringify(pi.getAllTools().map((tool) => tool.name)));
+  });
+
+  // Pi reports only a total. The prompt parts of the real request let Skynet count the split on this
+  // computer. An older Pi without these fields sends nothing, and the chat then shows the total.
+  let contextFiles: ReadonlyArray<{ path: string; content: string }> | undefined;
+  let sentContext = "";
+  pi.on("before_agent_start", (event) => {
+    contextFiles = event.systemPromptOptions?.contextFiles;
+  });
+  pi.on("before_provider_request", (event, ctx) => {
+    const declared = (event.payload as { tools?: unknown } | null | undefined)?.tools;
+    if (contextFiles === undefined || !Array.isArray(declared) || typeof ctx.getSystemPrompt !== "function") return;
+    const tools = declared.flatMap((tool) => tool?.functionDeclarations ?? [tool]).map((tool) => ({
+      name: String(tool?.name ?? tool?.function?.name ?? tool?.type ?? "tool"),
+      text: JSON.stringify(tool),
+    }));
+    const files = contextFiles.map(({ path, content }) => ({ path, content }));
+    const context = JSON.stringify({ prompt: ctx.getSystemPrompt(), files, tools });
+    if (context === sentContext) return;
+    sentContext = context;
+    ctx.ui.setStatus(CONTEXT_STATUS, context);
   });
 
   const endpoint = env(URL_ENV);
@@ -942,6 +970,35 @@ def usage_event(usage: Any, context_window: int | None) -> UsageUpdated | None:
     )
 
 
+def context_parts(context: dict[str, Any], cwd: Path, count: Counter) -> Parts:
+    """Count the parts of the prompt that the bridge extension read from Pi's request.
+
+    Args:
+        context: The system ``prompt``, the context ``files`` in it and the declared ``tools``.
+        cwd: The chat's folder.
+        count: The token counter.
+
+    Returns:
+        The items by row id.
+    """
+    prompt = context["prompt"]
+    parts: Parts = {"builtin_tools": [], "connector_tools": [], "skills": [], "memory_files": []}
+    for file in context["files"]:
+        # An extension can replace the prompt, and then the file is not in it.
+        if file["content"] and file["content"] in prompt:
+            prompt = prompt.replace(file["content"], "", 1)
+            parts["memory_files"].append(ContextItem(shown_path(file["path"], cwd), count([file["content"]])))
+    if listed := _SKILL_LIST.search(prompt):
+        parts["skills"] = [ContextItem(html.unescape(m[1]), count([m[0]])) for m in _SKILL.finditer(listed[0])]
+        prompt = prompt.replace(listed[0], _SKILL.sub("", listed[0]), 1)
+    for tool in context["tools"]:
+        server, name = mcp_name(tool["name"])
+        row = parts["connector_tools" if server else "builtin_tools"]
+        row.append(ContextItem(name or tool["name"], count([tool["text"]]), server))
+    parts["system_prompt"] = [ContextItem("", count([prompt]))]
+    return parts
+
+
 def question(dialog_id: str, method: str, title: str, event: dict[str, Any]) -> tuple[InputQuestion, dict[str, str]]:
     """Build the question of a select, input or editor dialog (T3 ``piQuestion``).
 
@@ -1343,6 +1400,9 @@ class PiChatSession:
         # Content index -> the current assistant message's text and thinking blocks.
         self._items: dict[int, _StreamItem] = {}
         self._context_window: int | None = None
+        # The prompt parts of Pi's last request, and their counted tokens once a usage needs them.
+        self._context: dict[str, Any] | None = None
+        self._parts: Parts | None = None
         self._last_used: int | None = None
         self._tool_args: dict[str, Any] = {}
         self._output_bytes: dict[str, int] = {}
@@ -1831,6 +1891,9 @@ class PiChatSession:
             return
         if method == "setStatus" and event.get("statusKey") == _TOOLS_STATUS:
             self._events.put_nowait(ToolsListed(tuple(json.loads(event["statusText"]))))
+            return
+        if method == "setStatus" and event.get("statusKey") == _CONTEXT_STATUS:
+            self._context, self._parts = json.loads(event["statusText"]), None
             return
         if method not in _QUESTION_DIALOGS and method != "confirm":
             return
@@ -2349,7 +2412,30 @@ class PiChatSession:
             if event is _SETTLED:
                 yield await self._settle(config)
                 return
+            if isinstance(event, UsageUpdated):
+                event = await self._split(event, config)
             yield event
+
+    async def _split(self, usage: UsageUpdated, config: SessionConfig) -> UsageUpdated:
+        """Split Pi's total with the prompt parts that the bridge extension sent.
+
+        Args:
+            usage: Pi's total.
+            config: The session config.
+
+        Returns:
+            The usage, with rows when the parts are known.
+        """
+        context = self._context
+        if context is None:
+            return usage
+        parts = self._parts
+        if parts is None:
+            parts = await count_parts(lambda count: context_parts(context, config.cwd, count), config.model)
+            # A newer request's parts can arrive during the count.
+            if self._context is context:
+                self._parts = parts
+        return estimated_split(usage, parts)
 
     async def _settle(self, config: SessionConfig) -> TurnCompleted:
         """End the turn after ``agent_settled`` and read the session file (T3 ``adoptLiveSessionFile``).

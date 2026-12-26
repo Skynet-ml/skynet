@@ -8,6 +8,7 @@ const stubs: Record<string, string> = {
   "@/shared/lib/api":
     "export const announceWalletChange = () => { globalThis.streamTestWallet += 1; };" +
     "export const apiUrl = (path) => path;" +
+    "export const getApiAuthAccount = () => globalThis.streamTestAccount ?? '';" +
     "export const fetchWithAuthRetry = async (url, init) => globalThis.streamTestFetch ? globalThis.streamTestFetch(url, init) : new Response(globalThis.streamTestBody);",
 };
 registerHooks({
@@ -439,5 +440,46 @@ test("a validation error shows a message, never its JSON", async () => {
     assert.equal(calls, 1);
     assert.equal(errors.length, 1);
     assert.doesNotMatch(errors[0]!, /[{[]|media_ids/);
+  }
+});
+
+test("an account change during the reconnect wait does not send the turn as the new account", async () => {
+  const g = globalThis as { streamTestAccount?: string };
+  const online = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  try {
+    for (const cause of ["edge 503", "offline"]) {
+      Object.defineProperty(globalThis, "navigator", {
+        configurable: true,
+        value: { onLine: cause !== "offline" },
+      });
+      g.streamTestAccount = "a";
+      const senders: (string | undefined)[] = [];
+      const progress: unknown[] = [];
+      const errors: string[] = [];
+      await withFetch(
+        async () => {
+          senders.push(g.streamTestAccount);
+          if (senders.length > 1) return doneResponse();
+          if (cause === "offline") throw new TypeError("Failed to fetch");
+          return new Response("Service Unavailable", { status: 503 });
+        },
+        () =>
+          streamGeneralistAgent({} as never, {
+            onReconnect: (p: unknown) => {
+              progress.push(p);
+              g.streamTestAccount = "b";
+            },
+            onDone: () => {},
+            onError: (message: string) => errors.push(message),
+          } as never),
+      );
+      assert.deepEqual(senders, ["a"], cause);
+      assert.equal(progress.at(-1), null, cause);
+      assert.equal(errors.length, 1, cause);
+    }
+  } finally {
+    delete g.streamTestAccount;
+    if (online) Object.defineProperty(globalThis, "navigator", online);
+    else delete (globalThis as { navigator?: unknown }).navigator;
   }
 });

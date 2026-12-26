@@ -70,6 +70,7 @@ from ...api.interview_model import interview_model_id
 from ...api.model_catalog import agent_model_id, catalog_snapshot
 from ...api.suggest_model import byok_suggest_model
 from ...async_tasks import log_failure
+from ...billing import byok_provider_for_litellm
 from ...billing.model_dispatch import BYOK_FUNDS_EXHAUSTED
 from ...brand import APP_NAME
 from ...config import settings
@@ -178,7 +179,14 @@ from .cli_turn import (
 )
 from .code import _agent_error_payload, _format_agent_error, _reply_language, _require_answer
 from .code_mode import EVERYTHING, RUN_CODE_TOOL, CallJournal, CodeMode, observe_calls, one_decision
-from .compaction import IMAGE_TOKENS, compact_threshold, context_rows, split_system_and_tools
+from .compaction import (
+    IMAGE_TOKENS,
+    compact_threshold,
+    context_rows,
+    largest_remainder,
+    share_items,
+    split_system_and_tools,
+)
 from .computer_tools import COMPUTER_TOOLS, computer_available, computer_needs_approval, computer_tools
 from .conduct import with_conduct
 from .connector_tools import DATASET_IMPORT_TOOLS
@@ -286,9 +294,16 @@ from .subagents import (
 )
 from .tagged_models import TaggedModels
 from .todo_tools import TODO_WRITE_TOOL, TodoState, todo_tool
-from .token_count import token_counter, tokenizer_name
+from .token_count import (
+    SPLIT_VERSION,
+    count_parts,
+    exact_tokenizer,
+    is_open_weight,
+    text_in_prompt,
+    tokenizer_name,
+)
 from .tool_output import ToolOutputStream, tool_stream
-from .vendor_token_count import vendor_token_sizes
+from .vendor_token_count import OWN_KEY_MAKERS, vendor_token_sizes
 from .web_skills import SKILL_WORKSPACE_PROMPT, WEB_SKILLS_PROMPT, chat_skills, has_skill_files, repo_skills_note
 from .workspace_tools import (
     DRAFT_BASE_FIELD,
@@ -6441,6 +6456,51 @@ def _tool_name(spec: Any) -> str:
     return name if isinstance(name, str) else ""
 
 
+def _tool_item(name: str, connector: bool) -> dict[str, str]:
+    """Name one tool for the context rows.
+
+    Args:
+        name: The tool name as sent to the model.
+        connector: Whether an account connector brings the tool.
+
+    Returns:
+        Its ``name``, and the ``source`` connector when the sent name holds it.
+    """
+    if not connector:
+        return {"name": name}
+    source, _, own_name = name.partition("__")
+    if own_name:
+        return {"name": own_name, "source": source}
+    # The repository tools have one import tool for each connector.
+    return {"name": name, "source": name.removesuffix("_import")} if name.endswith("_import") else {"name": name}
+
+
+def _skill_sections(texts: Iterable[str], listed: Collection[str], named: Collection[str]) -> dict[str, list[str]]:
+    """Find the text of each skill in the skill parts of the system prompt.
+
+    Args:
+        texts: The skill listing and the picked skills.
+        listed: The names of the listed skills.
+        named: The names of the picked skills.
+
+    Returns:
+        The listing line and the full text of each skill that the texts hold, by name.
+    """
+    sections: dict[str, list[str]] = {}
+    for text in texts:
+        starts = sorted((at, name) for name in named if (at := text.find(f'<skill name="{name}">\n')) >= 0)
+        for (at, name), (end, _) in zip(starts, [*starts[1:], (len(text), "")], strict=False):
+            sections.setdefault(name, []).append(text[at:end])
+        if starts:
+            # A picked skill's own text can hold lines that look like the listing.
+            continue
+        for line in text.splitlines():
+            name = line.removeprefix("- ").partition(": ")[0]
+            if line.startswith("- ") and name in listed:
+                sections.setdefault(name, []).append(line)
+    return sections
+
+
 def turn_context_usage(
     calls: list[dict[str, Any]],
     *,
@@ -6449,12 +6509,14 @@ def turn_context_usage(
     connector_names: Collection[str],
     skill_names: Collection[str],
     named_skills: Collection[str] = (),
-    skill_text: str,
+    skill_texts: Collection[str] = (),
+    memory_text: str = "",
     window: int | None,
     max_output: int | None,
     by_tokens: bool = True,
     too_slow: bool = False,
     sizes: dict[str, int] | None = None,
+    ready: threading.Event | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
     """Build a Skynet turn's ``context_usage`` event data and the state the chat stores (SKY-1334).
 
@@ -6463,7 +6525,10 @@ def turn_context_usage(
     from ``previous`` while the system text, tools, skills and model stay the
     same.
     Otherwise this turn's first call measures them: a tokenizer counts each
-    part, and the parts share the call's input tokens in that ratio (SKY-1333).
+    part. When it is the model's own tokenizer, the parts are those counts and
+    the messages are the rest. Else the parts share the call's input tokens in
+    that ratio (SKY-1333). The tools and the skills also name what they hold,
+    and ``count_method`` says how the parts were counted (SKY-1456).
     The count blocks, so call this in a worker thread, or with ``by_tokens``
     off.
 
@@ -6471,13 +6536,16 @@ def turn_context_usage(
         calls: The turn's recorded model calls, from :func:`_record_model_calls`.
         previous: The state the chat stored after its last turn, or ``None``
             to measure again (a new chat, or the first call after a compaction).
+            With ``sizes``, the state of this turn's local count, whose items stay.
         model: The turn's model id.
         connector_names: The names of the account's connector tools.
         skill_names: The names of the listed skills.
         named_skills: The names of the skills the user message names; their
             full text joins the system prompt for this turn only.
-        skill_text: The skill listing and the picked skills in the system
+        skill_texts: The skill listing and the picked skills in the system
             prompt.
+        memory_text: The user's standing instructions in the system prompt. A
+            turn without them has no ``memory_files`` row.
         window: The model's context window, or ``None`` when unknown.
         max_output: The model's output limit, or ``None`` when unknown.
         by_tokens: Whether a tokenizer counts the parts. Off, their text
@@ -6487,6 +6555,7 @@ def turn_context_usage(
             so only one turn waits for the count.
         sizes: The exact tokens of each part and of the ``messages``, from
             :func:`vendor_token_sizes`; ``None`` counts them here.
+        ready: Set when an open-weight model's tokenizer starts the count at once.
 
     Returns:
         The event data and the new state, or ``None`` when no call reported usage.
@@ -6508,7 +6577,9 @@ def turn_context_usage(
     # A split by text length, from an older version or a failed or stopped count, has no tokenizer in its
     # fingerprint. So the next turn with a tokenizer measures it again (SKY-1333).
     by_length = hashlib.sha256(key.encode()).hexdigest()[:16]
-    fingerprint = hashlib.sha256((key + tokenizer_name(model)).encode()).hexdigest()[:16]
+    # The kind of split is in it too, so a chat of an older version gets its new rows.
+    split = f"{tokenizer_name(model)} {SPLIT_VERSION}"
+    fingerprint = hashlib.sha256((key + split).encode()).hexdigest()[:16]
     # Image parts have no size in the split, and the next turn replays this turn without them (SKY-1334).
     turn_start = max(
         0,
@@ -6517,7 +6588,15 @@ def turn_context_usage(
     )
     stored_parts = previous.get("parts") if previous else None
     stored_total = previous.get("system_and_tools") if previous else None
-    if (
+    # The chat of an older version stored neither.
+    items: dict[str, list[dict[str, Any]]] = (previous or {}).get("items") or {}
+    count_method = (previous or {}).get("count_method") or "estimate"
+    if sizes is not None:
+        part_sizes = {part: count for part, count in sizes.items() if part != "messages"}
+        system_and_tools, parts = split_system_and_tools(turn_start, sum(sizes.values()), sizes["messages"], part_sizes)
+        items = {part: share_items(held, (stored_parts or {})[part], parts[part]) for part, held in items.items()}
+        count_method = "vendor"
+    elif (
         previous
         and previous.get("fingerprint") in ({fingerprint} if by_tokens else {fingerprint, by_length})
         and isinstance(stored_total, int)
@@ -6525,26 +6604,58 @@ def turn_context_usage(
     ):
         system_and_tools, parts = stored_total, stored_parts
         fingerprint = fingerprint if too_slow else previous["fingerprint"]
-    elif sizes is not None:
-        part_sizes = {part: count for part, count in sizes.items() if part != "messages"}
-        system_and_tools, parts = split_system_and_tools(turn_start, sum(sizes.values()), sizes["messages"], part_sizes)
     else:
-        size = token_counter(model, _TOKEN_COUNT_SECONDS) if by_tokens else _text_length
         fingerprint = fingerprint if by_tokens or too_slow else by_length
-        system_size = size(text for m in messages if m.get("role") == "system" for text in _message_texts(m))
-        message_size = size(text for m in messages if m.get("role") != "system" for text in _message_texts(m))
-        tool_texts: dict[str, list[str]] = {"builtin_tools": [], "connector_tools": []}
-        for spec in tools:
-            part = "connector_tools" if _tool_name(spec) in connector_names else "builtin_tools"
-            tool_texts[part].append(json.dumps(spec, ensure_ascii=False))
-        tool_sizes = {part: size(texts) for part, texts in tool_texts.items()}
-        skills = min(size([skill_text]), system_size)
-        system_and_tools, parts = split_system_and_tools(
-            turn_start,
-            system_size + message_size + sum(tool_sizes.values()),
-            message_size,
-            {"system_prompt": system_size - skills, "skills": skills, **tool_sizes},
+        system_texts = [text for m in messages if m.get("role") == "system" for text in _message_texts(m)]
+        message_texts = [text for m in messages if m.get("role") != "system" for text in _message_texts(m)]
+        sections = _skill_sections(skill_texts, skill_names, named_skills)
+        exact = by_tokens and exact_tokenizer(model)
+        if exact:
+            prompt = "\n".join(system_texts)
+            skill_texts = [text_in_prompt(prompt, text) or text for text in skill_texts]
+            memory_text = text_in_prompt(prompt, memory_text) or memory_text
+        measured_parts = [
+            system_texts,
+            message_texts,
+            list(skill_texts),
+            [memory_text],
+            *([json.dumps(spec, ensure_ascii=False)] for spec in tools),
+            *sections.values(),
+        ]
+        counts = (
+            count_parts(model, measured_parts, _TOKEN_COUNT_SECONDS, ready)
+            if by_tokens
+            else [_text_length(texts) for texts in measured_parts]
         )
+        system_size, message_size, skill_size, memory_size = counts[:4]
+        own_sizes = iter(counts[4:])
+        held: dict[str, list[dict[str, Any]]] = {"builtin_tools": [], "connector_tools": []}
+        for spec in tools:
+            name = _tool_name(spec)
+            part = "connector_tools" if name in connector_names else "builtin_tools"
+            held[part].append({**_tool_item(name, name in connector_names), "tokens": next(own_sizes)})
+        tool_sizes = {part: sum(item["tokens"] for item in tools_held) for part, tools_held in held.items()}
+        held["skills"] = [{"name": name, "tokens": next(own_sizes)} for name in sections]
+        skills = min(skill_size, system_size)
+        memory = min(memory_size, system_size - skills)
+        part_sizes = {"system_prompt": system_size - skills - memory, "skills": skills, **tool_sizes}
+        if memory_text:
+            part_sizes["memory_files"] = memory
+        tool_room = turn_start - system_size - message_size
+        if exact and tool_room >= 0:
+            # OpenAI writes the tool schemas in a form of its own, which can be shorter than their JSON.
+            if sum(tool_sizes.values()) > tool_room:
+                shares = largest_remainder(list(tool_sizes.values()), tool_room)
+                part_sizes.update(zip(tool_sizes, shares, strict=True))
+            system_and_tools, parts = sum(part_sizes.values()), part_sizes
+            count_method = "tokenizer"
+        else:
+            count_method = "estimate"
+            system_and_tools, parts = split_system_and_tools(
+                turn_start, system_size + message_size + sum(tool_sizes.values()), message_size, part_sizes
+            )
+        row_sizes = {**tool_sizes, "skills": skills}
+        items = {part: share_items(named, row_sizes[part], parts[part]) for part, named in held.items() if named}
     total = _usage_field(last["usage"], "prompt_tokens")
     costs = [call["cost"] for call in measured if isinstance(call.get("cost"), int | float)]
     # A part sum would show a cost lower than the bill, so one unknown cost makes the total unknown.
@@ -6555,7 +6666,8 @@ def turn_context_usage(
         "context_window": window,
         "auto_compact_threshold": threshold,
         "buffer_tokens": window - threshold if window and threshold is not None else None,
-        "rows": context_rows(total, parts),
+        "rows": context_rows(total, parts, items),
+        "count_method": count_method,
         "input_tokens": sum(_usage_field(call["usage"], "prompt_tokens") for call in measured),
         "cached_input_tokens": sum(
             _usage_field(call["usage"], "prompt_tokens_details", "cached_tokens")
@@ -6571,6 +6683,8 @@ def turn_context_usage(
     state = {
         "system_and_tools": system_and_tools,
         "parts": parts,
+        "items": items,
+        "count_method": count_method,
         "fingerprint": fingerprint,
         "turn_start": turn_start,
     }
@@ -6583,7 +6697,7 @@ async def _report_context_usage(
     emit: Callable[[dict], None],
     todo_counts: Any,
     sole_author: Callable[[], str | None] | None = None,
-    skill_texts: Collection[str] = (),
+    own_key: str | None = None,
     **options: Any,
 ) -> None:
     """Emit a turn's ``context_usage`` and ``context_state`` events, with its parts counted off the event loop.
@@ -6599,7 +6713,7 @@ async def _report_context_usage(
         todo_counts: The to-do counts that the stored state keeps.
         sole_author: Looks up the one person who wrote the chat, for
             :func:`vendor_token_sizes`; ``None`` keeps the count on this server.
-        skill_texts: The texts that ``skill_text`` joins.
+        own_key: The user's own vendor key of the turn, from :func:`_own_count_key`, or ``None``.
         **options: The other arguments of :func:`turn_context_usage`.
 
     Raises:
@@ -6607,9 +6721,10 @@ async def _report_context_usage(
     """
     stop: asyncio.CancelledError | None = None
     report: tuple[dict[str, Any], dict[str, Any]] | None = None
+    ready = threading.Event()
     try:
         async with asyncio.timeout(_TOKEN_COUNT_SECONDS):
-            report = await asyncio.to_thread(turn_context_usage, calls, **options)
+            report = await asyncio.to_thread(turn_context_usage, calls, **options, ready=ready)
             stored = options["previous"] or {}
             if sole_author is not None and report is not None and report[1]["fingerprint"] != stored.get("fingerprint"):
                 first = next(call for call in calls if _usage_field(call["usage"], "prompt_tokens") > 0)
@@ -6618,11 +6733,13 @@ async def _report_context_usage(
                     model=options["model"],
                     input_tokens=_usage_field(first["usage"], "prompt_tokens"),
                     connector_names=options["connector_names"],
-                    skill_texts=skill_texts,
+                    skill_texts=options.get("skill_texts", ()),
+                    memory_text=options.get("memory_text", ""),
                     sole_author=sole_author,
+                    own_key=own_key,
                 )
                 if sizes is not None:
-                    exact: dict[str, Any] = {**options, "previous": None, "sizes": sizes}
+                    exact: dict[str, Any] = {**options, "previous": report[1], "sizes": sizes}
                     report = await asyncio.to_thread(turn_context_usage, calls, **exact)
     except (asyncio.CancelledError, Exception) as error:
         stop = error if isinstance(error, asyncio.CancelledError) else None
@@ -6630,7 +6747,9 @@ async def _report_context_usage(
             # Only the type: the message of a tokenizer error can hold prompt text.
             logger.warning("Could not count the context by tokens: %s", type(error).__name__)
         if report is None:
-            report = turn_context_usage(calls, **options, by_tokens=False, too_slow=isinstance(error, TimeoutError))
+            # A turn that waited for its tokenizer or another chat says nothing about its texts, so the next turn counts.
+            too_slow = isinstance(error, TimeoutError) and (ready.is_set() or not is_open_weight(options["model"]))
+            report = turn_context_usage(calls, **options, by_tokens=False, too_slow=too_slow)
     if report is not None:
         emit({"event": "context_usage", "data": report[0]})
         emit({"event": "context_state", "data": {**report[1], "todo": todo_counts}})
@@ -6682,6 +6801,7 @@ async def _drive_generalist_agent(
     todo_counts: dict[str, Any] | None = None,
     follow_up: FollowedPull | None = None,
     sole_author: Callable[[], str | None] | None = None,
+    own_count_key: str | None = None,
     command_variables: bool,
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
@@ -6760,7 +6880,8 @@ async def _drive_generalist_agent(
             for a turn that a message started.
         sole_author: Looks up the one person who wrote the chat, when the
             vendor that serves the turn may count its context parts
-            (:func:`_vendor_may_count`).
+            (:func:`_vendor_may_count`, :func:`_own_count_key`).
+        own_count_key: The user's own key for that count, or ``None`` for a managed turn.
         command_variables: Whether the turn's commands get the saved
             variables of the chat's environment.
 
@@ -7615,6 +7736,7 @@ async def _drive_generalist_agent(
         if screen is None and SCRATCH_TOOLS & turn_tools:
             signature = signature.with_instructions(f"{signature.instructions}\n\n{SCRATCH_PROMPT}")
             subagent_notes.append(SCRATCH_PROMPT)
+        standing = ""
         if screen is None and custom_instructions:
             standing = f"{_CUSTOM_INSTRUCTIONS_PROMPT}\n\n{custom_instructions}"
             signature = signature.with_instructions(f"{signature.instructions}\n\n{standing}")
@@ -7769,9 +7891,10 @@ async def _drive_generalist_agent(
                             connector_names={tool.name for tool in account_connectors.tools if tool.name},
                             skill_names=[skill.name for skill in skills],
                             named_skills=[skill.name for skill in picked],
-                            skill_text=(listing_text or "") + (picked_text or ""),
                             skill_texts=[text for text in (listing_text, picked_text) if text],
+                            memory_text=standing,
                             sole_author=sole_author,
+                            own_key=own_count_key,
                             window=context_window,
                             max_output=max_output_tokens,
                         )
@@ -7967,9 +8090,9 @@ def build_turn_lm(model_config: ModelConfig | None) -> Any:
 def _vendor_may_count(model_config: ModelConfig | None) -> bool:
     """Tell whether a turn's context may go to a vendor's count endpoint (SKY-1333).
 
-    Only a turn on Skynet's own managed route may. A chat of the Mac app, on
-    the user's own key, or on another endpoint has no such route, and the
-    count must not add one.
+    Only a turn on Skynet's own managed route may, with Skynet's key. A chat
+    of the Mac app or on another endpoint has no such route, and the count
+    must not add one. :func:`_own_count_key` covers the user's own key.
 
     Args:
         model_config: The turn's resolved model config, or ``None`` for the default agent model.
@@ -7983,6 +8106,29 @@ def _vendor_may_count(model_config: ModelConfig | None) -> bool:
         return True
     own_route = {"api_key", "api_base", "base_url", HOSTED_INFERENCE_KEY} & model_config.extra.keys()
     return model_config.token_source != TOKEN_SOURCE_BYOK and not model_config.base_url and not own_route
+
+
+def _own_count_key(model_config: ModelConfig | None) -> str | None:
+    """Find the user's own key that may count the turn's context at the vendor it already goes to (SKY-1456).
+
+    Args:
+        model_config: The turn's resolved model config, or ``None`` for the default agent model.
+
+    Returns:
+        The key, or ``None`` when the turn is managed, or its key goes to
+        OpenRouter, to a custom endpoint, or to a vendor with no count here.
+    """
+    if model_config is None or model_config.token_source != TOKEN_SOURCE_BYOK or model_config.base_url:
+        return None
+    prefix = model_config.name.partition("/")[0]
+    if prefix not in OWN_KEY_MAKERS or {"api_base", "base_url", HOSTED_INFERENCE_KEY} & model_config.extra.keys():
+        return None
+    if (model_config.byok_provider or byok_provider_for_litellm(prefix)) != byok_provider_for_litellm(prefix):
+        return None
+    # LiteLLM reads these too, and then the key belongs to that endpoint.
+    if any(os.environ.get(f"{prefix.upper()}_{name}") for name in ("API_BASE", "BASE_URL")):
+        return None
+    return model_config.extra.get("api_key") or None
 
 
 @dataclass
@@ -8299,6 +8445,8 @@ async def run_generalist_agent(
         else None
     )
 
+    own_count_key = _own_count_key(model_config) if cli_model is None else None
+    vendor_may_count = own_count_key is not None or (cli_model is None and _vendor_may_count(model_config))
     drive_task = asyncio.create_task(
         _drive_generalist_agent(
             mcp_url=url,
@@ -8342,7 +8490,8 @@ async def run_generalist_agent(
             hand_over=hand_over,
             asks_user=events.asks_user,
             follow_up=follow_up,
-            sole_author=sole_author if cli_model is None and _vendor_may_count(model_config) else None,
+            sole_author=sole_author if vendor_may_count else None,
+            own_count_key=own_count_key,
             command_variables=command_variables,
         )
     )

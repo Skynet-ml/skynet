@@ -114,7 +114,10 @@ void test("the ring shows the report's percent, and a click opens the popover wi
     "the popover has an accessible name",
   );
   assert.equal(popover.querySelector("[data-testid=context-percent]")?.textContent, "42%");
-  assert.equal(popover.querySelector("[data-testid=context-input]")?.textContent, "Input84.4K");
+  assert.equal(
+    popover.querySelector("[data-testid=context-total]")?.textContent,
+    "84.4K of 200K tokens used",
+  );
   const rows = [...popover.querySelectorAll("[data-testid=context-row]")].map((r) =>
     r.getAttribute("data-row"),
   );
@@ -125,6 +128,48 @@ void test("the ring shows the report's percent, and a click opens the popover wi
     "autocompact_buffer",
     "free_space",
   ]);
+  await cleanup();
+});
+
+void test("Tab loops through the popover in both directions, with a path list closed and open", async () => {
+  const { container, cleanup } = await mount(
+    report({
+      rows: [
+        { id: "messages", tokens: 69_400, items: [{ name: "user", tokens: 69_400 }] },
+        { id: "memory_files", tokens: 15_000, items: [{ name: "docs/AGENTS.md", tokens: 15_000 }] },
+      ],
+    }),
+  );
+  await React.act(async () => container.querySelector("button")!.click());
+  const popover = document.querySelector("[data-testid=context-popover]")!;
+  const [first, last] = popover.querySelectorAll("button");
+  const path = popover.querySelector<HTMLElement>("[data-testid=context-path]")!;
+  const tabFrom = async (from: HTMLElement, shiftKey: boolean) => {
+    await React.act(async () => {
+      from.focus();
+      from.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true }),
+      );
+    });
+    return document.activeElement;
+  };
+  assert.equal(await tabFrom(first!, true), last, "closed: back from the first row");
+  assert.equal(await tabFrom(last!, false), first, "closed: on from the last row");
+  await React.act(async () => last!.click());
+  assert.equal(await tabFrom(first!, true), path, "open: back from the first row");
+  assert.equal(await tabFrom(path, false), first, "open: on from the path");
+  await cleanup();
+});
+
+void test("a report with no counts gives an empty ring that opens the empty state", async () => {
+  const nothing = { usedTokens: null, contextWindow: null, rows: undefined };
+  const { container, cleanup } = await mount(
+    report({ ...nothing, inputTokens: null, cachedInputTokens: null, outputTokens: null, costUsd: null }),
+  );
+  const ring = container.querySelector("button")!;
+  assert.equal(ring.getAttribute("aria-label"), "Context window");
+  await React.act(async () => ring.click());
+  assert.ok(document.querySelector("[data-testid=context-empty]"));
   await cleanup();
 });
 

@@ -95,6 +95,8 @@ _both_databases = pytest.mark.parametrize("store", ["sqlite", "postgres"], indir
 BALANCE = 1000
 WEEKLY = {"frequency": "weekly", "weekdays": [0], "time": "09:00", "timezone": "UTC"}
 DAILY = {"frequency": "daily", "time": "09:00", "timezone": "UTC"}
+# Half a day away: a real click must come before the sweeps shortly before the due time, at any hour of the day.
+HALF_A_DAY_AWAY = {**DAILY, "time": f"{datetime.now(UTC) + timedelta(hours=12):%H:%M}"}
 CYCLE_BUDGET = 20
 # The incumbent's saved test score, which every check's run is compared with.
 INCUMBENT_SCORE = 0.7
@@ -4646,7 +4648,7 @@ def test_a_time_during_a_check_is_skipped_in_a_full_hour(
         monkeypatch: Holds the check back.
         status: What the check does when the time comes, or ``ended`` for a run that ends before the sweep.
     """
-    _enable(env, _incumbent(env), schedule=DAILY)
+    _enable(env, _incumbent(env), schedule=HALF_A_DAY_AWAY)
     due = _due(env)
     before = due - timedelta(minutes=5)
     env.client.post(f"/continuous/{env.plan().id}/run")
@@ -4676,7 +4678,7 @@ def test_a_waiting_click_does_not_take_the_time_in_a_full_hour(env: _Env) -> Non
     Args:
         env: Test environment.
     """
-    _enable(env, _incumbent(env), schedule=DAILY)
+    _enable(env, _incumbent(env), schedule=HALF_A_DAY_AWAY)
     due = _due(env)
     env.client.post(f"/continuous/{env.plan().id}/run")
     _fill_hour(env, RUNS_PER_HOUR, "schedule", due - timedelta(minutes=1), "other")
@@ -4936,9 +4938,9 @@ def test_a_busy_plan_does_not_take_the_last_place_of_the_hour(env: _Env) -> None
     Args:
         env: Test environment.
     """
-    _enable(env, _incumbent(env), schedule=DAILY)
+    _enable(env, _incumbent(env), schedule=HALF_A_DAY_AWAY)
     due = _due(env)
-    _enable(env, _incumbent(env, name="Second answers"), schedule=DAILY)
+    _enable(env, _incumbent(env, name="Second answers"), schedule=HALF_A_DAY_AWAY)
     with Session(env.store.engine) as session:
         # The sweep takes plans with the same time in this order.
         busy, free = session.scalars(select(ContinuousPlanModel.id).order_by(ContinuousPlanModel.id)).all()
@@ -4975,7 +4977,7 @@ def test_a_service_that_returns_days_later_catches_up_once(
         monkeypatch: Lets the worker die during the check.
         how: What went on when the service went away; ``submitting`` is a check that may be paid already.
     """
-    _enable(env, _incumbent(env), schedule=DAILY)
+    _enable(env, _incumbent(env), schedule=HALF_A_DAY_AWAY)
     due = _due(env)
     began = due - timedelta(minutes=30) if how == "by_hand" else due
     back = due + timedelta(days=3, hours=1)
@@ -5242,9 +5244,9 @@ def test_a_plan_that_waits_for_a_recovery_holds_no_other_plan_back(env: _Env) ->
     Args:
         env: Test environment.
     """
-    _enable(env, _incumbent(env), schedule=DAILY)
+    _enable(env, _incumbent(env), schedule=HALF_A_DAY_AWAY)
     due = _due(env)
-    _enable(env, _incumbent(env, name="Second answers"), schedule=DAILY)
+    _enable(env, _incumbent(env, name="Second answers"), schedule=HALF_A_DAY_AWAY)
     with Session(env.store.engine) as session:
         # The sweep takes plans with the same time in this order.
         waits, free = session.scalars(select(ContinuousPlanModel.id).order_by(ContinuousPlanModel.id)).all()

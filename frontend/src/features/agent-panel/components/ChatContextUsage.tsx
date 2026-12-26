@@ -15,8 +15,9 @@ import { ChatContextPopover, type ContextCompactControls } from "./ChatContextPo
 /**
  * The composer's context square. It shows the chat's latest `context_usage`
  * report: the route's exact total against the route's own window. A click
- * opens the context popover with the same numbers. Without a report there is
- * nothing to show, so it renders nothing: Skynet does not estimate.
+ * opens the context popover with the same numbers. A report without a total
+ * gives an empty ring, and the popover shows the counts it has. Without a
+ * report the square renders nothing.
  */
 export function ChatContextUsage({
   usage,
@@ -28,27 +29,30 @@ export function ChatContextUsage({
   const [open, setOpen] = React.useState(false);
   const panel = React.useMemo(() => contextPanel(usage), [usage]);
   // With no report (another chat, or a reset) the popover closes, so it does not reopen by itself later.
-  if (!panel && open) setOpen(false);
-  if (!panel) return null;
+  if (!usage && open) setOpen(false);
+  if (!usage) return null;
+  const percent = panel?.percent ?? null;
   const label =
-    panel.percent == null
-      ? formatMsg("agent.context.aria_tokens", {
-          tokens: panel.used.toLocaleString(getActiveIntlLocale()),
-        })
-      : formatMsg("shared.agent.context_aria", { percent: panel.percent });
+    panel == null
+      ? msg("shared.agent.context_label")
+      : percent == null
+        ? formatMsg("agent.context.aria_tokens", {
+            tokens: panel.used.toLocaleString(getActiveIntlLocale()),
+          })
+        : formatMsg("shared.agent.context_aria", { percent });
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <Tooltip open={open ? false : undefined}>
         <TooltipTrigger asChild>
           <PopoverTrigger asChild>
-            <ContextMeter percent={panel.percent} level={panel.level} aria-label={label} />
+            <ContextMeter percent={percent} level={panel?.level ?? "normal"} aria-label={label} />
           </PopoverTrigger>
         </TooltipTrigger>
         <TooltipContent side="top">
           <TooltipBody
             centered
             title={
-              panel.window == null
+              panel?.window == null
                 ? label
                 : formatMsg("agent.context.tooltip_used", {
                     used: compactCount(panel.used),
@@ -56,9 +60,9 @@ export function ChatContextUsage({
                   })
             }
             detail={
-              panel.percent == null
+              percent == null
                 ? null
-                : formatMsg("agent.context.tooltip_left", { percent: 100 - panel.percent })
+                : formatMsg("agent.context.tooltip_left", { percent: 100 - percent })
             }
           />
         </TooltipContent>

@@ -187,10 +187,12 @@ let _refreshInFlight: Promise<string | undefined> | null = null;
 
 function refreshAuthTokenOn401(): Promise<string | undefined> {
   if (!_authTokenRefresher) return Promise.resolve(undefined);
+  const account = _authAccount;
   _refreshInFlight ??= (async () => {
     try {
       const fresh = await _authTokenRefresher!();
-      if (!fresh) return undefined;
+      // A late token of the previous account must not replace the new account's token.
+      if (!fresh || account !== _authAccount) return undefined;
       _authToken = fresh;
       return fresh;
     } catch {
@@ -209,6 +211,7 @@ function refreshAuthTokenOn401(): Promise<string | undefined> {
  * stale while a long run keeps the tab idle/backgrounded.
  */
 export async function fetchWithAuthRetry(url: string, init: RequestInit): Promise<Response> {
+  const account = _authAccount;
   const send = (token: string | undefined) =>
     fetch(url, {
       ...init,
@@ -226,7 +229,8 @@ export async function fetchWithAuthRetry(url: string, init: RequestInit): Promis
     return res;
   }
   const fresh = await refreshAuthTokenOn401();
-  const final = fresh ? await send(fresh) : res;
+  // Never repeat one user's request as another user.
+  const final = fresh && account === _authAccount ? await send(fresh) : res;
   if (final.status === 401) {
     if (final !== res && (await isHostedLinkRevoked(url, final))) {
       announceHostedLinkChange();
@@ -236,7 +240,10 @@ export async function fetchWithAuthRetry(url: string, init: RequestInit): Promis
       .clone()
       .text()
       .catch(() => "");
-    if (isAccountMissingResponse(final.status, body)) announceAccountMissing();
+    // The old account's answer must not sign out the new one.
+    if (account === _authAccount && isAccountMissingResponse(final.status, body)) {
+      announceAccountMissing();
+    }
   }
   return final;
 }
@@ -453,8 +460,9 @@ async function request<T>(path: string, init?: RequestInit, source?: ApiSource):
       window.dispatchEvent(new CustomEvent(INSUFFICIENT_FUNDS_EVENT));
     }
     // A missing account cannot recover by refreshing the bearer; the session
-    // provider signs the browser out instead of letting every call fail.
-    if (res.status === 401 && parsed.code === ACCOUNT_MISSING_CODE) {
+    // provider signs the browser out instead of letting every call fail. The
+    // old account's answer must not sign out the new one.
+    if (res.status === 401 && parsed.code === ACCOUNT_MISSING_CODE && account === _authAccount) {
       announceAccountMissing();
     }
     if (hosted && res.status === 401 && parsed.code === HOSTED_LINK_REVOKED_CODE) {

@@ -840,6 +840,16 @@ class Settings(BaseSettings):
         alias="GEMINI_COUNT_API_KEY",
         description="Skynet-owned Google Gemini API key, used only to count the tokens of each context part of a managed chat that Google Gemini itself served. Unset keeps the local estimate. Use a key of a paid project: Google can train on the prompts of a free one.",
     )
+    meta_count_api_key: SecretStr | None = Field(
+        default=None,
+        alias="META_COUNT_API_KEY",
+        description="Skynet-owned Meta API key, used only to count the tokens of each context part of a managed chat that Meta itself served. Unset keeps the local estimate.",
+    )
+    xai_count_api_key: SecretStr | None = Field(
+        default=None,
+        alias="XAI_COUNT_API_KEY",
+        description="Skynet-owned xAI API key, used only to count the tokens of each context part of a managed chat that xAI itself served. Unset keeps the local estimate.",
+    )
     # Every *_CENTS variable still reads its pre-rename *_CREDITS name so existing deployments keep their values.
     openrouter_balance_floor_cents: int = Field(
         default=1000,

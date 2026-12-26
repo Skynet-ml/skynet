@@ -14,7 +14,7 @@ import enum
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, NamedTuple, Protocol
 
 # The longest time that a CLI may take until its list of commands or models counts as full. Each caller that waits
 # for such a list builds its own limit on this value, or it would end the read before the list is there.
@@ -453,6 +453,15 @@ class ProposedPlan:
     type: Literal["proposed_plan"] = "proposed_plan"
 
 
+class ContextItem(NamedTuple):
+    """One named part of a context row, such as a file or a tool. It never holds the part's text."""
+
+    name: str
+    tokens: int
+    # The connector of a connector tool; empty for other items.
+    source: str = ""
+
+
 @dataclass(frozen=True)
 class UsageUpdated:
     """Token use so far in this session, as T3's ``ThreadTokenUsageSnapshot``. ``None`` means not reported."""
@@ -469,6 +478,10 @@ class UsageUpdated:
     buffer_tokens: int | None = None
     # ``(row id, tokens)`` pairs; empty when the CLI gives only a total.
     rows: tuple[tuple[str, int], ...] = ()
+    # ``(row id, items)`` pairs for the rows with known parts, largest item first (SKY-1456).
+    row_items: tuple[tuple[str, tuple[ContextItem, ...]], ...] = ()
+    # Who counted ``rows``: the CLI itself, or Skynet's local tokenizer. ``None`` without rows.
+    count_method: Literal["cli", "estimate"] | None = None
     # The cache writes inside ``input_tokens``; they cost more than plain input (SKY-1353).
     cache_write_tokens: int = 0
     # The counts are one total for all of the turn's model calls, not one call's (SKY-1353).

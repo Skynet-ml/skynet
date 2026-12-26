@@ -43,7 +43,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from ...billing.budgets import CHAT_IMAGE_KEY_PREFIX, BudgetService
-from ...billing.service import LOCAL_CUSTOMER_PREFIX, StripeBillingService, local_customer_id
+from ...billing.service import LOCAL_CUSTOMER_PREFIX, StripeBillingService, anonymized_username, local_customer_id
 from ...config import app_env, settings
 from ...sandbox import image_registry as image_registry_module
 from ...sandbox.image_registry import ImageRegistryError, image_owner
@@ -106,7 +106,7 @@ from ...storage.tree_purge import TreePurgeError, delete_unused_packs, mark_run_
 from ...worker.chat_schedule_runner import ChatScheduleRunner
 from ...worker.continuous import CYCLE_OPTIMIZING, ContinuousSweeper, _claim_due
 from .. import account_data_service
-from ..account_data_service import _anonymized_username, delete_account
+from ..account_data_service import delete_account
 from ..account_export_formats import EXPORT_FORMATS
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -1715,7 +1715,7 @@ def _wallet_tombstone(session: Session) -> str:
     """
     return session.scalars(
         select(BillingCustomerModel.username).where(
-            BillingCustomerModel.username.startswith(f"{_anonymized_username(_EMAIL)}-")
+            BillingCustomerModel.username.startswith(f"{anonymized_username(_EMAIL)}-")
         )
     ).one()
 
@@ -1766,7 +1766,7 @@ def test_migration_closes_wallets_deleted_before_the_fix(harness: SimpleNamespac
         harness: The test client and its engine.
     """
     _open_wallets(harness.engine)
-    tombstone = _anonymized_username(_EMAIL)
+    tombstone = anonymized_username(_EMAIL)
     with Session(harness.engine) as session:
         session.get(BillingCustomerModel, _EMAIL).username = tombstone
         session.add(
@@ -1827,7 +1827,8 @@ def full_schema_engine(request: pytest.FixtureRequest) -> Iterator[Engine]:
     admin = create_engine(_PG_URL)
     with admin.begin() as connection:
         connection.execute(text(f'CREATE SCHEMA "{schema}"'))
-    engine = create_engine(_PG_URL, connect_args={"options": f"-csearch_path={schema},public"})
+    options = f"-csearch_path={schema},public -capplication_name={schema}"
+    engine = create_engine(_PG_URL, connect_args={"options": options})
     try:
         Base.metadata.create_all(engine)
         yield engine
@@ -1883,7 +1884,7 @@ def test_repeat_deletion_of_one_email_keeps_each_closed_wallet(full_schema_engin
         wallets = session.scalars(select(BillingCustomerModel)).all()
         assert len(wallets) == 2
         for wallet in wallets:
-            assert wallet.username.startswith(_anonymized_username(_EMAIL))
+            assert wallet.username.startswith(anonymized_username(_EMAIL))
             assert "@" not in wallet.username
             assert (wallet.balance_cents, wallet.grant_remaining) == (0, 0)
             assert wallet.stripe_customer_id.startswith(LOCAL_CUSTOMER_PREFIX)
@@ -1902,7 +1903,7 @@ def test_migration_frees_the_local_ids_of_wallets_closed_before_the_fix(full_sch
     Args:
         full_schema_engine: Engine holding the full schema.
     """
-    old_tombstone = _anonymized_username(_EMAIL)
+    old_tombstone = anonymized_username(_EMAIL)
     with Session(full_schema_engine) as session:
         session.add_all(
             [
@@ -1940,7 +1941,7 @@ def test_deletion_keeps_a_real_stripe_customer_id(full_schema_engine: Engine) ->
     with Session(full_schema_engine) as session:
         wallet = session.scalars(select(BillingCustomerModel)).one()
         assert wallet.stripe_customer_id == "cus_real"
-        assert wallet.username.startswith(_anonymized_username(_EMAIL))
+        assert wallet.username.startswith(anonymized_username(_EMAIL))
 
 
 def _seed_budget_with_holds(engine: Engine, username: str, job_id: str | None = None) -> None:
@@ -2151,7 +2152,7 @@ def test_refund_that_resolved_the_email_before_deletion_reverses_the_closure(ful
     with Session(full_schema_engine) as session:
         assert session.get(BillingCustomerModel, _EMAIL) is None
         wallet = session.scalars(select(BillingCustomerModel)).one()
-        assert wallet.username.startswith(_anonymized_username(_EMAIL))
+        assert wallet.username.startswith(anonymized_username(_EMAIL))
         # The refund returns the 300 forfeited cents; only the 200 spent cents stay owed.
         assert (wallet.balance_cents, wallet.debt_cents) == (0, 200)
         ledger = session.scalars(
@@ -2616,7 +2617,9 @@ def test_delete_stops_the_chats_before_the_pack_delete(
 
 
 def _waits_for_a_lock(engine: Engine) -> bool:
-    """Report whether a session of this database waits for a row lock.
+    """Report whether a session of this engine waits for a lock.
+
+    Other tests can use the same database at the same time, so their sessions do not count.
 
     Args:
         engine: Engine on the test database.
@@ -2629,7 +2632,8 @@ def _waits_for_a_lock(engine: Engine) -> bool:
             connection.scalar(
                 text(
                     "SELECT count(*) FROM pg_stat_activity "
-                    "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                    "WHERE datname = current_database() AND wait_event_type = 'Lock' "
+                    "AND application_name = current_setting('application_name')"
                 )
             )
         )
