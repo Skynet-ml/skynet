@@ -891,8 +891,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       if (!agent.activateConversation(id)) {
         startLoad(id);
         preloadMessageMarkdown();
+        const giveDraft = draftOpsRef.current?.catchDraft();
         const detail = await getConversation(id);
         if (!finishLoad(id) || !detail) return;
+        giveDraft?.(id);
         agent.openConversation(id, hideKickoffs(detail.messages), { savedAt: detail.updatedAt });
         setWorkspaceOverride({ id, workspace: detail.workspace ?? null });
         rememberEnvironment(id, detail.environmentId ?? null);
@@ -1703,8 +1705,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const railItems = React.useMemo(() => railItemsOf(shownMessages), [shownMessages]);
   const { editAndResend } = agent;
   const handleSubmit = React.useCallback(() => {
-    // The message would start a new chat, not go to the one that loads. The draft stays.
-    if (openingChat) return;
     const turn = composeTurn({
       draft,
       chatMedia,
@@ -1767,7 +1767,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     emptyComposer();
   }, [
     agent,
-    openingChat,
     rewoundTo,
     editAndResend,
     finishRewind,
@@ -2414,6 +2413,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               icon: Repeat,
               needsText: true,
               hidden: setupChat,
+              // As Send, it would start a new chat and not go to the one that loads.
+              notice: openingChat ? msg("shared.agent.ui_loading") : undefined,
             },
           ]),
       // Pi's name stays a typed alias; the menu shows one row, as the app says "chats".
@@ -2492,6 +2493,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     slashModels,
     slashMenuModels,
     setupChat,
+    openingChat,
     locale,
   ]);
 
@@ -2837,7 +2839,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     const commands = rewoundText === null ? listed : againCommands(listed, rewoundText);
     return {
       // A CLI too old for plan mode refuses the turn, and as text "/plan" would only be a message.
-      commands: cliCaps?.has("plan_mode")
+      // The mode of a new chat does not go along to the saved chat that loads.
+      commands: cliCaps?.has("plan_mode") && !openingChat
         ? commands
         : commands.map((c) =>
             c.as === "plan"
@@ -2852,7 +2855,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           ),
       run: runSlash,
     };
-  }, [slashCommands, runSlash, cliProvider, cliCommandList, cliCaps, rewoundText]);
+  }, [slashCommands, runSlash, cliProvider, cliCommandList, cliCaps, rewoundText, openingChat]);
 
   const emptyState = openingChat ? (
     <ChatThreadSkeleton />
@@ -3290,7 +3293,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         // A steered message is text only, so tagged models wait as well. An answer to a question takes no tag,
         // so it goes, and the tag in it is plain text.
         mediaWaiting={chatMedia.tiles.length > 0 || draftFiles.length > 0 || (modelTags.length > 0 && (!pendingInput || inputLate))}
-        sendBlocked={chatMedia.blocked(draftFiles)}
+        // A message sent now would start a new chat, not go to the one that loads.
+        sendBlocked={openingChat ? msg("shared.agent.ui_loading") : chatMedia.blocked(draftFiles)}
         // The file card in the draft shows the dataset, so nothing else opens (SKY-783).
         onAttachFile={attachComposerDataset}
         sendAriaLabel={msg("auto.features.agent.panel.components.generalistpanel.literal.6")}

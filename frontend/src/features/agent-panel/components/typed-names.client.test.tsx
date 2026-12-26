@@ -196,7 +196,6 @@ async function mount(first: string, mode: Mode, messages: AgentMessage[], edited
       closeLateInputs: () => void closed++,
       pendingInput: null,
       asked: null,
-      openingChat: false,
       rewoundTo: edited ? 0 : null,
       editAndResend: (_index: number, message: Message) => take("edit")(message),
       finishRewind: none,

@@ -243,6 +243,13 @@ export function adoptChat(
   return moveSlot(state, from, chatSlot(conversationId));
 }
 
+/** Give the new chat's draft to a saved chat. The draft keeps its id, so its files and running work go along. */
+export function giveNewDraft(state: DraftsState, conversationId: string): DraftsState {
+  const slot = chatSlot(conversationId);
+  const next = moveSlot(state, NEW_CHAT_SLOT, slot);
+  return next.slot === slot ? { ...next, shown: next.slots[slot]! } : next;
+}
+
 /** The setup chat on screen starts again with no server id and keeps its draft. */
 export function restartSetup(state: DraftsState): DraftsState {
   return moveSlot(state, state.slot, SETUP_SLOT);

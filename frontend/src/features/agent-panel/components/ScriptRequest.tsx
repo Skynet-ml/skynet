@@ -4,7 +4,10 @@ import { codeOf } from "../lib/code-run";
 import { approvalEntries, visibleText } from "../lib/exact-value";
 import type { PendingApprovalPayload } from "../lib/types";
 
-/** The command that runs on a yes, exactly as the tool gets it; a CLI's own detail already shows it. */
+/**
+ * The command of `exec_command`, exactly as the tool gets it; a CLI's own detail already shows it.
+ * The commands of other tools stay in the details.
+ */
 function commandOf({ tool, detail, arguments: args }: PendingApprovalPayload): string {
   return tool === "exec_command" && !detail && typeof args?.cmd === "string" && args.cmd.trim() ? args.cmd : "";
 }
@@ -20,7 +23,7 @@ export function withoutScript(payload: PendingApprovalPayload): Array<[string, u
   );
 }
 
-/** The script or command that waits for an answer: what it does and its whole code, so nobody approves unseen code. */
+/** The script of `run_code` or the command of `exec_command` that waits for an answer: what it does and its whole code. */
 export function ScriptRequest({ payload }: { payload: PendingApprovalPayload }) {
   const command = commandOf(payload);
   if (payload.tool !== "run_code" && !command) return null;

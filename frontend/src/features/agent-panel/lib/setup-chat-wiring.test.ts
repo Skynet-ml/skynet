@@ -442,24 +442,31 @@ test("the agent's Back request stays hidden in the chat history", async () => {
     store: { setActiveId: () => {}, markSeen: () => {} },
     setWorkspaceOverride: () => {}, rememberEnvironment: () => {},
     startLoad: () => {}, finishLoad: () => true, dropLoad: () => {}, preloadMessageMarkdown: () => {},
+    draftOpsRef: { current: null },
   });
   await pick("c1");
   const shown = opened[0][1] as { hidden?: boolean }[];
   assert.deepEqual(shown.map((m) => m.hidden === true), [true, false, true, false]);
 });
 
-test("a chat that answers after the user opened another one does not open", async () => {
+test("a chat that answers too late, or fails, does not open and takes no draft", async () => {
   const opened: string[] = [];
   const active: string[] = [];
+  const given: string[] = [];
+  let answer: { messages: [] } | null = { messages: [] };
   const pick = expression(panel, "handlePickConversation", {
-    hideKickoffs, getConversation: async () => ({ messages: [] }),
+    hideKickoffs, getConversation: async () => answer,
+    draftOpsRef: { current: { catchDraft: () => (id: string) => given.push(id) } },
     agent: { activateConversation: () => false, openConversation: (id: string) => opened.push(id) },
     store: { setActiveId: (id: string) => active.push(id), markSeen: () => {} },
     setWorkspaceOverride: () => {}, rememberEnvironment: () => {},
     startLoad: () => {}, finishLoad: (id: string) => id === "c2", dropLoad: () => {}, preloadMessageMarkdown: () => {},
   });
   await Promise.all([pick("c1"), pick("c2")]);
-  assert.deepEqual([opened, active], [["c2"], ["c2"]]);
+  assert.deepEqual([opened, active, given], [["c2"], ["c2"], ["c2"]]);
+  answer = null;
+  await pick("c2");
+  assert.deepEqual([opened, active, given], [["c2"], ["c2"], ["c2"]]);
 });
 
 test("closing the setup stops its chat, even before the server gave it an id", () => {
@@ -1115,7 +1122,6 @@ test("Send reads the ready media and the wait reason for the draft's own file ca
     modelParts: [],
     asMessage,
     compacting: false,
-    openingChat: false,
     rewoundTo: null,
     chatMedia: {
       ready: (files: { id: string }[]) => (calls.push(`ready ${cards(files)}`), null),
@@ -1184,7 +1190,6 @@ function datasetSubmit(options: {
   late?: UserInputRequestPayload[];
   states?: Record<string, unknown>;
   rewoundTo?: number;
-  openingChat?: boolean;
 }) {
   const calls: unknown[][] = [];
   const shown = (message: unknown) => show(message as Message);
@@ -1225,7 +1230,6 @@ function datasetSubmit(options: {
     msg: (key: string) => key,
     commentsReady: () => true,
     compacting: options.compacting ?? false,
-    openingChat: options.openingChat ?? false,
     rewoundTo: options.rewoundTo ?? null,
     editAndResend: (...args: unknown[]) => (calls.push(["editAndResend", args[0], shown(args[1]), ...args.slice(2)]), !options.sendFails),
     finishRewind: () => calls.push(["finishRewind"]),
@@ -1258,11 +1262,6 @@ test("Send with a dataset card sends the text, the override and the media after 
     ["setDraft", ""],
     ["clear media"],
   ]);
-});
-
-test("Send does nothing while a saved chat loads, and the draft stays", () => {
-  assert.deepEqual(datasetSubmit({ openingChat: true }), []);
-  assert.deepEqual(datasetSubmit({ openingChat: true, noCard: true }), []);
 });
 
 test("Send with no dataset card sends at once (SKY-780)", () => {

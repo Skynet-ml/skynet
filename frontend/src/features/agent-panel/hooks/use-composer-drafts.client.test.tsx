@@ -237,6 +237,92 @@ void test("a fork fills the draft of the chat it opens, and keeps text that is t
   await p.unmount();
 });
 
+void test("what the user types while a saved chat loads goes to that chat, in the same editor", async () => {
+  const p = await mountPanel(chat(null));
+  const id = p.drafts().draftId;
+  const give = p.drafts().catchDraft();
+  await p.type("for a");
+  const editor = p.view();
+  // A file that is still read counts as a part of the draft, and it finds the draft by its id.
+  const release = p.drafts().holdDraft(id);
+  await React.act(async () => give("a"));
+  await p.show(chat("a"));
+  release();
+  assert.equal(p.drafts().draftId, id);
+  assert.equal(p.drafts().draft, "for a");
+  assert.equal(p.view(), editor);
+  await p.show(chat(null));
+  assert.equal(p.drafts().draft, "");
+  assert.equal(window.localStorage.length, 1);
+  await p.unmount();
+
+  const again = await mountPanel(chat("a"), {}, true);
+  assert.equal(again.drafts().draft, "for a");
+  await again.unmount();
+});
+
+void test("the draft of a new chat stays there when the saved chat has a draft or the text is older", async () => {
+  const p = await mountPanel(chat("a"));
+  await p.type("own draft");
+  await p.show(chat(null));
+  const give = p.drafts().catchDraft();
+  await p.type("typed");
+  await React.act(async () => give("a"));
+  assert.equal(p.drafts().draft, "typed");
+  await p.show(chat("a"));
+  assert.equal(p.drafts().draft, "own draft");
+
+  await p.show(chat(null));
+  const late = p.drafts().catchDraft();
+  await p.type(" more");
+  await React.act(async () => late("b"));
+  await p.show(chat("b"));
+  assert.equal(p.drafts().draft, "");
+  await p.show(chat(null));
+  assert.match(p.drafts().draft, /typed/);
+  await p.unmount();
+});
+
+void test("a load that ends on another chat, or that fails, moves no text", async () => {
+  const p = await mountPanel(chat(null));
+  const give = p.drafts().catchDraft();
+  await p.type("typed");
+  await p.show(chat("b"));
+  await React.act(async () => give("a"));
+  await p.show(chat("a"));
+  assert.equal(p.drafts().draft, "");
+  // A failed load never calls `give`: the text is still in the new chat.
+  await p.show(chat(null));
+  assert.equal(p.drafts().draft, "typed");
+  await p.unmount();
+});
+
+void test("while a saved chat loads, Send and /loop send nothing and keep the text", async () => {
+  const calls: string[] = [];
+  const p = await mountPanel(chat(null), {
+    sendBlocked: "Loading",
+    onSubmit: () => calls.push("send"),
+    slash: {
+      commands: [{ name: "loop", description: "", needsText: true, notice: "Loading" }],
+      run: () => calls.push("loop"),
+    },
+  });
+  const enter = () =>
+    React.act(async () => {
+      p.view().dom.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+  await p.type("hello");
+  const send = p.container.querySelector('button[aria-label="send"]')!;
+  assert.equal(send.getAttribute("aria-disabled"), "true");
+  await enter();
+  assert.equal(p.drafts().draft, "hello");
+  await React.act(async () => p.drafts().setDraft("/loop check it"));
+  await enter();
+  assert.equal(p.drafts().draft, "/loop check it");
+  assert.deepEqual(calls, []);
+  await p.unmount();
+});
+
 void test("text for a chat that is not on screen goes before the draft that is there, with its tags", async () => {
   const opus = { value: "a/opus", label: "Opus" };
   const p = await mountPanel(chat(null));
