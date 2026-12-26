@@ -983,7 +983,8 @@ export function OptimizationDetailView({
               )}
               <button
                 type="button"
-                className="-my-1 inline-flex min-h-[24px] max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-muted-foreground/60 any-pointer-coarse:my-0 transition-colors hover:text-primary focus-visible:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
+                // The ::after grows the target to 24px without a taller row.
+                className="relative inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-muted-foreground/60 after:absolute after:inset-x-0 after:-inset-y-[5px] after:content-[''] transition-colors hover:text-primary focus-visible:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
                 aria-label={formatMsg("auto.app.optimizations.id.page.template.3", {
                   p1: TERMS.optimization,
                 })}
@@ -1030,7 +1031,7 @@ export function OptimizationDetailView({
                       href="/storage"
                       title={msg("optimization.storage_label")}
                       dir="ltr"
-                      className="flex items-center gap-1.5 tabular-nums transition-colors hover:text-foreground"
+                      className="-my-[3px] flex min-h-[24px] items-center gap-1.5 tabular-nums transition-colors hover:text-foreground any-pointer-coarse:my-0"
                     >
                       <HardDrive className="size-3.5" />
                       {formatBytes(job.stored_bytes ?? 0)}

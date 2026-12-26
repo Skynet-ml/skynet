@@ -20,7 +20,7 @@ import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/shared/ui/
 // analytics table reads as one table family. Left-to-right values keep the
 // column's own start edge in Hebrew, under their heading.
 const TABLE_CLASS =
-  "no-copy-underline [&_thead_th]:ps-1.5 [&_thead_th]:pe-2 [&_thead_th]:py-2 [&_thead_th]:text-[0.6875rem] [&_thead_svg]:size-2.5 [&_tbody_td]:px-1.5 rtl:[&_tbody_td[dir=ltr]]:text-right rtl:[&_tbody_td>[dir=ltr]]:justify-end";
+  "no-copy-underline [&_thead_th]:ps-1.5 [&_thead_th]:pe-1 [&_thead_th]:py-2 [&_thead_th]:text-[0.6875rem] [&_thead_svg]:size-2.5 [&_tbody_td]:px-1.5 rtl:[&_tbody_td[dir=ltr]]:text-right rtl:[&_tbody_td>[dir=ltr]]:justify-end";
 
 function compare(a: unknown, b: unknown): number {
   if (a == null && b == null) return 0;

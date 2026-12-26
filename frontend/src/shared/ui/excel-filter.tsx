@@ -185,7 +185,7 @@ export function ColumnHeader<K extends string>({
       data-collapse={collapse}
       className={cn(
         "relative select-none ps-2 pe-4 py-3 text-center text-[0.75rem] font-semibold",
-        align === "start" && "ps-2.5 pe-2.5 text-start",
+        align === "start" && "ps-2.5 pe-1 text-start",
         sortActive ? "text-foreground" : "text-muted-foreground",
         primary && "@max-[60rem]/table:text-start",
       )}
@@ -194,7 +194,7 @@ export function ColumnHeader<K extends string>({
       <div
         className={cn(
           "flex items-center justify-center gap-0.5",
-          align === "start" && "justify-start",
+          align === "start" && "justify-start gap-0",
           primary && "@max-[60rem]/table:justify-start",
         )}
       >
@@ -205,7 +205,7 @@ export function ColumnHeader<K extends string>({
           className={cn(
             "-my-[2px] inline-flex min-h-[24px] min-w-0 cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-accent/60 hover:text-foreground any-pointer-coarse:my-0",
             // The hover fill reaches into the cell padding, so the text itself is on the cell line.
-            align === "start" && "-ms-1.5 text-start",
+            align === "start" && "-ms-1.5 gap-0.5 pe-1 text-start",
           )}
           aria-label={formatMsg("shared.excel_filter.sort_by", { label })}
         >
