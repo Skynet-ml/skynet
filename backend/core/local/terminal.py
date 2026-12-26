@@ -14,15 +14,12 @@ from __future__ import annotations
 import asyncio
 import codecs
 import contextlib
-import fcntl
 import os
-import pty
 import select
 import signal
 import struct
 import subprocess
 import sys
-import termios
 import threading
 import time
 from collections.abc import Callable
@@ -32,6 +29,7 @@ from typing import Literal
 from core.local import cli_settings
 from core.local.claude_code import search_path
 from core.local.cli_probe import cli_env, cli_folder_env
+from core.platform_compat import fcntl, pty, termios
 
 Status = Literal["running", "done", "failed"]
 

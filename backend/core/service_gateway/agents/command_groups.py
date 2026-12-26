@@ -18,7 +18,6 @@ It stays until no stored reply needs it (``background_calls.clear_crash_records`
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import logging
 import os
 import re
@@ -32,6 +31,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from ...config import settings
+from ...platform_compat import lock_file
 
 logger = logging.getLogger(__name__)
 
@@ -207,7 +207,7 @@ def _record_file(session_id: int) -> Path | None:
             new = root / f".{name}"
             new.mkdir(parents=True)
             fd = os.open(new / _LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_file(fd, blocking=False)
             new.rename(root / name)
             _own_folder = (root / name, fd)
         return _own_folder[0] / str(session_id)
@@ -309,7 +309,7 @@ def sweep_crashed() -> None:
         except OSError:
             continue
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_file(fd, blocking=False)
             records = [record for record in folder.iterdir() if record.name.isdecimal()]
             for record in records:
                 calls = record.with_suffix(_CALLS_SUFFIX)
