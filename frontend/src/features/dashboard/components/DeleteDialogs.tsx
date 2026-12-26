@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { TERMS } from "@/shared/lib/terms";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
@@ -15,8 +16,11 @@ export function DeleteDialogs({
   setBulkDeleteOpen,
   bulkDeleting,
   confirmBulkDelete,
-  selectedCount,
+  selectedCount: currentCount,
 }: DeleteDialogsProps) {
+  // The delete clears the selection, and the dialog still shows while it closes.
+  const [selectedCount, setSelectedCount] = useState(currentCount);
+  if (bulkDeleteOpen && selectedCount !== currentCount) setSelectedCount(currentCount);
   return (
     <ConfirmDialog
       open={bulkDeleteOpen}
