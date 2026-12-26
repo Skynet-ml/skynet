@@ -20,7 +20,7 @@ import {
  * The nearest scrolling ancestor, so scroll-back works inside a chat pane as
  * well as on the page. `null` means the page itself scrolls.
  */
-function scrollPane(el: HTMLElement): HTMLElement | null {
+export function scrollPane(el: HTMLElement): HTMLElement | null {
   for (let node = el.parentElement; node; node = node.parentElement) {
     const { overflowY } = getComputedStyle(node);
     if (overflowY === "auto" || overflowY === "scroll") return node;

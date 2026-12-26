@@ -35,9 +35,9 @@ function FolderCardFrame({
 }) {
   return (
     <div className={cn("rounded-md border border-border/50 bg-white dark:bg-card overflow-hidden", className)}>
-      <div className="flex items-start gap-2.5 px-4 pt-3 pb-2.5">
-        <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground/10 text-foreground/70">
-          <Glyph className="size-4" aria-hidden="true" />
+      <div className="flex items-start gap-2.5 px-4 py-2.5">
+        <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-foreground/10 text-foreground/70">
+          <Glyph className="size-3.5" aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
           <div className="text-[0.875rem] font-semibold leading-tight text-foreground">{title}</div>

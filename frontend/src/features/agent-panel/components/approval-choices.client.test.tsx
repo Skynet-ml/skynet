@@ -765,3 +765,37 @@ void test("another tool's server and tool arguments do not show as a server call
   assert.equal(container.querySelector('[data-testid="approval-mcp-call"]'), null);
   await React.act(async () => root.unmount());
 });
+
+for (const denied of [false, true]) {
+  void test(`a command shows whole above the answers${denied ? " after a denial" : ""}`, async () => {
+    const cmd = `${"echo a line that is long; ".repeat(40)}\ngit push --force # a${String.fromCodePoint(0x202e)}b`;
+    const { container, root } = await mount({
+      tool: "exec_command",
+      ...(denied && { auto_review: { denied: true } }),
+      arguments: { cmd, workdir: "repo", yield_time_ms: 500 },
+    });
+    const shown = container.querySelectorAll('[data-testid="approval-detail"]');
+    assert.equal(shown.length, 1);
+    assert.equal(shown[0]!.textContent, cmd.replace(String.fromCodePoint(0x202e), "\\u202e"));
+    assert.ok(!shown[0]!.closest("[inert]"));
+    assert.equal((shown[0] as HTMLElement).tabIndex, 0);
+    const text = container.textContent ?? "";
+    assert.match(text, /Run a command/);
+    assert.doesNotMatch(text, /exec_command/);
+    // Where it runs stays in the details, and the command is not there a second time.
+    const details = container.querySelector("dl")?.textContent ?? "";
+    assert.match(details, /repo/);
+    assert.match(details, /500/);
+    assert.doesNotMatch(details, /git push/);
+    await React.act(async () => root.unmount());
+  });
+}
+
+void test("a command that is no text, or only blanks, stays in the details", async () => {
+  for (const cmd of [["git", "push"], "  "]) {
+    const { container, root } = await mount({ tool: "exec_command", arguments: { cmd } });
+    assert.equal(container.querySelector('[data-testid="approval-detail"]'), null);
+    assert.match(container.querySelector("dl")?.textContent ?? "", /cmd/i);
+    await React.act(async () => root.unmount());
+  }
+});
