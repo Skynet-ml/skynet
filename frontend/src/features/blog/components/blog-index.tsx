@@ -9,7 +9,7 @@ import { BlogMeta } from "./blog-meta";
 export function BlogIndex() {
   return (
     <div className="mx-auto max-w-[68ch]">
-      <h1 className="font-display text-3xl font-semibold tracking-tight sm:text-4xl bg-none! [-webkit-text-fill-color:currentColor]!">
+      <h1 className="font-display text-3xl! font-semibold tracking-tight sm:text-4xl! bg-none! [-webkit-text-fill-color:currentColor]!">
         {msg("blog.title")}
       </h1>
       <p className="mt-2 text-muted-foreground">{msg("blog.tagline")}</p>
@@ -21,7 +21,7 @@ export function BlogIndex() {
               <h2
                 lang="en"
                 dir="ltr"
-                className="mt-3 font-display text-2xl font-semibold tracking-tight"
+                className="mt-3 font-display text-2xl! font-semibold tracking-tight text-balance"
               >
                 <Link
                   href={blogHref(post.slug)}

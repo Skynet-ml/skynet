@@ -123,7 +123,7 @@ export function DocsShell({
             <DocsSearch locale={locale} dir={dir} labels={t} />
           </div>
           {/* Language, theme and the app link share one bordered control, like a segmented toggle. */}
-          <div className="hidden h-8 shrink-0 items-center rounded-md border border-border p-0.5 md:flex">
+          <div className="hidden min-h-8 shrink-0 items-center rounded-md border border-border p-0.5 md:flex">
             <DocsLanguagePicker slug={page.slug} locale={locale} chrome={t} inline />
             <span className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
             <DocsThemeToggle labels={t} inline />
@@ -151,7 +151,7 @@ export function DocsShell({
           <DocsNav locale={locale} current={page.slug} />
         </aside>
 
-        <main id="docs-content" className="min-w-0 flex-1 py-8 lg:px-10">
+        <main id="docs-content" className="min-w-0 flex-1 scroll-mt-14 py-8 max-xl:pb-20 lg:px-10">
           <details className="docs-details mb-6 rounded-lg border border-border lg:hidden">
             <summary className="flex cursor-pointer items-center gap-2 px-3 py-2 text-sm font-medium">
               <List className="size-4" aria-hidden="true" />
@@ -168,7 +168,7 @@ export function DocsShell({
 
           <article className="mx-auto max-w-3xl">
             <p className="text-sm font-medium text-primary">{section?.title[locale]}</p>
-            <h1 className="mt-1 font-display text-3xl font-semibold tracking-tight sm:text-4xl">
+            <h1 className="mt-1 font-display text-3xl! font-semibold tracking-tight sm:text-4xl!">
               {page.title[locale]}
             </h1>
             <div className="mt-3">

@@ -136,6 +136,7 @@ export function DocsSearch({
   const [panelOpen, setPanelOpen] = React.useState(false);
   const [request, setRequest] = React.useState<DocsAgentRequest | null>(null);
   const inputRef = React.useRef<HTMLInputElement | null>(null);
+  const listRef = React.useRef<HTMLDivElement | null>(null);
 
   React.useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -206,7 +207,19 @@ export function DocsSearch({
 
   React.useEffect(() => {
     setActiveIndex(defaultIndex);
+    // The arrow keys can leave the list scrolled, and a new query starts at the best matches.
+    if (listRef.current) listRef.current.scrollTop = 0;
   }, [defaultIndex, query]);
+
+  const activeId = filteredItems[activeIndex] ? `docs-search-${activeIndex}` : undefined;
+  // Only the arrow keys scroll to a row. The rows listen to mousemove, not mouseenter: a scroll
+  // moves rows under a still pointer, and mouseenter would then take the selection back.
+  const moveTo = (position: number) => {
+    setActiveIndex(position);
+    // The first row has its group label above it, so it shows the top of the list.
+    if (position === 0 && listRef.current) listRef.current.scrollTop = 0;
+    else document.getElementById(`docs-search-${position}`)?.scrollIntoView({ block: "nearest" });
+  };
 
   const selectItem = (item: SearchItem) => {
     setOpen(false);
@@ -222,10 +235,10 @@ export function DocsSearch({
     const count = Math.max(filteredItems.length, 1);
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setActiveIndex((index) => (index + 1) % count);
+      moveTo((activeIndex + 1) % count);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      setActiveIndex((index) => (index - 1 + count) % count);
+      moveTo((activeIndex - 1 + count) % count);
     } else if (event.key === "Enter" && filteredItems[activeIndex]) {
       event.preventDefault();
       selectItem(filteredItems[activeIndex]);
@@ -301,9 +314,7 @@ export function DocsSearch({
               placeholder={labels.searchPlaceholder}
               aria-label={labels.searchPlaceholder}
               aria-controls="docs-search-results"
-              aria-activedescendant={
-                filteredItems[activeIndex] ? `docs-search-${activeIndex}` : undefined
-              }
+              aria-activedescendant={activeId}
               role="combobox"
               aria-expanded="true"
               autoComplete="off"
@@ -314,6 +325,7 @@ export function DocsSearch({
           </div>
 
           <div
+            ref={listRef}
             id="docs-search-results"
             role="listbox"
             aria-label={labels.search}
@@ -348,10 +360,10 @@ export function DocsSearch({
                             type="button"
                             role="option"
                             aria-selected={selected}
-                            onMouseEnter={() => setActiveIndex(position)}
+                            onMouseMove={() => setActiveIndex(position)}
                             onClick={() => selectItem(item)}
                             className={cn(
-                              "group/item flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-start outline-none transition-[background-color,color] duration-100",
+                              "group/item flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-start outline-none transition-[background-color,color] duration-100",
                               selected
                                 ? "bg-primary-fill/[0.09] text-foreground"
                                 : "text-foreground/80 hover:bg-accent/55",
@@ -359,7 +371,7 @@ export function DocsSearch({
                           >
                             <span
                               className={cn(
-                                "flex size-9 shrink-0 items-center justify-center rounded-xl transition-colors duration-100",
+                                "flex size-9 shrink-0 items-center justify-center rounded-lg transition-colors duration-100",
                                 selected
                                   ? "bg-primary-fill/[0.12] text-primary"
                                   : "bg-muted/70 text-muted-foreground group-hover/item:text-primary",

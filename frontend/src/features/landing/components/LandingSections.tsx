@@ -37,13 +37,14 @@ export function BigStatement() {
   return (
     <section className="relative px-[var(--pad)] pb-[60px] pt-[clamp(130px,15vw,210px)]">
       <Ribbon
-        viewBox="0 0 800 360"
-        d="M-30 30 C 200 10, 330 120, 470 190 S 700 300, 830 340"
-        className="start-0 top-10 h-[360px] w-[46%] max-[860px]:hidden"
+        // It ends above the title, whose top follows the section's padding.
+        viewBox="0 0 800 100"
+        d="M-30 14 C 200 -6, 330 14, 470 46 S 700 90, 830 72"
+        className="start-0 top-[clamp(4px,15vw-126px,84px)] h-[100px] w-[46%] max-[860px]:hidden"
       />
       <h2
         className={cn(
-          "relative z-[1] mx-auto max-w-[12ch] text-balance text-center text-[clamp(52px,8.4vw,96px)] font-medium leading-[.98] tracking-[-.04em]",
+          "relative z-[1] mx-auto max-w-[12ch] text-balance text-center text-[clamp(52px,8.4vw,96px)]! font-medium leading-[.98]! tracking-[-.04em]",
           DISPLAY,
         )}
       >
@@ -196,7 +197,7 @@ export function WorkCards({ onPickGoal }: { onPickGoal: (goal: string) => void }
   return (
     <section className="px-[var(--pad)] pb-10 pt-[150px] max-[860px]:pt-[110px]">
       <div className="mb-9 flex items-end justify-between gap-6 max-[860px]:flex-col max-[860px]:items-start">
-        <h2 className={cn("text-[clamp(44px,6.4vw,88px)] font-medium leading-none tracking-[-.04em]", DISPLAY)}>
+        <h2 className={cn("text-[clamp(44px,6.4vw,88px)]! font-medium leading-none! tracking-[-.04em]", DISPLAY)}>
           {msg("landing.work_title")}
         </h2>
         <p className="max-w-[34ch] text-pretty text-end text-[11px] font-semibold uppercase leading-normal tracking-[.08em] text-muted-foreground max-[860px]:text-start">
@@ -259,7 +260,7 @@ const TREE = (() => {
     for (const p of prev) {
       const k = d === 1 ? 3 : 2;
       for (let c = 0; c < k; c++) {
-        nodes.push({ x: p.x + (c - (k - 1) / 2) * (150 / d) + (r() - 0.5) * 10, y: 70 + d * 52, parent: nodes.indexOf(p), depth: d });
+        nodes.push({ x: p.x + (c - (k - 1) / 2) * (288 / 2 ** d) + (r() - 0.5) * 4, y: 70 + d * 52, parent: nodes.indexOf(p), depth: d });
       }
     }
   }
@@ -274,17 +275,18 @@ export function SecondStatement() {
   const { nodes, best, chain } = TREE;
   return (
     <section className="relative px-[var(--pad)] pb-[170px] pt-[110px]">
-      <Ribbon
-        viewBox="0 0 500 640"
-        d="M520 -10 C 300 60, 120 120, 200 260 S 480 420, 340 560 S 120 620, 60 660"
-        className="start-0 top-[300px] h-[640px] w-[52%] max-[860px]:hidden"
-      />
-      <h2 className={cn("relative z-[1] max-w-[14ch] text-[clamp(46px,6.6vw,92px)] font-medium leading-none tracking-[-.04em]", DISPLAY)}>
+      <h2 className={cn("relative z-[1] max-w-[14ch] text-balance text-[clamp(46px,6.6vw,92px)]! font-medium leading-none! tracking-[-.04em]", DISPLAY)}>
         {msg("landing.second_title")}
       </h2>
-      <div className="mt-16 grid grid-cols-[1.15fr_1fr] items-center gap-[clamp(32px,6vw,96px)] max-[860px]:mt-10 max-[860px]:grid-cols-1">
+      <div className="relative mt-16 grid grid-cols-[1.15fr_1fr] items-center gap-[clamp(32px,6vw,96px)] max-[860px]:mt-10 max-[860px]:grid-cols-1">
+        {/* Placed from the device, so it starts below the title in every language. */}
+        <Ribbon
+          viewBox="0 0 500 640"
+          d="M520 -10 C 300 60, 120 120, 200 260 S 480 420, 340 560 S 120 620, 60 660"
+          className="start-0 -top-5 h-[640px] w-[52%] max-[860px]:hidden"
+        />
         <div className="relative z-[1] aspect-[4/3] rounded-[30px] bg-[#1d1b1b] p-3.5 shadow-[0_2px_6px_rgba(29,27,27,.12),0_40px_70px_-30px_rgba(29,27,27,.45)] dark:bg-[#121010] dark:shadow-[0_0_0_1px_var(--border),0_40px_70px_-30px_rgba(0,0,0,.7)]">
-          <div className="size-full overflow-hidden rounded-[18px] bg-background">
+          <div className="size-full overflow-hidden rounded-[16px] bg-background">
             <svg viewBox="0 0 480 360" aria-hidden="true" className="block size-full">
               <rect width="480" height="44" className="fill-secondary" />
               <circle cx="26" cy="22" r="6" className="fill-primary-fill" />

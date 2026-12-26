@@ -65,7 +65,7 @@ export function LandingFinale() {
   return (
     <section
       data-landing-ink
-      className={cn("dark relative overflow-hidden rounded-t-[28px] text-foreground max-[860px]:rounded-t-[20px]", INK_BG)}
+      className={cn("dark relative overflow-clip rounded-t-[28px] text-foreground max-[860px]:rounded-t-[20px]", INK_BG)}
     >
       <SceneCanvas scene="tunnel" progress={progress} />
       <div ref={stageRef} className="relative h-[180vh] max-[860px]:h-[150vh]">
@@ -73,7 +73,7 @@ export function LandingFinale() {
           <h2
             aria-label={line}
             className={cn(
-              "max-w-[18ch] text-center text-[clamp(34px,5.2vw,76px)] font-medium uppercase leading-[1.04] tracking-[-.02em]",
+              "max-w-[18ch] text-center text-[clamp(34px,5.2vw,76px)]! font-medium uppercase leading-[1.04]! tracking-[-.02em]",
               DISPLAY,
             )}
           >
@@ -94,7 +94,7 @@ export function LandingFinale() {
       </div>
       <div className="relative px-[var(--pad)] pb-9">
         <div className="grid grid-cols-2 items-end gap-12 max-[860px]:grid-cols-1 max-[860px]:gap-5">
-          <h3 className={cn("max-w-[13ch] text-[clamp(36px,4.4vw,64px)] font-medium leading-[1.02] tracking-[-.035em]", DISPLAY)}>
+          <h3 className={cn("max-w-[13ch] text-[clamp(36px,4.4vw,64px)]! font-medium leading-[1.02]! tracking-[-.035em]", DISPLAY)}>
             {msg("landing.cta_title")}
           </h3>
           <div>
