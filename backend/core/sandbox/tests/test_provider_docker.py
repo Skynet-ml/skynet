@@ -13,7 +13,6 @@ import base64
 import importlib
 import io
 import json
-import os
 import subprocess
 import sys
 import tarfile
@@ -1089,8 +1088,10 @@ def _box_archive(kind: str) -> bytes:
     Args:
         kind: ``directory`` sends ``out.txt`` as a directory, ``symlink`` and
             ``hardlink`` as a link to another member, ``symlink-then-file``
-            as a link and then as a file, and ``missing`` sends only another
-            file. ``unsafe`` sends the file and a member outside the folder,
+            as a link and then as a file, ``loop`` as a link to itself,
+            ``two-loop`` as a link to a link back, and ``missing`` sends only
+            another file. ``file-and-loop`` sends the file and a link to
+            itself beside it. ``unsafe`` sends the file and a member outside the folder,
             and ``unsafe-link`` sends ``out.txt`` as a link to a path outside it.
 
     Returns:
@@ -1111,56 +1112,82 @@ def _box_archive(kind: str) -> bytes:
             info.type = tarfile.LNKTYPE if kind == "hardlink" else tarfile.SYMTYPE
             info.linkname = "other.txt"
             archive.addfile(info)
+        elif kind in ("loop", "two-loop", "file-and-loop"):
+            loop = {
+                "loop": {"out.txt": "out.txt"},
+                "two-loop": {"out.txt": "back", "back": "out.txt"},
+                "file-and-loop": {"beside": "beside"},
+            }
+            for link, link_target in loop[kind].items():
+                info = tarfile.TarInfo(link)
+                info.type = tarfile.SYMTYPE
+                info.linkname = link_target
+                archive.addfile(info)
         elif kind == "unsafe-link":
             info = tarfile.TarInfo("out.txt")
             info.type = tarfile.SYMTYPE
             info.linkname = "/etc/passwd"
             archive.addfile(info)
-        if kind in ("symlink-then-file", "unsafe"):
+        if kind in ("symlink-then-file", "file-and-loop", "unsafe"):
             archive.addfile(tarfile.TarInfo("out.txt"))
         if kind == "unsafe":
             archive.addfile(tarfile.TarInfo("../outside.txt"))
     return buffer.getvalue()
 
 
-@pytest.mark.parametrize("links", [True, False], ids=["links", "no-link-right"])
-@pytest.mark.parametrize("kind", ["directory", "symlink", "hardlink", "symlink-then-file", "missing"])
-async def test_download_refuses_an_archive_without_the_regular_file(
-    monkeypatch: pytest.MonkeyPatch, fake_docker: _FakeDocker, kind: str, links: bool
-) -> None:
-    """Raise SandboxInfraError when the box does not send one regular file under the asked name.
-
-    A file that goes through a link on disk is unsafe, so ``unpack`` refuses it first.
+@pytest.fixture
+def no_unpack(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail the test when code extracts an archive to the disk.
 
     Args:
         monkeypatch: Pytest patch helper.
-        fake_docker: The Docker CLI recorder.
-        kind: What the archive holds under the asked name instead of a regular file.
-        links: False refuses each link, as Windows does without the right, so ``tarfile`` writes a copy.
     """
 
-    def refuse_link(*args: Any, **kwargs: Any) -> None:
-        """Fail as Windows does without the right to make links.
+    def refuse(*args: Any, **kwargs: Any) -> None:
+        """Fail in place of ``tarfile``.
 
         Args:
-            *args: The link arguments.
-            **kwargs: The link options.
+            *args: The extraction arguments.
+            **kwargs: The extraction options.
 
         Raises:
-            OSError: Always.
+            AssertionError: Always.
         """
-        raise OSError("A required privilege is not held by the client")
+        raise AssertionError("the box's archive went to the disk")
 
-    if not links:
-        monkeypatch.setattr(os, "symlink", refuse_link)
-        monkeypatch.setattr(os, "link", refuse_link)
+    monkeypatch.setattr(tarfile.TarFile, "extract", refuse)
+    monkeypatch.setattr(tarfile.TarFile, "extractall", refuse)
+
+
+@pytest.mark.usefixtures("no_unpack")
+@pytest.mark.parametrize(
+    "kind", ["directory", "symlink", "hardlink", "symlink-then-file", "loop", "two-loop", "missing"]
+)
+async def test_download_refuses_an_archive_without_the_regular_file(fake_docker: _FakeDocker, kind: str) -> None:
+    """Raise SandboxInfraError when the box does not send one regular file under the asked name.
+
+    Args:
+        fake_docker: The Docker CLI recorder.
+        kind: What the archive holds under the asked name instead of a regular file.
+    """
     env = DockerEnvironment(_spec())
     await env.start()
     fake_docker.answers["exec"] = _CliResult(0, _box_archive(kind), b"")
-    through_link = kind == "symlink-then-file" and links
-    expected, text = (UnsafeArchiveError, "symlink") if through_link else (SandboxInfraError, "no regular file")
-    with pytest.raises(expected, match=text):
+    with pytest.raises(SandboxInfraError, match="no regular file"):
         await env.download_file("out.txt")
+
+
+@pytest.mark.usefixtures("no_unpack")
+async def test_download_reads_a_file_beside_a_link_loop(fake_docker: _FakeDocker) -> None:
+    """Read the asked file when the box also sends a link to itself.
+
+    Args:
+        fake_docker: The Docker CLI recorder.
+    """
+    env = DockerEnvironment(_spec())
+    await env.start()
+    fake_docker.answers["exec"] = _CliResult(0, _box_archive("file-and-loop"), b"")
+    assert await env.download_file("out.txt") == ""
 
 
 @pytest.mark.parametrize("kind", ["unsafe", "unsafe-link"])
