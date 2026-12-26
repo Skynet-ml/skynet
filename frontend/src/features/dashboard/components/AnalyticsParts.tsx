@@ -187,7 +187,7 @@ export function ShareBars({
                 </span>
               </span>
             </div>
-            <ProgressBar value={bar.pct} color={fill} />
+            <ProgressBar value={bar.pct} color={fill} aria-hidden />
           </div>
         );
       })}
@@ -249,6 +249,7 @@ export function ModelBars({
             </span>
           </div>
           <ProgressBar
+            aria-hidden
             dir="ltr"
             value={m.share}
             color={MODEL_RAMP[Math.min(i, MODEL_RAMP.length - 1)]}

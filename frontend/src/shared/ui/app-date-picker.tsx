@@ -205,18 +205,19 @@ export function AppDatePicker({
     }
   }, [today, minDate, maxDate, handleSelect]);
 
+  const rtl = getActiveDir() === "rtl";
   const onGridKeyDown = (e: React.KeyboardEvent) => {
-    if (!focusedDate) return;
+    if (!focusedDate || e.altKey || e.ctrlKey || e.metaKey) return;
     let next: Date | null = null;
-    // In RTL, ArrowLeft is visually "next" (forward in time) and ArrowRight
-    // is "previous". Up/Down still mean previous/next week — they're not
+    // ArrowLeft is the day before; in RTL it is visually "next" (forward in
+    // time), and ArrowRight is "previous". Up/Down still mean previous/next week — they're not
     // affected by writing direction.
     if (e.key === "ArrowLeft") {
       next = new Date(focusedDate);
-      next.setDate(next.getDate() + 1);
+      next.setDate(next.getDate() + (rtl ? 1 : -1));
     } else if (e.key === "ArrowRight") {
       next = new Date(focusedDate);
-      next.setDate(next.getDate() - 1);
+      next.setDate(next.getDate() + (rtl ? -1 : 1));
     } else if (e.key === "ArrowUp") {
       next = new Date(focusedDate);
       next.setDate(next.getDate() - 7);
@@ -264,7 +265,6 @@ export function AppDatePicker({
     maxDate && addMonths(viewDate, 1) > startOfMonth(maxDate),
   );
 
-  const rtl = getActiveDir() === "rtl";
   const PrevMonthIcon = rtl ? CaretRight : CaretLeft;
   const NextMonthIcon = rtl ? CaretLeft : CaretRight;
 

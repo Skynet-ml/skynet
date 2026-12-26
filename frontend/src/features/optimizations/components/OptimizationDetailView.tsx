@@ -1,6 +1,7 @@
 "use client";
 
 import { notifyCopied } from "@/shared/lib/notify";
+import { FOCUS_RING } from "@/shared/lib/focus-ring";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
@@ -983,7 +984,7 @@ export function OptimizationDetailView({
               )}
               <button
                 type="button"
-                className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-muted-foreground/60 transition-colors hover:text-primary focus-visible:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
+                className="inline-flex min-h-[24px] max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-muted-foreground/60 transition-colors hover:text-primary focus-visible:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
                 aria-label={formatMsg("auto.app.optimizations.id.page.template.3", {
                   p1: TERMS.optimization,
                 })}
@@ -1030,7 +1031,7 @@ export function OptimizationDetailView({
                       href="/storage"
                       title={msg("optimization.storage_label")}
                       dir="ltr"
-                      className="flex items-center gap-1.5 tabular-nums transition-colors hover:text-foreground"
+                      className={`flex min-h-[24px] items-center gap-1.5 rounded-sm tabular-nums transition-colors hover:text-foreground ${FOCUS_RING}`}
                     >
                       <HardDrive className="size-3.5" />
                       {formatBytes(job.stored_bytes ?? 0)}

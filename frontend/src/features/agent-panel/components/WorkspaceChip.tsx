@@ -9,6 +9,7 @@ import {
   COMPACT_POPOVER_ICON_CLASS,
   COMPACT_POPOVER_ITEM_CLASS,
   COMPACT_POPOVER_PANEL_CLASS,
+  moveByMenuKeys,
 } from "@/shared/ui/compact-popover-menu";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import {
@@ -235,6 +236,7 @@ export function WorkspaceChip({
               sideOffset={6}
               collisionPadding={8}
               className={cn(COMPACT_POPOVER_PANEL_CLASS, "min-w-56 max-w-[min(18rem,90vw)]")}
+              onKeyDown={moveByMenuKeys}
             >
               <SlidingHighlight />
               {/* The place with no project is the first choice, checked when it is the current one. */}
@@ -497,6 +499,7 @@ export function BranchChip({
           sideOffset={6}
           collisionPadding={8}
           className={cn(COMPACT_POPOVER_PANEL_CLASS, "min-w-56 max-w-[min(18rem,90vw)]")}
+          onKeyDown={moveByMenuKeys}
         >
           <SlidingHighlight />
           {names.length > SEARCH_FROM && (

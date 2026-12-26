@@ -15,6 +15,7 @@ import { Spinner } from "@/shared/ui/spinner";
 import { toast } from "react-toastify";
 import { msg, formatMsg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING } from "@/shared/lib/focus-ring";
 import { Button } from "@/shared/ui/primitives/button";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import {
@@ -277,7 +278,10 @@ export function ByokJsonImport() {
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className="flex w-full cursor-pointer items-center justify-between text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+        className={cn(
+          "flex min-h-8 w-full cursor-pointer items-center justify-between rounded-md text-xs font-medium text-muted-foreground transition-colors hover:text-foreground",
+          FOCUS_RING,
+        )}
       >
         {msg("settings.keys.json_advanced")}
         <CaretDown className={cn("size-3.5 transition-transform", open && "rotate-180")} />

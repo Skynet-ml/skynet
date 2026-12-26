@@ -723,7 +723,11 @@ export function BlackboxConfigCard({
                 )}
                 {spendCapped && spendUsed && (
                   <div className="py-2.5">
-                    <ProgressBar value={spendUsed.usedCents} max={spend.total_cents} />
+                    <ProgressBar
+                      value={spendUsed.usedCents}
+                      max={spend.total_cents}
+                      aria-label={msg("submit.budget.label")}
+                    />
                   </div>
                 )}
                 <MiniGrid rows={budgetRows} />

@@ -26,6 +26,7 @@ import {
   COMPACT_POPOVER_ICON_CLASS,
   COMPACT_POPOVER_ITEM_CLASS,
   COMPACT_POPOVER_PANEL_CLASS,
+  moveByMenuKeys,
 } from "@/shared/ui/compact-popover-menu";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import {
@@ -584,6 +585,7 @@ const ConversationRow = React.memo(function ConversationRow({
             sideOffset={menuAtPointer ? 2 : 6}
             collisionPadding={8}
             className={COMPACT_POPOVER_PANEL_CLASS}
+            onKeyDown={moveByMenuKeys}
             onClick={(e) => e.stopPropagation()}
           >
             <SlidingHighlight />

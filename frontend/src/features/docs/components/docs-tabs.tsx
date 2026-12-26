@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
 import { useIndicator } from "../lib/use-indicator";
 
 /**
@@ -69,6 +70,7 @@ export function DocsTabs({
             className={cn(
               "-mb-px shrink-0 cursor-pointer border-b-2 border-transparent px-3 py-2 text-sm font-medium transition-colors duration-200",
               i === active ? "text-foreground" : "text-muted-foreground hover:text-foreground",
+              FOCUS_RING_INSET,
             )}
           >
             {label}

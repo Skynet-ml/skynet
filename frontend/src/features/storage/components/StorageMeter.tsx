@@ -15,6 +15,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING } from "@/shared/lib/focus-ring";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { useSourceSwap } from "@/shared/hooks/use-source-swap";
 import { Skeleton } from "@/shared/ui/skeleton";
@@ -101,6 +102,7 @@ export function StorageMeter({ collapsed = false }: { collapsed?: boolean }) {
             aria-current={active ? "page" : undefined}
             className={cn(
               "flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg px-2 py-2.5 transition-colors duration-150 lg:min-h-0 lg:min-w-0",
+              FOCUS_RING,
               active ? "bg-sidebar-accent text-sidebar-foreground" : "hover:bg-sidebar-accent/40",
             )}
           >
@@ -128,10 +130,15 @@ export function StorageMeter({ collapsed = false }: { collapsed?: boolean }) {
       aria-current={active ? "page" : undefined}
       className={cn(
         "swap-in block min-h-[44px] rounded-lg px-3 pt-3 pb-1 transition-colors duration-150 lg:min-h-0",
+        FOCUS_RING,
         active ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/40",
       )}
     >
-      <StorageUsageBar value={usagePct} over={usage.used_bytes > usage.quota_bytes} />
+      <StorageUsageBar
+        value={usagePct}
+        over={usage.used_bytes > usage.quota_bytes}
+        aria-label={usageText}
+      />
       <p className="mt-1.5 flex items-center gap-1 text-start text-[0.6875rem] text-muted-foreground tabular-nums">
         {full && <Warning className="size-3 shrink-0 text-destructive" aria-hidden="true" />}
         {usageText}

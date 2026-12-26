@@ -7,6 +7,8 @@ import { Check, CaretDown, Info, MagnifyingGlass, Warning } from "@/shared/ui/ic
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING_OFFSET } from "@/shared/lib/focus-ring";
+import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 import { selectTriggerClass } from "@/shared/ui/primitives/select";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
 import {
@@ -124,7 +126,7 @@ function RankScore({ model, ranking }: { model: CatalogModel; ranking: ModelRank
 function ColumnHeader({ ranking }: { ranking: ModelRanking }) {
   return (
     <div className="sticky top-0 z-10 flex items-center bg-background text-[0.625rem] font-semibold text-muted-foreground/70">
-      <div className="flex min-w-0 flex-1 items-center gap-2 px-3 py-1">
+      <div className="flex min-w-0 flex-1 items-center gap-2 px-3 py-1 lg:py-0">
         <span className="w-5 shrink-0 text-center">{msg("submit.modelpicker.col.rank")}</span>
         <span className="min-w-0 flex-1 truncate text-start">
           {msg("submit.modelpicker.col.model")}
@@ -138,7 +140,7 @@ function ColumnHeader({ ranking }: { ranking: ModelRanking }) {
                 <Info className="size-3 shrink-0" aria-hidden="true" />
               </>
             }
-            className="w-auto max-w-full gap-1 px-0 text-muted-foreground/70 lg:size-auto"
+            className="w-auto max-w-full gap-1 px-0 text-muted-foreground/70 lg:size-auto lg:min-h-[24px]"
             contentClassName="max-w-60 px-2.5 py-2 text-start leading-snug text-pretty"
           >
             <span className="block text-center">{msg(COLUMN_HELP_KEYS[ranking][0])}</span>
@@ -445,6 +447,7 @@ export function ModelPicker({
         <div
           role="tablist"
           aria-label={msg("submit.modelpicker.tabs.aria")}
+          onKeyDown={moveByArrowKeys}
           className="flex shrink-0 gap-1 border-b border-border/50 px-3 py-2"
         >
           {RANKINGS.map((r) => (
@@ -453,9 +456,11 @@ export function ModelPicker({
               type="button"
               role="tab"
               aria-selected={ranking === r}
+              tabIndex={ranking === r ? 0 : -1}
               onClick={() => setRanking(r)}
               className={cn(
                 "relative min-h-[44px] flex-1 cursor-pointer rounded-md px-2 py-1 text-xs font-medium transition-colors duration-150 lg:min-h-0",
+                FOCUS_RING_OFFSET,
                 ranking === r
                   ? "text-primary-foreground"
                   : "text-muted-foreground hover:text-foreground",

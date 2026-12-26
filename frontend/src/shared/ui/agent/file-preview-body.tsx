@@ -5,6 +5,8 @@ import dynamic from "next/dynamic";
 
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
+import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 
 import { fenceCode, type FilePreview, type PreviewTable } from "./file-preview";
 
@@ -141,16 +143,22 @@ function SheetPage({ tables, note }: { tables: PreviewTable[]; note: string }) {
       {(tables.length > 1 || note) && (
         <div className="flex shrink-0 items-center gap-1 border-t border-neutral-200 bg-neutral-50 px-2 py-1">
           {tables.length > 1 && (
-            <div role="tablist" className="flex min-w-0 gap-1 overflow-x-auto">
+            <div
+              role="tablist"
+              onKeyDown={moveByArrowKeys}
+              className="flex min-w-0 gap-1 overflow-x-auto"
+            >
               {tables.map((t, i) => (
                 <button
                   key={i}
                   type="button"
                   role="tab"
                   aria-selected={i === active}
+                  tabIndex={i === active ? 0 : -1}
                   onClick={() => setActive(i)}
                   className={cn(
-                    "shrink-0 cursor-pointer rounded px-2.5 py-1 text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+                    "shrink-0 cursor-pointer rounded px-2.5 py-1 text-xs transition-colors duration-150",
+                    FOCUS_RING_INSET,
                     i === active
                       ? "bg-white font-medium text-neutral-900 shadow-[0_1px_2px_rgb(0_0_0/0.12)]"
                       : "text-neutral-500 hover:bg-neutral-200/60 hover:text-neutral-800",

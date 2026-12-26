@@ -5,6 +5,7 @@ import { AppMark } from "@/shared/ui/app-mark";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { APP_NAME } from "@/shared/lib/brand";
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING } from "@/shared/lib/focus-ring";
 import { DocsLanguagePicker } from "./docs-language-picker";
 import { DocsPageActions } from "./docs-page-actions";
 import { DocsSearch } from "./docs-search";
@@ -41,6 +42,7 @@ function DocsNav({ locale, current }: { locale: DocsLocale; current: string }) {
                   aria-current={p.slug === current ? "page" : undefined}
                   className={cn(
                     "block rounded-md px-2 py-1.5 transition-colors",
+                    FOCUS_RING,
                     p.slug === current
                       ? "bg-muted font-medium text-foreground"
                       : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
@@ -86,7 +88,7 @@ export function DocsShell({
     <div lang={locale} dir={dir} className="docs-root min-h-dvh bg-background text-foreground">
       <a
         href="#docs-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:start-3 focus:top-3 focus:z-50 focus:rounded-md focus:bg-card focus:px-3 focus:py-2"
+        className={`sr-only focus:not-sr-only focus:fixed focus:start-3 focus:top-3 focus:z-50 focus:rounded-md focus:bg-card focus:px-3 focus:py-2 ${FOCUS_RING}`}
       >
         {t.skip}
       </a>
@@ -95,7 +97,7 @@ export function DocsShell({
           <Link
             href={docsHref("", locale)}
             aria-label={t.home}
-            className="flex shrink-0 items-center gap-2"
+            className={`flex shrink-0 items-center gap-2 rounded-md ${FOCUS_RING}`}
           >
             {/* The app navbar wordmark: the morphing mark and name at sm+, the
                 static mark and plain-text name below sm. */}
@@ -153,7 +155,9 @@ export function DocsShell({
 
         <main id="docs-content" className="min-w-0 flex-1 py-8 lg:px-10">
           <details className="docs-details mb-6 rounded-lg border border-border lg:hidden">
-            <summary className="flex cursor-pointer items-center gap-2 px-3 py-2 text-sm font-medium">
+            <summary
+              className={`flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium ${FOCUS_RING}`}
+            >
               <List className="size-4" aria-hidden="true" />
               {t.menu}
             </summary>
@@ -189,7 +193,7 @@ export function DocsShell({
                   <Link
                     href={docsHref(prev.slug, locale)}
                     rel="prev"
-                    className="group rounded-lg border border-border p-4 transition-colors duration-200 hover:border-foreground/25"
+                    className={`group rounded-lg border border-border p-4 transition-colors duration-200 hover:border-foreground/25 ${FOCUS_RING}`}
                   >
                     <span className="flex items-center gap-1 text-xs text-muted-foreground">
                       <PrevIcon className="docs-nudge-back size-3" aria-hidden="true" />
@@ -204,7 +208,7 @@ export function DocsShell({
                   <Link
                     href={docsHref(next.slug, locale)}
                     rel="next"
-                    className="group rounded-lg border border-border p-4 text-end transition-colors duration-200 hover:border-foreground/25"
+                    className={`group rounded-lg border border-border p-4 text-end transition-colors duration-200 hover:border-foreground/25 ${FOCUS_RING}`}
                   >
                     <span className="flex items-center justify-end gap-1 text-xs text-muted-foreground">
                       {t.next}

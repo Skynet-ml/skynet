@@ -12,6 +12,8 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { formatRelativeTime, formatScore } from "@/shared/lib/formatters";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { sessionIdentity } from "@/shared/lib/session-identity";
+import { FOCUS_RING_OFFSET } from "@/shared/lib/focus-ring";
+import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 import { cn } from "@/shared/lib/utils";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
 import { Bell, Checks, Gear, Trash, X, type FillableIcon, FunnelSimple, ListBullets } from "@/shared/ui/icons";
@@ -27,7 +29,7 @@ import { itemLine, type FactFormatters } from "../lib/catalog";
 import { EVENT_ICONS } from "./icons";
 
 const ICON_BUTTON =
-  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 relative inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors duration-150 ease-out motion-reduce:transition-none cursor-pointer hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 disabled:cursor-not-allowed disabled:opacity-40 any-pointer-coarse:size-11";
+  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 relative inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors duration-150 ease-out motion-reduce:transition-none cursor-pointer hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40 any-pointer-coarse:size-11";
 
 const TABS: ReadonlyArray<{
   value: NotificationTab;
@@ -249,7 +251,12 @@ function PanelBody({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-center justify-between gap-2 border-b border-border/40 px-3 py-2">
-        <div role="tablist" aria-label={msg("notifications.tab.label")} className="flex gap-1">
+        <div
+          role="tablist"
+          aria-label={msg("notifications.tab.label")}
+          onKeyDown={moveByArrowKeys}
+          className="flex gap-1"
+        >
           {TABS.map(({ value, icon: TabIcon, label, tip }) => {
             const active = value === tab;
             const unread = value === "focused" ? inbox.counts.focused : inbox.counts.everything;
@@ -263,10 +270,12 @@ function PanelBody({
                   type="button"
                   role="tab"
                   aria-selected={active}
+                  tabIndex={active ? 0 : -1}
                   aria-label={msg(label)}
                   onClick={() => onTab(value)}
                   className={cn(
                     ICON_BUTTON,
+                    FOCUS_RING_OFFSET,
                     active && "bg-primary-fill text-white hover:bg-primary-fill hover:text-white",
                   )}
                 >

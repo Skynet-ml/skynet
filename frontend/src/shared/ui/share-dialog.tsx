@@ -649,6 +649,9 @@ function InvitePeople({
   const [role, setRole] = useState<MemberRole | typeof TRANSFER_VALUE>("viewer");
   const [inviting, setInviting] = useState(false);
   const [open, setOpen] = useState(false);
+  // No name is active until an arrow key picks one, so Enter still adds the typed name.
+  const [activeName, setActiveName] = useState<string | null>(null);
+  const listRef = useRef<HTMLUListElement>(null);
   const lastQuery = useRef("");
 
   const runSearch = useCallback(
@@ -710,6 +713,14 @@ function InvitePeople({
     }
   };
 
+  const options = open && !searching && query.trim().length > 0 ? results : [];
+  const activeIndex = activeName === null ? -1 : options.indexOf(activeName);
+  const listId = `${inviteId}-results`;
+  const moveActive = (index: number) => {
+    setActiveName(options[index] ?? null);
+    listRef.current?.children[index]?.scrollIntoView({ block: "nearest" });
+  };
+
   return (
     <div className="space-y-2">
       <Label htmlFor={inviteId}>{msg("share.invite_label")}</Label>
@@ -723,18 +734,33 @@ function InvitePeople({
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
+              setActiveName(null);
               setOpen(true);
             }}
             onFocus={() => setOpen(true)}
             onBlur={() => window.setTimeout(() => setOpen(false), 150)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              const arrow = !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
               if (e.key === "Enter") {
                 e.preventDefault();
-                void submit(query);
+                void submit(options[activeIndex] ?? query);
               } else if (e.key === "Escape") {
                 setOpen(false);
+              } else if (arrow && e.key === "ArrowDown" && options.length > 0) {
+                e.preventDefault();
+                moveActive((activeIndex + 1) % options.length);
+              } else if (arrow && e.key === "ArrowUp" && options.length > 0) {
+                e.preventDefault();
+                moveActive(activeIndex <= 0 ? options.length - 1 : activeIndex - 1);
               }
             }}
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={options.length > 0}
+            aria-controls={options.length > 0 ? listId : undefined}
+            aria-activedescendant={activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
+            autoComplete="off"
             placeholder={msg("share.invite_placeholder")}
             id={inviteId}
             aria-label={msg("share.invite_label")}
@@ -802,20 +828,30 @@ function InvitePeople({
                 className="gap-1 px-3 py-3"
               />
             ) : (
-              <ul role="listbox" className="py-1">
-                {results.map((name) => (
-                  <li key={name}>
-                    <button
-                      type="button"
-                      dir="ltr"
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        void submit(name);
-                      }}
-                      className="flex w-full items-center px-3 py-1.5 text-start font-mono text-xs hover:bg-accent/60"
-                    >
-                      {name}
-                    </button>
+              <ul
+                ref={listRef}
+                id={listId}
+                role="listbox"
+                aria-label={msg("share.invite_label")}
+                className="py-1"
+              >
+                {results.map((name, index) => (
+                  <li
+                    key={name}
+                    id={`${listId}-${index}`}
+                    role="option"
+                    aria-selected={index === activeIndex}
+                    dir="ltr"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      void submit(name);
+                    }}
+                    className={cn(
+                      "flex w-full cursor-pointer items-center px-3 py-1.5 text-start font-mono text-xs hover:bg-accent/60",
+                      index === activeIndex && "bg-accent",
+                    )}
+                  >
+                    {name}
                   </li>
                 ))}
               </ul>

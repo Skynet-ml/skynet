@@ -13,6 +13,7 @@ import {
 import { Button } from "@/shared/ui/primitives/button";
 import { CheckboxIndicator } from "@/shared/ui/select-checkbox";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
 import { clipText } from "@/shared/lib/clip-text";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { SearchInput } from "@/shared/ui/search-input";
@@ -166,7 +167,7 @@ export function ColumnHeader<K extends string>({
     <th
       ref={thRef}
       data-collapse={collapse}
-      className={`relative select-none ps-2 pe-4 py-3 text-center text-[0.75rem] font-semibold ${sortActive ? "text-foreground" : "text-muted-foreground"} ${primary ? "@max-[60rem]/table:text-start" : ""}`}
+      className={`relative select-none ps-2 pe-4 py-2.5 text-center text-[0.75rem] font-semibold ${sortActive ? "text-foreground" : "text-muted-foreground"} ${primary ? "@max-[60rem]/table:text-start" : ""}`}
       style={width ? { width, minWidth: width, maxWidth: width } : undefined}
     >
       <div
@@ -175,7 +176,7 @@ export function ColumnHeader<K extends string>({
         <button
           type="button"
           onClick={() => onSort(sortKey)}
-          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-accent/60 hover:text-foreground cursor-pointer"
+          className={`inline-flex min-h-[24px] items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-accent/60 hover:text-foreground cursor-pointer ${FOCUS_RING_INSET}`}
           aria-label={formatMsg("shared.excel_filter.sort_by", { label })}
         >
           <span>{label}</span>
@@ -194,7 +195,7 @@ export function ColumnHeader<K extends string>({
             <button
               type="button"
               ref={filterIconRef}
-              className={`group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 rounded-full p-1 transition-colors duration-150 ease-out hover:bg-accent/60 hover:text-foreground motion-reduce:transition-none cursor-pointer ${filterActive ? "text-primary" : "text-muted-foreground"}`}
+              className={`group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-[24px] shrink-0 items-center justify-center rounded-full transition-colors duration-150 ease-out hover:bg-accent/60 hover:text-foreground motion-reduce:transition-none cursor-pointer ${FOCUS_RING_INSET} ${filterActive ? "text-primary" : "text-muted-foreground"}`}
               onClick={(e) => {
                 e.stopPropagation();
                 setOpenFilter(isOpen ? null : filterCol);

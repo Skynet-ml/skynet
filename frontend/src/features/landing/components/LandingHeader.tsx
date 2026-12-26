@@ -13,6 +13,7 @@ import { AnimatedWordmark } from "@/shared/ui/animated-wordmark";
 import { useColorTheme } from "@/shared/providers/theme-provider";
 import { cn } from "@/shared/lib/utils";
 import { msg } from "@/shared/lib/messages";
+import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { DISPLAY, Dot, RUN_TARGET, useScrollFrame } from "./landing-bits";
 
@@ -95,7 +96,7 @@ export function LandingHeader() {
           <AnimatedWordmark size={22} withMark className="max-[860px]:[&_svg]:h-[22px] max-[860px]:[&_svg]:w-auto" />
         </Link>
         <div className={cn("flex h-11 items-center gap-1 rounded-lg border border-border p-1 max-[860px]:h-10", GLASS)}>
-          <div role="radiogroup" aria-label={msg("landing.theme_label")} className="relative flex">
+          <div role="radiogroup" aria-label={msg("landing.theme_label")} onKeyDown={moveByArrowKeys} className="relative flex">
             <span
               aria-hidden="true"
               className={cn(
@@ -112,6 +113,7 @@ export function LandingHeader() {
                 <button
                   type="button"
                   role="radio"
+                  tabIndex={resolved === mode ? 0 : -1}
                   aria-checked={resolved === mode}
                   aria-label={msg(mode === "light" ? "landing.theme_light" : "landing.theme_dark")}
                   onClick={() => setTheme(mode)}

@@ -189,7 +189,12 @@ export function OptimizerTable({
               </TableCell>
               <TableCell className="px-2" data-label={labels.share} collapse="lg">
                 <div className="flex items-center gap-2" dir="ltr">
-                  <ProgressBar value={row.share} color="var(--color-chart-2)" className="w-16" />
+                  <ProgressBar
+                    value={row.share}
+                    color="var(--color-chart-2)"
+                    className="w-16"
+                    aria-hidden
+                  />
                   <span className="text-[0.6875rem] tabular-nums text-muted-foreground">
                     {Math.round(row.share)}%
                   </span>

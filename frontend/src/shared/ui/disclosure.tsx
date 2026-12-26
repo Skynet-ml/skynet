@@ -3,6 +3,7 @@
 import type { ReactNode } from "react";
 
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING } from "@/shared/lib/focus-ring";
 import { HelpTip } from "@/shared/ui/help-tip";
 import { CaretDown } from "@/shared/ui/icons";
 
@@ -35,7 +36,10 @@ export function Disclosure({
         onClick={() => onOpenChange(!open)}
         aria-expanded={open}
         aria-controls={id}
-        className="flex min-h-[44px] items-center gap-2 text-start text-sm font-medium lg:min-h-0"
+        className={cn(
+          "flex min-h-[44px] items-center gap-2 rounded-md text-start text-sm font-medium lg:min-h-[24px]",
+          FOCUS_RING,
+        )}
       >
         <CaretDown
           className={cn("size-4 transition-transform", open && "rotate-180")}

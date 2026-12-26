@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
 import { useIndicator } from "../lib/use-indicator";
 
 interface TocHeading {
@@ -61,6 +62,7 @@ export function DocsToc({ headings, title }: { headings: TocHeading[]; title: st
               data-active={current === h.id}
               className={cn(
                 "-ms-px block border-s-2 border-transparent py-0.5 leading-snug transition-colors duration-200",
+                FOCUS_RING_INSET,
                 h.depth === 3 ? "ps-6" : "ps-3",
                 current === h.id
                   ? "text-foreground"

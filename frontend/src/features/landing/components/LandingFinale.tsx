@@ -9,13 +9,14 @@ import * as React from "react";
 import Link from "next/link";
 import { AnimatedWordmark } from "@/shared/ui/animated-wordmark";
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING } from "@/shared/lib/focus-ring";
 import { Button } from "@/shared/ui/primitives/button";
 import { msg } from "@/shared/lib/messages";
 import { clamp, DISPLAY, HOW_A_RUN_WORKS, INK_BG, RUN_TARGET, useReducedMotion, useScrollFrame } from "./landing-bits";
 import { SceneCanvas } from "./SceneCanvas";
 
 const FOOTER_HEAD = "mb-3 text-[11px] font-semibold uppercase tracking-[.1em] text-muted-foreground";
-const FOOTER_LINK = "block w-fit py-[3px] hover:text-primary";
+const FOOTER_LINK = `block w-fit rounded-sm py-[3px] hover:text-primary ${FOCUS_RING}`;
 
 /** Render the finale, the call to action and the footer. */
 export function LandingFinale() {
@@ -106,7 +107,7 @@ export function LandingFinale() {
         </div>
         <footer className="mt-[140px] grid grid-cols-[2fr_1fr_1fr_1fr] gap-6 border-t border-border pt-7 text-sm max-[860px]:mt-[90px] max-[860px]:grid-cols-2">
           <div className="max-[860px]:col-span-full">
-            <Link href="/" aria-label={msg("legal.chrome.home_aria")} className="inline-flex">
+            <Link href="/" aria-label={msg("legal.chrome.home_aria")} className={`inline-flex rounded-md ${FOCUS_RING}`}>
               <AnimatedWordmark size={22} withMark />
             </Link>
           </div>

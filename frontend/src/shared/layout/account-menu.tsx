@@ -14,6 +14,7 @@ import {
   COMPACT_POPOVER_ICON_CLASS,
   COMPACT_POPOVER_ITEM_CLASS,
   COMPACT_POPOVER_PANEL_CLASS,
+  moveByMenuKeys,
 } from "@/shared/ui/compact-popover-menu";
 import { useLocale } from "@/shared/providers";
 import { dirForLocale } from "@/shared/lib/locale";
@@ -218,6 +219,7 @@ export function AccountMenu({
         align={align}
         dir={dir}
         className={cn(COMPACT_POPOVER_PANEL_CLASS, "w-64 max-w-[90vw]")}
+        onKeyDown={moveByMenuKeys}
         collisionPadding={12}
       >
         <SlidingHighlight />
