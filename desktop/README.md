@@ -151,8 +151,10 @@ SmartScreen shows a warning. There are no automatic updates yet.
 - The app has its own Postgres 16, Git and `uv`. It opens without Docker. Only
   optimization runs need Docker.
 - The first start needs a network connection to download Python and the packages.
-- The user data is in `%APPDATA%\Skynet`. The uninstaller keeps this folder. To
-  delete the data too, delete the folder after the uninstall.
+- The user data is in `%APPDATA%\Skynet`. The Python environment and the unpacked
+  runtime are in `%LOCALAPPDATA%\Skynet`. The uninstaller keeps both folders. To delete
+  the data too, delete them after the uninstall.
+- The app uses the Git of the computer. When there is none, it uses the included Git.
 
 Build the installer on an x64 Windows computer with Node 22 and git. Turn on
 Developer Mode in the Windows settings first, because the build makes symbolic links:
@@ -166,9 +168,15 @@ npm run build:win
 The result is `dist/Skynet-Setup-x64.exe`. `build:win` downloads each Windows program at
 a fixed version and checks its SHA-256 (`scripts/bundle-resources.mjs`). Without a sandbox
 image, the app opens but cannot run optimizations. To include the image, build it on an
-x64 Linux computer with `node scripts/build-sandbox-image.mjs <dir> --arch amd64`, and set
-`SKYNET_SANDBOX_IMAGE_DIR` to that folder before `build:win`. The installer has only the
-amd64 image, because an NSIS installer has a limit of about 2 GB.
+x64 Linux computer with `node scripts/build-sandbox-image.mjs <dir> --arch amd64`. This
+writes `<dir>/amd64/image.tar` and `<dir>/amd64/image.json`. Set `SKYNET_SANDBOX_IMAGE_DIR`
+to `<dir>` before `build:win`. `--arch arm64` writes `<dir>/arm64`, and `build:win` also
+includes that folder when it exists. CI builds only amd64, because an NSIS installer has a
+limit of about 2 GB and cannot hold both images.
+
+`SKYNET_POSTGRES_BIN_DIR` names the folder of `initdb.exe`, `pg_ctl.exe` and `postgres.exe`.
+The test with a real Postgres runs only when it is set. A development app uses it in place
+of `stage\postgres\bin`, and the installed app ignores it.
 
 ## Where things live
 

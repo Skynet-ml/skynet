@@ -61,6 +61,6 @@ nsis:
   # One click, for the current user only: Windows asks for no admin.
   oneClick: true
   perMachine: false
-  # The uninstaller keeps the user's data in %APPDATA%\Skynet.
+  # The uninstaller keeps the user's data in %APPDATA%\Skynet and %LOCALAPPDATA%\Skynet.
   deleteAppDataOnUninstall: false
   artifactName: ${productName}-Setup-${arch}.${ext}

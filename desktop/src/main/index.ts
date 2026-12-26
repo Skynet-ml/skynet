@@ -347,7 +347,8 @@ async function check(): Promise<void> {
     recheckQueued = false;
     setState({ kind: "checking", runtime: null });
     const login = await loginShellPath();
-    const loginPath = childPath(login.path);
+    // Python packages come from Git, and a Windows computer can have none. The user's own Git stays first.
+    const loginPath = isWindows() ? `${childPath(login.path)}${path.delimiter}${path.join(resourcesDir, "git", "cmd")}` : childPath(login.path);
     if (isWindows()) {
       // Only a run needs Docker, so the app opens without it. The API checks Docker when a run starts.
       const next = computeOnboardingState({ runtime: null });

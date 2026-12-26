@@ -362,6 +362,11 @@ async function stageGitForWindows() {
   const { dir, remove } = await unzipForWindows("git");
   fs.cpSync(dir, path.join(stageDir, "git"), { recursive: true });
   remove();
+  // Repositories go to Linux sandboxes, so this Git must not change their line ends to CRLF.
+  const config = path.join(stageDir, "git", "etc", "gitconfig");
+  const text = fs.readFileSync(config, "utf8");
+  if (!text.includes("autocrlf = true")) throw new Error("the Git package has no autocrlf setting to change");
+  fs.writeFileSync(config, text.replace("autocrlf = true", "autocrlf = false"));
   console.log("staged git 2.56.1.2");
 }
 
@@ -451,9 +456,9 @@ function stageSandboxRuntime() {
 /**
  * Stage the sandbox image that scripts/build-sandbox-image.mjs wrote (CI
  * passes it as an artifact). Without SKYNET_SANDBOX_IMAGE_DIR the app still
- * builds, and its onboarding reports the missing image. The Windows app looks for
- * the image in a folder for each Docker CPU. It ships only the amd64 one, because an
- * image is about 1.2 GB and an NSIS installer cannot be larger than about 2 GB.
+ * builds, and its onboarding reports the missing image. The Windows app has a folder
+ * for each processor type of Docker, and needs amd64. arm64 is optional: with both images
+ * the installer is larger than the NSIS limit of about 2 GB.
  */
 async function stageSandboxImage() {
   const src = process.env.SKYNET_SANDBOX_IMAGE_DIR;
@@ -461,14 +466,18 @@ async function stageSandboxImage() {
     console.warn("SKYNET_SANDBOX_IMAGE_DIR is not set: this build has no sandbox image, and jobs cannot run");
     return;
   }
+  if (!WINDOWS) return stageImage(src, path.join(stageDir, "sandbox-image"));
+  for (const arch of ["amd64", "arm64"]) {
+    const from = path.join(src, arch);
+    if (arch === "amd64" || fs.existsSync(from)) await stageImage(from, path.join(stageDir, "sandbox-image", arch));
+  }
+}
+
+async function stageImage(src, dest) {
   const info = JSON.parse(fs.readFileSync(path.join(src, "image.json"), "utf8"));
   const tar = path.join(src, "image.tar");
   const digest = await sha256File(tar);
   if (digest !== info.tarSha256) throw new Error(`sandbox image tar checksum mismatch: ${digest}, expected ${info.tarSha256}`);
-  if (WINDOWS && info.platform !== "linux/amd64") {
-    throw new Error("the Windows app needs the image from build-sandbox-image.mjs --arch amd64");
-  }
-  const dest = path.join(stageDir, "sandbox-image", WINDOWS ? "amd64" : "");
   fs.mkdirSync(dest, { recursive: true });
   fs.copyFileSync(tar, path.join(dest, "image.tar"));
   fs.writeFileSync(path.join(dest, "image.json"), `${JSON.stringify(info, null, 2)}\n`);

@@ -144,7 +144,8 @@ jobs:
           retention-days: 14
 
   sandbox-image-amd64:
-    # The Windows app loads this image into Docker (SKY-1477).
+    # The Windows app loads this image into Docker (SKY-1477). There is no arm64 image:
+    # the installer is for x64, and two images are larger than the NSIS limit of about 2 GB.
     name: desktop · amd64 sandbox image
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -159,9 +160,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: sandbox-image-amd64
-          path: |
-            ${{ runner.temp }}/sandbox-image/image.tar
-            ${{ runner.temp }}/sandbox-image/image.json
+          # The folder, so the artifact keeps amd64/ in its paths.
+          path: ${{ runner.temp }}/sandbox-image
           if-no-files-found: error
           retention-days: 3
 
