@@ -29,7 +29,7 @@ const stageDir = path.join(desktopDir, "stage");
 const pkg = JSON.parse(fs.readFileSync(path.join(desktopDir, "package.json"), "utf8"));
 
 // uv is pinned by version and checksum; a release asset that changes upstream fails the build.
-// The app is arm64 only: Apple `container` needs Apple silicon.
+// The Mac app is arm64 only: Apple `container` needs Apple silicon.
 const UV_VERSION = "0.13.4";
 const UV_ASSET = { triple: "aarch64-apple-darwin", sha256: "e0b1d4743ce64c55d9f0f4a444afa6b81125680070ee04e853fcd0f6c1ebf8f1" };
 
@@ -354,7 +354,7 @@ async function stagePostgresForWindows() {
     fs.copyFileSync(path.join(crt, name), path.join(dest, "bin", name));
   }
   runtime.remove();
-  console.log("staged postgres 16.16");
+  console.log(`staged ${path.basename(WINDOWS_DOWNLOADS.postgres.url)}`);
 }
 
 /** Stage stage/git: git.exe is in git/cmd, and LICENSE.txt is at the root. */
@@ -367,7 +367,7 @@ async function stageGitForWindows() {
   const text = fs.readFileSync(config, "utf8");
   if (!text.includes("autocrlf = true")) throw new Error("the Git package has no autocrlf setting to change");
   fs.writeFileSync(config, text.replace("autocrlf = true", "autocrlf = false"));
-  console.log("staged git 2.56.1.2");
+  console.log(`staged ${path.basename(WINDOWS_DOWNLOADS.git.url)}`);
 }
 
 async function stageUv() {
@@ -470,10 +470,10 @@ async function stageSandboxImage() {
   for (const arch of ["amd64", "arm64"]) {
     const from = path.join(src, arch);
     if (arch !== "amd64" && !fs.existsSync(from)) continue;
-    await stageImage(from, path.join(stageDir, "sandbox-image", arch));
     // The backend refuses an image without it, and build-sandbox-image.mjs writes it only with --arch.
     const { imageId } = JSON.parse(fs.readFileSync(path.join(from, "image.json"), "utf8"));
     if (!imageId) throw new Error(`${from} has no imageId: build the image with --arch ${arch}`);
+    await stageImage(from, path.join(stageDir, "sandbox-image", arch));
   }
 }
 

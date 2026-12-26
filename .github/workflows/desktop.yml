@@ -297,6 +297,7 @@ jobs:
           if (-not (Test-Path "$env:APPDATA\Skynet\logs\desktop.log")) { throw "the uninstaller deleted the user data" }
           if (-not (Test-Path "$env:LOCALAPPDATA\Skynet\postgres\PG_VERSION")) { throw "the uninstaller deleted the database" }
           if (Test-Path HKCU:\Software\Classes\skynet) { throw "the uninstaller left the skynet:// key" }
+          if (Test-Path "$env:LOCALAPPDATA\skynet-desktop-updater") { throw "the uninstaller left the copy of the installer" }
       - name: Show the app logs
         if: failure()
         run: Get-ChildItem "$env:APPDATA\Skynet\logs" -Filter *.log -ErrorAction SilentlyContinue | ForEach-Object { "== $($_.Name)"; Get-Content $_ -Tail 200 }
