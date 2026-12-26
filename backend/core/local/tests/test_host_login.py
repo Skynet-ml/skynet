@@ -15,7 +15,7 @@ from typing import Any, cast
 import pytest
 
 from core import platform_compat
-from core.local import claude_code, cli_accounts, host_login, provider_usage, terminal
+from core.local import claude_code, cli_accounts, cli_probe, host_login, provider_usage, terminal
 from core.local.chat_providers import kept_clis, registry
 from core.local.chat_providers.acp import AcpChatProvider
 from core.local.chat_providers.base import BackgroundEnded, Notice
@@ -641,6 +641,8 @@ async def test_windows_signs_in_an_acp_agent(
         request.getfixturevalue("fake_windows")
         monkeypatch.setattr(kept_clis, "IS_WINDOWS", True)
         monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(cli_probe, "IS_WINDOWS", True)
+        monkeypatch.setenv("SYSTEMROOT", r"C:\Windows")
         # Unix refuses the flags of Windows.
         monkeypatch.setattr(platform_compat, "_CREATE_NEW_PROCESS_GROUP", 0)
         monkeypatch.setattr(platform_compat, "_CREATE_NO_WINDOW", 0)
@@ -681,6 +683,8 @@ async def test_windows_signs_in_an_acp_agent(
         provider_id="acp:fake", _session_class=_Agent, installed=lambda: True, agent=lambda: {"version": kind}
     )
     monkeypatch.setattr(host_login, "_ACP_METHODS", {})
+    # Without this variable many Windows programs do not start.
+    assert _Agent().launch_env()["SYSTEMROOT"] == os.environ["SYSTEMROOT"]
     assert await host_login._acp_methods(provider) == ([] if kind == "none" else methods)
     session = host_login._Session("acp:fake")
     try:

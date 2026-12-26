@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 from core.local import cli_settings
-from core.local.claude_code import search_path
+from core.local.claude_code import GIT_BASH_KEY, WINDOWS_ENV_KEYS, search_path
 from core.local.cli_probe import cli_env, cli_folder_env
 from core.platform_compat import IS_WINDOWS, fcntl, kill_tree, pty, termios
 
@@ -62,36 +62,6 @@ _TAKE_TERMINAL = (
     "import fcntl,os,signal,sys,termios;"
     "signal.signal(signal.SIGINT,signal.SIG_DFL);signal.signal(signal.SIGQUIT,signal.SIG_DFL);"
     "fcntl.ioctl(0,termios.TIOCSCTTY,0);os.execv(sys.argv[1],sys.argv[1:])"
-)
-# A Windows program does not start, or does not find its folders, without these. None holds a secret.
-_WINDOWS_ENV = (
-    "ALLUSERSPROFILE",
-    "APPDATA",
-    "COMMONPROGRAMFILES",
-    "COMMONPROGRAMFILES(X86)",
-    "COMMONPROGRAMW6432",
-    "COMPUTERNAME",
-    "COMSPEC",
-    "HOMEDRIVE",
-    "HOMEPATH",
-    "LOCALAPPDATA",
-    "NUMBER_OF_PROCESSORS",
-    "OS",
-    "PATHEXT",
-    "PROCESSOR_ARCHITECTURE",
-    "PROGRAMDATA",
-    "PROGRAMFILES",
-    "PROGRAMFILES(X86)",
-    "PROGRAMW6432",
-    "PUBLIC",
-    "SYSTEMDRIVE",
-    "SYSTEMROOT",
-    "TEMP",
-    "TMP",
-    "USERDOMAIN",
-    "USERNAME",
-    "USERPROFILE",
-    "WINDIR",
 )
 # Windows reports this exit code for a process that still runs, so pywinpty gives no code for it.
 _STILL_ACTIVE = 259
@@ -164,7 +134,8 @@ def shell_env(
     if not IS_WINDOWS:
         return env
     # Windows ignores the case of a name, so ``Path`` and ``PATH`` must not both be there.
-    system = {name: os.environ[name] for name in _WINDOWS_ENV if name in os.environ}
+    # ``windows_env`` also sets PYTHONUTF8, which would change how the user's own Python programs run here.
+    system = {name: os.environ[name] for name in (*WINDOWS_ENV_KEYS, GIT_BASH_KEY) if name in os.environ}
     return {**system, **{name.upper(): value for name, value in env.items()}}
 
 

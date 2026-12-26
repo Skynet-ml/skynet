@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import faulthandler
 import ntpath
 import os
@@ -11,7 +12,7 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -538,12 +539,19 @@ def test_windows_launch_sets_utf8_and_the_marks() -> None:
 def test_windows_env_has_the_system_variables_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """The shell gets the folders of Windows, one ``PATH``, and no other variable of the backend."""
     monkeypatch.setenv("APPDATA", r"C:\Users\u\AppData\Roaming")
+    monkeypatch.setenv("COMPUTERNAME", "PC")
+    monkeypatch.setenv("CLAUDE_CODE_GIT_BASH_PATH", r"D:\Git\bin\bash.exe")
     monkeypatch.setenv("SKYNET_TEST_PRIVATE", "x")
+    monkeypatch.delenv("PYTHONUTF8", raising=False)
     env = terminal.shell_env({"Path": r"C:\Mine"})
     assert env["SYSTEMROOT"] == r"C:\Windows"
     assert env["APPDATA"] == r"C:\Users\u\AppData\Roaming"
     assert env["PATH"] == r"C:\Mine"
     assert "Path" not in env
+    assert env["COMPUTERNAME"] == "PC"
+    # A ``claude`` that the user types here needs Git Bash as much as the chat does.
+    assert env["CLAUDE_CODE_GIT_BASH_PATH"] == r"D:\Git\bin\bash.exe"
+    assert "PYTHONUTF8" not in env
     assert "SKYNET_TEST_PRIVATE" not in env
 
 
@@ -626,6 +634,51 @@ def test_windows_shell_without_marks_counts_as_busy() -> None:
     _until(lambda: shell.phase() == "exited")
 
 
+@contextlib.contextmanager
+def _other_threads_run() -> Generator[None]:
+    """Fail when the block stops the other threads for two seconds, as a call that keeps the GIL does."""
+    stop = threading.Event()
+    gaps = [0.0]
+
+    def beat() -> None:
+        """Measure the longest time in which this thread could not run."""
+        last = time.monotonic()
+        while not stop.wait(0.01):
+            now = time.monotonic()
+            gaps.append(now - last)
+            last = now
+
+    heart = threading.Thread(target=beat, daemon=True)
+    # A thread that keeps the GIL stops every Python check here, so a C thread ends a test that hangs.
+    faulthandler.dump_traceback_later(120, exit=True)
+    try:
+        heart.start()
+        yield
+        # The console's last reference can go a moment after the end.
+        time.sleep(2)
+    finally:
+        stop.set()
+        heart.join(10)
+        faulthandler.cancel_dump_traceback_later()
+    assert max(gaps) < 2
+
+
+def _deleted(file: Path) -> bool:
+    """Try to delete a file. Windows refuses while a process holds it open.
+
+    Args:
+        file: The file.
+
+    Returns:
+        Whether no process holds it.
+    """
+    try:
+        file.unlink()
+    except PermissionError:
+        return False
+    return True
+
+
 _windows = [pytest.mark.windows, pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")]
 
 
@@ -696,26 +749,36 @@ class TestRealWindows:
         _until(lambda: shell.phase() == "idle", 60)
         shell.write(f"& '{sys.executable}' '{script}' '{held}'\r")
         _until(lambda: "held 42" in shell.output, 30)
-        # Windows refuses to delete a file that a process holds open.
-        with pytest.raises(PermissionError):
-            held.unlink()
+        assert not _deleted(held)
         app_terminal.close(chat)
         assert shell.proc is not None
         assert shell.proc.returncode is not None
+        _until(lambda: _deleted(held), 30)
 
-        def deleted() -> bool:
-            """Try to delete the file.
+    def test_exit_with_a_background_child_does_not_hang(self, chat: str, tmp_path: Path) -> None:
+        """A shell that ends by itself ends its console too, also when a child still runs in that console.
 
-            Returns:
-                Whether no process holds it.
-            """
-            try:
-                held.unlink()
-            except PermissionError:
-                return False
-            return True
-
-        _until(deleted, 30)
+        Args:
+            chat: The chat id.
+            tmp_path: Holds the file that the child keeps open.
+        """
+        held, script = tmp_path / "held", tmp_path / "child.py"
+        script.write_text(
+            "import sys, time\nfile = open(sys.argv[1], 'w')\nprint('held', 40 + 2, flush=True)\ntime.sleep(300)\n"
+        )
+        shell = app_terminal.ensure(chat)
+        _until(lambda: shell.phase() == "idle", 60)
+        shell.write(f"Start-Process -NoNewWindow '{sys.executable}' -ArgumentList '\"{script}\" \"{held}\"'\r")
+        _until(lambda: "held 42" in shell.output, 30)
+        with _other_threads_run():
+            assert not _deleted(held)
+            begun = time.monotonic()
+            shell.write("exit\r")
+            _until(lambda: shell.status != "running", 30)
+            app_terminal.close(chat)
+            assert time.monotonic() - begun < 20
+        assert shell.exit_code == 0
+        _until(lambda: _deleted(held), 30)
 
     def test_a_program_that_is_not_there_is_an_os_error(self, tmp_path: Path) -> None:
         """A missing program gives the error that the callers handle.
@@ -735,24 +798,9 @@ class TestRealWindows:
         """
         script = tmp_path / "endless.py"
         script.write_text("print('go', 40 + 2, flush=True)\nwhile True: print('x' * 200)\n")
-        stop = threading.Event()
-        gaps = [0.0]
-
-        def beat() -> None:
-            """Measure the longest time in which no other thread could run."""
-            last = time.monotonic()
-            while not stop.wait(0.01):
-                now = time.monotonic()
-                gaps.append(now - last)
-                last = now
-
         shell = app_terminal.ensure(chat)
         _until(lambda: shell.phase() == "idle", 60)
-        heart = threading.Thread(target=beat, daemon=True)
-        # A thread that keeps the GIL stops every Python check here, so a C thread ends a test that hangs.
-        faulthandler.dump_traceback_later(120, exit=True)
-        try:
-            heart.start()
+        with _other_threads_run():
             shell.write(f"& '{sys.executable}' '{script}'\r")
             _until(lambda: "go 42" in shell.output, 30)
             time.sleep(1)
@@ -760,13 +808,6 @@ class TestRealWindows:
             app_terminal.close(chat)
             _until(lambda: shell.status != "running", 30)
             assert time.monotonic() - begun < 20
-            # The console's last reference can go a moment after the end.
-            time.sleep(2)
-        finally:
-            stop.set()
-            heart.join(10)
-            faulthandler.cancel_dump_traceback_later()
-        assert max(gaps) < 2
 
     def test_a_long_line_is_whole_after_a_resize(self, chat: str, tmp_path: Path) -> None:
         """A line longer than the terminal loses no text after the terminal gets narrow, then wide.

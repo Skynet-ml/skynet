@@ -32,10 +32,13 @@ _WINDOWS_PATH = (
     ("LOCALAPPDATA", "Microsoft/WinGet/Links"),
 )
 # What a Windows program needs to start and to find the user's folders. None of them holds a secret.
-_WINDOWS_ENV_KEYS = (
+WINDOWS_ENV_KEYS = (
     "ALLUSERSPROFILE",
     "APPDATA",
     "COMMONPROGRAMFILES",
+    "COMMONPROGRAMFILES(X86)",
+    "COMMONPROGRAMW6432",
+    "COMPUTERNAME",
     "COMSPEC",
     "HOMEDRIVE",
     "HOMEPATH",
@@ -59,7 +62,7 @@ _WINDOWS_ENV_KEYS = (
     "WINDIR",
 )
 # Where the user has Git Bash, which Claude Code needs on Windows.
-_GIT_BASH_KEY = "CLAUDE_CODE_GIT_BASH_PATH"
+GIT_BASH_KEY = "CLAUDE_CODE_GIT_BASH_PATH"
 _MAX_SHIM_BYTES = 64 * 1024
 # The last line of an npm or pnpm shim: the program itself, or Node with its flags and a script.
 _SHIM_PROGRAM = re.compile(
@@ -105,14 +108,14 @@ def _windows_folder(variable: str) -> Path:
 
 
 def windows_env() -> dict[str, str]:
-    """Return what a CLI needs on Windows besides ``cli_env``, whose allow-list has only the names of Unix.
+    """Return what a CLI needs on Windows besides ``cli_env``, which has only what a probe needs.
 
     Returns:
         The user and system folders and UTF-8 mode for Python tools; nothing on another system.
     """
     if not IS_WINDOWS:
         return {}
-    return {**{key: os.environ[key] for key in _WINDOWS_ENV_KEYS if key in os.environ}, "PYTHONUTF8": "1"}
+    return {**{key: os.environ[key] for key in WINDOWS_ENV_KEYS if key in os.environ}, "PYTHONUTF8": "1"}
 
 
 def _windows_program(name: str) -> str | None:
@@ -266,11 +269,11 @@ def claude_env() -> dict[str, str]:
     Returns:
         The environment.
     """
-    git_bash = os.environ.get(_GIT_BASH_KEY) if IS_WINDOWS else None
+    git_bash = os.environ.get(GIT_BASH_KEY) if IS_WINDOWS else None
     return {
         **cli_env(),
         **windows_env(),
-        **({_GIT_BASH_KEY: git_bash} if git_bash else {}),
+        **({GIT_BASH_KEY: git_bash} if git_bash else {}),
         **cli_settings.user_env("claude-code"),
         **cli_folder_env("CLAUDE_CONFIG_DIR"),
         "PATH": search_path(),
