@@ -96,6 +96,12 @@ function toItems(entries: SearchEntry[]): SearchItem[] {
   ]);
 }
 
+/** Scroll the list to a row. The first row has its group label above it, so it shows the top. */
+function showRow(list: HTMLElement | null, position: number) {
+  if (position === 0 && list) list.scrollTop = 0;
+  else document.getElementById(`docs-search-${position}`)?.scrollIntoView({ block: "nearest" });
+}
+
 /**
  * The docs search and ask box: Cmd/Ctrl+K opens a palette that ranks pages and
  * headings with BM25, and its last row sends the text to the docs agent.
@@ -207,18 +213,17 @@ export function DocsSearch({
 
   React.useEffect(() => {
     setActiveIndex(defaultIndex);
-    // The arrow keys can leave the list scrolled, and a new query starts at the best matches.
-    if (listRef.current) listRef.current.scrollTop = 0;
+    // Enter acts on this row, so it must be in view, also when the index loads late.
+    showRow(listRef.current, defaultIndex);
   }, [defaultIndex, query]);
 
   const activeId = filteredItems[activeIndex] ? `docs-search-${activeIndex}` : undefined;
-  // Only the arrow keys scroll to a row. The rows listen to mousemove, not mouseenter: a scroll
-  // moves rows under a still pointer, and mouseenter would then take the selection back.
+  // Only the arrow keys and a new query scroll to a row. The rows listen to mousemove, not
+  // mouseenter: a scroll moves rows under a still pointer, and mouseenter would then take the
+  // selection back.
   const moveTo = (position: number) => {
     setActiveIndex(position);
-    // The first row has its group label above it, so it shows the top of the list.
-    if (position === 0 && listRef.current) listRef.current.scrollTop = 0;
-    else document.getElementById(`docs-search-${position}`)?.scrollIntoView({ block: "nearest" });
+    showRow(listRef.current, position);
   };
 
   const selectItem = (item: SearchItem) => {
