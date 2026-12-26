@@ -343,6 +343,15 @@ void describe("the detail tab lives in the URL (SKY-1031)", () => {
     assert.equal(showsMetricCodeTab(true, false, ["overview"]), true, "loaded with code");
   });
 
+  void it("remembers a run without code only from a loaded payload, not from the visible tabs", () => {
+    const source = readFileSync(new URL("./OptimizationDetailView.tsx", import.meta.url), "utf8");
+    assert.match(
+      source,
+      /const rememberCodeTab =\s+!jobIsBlackbox \|\| showsMetricCodeTab\(!!metricCode, !payload, shapeHint\?\.tabIds\);/,
+    );
+    assert.match(source, /tabIds: tabIdsWith\(rememberCodeTab\),/);
+  });
+
   void it("captures the first linked tab once, so a later click keeps it", () => {
     const source = readFileSync(new URL("./OptimizationDetailView.tsx", import.meta.url), "utf8");
     assert.match(source, /const \[linkedDetailTab\] = useState\(detailTab\);/);

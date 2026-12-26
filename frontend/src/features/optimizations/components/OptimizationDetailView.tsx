@@ -209,7 +209,8 @@ export function levelShowsDetailTab(
  * Args:
  *   hasMetricCode: The loaded payload holds metric code.
  *   payloadPending: The payload did not load and did not fail yet.
- *   lastTabs: The tabs of the last visit to this run, if there was one.
+ *   lastTabs: The remembered tabs of this run, if there are any. They lack the
+ *     Code tab only after a payload loaded without code.
  *
  * Returns:
  *   True when the tab row shows the tab.
@@ -1031,6 +1032,10 @@ export function OptimizationDetailView({
   const showCodeTab =
     (!jobIsBlackbox || showsMetricCodeTab(!!metricCode, payloadPending, shapeHint?.tabIds)) &&
     levelShowsTab("code");
+  // Only a loaded payload proves that a run has no code. A failed request, or a
+  // level that hides the tab, must not make the next visit expect none.
+  const rememberCodeTab =
+    !jobIsBlackbox || showsMetricCodeTab(!!metricCode, !payload, shapeHint?.tabIds);
   const openTab = openDetailTab(activeDetailTab, showCodeTab);
   const showConfigTab = levelShowsTab("config");
   // Usage reads the run's billing records, which only an authenticated viewer can fetch.
@@ -1041,15 +1046,16 @@ export function OptimizationDetailView({
   // run; the backend still decides whether this run can carry a plan.
   const showContinuousTab =
     !skipNetwork && jobIsBlackbox && (job.status === "success" || endedRunHasPlan);
-  const tabIds = [
+  const tabIdsWith = (codeTab: boolean) => [
     "overview",
     ...(showBestVersionTab ? ["best"] : []),
-    ...(showCodeTab ? ["code"] : []),
+    ...(codeTab ? ["code"] : []),
     ...(showLogsTab ? ["logs"] : []),
     ...(showUsageTab ? ["usage"] : []),
     ...(showContinuousTab ? ["continuous"] : []),
     ...(showConfigTab ? ["config"] : []),
   ];
+  const tabIds = tabIdsWith(showCodeTab);
 
   return (
     <div className="space-y-6 pb-12">
@@ -1329,7 +1335,7 @@ export function OptimizationDetailView({
                   Number(showBestVersionTab) +
                   Number(showLogsTab) +
                   Number(showUsageTab),
-                tabIds,
+                tabIds: tabIdsWith(rememberCodeTab),
               }}
             />
             <DetailTabsList activeTab={openTab} tabIds={tabIds}>
