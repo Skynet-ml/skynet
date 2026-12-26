@@ -745,3 +745,31 @@ async def test_the_byte_count_covers_the_updater_and_its_children(home: Path, mo
     assert not counter.is_alive()
     assert job["bytes"] == 3100
     assert cli_update._watchers == set()
+
+
+@pytest.mark.parametrize("provider_id", ["fx", "acp:demo"])
+async def test_windows_says_that_it_cannot_update_and_starts_nothing(
+    provider_id: str, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user gets the reason and the manual command, and no updater, download or stop begins."""
+
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        """Fail when an update begins."""
+        raise AssertionError("an update began on Windows")
+
+    monkeypatch.setattr(cli_update, "IS_WINDOWS", True)
+    monkeypatch.setattr(acp_registry, "refresh_providers", _no_refresh)
+    monkeypatch.setitem(registry.PROVIDERS, "acp:demo", _Agent())
+    _find(monkeypatch, fx=_fx(home, f'touch "{home}/ran"'))
+    _newest(monkeypatch, "1.1.0")
+    entries = {entry["id"]: entry for entry in await cli_update.read_updates()}
+    assert entries[provider_id]["status"] == "available"
+    assert entries[provider_id]["automatic"] is False
+    monkeypatch.setattr(cli_busy, "begin_update", refuse)
+    result = await cli_update.start_update(provider_id)
+    assert (result["status"], result["version"]) == ("error", None)
+    assert "Windows" in result["reason"]
+    assert cli_update.read_update(provider_id) == result
+    assert not cli_update._tasks
+    assert not cli_busy.is_updating(provider_id)
+    assert not (home / "ran").exists()
