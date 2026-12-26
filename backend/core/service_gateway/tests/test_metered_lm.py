@@ -460,6 +460,19 @@ async def test_streamed_call_asks_the_host_for_its_usage(monkeypatch: pytest.Mon
     assert requests[0]["stream_options"] == {"include_usage": True}
 
 
+@pytest.mark.parametrize("address", ["base_url", "api_base"])
+async def test_streamed_call_to_a_custom_endpoint_sends_no_stream_options(
+    monkeypatch: pytest.MonkeyPatch, address: str
+) -> None:
+    """A user's own endpoint can refuse the field, so a call to it keeps the request it always got."""
+    requests = _stream(monkeypatch, [{"content": "hi"}])
+    lm = MeteredLM(model="openai/m", api_key="test", cache=False, **{address: "https://llm.example.com/v1"})
+
+    await _relayed(lm, messages=[{"role": "user", "content": "x"}])
+
+    assert "stream_options" not in requests[0]
+
+
 async def test_whole_reply_call_sends_no_stream_options(monkeypatch: pytest.MonkeyPatch) -> None:
     """A call that does not stream sends no stream options, which hosts refuse without a stream."""
     requests: list[dict[str, Any]] = []

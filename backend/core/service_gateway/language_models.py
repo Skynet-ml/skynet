@@ -476,13 +476,16 @@ class _WholeCharacterStream:
 
 
 @contextlib.contextmanager
-def _whole_character_stream() -> Generator[_WholeCharacterStream | None]:
+def _whole_character_stream(*, ask_usage: bool) -> Generator[_WholeCharacterStream | None]:
     """Run a call in a context in which DSPy streams whole characters, when it streams.
 
     The context also makes DSPy ask for the provider's token usage. A host such
     as the LiteLLM proxy sends none in a stream unless asked, and LiteLLM then
     counts the messages itself, without the tools, so the chat's context size
     and its charge came out too low (SKY-1459).
+
+    Args:
+        ask_usage: Whether the host is known to accept the usage request.
 
     Yields:
         The stream, or ``None`` when DSPy does not stream.
@@ -492,7 +495,7 @@ def _whole_character_stream() -> Generator[_WholeCharacterStream | None]:
         yield None
         return
     whole = _WholeCharacterStream(stream)
-    with dspy.context(send_stream=whole, track_usage=True):
+    with dspy.context(send_stream=whole, track_usage=ask_usage or dspy.settings.track_usage):
         yield whole
 
 
@@ -555,6 +558,20 @@ class MeteredLM(dspy.LM):
             return bool(litellm.supports_function_calling(model=f"openrouter/{canonical_model_id(self.model)}"))
         return super().supports_function_calling
 
+    @property
+    def _host_reports_stream_usage(self) -> bool:
+        """Report whether a streamed call may ask its host for token usage.
+
+        A user's own OpenAI-compatible endpoint can refuse the unknown
+        ``stream_options`` field, which would fail every chat turn. LiteLLM
+        decides for that route: it asks only the addresses OpenAI itself serves.
+
+        Returns:
+            Whether to ask.
+        """
+        own_endpoint = self.kwargs.get("base_url") or self.kwargs.get("api_base")
+        return not (own_endpoint and self.model.startswith("openai/"))
+
     def _one_wire_effort(self, kwargs: dict[str, object]) -> dict[str, object]:
         """Drop a top-level ``max`` effort when ``reasoning.effort`` carries it.
 
@@ -606,7 +623,10 @@ class MeteredLM(dspy.LM):
         kwargs = self._wire_kwargs(kwargs)
         try:
             gate = _job_lm_gate
-            with gate or contextlib.nullcontext(), _whole_character_stream() as stream:
+            with (
+                gate or contextlib.nullcontext(),
+                _whole_character_stream(ask_usage=self._host_reports_stream_usage) as stream,
+            ):
                 resp = super().forward(*args, **kwargs)
                 return _with_provider(resp, stream)
         except Exception as error:
@@ -632,7 +652,7 @@ class MeteredLM(dspy.LM):
         Returns:
             The upstream ``dspy.LM.aforward`` result.
         """
-        with _whole_character_stream() as stream:
+        with _whole_character_stream(ask_usage=self._host_reports_stream_usage) as stream:
             return _with_provider(await super().aforward(*args, **self._wire_kwargs(kwargs)), stream)
 
     def update_history(self, entry: object) -> None:
