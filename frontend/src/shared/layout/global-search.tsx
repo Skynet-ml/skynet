@@ -231,8 +231,6 @@ export function GlobalSearch() {
 
   React.useEffect(() => {
     setActiveIndex(0);
-    // The fill still sits at the old row, which keeps a shorter list scrolled down.
-    document.getElementById("global-search-results")?.scrollTo(0, 0);
   }, [filteredItems.length, query, scope]);
 
   const activeId = filteredItems[activeIndex]
@@ -241,6 +239,12 @@ export function GlobalSearch() {
   React.useEffect(() => {
     if (activeId) document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
   }, [activeId]);
+
+  // Only a new text or tab goes back to the top; a late chat answer keeps the reader's place.
+  // This runs after the effect above, which can still scroll to the old row.
+  React.useEffect(() => {
+    document.getElementById("global-search-results")?.scrollTo(0, 0);
+  }, [query, scope]);
 
   React.useEffect(() => {
     if (!open) {

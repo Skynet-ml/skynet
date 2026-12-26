@@ -5,6 +5,7 @@ import { test } from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createJiti } from "jiti";
+import { JSDOM } from "jsdom";
 
 (globalThis as { React?: typeof React }).React = React;
 const jiti = createJiti(import.meta.url, {
@@ -22,8 +23,9 @@ function stub(id: string, exports: Record<string, unknown>) {
 
 stub("next/navigation", { useRouter: () => ({ push: () => {} }) });
 stub("next-auth/react", { useSession: () => ({ data: null }) });
+let search: (query?: { q: string }) => Promise<unknown[]> = () => Promise.resolve([]);
 stub("@/features/agent-panel", {
-  listConversations: () => Promise.resolve([]),
+  listConversations: (query?: { q: string }) => search(query),
   queueAgentPrompt: () => {},
   useGeneralistPanelStateOptional: () => null,
 });
@@ -35,6 +37,7 @@ stub("@/features/settings", {
 stub("@/shared/providers", { useLocale: () => ({ locale: "en" }) });
 stub("@/shared/hooks/use-linked-account", {
   useLinkedAccount: () => undefined,
+  onLinkChange: () => () => {},
   unlinkHostedAccount: () => Promise.resolve(),
 });
 
@@ -83,4 +86,53 @@ void test("mergeChatRows adds the server hits after the loaded chats, each chat 
   const merged = mergeChatRows([row("a"), row("b")], [row("b"), row("c")]);
   assert.deepEqual(merged.map((r) => r.id), ["a", "b", "c"]);
   assert.deepEqual(mergeChatRows([], []), []);
+});
+
+void test("a new text scrolls the results to the top, a late chat answer does not", async () => {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
+  const { window } = dom;
+  const scrolls: number[] = [];
+  window.Element.prototype.scrollIntoView = () => {};
+  window.Element.prototype.scrollTo = ((_x: number, y: number) =>
+    void scrolls.push(y)) as typeof window.Element.prototype.scrollTo;
+  Object.assign(globalThis, {
+    window,
+    document: window.document,
+    HTMLElement: window.HTMLElement,
+    MutationObserver: window.MutationObserver,
+    requestAnimationFrame: window.requestAnimationFrame.bind(window),
+    cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  let answer: (rows: unknown[]) => void = () => {};
+  search = (query) =>
+    query ? new Promise((resolve) => (answer = resolve)) : Promise.resolve([]);
+  const { createRoot } = await import("react-dom/client");
+  const container = window.document.createElement("div");
+  window.document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await React.act(async () => root.render(React.createElement(GlobalSearch)));
+    await React.act(async () => container.querySelector("button")!.click());
+    const input = container.querySelector("input")!;
+    scrolls.length = 0;
+    await React.act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "o",
+      );
+      input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    assert.deepEqual(scrolls, [0]);
+    await React.act(async () => new Promise((resolve) => setTimeout(resolve, 450)));
+    const before = container.querySelectorAll('[role="option"]').length;
+    await React.act(async () =>
+      answer([{ id: "late", title: "other", pinned: false, updatedAt: "", preview: null }]),
+    );
+    assert.equal(container.querySelectorAll('[role="option"]').length, before + 1);
+    assert.deepEqual(scrolls, [0]);
+  } finally {
+    await React.act(async () => root.unmount());
+    window.close();
+  }
 });
