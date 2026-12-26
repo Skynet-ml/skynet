@@ -14,6 +14,8 @@ const PHONE = { w: 281, h: 420 };
 const LONG = { w: 836, h: 420 };
 // Room around a version for its ring and labels.
 const MARGIN = 52;
+// A focus ring with half of its line.
+const RING = 32;
 
 describe("the climb's start view", () => {
   it("keeps the whole climb in view when it is readable", () => {
@@ -62,10 +64,17 @@ describe("zoom and pan of the climb", () => {
 
   it("brings a focused version into view and leaves a visible one alone", () => {
     const view = startClimbView(PHONE, LONG, { x: 784, y: 150 }, MARGIN);
-    assert.equal(revealInClimb(view, { x: 168, y: 200 }, 44, PHONE, LONG).tx, -124);
+    assert.equal(revealInClimb(view, { x: 168, y: 200 }, RING, 44, PHONE, LONG).tx, -124);
     // Version 1 brings the score axis with it.
-    assert.equal(revealInClimb(view, { x: 80, y: 200 }, MARGIN, PHONE, LONG).tx, 0);
-    assert.deepEqual(revealInClimb(view, { x: 700, y: 200 }, 44, PHONE, LONG), view);
+    assert.equal(revealInClimb(view, { x: 80, y: 200 }, RING, MARGIN, PHONE, LONG).tx, 0);
+    assert.deepEqual(revealInClimb(view, { x: 700, y: 200 }, RING, 44, PHONE, LONG), view);
+  });
+
+  it("moves a version only when its ring is cut, not when it only lacks the margin", () => {
+    const view = { k: 1, tx: -555, ty: 0 };
+    assert.equal(revealInClimb(view, { x: 555 + RING, y: 200 }, RING, MARGIN, PHONE, LONG), view);
+    assert.equal(revealInClimb(view, { x: 700, y: PHONE.h - RING }, RING, MARGIN, PHONE, LONG), view);
+    assert.equal(revealInClimb(view, { x: 554 + RING, y: 200 }, RING, MARGIN, PHONE, LONG).tx, -534);
   });
 });
 

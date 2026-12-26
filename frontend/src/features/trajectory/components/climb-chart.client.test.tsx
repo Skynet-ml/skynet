@@ -83,21 +83,24 @@ function seed(id: number) {
   };
 }
 
-/** Mount a live climb with ``count`` versions; ``grow`` renders it with more. */
-async function mountLive(count: number) {
+/**
+ * Mount a live climb with ``count`` versions; ``grow`` renders it with more, and
+ * with ``live`` false the run has ended. ``scores`` replaces the rising scores.
+ */
+async function mountLive(count: number, scores: Record<number, number> = {}, startsLive = true) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  const grow = (n: number) =>
+  const grow = (n: number, live = true) =>
     React.act(async () =>
       root.render(
         <TooltipProvider>
           <ClimbChart
             model={buildClimb(
-              Array.from({ length: n }, (_, i) => seed(i)),
+              Array.from({ length: n }, (_, i) => ({ ...seed(i), score: scores[i] ?? seed(i).score })),
               [],
             )}
-            live
+            live={live}
             selectedId={null}
             newestId={null}
             scoreDecimals={2}
@@ -106,7 +109,7 @@ async function mountLive(count: number) {
         </TooltipProvider>,
       ),
     );
-  await grow(count);
+  await grow(count, startsLive);
   const canvas = () =>
     document.querySelector<HTMLElement>("[data-trajectory-controls]")!.parentElement!;
   const tx = () =>
@@ -198,6 +201,79 @@ void test("focus on a version in view does not stop the climb from following new
   await climb.grow(15);
   assert.equal(transformOf(climb.canvas()), start);
   await climb.close();
+});
+
+void test("focus on a version whose ring is whole does not move the climb, also without room around it", async (t) => {
+  // At this size version 3 is 46px from the left edge and score 0 is 42px above the legend.
+  const box = dom.window.HTMLElement.prototype;
+  for (const [side, px] of [
+    ["clientWidth", 890],
+    ["clientHeight", 466],
+  ] as const) {
+    Object.defineProperty(box, side, { configurable: true, get: () => px });
+    t.after(() => Reflect.deleteProperty(box, side));
+  }
+  for (const [index, scores] of [
+    [2, {}],
+    [8, Object.fromEntries(Array.from({ length: 13 }, (_, i) => [i, i === 8 ? 0 : 0.5 + i / 100]))],
+  ] as const) {
+    const climb = await mountLive(12, scores);
+    const before = transformOf(climb.canvas());
+    await focusVersion(climb.canvas(), index);
+    assert.equal(transformOf(climb.canvas()), before);
+    const start = climb.tx();
+    await climb.grow(13);
+    assert.equal(climb.tx(), start - CLIMB_LAYOUT.stepMin);
+    await climb.close();
+  }
+});
+
+const resetButton = (canvas: HTMLElement) =>
+  canvas.querySelectorAll<HTMLButtonElement>("[data-trajectory-controls] button")[2]!;
+
+void test("a run that ends keeps the view, and only reset goes to the best version", async () => {
+  const best = { 1: 9 };
+  const climb = await mountLive(15, best);
+  const watched = climb.tx();
+  await climb.grow(15, false);
+  assert.equal(climb.tx(), watched);
+  await React.act(async () => resetButton(climb.canvas()).click());
+  const reset = climb.tx();
+  assert.ok(reset > watched);
+  await climb.close();
+  // A finished run that is opened starts where reset goes.
+  const opened = await mountLive(15, best, false);
+  assert.equal(opened.tx(), reset);
+  await opened.close();
+});
+
+void test("a last version that arrives with the end of the run comes into view", async () => {
+  const best = { 1: 9 };
+  const climb = await mountLive(12, best);
+  await climb.grow(15);
+  const newest = climb.tx();
+  await climb.close();
+  const ended = await mountLive(12, best);
+  await ended.grow(15, false);
+  assert.equal(ended.tx(), newest);
+  await ended.close();
+});
+
+void test("the end of the run keeps a full view full and a moved view where it is", async () => {
+  const full = await mountLive(15, { 1: 9 });
+  await zoomOut(full.canvas());
+  const before = transformOf(full.canvas());
+  await full.grow(15, false);
+  assert.equal(transformOf(full.canvas()), before);
+  await full.close();
+  const moved = await mountLive(15, { 7: 9 });
+  const start = moved.tx();
+  await focusVersion(moved.canvas(), 2);
+  const there = moved.tx();
+  assert.ok(there > start);
+  await moved.grow(16, false);
+  assert.equal(moved.tx(), there);
+  await moved.close();
 });
 
 void test("focus keeps the full view full when new versions arrive", async () => {

@@ -43,6 +43,13 @@ void describe("formatScore", () => {
     assert.equal(scoreText("blackbox", 0.9, 0.75), "0.75 (-0.15)");
   });
 
+  void it("shows +0.00 only for no gain; a small gain gets the decimals it needs", () => {
+    assert.equal(scoreText("blackbox", 0.33, 0.33), "0.33 (+0.00)");
+    assert.equal(scoreText("blackbox", 0.33, 0.33004), "0.33004 (+0.00004)");
+    assert.equal(scoreText("blackbox", 0.33, 0.330001), "0.330001 (+0.000001)");
+    assert.equal(scoreText("blackbox", 0.33, 0.329996), "0.329996 (-0.000004)");
+  });
+
   void it("shows a black-box score without a baseline as a raw value", () => {
     assert.equal(scoreText("blackbox", null, 0.84), "0.84");
     assert.equal(scoreText("blackbox", 0.84, null), "0.84");

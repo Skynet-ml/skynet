@@ -211,8 +211,11 @@ export function ClimbChart({
   const panStateRef = useRef<PanState | null>(null);
   // While versions stream in, "start" follows the newest one and "full" keeps
   // the whole climb in view. A view that the viewer panned or zoomed ("free")
-  // stays where it is until reset or the maximize toggle.
-  const followRef = useRef<"start" | "full" | "free">("start");
+  // stays where it is until reset or the maximize toggle. The start view of a
+  // finished run is its best version, but a run that ends while the viewer
+  // watches stays at its newest one ("newest").
+  const followRef = useRef<"start" | "newest" | "full" | "free">("start");
+  const wasLiveRef = useRef(live);
   const toggleLayer = useCallback((key: keyof LayerVisibility) => {
     setLayers((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
@@ -278,23 +281,31 @@ export function ClimbChart({
     [layout.width, layout.height],
   );
   const newestPoint = layout.pending ?? layout.points.at(-1) ?? null;
-  const focusPoint = live ? newestPoint : (bestPoint ?? newestPoint);
   const restView = useMemo(() => fullClimbView(plot, bounds), [plot, bounds]);
-  const startView = useMemo(
-    () => startClimbView(plot, bounds, focusPoint, FOCUS_MARGIN),
-    [plot, bounds, focusPoint],
+  const newestView = useMemo(
+    () => startClimbView(plot, bounds, newestPoint, FOCUS_MARGIN),
+    [plot, bounds, newestPoint],
   );
+  const bestView = useMemo(
+    () => startClimbView(plot, bounds, bestPoint ?? newestPoint, FOCUS_MARGIN),
+    [plot, bounds, bestPoint, newestPoint],
+  );
+  const startView = live ? newestView : bestView;
 
   useEffect(() => {
+    if (wasLiveRef.current && !live && followRef.current === "start") followRef.current = "newest";
+    wasLiveRef.current = live;
     if (size.w < 2 || size.h < 2) return;
     setView((v) =>
       followRef.current === "free"
         ? clampClimbView(v, plot, bounds)
         : followRef.current === "full"
           ? restView
-          : startView,
+          : followRef.current === "newest"
+            ? newestView
+            : startView,
     );
-  }, [size, plot, bounds, restView, startView]);
+  }, [live, size, plot, bounds, restView, newestView, startView]);
 
   const zoomAt = useCallback(
     (cx: number, cy: number, factor: number) => {
@@ -313,9 +324,11 @@ export function ClimbChart({
   // A version off the canvas comes into view when the keyboard reaches it. Only a
   // view that really moved stops following new versions, as after a pan.
   const handleFocus = useCallback(
-    (point: { x: number; y: number }) => {
+    (point: { x: number; y: number }, focusRadius: number) => {
       setView((v) => {
-        const next = revealInClimb(v, point, FOCUS_MARGIN * v.k, plot, bounds);
+        // Half of the 2px focus line lies outside its radius.
+        const ring = focusRadius * v.k + 1;
+        const next = revealInClimb(v, point, ring, FOCUS_MARGIN * v.k, plot, bounds);
         if (next.tx === v.tx && next.ty === v.ty) return v;
         followRef.current = "free";
         return next;
@@ -737,7 +750,7 @@ interface ClimbContentProps {
   // the pointed-at score show.
   allLabels: boolean;
   tallLabels: boolean;
-  onFocusPoint: (point: { x: number; y: number }) => void;
+  onFocusPoint: (point: { x: number; y: number }, focusRadius: number) => void;
 }
 
 const ClimbContent = memo(function ClimbContent({
@@ -815,6 +828,7 @@ const ClimbContent = memo(function ClimbContent({
           const isNewest = point.id === newestId;
           const isWinner = point.id === model.bestId;
           const winnerShown = isWinner && layers.winner;
+          const focusRadius = R + (winnerShown ? 17 : 9);
           // The seed is the baseline the climb starts from, not a version the
           // harness wrote, so it keeps its ring and number but no disc.
           const isSeed = version.candidate.parent_id === null;
@@ -848,7 +862,7 @@ const ClimbContent = memo(function ClimbContent({
                 onClick={() => onSelect(point.id)}
                 onKeyDown={activate(point.id)}
                 onFocus={(e) => {
-                  if (e.currentTarget.matches(":focus-visible")) onFocusPoint(point);
+                  if (e.currentTarget.matches(":focus-visible")) onFocusPoint(point, focusRadius);
                 }}
                 initial={reduceMotion ? false : { scale: isNewest ? 0 : 0.7, opacity: 0 }}
                 animate={reduceMotion ? undefined : { scale: 1, opacity: 1 }}
@@ -859,7 +873,7 @@ const ClimbContent = memo(function ClimbContent({
                 style={{ cursor: "pointer", transformBox: "view-box", ...growOrigin }}
               >
                 <g transform={`translate(${point.x} ${point.y})`}>
-                  <FocusRing radius={R + (winnerShown ? 17 : 9)} />
+                  <FocusRing radius={focusRadius} />
                 </g>
                 {/* A ring has no fill, so without this disc a click in its middle hits nothing. */}
                 <circle data-node-hit cx={point.x} cy={point.y} r={hitRadius} fill="transparent" />
@@ -1025,7 +1039,7 @@ const ClimbContent = memo(function ClimbContent({
             onClick={() => onSelect(pendingId)}
             onKeyDown={activate(pendingId)}
             onFocus={(e) => {
-              if (e.currentTarget.matches(":focus-visible")) onFocusPoint(pending);
+              if (e.currentTarget.matches(":focus-visible")) onFocusPoint(pending, R + 17);
             }}
             initial={reduceMotion ? false : { opacity: 0, y: pending.y }}
             animate={{ opacity: 1, y: pending.y }}

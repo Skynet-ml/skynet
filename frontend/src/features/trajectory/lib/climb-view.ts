@@ -89,14 +89,22 @@ export function zoomClimbView(view: View, at: Point, factor: number, plot: Box, 
   );
 }
 
-/** Pan only as far as ``point`` needs to be in view with ``margin`` px around it. */
+/**
+ * Bring ``point`` into view with ``margin`` px around it. A point whose ``ring``
+ * (px) is already whole on the canvas does not move the view.
+ */
 export function revealInClimb(
   view: View,
   point: Point,
+  ring: number,
   margin: number,
   plot: Box,
   layout: Box,
 ): View {
+  const whole = (at: number, room: number) => at >= ring && at <= room - ring;
+  if (whole(view.tx + point.x * view.k, plot.w) && whole(view.ty + point.y * view.k, plot.h)) {
+    return view;
+  }
   const into = (at: number, room: number) =>
     at < margin ? margin - at : at > room - margin ? room - margin - at : 0;
   const dx = into(view.tx + point.x * view.k, plot.w);
