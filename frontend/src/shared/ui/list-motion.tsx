@@ -235,12 +235,14 @@ export function useRowMotion(
     const hand = () => passFocus(row);
     let motion: Animation | undefined;
     let live = true;
-    // The dialog that asked about the delete can close after the row. When its opener is
-    // gone, it leaves the focus on nothing.
+    // The dialog that asked about the delete can close after the row, and then it leaves the
+    // focus on nothing. Wait for it, at most 500ms, with the row out of sight.
     const finish = (waits = 10) => {
       if (!live) return;
       row.style.display = "none";
-      if (waits && document.querySelector(CLOSING_DIALOG)) {
+      const box = document.activeElement?.closest("[role=dialog], [role=alertdialog]");
+      const asks = box && !box.contains(row);
+      if (waits && row.contains(lastControl) && (asks || document.querySelector(CLOSING_DIALOG))) {
         setTimeout(finish, 50, waits - 1);
         return;
       }
