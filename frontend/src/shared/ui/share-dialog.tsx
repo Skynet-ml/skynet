@@ -217,6 +217,7 @@ function ShareSkeleton({
           </SettingsRow>
         )}
         <SettingsRow
+          wide
           icon={hasLink ? Globe : Lock}
           label={msg("share.general_access")}
           description={
