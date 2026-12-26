@@ -28,6 +28,8 @@ interface SettingsRowProps {
   icon?: React.ComponentType<{ className?: string }>;
   /** Keep a switch or one icon button on the title line on a phone. A wider control goes below the text. */
   inline?: boolean;
+  /** Two menus on one line need the full row on a narrow phone, so there they start at the row's edge. */
+  wide?: boolean;
   children: React.ReactNode;
 }
 
@@ -38,7 +40,14 @@ interface SettingsRowProps {
  * same visual rhythm (e.g. the share dialog) — a bottom border per row, a small
  * leading icon, and a right-aligned control slot.
  */
-export function SettingsRow({ label, description, icon: Icon, inline = false, children }: SettingsRowProps) {
+export function SettingsRow({
+  label,
+  description,
+  icon: Icon,
+  inline = false,
+  wide = false,
+  children,
+}: SettingsRowProps) {
   return (
     <div className={settingsRowClass({ inline, described: Boolean(description) })}>
       <div className="flex items-start gap-3 flex-1 min-w-0">
@@ -54,6 +63,7 @@ export function SettingsRow({ label, description, icon: Icon, inline = false, ch
           inline ? "shrink-0 justify-end" : "w-full",
           // The icon and its gap: the control starts on the text line.
           !inline && Icon && "ps-7 sm:ps-0",
+          wide && "max-[389px]:ps-0",
         )}
       >
         {children}

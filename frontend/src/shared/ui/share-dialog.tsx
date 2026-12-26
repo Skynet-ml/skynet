@@ -518,6 +518,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                   {extra}
 
                   <SettingsRow
+                    wide
                     icon={state.general_access === "anyone" ? Globe : Lock}
                     label={msg("share.general_access")}
                     description={
@@ -526,7 +527,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                         : undefined
                     }
                   >
-                    <div className="flex flex-wrap items-center justify-end gap-2">
+                    <div className="flex flex-wrap items-center gap-2 sm:justify-end">
                       <Select
                         value={state.general_access}
                         onValueChange={(next) => handleAccessChange(next as GeneralAccess)}

@@ -176,13 +176,11 @@ function AddFundsControls() {
   };
 
   const customActive = pack === undefined;
-  const description =
-    customActive && !customValid
-      ? formatMsg("billing.plans.topup.custom_range", {
-          p1: formatUsdWhole(CUSTOM_CENTS_MIN / 100, locale),
-          p2: formatUsdWhole(CUSTOM_CENTS_MAX / 100, locale),
-        })
-      : undefined;
+  // Always shown: a help text that comes and goes moves the title and the rows below.
+  const description = formatMsg("billing.plans.topup.custom_range", {
+    p1: formatUsdWhole(CUSTOM_CENTS_MIN / 100, locale),
+    p2: formatUsdWhole(CUSTOM_CENTS_MAX / 100, locale),
+  });
   return (
     <SettingsRow icon={Coins} label={msg("billing.action.add_funds")} description={description}>
       <div
