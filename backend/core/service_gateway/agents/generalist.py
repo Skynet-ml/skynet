@@ -303,7 +303,7 @@ from .token_count import (
     tokenizer_name,
 )
 from .tool_output import ToolOutputStream, tool_stream
-from .vendor_token_count import OWN_KEY_MAKERS, vendor_token_sizes
+from .vendor_token_count import OWN_KEY_MAKERS, PromptBlock, vendor_token_sizes
 from .web_skills import SKILL_WORKSPACE_PROMPT, WEB_SKILLS_PROMPT, chat_skills, has_skill_files, repo_skills_note
 from .workspace_tools import (
     DRAFT_BASE_FIELD,
@@ -6698,6 +6698,8 @@ async def _report_context_usage(
     todo_counts: Any,
     sole_author: Callable[[], str | None] | None = None,
     own_key: str | None = None,
+    blocks: list[PromptBlock] | None = None,
+    shared_connector_names: Collection[str] = frozenset(),
     **options: Any,
 ) -> None:
     """Emit a turn's ``context_usage`` and ``context_state`` events, with its parts counted off the event loop.
@@ -6714,6 +6716,8 @@ async def _report_context_usage(
         sole_author: Looks up the one person who wrote the chat, for
             :func:`vendor_token_sizes`; ``None`` keeps the count on this server.
         own_key: The user's own vendor key of the turn, from :func:`_own_count_key`, or ``None``.
+        blocks: The parts of the instructions, for :func:`vendor_token_sizes`.
+        shared_connector_names: The connector tools that are the same for every account.
         **options: The other arguments of :func:`turn_context_usage`.
 
     Raises:
@@ -6733,6 +6737,8 @@ async def _report_context_usage(
                     model=options["model"],
                     input_tokens=_usage_field(first["usage"], "prompt_tokens"),
                     connector_names=options["connector_names"],
+                    shared_connector_names=shared_connector_names,
+                    blocks=blocks,
                     skill_texts=options.get("skill_texts", ()),
                     memory_text=options.get("memory_text", ""),
                     sole_author=sole_author,
@@ -7705,41 +7711,57 @@ async def _drive_generalist_agent(
                 complete=_screen_complete(wizard_state),
             )
         )
+        built = signature.instructions
+        blocks = [PromptBlock("shared", built)]
+
+        def add_block(kind: Literal["shared", "note", "memory", "skill"], text: str, gap: str = "\n\n") -> None:
+            """Add a part to the instructions, and keep whether every user has the same text.
+
+            Args:
+                kind: ``shared`` only for a constant of our code: its token count is saved for all users.
+                text: The part.
+                gap: The white space before it.
+            """
+            nonlocal signature, built
+            built += f"{gap}{text}"
+            signature = signature.with_instructions(f"{signature.instructions}{gap}{text}")
+            blocks.append(PromptBlock(kind, text))
+
         # Codex refuses its list tool in plan mode.
         if own_list and not (planning and host_cli[0].provider_id == CODEX_PROVIDER_ID):
-            signature = signature.with_instructions(f"{signature.instructions}\n{_CLI_TODO_RULE}")
+            add_block("shared", _CLI_TODO_RULE, gap="\n")
         if files_prompt:
-            signature = signature.with_instructions(f"{signature.instructions}\n\n{files_prompt}")
+            add_block("note", files_prompt)
         if screen is None and LIST_REPO_TOOL in turn_tools:
             environment = _CHAT_ENVIRONMENT_PROMPT
             if host_tools:
                 environment = environment.replace(_NO_CHANGES_SENTENCE, _HOST_CHANGES_SENTENCE)
             elif publish_tools:
                 environment = environment.replace(_NO_CHANGES_SENTENCE, _CHAT_REPO_CHANGES_SENTENCE)
-            signature = signature.with_instructions(f"{signature.instructions}\n\n{environment}")
+            add_block("shared", environment)
             subagent_notes.append(environment)
         # Claude Code lists the same skills itself, so a second listing only fills the context.
         own_skills = host_cli is not None and "own_skills" in host_cli[0].capabilities
         if web_skills and file_tools:
-            signature = signature.with_instructions(f"{signature.instructions}\n\n{WEB_SKILLS_PROMPT}")
+            add_block("shared", WEB_SKILLS_PROMPT)
             subagent_notes.append(WEB_SKILLS_PROMPT)
         if listing_text := skills_prompt(skills):
             if not own_skills:
-                signature = signature.with_instructions(f"{signature.instructions}\n\n{listing_text}")
+                add_block("skill", listing_text)
             subagent_notes.append(listing_text)
         marked_message = mark_model_text(user_message, model_parts)
         picked = await asyncio.to_thread(mentioned_skills, typed_text(marked_message), found_skills)
         if load_skill is not None:
             picked = [read for skill in picked if (read := await asyncio.to_thread(load_skill, skill)) is not None]
         if picked_text := mentions_prompt(picked, session_key or ""):
-            signature = signature.with_instructions(f"{signature.instructions}\n\n{picked_text}")
+            add_block("skill", picked_text)
         if screen is None and SCRATCH_TOOLS & turn_tools:
-            signature = signature.with_instructions(f"{signature.instructions}\n\n{SCRATCH_PROMPT}")
+            add_block("shared", SCRATCH_PROMPT)
             subagent_notes.append(SCRATCH_PROMPT)
         standing = ""
         if screen is None and custom_instructions:
             standing = f"{_CUSTOM_INSTRUCTIONS_PROMPT}\n\n{custom_instructions}"
-            signature = signature.with_instructions(f"{signature.instructions}\n\n{standing}")
+            add_block("memory", standing)
             # Only the subagents that Skynet starts read these notes: ``subagent`` on every route, and
             # Pi's ``skynet_subagent``. A subagent that a CLI starts by itself keeps the CLI's own prompt.
             subagent_notes.append(standing)
@@ -7760,7 +7782,7 @@ async def _drive_generalist_agent(
         wake = cli_settings is not None and cli_settings.wake
         bare = slash or wake or screen is not None
         if helpers and bare and not wake:
-            signature = signature.with_instructions(f"{signature.instructions}\n\n{helpers.strip()}")
+            add_block("note", helpers.strip())
         screen_guard = screen_turn_guard(wizard_state, authoring_flag, user_message, emit)
 
         def reply_guard(outputs: dict[str, Any]) -> str | None:
@@ -7895,6 +7917,10 @@ async def _drive_generalist_agent(
                             memory_text=standing,
                             sole_author=sole_author,
                             own_key=own_count_key,
+                            # Both cases can put a user's text in a part that looks shared: a text that
+                            # ``add_block`` did not add, and the follow-up tool, which names the repository.
+                            blocks=blocks if follow_up is None and signature.instructions == built else None,
+                            shared_connector_names=account_connectors.shared_names,
                             window=context_window,
                             max_output=max_output_tokens,
                         )

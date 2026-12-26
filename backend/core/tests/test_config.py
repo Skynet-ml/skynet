@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from core.config import Settings
@@ -22,7 +24,7 @@ _ENV_VARS = (
     "VERCEL_TEAM_ID",
     "VERCEL_PROJECT_ID",
 )
-_VERCEL_CREDS = {"vercel_token": "t", "vercel_team_id": "team", "vercel_project_id": "proj"}
+_VERCEL_CREDS: dict[str, Any] = {"vercel_token": "t", "vercel_team_id": "team", "vercel_project_id": "proj"}
 _needs_sdk = pytest.mark.skipif(
     sandbox_mod.vercel_sandbox is None,
     reason="the Vercel Sandbox SDK is not installed",

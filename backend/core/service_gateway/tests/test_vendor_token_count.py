@@ -6,9 +6,13 @@ import asyncio
 import json
 import threading
 from collections.abc import AsyncGenerator, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -19,7 +23,7 @@ import pytest
 from anyio import to_thread
 from dspy.signatures import make_signature
 from pydantic import SecretStr
-from sqlalchemy import update
+from sqlalchemy import Engine, create_engine, select, update
 from sqlalchemy.orm import Session
 
 from core.api.routers import generalist_agent as agent_route
@@ -29,12 +33,19 @@ from core.billing import data_policy
 from core.config import settings
 from core.local.managed_models import HOSTED_INFERENCE_KEY
 from core.models import ModelConfig
-from core.service_gateway.agents import generalist, vendor_token_count
+from core.service_gateway.agents import generalist, vendor_count_store, vendor_token_count
+from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.generalist import WizardState
-from core.service_gateway.agents.vendor_token_count import CountMismatchError, UncountableRequestError
+from core.service_gateway.agents.vendor_token_count import CountMismatchError, PromptBlock, UncountableRequestError
 from core.service_gateway.language_models import MeteredLM, install_openrouter_provider_patch
 from core.service_gateway.tests.test_pi_react import _ScriptedLM, _Session
-from core.storage.models import AgentMessageModel, ModelPrivacyPreferenceModel
+from core.storage.models import (
+    AgentMessageModel,
+    Base,
+    ModelPrivacyPreferenceModel,
+    VendorCountLimitModel,
+    VendorCountModel,
+)
 
 _SECRET = "count-key-for-tests"
 _CHAT_TEXT = "please read the private report"
@@ -107,28 +118,44 @@ class _Server:
         status: The status of each answer.
         release: Unset, each request waits.
         waiting: Set when a request came in.
+        headers: The extra headers of each answer.
+        refused: A request with this text gets status 500.
+        engine: The database of the saved counts and the limiter.
     """
 
-    def __init__(self) -> None:
-        """Start with no requests, and answer at once."""
+    def __init__(self, engine: Engine) -> None:
+        """Start with no requests, and answer at once.
+
+        Args:
+            engine: The database of the saved counts and the limiter.
+        """
         self.requests: list[tuple[str, dict[str, str], dict[str, Any]]] = []
         self.status = 200
         self.release = threading.Event()
         self.release.set()
         self.waiting = threading.Event()
+        self.headers: dict[str, str] = {}
+        self.refused: str | None = None
+        self.engine = engine
 
 
 @pytest.fixture
-def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Server]:
+def server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Server]:
     """Run the fake endpoints, set the keys, and let the user's policy allow the count.
 
     Args:
         monkeypatch: Points the module at the fake.
+        tmp_path: Holds the database.
 
     Yields:
         The fake.
     """
-    fake = _Server()
+    engine = create_engine(f"sqlite:///{tmp_path / 'counts.db'}")
+    Base.metadata.create_all(
+        engine, tables=[Base.metadata.tables[name] for name in ("vendor_count_cache", "vendor_count_limits")]
+    )
+    monkeypatch.setattr(vendor_count_store, "_engine", engine)
+    fake = _Server(engine)
 
     class Handler(BaseHTTPRequestHandler):
         """Answers the count requests."""
@@ -152,7 +179,10 @@ def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Server]:
             field = "totalTokens" if "generateContentRequest" in body else "input_tokens"
             answer = json.dumps({"token_ids": [{"token_id": 1}] * count} if "text" in body else {field: count})
             try:
-                self.send_response(fake.status)
+                refused = fake.refused is not None and fake.refused in json.dumps(body)
+                self.send_response(500 if refused else fake.status)
+                for name, value in fake.headers.items():
+                    self.send_header(name, value)
                 self.end_headers()
                 self.wfile.write(answer.encode())
             except OSError:
@@ -178,6 +208,7 @@ def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Server]:
     fake.release.set()
     http.shutdown()
     http.server_close()
+    engine.dispose()
 
 
 def _system() -> str:
@@ -245,7 +276,10 @@ async def _report(call: dict[str, Any], **options: Any) -> tuple[dict[str, int],
     """
     events: list[dict[str, Any]] = []
     report: dict[str, Any] = {"sole_author": lambda: "ann", **options}
-    await generalist._report_context_usage([call], emit=events.append, todo_counts={}, **report)
+    # One worker: its end is also the end of the writes that the report does not wait for.
+    with ThreadPoolExecutor(1) as pool:
+        asyncio.get_running_loop().set_default_executor(pool)
+        await generalist._report_context_usage([call], emit=events.append, todo_counts={}, **report)
     usage, state = (event["data"] for event in events)
     return {row["id"]: row["tokens"] for row in usage["rows"]}, state, usage["used_tokens"]
 
@@ -260,7 +294,8 @@ def _local(call: dict[str, Any], **options: Any) -> dict[str, int]:
     Returns:
         The rows.
     """
-    report = generalist.turn_context_usage([call], **options)
+    vendor_only = ("blocks", "shared_connector_names")
+    report = generalist.turn_context_usage([call], **{k: v for k, v in options.items() if k not in vendor_only})
     assert report is not None
     return {row["id"]: row["tokens"] for row in report[0]["rows"]}
 
@@ -880,3 +915,394 @@ async def test_a_streamed_reply_names_its_provider(prefix: str) -> None:
         receive.close()
     assert calls[0]["provider"] == "Anthropic"
     assert calls[0]["usage"]["prompt_tokens"] == 10
+
+
+_TOOL_CALL_RULE = "Use the tools."
+_PRIVATE_TEXTS = ("ann's repository", "ann wants haiku", "ann's skill", "ann_server")
+
+
+def _turn(
+    name: str = "claude-sonnet-5.5",
+    *,
+    note: str = "",
+    memory: str = "",
+    skill: str = "",
+    connectors: tuple[str, ...] = (),
+    shared: tuple[str, ...] = (),
+    chat: str = "hello",
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build a turn whose prompt comes from known blocks, as the chat builds it.
+
+    Args:
+        name: The model's name.
+        note: The user's repository text.
+        memory: The user's instructions.
+        skill: The user's skill listing.
+        connectors: The connector tools.
+        shared: Those of them that every account of the connector has.
+        chat: The user's message.
+
+    Returns:
+        The call, with the total of the fake vendor, and the arguments of the report.
+    """
+    blocks = [
+        PromptBlock("shared", "Be helpful.\n- One rule.\n    More of it."),
+        *([PromptBlock("note", note)] if note else []),
+        PromptBlock("shared", _TOOL_CALL_RULE),
+        *([PromptBlock("skill", skill)] if skill else []),
+        *([PromptBlock("memory", memory)] if memory else []),
+    ]
+    signature = make_signature("question -> answer", "\n\n".join(block.text for block in blocks))
+
+    def run(q: str) -> str:
+        """Do nothing.
+
+        Args:
+            q: Ignored.
+
+        Returns:
+            The argument.
+        """
+        return q
+
+    program = AgentProgram(signature, [dspy.Tool(run, name=tool) for tool in ("read_file", *connectors)])
+    history = dspy.History(messages=[])
+    prompt = dspy.ChatAdapter().format(
+        program.react.signature, demos=[], inputs={"question": "q", "history": history, "tools": []}
+    )
+    tools = [_tool(tool) for tool in ("read_file", *connectors, "submit")]
+    # Two built-in tools list the connector tools in their own descriptions.
+    tools[0]["function"]["description"] += "".join(connectors)
+    call: dict[str, Any] = {**_call(name, [{"role": "user", "content": chat}]), "tools": tools}
+    call["messages"][0] = {"role": "system", "content": prompt[0]["content"]}
+    texts = [m["content"] for m in call["messages"]]
+    functions = [tool["function"] for tool in tools]
+    call["usage"]["prompt_tokens"] = {
+        "x-ai": len("\n".join([texts[0], *map(json.dumps, functions), chat])),
+        "google": _BASE + len(json.dumps([{"role": "user", "parts": [{"text": chat}]}])),
+        "anthropic": _BASE + len(json.dumps([{"role": "user", "content": [{"type": "text", "text": chat}]}])),
+    }.get(_VENDORS[name][0], _BASE + len(json.dumps([{"role": "user", "content": chat}])))
+    if _VENDORS[name][0] != "x-ai":
+        call["usage"]["prompt_tokens"] += len(texts[0]) + _TOOLS + sum(len(tool["name"]) for tool in functions)
+    options = _options(
+        name,
+        connector_names=set(connectors),
+        shared_connector_names=set(shared),
+        blocks=blocks,
+        skill_texts=[skill] if skill else [],
+        memory_text=memory,
+    )
+    return call, options
+
+
+async def _sent(server: _Server, call: dict[str, Any], options: dict[str, Any], **changes: Any) -> int:
+    """Report a turn that must get the vendor's rows.
+
+    Args:
+        server: The fake endpoints.
+        call: The turn's call.
+        options: The arguments of the report.
+        **changes: More arguments.
+
+    Returns:
+        The requests that the turn sent.
+    """
+    server.requests.clear()
+    rows, state, used = await _report(call, **options, **changes)
+    assert state["count_method"] == "vendor"
+    assert sum(rows.values()) == used == call["usage"]["prompt_tokens"]
+    return len(server.requests)
+
+
+def _saved(server: _Server) -> dict[str, int]:
+    """Read the saved counts.
+
+    Args:
+        server: Holds the database.
+
+    Returns:
+        The tokens of each key.
+    """
+    with server.engine.connect() as connection:
+        return dict(connection.execute(select(VendorCountModel.key, VendorCountModel.tokens)).tuples().all())
+
+
+def _limit(server: _Server) -> tuple[int, datetime | None] | None:
+    """Read the limiter's row.
+
+    Args:
+        server: Holds the database.
+
+    Returns:
+        The requests of the minute and the end of the pause, or ``None`` with no row.
+    """
+    with server.engine.connect() as connection:
+        row = connection.execute(select(VendorCountLimitModel.used, VendorCountLimitModel.paused_until)).one_or_none()
+    return None if row is None else (row[0], row[1])
+
+
+@pytest.mark.parametrize("name", list(_VENDORS))
+async def test_the_next_user_sends_only_the_whole_request(server: _Server, name: str) -> None:
+    """The first chat saves the counts that hold no user text, and another user's chat reads them.
+
+    Args:
+        server: The fake endpoints.
+        name: The model's name.
+    """
+    assert await _sent(server, *_turn(name)) == 4
+    call, options = _turn(name, chat="something else")
+    assert await _sent(server, call, options, sole_author=lambda: "bob") == 1
+
+    saved, _, _ = await _report(call, **options)
+    # A count with no blocks saves nothing and reads nothing, so these are the vendor's own counts.
+    fresh, _, _ = await _report(call, **{**options, "blocks": None})
+    assert saved == fresh
+
+
+@pytest.mark.parametrize(
+    ("texts", "requests"),
+    [
+        ({"skill": "# Skills\n- ann's skill"}, 2),
+        ({"memory": "ann wants haiku"}, 2),
+        ({"skill": "# Skills\n- ann's skill", "memory": "ann wants haiku"}, 3),
+        ({"note": "ann's repository"}, 2),
+    ],
+)
+async def test_each_private_text_costs_one_more_request(server: _Server, texts: dict[str, Any], requests: int) -> None:
+    """A private text gets its own exact row, and no other user pays for it.
+
+    Args:
+        server: The fake endpoints.
+        texts: The private texts of the turn.
+        requests: The requests of the turn, after another user's chat.
+    """
+    await _sent(server, *_turn())
+    kept = _saved(server)
+    call, options = _turn(**texts)
+    assert await _sent(server, call, options) == requests
+    assert _saved(server) == kept
+
+    rows, _, _ = await _report(call, **options)
+    assert rows.get("skills", 0) >= len(texts.get("skill", ""))
+    assert rows.get("memory_files", 0) >= len(texts.get("memory", ""))
+    plain, _, _ = await _report(_turn()[0], **_turn()[1])
+    extra = rows["system_prompt"] - plain["system_prompt"]
+    assert (extra >= len("ann's repository")) if "note" in texts else (extra == 0)
+
+
+async def test_a_directory_connector_is_shared_and_the_users_own_server_is_not(server: _Server) -> None:
+    """The next user of a directory connector sends one request; the user's own server is always counted again.
+
+    Args:
+        server: The fake endpoints.
+    """
+    await _sent(server, *_turn())
+    turn = _turn(connectors=("linear_search",), shared=("linear_search",))
+    assert await _sent(server, *turn) == 3
+    assert await _sent(server, *turn) == 1
+    kept = _saved(server)
+    own = _turn(connectors=("linear_search", "ann_server"), shared=("linear_search",))
+    assert await _sent(server, *own) == 3
+    assert await _sent(server, *own) == 3
+    assert _saved(server) == kept
+
+
+async def test_no_key_comes_from_a_users_text(server: _Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The requests whose counts are saved hold no text and no name of the user.
+
+    Args:
+        server: The fake endpoints.
+        monkeypatch: Records what each key is made of.
+    """
+    made: list[str] = []
+    make = vendor_token_count.count_key
+
+    def record(*request: Any) -> str:
+        """Record the request, then make its key.
+
+        Args:
+            *request: The maker, the model, the system text and the tools.
+
+        Returns:
+            The key.
+        """
+        made.append(json.dumps(request))
+        return make(*request)
+
+    monkeypatch.setattr(vendor_token_count, "count_key", record)
+    texts: dict[str, Any] = {"note": "ann's repository", "memory": "ann wants haiku", "skill": "- ann's skill"}
+    await _sent(server, *_turn(**texts, connectors=("ann_server",), chat="ann's chat"))
+    assert len(made) == 2
+    assert _TOOL_CALL_RULE in made[1]
+    assert not [text for text in (*_PRIVATE_TEXTS, "ann's chat") for request in made if text in request]
+    # The block repeats a shared text, so a search for each block alone would take out the wrong one.
+    made.clear()
+    await _sent(server, *_turn(note=_TOOL_CALL_RULE, memory="Be helpful."))
+    assert made[1].count(_TOOL_CALL_RULE) == 1
+
+
+async def test_a_prompt_that_the_blocks_do_not_make_saves_nothing(server: _Server) -> None:
+    """A text that no block names could be a user's, so all counts stay private and the rows stay exact.
+
+    Args:
+        server: The fake endpoints.
+    """
+    call, options = _turn(memory="ann wants haiku")
+    options["blocks"] = [PromptBlock("shared", "Be helpful."), *options["blocks"][1:]]
+    assert await _sent(server, call, options) == 5
+    assert _saved(server) == {}
+    assert _limit(server) == (5, None)
+
+
+@pytest.mark.parametrize("header", ["120", "date", None])
+async def test_a_429_stops_the_counts_of_every_chat_for_the_time_it_names(
+    server: _Server, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, header: str | None
+) -> None:
+    """The next chat sends nothing and shows the local split, and the counts start again after the time.
+
+    Args:
+        server: The fake endpoints.
+        monkeypatch: Moves the clock of the limiter.
+        caplog: The log.
+        header: The ``Retry-After`` value.
+    """
+    start = datetime.now(UTC)
+    wait = 60 if header is None else 120
+    server.status = 429
+    if header is not None:
+        server.headers = {"Retry-After": format_datetime(start + timedelta(seconds=120)) if header == "date" else "120"}
+    call, options = _turn()
+    assert (await _report(call, **options))[0] == _local(call, **options)
+    assert "Vendor count limit: anthropic answered 429" in caplog.text
+
+    server.status = 200
+    server.requests.clear()
+    clock = [start + timedelta(seconds=wait - 5)]
+    monkeypatch.setattr(vendor_count_store, "_now", lambda: clock[0])
+    assert (await _report(call, **options))[0] == _local(call, **options)
+    assert server.requests == []
+    clock[0] = start + timedelta(seconds=wait + 30)
+    assert await _sent(server, call, options) == 4
+
+
+async def test_the_users_own_key_passes_the_limiter_and_changes_no_row(server: _Server) -> None:
+    """The limit is that of Skynet's key: the user's key counts past it, reads the saved counts and writes nothing.
+
+    Args:
+        server: The fake endpoints.
+    """
+    await _sent(server, *_turn())
+    with server.engine.begin() as connection:
+        paused = datetime.now(UTC) + timedelta(hours=1)
+        connection.execute(update(VendorCountLimitModel).values(used=9_999, paused_until=paused))
+    before = (_saved(server), _limit(server))
+    call, options = _turn(skill="- ann's skill")
+    options["model"] = "anthropic/claude-sonnet-5-5"
+    call["provider"] = None
+    own = {**options, "own_key": _OWN_KEY}
+    assert await _sent(server, call, own) == 2
+    server.status = 429
+    assert (await _report(call, **own))[1]["count_method"] != "vendor"
+    assert (_saved(server), _limit(server)) == before
+
+
+@pytest.mark.parametrize("own_key", [None, _OWN_KEY])
+async def test_a_broken_database_never_stops_the_report(
+    server: _Server, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, own_key: str | None
+) -> None:
+    """With no limiter Skynet's key sends nothing; the user's own key still counts.
+
+    Args:
+        server: The fake endpoints.
+        monkeypatch: Sets a database with no tables.
+        tmp_path: Holds that database.
+        own_key: The user's own key, or ``None``.
+    """
+    monkeypatch.setattr(vendor_count_store, "_engine", create_engine(f"sqlite:///{tmp_path / 'empty.db'}"))
+    call, options = _turn()
+    if own_key is not None:
+        options["model"] = "anthropic/claude-sonnet-5-5"
+        call["provider"] = None
+        assert await _sent(server, call, options, own_key=own_key) == 4
+        return
+    assert (await _report(call, **options))[0] == _local(call, **options)
+    assert server.requests == []
+
+
+async def test_an_old_count_is_counted_again_and_a_change_deletes_the_models_other_counts(server: _Server) -> None:
+    """A row lives one day, and a new value of one request means that the vendor's tokenizer changed.
+
+    Args:
+        server: The fake endpoints.
+    """
+    turn = _turn()
+    await _sent(server, *turn)
+    old = datetime.now(UTC) - timedelta(hours=25)
+    with server.engine.begin() as connection:
+        connection.execute(update(VendorCountModel).values(counted_at=old))
+    kept = _saved(server)
+    assert await _sent(server, *turn) == 4
+    assert _saved(server) == kept
+
+    with server.engine.begin() as connection:
+        first = connection.execute(select(VendorCountModel.key).limit(1)).scalar_one()
+        connection.execute(
+            update(VendorCountModel).where(VendorCountModel.key == first).values(counted_at=old, tokens=1)
+        )
+    assert await _sent(server, *turn) == 2
+    assert _saved(server) == {first: kept[first]}
+
+
+async def test_a_saved_count_that_makes_a_row_negative_is_deleted(server: _Server) -> None:
+    """The turn shows the local split, and the next chat counts the model again.
+
+    Args:
+        server: The fake endpoints.
+    """
+    call, options = _turn()
+    await _sent(server, call, options)
+    with server.engine.begin() as connection:
+        connection.execute(update(VendorCountModel).values(tokens=VendorCountModel.tokens * 1_000))
+    assert (await _report(call, **options))[0] == _local(call, **options)
+    assert _saved(server) == {}
+    assert await _sent(server, call, options) == 4
+
+
+async def test_a_failed_request_keeps_the_counts_of_the_others(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next chat needs only the requests that are still missing.
+
+    Args:
+        server: The fake endpoints.
+        monkeypatch: Sends the request that fails after the others.
+    """
+    call, options = _turn(chat="refuse this one")
+    server.refused = "refuse this one"
+    # The refusal comes after the others, or it would stop them.
+    count = vendor_token_count._VENDORS["anthropic"].count
+
+    async def late(client: Any, key: str, model: str, system: str, tools: list[dict], messages: list[dict]) -> int:
+        """Send the whole request a little later than the others.
+
+        Args:
+            client: As for the real count.
+            key: As for the real count.
+            model: As for the real count.
+            system: As for the real count.
+            tools: As for the real count.
+            messages: As for the real count.
+
+        Returns:
+            The tokens.
+        """
+        if "refuse this one" in json.dumps(messages):
+            await asyncio.sleep(0.5)
+        return await count(client, key, model, system, tools, messages)
+
+    vendor = vendor_token_count._VENDORS["anthropic"]._replace(count=late)
+    monkeypatch.setitem(vendor_token_count._VENDORS, "anthropic", vendor)
+    assert (await _report(call, **options))[0] == _local(call, **options)
+    assert len(_saved(server)) == 3
+    server.refused = None
+    assert await _sent(server, call, options) == 1

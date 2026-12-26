@@ -1689,6 +1689,18 @@ def test_a_dead_credential_in_process_gives_the_connectors_page(
     assert "https://app.example/?settings=connectors then" in str(caught.value)
 
 
+def test_only_the_tools_of_a_directory_connector_are_shared(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The token counts of shared tools are saved for all users, so a name that the user typed is never one."""
+    views = [_view("linear", preset="linear"), _view("anns-notion", preset="notion"), _view("anns-server")]
+
+    toolset = _toolset(views, monkeypatch)
+
+    assert len(toolset.tools) == 7
+    assert toolset.shared_names == {"linear__list_issues", "linear__create_issue", "save_as_dataset"}
+
+
 def test_a_connection_with_no_dataset_provider_gets_no_import_tool(
     hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
 ) -> None:

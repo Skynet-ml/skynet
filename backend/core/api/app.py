@@ -81,6 +81,7 @@ from ..service_gateway.agents.chat_stop import lose_turns
 from ..service_gateway.agents.command_groups import sweep_crashed
 from ..service_gateway.agents.folder_workspace import sweep_stale_copies
 from ..service_gateway.agents.local_command_runner import allow_commands, quit_commands
+from ..service_gateway.agents.vendor_count_store import configure_vendor_counts
 from ..service_gateway.embedding_pipeline import (
     backfill_missing_conversation_embeddings,
     purge_orphan_conversation_embeddings,
@@ -929,6 +930,7 @@ def create_app(
     job_store = get_job_store()
     configure_notification_preferences(job_store.engine)
     configure_data_policy(job_store.engine)
+    configure_vendor_counts(getattr(job_store, "engine", None))
     configure_mcp_connections(job_store.engine)
 
     worker: BackgroundWorker | None = None
