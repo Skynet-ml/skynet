@@ -154,14 +154,18 @@ export function ExploreView() {
   // to "Mine" without first creating a public job.
   const isTrulyEmpty = isPublicCorpus && !corpusLoading && !corpusError && corpusTotal === 0;
 
+  const bones = status === "loading" || (isPublicCorpus && corpusLoading && points.length === 0);
+  const viewRef = React.useRef<HTMLDivElement>(null);
+  useListEntrance(
+    viewRef,
+    bones || (response.loading && response.results.length === 0),
+    "#explore-results > li",
+  );
+
   // Until the session resolves we don't yet know the default corpus (mine when
   // signed in, public when anonymous); show the skeleton rather than briefly
   // mounting the wrong tab and flashing its results.
-  if (status === "loading") {
-    return <ExploreSkeleton />;
-  }
-
-  if (isPublicCorpus && corpusLoading && points.length === 0) {
+  if (bones) {
     return <ExploreSkeleton />;
   }
 
@@ -191,7 +195,7 @@ export function ExploreView() {
 
   return (
     <>
-      <div className="flex flex-col gap-1.5 pb-16">
+      <div ref={viewRef} className="flex flex-col gap-1.5 pb-16">
         {isPublicCorpus && corpusError && (
           <div
             className="flex items-start gap-3 rounded-lg border border-border bg-accent-muted/50 px-4 py-3 text-xs text-foreground"
@@ -287,7 +291,6 @@ function ListPane({
   const layoutKey = exploreLayoutKey(query.corpus);
   const remembered = useLayoutHint<ExploreResultsLayout>(layoutKey);
   const listRef = React.useRef<HTMLDivElement>(null);
-  useListEntrance(listRef, response.loading && response.results.length === 0, "li");
   const shown = !response.loading && !response.error ? response.results : null;
   React.useEffect(() => {
     const list = listRef.current;

@@ -22,9 +22,19 @@ Object.assign(globalThis, {
 });
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
 
-type Fake = { row: Element; frames: Keyframe[]; delay: number; onfinish?: () => void; cancelled: boolean };
+type Fake = {
+  row: Element;
+  frames: Keyframe[];
+  delay: number;
+  onfinish?: () => void;
+  cancelled: boolean;
+};
 const played: Fake[] = [];
-dom.window.Element.prototype.animate = function (this: Element, frames: Keyframe[], options: KeyframeAnimationOptions) {
+dom.window.Element.prototype.animate = function (
+  this: Element,
+  frames: Keyframe[],
+  options: KeyframeAnimationOptions,
+) {
   const fake: Fake = { row: this, frames, delay: options.delay ?? 0, cancelled: false };
   played.push(fake);
   return Object.assign(fake, { cancel: () => (fake.cancelled = true) });

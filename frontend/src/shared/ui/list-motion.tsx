@@ -108,10 +108,12 @@ function passFocus(row: HTMLElement) {
   if (!row.contains(document.activeElement)) return;
   const controls = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>(CONTROLS)];
   const at = controls(row).indexOf(document.activeElement as HTMLElement);
-  const heir = [neighbor(row, "next"), neighbor(row, "previous")]
-    .map((el) => (el ? controls(el).filter((c) => !c.matches(":disabled, [tabindex='-1']")) : []))
-    .find((list) => list.length > 0);
-  (heir?.[at] ?? heir?.[0])?.focus();
+  const free = (el: HTMLElement | undefined) => el && !el.matches(":disabled, [tabindex='-1']");
+  for (const heir of [neighbor(row, "next"), neighbor(row, "previous")]) {
+    const list = heir ? controls(heir) : [];
+    const target = free(list[at]) ? list[at] : list.find(free);
+    if (target) return target.focus();
+  }
 }
 
 /** The styles of a row at its full size, and with no size and no gap around it. */
@@ -124,7 +126,7 @@ function sizes(row: HTMLElement, axis: "x" | "y") {
   if (axis === "x") {
     const gap = spaced ? px(parent.columnGap) : 0;
     return {
-      open: { width: `${row.offsetWidth}px`, marginInlineEnd: style.marginInlineEnd },
+      open: { width: style.width, marginInlineEnd: style.marginInlineEnd },
       shut: { width: "0px", marginInlineEnd: `${previous || next ? -gap : 0}px` },
     };
   }
@@ -135,16 +137,21 @@ function sizes(row: HTMLElement, axis: "x" | "y") {
   // that place loses them when this one unmounts. Close that part of the gap too.
   const lead = !previous && next ? above(getComputedStyle(next)) - above(style) : 0;
   const trail = !next && previous ? below(getComputedStyle(previous)) - below(style) : 0;
+  // The margin of the last child leaves a plain row; the clip of the motion would keep it in.
+  const child = row.lastElementChild;
+  const plain =
+    style.display === "block" && px(style.paddingBottom) + px(style.borderBottomWidth) === 0;
+  const spill = child && plain ? px(getComputedStyle(child).marginBottom) : 0;
   return {
     open: {
-      height: `${row.offsetHeight}px`,
+      height: style.height,
       minHeight: "0px",
       paddingTop: style.paddingTop,
       paddingBottom: style.paddingBottom,
       borderTopWidth: style.borderTopWidth,
       borderBottomWidth: style.borderBottomWidth,
       marginTop: style.marginTop,
-      marginBottom: style.marginBottom,
+      marginBottom: `${Math.max(px(style.marginBottom), spill)}px`,
     },
     shut: {
       height: "0px",
