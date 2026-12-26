@@ -15,7 +15,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { cn } from "@/shared/lib/utils";
-import { FOCUS_RING, FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
+import { FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { useSourceSwap } from "@/shared/hooks/use-source-swap";
 import { Skeleton } from "@/shared/ui/skeleton";
@@ -102,7 +102,7 @@ export function StorageMeter({ collapsed = false }: { collapsed?: boolean }) {
             aria-current={active ? "page" : undefined}
             className={cn(
               "flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg px-2 py-2.5 transition-colors duration-150 lg:min-h-0 lg:min-w-0",
-              FOCUS_RING,
+              FOCUS_RING_INSET,
               active ? "bg-sidebar-accent text-sidebar-foreground" : "hover:bg-sidebar-accent/40",
             )}
           >

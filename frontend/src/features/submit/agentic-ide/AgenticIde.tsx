@@ -30,7 +30,7 @@ import { readDevicePrefs } from "@/shared/lib/device-prefs";
 import { resolveFileLink } from "@/shared/lib/file-links";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-import { FOCUS_RING } from "@/shared/lib/focus-ring";
+import { FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
 import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 import { openInDefaultApp, type FileTarget } from "@/shared/ui/agent/file-actions";
 import type { FileLinks } from "@/shared/ui/agent/markdown-media";
@@ -916,7 +916,7 @@ export function AgenticIde({
   const tabClass = (active: boolean) =>
     cn(
       "flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors",
-      FOCUS_RING,
+      FOCUS_RING_INSET,
       active ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground",
     );
   const showPane = tabs ? tab === "pane" : paneOpen;
@@ -988,7 +988,7 @@ export function AgenticIde({
     >
       {tabs && (
         <div
-          className="flex h-10 shrink-0 items-center gap-1 border-b border-border/60 px-2"
+          className="flex h-10 shrink-0 items-center gap-1 border-b border-border/60 px-2 [@media(any-pointer:coarse)]:h-[46px]"
           role="tablist"
           onKeyDown={moveByArrowKeys}
         >

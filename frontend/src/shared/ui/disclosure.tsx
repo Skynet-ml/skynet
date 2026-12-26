@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 
 import { cn } from "@/shared/lib/utils";
-import { FOCUS_RING } from "@/shared/lib/focus-ring";
+import { FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
 import { HelpTip } from "@/shared/ui/help-tip";
 import { CaretDown } from "@/shared/ui/icons";
 
@@ -37,8 +37,9 @@ export function Disclosure({
         aria-expanded={open}
         aria-controls={id}
         className={cn(
-          "flex min-h-[44px] items-center gap-2 rounded-md text-start text-sm font-medium lg:min-h-[24px]",
-          FOCUS_RING,
+          "flex min-h-[44px] items-center gap-2 rounded-md pe-1.5 text-start text-sm font-medium lg:min-h-[24px]",
+          // Inset: a dialog body can start at this edge and cut a ring outside it.
+          FOCUS_RING_INSET,
         )}
       >
         <CaretDown

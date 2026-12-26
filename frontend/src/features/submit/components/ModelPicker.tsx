@@ -126,7 +126,7 @@ function RankScore({ model, ranking }: { model: CatalogModel; ranking: ModelRank
 function ColumnHeader({ ranking }: { ranking: ModelRanking }) {
   return (
     <div className="sticky top-0 z-10 flex items-center bg-background text-[0.625rem] font-semibold text-muted-foreground/70">
-      <div className="flex min-w-0 flex-1 items-center gap-2 px-3 py-1 lg:py-0">
+      <div className="flex min-w-0 flex-1 items-center gap-2 px-3 py-1 lg:py-0.5">
         <span className="w-5 shrink-0 text-center">{msg("submit.modelpicker.col.rank")}</span>
         <span className="min-w-0 flex-1 truncate text-start">
           {msg("submit.modelpicker.col.model")}

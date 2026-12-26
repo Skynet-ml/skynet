@@ -92,6 +92,7 @@ async function days(lang: "en" | "he", keys: Array<[string, KeyboardEventInit?]>
       await settle();
     });
     seen.push(day());
+    if (!init) assert.equal(document.activeElement?.textContent, day());
   }
   await React.act(async () => root.unmount());
   container.remove();
@@ -115,4 +116,8 @@ void test("ArrowLeft is the day before in English and the day after in Hebrew", 
 
 void test("a browser shortcut such as Alt+Left does not move the day", async () => {
   assert.deepEqual(await days("en", [["ArrowLeft", { altKey: true }]]), ["15", "15"]);
+});
+
+void test("the focus stays on the day when a key changes the month", async () => {
+  assert.deepEqual(await days("en", [["End"], ["ArrowRight"], ["PageUp"]]), ["15", "31", "1", "1"]);
 });

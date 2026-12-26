@@ -128,6 +128,8 @@ export function DatasetCard({
         tabIndex={0}
         onClick={() => onOpen(dataset)}
         onKeyDown={(e) => {
+          // A key on a button of the row, or in the share dialog it opens, is not for the row.
+          if (e.target !== e.currentTarget) return;
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             onOpen(dataset);

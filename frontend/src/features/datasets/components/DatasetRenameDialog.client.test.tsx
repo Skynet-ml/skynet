@@ -1,5 +1,6 @@
 /*
- * Mounts the dataset rename dialog in jsdom with a rename request that stays open.
+ * Mounts the dataset rename dialog in jsdom with a rename request that stays open,
+ * and the dataset row that opens it.
  * DatasetRenameDialog.render.test.ts runs this file through jiti inside
  * `npm run test:unit`. To run it by hand from frontend/:
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
@@ -64,6 +65,7 @@ globalThis.fetch = (() =>
 const { createRoot } = await import("react-dom/client");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { DatasetRenameDialog } = await import("./DatasetRenameDialog");
+const { DatasetCard } = await import("./DatasetCard");
 
 after(() => dom.window.close());
 
@@ -111,5 +113,46 @@ void test("the dialog stays open and Save keeps its name while the rename runs",
   assert.equal(save()?.getAttribute("aria-busy"), null);
   await escape();
   assert.deepEqual(closes, [false]);
+  await React.act(async () => root.unmount());
+});
+
+void test("a key on a button of the row does not open the dataset", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  let opened = 0;
+  await React.act(async () => {
+    root.render(
+      <TooltipProvider>
+        <DatasetCard
+          dataset={
+            {
+              id: "d1",
+              name: "Tickets",
+              role: "owner",
+              row_count: 1,
+              column_count: 1,
+              byte_size: 1,
+              updated_at: "2026-12-01T00:00:00Z",
+            } as never
+          }
+          selected={false}
+          onToggleSelect={() => {}}
+          onOpen={() => (opened += 1)}
+          onChanged={() => {}}
+        />
+      </TooltipProvider>,
+    );
+  });
+  const press = (target: Element) => {
+    const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    target.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  // An event that is not prevented lets the browser press the button.
+  assert.equal(press(container.querySelector('[aria-label="Rename"]')!), false);
+  assert.equal(opened, 0);
+  press(container.querySelector('div[role="button"]')!);
+  assert.equal(opened, 1);
   await React.act(async () => root.unmount());
 });

@@ -152,6 +152,9 @@ export function AppDatePicker({
   const buttonRefs = React.useRef<Map<string, HTMLButtonElement | null>>(
     new Map(),
   );
+  // An arrow key that changes the month removes the focused day, so the focus
+  // is no longer in the popover when the new day renders.
+  const movedByKey = React.useRef(false);
 
   // Pull the view back to the selected month whenever the value changes
   // externally (e.g. cleared via a filter chip).
@@ -174,11 +177,13 @@ export function AppDatePicker({
   // focus is already inside the popover — otherwise we'd steal focus from
   // whatever opened it.
   React.useEffect(() => {
+    const moved = movedByKey.current;
+    movedByKey.current = false;
     if (!open || !focusedDate) return;
     const el = buttonRefs.current.get(toISODate(focusedDate));
     if (!el || el === document.activeElement) return;
     const popoverEl = el.closest('[data-slot="popover-content"]');
-    if (popoverEl?.contains(document.activeElement)) {
+    if (moved || popoverEl?.contains(document.activeElement)) {
       el.focus();
     }
   }, [open, focusedDate]);
@@ -244,6 +249,7 @@ export function AppDatePicker({
     e.preventDefault();
     if (minDate && next < startOfDay(minDate)) next = startOfDay(minDate);
     if (maxDate && next > startOfDay(maxDate)) next = startOfDay(maxDate);
+    movedByKey.current = true;
     setFocusedDate(next);
     if (
       next.getMonth() !== viewDate.getMonth() ||
