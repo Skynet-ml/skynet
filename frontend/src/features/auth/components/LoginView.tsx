@@ -458,11 +458,11 @@ export function LoginView() {
           keep both the top logo and a long form clean at once, so this is a
           vertical band: opaque across the wordmark (min(90vw, 520px), plus 16px
           on each side) and at least 30–70%, then clear 6% further out, so the
-          wing chips read crisply instead of dissolving into the mask. Phones
-          need no band: their cards already sit above and below the form. */}
+          wing chips read crisply instead of dissolving into the mask. Below
+          `lg` there is no band: those cards already sit above and below the form. */}
       <div
         aria-hidden
-        className="pointer-events-none absolute inset-0 z-[1] hidden [--half:max(20%,min(45vw,260px)+16px)] md:block"
+        className="pointer-events-none absolute inset-0 z-[1] hidden [--half:max(20%,min(45vw,260px)+16px)] lg:block"
         style={{
           background:
             "linear-gradient(90deg, transparent calc(44% - var(--half)), var(--bg) calc(50% - var(--half)), var(--bg) calc(50% + var(--half)), transparent calc(56% + var(--half)))",

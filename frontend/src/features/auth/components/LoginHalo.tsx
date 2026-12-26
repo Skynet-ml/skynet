@@ -5,6 +5,7 @@ import { motion, useReducedMotion } from "motion/react";
 import { dirForLocale } from "@/shared/lib/locale";
 import { getActiveLocale } from "@/shared/lib/runtime-locale";
 import { msg } from "@/shared/lib/messages";
+import { cn } from "@/shared/lib/utils";
 import { HALO_CARDS, type HaloCard } from "../login-samples";
 
 const EASE_OUT_EXPO = [0.16, 1, 0.3, 1] as const;
@@ -101,10 +102,10 @@ function HaloChip({
  * each just a task name, no badge and no scores.
  *
  * The full set fans out around the edges and bleeds off them — that reads well
- * only with room to spare, so it renders only when there's both width (`md`+)
- * and height (≥640px); short landscape phones don't qualify. Below `md`, a
+ * only with room to spare, so it renders only when there's both width (`lg`+)
+ * and height (≥640px); short landscape phones don't qualify. Below `lg`, a
  * curated few (the ones with `mobilePos`) reposition into a sparse top/bottom
- * frame so phones still show a wall of Skynet's runs without the desktop layout
+ * frame so phones and portrait tablets still show a wall of Skynet's runs without the desktop layout
  * collapsing into clipped corner slivers. That frame is portrait-only — landscape
  * phones have no vertical room, so they fall back to a clean, focused login.
  *
@@ -126,7 +127,7 @@ function LoginHaloImpl() {
           pos={card.pos}
           title={msg(card.key)}
           dir={dir}
-          wrapperClassName="absolute hidden md:[@media(min-height:640px)]:block"
+          wrapperClassName="absolute hidden lg:[@media(min-height:640px)]:block"
           reduce={reduce}
         />
       ))}
@@ -138,7 +139,10 @@ function LoginHaloImpl() {
           pos={card.mobilePos!}
           title={msg(card.key)}
           dir={dir}
-          wrapperClassName="absolute md:hidden landscape:hidden"
+          wrapperClassName={cn(
+            "absolute lg:hidden landscape:hidden",
+            card.mobileTall && "[@media(max-height:799px)]:hidden",
+          )}
           reduce={reduce}
         />
       ))}

@@ -25,6 +25,8 @@ export interface HaloCard {
   rot: number;
   /** When set, the card also frames the login on small portrait screens, placed here. */
   mobilePos?: { top?: string; bottom?: string; left?: string; right?: string };
+  /** This card sits next to the form, so it shows only where the small screen is tall enough. */
+  mobileTall?: boolean;
 }
 
 export const HALO_CARDS: HaloCard[] = [
@@ -54,6 +56,7 @@ export const HALO_CARDS: HaloCard[] = [
     pos: { top: "11%", left: "26%" },
     rot: -3,
     mobilePos: { top: "20%", left: "22%" },
+    mobileTall: true,
   },
   { key: "auth.halo.warehouse_layouts", pos: { top: "9%", left: "45%" }, rot: 5 },
   { key: "auth.halo.hyperparameters", pos: { top: "11%", left: "64%" }, rot: -4 },
@@ -87,6 +90,7 @@ export const HALO_CARDS: HaloCard[] = [
     pos: { top: "64%", right: "17%" },
     rot: 5,
     mobilePos: { bottom: "20%", right: "20%" },
+    mobileTall: true,
   },
 
   // Bottom band — back row
