@@ -58,6 +58,11 @@ type RepoRead = { text: string } | { issue: "binary" | "too_large" | "missing" }
 const NO_READS: ReadonlyMap<string, RepoRead | null> = new Map();
 const NO_FILES: readonly string[] = [];
 const NO_TREE = { files: NO_FILES, settled: false, failed: false };
+// The Chat and Pane tabs on touch: the bar holds a 44px touch area and its border. The tab and its
+// fill stay as high as with a mouse, and the area goes past them.
+const TOUCH_TABS_CLASS =
+  "any-pointer-coarse:[&>[role=tablist]]:h-[45px] any-pointer-coarse:[&>[role=tablist]>[role=tab]]:relative any-pointer-coarse:[&>[role=tablist]>[role=tab]]:min-h-0! any-pointer-coarse:[&>[role=tablist]>[role=tab]]:after:absolute any-pointer-coarse:[&>[role=tablist]>[role=tab]]:after:inset-x-0 any-pointer-coarse:[&>[role=tablist]>[role=tab]]:after:top-1/2 any-pointer-coarse:[&>[role=tablist]>[role=tab]]:after:h-[44px] any-pointer-coarse:[&>[role=tablist]>[role=tab]]:after:-translate-y-1/2";
+
 // Each chat keeps its own pane open state while the app runs; a chat not seen yet starts closed.
 const paneOpenByChat = new Map<string, boolean>();
 // The chats whose pane already opened by itself on the agent's first change.
@@ -982,7 +987,7 @@ export function AgenticIde({
         rootRef.current = el;
         setRoot(el);
       }}
-      className="flex h-full min-h-0 flex-col"
+      className={cn("flex h-full min-h-0 flex-col", TOUCH_TABS_CLASS)}
     >
       {tabs && (
         <SlidingRow
@@ -1040,7 +1045,11 @@ export function AgenticIde({
           {/* Floating, the dock joins the flow, so the chat's own content sets the box height.
               While the column eases in or out of the full view, its content keeps its open width. */}
           <div
-            className={cn(floating ? "[&>*]:static!" : "h-full")}
+            className={cn(
+              floating ? "[&>*]:static!" : "h-full",
+              // On touch the pane's tab row beside it is 45px high; the chat's header (h-10) keeps one bottom line with it.
+              !tabs && "any-pointer-coarse:[&_[data-agent-chat]>.h-10]:h-[45px]",
+            )}
             style={fullMove ? { width: Math.round(width * share), flex: "none" } : undefined}
           >
             {chat}

@@ -76,7 +76,7 @@ function InfoTip({ rows }: { rows: readonly InfoRow[] }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button variant="plain" size="icon-xs" aria-label={msg("artifacts.info.label")}>
+        <Button variant="plain" size="icon-sm" aria-label={msg("artifacts.info.label")}>
           <Info className="size-4" aria-hidden="true" />
         </Button>
       </TooltipTrigger>

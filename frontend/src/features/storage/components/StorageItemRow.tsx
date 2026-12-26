@@ -101,8 +101,9 @@ export function StorageItemRow({
         <Icon className="size-4" />
       </span>
       <div className="min-w-0 flex-1">
-        <p className={LIST_ROW_TITLE_CLASS}>
-          <bdi>{item.name}</bdi>
+        {/* The name's own direction puts the ellipsis at its end; the fit width keeps it by the icon. */}
+        <p dir="auto" className={cn(LIST_ROW_TITLE_CLASS, "w-fit max-w-full")}>
+          {item.name}
         </p>
         <p className={LIST_ROW_META_CLASS}>
           <span className="truncate">{msg(meta.label)}</span>

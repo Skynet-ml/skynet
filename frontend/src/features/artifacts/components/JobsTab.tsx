@@ -223,11 +223,12 @@ function JobRow({
         <JobStatusIcon status={job.status} />
         <button
           type="button"
-          dir="auto"
-          className="min-w-0 flex-1 truncate text-start text-sm font-medium text-foreground rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          className="flex min-w-0 flex-1 items-center text-start text-sm font-medium text-foreground rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           onClick={() => onDetail(job.id)}
         >
-          {title}
+          <span dir="auto" className="truncate">
+            {title}
+          </span>
         </button>
         <Badge variant="secondary" size="sm" data-kind-chip>
           {msg("artifacts.jobs_tab.chip.job")}
@@ -317,10 +318,11 @@ function RunRow({ run, onChanged }: { run: ChatRun; onChanged: () => void }) {
         />
         <a
           href={runHref(run.id)}
-          dir="auto"
-          className="min-w-0 flex-1 truncate text-sm font-medium text-foreground rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          className="flex min-w-0 flex-1 items-center text-sm font-medium text-foreground rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
-          {name}
+          <span dir="auto" className="truncate">
+            {name}
+          </span>
         </a>
         <Badge variant="secondary" size="sm" data-kind-chip>
           {msg("artifacts.jobs_tab.chip.optimization")}

@@ -18,7 +18,17 @@ import { cn } from "@/shared/lib/utils";
 export type ListRowActionSlot = "icon" | "divider";
 
 /** The toolbar's outline buttons (import, upload, start new), at their real height. */
-export const LIST_TOOLBAR_BUTTON_CLASS = "!h-[44px] w-full shrink-0 rounded-2xl sm:w-auto";
+export const LIST_TOOLBAR_BUTTON_CLASS =
+  "!h-[44px] w-full shrink-0 rounded-2xl sm:w-auto sm:grow";
+
+/**
+ * The toolbar row. Beside the sidebar a tablet has less room than its window says, so the
+ * buttons go below the search field when they do not fit. There they fill the line; on one
+ * line the search field takes almost all of the free width.
+ */
+export const LIST_TOOLBAR_CLASS = "flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center";
+export const LIST_TOOLBAR_SEARCH_CLASS = "flex-1 sm:min-w-56 sm:grow-[999]";
+export const LIST_TOOLBAR_ACTIONS_CLASS = "flex flex-col gap-2.5 sm:grow sm:flex-row";
 
 interface ListPageSkeletonProps {
   /** The toolbar's buttons after the search field, drawn as real (ghosted) buttons. */
@@ -40,9 +50,16 @@ export function ListPageSkeleton({ toolbar, count, actions, trailing }: ListPage
   return (
     <AppSkeletonTheme>
       <div aria-hidden="true">
-        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
-          <Skeleton height={44} borderRadius={16} containerClassName="block flex-1 leading-none" />
-          {toolbar}
+        <div className={LIST_TOOLBAR_CLASS}>
+          <div className={LIST_TOOLBAR_SEARCH_CLASS}>
+            {/* SearchField's heights; on a touch phone its input makes it 44px. */}
+            <Skeleton
+              borderRadius={16}
+              className="h-full"
+              containerClassName="flex leading-none max-lg:h-11 lg:h-9 max-sm:any-pointer-coarse:h-[44px]"
+            />
+          </div>
+          <div className={LIST_TOOLBAR_ACTIONS_CLASS}>{toolbar}</div>
         </div>
 
         <div className="mt-5 rounded-xl border border-dashed border-transparent">

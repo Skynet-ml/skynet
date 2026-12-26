@@ -27,7 +27,14 @@ import { userErrorMessage } from "@/shared/lib/user-error";
 import { DATASET_UPLOAD_ACCEPT, parseDatasetFile } from "@/shared/lib/parse-dataset";
 import { track, TelemetryEvent } from "@/shared/lib/telemetry";
 import { cn } from "@/shared/lib/utils";
+import {
+  LIST_TOOLBAR_ACTIONS_CLASS,
+  LIST_TOOLBAR_BUTTON_CLASS,
+  LIST_TOOLBAR_CLASS,
+  LIST_TOOLBAR_SEARCH_CLASS,
+} from "@/shared/ui/list-page-skeleton";
 import { PANE_INPUT_CLASS } from "@/shared/ui/list-row";
+import { Spinner } from "@/shared/ui/spinner";
 import { ImportFromMenu } from "@/features/connectors";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { useDatasets } from "../hooks/use-datasets";
@@ -300,35 +307,39 @@ export function DatasetsView({
             size="xs"
             onClick={() => fileInputRef.current?.click()}
             disabled={uploading}
+            aria-busy={uploading || undefined}
             data-telemetry="datasets-upload"
           >
-            <UploadSimple aria-hidden />
+            {uploading ? <Spinner /> : <UploadSimple aria-hidden />}
             {msg("datasets.upload")}
           </Button>
         </div>
       ) : datasets.length > 0 ? (
-        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+        <div className={LIST_TOOLBAR_CLASS}>
           <SearchField
             value={search}
             onValueChange={setSearch}
             placeholder={msg("datasets.search.placeholder")}
-            className="flex-1"
+            className={LIST_TOOLBAR_SEARCH_CLASS}
           />
-          <ImportFromMenu
-            onImported={handleImported}
-            data-telemetry="datasets-connector-import"
-            className="!h-[44px] w-full shrink-0 rounded-2xl sm:w-auto"
-          />
-          <Button
-            variant="outline"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={uploading}
-            data-telemetry="datasets-upload"
-            className="!h-[44px] w-full shrink-0 rounded-2xl sm:w-auto"
-          >
-            <UploadSimple className="size-4" />
-            {msg("datasets.upload")}
-          </Button>
+          <div className={LIST_TOOLBAR_ACTIONS_CLASS}>
+            <ImportFromMenu
+              onImported={handleImported}
+              data-telemetry="datasets-connector-import"
+              className={LIST_TOOLBAR_BUTTON_CLASS}
+            />
+            <Button
+              variant="outline"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={uploading}
+              aria-busy={uploading || undefined}
+              data-telemetry="datasets-upload"
+              className={LIST_TOOLBAR_BUTTON_CLASS}
+            >
+              {uploading ? <Spinner /> : <UploadSimple className="size-4" />}
+              {msg("datasets.upload")}
+            </Button>
+          </div>
         </div>
       ) : null}
 

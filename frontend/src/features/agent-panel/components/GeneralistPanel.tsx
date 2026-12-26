@@ -2883,7 +2883,16 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
 
   const chatBody = (
-    <div dir={dir} data-agent-chat className="relative flex min-w-0 flex-1 flex-col">
+    <div
+      dir={dir}
+      data-agent-chat
+      className={cn(
+        "relative flex min-w-0 flex-1 flex-col",
+        // The schedule strip is a grid, so its list button is on the center line of the first schedule.
+        // On a narrower phone the controls of a schedule wrap below its text, so the button stays at the top.
+        "min-[340px]:[&_[data-testid=schedule-strip]]:grid min-[340px]:[&_[data-testid=schedule-strip]]:items-center min-[340px]:[&_[data-testid=schedule-strip]>ul]:contents [&_[data-testid=schedule-strip]]:grid-cols-[minmax(0,1fr)_auto] [&_[data-testid=schedule-strip]]:gap-y-0 [&_[data-testid=schedule-strip]>button]:col-start-2 [&_[data-testid=schedule-strip]>button]:row-start-1 [&_[data-testid=schedule-strip]_li]:col-start-1",
+      )}
+    >
       {/* Floating, the chat's bar takes the header's place. */}
       {chatFloat && (
         <div className="flex h-9 shrink-0 items-center gap-2 px-3 text-[12.5px]">

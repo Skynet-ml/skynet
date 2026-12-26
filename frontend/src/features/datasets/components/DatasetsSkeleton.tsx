@@ -14,15 +14,8 @@ import { msg } from "@/shared/lib/messages";
 /** Remembers how many datasets the library last listed, for the next skeleton. */
 export const DATASETS_LAYOUT_KEY = "datasets-count";
 
-// An owned dataset's actions: tag, edit, share, rename | delete.
-const ACTION_SLOTS: readonly ListRowActionSlot[] = [
-  "icon",
-  "icon",
-  "icon",
-  "icon",
-  "divider",
-  "icon",
-];
+// An owned dataset's actions: share, rename | delete.
+const ACTION_SLOTS: readonly ListRowActionSlot[] = ["icon", "icon", "divider", "icon"];
 
 /**
  * Loading silhouette for the dataset library below the Data hub tabs: the
