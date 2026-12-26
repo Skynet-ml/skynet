@@ -475,7 +475,8 @@ export function AskQuestions({
       {several && (
         <SlidingRow
           activeKey={step}
-          pillClassName="rounded-md bg-ink-fill"
+          // The idle tabs have a fill: the highlight goes over it and under the labels.
+          pillClassName="z-0 rounded-md bg-ink-fill"
           role="tablist"
           aria-label={msg("agent.choices.steps")}
           className="flex gap-1 overflow-x-auto pb-0.5 [scrollbar-width:thin]"
@@ -505,8 +506,8 @@ export function AskQuestions({
                     : cn(BADGE_IDLE, "hover:border-primary-fill/40"),
                 )}
               >
-                {done && <Check aria-hidden className="size-3 shrink-0" />}
-                <span dir="auto" className="min-w-0 truncate">
+                {done && <Check aria-hidden className="relative z-10 size-3 shrink-0" />}
+                <span dir="auto" className="relative z-10 min-w-0 truncate">
                   {label}
                 </span>
               </button>
@@ -559,7 +560,10 @@ export function AskQuestions({
                     if (question.multiSelect) event.currentTarget.focus();
                     pick(option.label);
                   }}
-                  className={cn(CARD, checked ? "on-primary on-ink-fill" : "border-border bg-background")}
+                  className={cn(
+                    CARD,
+                    checked ? "on-primary on-ink-fill" : "border-border bg-background",
+                  )}
                 >
                   {badge(index + 1, checked)}
                   <span className="flex min-w-0 flex-col gap-0.5 wrap-anywhere">
@@ -593,9 +597,7 @@ export function AskQuestions({
               dangerouslySetInnerHTML={{ __html: sanitizePreview(preview) }}
             />
           )}
-          {hintText && (
-            <p className="px-0.5 pt-0.5 text-xs text-muted-foreground/70">{hintText}</p>
-          )}
+          {hintText && <p className="px-0.5 pt-0.5 text-xs text-muted-foreground/70">{hintText}</p>}
           {question.multiSelect && (
             <Button
               type="button"

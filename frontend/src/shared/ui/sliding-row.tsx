@@ -9,7 +9,8 @@ import { HIGHLIGHT_EASE_CLASS } from "@/shared/ui/motion";
 /**
  * A row of tabs or segments of any width, with one highlight that slides to
  * the child marked `data-active="true"`. The highlight lies behind the
- * children, so the active child must have no background of its own.
+ * children, so the active child must have no background of its own. When the
+ * idle children have one, pass `z-0` in `pillClassName` and lift the labels.
  */
 export function SlidingRow({
   activeKey,
