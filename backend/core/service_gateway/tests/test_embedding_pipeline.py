@@ -11,9 +11,12 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.orm import Session
 
 from core.service_gateway.embedding_pipeline import core as pipeline
+from core.storage.models import Base, BillingCustomerModel, JobEmbeddingModel, WalletLedgerModel
 
 
 class _FakeEmbedder:
@@ -545,6 +548,7 @@ def _summary_session() -> MagicMock:
     session.__enter__ = MagicMock(return_value=session)
     session.__exit__ = MagicMock(return_value=False)
     session.query.return_value.filter.return_value.first.return_value = None
+    session.query.return_value.filter.return_value.with_for_update.return_value.first.return_value = None
     return session
 
 
@@ -684,3 +688,111 @@ def test_set_embedding_task_name_updates_row_with_embedding_table() -> None:
     store = _sqlite_store(with_embedding_table=True)
     pipeline.set_embedding_task_name(store, "opt-1", "new")
     assert _embedding_row(store) == (0, "new")
+
+
+class _BilledSummaries:
+    """A job store on SQLite with a funded owner, and a summariser that uses paid tokens."""
+
+    def __init__(self) -> None:
+        """Create the schema, fund ``alice`` and seed one successful job."""
+        self.engine = create_engine("sqlite://")
+        Base.metadata.create_all(self.engine)
+        self.calls = 0
+        with Session(self.engine) as session:
+            session.add(
+                BillingCustomerModel(
+                    username="alice", stripe_customer_id="cus_alice", balance_cents=100_000, grant_remaining=0
+                )
+            )
+            session.commit()
+
+    def get_job(self, optimization_id: str) -> dict[str, Any]:
+        """Return the same successful job for every id."""
+        return _success_job()
+
+    def summarize(self, **kwargs: Any) -> str:
+        """Return a new summary and report its token usage, or the free text without the LLM."""
+        if not kwargs["use_llm"]:
+            return "Free summary"
+        self.calls += 1
+        usage = {"prompt_tokens": 100_000, "completion_tokens": 40_000}
+        kwargs["usage_sink"].append(SimpleNamespace(model="openrouter/test/unpriced", history=[{"usage": usage}]))
+        return f"Paid summary {self.calls}"
+
+    def charges(self) -> list[str]:
+        """Return the description of each wallet debit."""
+        with Session(self.engine) as session:
+            return [row.description for row in session.query(WalletLedgerModel).all() if row.delta_cents < 0]
+
+    def row(self) -> JobEmbeddingModel | None:
+        """Return the job's embedding row."""
+        with Session(self.engine) as session:
+            return session.get(JobEmbeddingModel, "job-1")
+
+
+@pytest.mark.parametrize("reindex", [False, True])
+def test_failed_encode_charges_the_summary_once(reindex: bool) -> None:
+    """Retries after a failed encode reuse the paid summary, for a new and for an indexed job."""
+    store = _BilledSummaries()
+    vector = [0.5] * pipeline.settings.embeddings_dim
+    embedder = _FakeEmbedder(vector=vector)
+    with (
+        patch.object(pipeline.settings, "embeddings_enabled", True),
+        patch.object(pipeline, "get_embedder", return_value=embedder),
+        patch.object(pipeline, "summarize_task", side_effect=store.summarize),
+    ):
+        if reindex:
+            assert pipeline.embed_finished_job("job-1", job_store=store) is True
+        before = store.calls
+        with patch.object(embedder, "encode", return_value=None):
+            for _ in range(3):
+                assert pipeline.embed_finished_job("job-1", job_store=store) is False
+        assert pipeline.embed_finished_job("job-1", job_store=store) is True
+
+    assert store.calls == before + 1
+    assert store.charges() == ["Job summary"] * (before + 1)
+    row = store.row()
+    assert row is not None
+    assert row.summary_text == f"Paid summary {before + 1}"
+    assert list(row.embedding_summary) == pytest.approx(vector)
+
+
+def test_two_processes_charge_one_summary() -> None:
+    """The owner pays once when another process stores a summary while this one is made."""
+    store = _BilledSummaries()
+
+    def _summarize_late(**kwargs: Any) -> str:
+        """Let the other process finish the same job during this LLM call."""
+        with patch.object(pipeline, "summarize_task", side_effect=store.summarize):
+            assert pipeline._embed_finished_job_once("job-1", job_store=store) is True
+        return store.summarize(**kwargs)
+
+    embedder = _FakeEmbedder(vector=[0.5] * pipeline.settings.embeddings_dim)
+    with (
+        patch.object(pipeline.settings, "embeddings_enabled", True),
+        patch.object(pipeline, "get_embedder", return_value=embedder),
+        patch.object(pipeline, "summarize_task", side_effect=_summarize_late),
+    ):
+        assert pipeline.embed_finished_job("job-1", job_store=store) is False
+
+    assert store.charges() == ["Job summary"]
+    row = store.row()
+    assert row is not None
+    assert row.summary_text == "Paid summary 1"
+
+
+def test_summary_that_cannot_be_kept_is_not_charged() -> None:
+    """A failed write leaves nothing for the owner, so nothing is billed."""
+    store = _BilledSummaries()
+    with store.engine.begin() as conn:
+        conn.execute(
+            text("CREATE TRIGGER refuse BEFORE INSERT ON job_embeddings BEGIN SELECT RAISE(ABORT, 'refused'); END")
+        )
+    with (
+        patch.object(pipeline.settings, "embeddings_enabled", True),
+        patch.object(pipeline, "get_embedder", return_value=_FakeEmbedder()),
+        patch.object(pipeline, "summarize_task", side_effect=store.summarize),
+    ):
+        assert pipeline.embed_finished_job("job-1", job_store=store) is False
+    assert store.calls == 1
+    assert store.charges() == []

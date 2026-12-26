@@ -7,7 +7,8 @@ Pipeline:
 2. That task: fetches the job payload, asks an LLM for a 2-3 sentence
    task summary, embeds the summary, and upserts the vector + display
    metadata (task / module / optimizer name, baseline / optimized score,
-   winning model) into ``job_embeddings``.
+   winning model) into ``job_embeddings``. An LLM summary is stored before
+   its owner pays and before the embed call, so a retry reuses it.
 3. ``EmbeddingIndexSweeper`` scans for missing or stale success jobs on a
    bounded, advisory-locked loop so crashed worker threads, provider outages,
    and resumed optimizations heal without requiring a restart.
@@ -227,6 +228,84 @@ def _owner_can_fund_summary(engine: Any, owner: str | None) -> bool:
         return False
 
 
+def _load_embedding_state(job_store: Any, optimization_id: str) -> tuple[str | None, datetime | None]:
+    """Read what an earlier attempt left on the job's embedding row.
+
+    Args:
+        job_store: Job-store exposing the SQLAlchemy ``engine``.
+        optimization_id: Job whose row is read.
+
+    Returns:
+        The paid summary that still waits for its vector (``None`` when there
+        is none), and the row's ``updated_at`` (``None`` when there is no row).
+    """
+    with Session(job_store.engine) as session:
+        row = session.query(JobEmbeddingModel).filter(JobEmbeddingModel.optimization_id == optimization_id).first()
+        if row is None:
+            return None, None
+        return (row.summary_text if row.embedding_summary is None else None), row.updated_at
+
+
+def _upsert_embedding(session: Session, existing: Any, optimization_id: str, fields: dict[str, Any]) -> None:
+    """Write ``fields`` to the job's embedding row and commit.
+
+    Args:
+        session: Open session that loaded ``existing``.
+        existing: The job's current row, or ``None`` to insert one.
+        optimization_id: Job the row belongs to.
+        fields: Column values to write.
+    """
+    indexed_at = datetime.now(UTC)
+    if existing:
+        for k, v in fields.items():
+            setattr(existing, k, v)
+        existing.updated_at = indexed_at
+    else:
+        session.add(
+            JobEmbeddingModel(
+                optimization_id=optimization_id,
+                created_at=indexed_at,
+                updated_at=indexed_at,
+                **fields,
+            )
+        )
+    session.commit()
+
+
+def _keep_paid_summary(
+    job_store: Any, optimization_id: str, fields: dict[str, Any], seen_updated_at: datetime | None
+) -> bool:
+    """Store an LLM summary without a vector, so a retry does not buy it again.
+
+    The empty vector keeps the job in the repair scan.
+
+    Args:
+        job_store: Job-store exposing the SQLAlchemy ``engine``.
+        optimization_id: Job the summary describes.
+        fields: Embedding-row values, including the summary text.
+        seen_updated_at: The row's ``updated_at`` before the summary was made.
+
+    Returns:
+        ``True`` when the summary is stored. ``False`` when the write failed or
+        another process changed the row first; the owner must not pay then.
+    """
+    try:
+        with Session(job_store.engine) as session:
+            existing = (
+                session.query(JobEmbeddingModel)
+                .filter(JobEmbeddingModel.optimization_id == optimization_id)
+                .with_for_update()
+                .first()
+            )
+            if (existing.updated_at if existing else None) != seen_updated_at:
+                return False
+            _upsert_embedding(session, existing, optimization_id, {**fields, "embedding_summary": None})
+    except Exception as exc:
+        logger.warning("embed_finished_job could not keep the summary for %s: %s", optimization_id, exc)
+        return False
+    return True
+
+
 def _embed_finished_job_once(optimization_id: str, *, job_store: Any) -> bool:
     """Compute and upsert the summary embedding for a finished job.
 
@@ -280,9 +359,16 @@ def _embed_finished_job_once(optimization_id: str, *, job_store: Any) -> bool:
     # A run imported from the desktop never charges its owner (SKY-117), so it
     # gets the free heuristic summary instead of the metered LLM one.
     imported = overview.get(IMPORTED_FROM_KEY) == IMPORTED_FROM_DESKTOP
-    use_llm = not imported and _owner_can_fund_summary(engine, owner)
+    try:
+        kept_summary, seen_updated_at = _load_embedding_state(job_store, optimization_id)
+    except Exception as exc:
+        logger.warning("embed_finished_job: could not read the index row for %s: %s", optimization_id, exc)
+        return False
+    use_llm = not kept_summary and not imported and _owner_can_fund_summary(engine, owner)
     summary_lms: list[Any] = []
-    if overview.get(PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE) == OPTIMIZATION_TYPE_BLACKBOX:
+    if kept_summary:
+        summary_text = kept_summary
+    elif overview.get(PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE) == OPTIMIZATION_TYPE_BLACKBOX:
         summary_text = summarize_blackbox_task(
             title=task_title,
             description=task_description,
@@ -302,59 +388,49 @@ def _embed_finished_job_once(optimization_id: str, *, job_store: Any) -> bool:
             use_llm=use_llm,
             usage_sink=summary_lms,
         )
-    if summary_lms:
-        # The summariser always runs on the platform model, never a BYOK key, so it bills as managed.
-        meter_llm_run(engine, owner, summary_lms, description="Job summary", token_source=TOKEN_SOURCE_MANAGED)
-
-    emb_summary = embedder.encode(summary_text, task="retrieval.passage", user=owner) if summary_text else None
-
-    if emb_summary is None:
+    if not summary_text:
         logger.debug("embed_finished_job: no usable summary for %s, skipping", optimization_id)
         return False
 
     winning_model, optimization_type = _extract_metadata(job)
     baseline, optimized = _extract_scores(job)
     display = _extract_display_fields(job)
-    user_id = overview.get(PAYLOAD_OVERVIEW_USERNAME)
-    is_private = bool(overview.get(PAYLOAD_OVERVIEW_IS_PRIVATE, False))
+    fields: dict[str, Any] = {
+        "user_id": owner,
+        "optimization_type": optimization_type,
+        "winning_model": winning_model,
+        "is_private": bool(overview.get(PAYLOAD_OVERVIEW_IS_PRIVATE, False)),
+        "baseline_metric": baseline,
+        "optimized_metric": optimized,
+        # The model's text can hold a NUL or half a character, which PostgreSQL refuses.
+        "summary_text": make_storable(summary_text) or None,
+        "task_name": display["task_name"],
+        "module_name": display["module_name"],
+        "optimizer_name": display["optimizer_name"],
+        # Persist signature_code so identity dedup on the explore
+        # page can collapse repeated submissions of the same task.
+        "signature_code": signature_code,
+    }
+
+    if summary_lms:
+        # Keep the summary before the charge: the encode below can fail for days
+        # (provider outage, spent token cap) and the repair loop retries it every pass.
+        if not _keep_paid_summary(job_store, optimization_id, fields, seen_updated_at):
+            return False
+        # The summariser always runs on the platform model, never a BYOK key, so it bills as managed.
+        meter_llm_run(engine, owner, summary_lms, description="Job summary", token_source=TOKEN_SOURCE_MANAGED)
+
+    emb_summary = embedder.encode(summary_text, task="retrieval.passage", user=owner)
+    if emb_summary is None:
+        logger.debug("embed_finished_job: no embedding for %s, skipping", optimization_id)
+        return False
 
     try:
         with Session(job_store.engine) as session:
             existing = (
                 session.query(JobEmbeddingModel).filter(JobEmbeddingModel.optimization_id == optimization_id).first()
             )
-            fields: dict[str, Any] = {
-                "user_id": user_id,
-                "optimization_type": optimization_type,
-                "winning_model": winning_model,
-                "embedding_summary": emb_summary,
-                "is_private": is_private,
-                "baseline_metric": baseline,
-                "optimized_metric": optimized,
-                # The model's text can hold a NUL or half a character, which PostgreSQL refuses.
-                "summary_text": make_storable(summary_text) or None,
-                "task_name": display["task_name"],
-                "module_name": display["module_name"],
-                "optimizer_name": display["optimizer_name"],
-                # Persist signature_code so identity dedup on the explore
-                # page can collapse repeated submissions of the same task.
-                "signature_code": signature_code,
-            }
-            indexed_at = datetime.now(UTC)
-            if existing:
-                for k, v in fields.items():
-                    setattr(existing, k, v)
-                existing.updated_at = indexed_at
-            else:
-                session.add(
-                    JobEmbeddingModel(
-                        optimization_id=optimization_id,
-                        created_at=indexed_at,
-                        updated_at=indexed_at,
-                        **fields,
-                    )
-                )
-            session.commit()
+            _upsert_embedding(session, existing, optimization_id, {**fields, "embedding_summary": emb_summary})
     except Exception as exc:
         logger.warning("embed_finished_job upsert failed for %s: %s", optimization_id, exc)
         return False
