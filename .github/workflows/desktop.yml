@@ -188,7 +188,10 @@ jobs:
         working-directory: backend
         shell: bash
         run: |
-          # Collection of all files imports Unix-only modules, so pytest gets only the marked files.
+          # pytest imports each file that it collects, and many backend files import Unix-only modules.
+          # So pytest gets only the marked files. It also always loads backend/conftest.py.
+          # A marked test can run only after conftest.py and its imports load on Windows.
+          # Today they do not: they import fcntl and signal.SIGKILL.
           # git grep exits 1 for no match. Any other failure must fail the step.
           found=$(git grep -l 'pytest\.mark\.windows' -- '*.py') || [ $? -eq 1 ]
           if [ -z "$found" ]; then
