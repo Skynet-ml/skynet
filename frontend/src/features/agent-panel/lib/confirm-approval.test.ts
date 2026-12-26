@@ -9,7 +9,7 @@ const stubs: Record<string, string> = {
   "@/shared/lib/api":
     "export const announceWalletChange = () => {};" +
     "export const apiUrl = (path) => path;" +
-    "export const fetchWithAuthRetry = async (url, init) => {" +
+    "export const getApiAuthAccount = () => ''; export const fetchWithAuthRetry = async (url, init) => {" +
     "  globalThis.confirmTestBodies.push(JSON.parse(init.body));" +
     "  globalThis.confirmTestKeepalive = init.keepalive;" +
     "  const step = globalThis.confirmTestSteps?.shift();" +

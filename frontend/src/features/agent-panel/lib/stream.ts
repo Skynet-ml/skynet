@@ -23,7 +23,12 @@ import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { readServerSentEvents } from "@/shared/lib/sse";
 import { CONNECTION_LOST } from "./pending-tool-calls";
 import { dispatchGeneralistEvent, type SubagentPatch } from "./stream-events";
-import { announceWalletChange, apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
+import {
+  announceWalletChange,
+  apiUrl,
+  fetchWithAuthRetry,
+  getApiAuthAccount,
+} from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
 
 // Resolve lazily — a module-load const races the injected window.__APP_ENV__
@@ -344,11 +349,18 @@ async function streamAgentRoute(
 ): Promise<void> {
   let res: Response;
   let error: ErrorBody | undefined;
+  const account = getApiAuthAccount();
   for (let attempt = 0; ; attempt++) {
     if (attempt > 0) {
       handlers.onReconnect?.({ attempt, maxAttempts: MAX_RECONNECTS });
       if (!(await waitUnlessAborted(reconnectDelayMs(attempt), handlers.signal))) {
         handlers.onReconnect?.(null);
+        return;
+      }
+      // Never repeat one user's turn as another user.
+      if (account !== getApiAuthAccount()) {
+        handlers.onReconnect?.(null);
+        handlers.onError(msg("auto.features.agent.panel.lib.stream.literal.1"));
         return;
       }
     }
