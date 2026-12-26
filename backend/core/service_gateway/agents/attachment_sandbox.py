@@ -1941,7 +1941,9 @@ class SandboxCommandRunner(SessionTable):
                 self._billed += hold.take_cents()
             self._refused, self._cut_failures = env, 0
         # The rest of the paid time is left to try again.
-        wait = self._live() + _COVER_RETRY_SECONDS < hold.covered and not hold.transfer_spent()
+        paid = self._live() + _COVER_RETRY_SECONDS < hold.covered and not hold.transfer_spent()
+        # Traffic that nobody pays for must stop now, but once it is off, the paid time is still there for the save.
+        wait = paid and not hold.transfer_unpaid()
         cut = not hold.network_covered or self._cut_network(env, tries=1 if wait else CUT_TRIES)
         if not cut and self._cut_failures < CUT_TRIES and wait:
             return None
@@ -1953,7 +1955,7 @@ class SandboxCommandRunner(SessionTable):
             try:
                 copy.save()
             except SaveError:
-                if wait:
+                if paid:
                     return None
                 kept, lost = False, _unsaved_note(copy)
             except WorkspaceError:
