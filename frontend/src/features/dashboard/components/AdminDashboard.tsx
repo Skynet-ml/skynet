@@ -25,7 +25,7 @@ import {
   type AdminRange,
 } from "../lib/admin-dashboard";
 import { DailyLines, StackedTimeline, type DailySeries } from "./AnalyticsCharts";
-import { KpiCard, LEGEND_HEIGHT } from "./AnalyticsParts";
+import { formatCount, heightWithLegend, KpiCard } from "./AnalyticsParts";
 import { AnalyticsSection } from "./AnalyticsSection";
 import { SortableTable } from "@/shared/ui/sortable-table";
 
@@ -48,10 +48,6 @@ function formatDay(day: string): string {
     day: "numeric",
     timeZone: "UTC",
   });
-}
-
-function formatCount(value: number): string {
-  return new Intl.NumberFormat(getActiveIntlLocale()).format(value);
 }
 
 /** A KPI label with its definition on hover. */
@@ -113,7 +109,7 @@ const KPI_LABELS = [
 
 /** DashboardBody's own cards and panels with bones for the numbers and charts. */
 function DashboardSkeleton({ compact }: { compact: boolean }) {
-  const chart = <ChartSkeleton height={chartHeight(compact) + LEGEND_HEIGHT} />;
+  const chart = <ChartSkeleton height={heightWithLegend(chartHeight(compact))} />;
   return (
     <SkeletonStatus>
       <div className={compact ? "space-y-3" : "space-y-6"}>
@@ -317,7 +313,7 @@ function DashboardBody({ data, compact }: { data: AdminDashboardResponse; compac
                     key: "share",
                     label: msg("dashboard.admin.col.share"),
                     width: 80,
-                    render: (row) => `${shareText(row.share)}%`,
+                    render: (row) => `${shareText(row.exactShare)}%`,
                   },
                 ]}
               />

@@ -9,7 +9,13 @@ import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import type { DashboardAnalyticsJob } from "@/shared/lib/api";
 import { AnalyticsSection } from "./AnalyticsSection";
-import { KPI_GRID_CLASS, KpiCard, kpiLabels, LEGEND_HEIGHT, RangeControl } from "./AnalyticsParts";
+import {
+  heightWithLegend,
+  KPI_GRID_CLASS,
+  KpiCard,
+  kpiLabels,
+  RangeControl,
+} from "./AnalyticsParts";
 import { Leaderboard, OptimizerTable } from "./AnalyticsTables";
 import { ANALYTICS_LAYOUT_KEY, type AnalyticsShape } from "../lib/analytics-shape";
 import type { OptimizerRow } from "../lib/transform-chart-data";
@@ -202,7 +208,7 @@ export function AnalyticsTabSkeleton() {
           <div>
             <AnalyticsSection title={<SectionTitle />} className="border-border/60">
               <Skeleton
-                height={220 + LEGEND_HEIGHT}
+                height={heightWithLegend(220)}
                 borderRadius={10}
                 containerClassName="block leading-none"
               />

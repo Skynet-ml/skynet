@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { formatCentsUsd } from "@/features/billing";
+import { signedAmount } from "@/shared/lib/formatters";
 import { formatMsg, msg } from "@/shared/lib/messages";
 
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -104,14 +105,12 @@ export function WalletCard({ call }: WalletCardProps) {
 
 function AmountDelta({ cents }: { cents: number }) {
   const positive = cents > 0;
-  const text = positive ? `+${fmtUsd(cents)}` : fmtUsd(cents);
   return (
     <span
-      dir="ltr"
       className="shrink-0 font-mono tabular-nums"
       style={{ color: positive ? "var(--success)" : undefined }}
     >
-      {text}
+      {signedAmount(cents, fmtUsd(cents))}
     </span>
   );
 }

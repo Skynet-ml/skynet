@@ -15,10 +15,10 @@ import { ANALYTICS_LAYOUT_KEY, analyticsShape } from "../lib/analytics-shape";
 import { AnalyticsEmpty } from "./AnalyticsEmpty";
 import { AnalyticsFilterChips } from "./AnalyticsFilterChips";
 import {
+  heightWithLegend,
   KPI_GRID_CLASS,
   KpiCard,
   kpiLabels,
-  LEGEND_HEIGHT,
   ModelBars,
   pointsAccent,
   pointsValue,
@@ -38,7 +38,7 @@ const RangeHistogram = dynamic(() => import("./AnalyticsCharts").then((m) => m.R
 });
 const StackedTimeline = dynamic(() => import("./AnalyticsCharts").then((m) => m.StackedTimeline), {
   ssr: false,
-  loading: () => <ChartSkeleton height={220 + LEGEND_HEIGHT} />,
+  loading: () => <ChartSkeleton height={heightWithLegend(220)} />,
 });
 const SharingBreakdown = dynamic(() => import("./UsageCharts"), {
   ssr: false,

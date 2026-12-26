@@ -39,7 +39,7 @@ after(() => dom.window.close());
 const { createRoot } = await import("react-dom/client");
 const { getStatusLabel } = await import("@/shared/constants/job-status");
 const { dayLabel } = await import("@/shared/lib/day-label");
-const { formatRelativeTime, shareText } = await import("@/shared/lib/formatters");
+const { formatRelativeTime, shareText, signedAmount } = await import("@/shared/lib/formatters");
 const { groupJobsByRecency } = await import("@/features/sidebar/lib/group-jobs");
 const { StackedTimeline } = await import("../components/AnalyticsCharts");
 const { transformChartData } = await import("./transform-chart-data");
@@ -85,6 +85,17 @@ void test("a share reads 0 or 100 only when it is", () => {
     [0, 0.04, 0.99, 1, 41.2, 99, 99.7, 100].map((pct) => plain(shareText(pct))),
     ["0", "<1", "<1", "1", "41", "99", ">99", "100"],
   );
+});
+
+void test("a sign stands before the amount, also in right-to-left text", () => {
+  // Intl in Hebrew: a right-to-left mark before a gain, a left-to-right mark before a minus.
+  assert.equal(signedAmount(2000, "\u200f20.00\u00a0\u200f$"), "\u200e+20.00\u00a0\u200f$");
+  assert.equal(
+    signedAmount(-190, "\u200f\u200e-1.90\u00a0\u200f$"),
+    "\u200f\u200e-1.90\u00a0\u200f$",
+  );
+  assert.equal(signedAmount(0, "\u200f0.00\u00a0\u200f$"), "\u200f0.00\u00a0\u200f$");
+  assert.equal(plain(signedAmount(2000, "$20.00")), "+$20.00");
 });
 
 void test("a day reads Today, Yesterday, then its date, across a month and a clock change", () => {

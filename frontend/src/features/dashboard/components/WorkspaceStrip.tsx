@@ -8,7 +8,7 @@ import { formatCentsUsd, LinkAccountPrompt, useBalance } from "@/features/billin
 import { datasetHref } from "@/features/artifacts";
 import { useSettingsActions } from "@/features/settings";
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
-import { formatBytes } from "@/shared/lib/formatters";
+import { formatBytes, signedAmount } from "@/shared/lib/formatters";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -86,14 +86,6 @@ function ItemRow({ href, name, meta }: { href: string; name: string; meta: strin
       <span className="shrink-0 text-muted-foreground tabular-nums">{meta}</span>
     </Link>
   );
-}
-
-/**
- * A gain with its plus sign. The mark stands where Intl puts it before a minus sign, so both signs
- * stay before the number in right-to-left text.
- */
-function signedAmount(cents: number, amount: string): string {
-  return cents > 0 ? `\u200e+${amount.replace(/^\u200f/, "")}` : amount;
 }
 
 function EmptyHint({ text }: { text: string }) {

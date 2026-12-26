@@ -119,6 +119,14 @@ export function shareText(pct: number): string {
 }
 
 /**
+ * A gain with its plus sign. The mark stands where Intl puts it before a minus sign, so both signs
+ * stay before the number in right-to-left text.
+ */
+export function signedAmount(cents: number, amount: string): string {
+  return cents > 0 ? `\u200e+${amount.replace(/^\u200f/, "")}` : amount;
+}
+
+/**
  * Format a 0–100-scale improvement delta with an explicit sign. A 0.3-point
  * gain renders "+0.3%", not "+30%": the value is already in percentage points,
  * so it is never rescaled.

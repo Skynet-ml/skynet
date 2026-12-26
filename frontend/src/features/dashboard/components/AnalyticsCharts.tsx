@@ -18,6 +18,7 @@ import type { DashboardAnalyticsGranularity } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { STATUS_COLORS } from "../constants";
+import { formatCount } from "./AnalyticsParts";
 import type { HistogramBar, TimelinePoint } from "../lib/transform-chart-data";
 
 // In rem, as all other text here, so the labels get smaller with the phone type size.
@@ -134,7 +135,7 @@ export function RangeHistogram({
         const row = payload?.[0]?.payload as HistogramBar | undefined;
         if (!active || !row) return null;
         const rows: TooltipRow[] = [
-          { label: runsLabel, value: String(row.count), color: "var(--primary-fill)" },
+          { label: runsLabel, value: formatCount(row.count), color: "var(--primary-fill)" },
         ];
         return <TooltipCard title={`${row.label} ${unitLabel}`} rows={rows} />;
       }}
@@ -239,8 +240,9 @@ export function StackedTimeline({
   const series = [
     { key: "success", label: successLabel, fill: STATUS_COLORS.success },
     { key: "failed", label: failedLabel, fill: STATUS_COLORS.failed },
-    // Neutral: chart-4 is the exact blue of "success" in the dark theme.
-    { key: "other", label: otherLabel, fill: STATUS_COLORS.cancelled },
+    // A neutral fill: chart-4 is the exact blue of "success" in the dark theme, and the grays are
+    // below 3:1 on the card or too near the blue and the red for color-blind readers.
+    { key: "other", label: otherLabel, fill: "var(--ink-fill)" },
   ] as const;
 
   return (
@@ -286,10 +288,10 @@ export function StackedTimeline({
                         .filter((s) => point[s.key] > 0)
                         .map((s) => ({
                           label: s.label,
-                          value: String(point[s.key]),
+                          value: formatCount(point[s.key]),
                           color: s.fill,
                         })),
-                      { label: totalLabel, value: String(point.total) },
+                      { label: totalLabel, value: formatCount(point.total) },
                     ]}
                   />
                 );
@@ -378,7 +380,7 @@ export function DailyLines({
                     title={point.label}
                     rows={series.map((s) => ({
                       label: s.label,
-                      value: String(point[s.key]),
+                      value: formatCount(Number(point[s.key])),
                       color: s.color,
                     }))}
                   />

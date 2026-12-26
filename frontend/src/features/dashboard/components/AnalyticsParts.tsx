@@ -6,6 +6,7 @@ import { ProgressBar } from "@/shared/ui/progress-bar";
 import { RangePicker } from "@/shared/ui/range-picker";
 import { modelDisplayName, shareText } from "@/shared/lib";
 import { msg } from "@/shared/lib/messages";
+import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { ACCENT_DOT, ACCENT_TEXT, type StatAccent } from "../constants";
 import type { ModelRow, ShareBar } from "../lib/transform-chart-data";
@@ -28,8 +29,18 @@ export function kpiLabels(): readonly string[] {
   ];
 }
 
-/** The legend row above a chart and its gap, in px, for the bones of that chart. */
-export const LEGEND_HEIGHT = 24.5;
+/**
+ * The height of the bones of a chart with a legend row: the plot in px, and one legend line
+ * (0.6875rem type, the card's 20/14 line height) with its 0.5rem gap, which follow the phone type size.
+ */
+export function heightWithLegend(plot: number): string {
+  return `calc(${plot}px + 1.4821rem)`;
+}
+
+/** A count with the digit groups of the active language. */
+export function formatCount(value: number): string {
+  return new Intl.NumberFormat(getActiveIntlLocale()).format(value);
+}
 
 /** The KPI cards' grid. Its parent is the @container: the columns follow the panel, not the window. */
 export const KPI_GRID_CLASS =

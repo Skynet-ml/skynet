@@ -28,7 +28,7 @@ export function SkeletonStatus({
 }
 
 /** The bone of one chart while its code or data loads; a number is px, "100%" fills the parent. */
-export function ChartSkeleton({ height }: { height: number | "100%" }) {
+export function ChartSkeleton({ height }: { height: number | string }) {
   return (
     <div aria-hidden="true" style={{ height }}>
       <Skeleton height="100%" borderRadius={10} containerClassName="block h-full leading-none" />
