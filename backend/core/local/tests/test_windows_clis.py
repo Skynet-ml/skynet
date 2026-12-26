@@ -10,7 +10,10 @@ import runpy
 import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -26,8 +29,9 @@ from core.local import (
     codex_cli,
 )
 from core.local.chat_providers import acp_registry, claude, kept_clis, pi, provider_choices
+from core.local.chat_providers.base import ChatMode, McpEndpoint, SessionConfig, TurnCompleted
 from core.platform_compat import IS_WINDOWS, new_group_kwargs
-from core.service_gateway.agents.command_groups import process_alive
+from core.service_gateway.agents.command_groups import Job, process_alive
 
 _real_windows = pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")
 # What cmd.exe would change, and a Hebrew text.
@@ -77,6 +81,27 @@ if sys.stdin.readline().strip() == "stay":
     print(child.pid, flush=True)
     time.sleep(300)
 """
+# Answers a Claude Code session, and records its command line and what it reads.
+_FAKE_CLAUDE = """
+import json, os, sys
+def tell(**message):
+    print(json.dumps(message), flush=True)
+def record(value):
+    with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as log:
+        log.write(json.dumps(value) + chr(10))
+record(sys.orig_argv)
+for line in sys.stdin:
+    message = json.loads(line)
+    record(message)
+    if message["type"] == "control_request":
+        answer = {"subtype": "success", "request_id": message["request_id"], "response": {}}
+        tell(type="control_response", response=answer)
+    elif message["type"] == "user":
+        tell(type="system", subtype="init", session_id="sess-1")
+        tell(type="result", subtype="success", is_error=False, result="done", session_id="sess-1")
+"""
+# CreateProcess takes no longer command line.
+_WINDOWS_COMMAND_LINE = 32_767
 
 
 @pytest.fixture
@@ -323,6 +348,220 @@ async def test_pi_gets_paths_that_cmd_would_split(
         assert Path(cwd).name == folder.name
     finally:
         await session.close()
+
+
+@pytest.mark.parametrize("resumed", [False, True], ids=["new", "resumed"])
+@pytest.mark.parametrize(
+    "simulated", [True, pytest.param(False, marks=[pytest.mark.windows, _real_windows])], ids=["simulated", "windows"]
+)
+async def test_claude_gets_prompts_longer_than_a_windows_command_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, simulated: bool, resumed: bool
+) -> None:
+    """Instructions and a message of 60,000 Hebrew characters arrive whole through stdin."""
+    if simulated:
+        monkeypatch.setattr(claude_code, "IS_WINDOWS", True)
+        monkeypatch.setattr(claude, "IS_WINDOWS", True)
+    # Python stands in for Node.
+    monkeypatch.setattr(claude_code, "_windows_program", lambda _name: sys.executable)
+    npm = tmp_path / "npm"
+    npm.mkdir()
+    shim = _install(npm, script=_FAKE_CLAUDE)
+    log = tmp_path / "log.jsonl"
+    environment = {
+        **os.environ,
+        **claude_code.windows_env(),
+        "FAKE_LOG": str(log),
+        "CLAUDE_CONFIG_DIR": str(tmp_path / "config"),
+    }
+    monkeypatch.setattr(claude, "find_claude", lambda: str(shim))
+    monkeypatch.setattr(claude, "claude_env", lambda: environment)
+    monkeypatch.setattr(claude, "_MANAGED_SETTINGS_DIR", tmp_path / "managed")
+    if resumed:
+        project = tmp_path / "config" / "projects" / claude.project_folder_name(tmp_path)
+        project.mkdir(parents=True)
+        row = {"type": "user", "uuid": "u1", "sessionId": "sess-1", "message": {"role": "user", "content": "hi"}}
+        (project / "sess-1.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    instructions, prompt = ("שלום עולם " * 6_000, "מה נשמע? " * 6_667)
+    assert min(len(instructions), len(prompt)) >= 60_000
+    config = SessionConfig(
+        model="claude-opus-5-5",
+        cwd=tmp_path,
+        mode=ChatMode.SUPERVISED,
+        mcp=McpEndpoint(name="skynet", url="http://127.0.0.1:9/mcp", token="test"),
+        system_prompt=instructions,
+        resume_id="sess-1" if resumed else None,
+    )
+    session = claude.PROVIDER.create()
+    try:
+        events = [event async for event in session.run_turn(config, prompt)]
+    finally:
+        await session.close()
+    [done] = [event for event in events if isinstance(event, TurnCompleted)]
+    assert (done.stop_reason, done.error) == ("end_turn", None)
+    argv, *messages = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert len(subprocess.list2cmdline(argv)) < _WINDOWS_COMMAND_LINE
+    assert "--append-system-prompt" not in argv
+    assert ("--resume" in argv) is resumed
+    [initialize] = [row["request"] for row in messages if row.get("request", {}).get("subtype") == "initialize"]
+    assert initialize["appendSystemPrompt"] == instructions
+    [user] = [row for row in messages if row["type"] == "user"]
+    assert prompt.strip() in json.dumps(user, ensure_ascii=False)
+
+
+class _KilledCli:
+    """A kept CLI's process that a simulated kill ends."""
+
+    pid = 4242
+    returncode: int | None = None
+
+
+def _kept_entry(monkeypatch: pytest.MonkeyPatch) -> tuple[kept_clis.KeptCli, list[tuple[str, bool]]]:
+    """Keep one CLI on a simulated Windows whose kill records itself.
+
+    Args:
+        monkeypatch: Sets the simulation.
+
+    Returns:
+        The entry, and each step with whether it ran on this thread.
+    """
+    steps: list[tuple[str, bool]] = []
+    here = threading.get_ident()
+
+    def step(name: str) -> None:
+        """Record a step.
+
+        Args:
+            name: The step.
+        """
+        steps.append((name, threading.get_ident() == here))
+
+    monkeypatch.setattr(kept_clis, "IS_WINDOWS", True)
+    monkeypatch.setattr(kept_clis, "kill_tree", lambda _process: step("kill"))
+    entry = kept_clis.KeptCli(
+        provider_id="claude-code",
+        proc=_KilledCli(),  # ty: ignore[invalid-argument-type]
+        loop=asyncio.get_running_loop(),
+        tmpdir=SimpleNamespace(cleanup=lambda: step("folder")),  # ty: ignore[invalid-argument-type]
+    )
+    monkeypatch.setattr(kept_clis, "kept", type(kept_clis.kept)({"sess-1": entry}))
+    monkeypatch.setattr(kept_clis, "spare_stops", {})
+    return entry, steps
+
+
+@pytest.mark.parametrize("stop", [kept_clis.stop_provider, kept_clis.retire_provider])
+async def test_a_stop_of_all_clis_does_not_hold_the_event_loop_on_windows(
+    monkeypatch: pytest.MonkeyPatch, stop: Any
+) -> None:
+    """``taskkill`` runs in a thread, the folder goes after it, and the stop waits for both."""
+    _entry, steps = _kept_entry(monkeypatch)
+    await stop("claude-code")
+    assert steps == [("kill", False), ("folder", False)]
+
+
+async def test_a_quit_kills_the_clis_before_it_returns_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The backend can end right after the quit, so no kill is left to a thread."""
+    _entry, steps = _kept_entry(monkeypatch)
+    kept_clis.quit_all()
+    assert steps == [("kill", True), ("folder", True)]
+
+
+async def test_a_stop_ends_only_the_job_of_its_own_cli(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two recorded CLIs had the same pid, and one that was never recorded has it too."""
+
+    class Ended:
+        """A CLI that ended."""
+
+        pid, returncode = 4242, 1
+
+        async def wait(self) -> int:
+            """Give the exit code.
+
+            Returns:
+                The code.
+            """
+            return self.returncode
+
+    jobs = [Job(101), Job(102)]
+    left = list(jobs)
+    ended: list[Job | None] = []
+    monkeypatch.setattr(kept_clis, "IS_WINDOWS", True)
+    monkeypatch.setattr(kept_clis, "kill_tree", lambda _process: None)
+    monkeypatch.setattr(kept_clis, "remember", lambda _pid: left.pop(0))
+    monkeypatch.setattr(kept_clis, "forget", lambda _pid: None)
+    monkeypatch.setattr(kept_clis, "end_session_processes", lambda _pid, *, leader_reaped, job: ended.append(job))
+    first, second, unrecorded = Ended(), Ended(), Ended()
+    kept_clis.record_cli(first)  # ty: ignore[invalid-argument-type]
+    kept_clis.record_cli(second)  # ty: ignore[invalid-argument-type]
+    for process in (first, unrecorded, second):
+        await kept_clis.stop_cli(process, 1)  # ty: ignore[invalid-argument-type]
+    assert ended == jobs
+
+
+async def test_an_old_spare_does_not_hold_the_event_loop_on_windows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A spare at its time limit is killed in a thread, and its folder goes after the process."""
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", "import time; time.sleep(300)", **new_group_kwargs()
+    )
+    home = tempfile.TemporaryDirectory(dir=tmp_path)
+    threads: list[int] = []
+    folder_at_kill: list[bool] = []
+
+    def kill(_process: Any) -> None:
+        """End the process and record the thread and the folder.
+
+        Args:
+            _process: The spare's process.
+        """
+        threads.append(threading.get_ident())
+        folder_at_kill.append(Path(home.name).exists())
+        process.kill()
+
+    for module in (claude, kept_clis):
+        monkeypatch.setattr(module, "IS_WINDOWS", True)
+        monkeypatch.setattr(module, "kill_tree", kill)
+    spare = claude._Spare(key=(), proc=process, home=home, loop=asyncio.get_running_loop(), born=0.0)
+    monkeypatch.setattr(claude, "_spare", spare)
+    claude._expire_spare(spare)
+    assert claude._spare is None
+    await asyncio.gather(*kept_clis.closing)
+    assert process.returncode is not None
+    assert folder_at_kill == [True]
+    assert threading.get_ident() not in threads
+    assert not os.access(home.name, os.F_OK)
+
+
+def test_a_node_shim_does_not_lead_back_to_itself(windows: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ``node.cmd`` from npm is no Node, so a CLI beside it finds the real one or is refused."""
+    _install(windows)
+    (windows / "node.cmd").write_text(_NPM_SHIM, encoding="utf-8")
+    monkeypatch.setenv("PATH", str(windows))
+    with pytest.raises(OSError, match=r"needs Node\.js"):
+        claude_code.cli_argv(str(windows / "fake.cmd"))
+
+
+def test_pi_runs_no_node_from_a_relative_folder_on_windows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A relative folder of the search path can be a repository."""
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "node.exe").touch(mode=0o755)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(pi, "IS_WINDOWS", True)
+    monkeypatch.setattr(pi, "_NODE_FOLDERS", ())
+    monkeypatch.setattr(pi, "_found_node", {})
+    monkeypatch.setattr(pi, "_node_version", lambda _node: (24, 0, 0))
+    monkeypatch.setattr(pi, "search_path", lambda: "bin")
+    assert pi._pi_node() is None
+    monkeypatch.setattr(pi, "search_path", lambda: str(tmp_path / "bin"))
+    assert pi._pi_node() == str(tmp_path / "bin" / "node.exe")
+
+
+def test_claude_gets_the_git_bash_of_the_user(windows: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Claude Code needs Git Bash on Windows, and the user can have it outside the usual folder."""
+    monkeypatch.setenv("CLAUDE_CODE_GIT_BASH_PATH", r"D:\Git\bin\bash.exe")
+    assert claude_code.claude_env()["CLAUDE_CODE_GIT_BASH_PATH"] == r"D:\Git\bin\bash.exe"
+    monkeypatch.setattr(claude_code, "IS_WINDOWS", False)
+    assert "CLAUDE_CODE_GIT_BASH_PATH" not in claude_code.claude_env()
 
 
 def test_the_chrome_extension_is_found_in_the_windows_profile(

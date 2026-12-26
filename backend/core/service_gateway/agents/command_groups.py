@@ -35,6 +35,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -126,9 +127,16 @@ def _load_kernel32() -> Any:
     return library
 
 
+@dataclass(frozen=True, eq=False)
+class Job:
+    """The job object of one remembered process. It names that process also when another one has its pid."""
+
+    handle: int
+
+
 _kernel32 = _load_kernel32()
 # The open job of each remembered process, by its pid.
-_jobs: dict[int, int] = {}
+_jobs: dict[int, Job] = {}
 _jobs_lock = threading.Lock()
 
 
@@ -150,25 +158,28 @@ def _job_active(job: int) -> int:
 def _drop_empty_jobs() -> None:
     """Close the jobs that have no process left. The caller holds the lock."""
     for pid, job in list(_jobs.items()):
-        if _job_active(job) == 0:
+        if _job_active(job.handle) == 0:
             del _jobs[pid]
-            _kernel32.CloseHandle(job)
+            _kernel32.CloseHandle(job.handle)
 
 
-def _hold_in_job(pid: int) -> None:
+def _hold_in_job(pid: int) -> Job | None:
     """Put a new process into a job of its own.
 
     Args:
         pid: The process.
+
+    Returns:
+        The job, or None when the process has none.
     """
     if _kernel32 is None:
-        return
+        return None
     with _jobs_lock:
         _drop_empty_jobs()
         process = _kernel32.OpenProcess(_PROCESS_TERMINATE_AND_SET_QUOTA, False, pid)
         if not process:
             # It ended already.
-            return
+            return None
         try:
             job = _kernel32.CreateJobObjectW(None, None)
             limits = _JobLimits(flags=_JOB_KILL_ON_CLOSE)
@@ -179,21 +190,24 @@ def _hold_in_job(pid: int) -> None:
             ) and _kernel32.AssignProcessToJobObject(job, process):
                 # A process that has this pid now proves that the one before it ended, so its job can close.
                 if (old := _jobs.pop(pid, None)) is not None:
-                    _kernel32.CloseHandle(old)
-                _jobs[pid] = job
+                    _kernel32.CloseHandle(old.handle)
+                _jobs[pid] = Job(job)
+                return _jobs[pid]
             else:
                 _kernel32.CloseHandle(job)
                 logger.warning("Windows did not put process %s into a job", pid)
+            return None
         finally:
             _kernel32.CloseHandle(process)
 
 
-def _end_job(pid: int, *, leader_reaped: bool) -> None:
+def _end_job(pid: int, *, leader_reaped: bool, job: Job | None) -> None:
     """End a process's job, and the processes that it started before it was in the job.
 
     Args:
         pid: The process.
         leader_reaped: Whether another process can have the pid now.
+        job: The only job to end, or None for the one that the pid has now.
     """
     if not leader_reaped:
         taskkill = ntpath.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "taskkill.exe")
@@ -207,8 +221,9 @@ def _end_job(pid: int, *, leader_reaped: bool) -> None:
                 **new_group_kwargs(),
             )
     with _jobs_lock:
-        if (job := _jobs.get(pid)) is not None:
-            _kernel32.TerminateJobObject(job, 1)
+        held = _jobs.get(pid)
+        if held is not None and job in (None, held):
+            _kernel32.TerminateJobObject(held.handle, 1)
 
 
 def _process_table() -> list[tuple[int, int, float]] | None:
@@ -274,20 +289,21 @@ def session_lives(session_id: int) -> bool:
     if IS_WINDOWS:
         with _jobs_lock:
             job = _jobs.get(session_id)
-            return job is not None and _job_active(job) > 0
+            return job is not None and _job_active(job.handle) > 0
     # The kernel reuses no pid while its session or group has a process, so a new leader means that all ended.
     return not process_alive(session_id) and _members(session_id) != []
 
 
-def end_session(session_id: int, *, leader_reaped: bool) -> None:
+def end_session(session_id: int, *, leader_reaped: bool, job: Job | None = None) -> None:
     """Kill every process of a command's session; :func:`session_lives` then tells whether all are gone.
 
     Args:
         session_id: The session, which is its leader's pid.
         leader_reaped: Whether the leader's exit code was read, so another process can have its pid now.
+        job: What :func:`remember` gave for the command on Windows, so that no other process with the pid ends.
     """
     if IS_WINDOWS:
-        _end_job(session_id, leader_reaped=leader_reaped)
+        _end_job(session_id, leader_reaped=leader_reaped, job=job)
         return
     if leader_reaped and process_alive(session_id):
         return
@@ -404,20 +420,23 @@ def _record_file(session_id: int) -> Path | None:
         return _own_folder[0] / str(session_id)
 
 
-def remember(session_id: int) -> None:
+def remember(session_id: int) -> Job | None:
     """Record a started command, so the next start can end it after a crash.
 
     Args:
         session_id: The command's session.
+
+    Returns:
+        The command's job on Windows; None on another system, or when Windows made none.
     """
-    if IS_WINDOWS:
-        _hold_in_job(session_id)
+    job = _hold_in_job(session_id) if IS_WINDOWS else None
     try:
         path = _record_file(session_id)
         if path is not None:
             path.touch()
     except OSError:
         logger.warning("Could not record a started command", exc_info=True)
+    return job
 
 
 def remember_calls(session_id: int, calls: Iterable[str]) -> None:

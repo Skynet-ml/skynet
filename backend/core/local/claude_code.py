@@ -58,6 +58,8 @@ _WINDOWS_ENV_KEYS = (
     "USERPROFILE",
     "WINDIR",
 )
+# Where the user has Git Bash, which Claude Code needs on Windows.
+_GIT_BASH_KEY = "CLAUDE_CODE_GIT_BASH_PATH"
 _MAX_SHIM_BYTES = 64 * 1024
 # The last line of an npm or pnpm shim: the program itself, or Node with its flags and a script.
 _SHIM_PROGRAM = re.compile(
@@ -123,12 +125,14 @@ def _windows_program(name: str) -> str | None:
         name: The program's name with no suffix.
 
     Returns:
-        The ``.exe``, also the one behind a shim, or a shim that :func:`cli_argv` can start.
+        The ``.exe``, also the one behind a shim, or a shim that :func:`cli_argv` can start. For Node, only an
+        ``.exe``: :func:`cli_argv` looks for it here, so a shim of Node could lead back to itself.
     """
+    suffixes = (".exe",) if name == "node" else (".exe", ".cmd", ".bat")
     for folder in map(Path, filter(None, search_path().split(os.pathsep))):
         if not folder.is_absolute():
             continue
-        for suffix in (".exe", ".cmd", ".bat"):
+        for suffix in suffixes:
             path = folder / f"{name}{suffix}"
             if not path.is_file():
                 continue
@@ -262,9 +266,11 @@ def claude_env() -> dict[str, str]:
     Returns:
         The environment.
     """
+    git_bash = os.environ.get(_GIT_BASH_KEY) if IS_WINDOWS else None
     return {
         **cli_env(),
         **windows_env(),
+        **({_GIT_BASH_KEY: git_bash} if git_bash else {}),
         **cli_settings.user_env("claude-code"),
         **cli_folder_env("CLAUDE_CONFIG_DIR"),
         "PATH": search_path(),

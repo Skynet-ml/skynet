@@ -196,6 +196,102 @@ def test_the_alive_check_sends_no_signal_on_windows(
     assert kernel32.closed == (1 if handle else 0)
 
 
+class _JobKernel32:
+    """Stands in for the Windows library with one job for each remembered process."""
+
+    def __init__(self) -> None:
+        """Start with no job."""
+        self.active: dict[int, int] = {}
+        self.ended: list[int] = []
+
+    def OpenProcess(self, *_args: Any) -> int:  # noqa: N802
+        """Open a process.
+
+        Args:
+            _args: The rights and the process.
+
+        Returns:
+            The handle.
+        """
+        return 1
+
+    def CreateJobObjectW(self, *_args: Any) -> int:  # noqa: N802
+        """Make a job with one process.
+
+        Args:
+            _args: The security and the name.
+
+        Returns:
+            The handle: 101, 102 and so on.
+        """
+        job = 101 + len(self.active)
+        self.active[job] = 1
+        return job
+
+    def SetInformationJobObject(self, *_args: Any) -> int:  # noqa: N802
+        """Set the limits.
+
+        Args:
+            _args: The job and its limits.
+
+        Returns:
+            1, as Windows does.
+        """
+        return 1
+
+    AssignProcessToJobObject = CloseHandle = SetInformationJobObject
+
+    def QueryInformationJobObject(self, job: int, _kind: int, answer: Any, *_args: Any) -> int:  # noqa: N802
+        """Count the processes of a job.
+
+        Args:
+            job: The job.
+            _kind: What to read.
+            answer: Gets the count.
+            _args: The sizes.
+
+        Returns:
+            1, as Windows does.
+        """
+        answer._obj.active = self.active[job]
+        return 1
+
+    def TerminateJobObject(self, job: int, _code: int) -> int:  # noqa: N802
+        """End a job.
+
+        Args:
+            job: The job.
+            _code: The exit code.
+
+        Returns:
+            1, as Windows does.
+        """
+        self.ended.append(job)
+        self.active[job] = 0
+        return 1
+
+
+@pytest.mark.parametrize("first_has_child", [False, True])
+def test_a_stop_does_not_reach_a_new_process_with_the_same_pid(
+    first_has_child: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows gives the pid of an ended CLI to another one; a stop of the first leaves the second alone."""
+    kernel32 = _JobKernel32()
+    monkeypatch.setattr(command_groups, "IS_WINDOWS", True)
+    monkeypatch.setattr(command_groups, "_kernel32", kernel32)
+    monkeypatch.setattr(command_groups, "_jobs", {})
+    monkeypatch.setattr(command_groups, "_record_file", lambda pid: tmp_path / str(pid))
+    first = command_groups.remember(4242)
+    assert first is not None
+    kernel32.active[first.handle] = int(first_has_child)
+    second = command_groups.remember(4242)
+    assert second is not None
+    command_groups.end_session(4242, leader_reaped=True, job=first)
+    assert kernel32.ended == []
+    command_groups.end_session(4242, leader_reaped=True, job=second)
+    assert kernel32.ended == [second.handle]
+
+
 @pytest.mark.windows
 @_real_windows
 @pytest.mark.parametrize("parent_does", ["stay", "end"])

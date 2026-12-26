@@ -1415,9 +1415,10 @@ async def _drop_spare(spare: _Spare) -> None:
         spare: The spare.
     """
     if spare.proc.returncode is None:
-        kill_tree(spare.proc)
         if spare.loop is asyncio.get_running_loop():
-            await spare.proc.wait()
+            await kill_cli(spare.proc)
+        else:
+            await asyncio.to_thread(kill_tree, spare.proc)
     _remove_home(spare.home)
 
 
@@ -1430,6 +1431,13 @@ def _expire_spare(spare: _Spare) -> None:
     global _spare
     if _spare is spare:
         _spare = None
+        if IS_WINDOWS:
+            # ``taskkill`` takes a moment, and Windows removes no folder that a live process works in.
+            task = asyncio.get_running_loop().create_task(_drop_spare(spare))
+            kept_clis.closing.add(task)
+            task.add_done_callback(kept_clis.closing.discard)
+            task.add_done_callback(log_failure)
+            return
         # The loop's child watcher reaps the killed process.
         kill_tree(spare.proc)
         _remove_home(spare.home)
@@ -2328,7 +2336,12 @@ class ClaudeCodeSession:
                     "request": {
                         "subtype": "initialize",
                         # CLI 2.1.353 drops a claim's appendSystemPrompt; only initialize applies it.
-                        **({"appendSystemPrompt": config.system_prompt} if claimed and config.system_prompt else {}),
+                        # On Windows, ``_start`` leaves the prompt out of the arguments.
+                        **(
+                            {"appendSystemPrompt": config.system_prompt}
+                            if (claimed or IS_WINDOWS) and config.system_prompt
+                            else {}
+                        ),
                     },
                 }
             )
@@ -2857,6 +2870,9 @@ class ClaudeCodeSession:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as handle:
             json.dump(mcp_config(config), handle)
+        if IS_WINDOWS:
+            # A Windows command line ends at 32,767 characters, so ``initialize`` sends the prompt over stdin.
+            config = replace(config, system_prompt="")
         self._proc = await asyncio.create_subprocess_exec(
             *cli_argv(binary),
             *claude_argv(binary, config, path, resume_id, resume_at)[1:],

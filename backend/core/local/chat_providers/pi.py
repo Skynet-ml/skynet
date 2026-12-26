@@ -684,7 +684,8 @@ def _pi_node() -> str | None:
     candidates = [
         str(Path(folder) / ("node.exe" if IS_WINDOWS else "node"))
         for folder in search_path().split(os.pathsep)
-        if folder
+        # On Windows, a relative folder can be a repository with a program of the same name.
+        if folder and (not IS_WINDOWS or Path(folder).is_absolute())
     ]
     for pattern in _NODE_FOLDERS:
         home = Path.home()
@@ -1622,8 +1623,9 @@ class PiChatSession:
         """Stop Pi when it starts agent work outside a turn, so no tool runs unseen (T3 ``agent_start``)."""
         if self._proc is not None and self._proc.returncode is None:
             if IS_WINDOWS:
-                # Windows has no signal that asks a process group to stop.
-                kill_tree(self._proc)
+                # Windows has no signal that asks a process group to stop. ``taskkill`` takes a moment, so a thread
+                # waits for it.
+                asyncio.get_running_loop().run_in_executor(None, kill_tree, self._proc)
             else:
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(self._proc.pid, signal.SIGTERM)
