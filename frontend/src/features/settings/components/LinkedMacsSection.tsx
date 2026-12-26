@@ -32,6 +32,8 @@ export function LinkedMacsList({
       <p className="ps-7 text-xs text-muted-foreground">{msg("settings.security.macs.empty")}</p>
     );
   }
+  // A date that wraps goes to the next line as a whole.
+  const wholeDate = (iso: string) => formatDate(iso).replace(/\s/g, "\u00a0");
   return (
     <ul className="flex flex-col gap-2.5 ps-7">
       {links.map((link) => (
@@ -49,11 +51,11 @@ export function LinkedMacsList({
               {link.device_name}
             </p>
             <p className="text-xs text-muted-foreground">
-              {formatMsg("settings.security.macs.linked", { date: formatDate(link.created_at) })}
+              {formatMsg("settings.security.macs.linked", { date: wholeDate(link.created_at) })}
               {" · "}
               {link.last_used_at
                 ? formatMsg("settings.security.macs.last_used", {
-                    date: formatDate(link.last_used_at),
+                    date: wholeDate(link.last_used_at),
                   })
                 : msg("settings.security.macs.never_used")}
             </p>

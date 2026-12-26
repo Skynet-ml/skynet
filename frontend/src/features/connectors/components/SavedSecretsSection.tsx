@@ -22,6 +22,7 @@ import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import { SettingsHeading } from "@/shared/ui/settings-row";
+import { Spinner } from "@/shared/ui/spinner";
 import { cn } from "@/shared/lib/utils";
 
 import { SECRET_NAME, secretNameFromSearch, withoutSecretParam } from "../lib/secret-prefill";
@@ -387,8 +388,10 @@ export function SavedSecretsSection() {
           <Button
             type="submit"
             disabled={busy || !validName || !value || !validHost}
+            aria-busy={busy || undefined}
             className="w-full"
           >
+            {busy && <Spinner />}
             {msg("settings.secrets.save")}
           </Button>
           <Button type="button" variant="ghost" onClick={clearForm} className="w-full">

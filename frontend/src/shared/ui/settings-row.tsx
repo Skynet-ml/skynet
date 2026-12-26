@@ -54,7 +54,9 @@ export function SettingsRow({
         {Icon && <Icon className={`${SETTINGS_ICON_CLASS} mt-0.5`} aria-hidden="true" />}
         <div className="flex flex-col gap-0.5 min-w-0">
           <span className={SETTINGS_TITLE_CLASS}>{label}</span>
-          {description && <span className={SETTINGS_DESCRIPTION_CLASS}>{description}</span>}
+          {description && (
+            <span className={cn(SETTINGS_DESCRIPTION_CLASS, "text-pretty")}>{description}</span>
+          )}
         </div>
       </div>
       <div

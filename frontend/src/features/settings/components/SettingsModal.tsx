@@ -136,6 +136,7 @@ import {
 } from "../lib/tabs";
 import { SETTINGS_SELECT_CLASS, SettingsRow } from "@/shared/ui/settings-row";
 import { Separator } from "@/shared/ui/primitives/separator";
+import { Spinner } from "@/shared/ui/spinner";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { linkedUsername, useLinkedAccount } from "@/shared/hooks/use-linked-account";
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
@@ -1136,7 +1137,7 @@ function ApiTab() {
                   className="size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
                   aria-label={msg("settings.api.generate")}
                 >
-                  <Key className="size-3.5 group-hover/btn:-rotate-45" />
+                  {busy ? <Spinner /> : <Key className="size-3.5 group-hover/btn:-rotate-45" />}
                 </Button>
               </TooltipTrigger>
               <TooltipContent>{msg("settings.api.generate")}</TooltipContent>

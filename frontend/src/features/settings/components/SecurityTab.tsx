@@ -445,8 +445,13 @@ export function SecurityTab() {
                     dir="ltr"
                     className="flex items-center gap-2 rounded-lg bg-muted/40 py-1 ps-3 pe-1"
                   >
-                    <code className="min-w-0 flex-1 break-all font-mono text-xs text-foreground">
-                      {totpSetup.secret}
+                    {/* Groups of four are easy to type by hand. The gaps are margins, so a copy has no spaces. */}
+                    <code className="-me-1.5 min-w-0 flex-1 font-mono text-xs text-foreground">
+                      {totpSetup.secret.match(/.{1,4}/g)?.map((group, index) => (
+                        <span key={index} className="me-1.5 inline-block">
+                          {group}
+                        </span>
+                      ))}
                     </code>
                     <CopyButton
                       text={totpSetup.secret}
