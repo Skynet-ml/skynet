@@ -88,7 +88,7 @@ export function HeroComposer({
               className={cn(
                 "flex h-[44px] max-w-[110px] min-w-0 items-center gap-1.5 rounded-full px-3 text-xs text-foreground sm:h-9 sm:max-w-none [@media(hover:none)_and_(pointer:coarse)]:h-[44px]",
                 "cursor-pointer transition-colors hover:bg-accent/60",
-                "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               )}
             >
               <span className="min-w-0 max-w-20 truncate font-medium sm:max-w-40">{msg("landing.model_auto")}</span>

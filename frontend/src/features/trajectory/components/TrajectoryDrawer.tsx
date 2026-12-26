@@ -1437,7 +1437,7 @@ function CaseRunRow({
       <button
         type="button"
         onClick={() => onOpen(run)}
-        className="group flex min-h-[44px] w-full items-center gap-2.5 px-2.5 text-start transition-colors duration-[var(--duration-fast)] hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40 lg:min-h-9"
+        className="group flex min-h-[44px] w-full items-center gap-2.5 px-2.5 text-start transition-colors duration-[var(--duration-fast)] hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring lg:min-h-9"
       >
         <Terminal className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate text-[11px] font-semibold text-foreground/85">
@@ -1600,7 +1600,7 @@ function BlackboxCasesGrid({
         aria-label={msg("trajectory.blackbox.cases.carousel_aria")}
         tabIndex={0}
         onKeyDown={onKey}
-        className="relative overflow-hidden rounded-lg border border-border/60 bg-background/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-1"
+        className="relative overflow-hidden rounded-lg border border-border/60 bg-background/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
       >
         <AnimatePresence custom={slide} mode="wait" initial={false}>
           <motion.article

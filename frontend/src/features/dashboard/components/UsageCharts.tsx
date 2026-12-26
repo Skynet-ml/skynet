@@ -70,7 +70,7 @@ function LegendRow({
     <button
       type="button"
       onClick={onSelect}
-      className="flex w-full items-center gap-2 rounded-md py-0.5 text-sm transition-opacity hover:opacity-70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+      className="flex w-full items-center gap-2 rounded-md py-0.5 text-sm transition-opacity hover:opacity-70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <span
         className="size-2.5 shrink-0 rounded-full ring-1 ring-black/5"
@@ -185,7 +185,7 @@ function AccessSegments({
               aria-label={accessLabel(a.name)}
               onClick={() => onSelect(a.name)}
               onKeyDown={(e) => onActivate(e, () => onSelect(a.name))}
-              className="h-full min-w-[3px] transition-opacity duration-300 hover:opacity-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              className="h-full min-w-[3px] transition-opacity duration-300 hover:opacity-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               style={{
                 width: `${pct}%`,
                 backgroundColor: ACCESS_COLOR[a.name] ?? "var(--color-chart-5)",

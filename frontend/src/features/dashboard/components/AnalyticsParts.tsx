@@ -188,7 +188,7 @@ export function ShareBars({
             className={cn(
               "space-y-1.5 rounded-md py-1",
               interactive &&
-                "min-h-[44px] cursor-pointer transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 lg:min-h-0",
+                "min-h-[44px] cursor-pointer transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0",
             )}
             onClick={interactive ? () => onSelect(bar.key) : undefined}
             onKeyDown={interactive ? (e) => activateOnKey(e, () => onSelect(bar.key)) : undefined}
@@ -243,7 +243,7 @@ export function ModelBars({
           key={m.name}
           role="button"
           tabIndex={0}
-          className="min-h-[44px] cursor-pointer space-y-1.5 rounded-md py-1 transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 lg:min-h-0"
+          className="min-h-[44px] cursor-pointer space-y-1.5 rounded-md py-1 transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0"
           onClick={() => onSelect(m.name)}
           onKeyDown={(e) => activateOnKey(e, () => onSelect(m.name))}
         >

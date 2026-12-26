@@ -64,7 +64,7 @@ export function OptimizerStep({ page }: { page: number }) {
                 <button
                   type="button"
                   onClick={() => openTo("wizard")}
-                  className="self-start rounded-sm text-sm font-medium text-muted-foreground underline decoration-border underline-offset-2 hover:text-foreground hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+                  className="self-start rounded-sm text-sm font-medium text-muted-foreground underline decoration-border underline-offset-2 hover:text-foreground hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {t("submit.v2.optimizer.plan.settings")}
                 </button>
