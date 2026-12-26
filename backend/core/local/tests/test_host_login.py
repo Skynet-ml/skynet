@@ -12,7 +12,7 @@ from typing import Any, cast
 
 import pytest
 
-from core.local import host_login, provider_usage
+from core.local import cli_accounts, host_login, provider_usage
 from core.local.chat_providers import kept_clis, registry
 from core.local.chat_providers.base import BackgroundEnded, Notice
 from core.platform_compat import IS_WINDOWS
@@ -615,25 +615,33 @@ def test_windows_runs_npx_and_a_plain_program_and_refuses_another_batch_file(tmp
         host_login._real_program(str(shim), "no node here")
 
 
+@pytest.mark.parametrize("folder", [{}, {"CLAUDE_CONFIG_DIR": r"C:\a=b"}])
 async def test_windows_signs_in_an_account_with_no_shell(
-    fake_windows: list[tuple[list[str] | None, dict[str, str]]], monkeypatch: pytest.MonkeyPatch
+    fake_windows: list[tuple[list[str] | None, dict[str, str]]],
+    folder: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The command runs directly, on the account's folder, without another account's token."""
-    line = ["/usr/bin/env", "-u", "CLAUDE_CODE_OAUTH_TOKEN", r"CLAUDE_CONFIG_DIR=C:\a=b"]
+    """The command runs directly, on the account's folder or none, without another account's token or folder."""
+    monkeypatch.setattr(cli_accounts, "IS_WINDOWS", True)
+    monkeypatch.setattr(cli_accounts, "_login_folder", lambda vendor, account: folder)
     monkeypatch.setattr(host_login, "find_cli", lambda name: r"C:\x\claude.exe")
-    monkeypatch.setattr(host_login, "login_line", lambda vendor, account, binary, login: [*line, binary, *login])
     env = {"PATH": "P", "CLAUDE_CODE_OAUTH_TOKEN": "fake", "CLAUDE_CONFIG_DIR": "other"}
     monkeypatch.setattr(host_login, "shell_env", lambda **_: env)
-    await host_login._start_account(host_login._Session("claude-code@a1", method_id="sso"))
+    key = "claude-code@a1"
+    assert await host_login._find_provider(key) is registry.PROVIDERS["claude-code"]
+    await host_login._start_account(host_login._Session(key, method_id="sso"))
     argv = [r"C:\x\claude.exe", "auth", "login", "--sso"]
-    assert fake_windows == [(argv, {"PATH": "P", "CLAUDE_CONFIG_DIR": r"C:\a=b"})]
+    assert fake_windows == [(argv, {"PATH": "P", **folder})]
 
 
-def test_windows_first_account_clears_an_inherited_folder() -> None:
-    """``-u`` removes the folder variable, as ``env`` does on the Mac."""
-    argv = ["/usr/bin/env", "-u", "CLAUDE_CODE_OAUTH_TOKEN", "-u", "CODEX_HOME", r"C:\x\codex.exe", "login"]
-    found = host_login._windows_command(argv, {"CODEX_HOME": "other", "PATH": "P"})
-    assert found == ([r"C:\x\codex.exe", "login"], {"PATH": "P"})
+async def test_windows_refuses_a_removed_account(
+    fake_windows: list[tuple[list[str] | None, dict[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An account that is gone starts nothing, and the user sees why."""
+    monkeypatch.setattr(host_login, "find_cli", lambda name: r"C:\x\claude.exe")
+    with pytest.raises(host_login.LoginError, match="removed"):
+        await host_login._start_account(host_login._Session("claude-code@gone"))
+    assert fake_windows == []
 
 
 async def test_windows_install_of_a_built_in_cli_is_refused(
@@ -689,9 +697,9 @@ async def test_windows_prompts(
         code: The exit code.
     """
     method = host_login._built_in_method(vendor, method_id)
-    argv, env = host_login._windows_command([sys.executable, "-c", _SHOW, "x"], host_login.shell_env(), method)
+    argv = host_login._windows_command([sys.executable, "-c", _SHOW, "x"], "", method)
     session = host_login._Session(vendor)
-    session.start(env, argv=argv)
+    session.start(host_login.shell_env(), argv=argv)
     try:
         for _ in range(600):
             if "): " in session.raw:

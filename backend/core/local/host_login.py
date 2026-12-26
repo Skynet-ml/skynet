@@ -50,7 +50,7 @@ from core.local.chat_providers import kept_clis, provider_choices, registry
 from core.local.chat_providers.acp import AcpError
 from core.local.chat_providers.acp_registry import RegistryError, RegistryProviderFactory
 from core.local.claude_code import find_cli
-from core.local.cli_accounts import FIRST, VENDORS, AccountError, folder_env, login_changed, login_line
+from core.local.cli_accounts import FIRST, VENDORS, AccountError, folder_env, login_changed, login_command, login_line
 from core.local.cli_login_folders import _ANSI, _DEVICE_CODE, _URL, LOGIN_SECONDS
 from core.local.terminal import TerminalSession, find_program, shell_env
 from core.platform_compat import IS_WINDOWS
@@ -126,7 +126,6 @@ _WINDOWS_SCRIPTS = {
 # The line of an npm or pnpm ``.cmd`` file that starts the program: Node flags, then a path from the file's folder.
 _SHIM_TARGET = re.compile(r'((?:\s--?[\w=:.,-]+)*)\s+"(?:%~dp0|%dp0%)\\?([^"%]+)"\s+%\*')
 _SHIM_NODE = re.compile(r'_prog=node"|^\s*"?(?:%~dp0\\?)?node(?:\.exe)?"?\s', re.IGNORECASE | re.MULTILINE)
-_ENV_PAIR = re.compile(r"([A-Z_]+)=(.*)", re.DOTALL)
 # T3's methods of each CLI, its default first. A CLI that is not here has one way, or asks in the terminal.
 _METHODS: dict[str, tuple[_Method, ...]] = {
     "claude-code": (
@@ -332,38 +331,24 @@ def _real_program(binary: str, path: str) -> list[str]:
     return [runtime, *flags.split(), program]
 
 
-def _windows_command(
-    argv: list[str], env: dict[str, str], method: _Method | None = None
-) -> tuple[list[str], dict[str, str]]:
+def _windows_command(argv: list[str], path: str, method: _Method | None = None) -> list[str]:
     """Turn a sign-in command into one that Windows can start with no shell.
 
     Args:
-        argv: The login command, maybe with ``/usr/bin/env`` in front (:func:`login_line`).
-        env: The environment.
+        argv: The login command.
+        path: The ``PATH``, to find Node.
         method: The sign-in method, for its prompt.
 
     Returns:
-        The command and its environment.
+        The command.
 
     Raises:
         LoginError: ``start_failed`` when the command is a batch file that Skynet cannot read.
     """
-    env, rest = dict(env), list(argv)
-    if rest[0] == "/usr/bin/env":
-        del rest[0]
-        while rest:
-            if rest[0] == "-u":
-                env.pop(rest[1], None)
-                del rest[:2]
-            elif pair := _ENV_PAIR.fullmatch(rest[0]):
-                env[pair[1]] = pair[2]
-                del rest[0]
-            else:
-                break
-    command = [*_real_program(rest[0], env.get("PATH", "")), *rest[1:]]
+    command = [*_real_program(argv[0], path), *argv[1:]]
     if method is not None and method.script is not None:
         command = [sys.executable, "-I", "-c", _WINDOWS_SCRIPTS[method.script], *command]
-    return command, env
+    return command
 
 
 async def _run_command(session: _Session, env: dict[str, str], argv: list[str], method: _Method | None = None) -> None:
@@ -379,8 +364,7 @@ async def _run_command(session: _Session, env: dict[str, str], argv: list[str], 
         LoginError: ``start_failed`` when the terminal cannot start.
     """
     if IS_WINDOWS:
-        command, env = _windows_command(argv, env, method)
-        _spawn(session, env, command)
+        _spawn(session, env, _windows_command(argv, env.get("PATH", ""), method))
         return
     _spawn(session, env)
     await _type_command(session, _with_script(method, argv) if method else argv)
@@ -629,7 +613,7 @@ async def _find_provider(provider_id: str) -> Any:
         raise LoginError("unknown_provider")
     if account_id:
         try:
-            login_line(vendor, account_id, "")
+            login_command(vendor, account_id, "", {})
         except AccountError as error:
             raise LoginError(error.reason) from error
     return provider
@@ -688,11 +672,16 @@ async def _start_account(session: _Session) -> None:
         raise LoginError("not_installed")
     # Without a pick the vendor's bare command runs, as an older CLI may not know the method's flag.
     method = _built_in_method(provider_id, session.method_id) if session.method_id else None
+    login = method.args if method else None
+    env = shell_env(provider_id=provider_id)
     try:
-        argv = login_line(provider_id, account_id, binary, method.args if method else None)
+        if IS_WINDOWS:
+            argv, env = login_command(provider_id, account_id, binary, env, login)
+        else:
+            argv = login_line(provider_id, account_id, binary, login)
     except AccountError as error:
         raise LoginError(error.reason) from error
-    await _run_command(session, shell_env(provider_id=provider_id), argv, method)
+    await _run_command(session, env, argv, method)
 
 
 async def _install_agent(session: _Session, provider: RegistryProviderFactory) -> None:
