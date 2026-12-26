@@ -1,6 +1,8 @@
 The files in this folder hold the tokenizers that these repositories publish.
 scripts/pack_open_tokenizers.py changed their form: it joined tokenizers that
-share a vocabulary and compressed them. It did not change their content.
+share a vocabulary and compressed them. It did not change their content. Where
+tokenizer_config.json is listed too, only its control tokens were added.
+From a tekken.json, only the tokens that the model uses for text were kept.
 
 openai/gpt-oss-120b
   https://huggingface.co/openai/gpt-oss-120b/tree/b5c939de8f754692c1647ca79fbf85e8c1e70f8a
@@ -29,7 +31,7 @@ zai-org/GLM-4.7
 
 Qwen/Qwen3.6-35B-A3B
   https://huggingface.co/Qwen/Qwen3.6-35B-A3B/tree/345d467b117d1fd5eda9b879a5988de9ae5f47a7
-  tokenizer.json, Apache-2.0
+  tokenizer.json and tokenizer_config.json, Apache-2.0
   Copyright 2026 Alibaba Cloud
 
 Qwen/Qwen3.8-27B
@@ -117,29 +119,54 @@ moonshotai/Moonlight-16B-A3B-Instruct
   tiktoken.model, MIT
   The repository declares this license and has no license file.
 
+moonshotai/Kimi-K2-Instruct
+  https://huggingface.co/moonshotai/Kimi-K2-Instruct/tree/fd1984e2b7a3350dbf7305fe73a4ede25c14de50
+  tiktoken.model and tokenizer_config.json, Kimi K2 Modified MIT License
+  Copyright (c) 2025 Moonshot AI
+
+moonshotai/Kimi-K2-Thinking
+  https://huggingface.co/moonshotai/Kimi-K2-Thinking/tree/a51ccc050d73dab088bf7b0e2dd9b30ae85a4e55
+  tiktoken.model and tokenizer_config.json, Kimi K2 Modified MIT License
+  Copyright (c) 2025 Moonshot AI
+
+moonshotai/Kimi-K2.7-Code
+  https://huggingface.co/moonshotai/Kimi-K2.7-Code/tree/74797c9c62378b951a1f6fcf5c4631024e9b8bef
+  tiktoken.model and tokenizer_config.json, Kimi K2.7 Code Modified MIT License
+  Copyright (c) 2026 Moonshot AI
+
+moonshotai/Kimi-Linear-48B-A3B-Instruct
+  https://huggingface.co/moonshotai/Kimi-Linear-48B-A3B-Instruct/tree/e1df551a447157d4658b573f9a695d57658590e9
+  tiktoken.model and tokenizer_config.json, MIT
+  The repository declares this license and has no license file.
+
 MiniMaxAI/MiniMax-M1-80k
   https://huggingface.co/MiniMaxAI/MiniMax-M1-80k/tree/8d1494b1a260e22040d5b9b2eb332eb44500b34d
   tokenizer.json, Apache-2.0
   The repository declares this license and has no license file.
 
+MiniMaxAI/MiniMax-M2
+  https://huggingface.co/MiniMaxAI/MiniMax-M2/tree/2a6104622dd83ee7e424e7d218736021a56745bd
+  tokenizer.json, MiniMax M2 Modified MIT License
+  Copyright 2025 MiniMax AI.
+
 mistralai/Mistral-Small-4-119B-2603
   https://huggingface.co/mistralai/Mistral-Small-4-119B-2603/tree/7ecb947bde3885a67436a956c76681660eb32456
-  tokenizer.json, Apache-2.0
+  tekken.json, Apache-2.0
   The repository declares this license and has no license file.
 
 mistralai/Ministral-3-14B-Instruct-2512
   https://huggingface.co/mistralai/Ministral-3-14B-Instruct-2512/tree/d5c22c88d8d86ab6a1eb7a0a804720a111810dee
-  tokenizer.json, Apache-2.0
+  tekken.json, Apache-2.0
   The repository declares this license and has no license file.
 
 mistralai/Mistral-Large-3-675B-Instruct-2512
   https://huggingface.co/mistralai/Mistral-Large-3-675B-Instruct-2512/tree/51330c9da67945183568346369a07be224e5e1b0
-  tokenizer.json, Apache-2.0
+  tekken.json, Apache-2.0
   The repository declares this license and has no license file.
 
 mistralai/Mistral-Small-3.1-24B-Instruct-2503
   https://huggingface.co/mistralai/Mistral-Small-3.1-24B-Instruct-2503/tree/6422280d08bb8453a133c022ef110d6fdef41559
-  tokenizer.json, Apache-2.0
+  tekken.json, Apache-2.0
   The repository declares this license and has no license file.
 
 mistralai/Mistral-Small-3.2-24B-Instruct-2506
@@ -154,7 +181,7 @@ mistralai/Voxtral-Small-24B-2507
 
 mistralai/Mistral-Nemo-Instruct-2407
   https://huggingface.co/mistralai/Mistral-Nemo-Instruct-2407/tree/04d8a90549d23fc6bd7f642064003592df51e9b3
-  tokenizer.json, Apache-2.0
+  tekken.json, Apache-2.0
   The repository declares this license and has no license file.
 
 nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16
@@ -495,3 +522,100 @@ IN NO EVENT SHALL THE PROVIDERS OF THE MODEL MATERIALS BE LIABLE FOR ANY CLAIM,
 DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
 OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE MODEL MATERIALS, THE
 USE THEREOF OR OTHER DEALINGS THEREIN.
+
+==============================================================================
+Kimi K2 Modified MIT License
+==============================================================================
+
+Modified MIT License
+
+Copyright (c) 2025 Moonshot AI
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the “Software”), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Our only modification part is that, if the Software (or any derivative works
+thereof) is used for any of your commercial products or services that have
+more than 100 million monthly active users, or more than 20 million US dollars
+(or equivalent in other currencies) in monthly revenue, you shall prominently
+display "Kimi K2" on the user interface of such product or service.
+
+==============================================================================
+Kimi K2.7 Code Modified MIT License
+==============================================================================
+
+Modified MIT License
+
+Copyright (c) 2026 Moonshot AI
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the “Software”), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Our only modification part is that, if the Software (or any derivative works
+thereof) is used for any of your commercial products or services that have
+more than 100 million monthly active users, or more than 20 million US dollars
+(or equivalent in other currencies) in monthly revenue, you shall prominently
+display "Kimi K2.7 Code" on the user interface of such product or service.
+
+==============================================================================
+MiniMax M2 Modified MIT License
+==============================================================================
+
+MIT License
+
+Copyright 2025 MiniMax AI.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Our only modification is that, if the Software (or any derivative works
+thereof) is used for any of your commercial products or services that have more
+than 100 million monthly active users, or more than 30 million US dollars (or
+equivalent in other currencies) in annual recurring revenue, you shall
+prominently display “MiniMax M2” on the user interface of such product or
+service.

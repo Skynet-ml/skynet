@@ -15,7 +15,8 @@ CODE = (
 ENGLISH = "The agent's plan isn't final: it'll read 12,345 files (about 3.5 GB), then WRITE a short report..."
 
 # The counts of the three texts, from the published files themselves: ``tokenizers`` read each ``tokenizer.json``,
-# and ``tiktoken`` read each ``tiktoken.model`` and ``tekken.json``.
+# and ``tiktoken`` read each ``tiktoken.model`` and ``tekken.json``. The control tokens of ``tokenizer_config.json`` were
+# added first, as the vendors' own code does.
 REFERENCE = {
     "gpt-oss-120b": (26, 40, 28),
     "inkling": (26, 40, 28),
@@ -39,8 +40,13 @@ REFERENCE = {
     "deepseek-v3": (33, 41, 31),
     "step-3.7-flash": (33, 41, 31),
     "intellect-4": (33, 41, 31),
+    "kimi-k3": (38, 40, 28),
     "kimi-k2": (38, 40, 28),
+    "kimi-k2-thinking": (38, 40, 28),
+    "kimi-k2.7-code": (38, 40, 28),
+    "kimi-linear-48b-a3b": (38, 40, 28),
     "minimax-m1": (53, 40, 28),
+    "minimax-m2": (53, 40, 28),
     "mistral-small-2603": (35, 41, 33),
     "ministral-3b-2512": (35, 41, 33),
     "mistral-large-2512": (35, 41, 33),
@@ -84,6 +90,29 @@ def test_counts_equal_the_published_tokenizer(model: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("model", "text", "expected"),
+    [
+        ("minimax-m2.5", "<think>\nplan\n</think> ok", 6),
+        ("minimax-m2.5", "<filepath>src/a.py</filepath>", 7),
+        ("minimax-m2.5", "<image> or <video>", 7),
+        ("kimi-k2", "<|tool_call_begin|>f:0<|tool_call_end|>", 5),
+        ("kimi-k2", "<|reserved_token_163700|>", 1),
+        ("kimi-k2-thinking", "<think>\nplan\n</think> ok", 6),
+        ("kimi-k2.7-code", "<|media_pad|>", 1),
+        ("kimi-linear-48b-a3b", "<|reserved_token_163841|>", 1),
+        ("qwen3.5-0.8b", "<|audio_start|>x<|audio_end|>", 3),
+        # Mistral's own code reads a control tag in message text as ordinary text.
+        ("mistral-small-2603", "[INST] hi [/INST]", 10),
+    ],
+)
+def test_control_tokens_count_as_in_the_published_tokenizer(model: str, text: str, expected: int) -> None:
+    """A model counts its own control tokens, not those of another version with the same vocabulary."""
+    count = open_tokenizer(model)
+    assert count is not None
+    assert count(text) == expected
+
+
+@pytest.mark.parametrize(
     ("model", "same_as"),
     [
         ("openrouter/z-ai/glm-5.3-flash", "glm-5.3-flash"),
@@ -92,7 +121,7 @@ def test_counts_equal_the_published_tokenizer(model: str) -> None:
         ("openrouter/openai/gpt-oss-120b:free", "gpt-oss-120b"),
         ("Qwen/Qwen3-235B-A22B-Instruct-2507", "qwen3-235b-a22b"),
         ("deepseek/deepseek-v4-pro-0813", "deepseek-v4-pro"),
-        ("MiniMaxAI/MiniMax-M3", "minimax-m3"),
+        ("MiniMaxAI/MiniMax-M2.5", "minimax-m2.5"),
     ],
 )
 def test_provider_spellings_find_the_model(model: str, same_as: str) -> None:
@@ -120,6 +149,8 @@ def test_provider_spellings_find_the_model(model: str, same_as: str) -> None:
         # The license of these does not allow a copy here.
         "meta-llama/llama-3.3-70b-instruct",
         "mistralai/mistral-large-4-0",
+        "minimax/minimax-m3",
+        "minimax/minimax-m3.1-flash",
     ],
 )
 def test_a_model_without_a_published_tokenizer_has_no_counter(model: str) -> None:
