@@ -2304,7 +2304,7 @@ def test_a_mac_server_that_needs_a_sign_in_names_the_page_of_the_app(
     )
     tools = _mac_tools()
 
-    assert "of this Mac app" in asyncio.run(tools["notes__authenticate"].func())
+    assert "of this desktop app" in asyncio.run(tools["notes__authenticate"].func())
 
 
 class _FailingBroker:

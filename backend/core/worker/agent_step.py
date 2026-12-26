@@ -149,7 +149,7 @@ def _unpack(data: bytes, folder: Path) -> None:
             if first != name:
                 # Each later version starts from this tree too, so the run ends here and not at every version.
                 raise AgentStoppedError(
-                    f"This Mac's disk cannot hold both {first!r} and {name!r}: it reads the two names as one. "
+                    f"This computer's disk cannot hold both {first!r} and {name!r}: it reads the two names as one. "
                     "Rename one of them in the repository and start a new run."
                 )
         # The ``data`` filter refuses an absolute link, which a stored tree can hold and a box unpacks.

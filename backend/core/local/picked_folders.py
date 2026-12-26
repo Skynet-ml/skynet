@@ -77,7 +77,7 @@ def folder_refusal(path: str) -> str | None:
         The reason for a refusal, or ``None`` when the folder may be offered.
     """
     if not Path(path).is_absolute():
-        return "The path must be absolute, in the Mac app."
+        return "The path must be absolute, in the desktop app."
     try:
         resolved = Path(path).resolve()
     except (OSError, ValueError, RuntimeError):
@@ -171,7 +171,7 @@ def record_picked(path: str | Path, state_dir: str) -> Path:
         ValueError: The state folder is empty, or :func:`folder_refusal` refuses the path.
     """
     if not state_dir:
-        raise ValueError("The path must be absolute, in the Mac app.")
+        raise ValueError("The path must be absolute, in the desktop app.")
     # Check again: a link can change between the approval card and this write.
     if refusal := folder_refusal(str(path)):
         raise ValueError(refusal)

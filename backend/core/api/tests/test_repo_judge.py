@@ -449,7 +449,7 @@ def test_a_candidate_commit_in_the_mac_app_is_fetched_with_the_macs_git(
     with pytest.raises(repo_judge.JudgeError) as refused:
         repo_judge._candidate_patch({"provider": "github", "repository": "acme/app"}, base, "c" * 40, None, None)
     assert refused.value.code == "judge.candidate_refused"
-    assert "This Mac's git used" in refused.value.detail
+    assert "This computer's git used" in refused.value.detail
 
 
 def test_a_mac_judge_refusal_gives_the_sign_in_advice_once(monkeypatch: pytest.MonkeyPatch) -> None:

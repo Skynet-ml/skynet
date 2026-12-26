@@ -1104,7 +1104,7 @@ class EngineLoop:
         with self._stops():
             agent = self._agent
             if agent is None:
-                raise LoopStoppedError("This run has no CLI on this Mac.")
+                raise LoopStoppedError("This run has no CLI on this computer.")
             grant_list_id = self._grant_list_id(())
             command = agent_command(agent, prompt)
             log = self._log()

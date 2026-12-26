@@ -3488,5 +3488,5 @@ def test_a_hosted_worker_refuses_a_run_with_a_cli_before_the_job_starts(
     [event] = _host(payload, owner, engine, tmp_path, generation=1, model=_Model())
 
     assert event["type"] == "error"
-    assert "only in the Mac app" in json.dumps(event)
+    assert "only in the desktop app" in json.dumps(event)
     assert started == []

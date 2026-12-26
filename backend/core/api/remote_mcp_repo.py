@@ -771,7 +771,7 @@ def model_issues(models: dict[str, Any], http_client: Callable[[], httpx.Client]
     if sources - {"managed", "byok"}:
         return ["CLI subscription models are no longer supported. Use token_source 'managed' or 'byok'."], []
     if settings.local_mode and "managed" in sources:
-        return ["The Mac app cannot use managed models. Use token_source 'byok'."], []
+        return ["The desktop app cannot use managed models. Use token_source 'byok'."], []
     if "managed" not in sources:
         return [], ["Skynet cannot check a model on your own key before the run starts."]
     issues: list[str] = []

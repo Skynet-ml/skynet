@@ -75,7 +75,7 @@ APP_REDIRECTS = frozenset({APP_REDIRECT, "skynet-staging://link/callback"})
 
 # SHA-256 hex of the Mac's hardware id (SKY-1302). Older Mac apps send none.
 _DEVICE_HASH_PATTERN = r"^[0-9a-f]{64}$"
-_DEVICE_HASH_DOC = "Hashed hardware id of the Mac; a new link from the same Mac replaces its old one."
+_DEVICE_HASH_DOC = "Hashed hardware id of the computer; a new link from the same computer replaces its old one."
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 IdentityDep = Annotated[DesktopPrincipal, Depends(get_desktop_principal("identity"))]
@@ -85,11 +85,13 @@ SyncDep = Annotated[DesktopPrincipal, Depends(get_desktop_principal("sync"))]
 
 # Consent-page request; sent with the browser session JWT.
 class LinkAuthorizeRequest(BaseModel):
-    redirect_uri: str = Field(max_length=255, description="The Mac app's skynet:// or skynet-staging:// callback.")
+    redirect_uri: str = Field(max_length=255, description="The desktop app's skynet:// or skynet-staging:// callback.")
     code_challenge: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$", description="PKCE S256 challenge.")
     code_challenge_method: Literal["S256"] = Field(description="Only S256 is accepted.")
     scope: str = Field(max_length=255, description="Space-separated desktop scopes.")
-    device_name: str = Field(min_length=1, max_length=128, description="Mac name shown in Linked Macs.")
+    device_name: str = Field(
+        min_length=1, max_length=128, description="Computer name shown in the list of linked computers."
+    )
     device_hash: str | None = Field(default=None, pattern=_DEVICE_HASH_PATTERN, description=_DEVICE_HASH_DOC)
     image: str = Field(default="", description="Profile picture URL of the browser session, if any.")
 
@@ -100,7 +102,7 @@ class LinkAuthorizeResponse(BaseModel):
 
 
 class EmailCodeStartRequest(BaseModel):
-    email: str = Field(max_length=320, description="Account email the Mac app signs in with.")
+    email: str = Field(max_length=320, description="Account email the desktop app signs in with.")
 
 
 class EmailCodeStartResponse(BaseModel):
@@ -117,7 +119,9 @@ class EmailCodeVerifyRequest(BaseModel):
     code_challenge: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$", description="PKCE S256 challenge.")
     code_challenge_method: Literal["S256"] = Field(description="Only S256 is accepted.")
     scope: str = Field(max_length=255, description="Space-separated desktop scopes.")
-    device_name: str = Field(min_length=1, max_length=128, description="Mac name shown in Linked Macs.")
+    device_name: str = Field(
+        min_length=1, max_length=128, description="Computer name shown in the list of linked computers."
+    )
     device_hash: str | None = Field(default=None, pattern=_DEVICE_HASH_PATTERN, description=_DEVICE_HASH_DOC)
 
 
@@ -404,9 +408,9 @@ def _link_created_notice(link: DesktopLinkModel) -> LinkNotice:
     Returns:
         The ``(to, subject, body, html)`` of the notice.
     """
-    linked = f'The Mac "{link.device_name}" is now linked to your Skynet account.'
-    action = "If you did not link this Mac, open Settings > Security on the Skynet website and remove it."
-    subject = "A Mac was linked to your Skynet account"
+    linked = f'The computer "{link.device_name}" is now linked to your Skynet account.'
+    action = "If you did not link this computer, open Settings > Security on the Skynet website and remove it."
+    subject = "A computer was linked to your Skynet account"
     button = ("Open Settings", absolute_url(_SECURITY_SETTINGS_PATH))
     html_body = _notice_html(subject, f"{linked} {action}", "warn", button)
     return LinkNotice(link.username, subject, f"{linked}\n\n{action}", html_body)
@@ -422,11 +426,11 @@ def _link_reuse_notice(link: DesktopLinkModel) -> LinkNotice:
         The ``(to, subject, body, html)`` of the notice.
     """
     removed = (
-        f'Skynet removed the link to the Mac "{link.device_name}". '
-        "An old sign-in token of this Mac was used again. Someone can have a copy of it."
+        f'Skynet removed the link to the computer "{link.device_name}". '
+        "An old sign-in token of this computer was used again. Someone can have a copy of it."
     )
-    action = "To continue, link the Mac again from the Skynet app."
-    subject = "Skynet removed a linked Mac"
+    action = "To continue, link the computer again from the Skynet app."
+    subject = "Skynet removed a linked computer"
     # No button: the Mac links again from the Mac app, not from a web page.
     html_body = _notice_html(subject, f"{removed} {action}", "bad", None)
     return LinkNotice(link.username, subject, f"{removed}\n\n{action}", html_body)
@@ -694,7 +698,7 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
     @router.post(
         "/desktop/link/authorize",
         response_model=LinkAuthorizeResponse,
-        summary="Approve a Mac link and issue a single-use link code",
+        summary="Approve a computer link and issue a single-use link code",
     )
     def authorize_link(
         body: LinkAuthorizeRequest, request: Request, user: AuthenticatedUserDep
@@ -749,7 +753,7 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
     @router.post(
         "/desktop/link/email/start",
         response_model=EmailCodeStartResponse,
-        summary="Email a one-time sign-in code to the Mac app user",
+        summary="Email a one-time sign-in code to the desktop app user",
     )
     def start_email_sign_in(body: EmailCodeStartRequest, request: Request) -> EmailCodeStartResponse:
         """Email a 6-digit code that signs the Mac app in to this address.
@@ -792,7 +796,7 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
     @router.post(
         "/desktop/link/email/verify",
         response_model=LinkAuthorizeResponse,
-        summary="Trade an emailed code for a single-use Mac link code",
+        summary="Trade an emailed code for a single-use computer link code",
     )
     def verify_email_sign_in(body: EmailCodeVerifyRequest, request: Request) -> LinkAuthorizeResponse:
         """Check the emailed code and the second factor, then issue a link code.
@@ -892,7 +896,7 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
                 session.commit()
         return {"ok": True}
 
-    @router.get("/desktop/v1/whoami", response_model=DesktopWhoami, summary="Linked account of this Mac")
+    @router.get("/desktop/v1/whoami", response_model=DesktopWhoami, summary="Linked account of this computer")
     def whoami(principal: IdentityDep) -> DesktopWhoami:
         """Return the account and link behind the desktop token.
 
@@ -931,7 +935,7 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
     @router.get(
         "/desktop/v1/byok-keys",
         response_model=DesktopProviderKeys,
-        summary="Provider keys of the linked account, for the Mac app's key sync",
+        summary="Provider keys of the linked account, for the desktop app's key sync",
     )
     def byok_keys(principal: SyncDep, response: Response) -> DesktopProviderKeys:
         """Return the account's provider keys with their plaintext secrets.
@@ -975,7 +979,7 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
     @router.get(
         "/settings/desktop-links",
         response_model=list[DesktopLinkInfo],
-        summary="List the caller's linked Macs",
+        summary="List the caller's linked computers",
     )
     def list_links(request: Request, user: AuthenticatedUserDep) -> list[DesktopLinkInfo]:
         """List the caller's live links, newest first.
@@ -1008,7 +1012,7 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
     @router.delete(
         "/settings/desktop-links/{link_id}",
         status_code=204,
-        summary="Remove a linked Mac",
+        summary="Remove a linked computer",
     )
     def remove_link(link_id: str, request: Request, user: AuthenticatedUserDep) -> None:
         """Revoke one of the caller's links and all its tokens at once.

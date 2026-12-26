@@ -35,7 +35,7 @@ def clone_folder(state_dir: str, repository: str) -> Path:
         WorkspaceError: When the state folder is empty or the repository name is not ``owner/name``.
     """
     if not state_dir:
-        raise WorkspaceError("The Mac app gave no local state folder.")
+        raise WorkspaceError("The desktop app gave no local state folder.")
     parts = repository.lower().split("/")
     # REPO_NAME accepts "." and "..", which would move the folder out of the clones folder.
     if not REPO_NAME.fullmatch(repository) or any(part in {".", ".."} for part in parts):

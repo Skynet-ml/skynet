@@ -701,7 +701,7 @@ def _mac_agent_wallet(engine: Any, username: str) -> dict[str, Any]:
     """
     not_linked = {
         "linked": False,
-        "message": f"No {APP_NAME} account is linked to this Mac; sign in to see the balance.",
+        "message": f"No {APP_NAME} account is linked to this computer; sign in to see the balance.",
     }
     if hosted_link.link_status(engine, username) is None:
         return not_linked

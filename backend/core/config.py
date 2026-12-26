@@ -486,7 +486,7 @@ class Settings(BaseSettings):
     local_mode: bool = Field(
         default=False,
         validation_alias=AliasChoices("APP_LOCAL_MODE", "SKYNET_LOCAL_MODE"),
-        description="Run as a single-user app on this machine (the Mac app). Never valid on a hosted deployment.",
+        description="Run as a single-user app on this machine (the desktop app). Never valid on a hosted deployment.",
     )
     local_state_dir: str = Field(
         default="",
@@ -507,18 +507,18 @@ class Settings(BaseSettings):
     hosted_target: str = Field(
         default="",
         validation_alias="APP_HOSTED_TARGET",
-        description="Hosted Skynet the Mac app links to: production or staging. Unset reads the build stamp; "
+        description="Hosted Skynet the desktop app links to: production or staging. Unset reads the build stamp; "
         "no stamp means production. Dev builds set staging.",
     )
     hosted_app_url: str = Field(
         default="",
         validation_alias="APP_HOSTED_APP_URL",
-        description="Hosted web app origin for the Mac account link. Unset uses the hosted target default.",
+        description="Hosted web app origin for the desktop app's account link. Unset uses the hosted target default.",
     )
     hosted_api_url: str = Field(
         default="",
         validation_alias="APP_HOSTED_API_URL",
-        description="Hosted API origin for the Mac account link. Unset uses the hosted target default.",
+        description="Hosted API origin for the desktop app's account link. Unset uses the hosted target default.",
     )
     hosted_allow_insecure_url: bool = Field(
         default=False,

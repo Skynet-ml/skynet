@@ -54,7 +54,7 @@ METHODS: tuple[GitMethod, ...] = get_args(GitMethod)
 GITHUB_HTTPS = "https://github.com"
 GITHUB_SSH = "git@github.com"
 NO_ACCESS_ADVICE = (
-    "Run gh auth login, or set up git credentials or an SSH key for github.com on this Mac, then try again."
+    "Run gh auth login, or set up git credentials or an SSH key for github.com on this computer, then try again."
 )
 _LABELS = {"gh": "the GitHub CLI (gh) login", "credential_helper": "the git credential helper", "ssh": "the SSH key"}
 # The Mac app starts the backend with a short PATH, so Homebrew's folders are searched too.
@@ -111,7 +111,7 @@ def _require_gh() -> str:
     """
     gh = _gh_path()
     if gh is None:
-        raise RepoFetchError(f"The GitHub CLI (gh) is not installed on this Mac. {NO_ACCESS_ADVICE}")
+        raise RepoFetchError(f"The GitHub CLI (gh) is not installed on this computer. {NO_ACCESS_ADVICE}")
     return gh
 
 
@@ -363,7 +363,7 @@ def _check_transport(method: GitMethod, remote: str, environment: dict[str, str]
     if found.returncode == 0 and moved:
         # The rewritten URL may hold a password or token, so the message does not show it.
         raise RepoFetchError(
-            "This Mac's git config has a url.insteadOf rule that moves github.com to the other transport, "
+            "This computer's git config has a url.insteadOf rule that moves github.com to the other transport, "
             f"so {_LABELS[method]} cannot read the repository. Remove that rule."
         )
 
@@ -429,7 +429,7 @@ def access_error(error: RepoFetchError, method: GitMethod) -> RepoFetchError:
     """
     if NO_ACCESS_ADVICE in str(error):
         return error
-    return RepoFetchError(f"{error} This Mac's git used {_LABELS[method]}. {NO_ACCESS_ADVICE}")
+    return RepoFetchError(f"{error} This computer's git used {_LABELS[method]}. {NO_ACCESS_ADVICE}")
 
 
 def _lookup(argv: list[str], method: GitMethod, environment: dict[str, str] | None = None) -> str:
@@ -453,7 +453,7 @@ def _lookup(argv: list[str], method: GitMethod, environment: dict[str, str] | No
     except subprocess.TimeoutExpired as error:
         raise access_error(RepoFetchError(f"{command} ran out of time."), method) from error
     except OSError as error:
-        raise RepoFetchError(f"{program} is not installed on this Mac.") from error
+        raise RepoFetchError(f"{program} is not installed on this computer.") from error
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip().splitlines()
         raise access_error(RepoFetchError(f"{command} failed: {detail[-1] if detail else 'no output'}"), method)
@@ -562,7 +562,7 @@ def _git_bytes(arguments: list[str], folder: Path, environment: dict[str, str]) 
     except subprocess.TimeoutExpired as error:
         raise RepoFetchError(f"git {arguments[0]} ran out of time.") from error
     except OSError as error:
-        raise RepoFetchError("git is not installed on this Mac.") from error
+        raise RepoFetchError("git is not installed on this computer.") from error
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).decode("utf-8", errors="replace").strip().splitlines()
         raise RepoFetchError(f"git {arguments[0]} failed: {detail[-1] if detail else 'no output'}")
@@ -608,7 +608,7 @@ def _git_capped(arguments: list[str], folder: Path, environment: dict[str, str],
                 ),
             )
         except OSError as error:
-            raise RepoFetchError("git is not installed on this Mac.") from error
+            raise RepoFetchError("git is not installed on this computer.") from error
         timer = threading.Timer(_LOOKUP_TIMEOUT_SECONDS, lambda: (timed_out.set(), kill_tree(process)))
         timer.start()
         finished = False
@@ -683,7 +683,7 @@ def _copy(method: GitMethod, repository: str, commit: str) -> tuple[Path, dict[s
                 folder.mkdir()
             except OSError as error:
                 raise RepoFetchError(
-                    f"This Mac cannot prepare a local copy of {repository}: {error.strerror}."
+                    f"This computer cannot prepare a local copy of {repository}: {error.strerror}."
                 ) from error
             _git_bytes(["init", "--quiet", "--bare"], folder, environment)
             _git_bytes(["remote", "add", "origin", remote], folder, environment)

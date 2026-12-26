@@ -194,7 +194,7 @@ def cli_problem(provider_id: str, setup: CliSetup | None = None) -> str | None:
     if provider is None and not provider_id.startswith(_ACP_PREFIX):
         return f"Skynet does not know the CLI {provider_id}."
     if provider is not None and not provider.available():
-        return f"{name} is not installed on this Mac."
+        return f"{name} is not installed on this computer."
     if parts := unsupported_parts(provider_id, setup):
         return f"{name} cannot turn off {' and '.join(parts)} for one run. Turn that back on, or choose another CLI."
     if limit := cloud_login_problem(provider_id):
@@ -207,5 +207,5 @@ def cli_problem(provider_id: str, setup: CliSetup | None = None) -> str | None:
     if signed_in is None:
         signed_in = _listed_sign_ins.get(provider_id)
     if signed_in is False:
-        return f"Sign in to {name} on this Mac before a run uses it."
+        return f"Sign in to {name} on this computer before a run uses it."
     return None

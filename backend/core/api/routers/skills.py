@@ -360,7 +360,9 @@ def create_skills_router(*, job_store) -> APIRouter:
         files = await limited_files(request, user.username)
         return await run_in_threadpool(add, user.username, _writer(request, user), files)
 
-    @router.get("/agent/skills/sync", response_model=SkillSyncState, summary="State of the skills for the Mac sync")
+    @router.get(
+        "/agent/skills/sync", response_model=SkillSyncState, summary="State of the skills for the desktop app's sync"
+    )
     def sync_state(user: AuthenticatedUserDep, response: Response) -> SkillSyncState:
         """List what the Mac app needs to compare its skills with the account's.
 

@@ -1626,7 +1626,7 @@ class ModelGateway:
                 self._notify_run(
                     "connector.hosted_link_failed",
                     f"The run could not reach the connector {name} through your Skynet account: the account "
-                    "refused this Mac's link. Check the account link in Settings, then start the run again.",
+                    "refused this computer's link. Check the account link in Settings, then start the run again.",
                     {"connector": name, "reason": "hosted_link.refused"},
                 )
             elif isinstance(error, McpOAuthError) and error.code.startswith("hosted_link.") and name is not None:

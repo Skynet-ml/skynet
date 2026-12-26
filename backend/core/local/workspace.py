@@ -88,7 +88,7 @@ def _git(argv: list[str], environment: dict[str, str], method: git_access.GitMet
     except subprocess.TimeoutExpired as error:
         raise git_access.access_error(RepoFetchError(f"git {argv[0]} ran out of time."), method) from error
     except OSError as error:
-        raise RepoFetchError("git is not installed on this Mac.") from error
+        raise RepoFetchError("git is not installed on this computer.") from error
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip().splitlines()
         message = f"git {argv[0]} failed: {detail[-1] if detail else 'no output'}"
@@ -112,7 +112,7 @@ def _lfs_pull(target: Path, environment: dict[str, str], method: git_access.GitM
         RepoFetchError: When Git LFS is not installed or the pull fails.
     """
     if shutil.which("git-lfs") is None:
-        place = "from https://git-lfs.com" if IS_WINDOWS else "on this Mac (brew install git-lfs)"
+        place = "from https://git-lfs.com" if IS_WINDOWS else "on this computer (brew install git-lfs)"
         raise RepoFetchError(f"The repository uses Git LFS. Install it {place}, then try again.")
     pull = {key: value for key, value in environment.items() if key != "GIT_LFS_SKIP_SMUDGE"}
     # The filter goes into the clone's own config: without it, `lfs pull` skips the checkout, and the
@@ -184,7 +184,7 @@ def ensure_clone(state_dir: str, repository: str, branch: str | None = None) -> 
             raise WorkspaceError(f"{folder} already holds files that are not a clone. Skynet does not change them.")
         method = git_access.method_for(PROVIDER)
         if method is None:
-            raise RepoFetchError("Only the Mac app clones a repository into a local folder.")
+            raise RepoFetchError("Only the desktop app clones a repository into a local folder.")
         remote, environment = git_access.host_remote_and_env(method, repository)
         folder.parent.mkdir(parents=True, exist_ok=True)
         # Clone next to the folder and rename at the end, so a failed clone leaves nothing at the folder.

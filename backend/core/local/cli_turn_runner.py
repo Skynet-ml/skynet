@@ -391,7 +391,7 @@ async def _program(factory: ProviderFactory, provider: ChatProvider) -> list[str
             raise _TurnError(f"Skynet could not install {factory.label}.") from exc
     binary = find_cli(factory.binary)
     if binary is None:
-        raise _TurnError(f"{factory.label} is not installed on this Mac.")
+        raise _TurnError(f"{factory.label} is not installed on this computer.")
     return pi._pi_command(binary) if factory.provider_id == "pi" else [binary]
 
 

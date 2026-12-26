@@ -340,7 +340,7 @@ def mac_git_advice() -> str:
         The advice sentence.
     """
     return (
-        "Run gh auth login, or set up git credentials or an SSH key for github.com on this Mac, then try again."
+        "Run gh auth login, or set up git credentials or an SSH key for github.com on this computer, then try again."
         " Or run a local folder, or run this repository on the web."
     )
 
@@ -361,7 +361,7 @@ def github_token(engine: Any, username: str) -> str:
     """
     if settings.local_mode:
         # The Mac uses its own git, gh or SSH, like Claude Code and Codex, and never a hosted token (SKY-1239).
-        raise RepoFetchError(f"This Mac has no git access to GitHub. {mac_git_advice()}")
+        raise RepoFetchError(f"This computer has no git access to GitHub. {mac_git_advice()}")
     try:
         return current_oauth_token(oauth_app(), ConnectorVault(engine), username)
     except DomainError as error:
@@ -1561,14 +1561,14 @@ def _update_github_submodules(
         if submodule is None:
             raise RepoSubmoduleError(
                 f"The submodule '{entry.get('path', name)}' points at {url}. "
-                "A run that uses this Mac's git fetches submodules only from github.com."
+                "A run that uses this computer's git fetches submodules only from github.com."
             )
         # The Mac's credentials can read every repository the user can; a submodule of
         # another owner could copy a private repository into the run (SKY-1249).
         if owner is None or submodule.split("/")[0].lower() != owner.lower():
             raise RepoSubmoduleError(
                 f"The submodule '{entry.get('path', name)}' points at {url}. "
-                "A run that uses this Mac's git fetches submodules only from the github.com "
+                "A run that uses this computer's git fetches submodules only from the github.com "
                 "owner of the run's repository."
             )
         resolved[entry.get("path", name).strip("/")] = submodule
@@ -1577,7 +1577,7 @@ def _update_github_submodules(
     checked_out = _git(["submodule", "foreach", "--quiet", 'echo "$sm_path"'], root, environment).splitlines()
     for path in checked_out:
         if path.strip("/") not in resolved:
-            raise RepoSubmoduleError(f"The submodule '{path}' has no URL that this Mac's git can check.")
+            raise RepoSubmoduleError(f"The submodule '{path}' has no URL that this computer's git can check.")
         _update_github_submodules(root / path, resolved[path.strip("/")], owner, environment, file_protocol)
 
 

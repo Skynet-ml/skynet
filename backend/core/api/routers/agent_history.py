@@ -187,7 +187,7 @@ class ConversationSummary(BaseModel):
     )
     last_seen_at: datetime | None = Field(default=None, description="When the owner last read the chat.")
     background_running: int = Field(
-        default=0, description="Commands and CLI tasks that still run after their tool call; the Mac app only."
+        default=0, description="Commands and CLI tasks that still run after their tool call; the desktop app only."
     )
     schedule: Literal["active", "needs_user"] | None = Field(
         default=None,
