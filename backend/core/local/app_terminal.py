@@ -29,6 +29,7 @@ from core.local.cli_accounts import chat_env
 from core.local.cli_login_folders import _ANSI
 from core.local.shell_integration import MarkReader, launch, remove_folder
 from core.local.terminal import TerminalSession, default_shell, shell_env
+from core.platform_compat import IS_WINDOWS
 
 Phase = Literal["starting", "idle", "running", "exited"]
 RunOutcome = Literal["typed", "unfinished", "busy", "in_use", "not_ready", "shell_gone"]
@@ -123,7 +124,8 @@ class AppTerminal(TerminalSession):
         """Ask ``ps`` whether a command, not the shell, holds the terminal.
 
         ``tcgetpgrp`` on the pty master returns the shell on macOS even while a command runs,
-        so the terminal's foreground group comes from ``ps``.
+        so the terminal's foreground group comes from ``ps``. Windows has no foreground group: only
+        the prompt marks tell there, so a shell without marks counts as busy.
 
         Returns:
             ``True`` when another process group is in the foreground.
@@ -131,6 +133,8 @@ class AppTerminal(TerminalSession):
         proc = self.proc
         if proc is None or self.status != "running":
             return False
+        if IS_WINDOWS:
+            return self.marks is None
         try:
             out = subprocess.run(
                 ["ps", "-o", "tpgid=", "-p", str(proc.pid)], capture_output=True, text=True, timeout=2, check=False

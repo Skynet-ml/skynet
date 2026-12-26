@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ntpath
 import sys
 import textwrap
 from collections.abc import AsyncIterator, Iterator
@@ -14,6 +15,7 @@ import pytest
 from core.local import host_login, provider_usage
 from core.local.chat_providers import kept_clis, registry
 from core.local.chat_providers.base import BackgroundEnded, Notice
+from core.platform_compat import IS_WINDOWS
 
 _FAKE_LOGIN = textwrap.dedent(
     """
@@ -529,3 +531,191 @@ async def test_an_empty_account_id_is_refused(monkeypatch: pytest.MonkeyPatch, k
             await host_login.start("acp:x@", kind)
     finally:
         host_login._SESSIONS.pop("acp:x@", None)
+
+
+# The lines of real ``.cmd`` files that matter: npm for a script, npm for a native program, and pnpm.
+_NPM_SCRIPT = (
+    'IF EXIST "%dp0%\\node.exe" (\n  SET "_prog=%dp0%\\node.exe"\n) ELSE (\n  SET "_prog=node"\n)\n'
+    'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%" --no-warnings '
+    ' "%dp0%\\node_modules\\x\\bin\\x" %*\n'
+)
+_NPM_PROGRAM = '@ECHO off\nCALL :find_dp0\n"%dp0%\\node_modules\\x\\bin\\x.exe"   %*\n'
+_PNPM_SCRIPT = (
+    '@IF EXIST "%~dp0\\node.exe" (\n  "%~dp0\\node.exe"  "%~dp0\\..\\store\\x.js" %*\n) ELSE (\n'
+    '  node  "%~dp0\\..\\store\\x.js" %*\n)\n'
+)
+_NODE = r"C:\Node\node.exe"
+
+
+@pytest.fixture
+def fake_windows(monkeypatch: pytest.MonkeyPatch) -> list[tuple[list[str] | None, dict[str, str]]]:
+    """Make the sign-in run its Windows branch, and record each start in place of a terminal.
+
+    Args:
+        monkeypatch: The patcher.
+
+    Returns:
+        The command and the environment of each start.
+    """
+    starts: list[tuple[list[str] | None, dict[str, str]]] = []
+
+    def start(
+        session: host_login._Session, env: dict[str, str], cwd: Path | None = None, argv: list[str] | None = None
+    ) -> None:
+        """Record a start, and end the sign-in well.
+
+        Args:
+            session: The sign-in.
+            env: The environment.
+            cwd: The start folder.
+            argv: The command.
+        """
+        starts.append((argv, env))
+        session.status = "done"
+
+    monkeypatch.setattr(host_login, "IS_WINDOWS", True)
+    monkeypatch.setattr(host_login._Session, "start", start)
+    monkeypatch.setattr(
+        host_login, "find_program", lambda name, path: _NODE if (name, path) == ("node.exe", "P") else None
+    )
+    return starts
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (_NPM_SCRIPT, [_NODE, "--no-warnings", r"node_modules\x\bin\x"]),
+        (_NPM_PROGRAM, [r"node_modules\x\bin\x.exe"]),
+        (_PNPM_SCRIPT, [_NODE, r"..\store\x.js"]),
+    ],
+)
+@pytest.mark.usefixtures("fake_windows")
+def test_windows_starts_the_program_of_a_cmd_file(tmp_path: Path, text: str, expected: list[str]) -> None:
+    """A ``.cmd`` file of npm or pnpm gives its real program, so no ``cmd.exe`` reads the arguments."""
+    shim = tmp_path / "x.CMD"
+    shim.write_text(text)
+    *first, target = expected
+    program = ntpath.normpath(ntpath.join(str(tmp_path), target))
+    assert host_login._real_program(str(shim), "P") == [*first, program]
+
+
+@pytest.mark.usefixtures("fake_windows")
+def test_windows_runs_npx_and_a_plain_program_and_refuses_another_batch_file(tmp_path: Path) -> None:
+    """Node's own ``npx.cmd`` has another form, and an unknown batch file never starts."""
+    npx = r"C:\Node\node_modules\npm\bin\npx-cli.js"
+    assert host_login._real_program(r"C:\Node\npx.cmd", "P") == [_NODE, npx]
+    assert host_login._real_program(r"C:\x\claude.exe", "P") == [r"C:\x\claude.exe"]
+    other = tmp_path / "x.cmd"
+    other.write_text("@echo off\nstart calc\n")
+    with pytest.raises(host_login.LoginError, match="start_failed"):
+        host_login._real_program(str(other), "P")
+    shim = tmp_path / "y.cmd"
+    shim.write_text(_NPM_SCRIPT)
+    with pytest.raises(host_login.LoginError, match="start_failed"):
+        host_login._real_program(str(shim), "no node here")
+
+
+async def test_windows_signs_in_an_account_with_no_shell(
+    fake_windows: list[tuple[list[str] | None, dict[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The command runs directly, on the account's folder, without another account's token."""
+    line = ["/usr/bin/env", "-u", "CLAUDE_CODE_OAUTH_TOKEN", r"CLAUDE_CONFIG_DIR=C:\a=b"]
+    monkeypatch.setattr(host_login, "find_cli", lambda name: r"C:\x\claude.exe")
+    monkeypatch.setattr(host_login, "login_line", lambda vendor, account, binary, login: [*line, binary, *login])
+    env = {"PATH": "P", "CLAUDE_CODE_OAUTH_TOKEN": "fake", "CLAUDE_CONFIG_DIR": "other"}
+    monkeypatch.setattr(host_login, "shell_env", lambda **_: env)
+    await host_login._start_account(host_login._Session("claude-code@a1", method_id="sso"))
+    argv = [r"C:\x\claude.exe", "auth", "login", "--sso"]
+    assert fake_windows == [(argv, {"PATH": "P", "CLAUDE_CONFIG_DIR": r"C:\a=b"})]
+
+
+def test_windows_first_account_clears_an_inherited_folder() -> None:
+    """``-u`` removes the folder variable, as ``env`` does on the Mac."""
+    argv = ["/usr/bin/env", "-u", "CLAUDE_CODE_OAUTH_TOKEN", "-u", "CODEX_HOME", r"C:\x\codex.exe", "login"]
+    found = host_login._windows_command(argv, {"CODEX_HOME": "other", "PATH": "P"})
+    assert found == ([r"C:\x\codex.exe", "login"], {"PATH": "P"})
+
+
+async def test_windows_install_of_a_built_in_cli_is_refused(
+    fake_windows: list[tuple[list[str] | None, dict[str, str]]],
+) -> None:
+    """The install commands need a Unix shell, so Windows starts none of them."""
+    session = host_login._Session("muse", "install")
+    with pytest.raises(host_login.LoginError, match="install_failed"):
+        await host_login._install_cli(session, _FakeCli())
+    assert fake_windows == []
+    assert "fakecli" in session.raw
+
+
+# The sign-in command of the prompt tests: it shows its arguments and the length of its input only.
+_SHOW = "import sys; print('args', sys.argv[1:], 'input', 0 if sys.stdin.isatty() else len(sys.stdin.read()))"
+
+
+@pytest.mark.parametrize(
+    "real_system",
+    [
+        pytest.param(
+            "windows", marks=[pytest.mark.windows, pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")]
+        ),
+        pytest.param("unix", marks=pytest.mark.skipif(IS_WINDOWS, reason="needs real Unix")),
+    ],
+)
+@pytest.mark.parametrize(
+    ("vendor", "method_id", "typed", "shown", "code"),
+    [
+        ("codex-cli", "api-key", "fake-key-123", "args ['x'] input 12", 0),
+        ("codex-cli", "api-key", "", "No key.", 1),
+        (
+            "copilot",
+            "enterprise",
+            " https://Acme.GHE.com/x ",
+            "args ['x', '--host', 'https://acme.ghe.com'] input 0",
+            0,
+        ),
+        ("copilot", "enterprise", "ghe.com.evil.test", "Not a ghe.com address.", 1),
+    ],
+)
+async def test_windows_prompts(
+    real_system: str, vendor: str, method_id: str, typed: str, shown: str, code: int
+) -> None:
+    """The Python prompts of Windows give the key by input only, never show it, and check the host.
+
+    Args:
+        real_system: The system of this case.
+        vendor: The provider.
+        method_id: The sign-in method.
+        typed: What the user types.
+        shown: The text that the terminal then shows.
+        code: The exit code.
+    """
+    method = host_login._built_in_method(vendor, method_id)
+    argv, env = host_login._windows_command([sys.executable, "-c", _SHOW, "x"], host_login.shell_env(), method)
+    session = host_login._Session(vendor)
+    session.start(env, argv=argv)
+    try:
+        for _ in range(600):
+            if "): " in session.raw:
+                break
+            await asyncio.sleep(0.05)
+        session.write(f"{typed}\r")
+        for _ in range(600):
+            if session.status != "running":
+                break
+            await asyncio.sleep(0.05)
+        assert shown in session.raw
+        assert session.exit_code == code
+        assert "fake-key" not in session.output
+    finally:
+        await asyncio.to_thread(session.kill)
+
+
+@pytest.mark.windows
+@pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")
+async def test_real_windows_sign_in_runs_the_command_itself(fake_cli: str) -> None:
+    """On real Windows the fake CLI runs in the terminal, gets the answer, and its code ends the sign-in."""
+    await host_login.start(fake_cli)
+    found = await _wait(fake_cli, lambda s: _shown(fake_cli, "Type yes"), 60)
+    assert (found["status"], found["user_code"]) == ("running", "ABCD-EFGH")
+    host_login.write(fake_cli, "yes\r")
+    found = await _wait(fake_cli, lambda s: s["status"] != "running", 30)
+    assert (found["status"], found["exit_code"]) == ("done", 0)

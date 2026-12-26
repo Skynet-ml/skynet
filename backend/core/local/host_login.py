@@ -23,6 +23,9 @@ An install uses the same terminal. A built-in CLI's install is the vendor's own 
 (``provider_choices.INSTALL_COMMANDS``), typed into the shell the same way. A registry agent
 installs through Skynet's registry catalog, and its progress lines go to the same terminal.
 
+On Windows the terminal runs the sign-in command itself, with no shell around it. Skynet cannot install
+a built-in CLI there yet.
+
 Nothing here reads, stores or returns a credential: the CLI keeps its own login.
 """
 
@@ -30,8 +33,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ntpath
+import re
 import shlex
 import shutil
+import sys
 import tempfile
 import time
 from collections import defaultdict
@@ -46,7 +52,8 @@ from core.local.chat_providers.acp_registry import RegistryError, RegistryProvid
 from core.local.claude_code import find_cli
 from core.local.cli_accounts import FIRST, VENDORS, AccountError, folder_env, login_changed, login_line
 from core.local.cli_login_folders import _ANSI, _DEVICE_CODE, _URL, LOGIN_SECONDS
-from core.local.terminal import TerminalSession, shell_env
+from core.local.terminal import TerminalSession, find_program, shell_env
+from core.platform_compat import IS_WINDOWS
 
 # The cleaned text keeps the URL whole for the open-page button; the terminal wraps it.
 _RAW_LIMIT = 64_000
@@ -100,6 +107,26 @@ _ENTERPRISE_SCRIPT = (
     'pattern="^[a-z0-9]([a-z0-9-]*[a-z0-9])?[.]ghe[.]com$"; '
     '[[ $host =~ $pattern ]] || { echo "Not a ghe.com address."; exit 1; }; "$@" --host "https://$host"'
 )
+# The same two prompts for Windows, which has no bash. Python runs them and gets the command in ``sys.argv``.
+_WINDOWS_SCRIPTS = {
+    _KEY_SCRIPT: (
+        "import getpass, subprocess, sys\n"
+        "key = getpass.getpass('OpenAI API key (hidden): ')\n"
+        "if not key: sys.exit('No key.')\n"
+        "sys.exit(subprocess.run(sys.argv[1:], input=key.encode()).returncode)\n"
+    ),
+    _ENTERPRISE_SCRIPT: (
+        "import re, subprocess, sys\n"
+        "host = ''.join(input('GitHub Enterprise Cloud address (company.ghe.com): ').lower().split())\n"
+        "host = host.removeprefix('https://').split('/')[0]\n"
+        "if not re.fullmatch('[a-z0-9]([a-z0-9-]*[a-z0-9])?[.]ghe[.]com', host): sys.exit('Not a ghe.com address.')\n"
+        "sys.exit(subprocess.run([*sys.argv[1:], '--host', 'https://' + host]).returncode)\n"
+    ),
+}
+# The line of an npm or pnpm ``.cmd`` file that starts the program: Node flags, then a path from the file's folder.
+_SHIM_TARGET = re.compile(r'((?:\s--?[\w=:.,-]+)*)\s+"(?:%~dp0|%dp0%)\\?([^"%]+)"\s+%\*')
+_SHIM_NODE = re.compile(r'_prog=node"|^\s*"?(?:%~dp0\\?)?node(?:\.exe)?"?\s', re.IGNORECASE | re.MULTILINE)
+_ENV_PAIR = re.compile(r"([A-Z_]+)=(.*)", re.DOTALL)
 # T3's methods of each CLI, its default first. A CLI that is not here has one way, or asks in the terminal.
 _METHODS: dict[str, tuple[_Method, ...]] = {
     "claude-code": (
@@ -266,18 +293,112 @@ def _built_in_method(vendor: str, method_id: str | None) -> _Method | None:
     return next((method for method in methods if method_id in (None, method.id)), None)
 
 
-def _spawn(session: _Session, env: dict[str, str]) -> None:
+def _real_program(binary: str, path: str) -> list[str]:
+    """Return the program that an npm ``.cmd`` file starts, so no ``cmd.exe`` reads the arguments.
+
+    Args:
+        binary: The CLI's full path on Windows.
+        path: The ``PATH``, to find Node.
+
+    Returns:
+        The program and its first arguments; any other binary as it is.
+
+    Raises:
+        LoginError: ``start_failed`` for a batch file that does not have the form of npm or pnpm, or without Node.
+    """
+    folder, file = ntpath.split(binary)
+    name, extension = ntpath.splitext(file.lower())
+    if extension not in {".cmd", ".bat"}:
+        return [binary]
+    if name in {"npm", "npx"}:
+        # Node's own files for these two have another form.
+        flags, target, node = "", rf"node_modules\npm\bin\{name}-cli.js", True
+    else:
+        try:
+            text = Path(binary).read_text(errors="replace")
+        except OSError as exc:
+            raise LoginError("start_failed") from exc
+        found = _SHIM_TARGET.search(text)
+        if found is None:
+            raise LoginError("start_failed")
+        flags, target = found.groups()
+        node = _SHIM_NODE.search(text) is not None
+    program = ntpath.normpath(ntpath.join(folder, target))
+    if program.lower().endswith(".exe"):
+        return [program]
+    runtime = (find_program("node.exe", folder) or find_program("node.exe", path)) if node else None
+    if runtime is None:
+        raise LoginError("start_failed")
+    return [runtime, *flags.split(), program]
+
+
+def _windows_command(
+    argv: list[str], env: dict[str, str], method: _Method | None = None
+) -> tuple[list[str], dict[str, str]]:
+    """Turn a sign-in command into one that Windows can start with no shell.
+
+    Args:
+        argv: The login command, maybe with ``/usr/bin/env`` in front (:func:`login_line`).
+        env: The environment.
+        method: The sign-in method, for its prompt.
+
+    Returns:
+        The command and its environment.
+
+    Raises:
+        LoginError: ``start_failed`` when the command is a batch file that Skynet cannot read.
+    """
+    env, rest = dict(env), list(argv)
+    if rest[0] == "/usr/bin/env":
+        del rest[0]
+        while rest:
+            if rest[0] == "-u":
+                env.pop(rest[1], None)
+                del rest[:2]
+            elif pair := _ENV_PAIR.fullmatch(rest[0]):
+                env[pair[1]] = pair[2]
+                del rest[0]
+            else:
+                break
+    command = [*_real_program(rest[0], env.get("PATH", "")), *rest[1:]]
+    if method is not None and method.script is not None:
+        command = [sys.executable, "-I", "-c", _WINDOWS_SCRIPTS[method.script], *command]
+    return command, env
+
+
+async def _run_command(session: _Session, env: dict[str, str], argv: list[str], method: _Method | None = None) -> None:
+    """Start the terminal and run the login command in it.
+
+    Args:
+        session: The sign-in.
+        env: The environment.
+        argv: The login command.
+        method: The sign-in method, for its prompt.
+
+    Raises:
+        LoginError: ``start_failed`` when the terminal cannot start.
+    """
+    if IS_WINDOWS:
+        command, env = _windows_command(argv, env, method)
+        _spawn(session, env, command)
+        return
+    _spawn(session, env)
+    await _type_command(session, _with_script(method, argv) if method else argv)
+
+
+def _spawn(session: _Session, env: dict[str, str], argv: list[str] | None = None) -> None:
     """Start the sign-in's login shell.
 
     Args:
         session: The sign-in.
         env: The environment.
+        argv: The program to run in the terminal in place of the shell.
 
     Raises:
         LoginError: ``start_failed`` when the shell cannot start.
     """
     try:
-        session.start(env)
+        session.start(env, argv=argv)
     except OSError as exc:
         raise LoginError("start_failed") from exc
 
@@ -538,8 +659,7 @@ async def _start_acp(session: _Session, provider: RegistryProviderFactory) -> No
                 command = shutil.which(command, path=env.get("PATH")) or command
                 argv = [command, *([] if terminal["command"] else probe.launch_args()), *terminal["args"]]
                 session.method = terminal["name"]
-                _spawn(session, shell_env({**env, **terminal["env"]}, env.get("PATH")))
-                await _type_command(session, argv)
+                await _run_command(session, shell_env({**env, **terminal["env"]}, env.get("PATH")), argv)
                 return
             agent = _agent_method(methods)
             if agent is None:
@@ -572,8 +692,7 @@ async def _start_account(session: _Session) -> None:
         argv = login_line(provider_id, account_id, binary, method.args if method else None)
     except AccountError as error:
         raise LoginError(error.reason) from error
-    _spawn(session, shell_env(provider_id=provider_id))
-    await _type_command(session, _with_script(method, argv) if method else argv)
+    await _run_command(session, shell_env(provider_id=provider_id), argv, method)
 
 
 async def _install_agent(session: _Session, provider: RegistryProviderFactory) -> None:
@@ -602,7 +721,13 @@ async def _install_cli(session: _Session, provider: Any) -> None:
     Args:
         session: The install.
         provider: The chat provider.
+
+    Raises:
+        LoginError: ``install_failed`` on Windows, because the install commands are for a Unix shell.
     """
+    if IS_WINDOWS:
+        session.feed(f"Skynet cannot install {provider.binary} on Windows yet. Install it, then sign in.\r\n".encode())
+        raise LoginError("install_failed")
     _spawn(session, shell_env(provider_id=session.provider_id))
     await _type_line(session, provider_choices.INSTALL_COMMANDS[session.provider_id])
     remaining = LOGIN_SECONDS - (time.monotonic() - session.started)
@@ -651,9 +776,8 @@ async def _run(session: _Session, provider: Any, previous: _Session | None = Non
             if binary is None:
                 raise LoginError("not_installed")
             method = _built_in_method(session.provider_id, session.method_id)
-            _spawn(session, shell_env(provider_id=session.provider_id))
             argv = [binary, *(method.args if method else args)]
-            await _type_command(session, _with_script(method, argv) if method else argv)
+            await _run_command(session, shell_env(provider_id=session.provider_id), argv, method)
             if session.provider_id == "pi":
                 await asyncio.sleep(_PI_PROMPT_SECONDS)
                 session.write("/login\r")

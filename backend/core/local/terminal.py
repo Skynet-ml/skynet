@@ -5,6 +5,9 @@ The user's login shell (``$SHELL -l``, else zsh, bash or sh) starts in the home 
 so an xterm.js view can stream it and draw the whole screen again after a reconnect. Keys
 and size changes go to the shell as they are.
 
+On Windows the shell is PowerShell, else ``cmd.exe``, in a pseudoconsole (ConPTY). The order of the
+shells is the order of T3 Code.
+
 The Add provider sign-in (``host_login``) and the Mac app's Terminal tab
 (``app_terminal``) both use :class:`TerminalSession`.
 """
@@ -14,7 +17,9 @@ from __future__ import annotations
 import asyncio
 import codecs
 import contextlib
+import ntpath
 import os
+import queue
 import select
 import signal
 import struct
@@ -24,12 +29,18 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal, cast
 
 from core.local import cli_settings
 from core.local.claude_code import search_path
 from core.local.cli_probe import cli_env, cli_folder_env
-from core.platform_compat import fcntl, pty, termios
+from core.platform_compat import IS_WINDOWS, fcntl, kill_tree, pty, termios
+
+# pywinpty is a dependency on Windows only.
+try:
+    import winpty  # ty: ignore[import-not-found]
+except ImportError:
+    winpty: Any = None
 
 Status = Literal["running", "done", "failed"]
 
@@ -52,14 +63,74 @@ _TAKE_TERMINAL = (
     "signal.signal(signal.SIGINT,signal.SIG_DFL);signal.signal(signal.SIGQUIT,signal.SIG_DFL);"
     "fcntl.ioctl(0,termios.TIOCSCTTY,0);os.execv(sys.argv[1],sys.argv[1:])"
 )
+# A Windows program does not start, or does not find its folders, without these. None holds a secret.
+_WINDOWS_ENV = (
+    "ALLUSERSPROFILE",
+    "APPDATA",
+    "COMMONPROGRAMFILES",
+    "COMMONPROGRAMFILES(X86)",
+    "COMMONPROGRAMW6432",
+    "COMPUTERNAME",
+    "COMSPEC",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "LOCALAPPDATA",
+    "NUMBER_OF_PROCESSORS",
+    "OS",
+    "PATHEXT",
+    "PROCESSOR_ARCHITECTURE",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMW6432",
+    "PUBLIC",
+    "SYSTEMDRIVE",
+    "SYSTEMROOT",
+    "TEMP",
+    "TMP",
+    "USERDOMAIN",
+    "USERNAME",
+    "USERPROFILE",
+    "WINDIR",
+)
+# Windows reports this exit code for a process that still runs, so pywinpty gives no code for it.
+_STILL_ACTIVE = 259
+
+
+def find_program(name: str, path: str) -> str | None:
+    """Find a Windows program in the folders of a ``PATH``.
+
+    ``shutil.which`` also looks in the current folder on Windows, where a repository can hold a
+    program with the same name.
+
+    Args:
+        name: The file name, such as ``node.exe``.
+        path: The ``PATH``.
+
+    Returns:
+        The full path, or ``None`` when no absolute folder has the program.
+    """
+    folders = (folder.strip('"') for folder in path.split(";"))
+    programs = (ntpath.join(folder, name) for folder in folders if ntpath.isabs(folder))
+    # ``Path.is_file`` raises for a folder that the user cannot read.
+    return next((program for program in programs if os.path.isfile(program)), None)  # noqa: PTH113
 
 
 def default_shell() -> str:
     """Pick the user's shell: ``$SHELL`` when it is there, else zsh, bash or sh.
 
+    On Windows: PowerShell 7 when it is there, else Windows PowerShell, else ``cmd.exe``.
+
     Returns:
         The shell's path.
     """
+    if IS_WINDOWS:
+        system = ntpath.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32")
+        return (
+            find_program("pwsh.exe", search_path())
+            or find_program("powershell.exe", ntpath.join(system, "WindowsPowerShell", "v1.0"))
+            or ntpath.join(system, "cmd.exe")
+        )
     shell = os.environ.get("SHELL", "")
     if shell.startswith("/") and os.access(shell, os.X_OK):
         return shell
@@ -79,7 +150,7 @@ def shell_env(
     Returns:
         The environment, with the terminal type that xterm.js draws.
     """
-    return {
+    env = {
         **cli_env(),
         **(cli_settings.user_env(provider_id) if provider_id else {}),
         # A ``claude`` or ``codex`` that the user types here must use the sign-in that the chats use.
@@ -90,6 +161,134 @@ def shell_env(
         "TERM_PROGRAM": "Skynet",
         **(extra or {}),
     }
+    if not IS_WINDOWS:
+        return env
+    # Windows ignores the case of a name, so ``Path`` and ``PATH`` must not both be there.
+    system = {name: os.environ[name] for name in _WINDOWS_ENV if name in os.environ}
+    return {**system, **{name.upper(): value for name, value in env.items()}}
+
+
+class _Console:
+    """A program in a Windows pseudoconsole, with the parts of ``Popen`` that this module uses.
+
+    It uses pywinpty's ``PTY``. The ``PtyProcess`` of pywinpty sends the output through a local
+    socket, which another program could reach.
+    """
+
+    def __init__(self, argv: list[str], env: dict[str, str], cwd: str, columns: int, rows: int) -> None:
+        """Start the program.
+
+        Args:
+            argv: The program's full path and its arguments.
+            env: The environment.
+            cwd: The start folder.
+            columns: The width in cells.
+            rows: The height in cells.
+
+        Raises:
+            OSError: When the program cannot start.
+        """
+        if winpty is None:
+            raise OSError("pywinpty is not installed")
+        block = "".join(f"{name}={value}\0" for name, value in env.items())
+        try:
+            self._pty: Any = winpty.PTY(columns, rows, backend=winpty.Backend.ConPTY)
+            started = self._pty.spawn(argv[0], cmdline=subprocess.list2cmdline(argv[1:]) or None, cwd=cwd, env=block)
+        except winpty.WinptyError as exc:
+            raise OSError(str(exc)) from exc
+        if not started:
+            raise OSError(f"cannot start {argv[0]}")
+        self.pid: int = self._pty.pid
+        self.returncode: int | None = None
+        # A write waits up to 10 seconds for a program that does not read its input, so a thread does it.
+        self._keys: queue.SimpleQueue[str | None] = queue.SimpleQueue()
+        threading.Thread(target=self._send_keys, args=(self._pty,), daemon=True).start()
+
+    def _send_keys(self, console: Any) -> None:
+        """Send the waiting keys until :meth:`close`.
+
+        Args:
+            console: The pseudoconsole.
+        """
+        while (keys := self._keys.get()) is not None:
+            with contextlib.suppress(winpty.WinptyError, UnicodeError):
+                console.write(keys)
+
+    def write(self, keys: str) -> None:
+        """Queue keys for the program.
+
+        Args:
+            keys: The keys.
+        """
+        self._keys.put(keys)
+
+    def read(self) -> str | None:
+        """Wait for output.
+
+        Returns:
+            The output, or ``None`` after the program ended and all its output was read.
+        """
+        try:
+            while not (text := self._pty.read(blocking=True)):
+                if self._pty.iseof():
+                    return None
+                time.sleep(_STREAM_TICK_SECONDS)
+        except winpty.WinptyError:
+            return None
+        return text
+
+    def resize(self, columns: int, rows: int) -> None:
+        """Change the size.
+
+        Args:
+            columns: The width in cells.
+            rows: The height in cells.
+        """
+        console = self._pty
+        if console is not None:
+            with contextlib.suppress(winpty.WinptyError):
+                console.set_size(columns, rows)
+
+    def poll(self) -> int | None:
+        """Return the exit code, or ``None`` while the program runs.
+
+        Returns:
+            The exit code.
+        """
+        console = self._pty
+        if self.returncode is None and console is not None and not console.isalive():
+            code = console.get_exitstatus()
+            self.returncode = _STILL_ACTIVE if code is None else code
+        return self.returncode
+
+    def wait(self, timeout: float | None = None) -> int:
+        """Wait for the program's end.
+
+        Args:
+            timeout: How long to wait, in seconds; ``None`` waits without a limit.
+
+        Returns:
+            The exit code.
+
+        Raises:
+            subprocess.TimeoutExpired: When the program still runs after the timeout.
+        """
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while (code := self.poll()) is None:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired("console", cast(float, timeout))
+            time.sleep(_STREAM_TICK_SECONDS)
+        return code
+
+    def kill(self) -> None:
+        """End the program itself; :func:`kill_tree` ends its children first."""
+        if self.poll() is None:
+            os.kill(self.pid, signal.SIGTERM)
+
+    def close(self) -> None:
+        """Close the pseudoconsole after the program ended. Windows then ends what is still in it."""
+        self._keys.put(None)
+        self._pty = None
 
 
 class TerminalSession:
@@ -111,7 +310,7 @@ class TerminalSession:
         self.output = ""
         self.dropped = 0
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
-        self.proc: subprocess.Popen[bytes] | None = None
+        self.proc: subprocess.Popen[bytes] | _Console | None = None
         self.master: int | None = None
         self.lock = threading.Lock()
         # Keys the pty did not take yet; the read thread sends them when it can.
@@ -125,11 +324,17 @@ class TerminalSession:
         Args:
             env: The environment, usually from :func:`shell_env`.
             cwd: The start folder; ``None`` is the home folder.
-            argv: The shell's command line; ``None`` is ``[default_shell(), "-l"]``.
+            argv: The shell's command line; ``None`` is ``[default_shell(), "-l"]``, and
+                ``[default_shell()]`` on Windows.
 
         Raises:
             OSError: When the shell cannot start.
         """
+        if IS_WINDOWS:
+            console = _Console(argv or [default_shell()], env, str(cwd or Path.home()), self.columns, self.rows)
+            self.proc = console
+            threading.Thread(target=self._pump_console, args=(console,), daemon=True).start()
+            return
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", self.rows, self.columns, 0, 0))
         try:
@@ -213,7 +418,11 @@ class TerminalSession:
         Args:
             data: The keys, for example ``"ls\\r"`` or an arrow key's escape sequence.
         """
-        if data and self.status == "running" and self.master is not None:
+        if not data or self.status != "running":
+            return
+        if isinstance(self.proc, _Console):
+            self.proc.write(data)
+        elif self.master is not None:
             with self.write_lock:
                 self.pending += data.encode()
                 self._flush()
@@ -241,7 +450,9 @@ class TerminalSession:
             rows: The height in cells.
         """
         self.columns, self.rows = columns, rows
-        if self.master is not None:
+        if isinstance(self.proc, _Console):
+            self.proc.resize(columns, rows)
+        elif self.master is not None:
             with contextlib.suppress(OSError):
                 fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
 
@@ -250,10 +461,15 @@ class TerminalSession:
 
         A shell with job control runs each command in its own process group, so the shell's
         group alone misses it. A job that outlives the hangup (a server that reloads on SIGHUP)
-        is killed after the grace time.
+        is killed after the grace time. Windows has no hangup, so there the process tree ends at once.
         """
         proc = self.proc
         if proc is None or proc.poll() is not None:
+            return
+        if isinstance(proc, _Console):
+            kill_tree(cast(Any, proc))
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(_STOP_GRACE_SECONDS)
             return
         groups = {proc.pid}
         master = self.master
@@ -313,6 +529,26 @@ class TerminalSession:
                 os.close(self.master)
             self.master = None
             self.pending.clear()
+        self._record_exit(code)
+
+    def _pump_console(self, console: _Console) -> None:
+        """Keep the output of a Windows shell until it exits, then record how it ended.
+
+        Args:
+            console: The shell.
+        """
+        while (text := console.read()) is not None:
+            self.feed(text.encode(errors="replace"))
+        code = console.wait()
+        console.close()
+        self._record_exit(code)
+
+    def _record_exit(self, code: int) -> None:
+        """Record how the shell ended, and tell the owner.
+
+        Args:
+            code: The exit code.
+        """
         if self.status == "running":
             self.exit_code = code
             self.status = "done" if code == 0 else "failed"

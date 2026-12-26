@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import ntpath
 import os
+import queue
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from core.config import settings
-from core.local import app_terminal, cli_accounts, terminal
+from core.local import app_terminal, cli_accounts, shell_integration, terminal
+from core.platform_compat import IS_WINDOWS
 
 
 @pytest.fixture
@@ -339,3 +345,380 @@ def test_a_second_close_all_waits_for_the_first(chat: str, monkeypatch: pytest.M
     app_terminal.close_all()
     assert ended.is_set()
     first.join()
+
+
+_POWERSHELL = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+_PWSH = r"C:\Program Files\PowerShell\7\pwsh.exe"
+
+
+class _FakeWinptyError(Exception):
+    """The error class of pywinpty, which is not an ``OSError``."""
+
+
+class _FakePty:
+    """The part of pywinpty's ``PTY`` that the terminal uses, with no real program."""
+
+    pid = 4321
+    can_start = True
+    last: Any = None
+
+    def __init__(self, columns: int, rows: int, backend: int) -> None:
+        """Keep the size.
+
+        Args:
+            columns: The width.
+            rows: The height.
+            backend: The pywinpty backend.
+        """
+        self.size = (columns, rows)
+        self.backend = backend
+        self.written: list[str] = []
+        self.output: queue.Queue[str | None] = queue.Queue()
+        self.code: int | None = None
+        type(self).last = self
+
+    def spawn(self, program: str, cmdline: str | None, cwd: str, env: str) -> bool:
+        """Record the start.
+
+        Args:
+            program: The program's path.
+            cmdline: The arguments.
+            cwd: The start folder.
+            env: The environment block.
+
+        Returns:
+            ``True``.
+
+        Raises:
+            _FakeWinptyError: When the test wants a failed start.
+        """
+        if not self.can_start:
+            raise _FakeWinptyError("not found")
+        self.started = (program, cmdline, cwd, env)
+        return True
+
+    def read(self, blocking: bool) -> str:
+        """Wait for output.
+
+        Args:
+            blocking: Always ``True`` here.
+
+        Returns:
+            The output.
+
+        Raises:
+            _FakeWinptyError: At the end of the output.
+        """
+        assert blocking
+        text = self.output.get(timeout=10)
+        if text is None:
+            raise _FakeWinptyError("Standard out reached EOF")
+        return text
+
+    def write(self, keys: str) -> int:
+        """Record keys.
+
+        Args:
+            keys: The keys.
+
+        Returns:
+            Their number.
+        """
+        self.written.append(keys)
+        return len(keys)
+
+    def set_size(self, columns: int, rows: int) -> None:
+        """Record a new size.
+
+        Args:
+            columns: The width.
+            rows: The height.
+        """
+        self.size = (columns, rows)
+
+    def iseof(self) -> bool:
+        """Return whether the output ended.
+
+        Returns:
+            ``False``; the end is an error in :meth:`read`.
+        """
+        return False
+
+    def isalive(self) -> bool:
+        """Return whether the program runs.
+
+        Returns:
+            ``True`` until :meth:`end`.
+        """
+        return self.code is None
+
+    def get_exitstatus(self) -> int | None:
+        """Return the exit code.
+
+        Returns:
+            The code, or ``None`` while the program runs.
+        """
+        return self.code
+
+    def end(self, code: int) -> None:
+        """End the program.
+
+        Args:
+            code: The exit code.
+        """
+        self.code = code
+        self.output.put(None)
+
+
+@pytest.fixture
+def fake_windows(monkeypatch: pytest.MonkeyPatch) -> set[str]:
+    """Make the terminal modules run their Windows branch with a fake pywinpty.
+
+    Args:
+        monkeypatch: The patcher.
+
+    Returns:
+        The programs that exist; a test adds to it.
+    """
+    programs: set[str] = set()
+    for module in (terminal, shell_integration, app_terminal):
+        monkeypatch.setattr(module, "IS_WINDOWS", True)
+    monkeypatch.setattr(terminal, "search_path", lambda: rf".;C:\Tools;{ntpath.dirname(_PWSH)}")
+    monkeypatch.setattr(terminal.os.path, "isfile", lambda path: str(path) in programs)
+    monkeypatch.setenv("SYSTEMROOT", r"C:\Windows")
+    monkeypatch.setattr(_FakePty, "can_start", True)
+    fake = SimpleNamespace(PTY=_FakePty, WinptyError=_FakeWinptyError, Backend=SimpleNamespace(ConPTY=0))
+    monkeypatch.setattr(terminal, "winpty", fake)
+    return programs
+
+
+def _until(check: Callable[[], bool], seconds: float = 10.0) -> None:
+    """Wait until a check holds.
+
+    Args:
+        check: The check.
+        seconds: How long to wait.
+    """
+    deadline = time.monotonic() + seconds
+    while not check():
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+
+
+def test_windows_shell_order(fake_windows: set[str]) -> None:
+    """PowerShell 7 comes first, then Windows PowerShell by its full path, then ``cmd.exe``."""
+    assert terminal.default_shell() == r"C:\Windows\System32\cmd.exe"
+    fake_windows.add(_POWERSHELL)
+    assert terminal.default_shell() == _POWERSHELL
+    # A program in the current folder never counts.
+    fake_windows.add(r".\pwsh.exe")
+    assert terminal.default_shell() == _POWERSHELL
+    fake_windows.add(_PWSH)
+    assert terminal.default_shell() == _PWSH
+
+
+@pytest.mark.usefixtures("fake_windows")
+def test_windows_launch_sets_utf8_and_the_marks() -> None:
+    """PowerShell gets one ``-Command`` with the hooks, and ``cmd.exe`` gets UTF-8 only."""
+    argv, env, nonce = shell_integration.launch(_POWERSHELL, {"A": "b"})
+    assert argv[:4] == [_POWERSHELL, "-NoLogo", "-NoExit", "-Command"]
+    assert nonce is not None
+    assert env == {"A": "b", "SKYNET_TERM_NONCE": nonce}
+    assert "UTF8Encoding" in argv[4]
+    assert not set('"\n') & set(argv[4])
+    assert nonce not in argv[4]
+    shell = r"C:\Windows\System32\cmd.exe"
+    assert shell_integration.launch(shell, {"A": "b"}) == ([shell, "/k", "chcp 65001 >nul"], {"A": "b"}, None)
+
+
+@pytest.mark.usefixtures("fake_windows")
+def test_windows_env_has_the_system_variables_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shell gets the folders of Windows, one ``PATH``, and no other variable of the backend."""
+    monkeypatch.setenv("APPDATA", r"C:\Users\u\AppData\Roaming")
+    monkeypatch.setenv("SKYNET_TEST_PRIVATE", "x")
+    env = terminal.shell_env({"Path": r"C:\Mine"})
+    assert env["SYSTEMROOT"] == r"C:\Windows"
+    assert env["APPDATA"] == r"C:\Users\u\AppData\Roaming"
+    assert env["PATH"] == r"C:\Mine"
+    assert "Path" not in env
+    assert "SKYNET_TEST_PRIVATE" not in env
+
+
+@pytest.mark.usefixtures("fake_windows")
+def test_windows_session_sends_keys_size_and_output(tmp_path: Path) -> None:
+    """A Windows session gives the pseudoconsole the command, the keys and the size, and records the end."""
+    session = terminal.TerminalSession()
+    ended = threading.Event()
+    session.on_exit = ended.set
+    session.start({"A": "b", "C": "d"}, cwd=tmp_path, argv=[r"C:\a b\x.exe", "one two", "three"])
+    console = _FakePty.last
+    assert console.started == (r"C:\a b\x.exe", '"one two" three', str(tmp_path), "A=b\0C=d\0")
+    assert console.size == (terminal.COLUMNS, terminal.ROWS)
+    session.write("ls\r")
+    session.write("\x03")
+    _until(lambda: console.written == ["ls\r", "\x03"])
+    session.resize(120, 40)
+    assert console.size == (120, 40)
+    console.output.put("")
+    console.output.put("שלום\r\n")
+    _until(lambda: session.output == "שלום\r\n")
+    assert session.status == "running"
+    console.end(3)
+    assert ended.wait(10)
+    assert (session.status, session.exit_code) == ("failed", 3)
+    # A late key or size change of a view does nothing.
+    session.write("x")
+    session.resize(80, 24)
+    session.kill()
+    assert console.written == ["ls\r", "\x03"]
+
+
+@pytest.mark.usefixtures("fake_windows")
+def test_windows_kill_ends_the_tree_and_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``kill`` ends the shell with its children, and returns after the shell ended."""
+    killed: list[int] = []
+
+    def kill_tree(process: Any) -> None:
+        """Record the kill and end the fake program.
+
+        Args:
+            process: The shell.
+        """
+        assert process.returncode is None
+        killed.append(process.pid)
+        _FakePty.last.end(1)
+
+    monkeypatch.setattr(terminal, "kill_tree", kill_tree)
+    session = terminal.TerminalSession()
+    session.start({}, argv=["x.exe"])
+    session.kill()
+    session.kill()
+    assert killed == [_FakePty.pid]
+    assert session.proc is not None
+    assert session.proc.returncode == 1
+
+
+@pytest.mark.usefixtures("fake_windows")
+def test_windows_start_fails_as_an_os_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A program that does not start, and a missing pywinpty, give the error that the callers handle."""
+    monkeypatch.setattr(_FakePty, "can_start", False)
+    with pytest.raises(OSError, match="not found"):
+        terminal.TerminalSession().start({}, argv=["x.exe"])
+    monkeypatch.setattr(terminal, "winpty", None)
+    with pytest.raises(OSError, match="pywinpty"):
+        terminal.TerminalSession().start({}, argv=["x.exe"])
+
+
+@pytest.mark.usefixtures("fake_windows")
+def test_windows_shell_without_marks_counts_as_busy() -> None:
+    """The agent types only into a Windows shell whose marks show that it waits."""
+    shell = app_terminal.AppTerminal()
+    shell.start({}, argv=["cmd.exe"])
+    assert shell.phase() == "running"
+    shell.marks = shell_integration.MarkReader("0" * 32)
+    assert shell.phase() == "starting"
+    shell.feed(f"\x1b]6973;{'0' * 32};P;0\x07".encode())
+    assert shell.phase() == "idle"
+    _FakePty.last.end(0)
+    _until(lambda: shell.phase() == "exited")
+
+
+_windows = [pytest.mark.windows, pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")]
+
+
+class TestRealWindows:
+    """The terminal with a real pseudoconsole and real shells."""
+
+    pytestmark = _windows
+
+    def test_powershell_runs_commands_and_shows_marks(self, chat: str, tmp_path: Path) -> None:
+        """PowerShell takes input, shows Hebrew, sees a new size and reports exit codes.
+
+        Args:
+            chat: The chat id.
+            tmp_path: Holds the script.
+        """
+        shell = app_terminal.ensure(chat)
+        _until(lambda: shell.phase() == "idle", 60)
+        script = tmp_path / "hebrew.py"
+        script.write_text("import os\nprint('\\u05e9\\u05dc\\u05d5\\u05dd', os.get_terminal_size().columns)\n")
+        shell.resize(133, 40)
+        shell.write(f"& '{sys.executable}' '{script}'\r")
+        _until(lambda: "שלום 133" in shell.output, 30)
+        _until(lambda: shell.phase() == "idle", 30)
+        assert shell.last_exit == 0
+        commands = shell.commands
+        shell.write("cmd /c exit 7\r")
+        _until(lambda: shell.commands == commands + 1 and shell.phase() == "idle", 30)
+        assert shell.last_exit == 7
+
+    @pytest.mark.parametrize("name", ["powershell.exe", "cmd.exe"])
+    def test_each_shell_of_windows_shows_hebrew(self, name: str) -> None:
+        """Windows PowerShell and ``cmd.exe`` start and show Hebrew that the user types.
+
+        Args:
+            name: The shell.
+        """
+        system = ntpath.join(os.environ["SYSTEMROOT"], "System32")
+        folder = system if name == "cmd.exe" else ntpath.join(system, "WindowsPowerShell", "v1.0")
+        argv, env, _ = shell_integration.launch(ntpath.join(folder, name), terminal.shell_env())
+        session = terminal.TerminalSession()
+        session.start(env, argv=argv)
+        try:
+            _until(lambda: ">" in session.output, 60)
+            session.write("echo שלום\r")
+            _until(lambda: session.output.count("שלום") >= 2, 30)
+            session.write("exit\r")
+            _until(lambda: session.status != "running", 30)
+            assert session.exit_code == 0
+        finally:
+            session.kill()
+
+    def test_close_ends_the_shell_and_its_children(self, chat: str, tmp_path: Path) -> None:
+        """Closing the tab ends a child, and the child of that child.
+
+        Args:
+            chat: The chat id.
+            tmp_path: Holds the file that the inner child keeps open.
+        """
+        held, script = tmp_path / "held", tmp_path / "child.py"
+        script.write_text(
+            "import subprocess, sys, time\n"
+            "if len(sys.argv) == 2: subprocess.run([sys.executable, __file__, sys.argv[1], 'inner'])\n"
+            "file = open(sys.argv[1], 'w')\n"
+            "print('held', 40 + 2, flush=True)\n"
+            "time.sleep(300)\n"
+        )
+        shell = app_terminal.ensure(chat)
+        _until(lambda: shell.phase() == "idle", 60)
+        shell.write(f"& '{sys.executable}' '{script}' '{held}'\r")
+        _until(lambda: "held 42" in shell.output, 30)
+        # Windows refuses to delete a file that a process holds open.
+        with pytest.raises(PermissionError):
+            held.unlink()
+        app_terminal.close(chat)
+        assert shell.proc is not None
+        assert shell.proc.returncode is not None
+
+        def deleted() -> bool:
+            """Try to delete the file.
+
+            Returns:
+                Whether no process holds it.
+            """
+            try:
+                held.unlink()
+            except PermissionError:
+                return False
+            return True
+
+        _until(deleted, 30)
+
+    def test_a_program_that_is_not_there_is_an_os_error(self, tmp_path: Path) -> None:
+        """A missing program gives the error that the callers handle.
+
+        Args:
+            tmp_path: An empty folder.
+        """
+        with pytest.raises(OSError):
+            terminal.TerminalSession().start(terminal.shell_env(), argv=[str(tmp_path / "none.exe")])
