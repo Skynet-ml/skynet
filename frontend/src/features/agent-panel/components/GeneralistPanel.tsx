@@ -3129,7 +3129,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           conversationId={agent.conversationId}
           streaming={streaming}
           onOpenChat={(id) => void handlePickConversation(id)}
-          className={CHAT_COLUMN}
+          // Beside one schedule the list button is on its center line; with more, beside the first.
+          className={cn(CHAT_COLUMN, "[&>section:has(>ul>li:only-child)]:items-center")}
         />
       )}
       {webChat && !setupChat && (

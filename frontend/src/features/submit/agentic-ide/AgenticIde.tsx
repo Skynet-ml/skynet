@@ -57,6 +57,11 @@ type RepoRead = { text: string } | { issue: "binary" | "too_large" | "missing" }
 const NO_READS: ReadonlyMap<string, RepoRead | null> = new Map();
 const NO_FILES: readonly string[] = [];
 const NO_TREE = { files: NO_FILES, settled: false, failed: false };
+// The Chat and Pane tabs on touch: the bar holds a 44px touch area and its border. The tab and its
+// fill stay as high as with a mouse, and the area goes past them.
+const TOUCH_TABS_CLASS =
+  "any-pointer-coarse:[&>[role=tablist]]:h-[45px] any-pointer-coarse:[&>[role=tablist]>[role=tab]]:relative any-pointer-coarse:[&>[role=tablist]>[role=tab]]:min-h-0! any-pointer-coarse:[&>[role=tablist]>[role=tab]]:after:absolute any-pointer-coarse:[&>[role=tablist]>[role=tab]]:after:inset-x-0 any-pointer-coarse:[&>[role=tablist]>[role=tab]]:after:top-1/2 any-pointer-coarse:[&>[role=tablist]>[role=tab]]:after:h-[44px] any-pointer-coarse:[&>[role=tablist]>[role=tab]]:after:-translate-y-1/2";
+
 // Each chat keeps its own pane open state while the app runs; a chat not seen yet starts closed.
 const paneOpenByChat = new Map<string, boolean>();
 // The chats whose pane already opened by itself on the agent's first change.
@@ -911,11 +916,9 @@ export function AgenticIde({
     setChatShare(clampShare(share + (grow ? 0.02 : -0.02), range));
   };
 
-  // The button grows to 44px on touch; its fill stays 28px high, inside the bar.
-  const tabButtonClass = "flex h-7 cursor-pointer items-center rounded-md";
-  const tabFillClass = (active: boolean) =>
+  const tabClass = (active: boolean) =>
     cn(
-      "flex h-7 items-center rounded-md px-2.5 text-xs font-medium transition-colors",
+      "flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors",
       active ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground",
     );
   const showPane = tabs ? tab === "pane" : paneOpen;
@@ -983,11 +986,11 @@ export function AgenticIde({
         rootRef.current = el;
         setRoot(el);
       }}
-      className="flex h-full min-h-0 flex-col"
+      className={cn("flex h-full min-h-0 flex-col", TOUCH_TABS_CLASS)}
     >
       {tabs && (
         <div
-          className="flex h-10 shrink-0 items-center gap-1 border-b border-border/60 px-2 any-pointer-coarse:h-[45px]"
+          className="flex h-10 shrink-0 items-center gap-1 border-b border-border/60 px-2"
           role="tablist"
         >
           <button
@@ -995,19 +998,19 @@ export function AgenticIde({
             type="button"
             role="tab"
             aria-selected={tab === "chat"}
-            className={tabButtonClass}
+            className={tabClass(tab === "chat")}
             onClick={() => setTab("chat")}
           >
-            <span className={tabFillClass(tab === "chat")}>{msg("submit.agentic_ide.chat_tab")}</span>
+            {msg("submit.agentic_ide.chat_tab")}
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={tab === "pane"}
-            className={tabButtonClass}
+            className={tabClass(tab === "pane")}
             onClick={() => setTab("pane")}
           >
-            <span className={tabFillClass(tab === "pane")}>{msg("submit.agentic_ide.pane_tab")}</span>
+            {msg("submit.agentic_ide.pane_tab")}
           </button>
         </div>
       )}
