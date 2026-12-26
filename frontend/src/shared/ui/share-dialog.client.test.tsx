@@ -72,7 +72,7 @@ globalThis.fetch = ((input: string, init?: RequestInit) => {
       ? json({ detail: "down" }, 500)
       : json({ linked: true, account_email: "me@x.test" });
   if (path === "/local/hosted-link/whoami") return json({ email: "me@x.test", name: "Me" });
-  if (path.startsWith("/users/search")) return json({ usernames: ["noa@x.test", "nir@x.test"] });
+  if (path.includes("/users/search")) return json({ usernames: ["noa@x.test", "nir@x.test"] });
   const id = /\/(?:conversations|optimizations)\/([^/]+)\/(?:sharing|visibility)/.exec(path)?.[1];
   if (!id) return json({});
   if (sharingFails) return json({ detail: "down" }, 502);
@@ -249,6 +249,9 @@ void test("arrow keys pick an invite result, and Enter alone keeps the typed nam
     document.getElementById(input.getAttribute("aria-activedescendant") ?? "")?.textContent;
   const invited = () => calls.filter((call) => call.startsWith("POST") && call.includes("members"));
 
+  calls = [];
+  // jsdom has no layout, so it has no scrollIntoView.
+  dom.window.Element.prototype.scrollIntoView = () => {};
   await type("n");
   assert.equal(document.querySelectorAll('[role="listbox"] > [role="option"]').length, 2);
   assert.equal(input.getAttribute("aria-expanded"), "true");
