@@ -126,12 +126,12 @@ function RankScore({ model, ranking }: { model: CatalogModel; ranking: ModelRank
 function ColumnHeader({ ranking }: { ranking: ModelRanking }) {
   return (
     <div className="sticky top-0 z-10 flex items-center bg-background text-[0.625rem] font-semibold text-muted-foreground/70">
-      <div className="flex min-w-0 flex-1 items-center gap-2 px-3 py-1 lg:py-0.5">
+      <div className="flex min-w-0 flex-1 items-center gap-2 px-3 py-1">
         <span className="w-5 shrink-0 text-center">{msg("submit.modelpicker.col.rank")}</span>
         <span className="min-w-0 flex-1 truncate text-start">
           {msg("submit.modelpicker.col.model")}
         </span>
-        <span className={cn(SCORE_COL, "flex justify-end")}>
+        <span className={cn(SCORE_COL, "flex justify-end lg:-my-0.5 lg:[&_button]:min-h-[24px]")}>
           <RowIconTip
             label={msg("submit.modelpicker.col.help_label")}
             icon={
@@ -140,7 +140,7 @@ function ColumnHeader({ ranking }: { ranking: ModelRanking }) {
                 <Info className="size-3 shrink-0" aria-hidden="true" />
               </>
             }
-            className="w-auto max-w-full gap-1 px-0 text-muted-foreground/70 lg:size-auto lg:min-h-[24px]"
+            className="w-auto max-w-full gap-1 px-0 text-muted-foreground/70 lg:size-auto"
             contentClassName="max-w-60 px-2.5 py-2 text-start leading-snug text-pretty"
           >
             <span className="block text-center">{msg(COLUMN_HELP_KEYS[ranking][0])}</span>

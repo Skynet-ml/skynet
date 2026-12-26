@@ -962,7 +962,7 @@ export function OptimizationDetailView({
       <FadeIn delay={0.1}>
         <div className="rounded-xl border border-border/40 bg-card p-4 sm:p-5">
           <div className="flex flex-wrap items-start justify-between gap-4 sm:flex-nowrap">
-            <div className="space-y-2 min-w-0 sm:flex-1">
+            <div className="space-y-2 min-w-0 sm:flex-1 [&>button]:min-h-[24px]">
               <div className="flex flex-col items-start gap-1.5">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <StatusBadge
@@ -984,7 +984,7 @@ export function OptimizationDetailView({
               )}
               <button
                 type="button"
-                className="inline-flex min-h-[24px] max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-muted-foreground/60 transition-colors hover:text-primary focus-visible:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
+                className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-muted-foreground/60 transition-colors hover:text-primary focus-visible:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
                 aria-label={formatMsg("auto.app.optimizations.id.page.template.3", {
                   p1: TERMS.optimization,
                 })}

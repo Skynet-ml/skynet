@@ -23,7 +23,6 @@ import { toast } from "react-toastify";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { track, TelemetryEvent } from "@/shared/lib/telemetry";
-import { FOCUS_RING } from "@/shared/lib/focus-ring";
 import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 import { cn } from "@/shared/lib/utils";
 import { useLocale } from "@/shared/providers";
@@ -191,7 +190,7 @@ function AddFundsControls() {
         role="radiogroup"
         aria-label={msg("billing.plans.topup.pack_aria")}
         onKeyDown={moveByArrowKeys}
-        className="relative flex w-full max-w-full flex-wrap items-center gap-0.5 rounded-lg bg-muted p-0.5 sm:w-auto sm:flex-nowrap"
+        className="relative flex w-full max-w-full flex-wrap items-center gap-0.5 rounded-lg bg-muted p-0.5 sm:w-auto sm:flex-nowrap [&>[role=radio]]:min-h-[24px] [&>[role=radio]:focus-visible]:ring-ring"
       >
         {TOP_UP_PACKS.map((p, index) => {
           const active = p.id === selection;
@@ -205,8 +204,7 @@ function AddFundsControls() {
               tabIndex={active || (customActive && index === 0) ? 0 : -1}
               onClick={() => setSelection(p.id)}
               className={cn(
-                "relative min-h-[24px] rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition-colors duration-200 cursor-pointer",
-                FOCUS_RING,
+                "relative rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
                 active ? "text-foreground" : "text-foreground/60 hover:text-foreground",
               )}
             >
