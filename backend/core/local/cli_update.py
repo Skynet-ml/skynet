@@ -25,7 +25,6 @@ import json
 import logging
 import os
 import platform
-import pty
 import re
 import select
 import shlex
@@ -43,6 +42,7 @@ from typing import Any
 import httpx
 
 from ..async_tasks import log_failure
+from ..platform_compat import pty
 from . import cli_busy, cli_settings
 from .chat_providers import acp_registry, kept_clis, registry
 from .claude_code import find_cli, search_path

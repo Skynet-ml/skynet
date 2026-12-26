@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
-import fcntl
 import os
 import shutil
 import signal
@@ -21,6 +20,13 @@ import sys
 import time
 from collections.abc import Generator, Sequence
 from pathlib import Path
+from typing import Any
+
+try:
+    import fcntl
+except ImportError:
+    # Windows does not have this module.
+    fcntl: Any = None
 
 _LIBPROC = "/usr/lib/libproc.dylib"
 # ``SANDBOX_FILTER_GLOBAL_NAME | SANDBOX_CHECK_NO_REPORT`` of ``sandbox_check(3)``: a lookup in no log.
