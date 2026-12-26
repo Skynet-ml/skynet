@@ -860,7 +860,9 @@ def check_member(member: tarfile.TarInfo, folder: str) -> None:
     top = len(Path(os.path.realpath(folder)).parts)
     for path in (member.name, member.linkname) if member.islnk() else (member.name,):
         parts = path.split("/")
-        if _WINDOWS and any("\\" in part or ":" in part for part in parts):
+        if _WINDOWS and any(
+            "\\" in part or _WINDOWS_ALIAS.fullmatch(part) for part in parts if part not in (".", "..")
+        ):
             raise RuntimeError(f"Windows cannot hold the file name {path!r} of this repository.")
         # A new link replaces what has its name, so only the folder above it is followed.
         below = posixpath.dirname(path) if member.issym() else path
@@ -930,8 +932,6 @@ def _extract_on_windows(tree: tarfile.TarFile, destination: Path) -> dict[str, s
         path = _member_path(member.name)
         if path == ".":
             return None
-        if any(_WINDOWS_ALIAS.fullmatch(part) for part in path.split("/")):
-            raise RuntimeError(f"Windows cannot hold the file name {path!r} of this repository.")
         if member.issym():
             links[path] = member.linkname
             modes[path] = _SYMLINK_MODE

@@ -7,8 +7,8 @@ On Unix this is ``dir_fd`` with ``O_NOFOLLOW``. Python has neither on Windows, s
 which also opens a name from an open folder, and it adds the checks that only Windows needs:
 
 - A name that Windows can read as another name, a stream or a device is refused (:func:`check_name`).
-- A symbolic link, a junction and every other reparse point that stands for another path is refused, and so is one of
-  an unknown kind. A user makes a junction without admin rights. A OneDrive file or folder is a reparse point too, but
+- A symbolic link, a junction and every other reparse point that stands for another path is refused, and so is one
+  whose kind Windows does not tell. A user makes a junction without admin rights. A OneDrive file or folder is a reparse point too, but
   it stands for itself, so it passes.
 - After each open, Windows gives the real path of the open file. It must be the asked name in the open folder. This
   refuses a short name such as ``GIT~1``, which is a second name for ``.git``.

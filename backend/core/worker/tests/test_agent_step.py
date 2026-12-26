@@ -15,6 +15,7 @@ from sqlalchemy.engine import Engine
 
 from core.local.cli_turn_runner import CliTurnReply
 from core.sandbox.trees import TreeRejectedError
+from core.service_gateway.optimization.blackbox import repo_tree
 from core.service_gateway.optimization.blackbox.harness_bridge import hidden_hashes
 from core.storage.step_log_store import StepLogStore
 from core.storage.tree_store import TreeStore
@@ -344,6 +345,26 @@ def test_the_gzip_level_changes_no_content_of_a_packed_folder(tmp_path: Path, mo
 
     assert len(before) < len(now)
     assert gzip.decompress(now) == gzip.decompress(before)
+
+
+@pytest.mark.parametrize("name", ["a.", "a ", "a:b"])
+def test_a_tree_with_a_name_that_windows_reads_as_another_is_not_unpacked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Windows writes ``a.`` over ``a``, so the unpack stops before the CLI works on wrong content (SKY-1466).
+
+    Args:
+        tmp_path: Scratch folder.
+        monkeypatch: Pytest monkeypatch.
+        name: The second name.
+    """
+    monkeypatch.setattr(repo_tree, "_WINDOWS", True)
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w:gz") as tree:
+        for entry in ("./a", f"./{name}"):
+            tree.addfile(tarfile.TarInfo(entry))
+    with pytest.raises(RuntimeError, match="Windows cannot hold the file name"):
+        agent_step._unpack(packed.getvalue(), tmp_path)
 
 
 def test_a_stored_tree_with_a_git_config_is_not_unpacked(tmp_path: Path) -> None:

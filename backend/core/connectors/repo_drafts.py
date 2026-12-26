@@ -18,6 +18,7 @@ import posixpath
 import stat
 import tarfile
 import tempfile
+import unicodedata
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from ..safe_paths import (
     create_file,
     entry_mode,
     is_redirect,
+    list_names,
     parent_of,
     remove_file,
     remove_folder,
@@ -216,6 +218,35 @@ def _is_readonly(path: str, readonly: Iterable[str]) -> bool:
     return path_inside(path, readonly)
 
 
+def _name_on_disk(folder: int, name: str) -> str:
+    """Find how the disk spells a file that exists, so a draft of ``Foo.py`` does not rename the user's ``foo.py``.
+
+    Args:
+        folder: The open folder.
+        name: A name that opens the file. The disk can ignore letter case and the Unicode form.
+
+    Returns:
+        The name in the folder list, or ``name`` when no single entry is spelled almost the same.
+    """
+    names = list_names(folder)
+    if name in names:
+        return name
+
+    def fold(text: str) -> str:
+        """Fold letter case and the Unicode form of a name.
+
+        Args:
+            text: The name.
+
+        Returns:
+            The form to compare.
+        """
+        return unicodedata.normalize("NFC", unicodedata.normalize("NFD", text).casefold())
+
+    same = [other for other in names if fold(other) == fold(name)]
+    return same[0] if len(same) == 1 else name
+
+
 def write_to_checkout(
     checkout: Path,
     drafts: Mapping[str, str] | None,
@@ -283,6 +314,7 @@ def write_to_checkout(
                 mode = None
                 with contextlib.suppress(FileNotFoundError):
                     mode = stat.S_IMODE(entry_mode(folder, name))
+                    name = _name_on_disk(folder, name)
                     remove_file(folder, name)
                 with os.fdopen(create_file(folder, name, 0o666), "wb") as file:
                     file.write(text.encode("utf-8"))

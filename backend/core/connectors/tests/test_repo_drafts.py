@@ -161,6 +161,17 @@ def test_drafts_write_into_a_checkout(tmp_path: Path) -> None:
     assert (tmp_path / "docs/new.md").read_text() == "new\n"
 
 
+def test_a_draft_in_another_letter_case_keeps_the_name_of_the_file(tmp_path: Path) -> None:
+    """A draft of ``Foo.py`` changes ``foo.py`` and does not rename it on a disk that ignores letter case."""
+    (tmp_path / "foo.py").write_text("old\n")
+    (tmp_path / "other.py").write_text("other\n")
+    if not (tmp_path / "FOO.PY").exists():
+        pytest.skip("this disk does not ignore letter case")
+    write_to_checkout(tmp_path, {"Foo.py": "new\n"})
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["foo.py", "other.py"]
+    assert (tmp_path / "foo.py").read_text() == "new\n"
+
+
 def test_a_checkout_draft_never_follows_a_link(tmp_path: Path) -> None:
     """A draft through a linked folder or over a linked file is refused and writes nothing."""
     outside = tmp_path / "outside"
