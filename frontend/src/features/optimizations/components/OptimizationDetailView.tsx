@@ -988,8 +988,7 @@ export function OptimizationDetailView({
               )}
               <button
                 type="button"
-                // The ::after grows the target to 24px without a taller row.
-                className="relative inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-muted-foreground/60 after:absolute after:inset-x-0 after:-inset-y-[5px] after:content-[''] transition-colors hover:text-primary focus-visible:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
+                className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-muted-foreground/60 transition-colors hover:text-primary focus-visible:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
                 aria-label={formatMsg("auto.app.optimizations.id.page.template.3", {
                   p1: TERMS.optimization,
                 })}
@@ -1001,7 +1000,8 @@ export function OptimizationDetailView({
                 }}
               >
                 <Hash className="size-3.5 shrink-0" aria-hidden="true" />
-                <code className="break-all font-mono text-xs" dir="ltr">
+                {/* The padding grows the target to 24px; the margin keeps the row as low as the text. */}
+                <code className="-my-[5px] break-all py-[5px] font-mono text-xs" dir="ltr">
                   {job.optimization_id}
                 </code>
               </button>
