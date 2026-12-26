@@ -15,22 +15,25 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 import threading
+import time
 import zipfile
 from collections.abc import Callable, Generator, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import quote
 
 from ..api.errors import DomainError
 from ..config import settings
 from ..local.folder_tree import FOLDER_ENTRIES_MAX
+from ..platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
 from .github import API_URL, PROVIDER, _headers, _repo_url, _split_repo, app_install_url, oauth_app
 from .oauth import current_oauth_token, refresh_outage
 from .repo_drafts import MAX_ARCHIVE_BYTES, DraftFileError, write_to_checkout
@@ -75,6 +78,20 @@ _LIMITED_GIT_SETTINGS = tuple(
     for part in ("-c", setting)
 )
 _GIT_ERROR_BYTES = 64 * 1024
+# Git for Windows changes line ends, has no executable bit and refuses paths over 260 characters by default,
+# so an untouched clone would show changes. Links stay text files, which need no administrator right.
+WINDOWS_GIT_SETTINGS = (
+    "core.autocrlf=false",
+    "core.eol=lf",
+    "core.longpaths=true",
+    "core.symlinks=false",
+    "core.fileMode=false",
+)
+# Git for Windows ships Git Credential Manager, which opens a window when it has no credential.
+_WINDOWS_NO_PROMPT = {"GCM_INTERACTIVE": "never", "GIT_ASKPASS": "", "SSH_ASKPASS": ""}
+# Windows programs cannot open a connection or a temporary file without these.
+_WINDOWS_SYSTEM_VARIABLES = ("SYSTEMROOT", "TEMP", "TMP")
+_WINDOWS_WATCH_SECONDS = 0.1
 # How git, its helpers and the loader say that a limit stopped them.
 _GIT_LIMIT_ERROR = re.compile(r"out of memory|cannot allocate memory|failed to map|file too large", re.IGNORECASE)
 _SUBMODULE_HOSTS = {"github": "github.com", "gitlab": "gitlab.com"}
@@ -491,6 +508,151 @@ def git_auth_env(token: str | None, host: str = GITHUB_HOST, user: str = "x-acce
     return environment
 
 
+def git_command() -> list[str]:
+    """Give the start of each git command: the program, and on Windows the settings that keep files exact.
+
+    Returns:
+        The program and its settings, for the arguments to follow.
+
+    Raises:
+        RepoFetchError: When Windows has no git.
+    """
+    if not IS_WINDOWS:
+        return ["git"]
+    program = shutil.which("git")
+    # ``which`` also looks in the current folder, and a git.exe there is not the user's git.
+    if program is None or not Path(program).is_absolute():
+        raise RepoFetchError(
+            "Git is not installed on this computer. Install Git for Windows from https://git-scm.com, "
+            "then restart Skynet."
+        )
+    return [program, *(part for setting in WINDOWS_GIT_SETTINGS for part in ("-c", setting))]
+
+
+def git_environment(environment: Mapping[str, str]) -> dict[str, str]:
+    """Complete a git command's whole environment, so git on Windows opens no window and asks for nothing.
+
+    Args:
+        environment: The environment.
+
+    Returns:
+        The same environment; on Windows also what git needs there.
+    """
+    if not IS_WINDOWS:
+        return dict(environment)
+    system = {name: os.environ[name] for name in _WINDOWS_SYSTEM_VARIABLES if name in os.environ}
+    return {**system, **environment, **_WINDOWS_NO_PROMPT}
+
+
+def run_program(argv: list[str], *, timeout: float | None = None, **options: Any) -> subprocess.CompletedProcess[Any]:
+    """Run a program and keep its output; at the time limit on Windows, stop its children too.
+
+    The git.exe on the Windows path only starts the real git. A stop of that one
+    process leaves the real git alive with the pipes open, so the wait never ends.
+
+    Args:
+        argv: The command.
+        timeout: The most seconds it may run; ``None`` for no limit.
+        **options: Other ``subprocess.run`` options.
+
+    Returns:
+        The ended command.
+
+    Raises:
+        subprocess.TimeoutExpired: When the time ends.
+    """
+    if not IS_WINDOWS:
+        return subprocess.run(argv, capture_output=True, timeout=timeout, check=False, **options)
+    data = options.pop("input", None)
+    if data is not None:
+        options["stdin"] = subprocess.PIPE
+    with subprocess.Popen(
+        argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options, **new_group_kwargs()
+    ) as process:
+        try:
+            output, errors = process.communicate(data, timeout=timeout)
+        except BaseException:
+            kill_tree(process)
+            raise
+    return subprocess.CompletedProcess(argv, process.returncode, output, errors)
+
+
+def long_path(path: Path) -> Path:
+    """Give a folder's path in the form that has no 260-character limit on Windows.
+
+    Args:
+        path: The folder.
+
+    Returns:
+        The extended path on Windows, else the path as it is.
+    """
+    # Only the path library of Windows knows this form, so a simulated Windows must not get it.
+    if os.name != "nt":
+        return path
+    full = str(Path(path).absolute())
+    if full.startswith("\\\\?\\"):
+        return Path(full)
+    return Path("\\\\?\\UNC\\" + full[2:] if full.startswith("\\\\") else "\\\\?\\" + full)
+
+
+def remove_tree(folder: Path) -> None:
+    """Delete a folder as well as possible, with the read-only files that git makes.
+
+    Args:
+        folder: The folder; a missing one is no error.
+    """
+    if not IS_WINDOWS:
+        shutil.rmtree(folder, ignore_errors=True)
+        return
+
+    def retry(function: Callable[..., Any], path: str, _error: Any) -> None:
+        """Make one entry writable and try again; Windows deletes no read-only file.
+
+        Args:
+            function: The call that failed.
+            path: The entry.
+            _error: The failure.
+        """
+        with contextlib.suppress(OSError):
+            Path(path).chmod(stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+            function(path)
+
+    shutil.rmtree(long_path(folder), onerror=retry)
+
+
+def index_modes(root: Path, environment: dict[str, str]) -> dict[str, str]:
+    """Read each file's mode from git's index, because a Windows disk has no executable bit and no git links.
+
+    Args:
+        root: Checkout root.
+        environment: Git environment.
+
+    Returns:
+        Repository path, inside submodules too, to git mode.
+    """
+    modes = {}
+    for line in _git(["ls-files", "--stage", "-z", "--recurse-submodules"], root, environment).split("\0"):
+        if line:
+            entry, path = line.split("\t", 1)
+            modes[path] = entry.split(" ", 1)[0]
+    return modes
+
+
+def linked_paths(root: Path, environment: dict[str, str]) -> tuple[str, ...]:
+    """List the links that a checkout on Windows holds as text files, so a draft cannot overwrite one.
+
+    Args:
+        root: Checkout root.
+        environment: Git environment.
+
+    Returns:
+        Repository paths; empty on other systems, where the disk shows each link.
+    """
+    if not IS_WINDOWS:
+        return ()
+    return tuple(path for path, mode in index_modes(root, environment).items() if mode == "120000")
+
+
 def _git(arguments: list[str], cwd: Path, environment: dict[str, str], timeout: float = _GIT_TIMEOUT_SECONDS) -> str:
     """Run one git command and return its output.
 
@@ -507,14 +669,13 @@ def _git(arguments: list[str], cwd: Path, environment: dict[str, str], timeout: 
         RepoFetchError: When git fails; the message never carries the token.
     """
     try:
-        result = subprocess.run(
-            ["git", *arguments],
+        result = run_program(
+            [*git_command(), *arguments],
             cwd=cwd,
-            env={**os.environ, **environment},
-            capture_output=True,
+            env=git_environment({**os.environ, **environment}),
             text=True,
+            encoding="utf-8",
             timeout=timeout,
-            check=False,
         )
     except subprocess.TimeoutExpired as error:
         raise RepoFetchError(f"git {arguments[0]} ran out of time.") from error
@@ -549,6 +710,62 @@ def git_turn(user: str) -> Generator[None]:
         with _GIT_TURNS_CHANGED:
             _GIT_TURNS.discard(user)
             _GIT_TURNS_CHANGED.notify_all()
+
+
+def _limited_command(arguments: list[str]) -> list[str]:
+    """Build the command of :func:`limited_git`, on Mac and Linux with its memory and file limits.
+
+    Args:
+        arguments: Arguments after ``git``.
+
+    Returns:
+        The command. Windows has no such limits, so there :func:`_watch_size` limits the disk.
+    """
+    if IS_WINDOWS:
+        return [*git_command(), *_LIMITED_GIT_SETTINGS, *arguments]
+    # The shell sets the limits, because Python code between fork and exec can hang a process with threads.
+    # macOS refuses an address space limit, and there the memory belongs to the user's own computer.
+    memory = f"ulimit -v {_LIMITED_GIT_MEMORY_BYTES // 1024} && " if sys.platform == "linux" else ""
+    # Without the signal, git names the file limit as its error; a killed child looks like a lost connection.
+    ignore = f"trap '' {signal.SIGXFSZ.value} && "
+    # The sh of macOS counts blocks of 1024 bytes; POSIX and the sh of Linux count 512.
+    blocks = _LIMITED_GIT_FILE_BYTES // (1024 if sys.platform == "darwin" else 512)
+    script = f'{ignore}{memory}ulimit -f {blocks} && exec "$@"'
+    return ["/bin/sh", "-c", script, "sh", "git", *_LIMITED_GIT_SETTINGS, *arguments]
+
+
+def _folder_bytes(folder: Path) -> int:
+    """Add up the sizes of a folder's files.
+
+    Args:
+        folder: The folder.
+
+    Returns:
+        The size; a file that goes away during the count is left out.
+    """
+    total = 0
+    for top, _, names in os.walk(long_path(folder)):
+        for name in names:
+            with contextlib.suppress(OSError):
+                total += (Path(top) / name).lstat().st_size
+    return total
+
+
+def _watch_size(folder: Path, most: int, process: subprocess.Popen[bytes], too_large: threading.Event) -> None:
+    """Stop git and its children when its folder grows over the limit.
+
+    Args:
+        folder: The folder that git writes in.
+        most: The most bytes the folder may have.
+        process: The git process.
+        too_large: Set before the stop.
+    """
+    while process.poll() is None:
+        if _folder_bytes(folder) > most:
+            too_large.set()
+            kill_tree(process)
+            return
+        time.sleep(_WINDOWS_WATCH_SECONDS)
 
 
 def limited_git(
@@ -591,15 +808,9 @@ def limited_git(
     """
     limit = _MAX_LIST_BYTES if limit is None else limit
     name = next(part for part in arguments if part != "-c" and "=" not in part)
-    # The shell sets the limits, because Python code between fork and exec can hang a process with threads.
-    # macOS refuses an address space limit, and there the memory belongs to the user's own computer.
-    memory = f"ulimit -v {_LIMITED_GIT_MEMORY_BYTES // 1024} && " if sys.platform == "linux" else ""
-    # Without the signal, git names the file limit as its error; a killed child looks like a lost connection.
-    ignore = f"trap '' {signal.SIGXFSZ.value} && "
-    # The sh of macOS counts blocks of 1024 bytes; POSIX and the sh of Linux count 512.
-    blocks = _LIMITED_GIT_FILE_BYTES // (1024 if sys.platform == "darwin" else 512)
-    script = f'{ignore}{memory}ulimit -f {blocks} && exec "$@"'
-    command = ["/bin/sh", "-c", script, "sh", "git", *_LIMITED_GIT_SETTINGS, *arguments]
+    command = _limited_command(arguments)
+    most = _folder_bytes(cwd) + _LIMITED_GIT_FILE_BYTES if IS_WINDOWS else 0
+    too_large = threading.Event()
     if not _LIMITED_GIT_SLOTS.acquire(timeout=_LIMITED_GIT_WAIT_SECONDS):
         raise RepoFetchError("Skynet is busy with other repositories. Try again in a minute.")
     output = bytearray()
@@ -610,33 +821,33 @@ def limited_git(
         with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as errors:
             source.write(stdin)
             source.seek(0)
-            with subprocess.Popen(
-                command,
-                cwd=cwd,
-                env={**environment, "LC_ALL": "C"},
-                stdin=source,
-                stdout=subprocess.PIPE,
-                stderr=errors,
-                start_new_session=True,
+            with cast(
+                "subprocess.Popen[bytes]",
+                subprocess.Popen(
+                    command,
+                    cwd=cwd,
+                    env=git_environment({**environment, "LC_ALL": "C"}),
+                    stdin=source,
+                    stdout=subprocess.PIPE,
+                    stderr=errors,
+                    **new_group_kwargs(),
+                ),
             ) as process:
-
-                def stop() -> None:
-                    """Stop git and each process that it started."""
-                    # macOS gives a permission error for a group that has only ended processes.
-                    with contextlib.suppress(ProcessLookupError, PermissionError):
-                        os.killpg(process.pid, signal.SIGKILL)
 
                 def expire() -> None:
                     """Stop git at its time limit, which also ends the read below."""
                     expired.set()
-                    stop()
+                    kill_tree(process)
 
                 timer = threading.Timer(_LIST_TIMEOUT_SECONDS if seconds is None else seconds, expire)
+                watch = threading.Thread(target=_watch_size, args=(cwd, most, process, too_large), daemon=True)
                 try:
                     try:
                         timer.start()
+                        if IS_WINDOWS:
+                            watch.start()
                     except RuntimeError as error:
-                        # Nothing would end git at its time limit, so it does not run.
+                        # Nothing would end git at its limits, so it does not run.
                         raise RepoFetchError("Skynet is busy. Try again in a minute.") from error
                     while process.stdout is not None and (chunk := process.stdout.read(64 * 1024)):
                         output += chunk
@@ -648,7 +859,7 @@ def limited_git(
                         process.wait()
                 finally:
                     timer.cancel()
-                    stop()
+                    kill_tree(process)
             errors.seek(max(0, errors.seek(0, os.SEEK_END) - _GIT_ERROR_BYTES))
             detail = errors.read().decode("utf-8", "replace").strip()
     finally:
@@ -659,7 +870,10 @@ def limited_git(
         raise RepoTooLargeError("The repository has too many files for this check.")
     if expired.is_set():
         raise RepoSlowError(f"git {name} ran out of time.")
-    if process.returncode and _GIT_LIMIT_ERROR.search(detail):
+    # A quick command can end between two looks at the folder.
+    if IS_WINDOWS and _folder_bytes(cwd) > most:
+        too_large.set()
+    if too_large.is_set() or (process.returncode and _GIT_LIMIT_ERROR.search(detail)):
         raise RepoTooLargeError("The repository is too large: git needs more memory or disk than Skynet allows.")
     # Git gives the reason above its last line, which names only the server.
     if process.returncode and name == "push" and "shallow update not allowed" in detail:
@@ -794,6 +1008,39 @@ def _without_git(member: tarfile.TarInfo) -> tarfile.TarInfo | None:
     member.uid = member.gid = 0
     member.uname = member.gname = ""
     return member
+
+
+def _indexed_member(checkout: Path, modes: Mapping[str, str]) -> Callable[[tarfile.TarInfo], tarfile.TarInfo | None]:
+    """Build the tar filter that gives each entry the mode and the link that git has for it.
+
+    Args:
+        checkout: Checkout root.
+        modes: The result of :func:`index_modes`.
+
+    Returns:
+        The filter, which also does the work of :func:`_without_git`.
+    """
+
+    def keep(member: tarfile.TarInfo) -> tarfile.TarInfo | None:
+        """Set one entry's mode.
+
+        Args:
+            member: Entry about to be archived.
+
+        Returns:
+            The entry, or ``None`` for git metadata.
+        """
+        if _without_git(member) is None:
+            return None
+        mode = modes.get(member.name)
+        member.mode = 0o755 if member.isdir() or mode == "100755" else 0o644
+        if mode == "120000" and member.isreg():
+            member.linkname = (checkout / member.name).read_bytes().decode("utf-8")
+            member.type = tarfile.SYMTYPE
+            member.size = 0
+        return member
+
+    return keep
 
 
 def fetch_snapshot(
@@ -946,10 +1193,11 @@ def clone_snapshot(
             ) from error
     readonly = _readonly_paths(checkout, environment, lfs)
     archive = workdir / "tree.tgz"
+    keep = _indexed_member(long_path(checkout), index_modes(checkout, environment)) if IS_WINDOWS else _without_git
     with tarfile.open(archive, "w:gz") as packed:
-        for entry in sorted(checkout.iterdir()):
-            packed.add(entry, arcname=entry.name, filter=_without_git)
-    shutil.rmtree(checkout, ignore_errors=True)
+        for entry in sorted(long_path(checkout).iterdir()):
+            packed.add(entry, arcname=entry.name, filter=keep)
+    remove_tree(checkout)
     size = archive.stat().st_size
     if size > MAX_ARCHIVE_BYTES:
         archive.unlink()
@@ -1312,7 +1560,7 @@ def commit_diff(
         )
         return patch.read_bytes().decode("utf-8")
     finally:
-        shutil.rmtree(checkout, ignore_errors=True)
+        remove_tree(checkout)
 
 
 def patched_repo_zip(
@@ -1362,22 +1610,38 @@ def patched_repo_zip(
     _git(["fetch", "--quiet", "--depth", "1", "origin", commit], checkout, environment)
     _git(["-c", "advice.detachedHead=false", "checkout", "--quiet", "FETCH_HEAD"], checkout, environment)
     try:
-        write_to_checkout(checkout, drafts, readonly_paths)
+        write_to_checkout(checkout, drafts, (*readonly_paths, *linked_paths(checkout, environment)))
     except DraftFileError as error:
         raise RepoFetchError(f"A draft file of the run cannot be written: {error}") from None
+    # The zip takes its modes from the index on Windows, so the drafts and the patch go there too.
+    indexed = ["--index"] if IS_WINDOWS else []
+    if IS_WINDOWS:
+        _git(["add", "--all", "--force"], checkout, environment)
     if patch.strip():
         patch_file = workdir / "version.patch"
-        patch_file.write_text(patch if patch.endswith("\n") else patch + "\n", encoding="utf-8")
-        _git(["apply", "--whitespace=nowarn", str(patch_file)], checkout, environment)
+        # Text mode would write CRLF line ends on Windows.
+        patch_file.write_bytes((patch if patch.endswith("\n") else patch + "\n").encode("utf-8"))
+        _git(["apply", *indexed, "--whitespace=nowarn", str(patch_file)], checkout, environment)
+    modes = index_modes(checkout, environment) if IS_WINDOWS else {}
     folder = repository.rsplit("/", 1)[-1]
     archive = workdir / f"{folder}.zip"
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as packed:
-        for path in sorted(checkout.rglob("*")):
-            relative = path.relative_to(checkout)
+        files = long_path(checkout)
+        for path in sorted(files.rglob("*")):
+            relative = path.relative_to(files)
             if ".git" in relative.parts or path.is_symlink() or not path.is_file():
                 continue
-            packed.write(path, f"{folder}/{relative.as_posix()}")
-    shutil.rmtree(checkout, ignore_errors=True)
+            name = f"{folder}/{relative.as_posix()}"
+            if not IS_WINDOWS:
+                packed.write(path, name)
+                continue
+            mode = modes.get(relative.as_posix(), "100644")
+            if mode != "120000":
+                entry = zipfile.ZipInfo.from_file(path, name)
+                entry.external_attr = int(mode, 8) << 16
+                entry.compress_type = zipfile.ZIP_DEFLATED
+                packed.writestr(entry, path.read_bytes())
+    remove_tree(checkout)
     if archive.stat().st_size > MAX_ARCHIVE_BYTES:
         archive.unlink()
         raise RepoFetchError(f"The repository is larger than {MAX_ARCHIVE_BYTES // (1024 * 1024)} MB compressed.")
