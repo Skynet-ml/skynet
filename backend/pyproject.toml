@@ -108,6 +108,9 @@ dependencies = [
     # The pseudoconsole (ConPTY) of the Terminal tab and the CLI sign-in on
     # Windows (core.local.terminal).
     "pywinpty>=3.1.2,<4 ; sys_platform == 'win32'",
+    # Windows has no IANA time zone files. Without this package, zoneinfo knows
+    # no named zone there, and schedules fail (SKY-1491).
+    "tzdata ; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
