@@ -166,6 +166,17 @@ void test("a clicked section stays marked at the end of the page until the user 
     await scrollTo(250);
     await scrollTo(300);
     assert.equal(current(), "c");
+    // A click that opens a new tab does not pick a section on this page.
+    for (const key of ["ctrlKey", "metaKey", "shiftKey", "altKey"]) {
+      await scrollTo(0);
+      await React.act(async () =>
+        view.container
+          .querySelector('a[href="#b"]')
+          ?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, [key]: true })),
+      );
+      await scrollTo(300);
+      assert.equal(current(), "c", key);
+    }
     await click("a");
     await scrollTo(20);
     assert.equal(current(), "a");
@@ -212,6 +223,32 @@ void test("only the keyboard scrolls the search list", async () => {
     await mouse("mousemove");
     assert.equal(input.getAttribute("aria-activedescendant"), "docs-search-2");
     assert.equal(scrolled.length, 1);
+
+    // A new query, and its delete, select the default row and bring it into view.
+    const type = (value: string) =>
+      React.act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    const selected = () => input.getAttribute("aria-activedescendant");
+    const inView = () => scrolled.at(-1)?.id;
+    await type("zzz");
+    assert.equal(selected(), "docs-search-0");
+    assert.match(document.getElementById("docs-search-0")?.textContent ?? "", /zzz/);
+    assert.equal(inView(), "docs-search-0");
+    await type("");
+    await React.act(async () =>
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })),
+    );
+    assert.equal(inView(), "docs-search-1");
+    await type("Two");
+    assert.equal(inView(), selected());
+    await React.act(async () =>
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })),
+    );
+    await type("");
+    assert.equal(selected(), "docs-search-0");
+    assert.equal(inView(), "docs-search-0");
   } finally {
     await view.unmount();
   }

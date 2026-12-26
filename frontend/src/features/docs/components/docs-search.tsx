@@ -206,10 +206,12 @@ export function DocsSearch({
 
   React.useEffect(() => {
     setActiveIndex(defaultIndex);
+    // The list keeps its scroll position when the query changes, which can hide this row.
+    document.getElementById(`docs-search-${defaultIndex}`)?.scrollIntoView({ block: "nearest" });
   }, [defaultIndex, query]);
 
   const activeId = filteredItems[activeIndex] ? `docs-search-${activeIndex}` : undefined;
-  // Only the keyboard scrolls the list. The rows listen to mousemove, not mouseenter: a scroll
+  // Only the keyboard and a new query scroll the list. The rows listen to mousemove, not mouseenter: a scroll
   // moves rows under a still pointer, and mouseenter would then take the selection back.
   const moveTo = (position: number) => {
     setActiveIndex(position);

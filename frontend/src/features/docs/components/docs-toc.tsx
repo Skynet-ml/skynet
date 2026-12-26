@@ -84,7 +84,11 @@ export function DocsToc({ headings, title }: { headings: TocHeading[]; title: st
           <li key={h.id}>
             <a
               href={`#${h.id}`}
-              onClick={() => onPick(h.id)}
+              onClick={(event) => {
+                // With a modifier key the browser opens a new tab or window, and this page stays.
+                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                onPick(h.id);
+              }}
               aria-current={current === h.id ? "location" : undefined}
               data-active={current === h.id}
               className={cn(
