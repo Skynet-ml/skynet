@@ -8,8 +8,8 @@ tokenizer that Anthropic published for its old models. All others use OpenAI's
 ``o200k_base``. :func:`exact_tokenizer` names the models that read their text
 with the tokenizer they get here, and their rows show the counted tokens. For
 the rest only the ratio between the parts matters. The files are on the disk
-in the servers and in the desktop app, so nothing downloads and no prompt text
-leaves the machine.
+before a count starts, so a count downloads nothing and no prompt text leaves
+the machine.
 """
 
 from __future__ import annotations
@@ -26,7 +26,8 @@ import litellm
 import tiktoken
 from tokenizers import Tokenizer
 
-from .open_tokenizers import _source_for
+from .open_tokenizers import Source, source_for
+from .stored_tokenizers import is_trusted
 from .tokenizer_process import tokenizer_process
 
 # tiktoken's time grows with the square of a run with no break (base64, "=====", Hebrew with no
@@ -83,24 +84,72 @@ def is_open_weight(model: str) -> bool:
     Returns:
         ``True`` when this server has the tokenizer that the model's vendor published.
     """
-    return _source_for(model) is not None
+    return source_for(model) is not None
 
 
-def exact_tokenizer(model: str) -> bool:
-    """Tell whether :func:`count_parts` counts a model's text as the model itself reads it.
+def counter_name(model: str, source: Source | None) -> str:
+    """Name the exact files that count for a model.
+
+    Args:
+        model: The model id.
+        source: The model's own tokenizer, from ``source_for``, or ``None``.
+
+    Returns:
+        Such as ``"packed:glm"``, ``"stored:<sha256>"`` or ``"o200k_base"``.
+    """
+    return f"{source.kind}:{source.name}" if source else tokenizer_name(model)
+
+
+def _own_tokenizer(model: str, source: Source | None) -> bool:
+    """Tell whether the vendor of a model published the tokenizer that counts for it here.
 
     Args:
         model: The model id with its provider prefix.
+        source: The model's own tokenizer, or ``None``.
 
     Returns:
         ``True`` only for an open-weight model with its own tokenizer here, and
         for the models that OpenAI's published list gives ``o200k_base``.
     """
-    if is_open_weight(model):
+    if source is not None:
         return True
     maker, _, name = model.removeprefix("litellm_proxy/").removeprefix("openrouter/").partition("/")
     name = name.partition(":")[0]
     return maker == "openai" and (name in _O200K_MODELS or name.startswith(_O200K_PREFIXES))
+
+
+def exact_tokenizer(model: str, source: Source | None) -> bool:
+    """Tell whether :func:`count_parts` counts a model's text as the model itself reads it.
+
+    Args:
+        model: The model id with its provider prefix.
+        source: The model's own tokenizer, from ``source_for``, or ``None``.
+
+    Returns:
+        ``True`` for the vendor's own tokenizer, until its counts miss the
+        vendor's counts too often.
+    """
+    return _own_tokenizer(model, source) and is_trusted(model, counter_name(model, source))
+
+
+def split_name(model: str, source: Source | None) -> str:
+    """Name how the rows of a model are split. A stored chat measures its rows again when this changes.
+
+    A packed file adds nothing, so the chats from before the stored files keep their rows.
+
+    Args:
+        model: The model id with its provider prefix.
+        source: The model's own tokenizer, from ``source_for``, or ``None``.
+
+    Returns:
+        The name.
+    """
+    name = f"{tokenizer_name(model)} {SPLIT_VERSION}"
+    if source is not None and source.kind == "stored":
+        name += f" {counter_name(model, source)}"
+    if _own_tokenizer(model, source) and not exact_tokenizer(model, source):
+        name += " distrusted"
+    return name
 
 
 def text_in_prompt(system: str, text: str) -> str | None:
@@ -142,7 +191,13 @@ def _encoder(name: str) -> Callable[[str], int]:
     return lambda text: len(encoding.encode_ordinary(text))
 
 
-def count_parts(model: str, parts: list[list[str]], seconds: float, ready: threading.Event | None = None) -> list[int]:
+def count_parts(
+    model: str,
+    parts: list[list[str]],
+    seconds: float,
+    ready: threading.Event | None = None,
+    source: Source | None = None,
+) -> list[int]:
     """Count the tokens of each part of one report. This blocks, so call it in a worker thread.
 
     Args:
@@ -150,6 +205,7 @@ def count_parts(model: str, parts: list[list[str]], seconds: float, ready: threa
         parts: The texts of each part.
         seconds: The time for all counts together, the load included.
         ready: Set when an open-weight model's tokenizer starts the count at once.
+        source: The model's own tokenizer, from ``source_for``. ``None`` counts with a bundled one.
 
     Returns:
         The tokens of each part.
@@ -157,8 +213,8 @@ def count_parts(model: str, parts: list[list[str]], seconds: float, ready: threa
     Raises:
         TimeoutError: If the time is over.
     """
-    if is_open_weight(model):
-        return tokenizer_process.count(model, parts, seconds, ready)
+    if source is not None:
+        return tokenizer_process.count(source, parts, seconds, ready)
     count = token_counter(model, seconds)
     return [count(texts) for texts in parts]
 

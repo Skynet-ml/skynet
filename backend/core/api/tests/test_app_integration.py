@@ -228,6 +228,27 @@ def test_the_mac_app_clears_its_crash_records_after_the_sweep(mock_worker, mock_
             assert order == ["sweep", mock_job_store.engine]
 
 
+@pytest.mark.parametrize("local_mode", [False, True])
+def test_only_the_hosted_app_runs_the_tokenizer_job(mock_worker, mock_job_store, monkeypatch, tmp_path, local_mode):
+    """The Mac app asks no other site for a tokenizer, and the hosted app stops its job at the end."""
+    monkeypatch.setattr(app_settings, "local_state_dir", str(tmp_path))
+    with (
+        patch("core.api.app.get_job_store", return_value=mock_job_store),
+        patch("core.api.app.get_worker", return_value=mock_worker),
+        patch("core.api.app.start_tree_compactor"),
+        patch("core.api.app.sweep_stale_copies"),
+        patch("core.api.app.sweep_crashed"),
+        patch("core.api.app.clear_crash_records"),
+        patch("core.api.app.start_tokenizer_job") as start,
+    ):
+        # The app reads the mode when it is built; the store of these tests is a mock, which the local app cannot use.
+        application = create_app(registry=ServiceRegistry())
+        monkeypatch.setattr(app_settings, "local_mode", local_mode)
+        with TestClient(application, raise_server_exceptions=False):
+            assert start.called is not local_mode
+    assert start.return_value.stop.called is not local_mode
+
+
 def test_lifespan_drains_judge_scores_before_it_stops_the_worker(mock_worker, mock_job_store):
     """Shutdown waits for the background judge scores before it stops the worker."""
     order: list[str] = []

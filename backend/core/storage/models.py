@@ -3159,3 +3159,42 @@ class ChatScheduleModel(LeaseMixin, Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
+
+
+class StoredTokenizerModel(Base):
+    """What the tokenizer job found for one open model that has no packed tokenizer (SKY-1456).
+
+    ``state`` is ``ready``, ``skipped`` or ``failed``, and ``reason`` is a fixed code for the last two.
+    The object store holds the file of a ready row under ``tokenizers/<sha256>.json``.
+    """
+
+    __tablename__ = "stored_tokenizers"
+
+    model: Mapped[str] = mapped_column(String(255), primary_key=True)
+    repo: Mapped[str] = mapped_column(String(255), nullable=False)
+    commit: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    sha256: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    license: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class TokenCountCheckModel(Base):
+    """How well one tokenizer counts one public model (SKY-1456). Numbers only: no user, no chat and no text.
+
+    ``checks`` are the turns that compared the count with the provider's own, and ``bad`` those that missed it.
+    """
+
+    __tablename__ = "token_count_checks"
+
+    model: Mapped[str] = mapped_column(String(255), primary_key=True)
+    method: Mapped[str] = mapped_column(String(16), primary_key=True)
+    tokenizer: Mapped[str] = mapped_column(String(80), primary_key=True)
+    turns: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    checks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    bad: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_gap: Mapped[float | None] = mapped_column(Float, nullable=True)
+    last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    warned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

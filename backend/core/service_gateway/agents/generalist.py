@@ -216,6 +216,7 @@ from .late_helpers import LateTurn, TurnEvents
 from .local_command_runner import chat_deleted
 from .mcp_connector_tools import ConnectorToolset, account_connector_tools, approved_tool
 from .model_text import mark_model_text
+from .open_tokenizers import source_for
 from .pi_bridge import PI_CONTEXT_WINDOW, turn_stopped
 from .pi_react import run_react_turn_on_pi
 from .repo_browser import checkout_commit, checkout_fetcher
@@ -273,6 +274,7 @@ from .skills import (
 from .speculative_calls import early_events, fails_only_early, guessing, shown_row
 from .start_line import get_start_line
 from .steering import STEER_APPLIED_EVENT, SteerInbox, get_steer_store
+from .stored_tokenizers import note_turn
 from .subagent_runs import (
     SUBAGENT_NOTICES_EVENT,
     SUBAGENT_TASKS_TOOL,
@@ -295,12 +297,12 @@ from .subagents import (
 from .tagged_models import TaggedModels
 from .todo_tools import TODO_WRITE_TOOL, TodoState, todo_tool
 from .token_count import (
-    SPLIT_VERSION,
     count_parts,
+    counter_name,
     exact_tokenizer,
     is_open_weight,
+    split_name,
     text_in_prompt,
-    tokenizer_name,
 )
 from .tool_output import ToolOutputStream, tool_stream
 from .vendor_token_count import OWN_KEY_MAKERS, PromptBlock, vendor_token_sizes
@@ -6302,8 +6304,8 @@ def _record_model_calls(lm: Any) -> list[dict[str, Any]]:
     Returns:
         The list that gets one ``{messages, tools, provider, usage, cost}`` dict per
         call; it stays empty for an LM with no history hook. Only the first
-        call with input tokens keeps its ``messages`` and ``tools``; the
-        others hold ``None`` there. ``provider`` is the host that OpenRouter
+        and the last call with input tokens keep their ``messages`` and
+        ``tools``; the others hold ``None`` there. ``provider`` is the host that OpenRouter
         names in the reply, or ``None``. ``cost`` is the cost the provider
         reported in ``usage``, or ``None`` when it reported none.
     """
@@ -6313,7 +6315,7 @@ def _record_model_calls(lm: Any) -> list[dict[str, Any]]:
         return calls
 
     def record(entry: Any) -> None:
-        """Keep the call's usage, and the request of the first measured call, then let the LM handle the entry.
+        """Keep the call's usage, and its request when it is measured, then let the LM handle the entry.
 
         Args:
             entry: The dspy history entry of one call.
@@ -6321,16 +6323,17 @@ def _record_model_calls(lm: Any) -> list[dict[str, Any]]:
         # dspy passes a plain dict today; its typed history entry is a Mapping, not a dict.
         if isinstance(entry, Mapping):
             usage = entry.get("usage")
-            # Only the first measured call's request prices the split (turn_context_usage). Each
-            # later prompt is larger, and keeping them all holds megabytes until the turn ends.
-            first = _usage_field(usage, "prompt_tokens") > 0 and not any(
-                _usage_field(call["usage"], "prompt_tokens") > 0 for call in calls
-            )
+            measured = _usage_field(usage, "prompt_tokens") > 0
+            if measured:
+                # The first measured call's request prices the split, and the last one's checks the
+                # tokenizer (turn_context_usage). Keeping them all holds megabytes until the turn ends.
+                for earlier in [call for call in calls if _usage_field(call["usage"], "prompt_tokens") > 0][1:]:
+                    earlier["messages"] = earlier["tools"] = None
             kwargs = entry.get("kwargs")
             calls.append(
                 {
-                    "messages": entry.get("messages") if first else None,
-                    "tools": kwargs.get("tools") if first and isinstance(kwargs, Mapping) else None,
+                    "messages": entry.get("messages") if measured else None,
+                    "tools": kwargs.get("tools") if measured and isinstance(kwargs, Mapping) else None,
                     "provider": getattr(entry.get("response"), "provider", None),
                     "usage": usage,
                     # dspy's ``cost`` is LiteLLM's own price, 0.0 for a model it cannot price. Billing
@@ -6501,6 +6504,89 @@ def _skill_sections(texts: Iterable[str], listed: Collection[str], named: Collec
     return sections
 
 
+# What a chat template can add around one message: its role and its end mark.
+_MESSAGE_MARKS = 30
+# A smaller growth hides a wrong tokenizer in the marks, and a longer text could pass the count's time limit.
+_GROWTH_TOKENS = 5000
+_GROWTH_CHARS = 200_000
+# A wider range of possible growth would hide a tokenizer that is a few percent wrong.
+_GROWTH_RANGE = 0.02
+
+
+def _growth_parts(first: Mapping[str, Any], last: Mapping[str, Any]) -> tuple[list[list[str]], int] | None:
+    """Find the texts that a turn added to its prompt between its first and its last model call.
+
+    The provider's total also holds the chat template and its own form of the
+    tools, which nobody here can count. Both calls have the same, so only the
+    growth can show whether a tokenizer reads the texts as the model does.
+
+    Args:
+        first: The turn's first measured call.
+        last: The turn's last measured call.
+
+    Returns:
+        The content of the first and the last call, then their reasoning and
+        tool calls, each without the messages that both share, and the number
+        of added messages. ``None`` when the two calls cannot be compared.
+    """
+    provider = first.get("provider")
+    growth = _usage_field(last["usage"], "prompt_tokens") - _usage_field(first["usage"], "prompt_tokens")
+    if not provider or provider != last.get("provider") or first.get("tools") != last.get("tools"):
+        return None
+    if growth < _GROWTH_TOKENS:
+        return None
+    rests = [
+        [message for message in call.get("messages") or [] if isinstance(message, Mapping)] for call in (first, last)
+    ]
+    shared = 0
+    for one, other in zip(*rests, strict=False):
+        if (one.get("role"), _message_texts(one), _image_parts(one)) != (
+            other.get("role"),
+            _message_texts(other),
+            _image_parts(other),
+        ):
+            break
+        shared += 1
+    # The calls also end with a note that changes each time, so the messages are not only added.
+    rests = [messages[shared:] for messages in rests]
+    if any(_image_parts(message) for messages in rests for message in messages):
+        return None
+    content = [[text for m in messages for text in _content_texts(m.get("content"))] for messages in rests]
+    # ``_message_texts`` starts with the texts of the content.
+    others = [
+        [text for m in messages for text in _message_texts(m)[len(_content_texts(m.get("content"))) :]]
+        for messages in rests
+    ]
+    parts = [*content, *others]
+    if sum(_text_length(texts) for texts in parts) > _GROWTH_CHARS:
+        return None
+    return parts, max(0, len(rests[1]) - len(rests[0]))
+
+
+def growth_gap(grown: int, counts: Sequence[int], added: int) -> float | None:
+    """Compare the counted growth of a prompt with the growth that the provider reported.
+
+    A template can drop the reasoning and write the tool calls in another form,
+    so the true growth is a range.
+
+    Args:
+        grown: The input tokens of the last call, less those of the first.
+        counts: The tokens of the four parts from :func:`_growth_parts`.
+        added: The number of added messages.
+
+    Returns:
+        How far the reported growth is outside the range, as a share of it, or
+        ``None`` when the range is too wide to tell.
+    """
+    firm = counts[1] - counts[0]
+    loose = counts[3] - counts[2]
+    low = firm + min(0, loose)
+    high = firm + max(0, loose) + _MESSAGE_MARKS * added
+    if high - low > _GROWTH_RANGE * grown:
+        return None
+    return max(0, low - grown, grown - high) / grown
+
+
 def turn_context_usage(
     calls: list[dict[str, Any]],
     *,
@@ -6517,6 +6603,7 @@ def turn_context_usage(
     too_slow: bool = False,
     sizes: dict[str, int] | None = None,
     ready: threading.Event | None = None,
+    on_count: Callable[[str, float | None], None] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
     """Build a Skynet turn's ``context_usage`` event data and the state the chat stores (SKY-1334).
 
@@ -6556,6 +6643,8 @@ def turn_context_usage(
         sizes: The exact tokens of each part and of the ``messages``, from
             :func:`vendor_token_sizes`; ``None`` counts them here.
         ready: Set when an open-weight model's tokenizer starts the count at once.
+        on_count: Gets the name of the tokenizer after it counted the parts
+            anew, and its gap from :func:`growth_gap`.
 
     Returns:
         The event data and the new state, or ``None`` when no call reported usage.
@@ -6578,7 +6667,9 @@ def turn_context_usage(
     # fingerprint. So the next turn with a tokenizer measures it again (SKY-1333).
     by_length = hashlib.sha256(key.encode()).hexdigest()[:16]
     # The kind of split is in it too, so a chat of an older version gets its new rows.
-    split = f"{tokenizer_name(model)} {SPLIT_VERSION}"
+    # The job can change the source while this runs, so the whole report uses one.
+    source = source_for(model)
+    split = split_name(model, source)
     fingerprint = hashlib.sha256((key + split).encode()).hexdigest()[:16]
     # Image parts have no size in the split, and the next turn replays this turn without them (SKY-1334).
     turn_start = max(
@@ -6609,7 +6700,7 @@ def turn_context_usage(
         system_texts = [text for m in messages if m.get("role") == "system" for text in _message_texts(m)]
         message_texts = [text for m in messages if m.get("role") != "system" for text in _message_texts(m)]
         sections = _skill_sections(skill_texts, skill_names, named_skills)
-        exact = by_tokens and exact_tokenizer(model)
+        exact = by_tokens and exact_tokenizer(model, source)
         if exact:
             prompt = "\n".join(system_texts)
             skill_texts = [text_in_prompt(prompt, text) or text for text in skill_texts]
@@ -6622,11 +6713,20 @@ def turn_context_usage(
             *([json.dumps(spec, ensure_ascii=False)] for spec in tools),
             *sections.values(),
         ]
+        growth = _growth_parts(first, last) if by_tokens and on_count is not None else None
+        if growth is not None:
+            measured_parts += growth[0]
         counts = (
-            count_parts(model, measured_parts, _TOKEN_COUNT_SECONDS, ready)
+            count_parts(model, measured_parts, _TOKEN_COUNT_SECONDS, ready, source)
             if by_tokens
             else [_text_length(texts) for texts in measured_parts]
         )
+        if by_tokens and on_count is not None:
+            gap = None
+            if growth is not None:
+                grown = _usage_field(last["usage"], "prompt_tokens") - _usage_field(first["usage"], "prompt_tokens")
+                gap = growth_gap(grown, counts[-4:], growth[1])
+            on_count(counter_name(model, source), gap)
         system_size, message_size, skill_size, memory_size = counts[:4]
         own_sizes = iter(counts[4:])
         held: dict[str, list[dict[str, Any]]] = {"builtin_tools": [], "connector_tools": []}
@@ -6726,9 +6826,21 @@ async def _report_context_usage(
     stop: asyncio.CancelledError | None = None
     report: tuple[dict[str, Any], dict[str, Any]] | None = None
     ready = threading.Event()
+    counted: list[tuple[str, float | None]] = []
+
+    def on_count(tokenizer: str, gap: float | None) -> None:
+        """Keep how the thread counted the parts.
+
+        Args:
+            tokenizer: The name of the tokenizer.
+            gap: Its gap to the provider's count, or ``None``.
+        """
+        counted.append((tokenizer, gap))
+
+    by_tokens = True
     try:
         async with asyncio.timeout(_TOKEN_COUNT_SECONDS):
-            report = await asyncio.to_thread(turn_context_usage, calls, **options, ready=ready)
+            report = await asyncio.to_thread(turn_context_usage, calls, **options, ready=ready, on_count=on_count)
             stored = options["previous"] or {}
             if sole_author is not None and report is not None and report[1]["fingerprint"] != stored.get("fingerprint"):
                 first = next(call for call in calls if _usage_field(call["usage"], "prompt_tokens") > 0)
@@ -6753,10 +6865,14 @@ async def _report_context_usage(
             # Only the type: the message of a tokenizer error can hold prompt text.
             logger.warning("Could not count the context by tokens: %s", type(error).__name__)
         if report is None:
+            by_tokens = False
             # A turn that waited for its tokenizer or another chat says nothing about its texts, so the next turn counts.
             too_slow = isinstance(error, TimeoutError) and (ready.is_set() or not is_open_weight(options["model"]))
             report = turn_context_usage(calls, **options, by_tokens=False, too_slow=too_slow)
     if report is not None:
+        # The thread of a count that ran out of time can still end, but its rows are not on the screen.
+        if by_tokens and counted:
+            note_turn(options["model"], report[1]["count_method"], *counted[0])
         emit({"event": "context_usage", "data": report[0]})
         emit({"event": "context_state", "data": {**report[1], "todo": todo_counts}})
     if stop is not None:
