@@ -517,8 +517,8 @@ function SavedKeyCard({
 const ROW_ICON_BUTTON =
   "text-muted-foreground hover:text-foreground size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]";
 
-/** The height of a saved key's card with its four lines. */
-const KEY_CARD_HEIGHT = 142;
+/** About the height of a saved key's card: it is 111 to 148 px. */
+const KEY_CARD_HEIGHT = 130;
 
 function ProviderKeyRow({
   provider,

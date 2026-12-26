@@ -15521,7 +15521,7 @@
     "settings.keys.json_validate": "Validate",
     "settings.keys.json_warn_dupe": "Item {n}: duplicate {provider} entry — the last one wins.",
     "settings.keys.json_warn_replace": "{provider} already has a saved key — importing replaces it.",
-    "settings.keys.load_failed": "Couldn't load your saved keys. A key can already be saved.",
+    "settings.keys.load_failed": "Couldn't load your saved keys. You may already have one.",
     "settings.keys.mode.exclusive": "Exclusive",
     "settings.keys.mode.prefer": "Prefer this key",
     "settings.keys.mode.required": "Required",

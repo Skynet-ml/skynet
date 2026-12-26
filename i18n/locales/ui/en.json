@@ -1843,7 +1843,7 @@
   "settings.group.system": "System",
   "settings.group.workflows": "Workflows",
   "settings.keys.add": "Add key",
-  "settings.keys.load_failed": "Couldn't load your saved keys. A key can already be saved.",
+  "settings.keys.load_failed": "Couldn't load your saved keys. You may already have one.",
   "settings.keys.add_another": "Add another key",
   "settings.keys.add_dialog_title": "Add {provider} key",
   "settings.keys.add_dialog_description": "You cannot see the key again after you save it.",

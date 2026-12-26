@@ -832,11 +832,11 @@ function InvitePeople({
           </div>
         )}
       </div>
-      {message ? (
-        <FieldMessage id={messageId} message={message} />
-      ) : role !== TRANSFER_VALUE && roleDesc(role) ? (
+      {!message && role !== TRANSFER_VALUE && roleDesc(role) ? (
         <p className="text-xs text-muted-foreground/80">{roleDesc(role)}</p>
-      ) : null}
+      ) : (
+        <FieldMessage id={messageId} message={message} />
+      )}
     </div>
   );
 }
