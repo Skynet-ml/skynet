@@ -23,12 +23,15 @@ from dspy.clients.base_lm import GLOBAL_HISTORY
 from dspy.streaming import StreamListener, StreamResponse
 from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices
 
+from core.billing.model_gateway import ROUTE_KEY
+from core.models import ModelConfig
 from core.service_gateway import language_models
 from core.service_gateway.language_models import (
     LmUsageTotals,
     MeteredLM,
     activate_job_lm_budget,
     activate_job_usage_registry,
+    build_language_model,
     job_usage_snapshot,
     model_usages_from_history,
     total_tokens_from_history,
@@ -447,3 +450,64 @@ def test_a_workflow_preview_streams_a_cut_character_whole(monkeypatch: pytest.Mo
         items = list(program(question="q"))
     assert "".join(item.chunk for item in items if isinstance(item, StreamResponse)) == "ok 😀 end of the answer"
     assert items[-1].answer == "ok 😀 end of the answer"
+
+
+@pytest.mark.parametrize("model", ["litellm_proxy/x/y", "openrouter/x/y"])
+async def test_streamed_call_asks_the_host_for_its_usage(monkeypatch: pytest.MonkeyPatch, model: str) -> None:
+    """A streamed call records the host's tokens, not LiteLLM's own count, which leaves out the tools (SKY-1459)."""
+    requests = _stream(monkeypatch, [{"content": "hi"}])
+    lm = MeteredLM(model=model, api_key="test", cache=False)
+
+    await _relayed(lm, messages=[{"role": "user", "content": "x"}])
+
+    assert requests[0]["stream_options"] == {"include_usage": True}
+
+
+@pytest.mark.parametrize("address", ["base_url", "api_base"])
+async def test_streamed_call_to_a_custom_endpoint_sends_no_stream_options(
+    monkeypatch: pytest.MonkeyPatch, address: str
+) -> None:
+    """A user's own endpoint can refuse the field, so a call to it keeps the request it always got."""
+    requests = _stream(monkeypatch, [{"content": "hi"}])
+    lm = MeteredLM(model="openai/m", api_key="test", cache=False, **{address: "https://llm.example.com/v1"})
+
+    await _relayed(lm, messages=[{"role": "user", "content": "x"}])
+
+    assert "stream_options" not in requests[0]
+
+
+async def test_streamed_call_through_the_budget_relay_sends_no_stream_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The relay can forward to a user's own endpoint, which can refuse the field, and it meters the reply itself."""
+    requests = _stream(monkeypatch, [{"content": "hi"}])
+    route = {"url": "https://relay.example.com/v1", "model": "route-id", "token": "test"}
+    config = ModelConfig(name="openai/m", extra={ROUTE_KEY: route})
+    lm = build_language_model(config, disable_cache=True)
+
+    await _relayed(lm, messages=[{"role": "user", "content": "x"}])
+
+    assert requests[0]["model"] == "litellm_proxy/route-id"
+    assert "stream_options" not in requests[0]
+
+
+async def test_whole_reply_call_sends_no_stream_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A call that does not stream sends no stream options, which hosts refuse without a stream."""
+    requests: list[dict[str, Any]] = []
+
+    def completion(**request: Any) -> litellm.ModelResponse:
+        """Answer one call.
+
+        Args:
+            **request: The provider request.
+
+        Returns:
+            The reply.
+        """
+        requests.append(request)
+        return litellm.ModelResponse(model="m", choices=[{"message": {"role": "assistant", "content": "hi"}}])
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    lm = MeteredLM(model="openrouter/x/y", api_key="test", cache=False)
+
+    lm(messages=[{"role": "user", "content": "x"}])
+
+    assert "stream_options" not in requests[0]
