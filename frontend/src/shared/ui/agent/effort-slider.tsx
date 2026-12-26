@@ -312,7 +312,7 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
                 onClick={(e) => pickSpeed(e.detail)}
                 className={cn(
                   "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full px-0.5 transition-colors duration-150 ease-out motion-reduce:transition-none",
-                  "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   speed !== "off"
                     ? "text-primary hover:bg-primary/10"
                     : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
@@ -337,7 +337,7 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
                 !showReset && cn("-me-3.5 rounded-e-none", fast || ultrafast ? "pe-[3.375rem]" : "pe-[1.375rem]"),
                 // With no slider below, the button is the whole panel, so the hover fills its height too.
                 !hasLevels && "-mb-3.5 -mt-3 pb-3.5 pt-3",
-                "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 !hasLevels && cn("rounded-[inherit] focus-visible:ring-inset", (fast || ultrafast) && "rounded-s-lg"),
               )}
             >
@@ -373,7 +373,7 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
                   "hover:bg-accent hover:text-foreground active:scale-90",
                   // At the default there is nothing to reset, so the button stays still.
                   "aria-disabled:cursor-default aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground aria-disabled:active:scale-100",
-                  "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 )}
               >
                 <ArrowCounterClockwise
@@ -444,7 +444,7 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
           }}
           className={cn(
             "group relative mt-2 h-5 cursor-pointer touch-none rounded-full",
-            "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           )}
         >
           {/* The glow sits outside the track, which clips the fill to its pill. */}

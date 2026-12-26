@@ -124,7 +124,7 @@ export function QuestionChoices({
                 "active:scale-[0.98] motion-reduce:active:scale-100",
                 pressed ? "on-primary on-ink-fill" : "border-border bg-background",
                 "cursor-pointer hover:border-primary-fill/50 hover:bg-primary-fill/5",
-                "focus-visible:border-primary-fill/60 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
+                "focus-visible:border-primary-fill/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 "disabled:pointer-events-none disabled:opacity-50",
               )}
             >
@@ -203,7 +203,7 @@ const CARD = cn(
   "transition-[color,background-color,border-color,scale] duration-100 ease-out motion-reduce:transition-none",
   "active:scale-[0.98] motion-reduce:active:scale-100",
   "cursor-pointer hover:border-primary-fill/50 hover:bg-primary-fill/5",
-  "focus-visible:border-primary-fill/60 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
+  "focus-visible:border-primary-fill/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
 );
 /** The number badge at a card's start. */
 const BADGE = cn(
@@ -500,7 +500,7 @@ export function AskQuestions({
                 className={cn(
                   "flex min-h-6 max-w-40 shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium",
                   "transition-colors duration-100 motion-reduce:transition-none",
-                  "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   current
                     ? "border border-transparent text-on-ink-fill"
                     : cn(BADGE_IDLE, "hover:border-primary-fill/40"),

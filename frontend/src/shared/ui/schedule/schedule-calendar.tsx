@@ -126,7 +126,7 @@ export function ScheduleCalendar({
               aria-label={label}
               disabled={disabled}
               onClick={() => page(step)}
-              className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 grid size-8 place-items-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 disabled:pointer-events-none disabled:opacity-30 motion-reduce:transition-none"
+              className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 grid size-8 place-items-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30 motion-reduce:transition-none"
             >
               <Icon
                 className={cn(
@@ -155,7 +155,7 @@ export function ScheduleCalendar({
               onClick={() => onChange(pickWeekday(value, weekday))}
               className={cn(
                 "h-7 rounded-md text-[11px] font-semibold uppercase tracking-wide transition-colors",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 disabled:cursor-default",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default",
                 on ? "text-primary" : "text-muted-foreground",
                 weekdayPickable && "hover:bg-background",
               )}
@@ -198,7 +198,7 @@ export function ScheduleCalendar({
                   onFocus={() => inMonth && setHovered(day)}
                   className={cn(
                     "group grid h-10 place-items-center rounded-md text-sm tabular-nums",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 disabled:cursor-default",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default",
                     !inMonth && "invisible",
                     past && "text-muted-foreground/45",
                   )}
@@ -336,7 +336,7 @@ function HourClock({
               <span
                 className={cn(
                   "grid size-[24px] place-items-center rounded-full text-[11px] font-medium tabular-nums transition-[background-color,color,transform] duration-150 group-active/hour:scale-90",
-                  "group-focus-visible/hour:ring-2 group-focus-visible/hour:ring-primary/45",
+                  "group-focus-visible/hour:ring-2 group-focus-visible/hour:ring-ring",
                   lit
                     ? "bg-primary-fill text-primary-foreground shadow-sm"
                     : "text-muted-foreground group-hover/hour:bg-background group-hover/hour:text-foreground",

@@ -151,7 +151,7 @@ export function Segmented<T extends string>({
             }}
             onClick={() => onChange(o.value)}
             className={cn(
-              "relative min-w-0 cursor-pointer text-center font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 disabled:cursor-not-allowed disabled:opacity-40",
+              "relative min-w-0 cursor-pointer text-center font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40",
               radius,
               sm ? "min-h-[44px] px-2.5 py-1 text-xs" : "min-h-[44px] px-2 py-2 text-sm sm:px-3",
               "lg:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]",

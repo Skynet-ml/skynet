@@ -143,7 +143,7 @@ export function Carousel<T>({
     <div
       className={cn(
         "select-none rounded-xl",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-1",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
         framed && "overflow-hidden border border-border/40 bg-background/80",
         className,
       )}
@@ -253,7 +253,7 @@ export function Carousel<T>({
               // flagged cues so the strip never leans on colour alone.
               className={cn(
                 "group/dot relative inline-flex size-[44px] items-center justify-center rounded-full cursor-pointer md:size-7 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-1",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
               )}
             >
               <span
@@ -321,7 +321,7 @@ export function CarouselNav({
         "inline-flex size-[44px] items-center justify-center rounded-full md:size-7 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]",
         "border border-border/50 bg-background/85",
         "transition-[background-color,border-color,transform] duration-150 ease-out motion-reduce:transition-none cursor-pointer",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-1",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
         "hover:bg-accent/60 hover:border-border active:scale-[0.96]",
         "disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-background/85",
         "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110",

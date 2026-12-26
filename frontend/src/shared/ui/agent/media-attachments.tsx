@@ -168,7 +168,7 @@ function fractionAt(e: React.PointerEvent<Element>): number {
 export const CARD = cn(
   "relative shrink-0 overflow-hidden rounded-xl border border-border bg-muted",
   "transition-colors duration-150 hover:border-input",
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
 );
 
 /** The 120px square of a composer tile, as Claude draws it. */
@@ -193,7 +193,7 @@ function RemoveButton({ name, onRemove }: { name: string; onRemove: () => void }
         "ring-2 ring-background",
         // The hit area reaches a little past the 20px circle.
         "before:absolute before:-inset-1 before:content-['']",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         "opacity-0 group-hover/tile:opacity-100 group-focus-within/tile:opacity-100 any-pointer-coarse:opacity-100 [@media(hover:none)]:opacity-100",
       )}
     >
@@ -498,7 +498,7 @@ function Waveform({
       aria-valuenow={Math.round(audio.time)}
       aria-valuetext={clock(audio.time)}
       className={cn(
-        "flex cursor-pointer items-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+        "flex cursor-pointer items-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         className,
       )}
       onKeyDown={(e) => {
@@ -562,7 +562,7 @@ function AudioTile({ media }: { media: MediaAttachment }) {
         <AudioButton
           media={media}
           audio={audio}
-          className="size-7 bg-primary-fill text-primary-foreground focus-visible:ring-primary/40"
+          className="size-7 bg-primary-fill text-primary-foreground focus-visible:ring-ring"
           iconClassName="size-3.5"
         />
         <span
@@ -779,7 +779,7 @@ export function ChatImage({
           onClick={onOpen}
           aria-label={msg("shared.agent.media_open", { name: media.name })}
           title={media.name}
-          className="absolute inset-0 cursor-zoom-in rounded-[inherit] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
+          className="absolute inset-0 cursor-zoom-in rounded-[inherit] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         />
       )}
     </span>

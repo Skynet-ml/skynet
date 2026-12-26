@@ -281,7 +281,7 @@ export function AppDatePicker({
           type="button"
           aria-label={ariaLabel ?? msg("explore.datepicker.open")}
           data-has-value={displayValue ? "true" : "false"}
-          className={`group inline-flex w-full items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2 text-[13px] text-foreground transition-colors cursor-pointer hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 data-[state=open]:border-foreground/40 ${className ?? ""}`}
+          className={`group inline-flex w-full items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2 text-[13px] text-foreground transition-colors cursor-pointer hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:border-foreground/40 ${className ?? ""}`}
         >
           <span
             dir={displayValue ? "ltr" : undefined}
@@ -308,7 +308,7 @@ export function AppDatePicker({
                 onClick={() => setViewDate(addMonths(viewDate, -1))}
                 aria-label={msg("explore.datepicker.previous_month")}
                 disabled={prevMonthDisabled}
-                className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-7 items-center justify-center rounded-md text-foreground/60 transition-colors duration-150 ease-out motion-reduce:transition-none cursor-pointer hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:text-foreground/25 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+                className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-7 items-center justify-center rounded-md text-foreground/60 transition-colors duration-150 ease-out motion-reduce:transition-none cursor-pointer hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:text-foreground/25 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <PrevMonthIcon className="size-4" aria-hidden="true" />
               </button>
@@ -325,7 +325,7 @@ export function AppDatePicker({
                 onClick={() => setViewDate(addMonths(viewDate, 1))}
                 aria-label={msg("explore.datepicker.next_month")}
                 disabled={nextMonthDisabled}
-                className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-7 items-center justify-center rounded-md text-foreground/60 transition-colors duration-150 ease-out motion-reduce:transition-none cursor-pointer hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:text-foreground/25 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+                className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-7 items-center justify-center rounded-md text-foreground/60 transition-colors duration-150 ease-out motion-reduce:transition-none cursor-pointer hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:text-foreground/25 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <NextMonthIcon className="size-4" aria-hidden="true" />
               </button>
@@ -387,7 +387,7 @@ export function AppDatePicker({
                     tabIndex={isFocused ? 0 : -1}
                     onClick={() => handleSelect(cell)}
                     onFocus={() => setFocusedDate(cell)}
-                    className={`relative inline-flex size-9 items-center justify-center rounded-md text-[12.5px] tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 ${
+                    className={`relative inline-flex size-9 items-center justify-center rounded-md text-[12.5px] tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                       oor
                         ? "cursor-not-allowed text-foreground/25"
                         : isSelected
@@ -409,7 +409,7 @@ export function AppDatePicker({
               type="button"
               onClick={goToday}
               disabled={isOutOfRange(today, minDate, maxDate)}
-              className="inline-flex items-center justify-center rounded-md px-2 py-1 text-[12px] text-foreground/65 transition-colors cursor-pointer hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:text-foreground/25 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+              className="inline-flex items-center justify-center rounded-md px-2 py-1 text-[12px] text-foreground/65 transition-colors cursor-pointer hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:text-foreground/25 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {msg("explore.datepicker.today")}
             </button>
@@ -417,7 +417,7 @@ export function AppDatePicker({
               type="button"
               onClick={handleClear}
               disabled={!selectedDate}
-              className="inline-flex items-center justify-center rounded-md px-2 py-1 text-[12px] text-foreground/65 transition-colors cursor-pointer hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:text-foreground/25 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+              className="inline-flex items-center justify-center rounded-md px-2 py-1 text-[12px] text-foreground/65 transition-colors cursor-pointer hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:text-foreground/25 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {msg("explore.datepicker.clear")}
             </button>

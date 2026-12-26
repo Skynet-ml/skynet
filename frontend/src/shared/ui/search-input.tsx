@@ -52,7 +52,7 @@ export function SearchInput({
       className={cn(
         SEARCH_BAR_CLASS,
         SIZE_CLASS[size],
-        "group/search relative flex w-full min-w-0 shrink-0 cursor-text items-center gap-1.5 ps-2.5 pe-1 has-[input:focus]:border-primary/50 has-[input:focus]:bg-background has-[input:focus]:ring-2 has-[input:focus]:ring-primary/15 has-[input:disabled]:pointer-events-none has-[input:disabled]:opacity-50",
+        "group/search relative flex w-full min-w-0 shrink-0 cursor-text items-center gap-1.5 ps-2.5 pe-1 has-[input:focus]:border-ring has-[input:focus]:bg-background has-[input:focus]:ring-2 has-[input:focus]:ring-ring/50 has-[input:disabled]:pointer-events-none has-[input:disabled]:opacity-50",
         className,
       )}
     >
@@ -83,7 +83,7 @@ export function SearchInput({
               onClear();
             }}
             aria-label={msg("search.clear")}
-            className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 max-lg:-me-1 max-lg:size-[44px] lg:size-6 lg:hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 motion-reduce:transition-none"
+            className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 max-lg:-me-1 max-lg:size-[44px] lg:size-6 lg:hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
           >
             <X className="size-3.5" aria-hidden="true" />
           </button>

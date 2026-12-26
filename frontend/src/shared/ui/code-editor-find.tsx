@@ -222,7 +222,7 @@ function FindPanel({ view, listeners, replaceOpen, onReplaceOpenChange }: FindPa
             "focus-within:ring-2",
             invalid
               ? "border-[#B5654A] hover:border-[#B5654A] focus-within:ring-[#B5654A]/40"
-              : "has-[input:focus]:border-primary/50 focus-within:ring-primary/15",
+              : "has-[input:focus]:border-ring focus-within:ring-ring/50",
           )}
         >
           <MagnifyingGlass

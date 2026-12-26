@@ -38,7 +38,7 @@ interface PendingMessagesProps {
 const iconButtonClass = cn(
   "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]",
   "transition-colors hover:bg-accent/60 hover:text-foreground",
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
   "disabled:pointer-events-none disabled:opacity-50",
 );
 

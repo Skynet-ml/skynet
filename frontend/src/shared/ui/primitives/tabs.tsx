@@ -47,7 +47,7 @@ const UNDERLINE_TABS_LIST_CLASS =
   "relative inline-flex h-auto group-data-[orientation=horizontal]/tabs:h-auto w-full gap-0 rounded-none border-0 border-b border-border bg-transparent p-0 backdrop-blur-none";
 const UNDERLINE_TABS_INDICATOR_CLASS = `pointer-events-none absolute -bottom-px z-0 h-0.5 bg-primary transition-[inset-inline-start] ${HIGHLIGHT_EASE_CLASS}`;
 const UNDERLINE_TABS_TRIGGER_CLASS =
-  "relative z-10 min-h-[44px] lg:min-h-10 rounded-none px-2.5 py-2 text-sm font-normal cursor-pointer border-none bg-transparent text-foreground/70 shadow-none transition-colors active:translate-y-0 active:scale-100 data-[state=active]:bg-transparent data-[state=active]:font-medium data-[state=active]:text-primary data-[state=active]:shadow-none data-[state=active]:border-none hover:text-foreground data-[state=active]:hover:text-primary focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-primary/45 gap-1.5";
+  "relative z-10 min-h-[44px] lg:min-h-10 rounded-none px-2.5 py-2 text-sm font-normal cursor-pointer border-none bg-transparent text-foreground/70 shadow-none transition-colors active:translate-y-0 active:scale-100 data-[state=active]:bg-transparent data-[state=active]:font-medium data-[state=active]:text-primary data-[state=active]:shadow-none data-[state=active]:border-none hover:text-foreground data-[state=active]:hover:text-primary focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring gap-1.5";
 
 function TabsList({
   className,
