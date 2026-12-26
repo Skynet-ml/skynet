@@ -48,6 +48,7 @@ function CredentialInput({
         spellCheck={false}
         rows={3}
         placeholder={field.placeholder}
+        data-tab-fill={field.secret ? undefined : ""}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={onKeyDown}
@@ -66,6 +67,7 @@ function CredentialInput({
       autoFocus={autoFocus}
       autoComplete="off"
       placeholder={field.placeholder}
+      data-tab-fill={field.secret ? undefined : ""}
       value={value}
       onChange={(e) => onChange(e.target.value)}
       onKeyDown={onKeyDown}

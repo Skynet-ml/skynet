@@ -320,7 +320,7 @@ void test("each status shows its badge, the host and the last error", async () =
   assert.match(row(LINEAR_ID).textContent ?? "", /Connected/);
   assert.match(row(LINEAR_ID).textContent ?? "", /mcp\.linear\.app/);
   assert.match(row("a").textContent ?? "", /Needs sign-in/);
-  assert.match(row("a").textContent ?? "", /Sign in to the MCP server Needs again\./);
+  assert.doesNotMatch(row("a").textContent ?? "", /Sign in to the MCP server/);
   assert.match(row("b").textContent ?? "", /Failed/);
   assert.match(row("b").textContent ?? "", /b\.example\.com/);
   assert.match(row("b").textContent ?? "", /did not complete the sign-in/);
@@ -2137,7 +2137,8 @@ for (const [kind, status, authorize_url] of [
     assert.equal(opened.length, 0, "no sign-in starts");
     assert.equal(toastErrors.length, 1);
     assert.deepEqual(deletes(), []);
-    assert.ok(macRow());
+    // One row for the server; its Mac copy is not removed.
+    assert.ok(!macRow());
   });
 }
 
@@ -2245,7 +2246,8 @@ void test("move to the account: a connection that another device added is not ch
   assert.deepEqual(changes(), []);
   assert.equal(toastErrors.length, 1);
   assert.match(toastErrors[0]!, /notes/);
-  assert.ok(macRow());
+  // The account and the Mac hold the same server, so the list shows it once.
+  assert.ok(!macRow());
   assert.match(row(LINEAR_ID).textContent ?? "", /Connected/);
 });
 
@@ -2341,7 +2343,8 @@ void test("move to the account: a failed removal keeps the Mac server, shows one
   await send(signedIn);
   await React.act(flush);
   assert.deepEqual(deletes(), [NOTES_PATH]);
-  assert.ok(macRow());
+  // The account and the Mac hold the same server, so the list shows it once.
+  assert.ok(!macRow());
   assert.equal(toastErrors.length, 1);
 });
 
@@ -2402,7 +2405,8 @@ void test("move to the account: a change on the Mac that the open list does not 
   await send(signedIn);
   await React.act(flush);
   assert.deepEqual(deletes(), []);
-  assert.ok(macRow());
+  // The account and the Mac hold the same server, so the list shows it once.
+  assert.ok(!macRow());
 });
 
 void test("move to the account: a list that changes during the last check removes the Mac server once", async () => {
@@ -2469,7 +2473,8 @@ void test("a Mac server that the user adds after a hand removal is not part of a
   state.servers = [macServer({ source: null })];
   await mount();
   assert.deepEqual(deletes(), []);
-  assert.ok(macRow());
+  // The account and the Mac hold the same server, so the list shows it once.
+  assert.ok(!macRow());
 });
 
 void test("the account takes only a server that needs nothing but its URL and has no limits", async () => {
@@ -2505,7 +2510,8 @@ void test("a server whose name the account already has, and an unlinked Mac, off
   fakeMacServers([macServer()]);
   connections = [notesConnection({ status: "connected" })];
   await mount();
-  assert.ok(macRow());
+  // The account and the Mac hold the same server, so the list shows it once.
+  assert.ok(!macRow());
   assert.ok(!document.querySelector(`[aria-label="${MOVE_NOTES}"]`));
   assert.deepEqual(deletes(), [], "only a started move removes a Mac server");
   unmount?.();

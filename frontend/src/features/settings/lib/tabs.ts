@@ -24,6 +24,7 @@ import {
   ShieldCheck,
   Terminal,
   User,
+  Package,
 } from "@/shared/ui/icons";
 import type { Icon } from "@/shared/ui/icons";
 import { splitKeywords } from "@/shared/lib/app-pages";
@@ -45,6 +46,7 @@ const SETTINGS_TAB_ORDER = [
   "chat",
   "code",
   "skills",
+  "plugins",
   "clis",
   "providers",
   "connectors",
@@ -177,7 +179,19 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     keywordsKey: "app.shell.search.kw.skills",
     rowKeys: [],
     webRowKeys: ["settings.skills.title"],
-    macRowKeys: ["settings.skills.sync.label", "settings.skills.sync.copies"],
+    macRowKeys: [
+      "settings.skills.sync.label",
+      "settings.skills.sync.copies",
+      "settings.skills.installed.title",
+    ],
+    group: "workflows",
+  },
+  plugins: {
+    icon: Package,
+    labelKey: "settings.tab.plugins",
+    keywordsKey: "app.shell.search.kw.plugins",
+    rowKeys: [],
+    macRowKeys: ["settings.plugins.title", "settings.plugins.directory"],
     group: "workflows",
   },
   mods: {
