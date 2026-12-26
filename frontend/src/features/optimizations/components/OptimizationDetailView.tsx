@@ -970,7 +970,10 @@ export function OptimizationDetailView({
                   />
                 </div>
                 {job.name && (
-                  <h2 className="text-lg sm:text-xl font-bold tracking-tight" dir="auto">
+                  <h2
+                    className="text-lg sm:text-xl font-bold tracking-tight text-balance"
+                    dir="auto"
+                  >
                     {job.name}
                   </h2>
                 )}
@@ -978,7 +981,9 @@ export function OptimizationDetailView({
               {job.description && (
                 <p className="flex items-start gap-1.5 text-sm text-muted-foreground/70 leading-relaxed">
                   <TextAlignLeft className="mt-1 size-3.5 shrink-0" aria-hidden="true" />
-                  <span dir="auto">{job.description}</span>
+                  <span className="text-balance" dir="auto">
+                    {job.description}
+                  </span>
                 </p>
               )}
               <button

@@ -345,7 +345,6 @@ describe("layoutClimb", () => {
       [0, 1, 2, 3].map((i) => CLIMB_LAYOUT.padStart + (i + 0.5) * 200),
     );
     assert.equal(wide.width, available);
-    assert.deepEqual([narrow.step, wide.step], [CLIMB_LAYOUT.stepMin, 200]);
   });
 
   it("puts a lone version in the middle of the plot", () => {

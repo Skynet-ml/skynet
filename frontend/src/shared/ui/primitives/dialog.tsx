@@ -67,9 +67,9 @@ function DialogContent({
         // Centred with `translate`, not `transform`: the open and close
         // keyframes animate `transform`, and would drop the centring mid-motion.
         style={{ zIndex: 50, top: "50%", left: "50%", translate: "-50% -50%" }}
-        // Non-Radix portals (e.g. the excel-filter dropdown) mount on
-        // document.body, so Radix sees clicks inside them as "outside" and
-        // would dismiss the dialog. Portals marked modal-safe opt out.
+        // A portal on document.body (e.g. the column filter panel) is outside
+        // this element, and a click inside it must not dismiss the dialog.
+        // Portals marked modal-safe opt out.
         onInteractOutside={(event) => {
           const target = event.target as Element | null;
           if (target?.closest?.("[data-modal-safe-portal]")) {

@@ -427,10 +427,10 @@ export function ClimbChart({
   const atZoomFloor = view.k <= restView.k;
 
   // A climb shrunk to fit a phone still needs a touch-sized node. The resting frame is
-  // the smallest one, and half a version slot is the most a node can take from its neighbor.
+  // the smallest one, and half the narrowest version slot never reaches into a neighbor.
   const hitRadius = Math.max(
     CLIMB_LAYOUT.nodeRadius,
-    Math.min(TOUCH_TARGET_PX / 2 / restView.k, layout.step / 2),
+    Math.min(TOUCH_TARGET_PX / 2 / restView.k, CLIMB_LAYOUT.stepMin / 2),
   );
 
   const transform = `translate(${view.tx}, ${view.ty}) scale(${view.k})`;

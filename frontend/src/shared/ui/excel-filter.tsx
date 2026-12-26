@@ -209,7 +209,13 @@ export function ColumnHeader<K extends string>({
           )}
           aria-label={formatMsg("shared.excel_filter.sort_by", { label })}
         >
-          <span className="min-w-0 overflow-hidden text-ellipsis" title={label}>
+          {/* The label's own direction, so a long Latin name in a Hebrew page is cut at its end.
+              Its lines still align with the page, not with that direction; Chrome only has the prefixed value. */}
+          <span
+            className="min-w-0 overflow-hidden text-ellipsis [text-align:-webkit-match-parent] [text-align:match-parent]"
+            dir="auto"
+            title={label}
+          >
             {label}
           </span>
           {sortActive ? (

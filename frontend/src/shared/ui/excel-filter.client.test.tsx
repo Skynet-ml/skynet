@@ -102,6 +102,11 @@ afterEach(async () => {
 });
 after(() => dom.window.close());
 
+void test("a header name takes its own direction, so a long Latin name keeps its start in Hebrew", () => {
+  const name = container.querySelector('th span[title="status"]')!;
+  assert.equal(name.getAttribute("dir"), "auto");
+});
+
 void test("Cancel closes the panel, keeps the applied filter and drops the draft", async () => {
   await click(trigger("status"));
   assert.deepEqual(checked(), [false, true, false, false]);
