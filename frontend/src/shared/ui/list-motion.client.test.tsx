@@ -146,7 +146,10 @@ void test("the entrance plays one time, and only after a skeleton", async () => 
     );
   }
   const ids = Array.from({ length: 15 }, (_, i) => `r${i}`);
-  const first = await mount(<Loaded loading ids={[]} />);
+  const first = await mount(<Loaded loading={false} ids={[]} />);
+  await first.show(<Loaded loading ids={[]} />);
+  await first.show(<Loaded loading={false} ids={[]} />);
+  await first.show(<Loaded loading ids={[]} />);
   await first.show(<Loaded loading={false} ids={ids} />);
   assert.equal(played.length, 15);
   assert.deepEqual([played[0]!.delay, played[1]!.delay, played[14]!.delay], [0, 30, 360]);

@@ -362,10 +362,13 @@ export function useListEntrance(
       waited.current ??= true;
       return;
     }
+    const shown = ref.current?.querySelectorAll(rows);
+    // A list can end one load with no rows, and then start the load that brings them.
+    if (waited.current !== false && !shown?.length) return;
     const first = waited.current;
     waited.current = false;
     if (!first || reduce) return;
-    ref.current?.querySelectorAll(rows).forEach((row, i) =>
+    shown?.forEach((row, i) =>
       row.animate?.(
         [
           { opacity: 0, transform: "translateY(4px)" },
