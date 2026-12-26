@@ -10,7 +10,7 @@ import json
 import logging
 import secrets
 import socket
-from dataclasses import dataclass, field, replace
+from dataclasses import astuple, dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -26,7 +26,7 @@ from sqlalchemy.pool import StaticPool
 from ...api.auth import AuthenticatedUser, get_authenticated_user
 from ...api.routers.billing import create_billing_router
 from ...billing.byok_upstreams import NO_KEY
-from ...billing.byok_vault import ProviderKeyVault
+from ...billing.byok_vault import ProviderKeyVault, SyncedKey
 from ...config import settings
 from ...storage.models import BillingProviderKeyModel, UserConnectorModel
 from .. import byok_sync, hosted_link
@@ -963,3 +963,377 @@ def test_a_local_only_entry_is_not_named_in_logs(
     assert "Skipped a provider key" in caplog.text
     for text in (_LOCAL_SECRET, "gpu.example.com", "192.168.1.20"):
         assert text not in caplog.text
+
+
+@pytest.mark.parametrize("edit", [{"label": "Mac"}, {"disabled": True}])
+def test_a_replaced_hosted_secret_survives_a_local_edit_of_a_private_entry(
+    engine: Engine, hosted: FakeHosted, store: FakeKeyStore, dns: dict[str, str], edit: dict[str, Any]
+) -> None:
+    """A rename or a disable on the Mac does not make the sync delete a new hosted secret."""
+    _link(engine, hosted)
+    key_id = _save(engine, _LOCAL_SECRET, _PUBLIC_BASE)
+    _sync(engine)
+    [copy] = store.keys.values()
+    dns["models.example.com"] = "192.168.1.20"
+    _vault(engine).update_key(_USER, key_id, **edit)
+    copy["secret"] = _HOSTED_SECRET
+
+    _sync(engine)
+    _sync(engine)
+
+    assert [key["secret"] for key in store.keys.values()] == [_HOSTED_SECRET]
+    assert sorted(_entries(engine)) == sorted([(_PUBLIC_BASE, _LOCAL_SECRET), (_PUBLIC_BASE, _HOSTED_SECRET)])
+
+
+def test_a_copy_that_refused_an_edit_is_deleted_when_the_entry_becomes_local(
+    engine: Engine, hosted: FakeHosted, store: FakeKeyStore, dns: dict[str, str]
+) -> None:
+    """The mark of a refused edit still shows that the hosted copy did not change."""
+    _link(engine, hosted)
+    key_id = _save(engine, _LOCAL_SECRET, _PUBLIC_BASE)
+    _sync(engine)
+    store.refused_patches.update(store.keys)
+    _vault(engine).update_key(_USER, key_id, label="Mac")
+    _sync(engine)
+    dns["models.example.com"] = "192.168.1.20"
+    _save(engine, "sk-local-test-0003", _PUBLIC_BASE, key_id=key_id)
+
+    _sync(engine)
+
+    assert store.keys == {}
+    assert _entries(engine) == [(_PUBLIC_BASE, "sk-local-test-0003")]
+
+
+_GPU = "https://gpu.example.com/v1"
+_OFFICE = "https://office.example.com/v1"
+_HOME = "http://192.168.1.20:11434/v1"
+# An action of the small model: who acts, the changed field, and its new value.
+_ACTIONS: list[tuple[str, str, Any]] = [
+    ("mac", "label", "Mac"),
+    ("mac", "disabled", True),
+    ("mac", "secret", None),
+    ("mac", "api_base", _PUBLIC_BASE),
+    ("mac", "api_base", _HOME),
+    ("mac", "delete", None),
+    ("web", "label", "Web"),
+    ("web", "disabled", True),
+    ("web", "secret", None),
+    ("web", "api_base", _PUBLIC_BASE),
+    # Public for hosted, but private on the user's network.
+    ("web", "api_base", _OFFICE),
+    ("web", "delete", None),
+    ("dns", "gpu", "10.0.0.5"),
+    ("dns", "gpu", "8.8.4.4"),
+]
+
+
+def _content(key: SyncedKey) -> tuple[Any, ...]:
+    """Return the synced fields of a key.
+
+    Args:
+        key: A key of one side.
+
+    Returns:
+        The endpoint, secret, label and on or off state.
+    """
+    return key.api_base, key.secret, key.label, key.disabled
+
+
+@dataclass
+class _World:
+    """Both key stores in memory, and what the user did, for the small-model test.
+
+    It stands in for the engine, the vault and hosted, so one sync takes microseconds.
+    """
+
+    gpu: str
+    rows: dict[str, SyncedKey] = field(default_factory=dict)
+    web: dict[str, SyncedKey] = field(default_factory=dict)
+    # Rows and hosted keys with an edit that the other side does not have.
+    mac_edits: set[str] = field(default_factory=set)
+    web_edits: set[str] = field(default_factory=set)
+    # Secrets that the user replaced or deleted, on any side.
+    given_up: set[str] = field(default_factory=set)
+    # Endpoint and secret of each key that the user replaced or deleted on the Mac.
+    gone: set[tuple[Any, ...]] = field(default_factory=set)
+    writes: int = 0
+    made: int = 0
+
+    def copy(self) -> _World:
+        """Return an independent copy.
+
+        Returns:
+            The copy. The keys are shared, because no one changes a key in place.
+        """
+        sets = {name: set(getattr(self, name)) for name in ("mac_edits", "web_edits", "given_up", "gone")}
+        return replace(self, rows=dict(self.rows), web=dict(self.web), **sets)
+
+    def private(self, key: SyncedKey) -> bool:
+        """Return whether only the Mac can use a key now.
+
+        Args:
+            key: The key.
+
+        Returns:
+            True for the home address, the office name, and the GPU name while it is private.
+        """
+        return key.api_base in {_HOME, _OFFICE} or (key.api_base == _GPU and self.gpu.startswith("10."))
+
+    def active(self) -> list[SyncedKey]:
+        """Return the keys that the Mac shows.
+
+        Returns:
+            The rows that are not deleted.
+        """
+        return [row for row in self.rows.values() if not row.deleted]
+
+    def state(self) -> list[Any]:
+        """Return all that a sync can change.
+
+        Returns:
+            The rows, with the pair data, the hosted keys and the write count.
+        """
+        return [[astuple(row) for row in self.rows.values()], [astuple(key) for key in self.web.values()], self.writes]
+
+    def new_id(self, side: str) -> str:
+        """Return the next key id.
+
+        Args:
+            side: The side that makes the key.
+
+        Returns:
+            The id.
+        """
+        self.made += 1
+        return f"{side}-{self.made}"
+
+    def act(self, side: str, name: str, value: Any) -> bool:
+        """Do one user action on the first key of a side.
+
+        Args:
+            side: ``mac``, ``web`` or ``dns``.
+            name: The field to change, or ``delete``.
+            value: The new value; a secret gets a new value each time.
+
+        Returns:
+            False when the action changes nothing.
+        """
+        if side == "dns":
+            changed, self.gpu = self.gpu != value, value
+            return changed
+        keys = self.active() if side == "mac" else list(self.web.values())
+        if not keys:
+            return False
+        key = keys[0]
+        if name == "secret":
+            value = self.new_id(f"sk-{side}")
+        if name != "delete" and getattr(key, name) == value:
+            return False
+        if name in {"secret", "delete"}:
+            self.given_up.add(key.secret or "")
+        if side == "mac":
+            twins = [row for row in keys if (row.api_base, row.secret) == (key.api_base, key.secret)]
+            if name not in {"label", "disabled"} and len(twins) == 1:
+                self.gone.add((key.api_base, key.secret))
+            self.mac_edits.add(key.id)
+            change = {"deleted": True, "secret": None} if name == "delete" else {name: value}
+            self.rows[key.id] = replace(key, **change)
+            self.gone.discard((self.rows[key.id].api_base, self.rows[key.id].secret))
+        elif name == "delete":
+            del self.web[key.id]
+        else:
+            self.web_edits.add(key.id)
+            self.web[key.id] = replace(key, **{name: value})
+            self.gone.discard((self.web[key.id].api_base, self.web[key.id].secret))
+        return True
+
+    def export_keys(self, _username: str, *, include_deleted: bool = False) -> list[SyncedKey]:
+        """Stand in for the vault method of the same name.
+
+        Args:
+            _username: Not used.
+            include_deleted: Also return the deleted rows.
+
+        Returns:
+            The rows.
+        """
+        return list(self.rows.values()) if include_deleted else self.active()
+
+    def mark_synced(self, _username: str, key_id: str, *, digest: str | None, **pair: str | None) -> None:
+        """Stand in for the vault method of the same name.
+
+        Args:
+            _username: Not used.
+            key_id: The row to mark.
+            digest: The digest to store.
+            pair: The hosted key id and account.
+        """
+        self.rows[key_id] = replace(self.rows[key_id], hosted_sync_digest=digest, **pair)
+
+    def remove_key(self, _username: str, key_id: str) -> None:
+        """Stand in for the vault method of the same name.
+
+        Args:
+            _username: Not used.
+            key_id: The row to delete.
+        """
+        self.rows[key_id] = replace(self.rows[key_id], deleted=True, secret=None)
+
+    def store_synced_key(
+        self, _username: str, key: SyncedKey, *, key_id: str | None, digest: str, expect: Any = None, **pair: str
+    ) -> bool:
+        """Stand in for the vault method of the same name.
+
+        Args:
+            _username: Not used.
+            key: The hosted key.
+            key_id: The row to overwrite, or ``None`` for a new row.
+            digest: The digest to store.
+            expect: Not used, because nothing edits a row during a sync here.
+            pair: The hosted key id and account.
+
+        Returns:
+            True: the row changed.
+        """
+        key_id = key_id or self.new_id("mac")
+        self.rows[key_id] = replace(key, id=key_id, hosted_sync_digest=digest, **pair)
+        return True
+
+    def request(self, _username: str, method: str, path: str, body: Any = None, **_: Any) -> Any:
+        """Stand in for hosted, and check that each write is a permitted one.
+
+        Args:
+            _username: Not used.
+            method: The HTTP verb.
+            path: The hosted route.
+            body: The JSON body.
+            _: Not used.
+
+        Returns:
+            The hosted answer.
+        """
+        if method == "GET":
+            return {"account": "acct-1", "keys": [vars(key) for key in self.web.values()]}
+        self.writes += 1
+        key_id = path.rsplit("/", 1)[-1]
+        if method == "POST":
+            key_id = self.new_id("web")
+            self.web[key_id] = SyncedKey(id=key_id, params=body.pop("params"), status="verified", **body)
+            assert not self.private(self.web[key_id]), "a local-only key went to hosted"
+            return {"id": key_id}
+        [row] = [row for row in self.rows.values() if row.hosted_key_id == key_id]
+        if method == "DELETE":
+            assert row.deleted or key_id not in self.web_edits, "the sync deleted a hosted key that the user changed"
+            del self.web[key_id]
+        else:
+            assert not self.private(row), "data of a local-only key went to hosted"
+            self.web[key_id] = replace(self.web[key_id], **body)
+        return {"id": key_id}
+
+    def sync(self, table: dict[str, str]) -> None:
+        """Run one sync and two idle ones, and check the rules of the sync.
+
+        Args:
+            table: The name table that the resolver reads.
+        """
+        engine: Any = self
+        table["gpu.example.com"] = self.gpu
+        before = {key.secret for key in [*self.active(), *self.web.values()]}
+        local_only = [(row.id, _content(row)) for row in self.active() if self.private(row)]
+        # The conflict rules that the sync had before local-only keys: each one gives up a secret.
+        conflicts: set[str | None] = set()
+        for row in self.rows.values():
+            copy = self.web.get(row.hosted_key_id or "")
+            if row.hosted_key_id is None:
+                continue
+            if copy is None:
+                if not row.deleted and not self.private(row):
+                    conflicts.add(row.secret)
+            elif row.deleted or (row.id in self.mac_edits and copy.id in self.web_edits and not self.private(row)):
+                conflicts.add(copy.secret)
+            elif copy.id in self.web_edits and self.private(row):
+                # Hosted changed its copy, so the copy may stay after the Mac replaced its own.
+                self.gone.discard((copy.api_base, copy.secret))
+
+        byok_sync._sync_once(engine, _USER)
+
+        active = self.active()
+        after = {key.secret for key in [*active, *self.web.values()]}
+        assert before - after <= self.given_up | conflicts, "the sync lost a secret"
+        assert not self.gone & {(key.api_base, key.secret) for key in [*active, *self.web.values()]}, "a key came back"
+        assert all(_content(self.rows[key_id]) == content for key_id, content in local_only), "a local-only key changed"
+        assert not any(self.rows[key_id].deleted for key_id, _ in local_only), "a local-only key was deleted"
+        paired = {row.hosted_key_id: row for row in active if row.hosted_key_id}
+        assert paired.keys() == self.web.keys(), "a hosted key has no pair"
+        for row in active:
+            copy = self.web.get(row.hosted_key_id or "")
+            same = copy is not None and _content(copy) == _content(row)
+            assert same or self.private(row), "a public key differs between the sides"
+            if same:
+                self.mac_edits.discard(row.id)
+                self.web_edits.discard(row.hosted_key_id or "")
+        settled = self.state()
+        for _ in range(2):
+            byok_sync._sync_once(engine, _USER)
+            assert self.state() == settled, "an idle sync changed something"
+
+
+@pytest.mark.parametrize("start", ["public pair", "private pair", "pair with another label"])
+def test_no_sequence_of_edits_breaks_the_sync_rules(
+    hosted: FakeHosted, dns: dict[str, str], monkeypatch: pytest.MonkeyPatch, start: str
+) -> None:
+    """Each sequence of up to three actions, with a sync or not between them, keeps every rule of the sync."""
+    dns["office.example.com"] = "10.0.0.6"
+    broken: list[str] = []
+    monkeypatch.setattr(byok_sync, "ProviderKeyVault", lambda engine: engine)
+    monkeypatch.setattr(hosted_link, "hosted_request", _World.request)
+
+    def synced(world: _World, path: tuple[Any, ...]) -> _World:
+        """Return a copy of a world after a sync, and record the path when a rule breaks.
+
+        Args:
+            world: The world before the sync.
+            path: The actions and syncs that led to it.
+
+        Returns:
+            The synced copy.
+        """
+        world = world.copy()
+        try:
+            world.sync(dns)
+        except AssertionError as error:
+            broken.append(f"{str(error).splitlines()[0]} after {path}")
+        return world
+
+    key = SyncedKey(
+        id="mac-0",
+        provider="custom",
+        label="Box",
+        api_base=_GPU,
+        params={},
+        secret="sk-0",
+        status="verified",
+        disabled=False,
+    )
+    world = _World(gpu="8.8.4.4", rows={key.id: key})
+    if start == "pair with another label":
+        world.gpu = "10.0.0.5"
+        world.web["web-0"] = replace(key, id="web-0", label="Other")
+        world.mac_edits.add(key.id)
+    world = synced(world, (start,))
+    if start == "private pair":
+        world.gpu = "10.0.0.5"
+        world = synced(world, (start,))
+
+    level: list[tuple[_World, tuple[Any, ...]]] = [(world, (start,))]
+    for _ in range(3):
+        following = []
+        for world, path in level:
+            for action in _ACTIONS:
+                changed = world.copy()
+                if changed.act(*action):
+                    following.append((changed, (*path, action)))
+                    following.append((synced(changed, (*path, action, "sync")), (*path, action, "sync")))
+        level = following
+    assert len(level) > 5000
+    assert not broken, f"{len(broken)} broken, for example: " + "; ".join(broken[:3])
