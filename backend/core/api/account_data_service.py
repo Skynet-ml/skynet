@@ -47,9 +47,7 @@ upstream Stripe customer or OpenRouter runtime key is left to a follow-up.
 
 from __future__ import annotations
 
-import hashlib
 import json
-import secrets
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
@@ -60,7 +58,7 @@ from sqlalchemy import case, delete, or_, select, update
 from sqlalchemy.orm import Session
 
 from ..billing.budgets import BudgetService
-from ..billing.service import LOCAL_CUSTOMER_PREFIX, local_customer_id
+from ..billing.service import LOCAL_CUSTOMER_PREFIX, deletion_tombstone, local_customer_id
 from ..notifications.preferences import settings_from_row
 from ..sandbox.image_build import codebuild_client, stop_unfinished_builds
 from ..sandbox.image_registry import ImageRegistry, image_owner, image_registry
@@ -180,39 +178,6 @@ def _iso(value: datetime | None) -> str | None:
         The ISO-8601 rendering, or ``None`` when the input was ``None``.
     """
     return value.isoformat() if value is not None else None
-
-
-def _anonymized_username(username: str) -> str:
-    """Derive the stable, PII-free tombstone prefix for a deleted identity.
-
-    The token is a truncated SHA-256 of the username, so every deletion of the
-    same person shares this prefix while carrying no recoverable email.
-
-    Args:
-        username: The account's lowercased-email identity.
-
-    Returns:
-        A ``deleted-user-<hash>`` token with no personal data.
-    """
-    digest = hashlib.sha256(username.encode("utf-8")).hexdigest()[:16]
-    return f"deleted-user-{digest}"
-
-
-def _deletion_tombstone(username: str) -> str:
-    """Build the tombstone for one deletion of ``username``.
-
-    One email can be deleted, signed up again and deleted again. The wallet
-    keeps its tombstone as its primary key, so each deletion needs its own
-    name (SKY-602). The random part makes it unique; the hash part still
-    links every deletion of one email.
-
-    Args:
-        username: The account's lowercased-email identity.
-
-    Returns:
-        A ``deleted-user-<hash>-<random>`` token with no personal data.
-    """
-    return f"{_anonymized_username(username)}-{secrets.token_hex(4)}"
 
 
 def export_account(session: Session, username: str) -> dict[str, Any]:
@@ -1075,7 +1040,7 @@ def delete_account(
     )
     _run_delete(delete(ChatEnvironmentModel).where(ChatEnvironmentModel.username == username))
 
-    tombstone = _deletion_tombstone(username)
+    tombstone = deletion_tombstone(username)
     _run_anonymize(update(TelemetryEventModel).where(TelemetryEventModel.username == username).values(username=None))
     # SKY-567: close the wallet instead of deleting it. The row keeps its
     # Stripe customer id so a later refund or dispute webhook still finds it.
