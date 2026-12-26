@@ -14,7 +14,6 @@ no ``temperature`` or ``top_p``, so these are ignored too.
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import logging
@@ -42,6 +41,7 @@ from ..billing.usage_tags import header_tags
 from ..exceptions import ServiceError
 from ..models.blackbox import SUBSCRIPTION_MAX_PARALLEL_SESSIONS, CliSetup
 from ..models.common import cli_model_name
+from ..platform_compat import lock_file
 from ..storage.models import ExecutionOperationModel, ExecutionUsageEvidenceModel
 from . import cli_schema_check
 from .run_clis import setup_switches
@@ -724,7 +724,7 @@ def _slot(cli: str, check: Callable[[], None]) -> Generator[None]:
             for number in range(SUBSCRIPTION_MAX_PARALLEL_SESSIONS.get(cli, 1)):
                 file = (folder / f"{name}-{number}").open("a")
                 try:
-                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    lock_file(file, blocking=False)
                 except BlockingIOError:
                     file.close()
                     continue

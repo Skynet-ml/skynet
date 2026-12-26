@@ -7,7 +7,6 @@ The schema comes from the metric's box. A short schema can ask for years of work
 from __future__ import annotations
 
 import json
-import resource
 import subprocess
 import sys
 from pathlib import Path
@@ -17,6 +16,12 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError, ValidationError
 from referencing import Registry
 from referencing.exceptions import Unresolvable
+
+try:
+    import resource
+except ImportError:
+    # Windows does not have this module.
+    resource: Any = None
 
 _CPU_SECONDS = 5
 # A busy Mac gives the process little time.
@@ -111,6 +116,8 @@ def _check(schema: dict[str, Any], value: Any) -> str | None:
 
 if __name__ == "__main__":
     # The process ends by itself, also when the server that started it was killed.
-    resource.setrlimit(resource.RLIMIT_CPU, (_CPU_SECONDS, _CPU_SECONDS))
+    # Windows has no such limit. There, only the wall time of the server ends the process.
+    if resource is not None:
+        resource.setrlimit(resource.RLIMIT_CPU, (_CPU_SECONDS, _CPU_SECONDS))
     check = json.load(sys.stdin.buffer)
     print(json.dumps(_check(*check) if len(check) == 2 else _check_schema(*check)))
