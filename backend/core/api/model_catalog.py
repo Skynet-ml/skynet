@@ -18,6 +18,7 @@ import re
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from threading import Lock, Thread
 from typing import Any, Literal, get_args
@@ -30,6 +31,7 @@ from ..billing.data_policy import zero_retention_models
 from ..billing.model_terms import excluded_from_managed
 from ..config import DEFAULT_AGENT_MODEL_ID, settings
 from ..provider_registry import BYOK_CATALOG_PREFIXES
+from ..service_gateway.agents.stored_tokenizers import catalog_name, hidden_models, hide_models
 from .errors import DomainError
 
 logger = logging.getLogger(__name__)
@@ -248,6 +250,13 @@ class ModelCatalogResponse(BaseModel):
         description=(
             "OpenRouter's free models. They run only on the user's own OpenRouter key, "
             "because OpenRouter limits free use per account."
+        ),
+    )
+    without_tokenizer: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Open-weight OpenRouter models that this list leaves out because their Hugging Face repository has no "
+            "usable tokenizer: repository by model name. The Mac app leaves them out of its own list too."
         ),
     )
 
@@ -1443,6 +1452,27 @@ def _fetch_native_models_index(provider_slug: str, api_key: str) -> dict[str, di
     return None
 
 
+def _without_hidden(deployed: dict[str, dict], hidden: Mapping[str, str]) -> dict[str, dict]:
+    """Drop the open-weight models that have no usable tokenizer from an OpenRouter listing (SKY-1458).
+
+    Every list, pick and check of a model starts from such a listing, so a
+    model that is dropped here is nowhere.
+
+    Args:
+        deployed: OpenRouter's index of ``vendor/model`` id to raw item.
+        hidden: The repository without a usable tokenizer, by model name.
+
+    Returns:
+        The other models. A model that now names another repository stays,
+        because nobody looked at that one yet.
+    """
+    return {
+        model_id: item
+        for model_id, item in deployed.items()
+        if not item.get("hugging_face_id") or hidden.get(catalog_name(model_id)) != item["hugging_face_id"]
+    }
+
+
 def _probe_all_providers() -> dict[tuple[str, str | None], dict[str, dict] | None]:
     """Probe every configured data center in parallel, capped at 8 workers.
 
@@ -1491,9 +1521,12 @@ def get_catalog() -> ModelCatalogResponse:
         valid_set = set()
 
     deployed_by_dc = _probe_all_providers()
-    for (probe_slug, _dc_label), deployed in deployed_by_dc.items():
+    hidden = hidden_models()
+    for (probe_slug, dc_label), deployed in deployed_by_dc.items():
         if probe_slug == "openrouter" and deployed:
+            # A run that started before a model was hidden still needs its price.
             openrouter_prices.remember(deployed.values())
+            deployed_by_dc[probe_slug, dc_label] = _without_hidden(deployed, hidden)
 
     seen_providers: dict[tuple[str, str | None], CatalogProvider] = {}
     models: list[CatalogModel] = []
@@ -1534,6 +1567,9 @@ def get_catalog() -> ModelCatalogResponse:
                 available = canonical_id in deployed or model_id in deployed
                 if not available:
                     continue
+            elif provider_slug == "openrouter" and catalog_name(prefixed_id) in hidden:
+                # The registry names no repository, so without a live listing the name decides.
+                continue
             else:
                 available = model_id in valid_set or prefixed_id in valid_set
 
@@ -1735,7 +1771,7 @@ def get_catalog() -> ModelCatalogResponse:
     )
 
     free_models.sort(key=lambda m: (-(m.intelligence_index or 0), m.value))
-    return ModelCatalogResponse(providers=providers, models=models, free=free_models)
+    return ModelCatalogResponse(providers=providers, models=models, free=free_models, without_tokenizer=dict(hidden))
 
 
 _cached_response: ModelCatalogResponse | None = None
@@ -1900,6 +1936,7 @@ def get_catalog_cached() -> ModelCatalogResponse:
     Behaviour matrix:
       * Cache present + fresh (within ``model_catalog_ttl_seconds``) →
         return immediately.
+      * Cache present, but other models have no tokenizer now → stale.
       * Cache present + stale → return the stale snapshot immediately and
         kick off a background refresh. Subsequent calls keep returning
         the stale snapshot until the refresh lands, then they see the
@@ -1918,7 +1955,12 @@ def get_catalog_cached() -> ModelCatalogResponse:
     global _cached_response, _cached_at_monotonic
     ttl = float(settings.model_catalog_ttl_seconds)
     now = time.monotonic()
-    fresh = ttl > 0.0 and _cached_response is not None and (now - _cached_at_monotonic) < ttl
+    fresh = (
+        ttl > 0.0
+        and _cached_response is not None
+        and (now - _cached_at_monotonic) < ttl
+        and _cached_response.without_tokenizer == hidden_models()
+    )
     if fresh:
         return _cached_response  # type: ignore[return-value]
     if _cached_response is not None:
@@ -2032,6 +2074,30 @@ _byok_cached: ModelCatalogResponse | None = None
 _byok_enriched: tuple[ModelCatalogResponse, ModelCatalogResponse] | None = None
 
 
+def _read_hosted_hidden() -> None:
+    """Take the hidden models from the hosted app: the Mac app has no tokenizer table of its own (SKY-1458).
+
+    A failed request, or a hosted app without this field, changes nothing.
+    """
+    listing = _fetch_json("skynet", f"{settings.hosted_api_url.rstrip('/')}/models", {})
+    repos = listing.get("without_tokenizer") if isinstance(listing, dict) else None
+    if isinstance(repos, dict):
+        hide_models({str(model): str(repo) for model, repo in repos.items()})
+
+
+def _listed_byok_models(models: list[CatalogModel]) -> list[CatalogModel]:
+    """Drop the OpenRouter models that have no usable tokenizer from the registry's list (SKY-1458).
+
+    Args:
+        models: The registry's models. It names no repository, so the name decides.
+
+    Returns:
+        The other models.
+    """
+    hidden = hidden_models()
+    return [model for model in models if model.provider != "openrouter" or catalog_name(model.value) not in hidden]
+
+
 def get_byok_catalog_cached() -> ModelCatalogResponse:
     """Return the BYOK catalog, built once per process.
 
@@ -2049,11 +2115,12 @@ def get_byok_catalog_cached() -> ModelCatalogResponse:
         _byok_cached = get_byok_catalog()
     snapshot = _cached_response
     if snapshot is None:
-        return _byok_cached
+        return _byok_cached.model_copy(update={"models": _listed_byok_models(_byok_cached.models)})
     if _byok_enriched is None or _byok_enriched[0] is not snapshot:
         enriched = _byok_cached.model_copy(update={"models": with_platform_reasoning(_byok_cached.models)})
         _byok_enriched = (snapshot, enriched)
-    return _byok_enriched[1]
+    # The hidden models change without a new snapshot, so this step is outside the cached view.
+    return _byok_enriched[1].model_copy(update={"models": _listed_byok_models(_byok_enriched[1].models)})
 
 
 def probe_byok_provider_models(provider_slug: str, api_key: str) -> dict[str, dict] | None:
@@ -2074,7 +2141,12 @@ def probe_byok_provider_models(provider_slug: str, api_key: str) -> dict[str, di
     url = next((dc.models_url for dc in meta[1] if dc.label is None and dc.models_url), None)
     if not url:
         return _fetch_native_models_index(provider_slug, api_key)
-    return _fetch_models_index(provider_slug, url, api_key)
+    deployed = _fetch_models_index(provider_slug, url, api_key)
+    if provider_slug != "openrouter" or not deployed:
+        return deployed
+    if settings.local_mode and settings.hosted_api_url:
+        _read_hosted_hidden()
+    return _without_hidden(deployed, hidden_models())
 
 
 def _probe_item_declares_chat(item: dict) -> bool:

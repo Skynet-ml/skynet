@@ -2,7 +2,9 @@
 
 The files in ``tokenizer_data`` come from the vendors' own Hugging Face
 repositories. ``scripts/pack_open_tokenizers.py`` pins each one to a commit and
-a SHA-256, and packs them. Nothing downloads at run time.
+a SHA-256, and packs them. A model that has no packed file can have a stored
+one, which ``tokenizer_job`` downloaded and checked before any turn used it.
+Nothing downloads while a turn counts.
 
 A packed file holds one vocabulary. Many models share a vocabulary and differ
 only in their control tokens or in how they cut a text into words, so it also
@@ -18,9 +20,11 @@ import threading
 from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from tokenizers import Tokenizer
+
+from .stored_tokenizers import ROUTE_ENDING, file_path, stored_source
 
 DATA_DIR = Path(__file__).with_name("tokenizer_data")
 
@@ -197,19 +201,47 @@ _BY_NAME = {name: (vocabulary, repo) for vocabulary, repo, names in _SOURCES for
 # What a provider adds to a model name with no change of its tokenizer: a release date, a number format, the chat
 # version. Any other ending can be another model ("glm-5.3-prime", "qwen3-coder-plus"), so it does not match.
 _SAME_MODEL_ENDING = re.compile(r"-(?:instruct|it|maas|fp8|fp16|bf16|nvfp4|\d{4}|\d{8})$")
-_ROUTE_ENDING = re.compile(r":(?:free|batch|tee|nitro|floor|exacto|extended|online|thinking)$")
 
 
-def _source_for(model: str) -> tuple[str, str] | None:
-    """Find the published tokenizer of a model.
+class Source(NamedTuple):
+    """Where the tokenizer of an open-weight model comes from.
+
+    Attributes:
+        kind: ``"packed"`` for a file of this package, ``"stored"`` for one that the job stored.
+        name: The packed vocabulary, or the SHA-256 of the stored file.
+        repo: The source repository on Hugging Face.
+    """
+
+    kind: str
+    name: str
+    repo: str
+
+
+def source_for(model: str) -> Source | None:
+    """Find the published tokenizer of a model. This loads nothing.
 
     Args:
         model: The model id, with or without its provider prefix.
 
     Returns:
-        The packed vocabulary and the source repository, or ``None``.
+        The packed tokenizer, else the stored one, else ``None``.
     """
-    name = _ROUTE_ENDING.sub("", model.lower().rsplit("/", 1)[-1])
+    source = packed_source(model)
+    if source is None and (stored := stored_source(model)):
+        source = Source("stored", *stored)
+    return source
+
+
+def packed_source(model: str) -> Source | None:
+    """Find the tokenizer of a model in this package.
+
+    Args:
+        model: The model id, with or without its provider prefix.
+
+    Returns:
+        The packed tokenizer, or ``None``.
+    """
+    name = ROUTE_ENDING.sub("", model.lower().rsplit("/", 1)[-1])
     # Ollama writes the size after a colon ("qwen3:14b"), and Fireworks writes a point as "p" ("glm-5p2").
     name = re.sub(r"(?<=\d)p(?=\d)", ".", name.replace(":", "-"))
     while name not in _BY_NAME:
@@ -217,7 +249,7 @@ def _source_for(model: str) -> tuple[str, str] | None:
         if shorter == name:
             return None
         name = shorter
-    return _BY_NAME[name]
+    return Source("packed", *_BY_NAME[name])
 
 
 def rebuild(packed: dict[str, Any], repo: str) -> dict[str, Any]:
@@ -250,38 +282,39 @@ def rebuild(packed: dict[str, Any], repo: str) -> dict[str, Any]:
 
 
 @lru_cache(maxsize=_LOADED_TOKENIZERS)
-def _load(vocabulary: str, repo: str) -> Tokenizer:
+def _load(source: Source) -> Tokenizer:
     """Load a published tokenizer.
 
     Args:
-        vocabulary: The packed vocabulary file.
-        repo: The source repository of the tokenizer.
+        source: Where it comes from.
 
     Returns:
         The tokenizer.
     """
-    packed = json.loads(bz2.decompress((DATA_DIR / f"{vocabulary}.json.bz2").read_bytes()))
-    return Tokenizer.from_str(json.dumps(rebuild(packed, repo), ensure_ascii=False))
+    if source.kind == "stored":
+        tokenizer = Tokenizer.from_file(str(file_path(source.name)))
+        # A published file can cut or fill every text to one length.
+        tokenizer.no_truncation()
+        tokenizer.no_padding()
+        return tokenizer
+    packed = json.loads(bz2.decompress((DATA_DIR / f"{source.name}.json.bz2").read_bytes()))
+    return Tokenizer.from_str(json.dumps(rebuild(packed, source.repo), ensure_ascii=False))
 
 
-def open_tokenizer(model: str) -> Callable[[str], int] | None:
+def open_tokenizer(source: Source) -> Callable[[str], int]:
     """Get the exact token counter of an open-weight model.
 
-    The first call for a model loads its file and blocks, so call this and the counter in a worker thread.
+    The first call for a source loads its file and blocks, so call this and the counter in a worker thread.
 
     Args:
-        model: The model id, with or without its provider prefix.
+        source: The result of :func:`source_for`.
 
     Returns:
         A function that counts the tokens of a text, without the tokens that a
-        chat template adds. ``None`` when the package has no original tokenizer
-        for the model.
+        chat template adds.
     """
-    source = _source_for(model)
-    if source is None:
-        return None
     with _LOAD_LOCK:
-        tokenizer = _load(*source)
+        tokenizer = _load(source)
 
     def count(text: str) -> int:
         """Count the tokens of a text.

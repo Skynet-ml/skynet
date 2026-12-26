@@ -850,6 +850,11 @@ class Settings(BaseSettings):
         alias="XAI_COUNT_API_KEY",
         description="Skynet-owned xAI API key, used only to count the tokens of each context part of a managed chat that xAI itself served. Unset keeps the local estimate.",
     )
+    hugging_face_token: SecretStr | None = Field(
+        default=None,
+        alias="HUGGING_FACE_TOKEN",
+        description="Read-only Hugging Face token of an account that accepted the terms of gated models. The hosted API uses it only to download the tokenizer files of those models from huggingface.co. Unset leaves gated models on the local estimate.",
+    )
     # Every *_CENTS variable still reads its pre-rename *_CREDITS name so existing deployments keep their values.
     openrouter_balance_floor_cents: int = Field(
         default=1000,
