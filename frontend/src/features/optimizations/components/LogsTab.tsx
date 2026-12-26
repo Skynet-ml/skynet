@@ -350,7 +350,7 @@ export function LogsTab({
                         width: logResize.widths["timestamp"] ?? "15%",
                       }}
                     />
-                    <col data-collapse="sm" style={{ width: logResize.widths["level"] ?? "12%" }} />
+                    <col data-collapse="sm" style={{ width: logResize.widths["level"] ?? "16%" }} />
                     {showSourceCol && (
                       <col
                         data-collapse="md"
