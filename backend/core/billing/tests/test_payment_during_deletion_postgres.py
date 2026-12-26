@@ -371,6 +371,26 @@ def test_new_account_of_a_deleted_email_still_gets_its_own_payment(
     alert.assert_not_called()
 
 
+def _blocked(engine: Engine) -> bool:
+    """Tell whether a transaction of the test waits for a lock.
+
+    Args:
+        engine: Engine of the test schema.
+
+    Returns:
+        Whether PostgreSQL reports a lock wait.
+    """
+    with engine.connect() as probe:
+        return bool(
+            probe.scalar(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                    "AND application_name = current_setting('application_name')"
+                )
+            )
+        )
+
+
 def _wait_until_blocked(engine: Engine, future: Future[None]) -> None:
     """Wait until a lock blocks the call of another thread.
 
@@ -378,16 +398,10 @@ def _wait_until_blocked(engine: Engine, future: Future[None]) -> None:
         engine: Engine of the test schema.
         future: The production call that must wait.
     """
-    waiting = 0
+    waiting = False
     deadline = time.monotonic() + 10
     while not waiting and time.monotonic() < deadline and not future.done():
-        with engine.connect() as probe:
-            waiting = probe.scalar(
-                text(
-                    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
-                    "AND application_name = current_setting('application_name')"
-                )
-            )
+        waiting = _blocked(engine)
         time.sleep(0.02)
     assert waiting
 
@@ -582,6 +596,57 @@ def test_wallet_made_during_the_deletion_does_not_deadlock_with_a_payment(databa
     assert _wallets(database) == {"closed": (0, 0, 0)}
     assert _ledger(database) == _CLOSED_TOPUP
     alert.assert_called_once()
+
+
+def test_second_deletion_does_not_deadlock_with_a_payment(
+    database: Engine, alert: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deletion that waited for another one holds no closed wallet when a late charge makes a new wallet.
+
+    Args:
+        database: Engine of the test schema.
+        alert: The operator alert.
+        monkeypatch: Pytest patcher.
+    """
+    monkeypatch.setattr(billing_service, "run_cost_cents", lambda *args, **kwargs: 7)
+    _sign_up(database, "cus_1")
+    payments: list[Future[None]] = []
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        with Session(database) as first:
+            delete_account(first, _EMAIL, registry_for=lambda: None)
+
+            @event.listens_for(database, "before_cursor_execute")
+            def _pay_before_the_close(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
+                """Charge a late run and pay just before the second deletion locks the wallet to close it.
+
+                Args:
+                    _conn: The connection.
+                    _cursor: The cursor.
+                    statement: The SQL text that runs next.
+                    *_: The other arguments of the event.
+                """
+                if payments or not statement.startswith("SELECT billing_customers.balance_cents"):
+                    return
+                payments.append(Future())
+                StripeBillingService(engine=database).debit_run(_EMAIL, [], model=None, description="Late run")
+                payments[0] = executor.submit(_pay, database, None)
+                deadline = time.monotonic() + 10
+                while not payments[0].done() and not _blocked(database) and time.monotonic() < deadline:
+                    time.sleep(0.02)
+
+            second = executor.submit(_delete, database)
+            _wait_until_blocked(database, second)
+            first.commit()
+        second.result(timeout=20)
+        payments[0].result(timeout=20)
+
+    with Session(database) as session:
+        wallets = session.scalars(select(BillingCustomerModel)).all()
+        assert all(row.username.startswith("deleted-user-") and row.balance_cents == 0 for row in wallets)
+    assert [row for row in _ledger(database) if row[1] in ("topup", "closure")] == _CLOSED_TOPUP
+    # The late charge has its own alert.
+    assert ["pi_1" in call.kwargs["body"] for call in alert.call_args_list] == [False, True]
 
 
 @pytest.mark.parametrize("wallet", [None, local_customer_id(_EMAIL)])

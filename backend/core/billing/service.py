@@ -2220,7 +2220,9 @@ class StripeBillingService:
 
         The caller locks the open wallet before this locks the ``users`` row, as
         account deletion does. A deletion that is not committed yet makes this
-        wait for its result. The closed wallet comes last; no deletion locks it.
+        wait for its result. The closed wallet comes last. No later deletion locks
+        it: deletions of one account run one after the other, and each locks only
+        the open wallet.
 
         Args:
             session: Open session (caller commits).

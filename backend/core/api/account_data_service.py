@@ -54,7 +54,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
-from sqlalchemy import Engine, case, delete, or_, select, update
+from sqlalchemy import Engine, case, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -793,7 +793,12 @@ def delete_account(
     are hard-deleted; financial, audit, and telemetry rows are anonymized in
     place. See the module docstring for why those three survive.
 
-    Lock order: the jobs in key order, their run rows, the wallet and the
+    Two deletions of one account run one after the other. An advisory lock comes
+    before every row lock, and only this function takes it. A second deletion
+    that waits for the wallet row instead keeps a lock on the closed wallet, and
+    can deadlock with a payment that locks a new wallet first (SKY-1455).
+
+    Lock order after it: the jobs in key order, their run rows, the wallet and the
     budgets, the tree packs, then the user row. A run delete and a resume lock
     the job before the wallet, so the jobs come first. The chats, their
     schedules and the continuous plans come after the wallet, so no other path
@@ -861,6 +866,8 @@ def delete_account(
         anonymized += result.rowcount or 0
 
     registry = (registry_for or (lambda: image_registry(pull=False)))()
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(f"account-deletion:{username}", 0))))
     job_ids = list(session.scalars(select(JobModel.optimization_id).where(JobModel.username == username)))
     # The job locks, then the run rows and budgets, in the same order as a run delete and a resume;
     # another order deadlocks with a concurrent delete or resume of one of these runs (SKY-733).
