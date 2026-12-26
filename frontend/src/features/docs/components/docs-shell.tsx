@@ -5,7 +5,7 @@ import { AppMark } from "@/shared/ui/app-mark";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { APP_NAME } from "@/shared/lib/brand";
 import { cn } from "@/shared/lib/utils";
-import { FOCUS_RING } from "@/shared/lib/focus-ring";
+import { FOCUS_RING, FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
 import { DocsLanguagePicker } from "./docs-language-picker";
 import { DocsPageActions } from "./docs-page-actions";
 import { DocsSearch } from "./docs-search";
@@ -42,7 +42,7 @@ function DocsNav({ locale, current }: { locale: DocsLocale; current: string }) {
                   aria-current={p.slug === current ? "page" : undefined}
                   className={cn(
                     "block rounded-md px-2 py-1.5 transition-colors",
-                    FOCUS_RING,
+                    FOCUS_RING_INSET,
                     p.slug === current
                       ? "bg-muted font-medium text-foreground"
                       : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",

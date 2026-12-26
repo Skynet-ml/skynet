@@ -15,7 +15,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { cn } from "@/shared/lib/utils";
-import { FOCUS_RING } from "@/shared/lib/focus-ring";
+import { FOCUS_RING, FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { useSourceSwap } from "@/shared/hooks/use-source-swap";
 import { Skeleton } from "@/shared/ui/skeleton";
@@ -130,7 +130,7 @@ export function StorageMeter({ collapsed = false }: { collapsed?: boolean }) {
       aria-current={active ? "page" : undefined}
       className={cn(
         "swap-in block min-h-[44px] rounded-lg px-3 pt-3 pb-1 transition-colors duration-150 lg:min-h-0",
-        FOCUS_RING,
+        FOCUS_RING_INSET,
         active ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/40",
       )}
     >
