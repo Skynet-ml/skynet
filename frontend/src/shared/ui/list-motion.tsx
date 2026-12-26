@@ -101,7 +101,6 @@ function neighbor(row: Element, side: "previous" | "next"): HTMLElement | null {
   return el as HTMLElement | null;
 }
 
-const CLOSING_DIALOG = ":is([role=dialog], [role=alertdialog])[data-state=closed]";
 const CONTROLS = "a[href], button, input, select, textarea, [tabindex]";
 
 // The last control of a removable row that had the focus. A menu or a dialog that the
@@ -240,9 +239,10 @@ export function useRowMotion(
     const finish = (waits = 10) => {
       if (!live) return;
       row.style.display = "none";
-      const box = document.activeElement?.closest("[role=dialog], [role=alertdialog]");
-      const asks = box && !box.contains(row);
-      if (waits && row.contains(lastControl) && (asks || document.querySelector(CLOSING_DIALOG))) {
+      const asks = [...document.querySelectorAll("[role=dialog], [role=alertdialog]")].some(
+        (dialog) => !dialog.contains(row),
+      );
+      if (waits && asks && row.contains(lastControl)) {
         setTimeout(finish, 50, waits - 1);
         return;
       }
