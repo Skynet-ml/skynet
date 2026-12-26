@@ -60,9 +60,17 @@ describe("the room for the window buttons", () => {
   const css = fs.readFileSync(path.join(__dirname, "..", "..", "frontend", "src", "app", "globals.css"), "utf8");
   const overlay = [...css.matchAll(/html\[data-desktop-titlebar="overlay"\][^{]*\{[^}]*\}/g)].map((match) => match[0]).join("\n");
 
-  it("is at the physical right of the header in both text directions", () => {
-    expect(overlay).toMatch(/:is\(\.app-shell-header, \.blog-header\) \{\s*padding-right: calc\(var\(--window-buttons-width\) \+ 16px\);/);
-    expect(overlay).not.toMatch(/padding-(left|inline)/);
+  it("is at both physical sides of the header, because the app language and not the page selects the side", () => {
+    expect(overlay).toContain("--window-buttons-left: env(titlebar-area-x, 0px);");
+    expect(overlay).toContain("--window-buttons-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));");
+    expect(overlay).toMatch(/:is\(\.app-shell-header, \.blog-header\) \{\s*padding-left: var\(--window-buttons-left\);\s*padding-right: calc\(var\(--window-buttons-right\) \+ 16px\);/);
+    expect(overlay).not.toMatch(/padding-inline/);
+  });
+
+  it("keeps the app header's own left padding", () => {
+    const shell = fs.readFileSync(path.join(__dirname, "..", "..", "frontend", "src", "shared", "layout", "app-shell.tsx"), "utf8");
+    expect(shell).toMatch(/className="app-shell-header fixed [^"]*sm:px-4"/);
+    expect(overlay).toMatch(/\.app-shell-header\.fixed \{\s*padding-left: calc\(var\(--window-buttons-left\) \+ 16px\);/);
   });
 
   it("covers the blog header, which stays at the top", () => {
@@ -78,9 +86,10 @@ describe("the room for the window buttons", () => {
     }
   });
 
-  it("moves the Back and Forward gap only in RTL", () => {
-    expect(overlay.match(/--titlebar-inset/g)).toHaveLength(1);
-    expect(overlay).toMatch(/\[dir="rtl"\] \{\s*--titlebar-inset: var\(--window-buttons-width\);/);
+  it("takes the Back and Forward gap from the side where those buttons are", () => {
+    expect(overlay.match(/--titlebar-inset/g)).toHaveLength(2);
+    expect(overlay).toMatch(/="overlay"\] \{\s*--titlebar-inset: var\(--window-buttons-left\);/);
+    expect(overlay).toMatch(/\[dir="rtl"\] \{\s*--titlebar-inset: var\(--window-buttons-right\);/);
   });
 
   it("falls back to no room without window buttons", () => {

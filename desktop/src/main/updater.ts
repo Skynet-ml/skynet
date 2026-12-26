@@ -8,7 +8,7 @@ import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
-import { app, autoUpdater, dialog, Menu, net, shell, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
+import { app, autoUpdater, dialog, Menu, net, shell, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from "electron";
 import { hostedAppOrigin } from "./app-url";
 import { isWindows, type Platform } from "./platform";
 import { WINDOWS_TITLEBAR_HEIGHT } from "./theme";
@@ -331,21 +331,41 @@ export function windowsMenuTemplate(onDownload: () => void, onAbout: () => void)
  * a click or the wheel is a shortcut, and Alt+Tab blurs the window first.
  */
 export function openMenuOnAlt(win: BrowserWindow): void {
-  let armed = false;
+  win.on("blur", () => {
+    altDownIn = null;
+  });
+  openMenuOnAltIn(win.webContents, () => win);
+}
+
+// One value for all pages of the window, so one blur listener covers the browser tabs too.
+let altDownIn: WebContents | null = null;
+
+/**
+ * Read Alt in one page of the app window. A browser tab is a page of its own,
+ * and its keys do not reach the window's page.
+ *
+ * Args:
+ *   contents: the page that gets the keys.
+ *   appWindow: the window that shows the menu, or null when it is gone.
+ *   ignored: true while the keys are not the user's.
+ */
+export function openMenuOnAltIn(contents: WebContents, appWindow: () => BrowserWindow | null, ignored: () => boolean = () => false): void {
   const disarm = (): void => {
-    armed = false;
+    if (altDownIn === contents) altDownIn = null;
   };
-  win.on("blur", disarm);
-  win.webContents.on("input-event", (_event, input) => {
+  contents.on("input-event", (_event, input) => {
     if (input.type === "mouseDown" || input.type === "mouseWheel") disarm();
   });
-  win.webContents.on("before-input-event", (_event, input) => {
-    if (input.key !== "Alt") return disarm();
+  contents.on("before-input-event", (_event, input) => {
+    if (input.key !== "Alt" || ignored()) return disarm();
     if (input.type === "keyDown") {
-      if (!input.isAutoRepeat) armed = !input.control && !input.shift && !input.meta;
-    } else if (input.type === "keyUp" && armed) {
+      if (input.isAutoRepeat) return;
+      if (input.control || input.shift || input.meta) disarm();
+      else altDownIn = contents;
+    } else if (input.type === "keyUp" && altDownIn === contents) {
       disarm();
-      Menu.getApplicationMenu()?.popup({ window: win, x: 0, y: WINDOWS_TITLEBAR_HEIGHT });
+      const win = appWindow();
+      if (win) Menu.getApplicationMenu()?.popup({ window: win, x: 0, y: WINDOWS_TITLEBAR_HEIGHT });
     }
   });
 }

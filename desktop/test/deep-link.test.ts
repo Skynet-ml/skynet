@@ -96,12 +96,13 @@ describe("relaunchArgs", () => {
   const first = [EXE, "--some-flag", "skynet://connectors/callback?status=failed"];
 
   it("drops the used link and keeps the other arguments", () => {
-    expect(relaunchArgs(first, [EXE])).toEqual(["--some-flag"]);
+    expect(relaunchArgs(first, [[EXE]])).toEqual(["--some-flag"]);
   });
 
-  it("carries only the valid link of the second launch, as the last argument", () => {
-    expect(relaunchArgs(first, [EXE, "--other", SIGN_IN])).toEqual(["--some-flag", SIGN_IN]);
-    expect(relaunchArgs(first, [EXE, 'skynet://open" --other'])).toEqual(["--some-flag"]);
+  it("carries only the latest valid link of the later launches, as the last argument", () => {
+    expect(relaunchArgs(first, [[EXE, "--other", SIGN_IN]])).toEqual(["--some-flag", SIGN_IN]);
+    expect(relaunchArgs(first, [[EXE, 'skynet://open" --other']])).toEqual(["--some-flag"]);
+    expect(relaunchArgs(first, [[EXE], [EXE, "skynet://open"], [EXE, SIGN_IN], [EXE, "skynet://unknown"], [EXE]])).toEqual(["--some-flag", SIGN_IN]);
   });
 });
 

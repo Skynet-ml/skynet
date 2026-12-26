@@ -107,7 +107,7 @@ let recheckQueued = false;
 // The finished startup timeline. It stays on the state while the stack runs, so a later screen does not show the steps as not started.
 let stackTimeline: Timeline | null = null;
 let quitting = false;
-let relaunchAfterQuit = false;
+const launchesInQuit: (readonly string[])[] = [];
 let runtimeCtx: RuntimeCtx | null = null;
 // Docker is only for the one-time copy of the database of earlier versions.
 let dockerStatus: DockerStatus = { path: null, running: false, error: null };
@@ -1166,11 +1166,7 @@ if (!app.requestSingleInstanceLock()) {
       // The window is already gone while the stack stops. Open a new app after
       // the exit instead of dropping the launch.
       if (!quitting) return false;
-      if (!relaunchAfterQuit) {
-        if (isWindows()) app.relaunch({ args: relaunchArgs(process.argv, secondArgv) });
-        else app.relaunch();
-      }
-      relaunchAfterQuit = true;
+      launchesInQuit.push(secondArgv);
       return true;
     },
     log,
@@ -1234,7 +1230,14 @@ if (!app.requestSingleInstanceLock()) {
           .then(() => copiesStopped)
           .finally(() => {
             log(`stopped in ${Date.now() - started} ms`);
-            desktopLog.end(() => app.exit(0));
+            desktopLog.end(() => {
+              // As late as possible: a link can come after a launch without one.
+              if (launchesInQuit.length > 0) {
+                if (isWindows()) app.relaunch({ args: relaunchArgs(process.argv, launchesInQuit) });
+                else app.relaunch();
+              }
+              app.exit(0);
+            });
           });
       },
       hideForQuit,

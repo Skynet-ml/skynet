@@ -280,10 +280,10 @@ it("the Windows app opens with no Docker, and a quit stops its Postgres after th
   fake.appEvents.get("before-quit")?.({ preventDefault: () => undefined });
   const argv = process.argv;
   process.argv = ["Skynet.exe", "--flag", "skynet://connectors/callback?status=failed"];
-  fake.appEvents.get("second-instance")?.({}, ["Skynet.exe", "skynet://open"]);
+  for (const link of [[], ["skynet://open"], []]) fake.appEvents.get("second-instance")?.({}, ["Skynet.exe", ...link]);
+  await exited;
   process.argv = argv;
   expect(fake.relaunches).toEqual([{ args: ["--flag", "skynet://open"] }]);
-  await exited;
   expect(ran("pg_ctl.exe", "stop")).toHaveLength(1);
   expect(apiRanAtStop).toBe(false);
   expect(serverPid).toBeNull();

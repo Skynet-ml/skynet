@@ -29,13 +29,13 @@ export function appUserModelId(): string {
 
 /**
  * The arguments for a relaunch on Windows. A cold start reads the link of its
- * command line, so the used link of this launch must not come back. The link of
- * the second launch goes to the new app instead, last, and only when it is valid.
+ * command line, so the used link of this launch must not come back. The latest
+ * valid link of the later launches goes to the new app instead, last.
  */
-export function relaunchArgs(argv: readonly string[], secondArgv: readonly string[]): string[] {
+export function relaunchArgs(argv: readonly string[], launches: readonly (readonly string[])[]): string[] {
   const args = argv.slice(1).filter((arg) => !arg.startsWith(`${appScheme()}://`));
-  const url = appUrlFromArgv(secondArgv);
-  return url && parseAppLink(url) ? [...args, url] : args;
+  const link = launches.map((launch) => appUrlFromArgv(launch)).findLast((url) => url && parseAppLink(url));
+  return link ? [...args, link] : args;
 }
 
 type LinkWindow = Pick<BrowserWindow, "isMinimized" | "restore" | "focus">;

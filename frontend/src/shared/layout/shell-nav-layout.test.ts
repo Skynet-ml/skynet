@@ -17,17 +17,18 @@ import {
  *
  * Args:
  *   sidebar: The --app-sidebar-width value in px, or undefined when unset.
+ *   inset: The --titlebar-inset value in px.
  *
  * Returns:
  *   The gap in px.
  */
-function cssGap(sidebar: number | undefined): number {
+function cssGap(sidebar: number | undefined, inset = 0): number {
   const match = /^max\((\d+)px, calc\(var\(--app-sidebar-width, (\d+)px\) - (\d+)px - var\(--titlebar-inset, 0px\)\)\)$/.exec(
     BACK_FORWARD_GAP_CSS,
   );
   assert.ok(match, BACK_FORWARD_GAP_CSS);
   const [, min, fallback, offset] = match.map(Number);
-  return Math.max(min, (sidebar ?? fallback) - offset);
+  return Math.max(min, (sidebar ?? fallback) - offset - inset);
 }
 
 /** Return where Forward ends, in px from the header's inline-start edge. */
@@ -61,11 +62,11 @@ for (const viewport of [768, 1024, 1440]) {
   }
 }
 
-// Skynet for Windows: its buttons are 138px wide at the header's right end, and
-// the header adds that to its padding.
+// Skynet for Windows: its buttons are 138px wide at the header's left or right
+// end, and the header adds that to its padding.
 const WINDOW_BUTTONS_PX = 138;
 const css = readFileSync(new URL("../../app/globals.css", import.meta.url), "utf8");
-const searchMax = /\[aria-controls="global-search-dialog"\] \{\s*max-width: calc\(100vw - var\(--window-buttons-width\) - var\(--app-sidebar-width, (\d+)px\) - (\d+)px\);/.exec(css);
+const searchMax = /\[aria-controls="global-search-dialog"\] \{\s*max-width: calc\(100vw - var\(--window-buttons-left\) - var\(--window-buttons-right\) - var\(--app-sidebar-width, (\d+)px\) - (\d+)px\);/.exec(css);
 
 for (const viewport of [960, 1024, 1063, 1190, 1440]) {
   for (const sidebar of [64, 220, 291, 420]) {
@@ -76,8 +77,12 @@ for (const viewport of [960, 1024, 1063, 1190, 1440]) {
       // The search button is w-96 from 1024px.
       const search = Math.min(viewport >= 1024 ? 384 : 44, max);
       assert.ok(search >= 44, `search ${search}`);
-      const used = forwardEnd(sidebar) + 2 * SEARCH_GROUP_PAD_PX + search + END_GROUP_PX + HEADER_PAD_PX + WINDOW_BUTTONS_PX;
-      assert.ok(used <= viewport, `used ${used}`);
+      const rest = 2 * SEARCH_GROUP_PAD_PX + search + END_GROUP_PX + HEADER_PAD_PX;
+      const atOtherEnd = forwardEnd(sidebar) + rest + WINDOW_BUTTONS_PX;
+      assert.ok(atOtherEnd <= viewport, `used ${atOtherEnd}`);
+      // At the end of the sidebar toggle, the gap gives up the same width.
+      const forward = WINDOW_BUTTONS_PX + HEADER_PAD_PX + TOGGLE_PX + cssGap(sidebar, WINDOW_BUTTONS_PX) + 2 * NAV_BUTTON_PX + NAV_GAP_PX;
+      assert.ok(forward + rest <= viewport, `used ${forward + rest}`);
     });
   }
 }
