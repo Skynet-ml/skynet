@@ -148,7 +148,7 @@ function ItemRow({
           onClick={() => onRemove(item)}
           className={cn(
             ICON_BUTTON,
-            "me-2 mt-2 size-7 shrink-0 opacity-0 any-pointer-coarse:mt-1 any-pointer-coarse:size-[44px]",
+            "me-2 mt-2 size-7 shrink-0 opacity-0 any-pointer-coarse:size-10 any-pointer-coarse:mt-1",
             "group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100",
           )}
         >

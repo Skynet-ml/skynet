@@ -27,10 +27,17 @@ const MAX_ROWS = 3;
 /** One schedule. The question before a delete takes the place of its text and switch. */
 function StripRow({ schedule, source }: { schedule: ChatSchedule; source: ApiSource }) {
   const write = useScheduleWrite();
-  const [asking, setAsking] = React.useState(false);
+  const row = React.useRef<HTMLElement>(null);
+  // The question keeps the height of the row, so the page above the strip does not move.
+  const [height, setHeight] = React.useState<number>();
+  const asking = height !== undefined;
   const Kind = schedule.kind === "once" ? Clock : Repeat;
   return (
-    <RemovableRow className="flex min-h-7 flex-wrap items-center gap-2 text-xs">
+    <RemovableRow
+      ref={row}
+      style={{ minHeight: height }}
+      className="flex min-h-7 flex-wrap items-center gap-2 text-xs"
+    >
       {!asking && (
         <>
           <Kind className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
@@ -58,7 +65,7 @@ function StripRow({ schedule, source }: { schedule: ChatSchedule; source: ApiSou
           schedule={schedule}
           source={source}
           iconOnly
-          onAsk={setAsking}
+          onAsk={(ask) => setHeight(ask ? row.current?.getBoundingClientRect().height : undefined)}
           {...write}
         />
       </span>
