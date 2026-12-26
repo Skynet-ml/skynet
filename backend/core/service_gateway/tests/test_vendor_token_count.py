@@ -1,0 +1,743 @@
+"""Tests for the exact count of each context part at the vendor that served the chat (SKY-1333)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+from collections.abc import AsyncGenerator, Iterator
+from contextlib import asynccontextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
+from typing import Any
+
+import anyio
+import dspy
+import httpx
+import pytest
+from anyio import to_thread
+from dspy.signatures import make_signature
+from pydantic import SecretStr
+from sqlalchemy import update
+from sqlalchemy.orm import Session
+
+from core.api.routers import generalist_agent as agent_route
+from core.api.routers.late_subagents import AUTHOR_KEY, author_mark
+from core.api.tests.test_chat_share_router import _ALICE, _BOB, _agent_client, _chat, _client, _MemStore
+from core.billing import data_policy
+from core.config import settings
+from core.local.managed_models import HOSTED_INFERENCE_KEY
+from core.models import ModelConfig
+from core.service_gateway.agents import generalist, vendor_token_count
+from core.service_gateway.agents.generalist import WizardState
+from core.service_gateway.agents.vendor_token_count import CountMismatchError, UncountableRequestError
+from core.service_gateway.language_models import MeteredLM, install_openrouter_provider_patch
+from core.service_gateway.tests.test_pi_react import _ScriptedLM, _Session
+from core.storage.models import AgentMessageModel, ModelPrivacyPreferenceModel
+
+_SECRET = "count-key-for-tests"
+_CHAT_TEXT = "please read the private report"
+_LISTING = "# Skills\n\n  - review: reads a diff\n    and reports"
+_PICKED = "Use this skill now:\n\n```\nstep one\n```"
+_BASE, _TOOLS = 7, 40
+_VENDORS = {
+    "claude-sonnet-5.5": ("anthropic", "Anthropic", "anthropic_count_api_key"),
+    "gpt-5.5": ("openai", "OpenAI", "openai_count_api_key"),
+    "gemini-3-pro": ("google", "Google AI Studio", "gemini_count_api_key"),
+}
+
+
+def _tool(name: str) -> dict[str, Any]:
+    """Build a tool schema.
+
+    Args:
+        name: The tool name.
+
+    Returns:
+        The LiteLLM ``tools`` item.
+    """
+    parameters = {"type": "object", "properties": {"q": {"type": "string"}}}
+    return {"type": "function", "function": {"name": name, "description": f"The {name} tool", "parameters": parameters}}
+
+
+_TOOL_SPECS = [_tool("read_file"), _tool("linear_search")]
+_MESSAGES = [
+    {"role": "user", "content": [{"type": "text", "text": _CHAT_TEXT}]},
+    {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": '{"q":"a"}'}}],
+    },
+    {"role": "tool", "tool_call_id": "c1", "content": "report text"},
+]
+
+
+def _fake_count(body: dict[str, Any]) -> int:
+    """Count a request as a vendor would: a base, the system text, the tools and the messages.
+
+    Args:
+        body: The request of any of the three vendors.
+
+    Returns:
+        The tokens.
+    """
+    request = body.get("generateContentRequest", body)
+    system = request.get("system") or request.get("instructions") or ""
+    if "systemInstruction" in request:
+        system = request["systemInstruction"]["parts"][0]["text"]
+    tools = request.get("tools", [])
+    if tools and "functionDeclarations" in tools[0]:
+        tools = tools[0]["functionDeclarations"]
+    messages = request.get("messages") or request.get("input") or request.get("contents")
+    return (
+        _BASE + len(system) + (_TOOLS if tools else 0) + sum(len(t["name"]) for t in tools) + len(json.dumps(messages))
+    )
+
+
+class _Server:
+    """A fake of the three count endpoints.
+
+    Attributes:
+        requests: The path, headers and body of each request.
+        status: The status of each answer.
+        release: Unset, each request waits.
+        waiting: Set when a request came in.
+    """
+
+    def __init__(self) -> None:
+        """Start with no requests, and answer at once."""
+        self.requests: list[tuple[str, dict[str, str], dict[str, Any]]] = []
+        self.status = 200
+        self.release = threading.Event()
+        self.release.set()
+        self.waiting = threading.Event()
+
+
+@pytest.fixture
+def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Server]:
+    """Run the fake endpoints, set the three keys, and let the user's policy allow the count.
+
+    Args:
+        monkeypatch: Points the module at the fake.
+
+    Yields:
+        The fake.
+    """
+    fake = _Server()
+
+    class Handler(BaseHTTPRequestHandler):
+        """Answers the count requests."""
+
+        def log_message(self, format: str, *args: Any) -> None:
+            """Write no log.
+
+            Args:
+                format: Ignored.
+                *args: Ignored.
+            """
+
+        def do_POST(self) -> None:
+            """Record the request and send its count."""
+            body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            headers = {name.lower(): value for name, value in self.headers.items()}
+            fake.requests.append((self.path, headers, body))
+            fake.waiting.set()
+            fake.release.wait(10)
+            count = _fake_count(body)
+            answer = json.dumps({"totalTokens": count} if "generateContentRequest" in body else {"input_tokens": count})
+            try:
+                self.send_response(fake.status)
+                self.end_headers()
+                self.wfile.write(answer.encode())
+            except OSError:
+                return  # The client gave up.
+
+    # The parts are counted at the same time, and the default queue of five refuses the sixth.
+    monkeypatch.setattr(ThreadingHTTPServer, "request_queue_size", 32)
+    http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    http.daemon_threads = True
+    threading.Thread(target=http.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{http.server_port}"
+    monkeypatch.setattr(vendor_token_count, "ANTHROPIC_URL", f"{url}/anthropic")
+    monkeypatch.setattr(vendor_token_count, "OPENAI_URL", f"{url}/openai")
+    monkeypatch.setattr(vendor_token_count, "GEMINI_URL", url + "/gemini/{model}")
+    for _, _, setting in _VENDORS.values():
+        monkeypatch.setattr(settings, setting, SecretStr(_SECRET))
+    monkeypatch.setattr(vendor_token_count, "data_policy_for", lambda _name: "allow")
+    yield fake
+    fake.release.set()
+    http.shutdown()
+    http.server_close()
+
+
+def _system() -> str:
+    """Render a system prompt as DSPy does, with the skill texts among the other instructions.
+
+    Returns:
+        The system message.
+    """
+    signature = make_signature("question -> answer", f"Be helpful.\n\n{_LISTING}\n\nMiddle.\n\n{_PICKED}\n\nEnd.")
+    system = dspy.ChatAdapter().format(signature, demos=[], inputs={"question": "q"})[0]["content"]
+    assert _LISTING not in system
+    return system
+
+
+def _call(name: str = "claude-sonnet-5.5", messages: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Build the recorded first call of a turn, with the input tokens that the fake vendor would report.
+
+    Args:
+        name: The model's name.
+        messages: The chat messages, or ``None`` for a turn with a tool call.
+
+    Returns:
+        The call.
+    """
+    return {
+        "messages": [{"role": "system", "content": _system()}, *(messages or _MESSAGES)],
+        "tools": _TOOL_SPECS,
+        "provider": _VENDORS[name][1],
+        "usage": {"prompt_tokens": 5_000, "completion_tokens": 3},
+        "cost": None,
+    }
+
+
+def _options(name: str = "claude-sonnet-5.5", **changes: Any) -> dict[str, Any]:
+    """Build the arguments of a report.
+
+    Args:
+        name: The model's name.
+        **changes: The arguments to replace.
+
+    Returns:
+        The arguments.
+    """
+    return {
+        "previous": None,
+        "model": f"litellm_proxy/{_VENDORS[name][0]}/{name}",
+        "connector_names": {"linear_search"},
+        "skill_names": ["review"],
+        "skill_text": _LISTING + _PICKED,
+        "window": None,
+        "max_output": None,
+        **changes,
+    }
+
+
+async def _report(call: dict[str, Any], **options: Any) -> tuple[dict[str, int], dict[str, Any], int]:
+    """Report a turn that may be counted exactly.
+
+    Args:
+        call: The turn's one call.
+        **options: The arguments of the report.
+
+    Returns:
+        The rows, the stored state and the total.
+    """
+    events: list[dict[str, Any]] = []
+    report = {"sole_author": lambda: "ann", "skill_texts": [_LISTING, _PICKED], **options}
+    await generalist._report_context_usage([call], emit=events.append, todo_counts={}, **report)
+    usage, state = (event["data"] for event in events)
+    return {row["id"]: row["tokens"] for row in usage["rows"]}, state, usage["used_tokens"]
+
+
+def _local(call: dict[str, Any], **options: Any) -> dict[str, int]:
+    """Split a call with the local tokenizer only.
+
+    Args:
+        call: The call.
+        **options: The arguments of the split.
+
+    Returns:
+        The rows.
+    """
+    report = generalist.turn_context_usage([call], **options)
+    assert report is not None
+    return {row["id"]: row["tokens"] for row in report[0]["rows"]}
+
+
+def _full_count(server: _Server) -> int:
+    """Read what the fake vendor counted for the whole request.
+
+    Args:
+        server: The fake.
+
+    Returns:
+        The largest count.
+    """
+    return max(_fake_count(body) for _, _, body in server.requests)
+
+
+@pytest.mark.parametrize("name", _VENDORS)
+async def test_each_vendor_gives_exact_rows_that_sum_to_the_total(server: _Server, name: str) -> None:
+    """The rows are the vendor's own counts, and the next turn reuses them with no request.
+
+    Args:
+        server: The fake endpoints.
+        name: The model's name.
+    """
+    call = _call(name)
+    # The first report learns the total of this vendor's request; its own total does not fit.
+    assert (await _report(call, **_options(name)))[0] == _local(call, **_options(name))
+    total = _full_count(server)
+    call["usage"]["prompt_tokens"] = total
+    server.requests.clear()
+
+    rows, state, used = await _report(call, **_options(name))
+
+    skills = len(_system()) - len(_without_skills())
+    assert rows["skills"] == skills > 0
+    assert rows["system_prompt"] == len(_system()) - skills
+    assert rows["builtin_tools"] == _TOOLS + len("read_file")
+    assert rows["connector_tools"] == len("linear_search")
+    assert sum(rows.values()) == used == total
+    assert rows != _local(call, **_options(name))
+    path, headers, _ = server.requests[0]
+    assert path == {"google": f"/gemini/{name}"}.get(_VENDORS[name][0], f"/{_VENDORS[name][0]}")
+    assert _SECRET in " ".join(headers.values())
+    assert _SECRET not in path
+
+    server.requests.clear()
+    later = {**call, "usage": {"prompt_tokens": total + 900}}
+    next_rows, _, _ = await _report(later, **_options(name, previous=state))
+    assert not server.requests
+    assert next_rows == {**rows, "messages": rows["messages"] + 900}
+
+
+def _without_skills() -> str:
+    """Build the system prompt that is left when both skill texts are out.
+
+    Returns:
+        The text.
+    """
+    system = _system()
+    for first, last in (("# Skills", "and reports"), ("Use this skill now:", "step one\n        ```")):
+        start = system.index(first)
+        system = system[:start] + system[system.index(last, start) + len(last) :]
+    return system
+
+
+async def test_the_vendors_get_the_tool_call_and_its_result_in_their_own_format(server: _Server) -> None:
+    """A replayed tool call keeps its name, arguments and result, and the model id is the vendor's own.
+
+    Args:
+        server: The fake endpoints.
+    """
+    sent = {}
+    for name in _VENDORS:
+        server.requests.clear()
+        await _report(_call(name), **_options(name))
+        sent[name] = max((body for _, _, body in server.requests), key=lambda body: len(json.dumps(body)))
+
+    claude = sent["claude-sonnet-5.5"]
+    assert claude["model"] == "claude-sonnet-5-5"
+    assert claude["messages"][1:] == [
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "c1", "name": "read_file", "input": {"q": "a"}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c1", "content": "report text"}]},
+    ]
+    assert claude["tools"][0]["input_schema"] == _TOOL_SPECS[0]["function"]["parameters"]
+    gpt = sent["gpt-5.5"]
+    assert gpt["model"] == "gpt-5.5"
+    assert gpt["input"][1:] == [
+        {"type": "function_call", "call_id": "c1", "name": "read_file", "arguments": '{"q":"a"}'},
+        {"type": "function_call_output", "call_id": "c1", "output": "report text"},
+    ]
+    gemini = sent["gemini-3-pro"]["generateContentRequest"]
+    assert gemini["model"] == "models/gemini-3-pro"
+    assert gemini["contents"][1:] == [
+        {"role": "model", "parts": [{"functionCall": {"name": "read_file", "args": {"q": "a"}}}]},
+        {
+            "role": "user",
+            "parts": [{"functionResponse": {"name": "read_file", "response": {"result": "report text"}}}],
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["no key", "blank key", "other host", "unknown host", "other maker", "deny", "zdr", "no sole author"],
+)
+async def test_nothing_leaves_when_a_condition_does_not_hold(
+    server: _Server, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """No request goes out, and the rows are the local split.
+
+    Args:
+        server: The fake endpoints, which must get nothing.
+        monkeypatch: Changes one condition.
+        case: The condition.
+    """
+    call, options, report = _call(), _options(), {}
+    if case in ("no key", "blank key"):
+        monkeypatch.setattr(settings, "anthropic_count_api_key", SecretStr(" ") if case == "blank key" else None)
+    elif case == "other host":
+        call["provider"] = "Amazon Bedrock"
+    elif case == "unknown host":
+        call["provider"] = None
+    elif case == "other maker":
+        options["model"] = "litellm_proxy/qwen/claude-sonnet-5.5"
+    elif case in ("deny", "zdr"):
+        monkeypatch.setattr(vendor_token_count, "data_policy_for", lambda _name: case)
+    else:
+        report["sole_author"] = lambda: None
+
+    rows, _, _ = await _report(call, **options, **report)
+
+    assert server.requests == []
+    assert rows == _local(call, **options)
+
+
+@pytest.mark.parametrize(
+    ("case", "error"),
+    [
+        ("error", httpx.HTTPStatusError),
+        ("timeout", TimeoutError),
+        ("mismatch", CountMismatchError),
+        ("image", UncountableRequestError),
+        ("skills not found", UncountableRequestError),
+    ],
+)
+async def test_a_count_that_fails_keeps_the_local_split(
+    server: _Server,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    case: str,
+    error: type[Exception],
+) -> None:
+    """The rows stay the local split, only the error's type is logged, and the next turn does not try again.
+
+    Args:
+        server: The fake endpoints.
+        monkeypatch: Shortens the time limit.
+        caplog: The log.
+        case: What goes wrong.
+        error: The error that the log names.
+    """
+    call, report = _call(), {}
+    if case == "error":
+        server.status = 500
+    elif case == "timeout":
+        # The first count of a process loads the tokenizer, which is not what is slow here.
+        _local(call, **_options())
+        monkeypatch.setattr(generalist, "_TOKEN_COUNT_SECONDS", 0.5)
+        server.release.clear()
+    elif case == "image":
+        image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}
+        call["messages"][1] = {"role": "user", "content": [{"type": "text", "text": _CHAT_TEXT}, image]}
+    elif case == "skills not found":
+        report["skill_texts"] = ["a text that the prompt does not hold"]
+
+    async with asyncio.timeout(5):
+        rows, state, _ = await _report(call, **_options(), **report)
+
+    assert rows == _local(call, **_options())
+    assert error.__name__ in caplog.text
+    assert _CHAT_TEXT not in caplog.text
+    assert _SECRET not in caplog.text
+    server.requests.clear()
+    assert (await _report(call, **_options(previous=state), **report))[0] == rows
+    assert not server.requests
+
+
+async def test_the_search_for_the_skills_does_not_run_on_the_event_loop(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search in a large prompt takes most of a second, and other chats share the loop.
+
+    Args:
+        server: The fake endpoints.
+        monkeypatch: Records the thread of each search.
+    """
+    search, threads = vendor_token_count._without, []
+
+    def record(system: str, text: str) -> str:
+        """Record the thread, then search.
+
+        Args:
+            system: The system prompt.
+            text: The skill text.
+
+        Returns:
+            The rest of the prompt.
+        """
+        threads.append(threading.get_ident())
+        return search(system, text)
+
+    monkeypatch.setattr(vendor_token_count, "_without", record)
+    await _report(_call(), **_options())
+    assert server.requests
+    assert len(threads) == 2
+    assert threading.get_ident() not in threads
+
+
+async def test_a_stop_during_the_vendor_count_still_reports_the_local_split(server: _Server) -> None:
+    """Stop ends the wait at once, both events go out, and the stop goes on.
+
+    Args:
+        server: The fake endpoints, which do not answer.
+    """
+    server.release.clear()
+    events: list[dict[str, Any]] = []
+    call = _call()
+    task = asyncio.create_task(
+        generalist._report_context_usage(
+            [call], emit=events.append, todo_counts={}, sole_author=lambda: "ann", skill_texts=[_LISTING], **_options()
+        )
+    )
+    assert await asyncio.to_thread(server.waiting.wait, 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        async with asyncio.timeout(1):
+            await task
+    assert [event["event"] for event in events] == ["context_usage", "context_state"]
+    assert {row["id"]: row["tokens"] for row in events[0]["data"]["rows"]} == _local(call, **_options())
+
+
+@pytest.mark.parametrize(
+    ("case", "counted"),
+    [
+        ("own chat", True),
+        ("new chat", True),
+        ("owner denies", False),
+        ("no policy", False),
+        ("editor sends, owner denies", False),
+        ("editor sends, all allow", False),
+        ("chat has an editor", False),
+        ("chat had an editor", False),
+        ("editor before the marks", False),
+        ("message with no author", False),
+        ("quoted comment", False),
+        ("history with no chat", False),
+        ("unsaved chat", False),
+        ("failed lookup", False),
+    ],
+)
+def test_a_chat_goes_to_the_vendor_only_when_its_sole_author_allows_it(
+    server: _Server, monkeypatch: pytest.MonkeyPatch, case: str, counted: bool
+) -> None:
+    """A turn sent through the chat route counts at the vendor only in the chat of one person who allows it.
+
+    Args:
+        server: The fake endpoints.
+        monkeypatch: Fakes the MCP session and the Pi turn, and reads the real policies from the test's store.
+        case: Who wrote in the chat, who sends the turn, and what they allow.
+        counted: Whether the vendor may get the chat.
+    """
+
+    @asynccontextmanager
+    async def session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_Session]:
+        """Yield an empty fake session.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _Session([])
+
+    async def turn(_react: Any, _inputs: Any, lm: Any, **_kwargs: Any) -> str:
+        """Record one model call that Anthropic served.
+
+        Args:
+            _react: Ignored.
+            _inputs: Ignored.
+            lm: The turn's LM.
+            **_kwargs: Ignored.
+
+        Returns:
+            The reply.
+        """
+        messages = [{"role": "system", "content": "s" * 400}, {"role": "user", "content": "go"}]
+        total = _BASE + 400 + len(json.dumps([{"role": "user", "content": [{"type": "text", "text": "go"}]}]))
+        response = SimpleNamespace(provider="Anthropic")
+        lm.update_history({"messages": messages, "kwargs": {}, "usage": {"prompt_tokens": total}, "response": response})
+        return "done"
+
+    def refuse(*_args: Any) -> bool:
+        """Fail as a lost database connection does.
+
+        Args:
+            *_args: Ignored.
+
+        Raises:
+            ConnectionError: Always.
+        """
+        raise ConnectionError
+
+    lm = _ScriptedLM([""])
+    lm.model = "litellm_proxy/anthropic/claude-sonnet-5.5"
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(settings, "generalist_agent_base_url", None)
+    monkeypatch.setattr(generalist, "_mcp_session", session)
+    monkeypatch.setattr(generalist, "run_react_turn_on_pi", turn)
+    monkeypatch.setattr(generalist, "build_turn_lm", lambda _config: lm)
+    for name in ("queue_conversation_embed", "enforce_llm_balance", "_start_title_task"):
+        monkeypatch.setattr(agent_route, name, lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(agent_route, "chat_command_tools", lambda *_args, **_kwargs: (None, []))
+    store = _MemStore()
+    monkeypatch.setattr(data_policy, "_engine", store.engine)
+    monkeypatch.setattr(vendor_token_count, "data_policy_for", data_policy.data_policy_for)
+    chat_id = _chat(store)
+    policies = {"alice": "deny" if "owner denies" in case else "allow", "bob": "allow"}
+    if case == "no policy":
+        del policies["alice"]
+    with Session(store.engine) as db:
+        db.add_all(ModelPrivacyPreferenceModel(username=name, data_policy=value) for name, value in policies.items())
+        if case != "message with no author":
+            writer = "bob" if case == "editor before the marks" else "alice"
+            db.execute(
+                update(AgentMessageModel)
+                .where(AgentMessageModel.role == "user")
+                .values(router_metadata={AUTHOR_KEY: author_mark(writer)})
+            )
+        db.commit()
+    if case.startswith("editor sends") or case in ("chat has an editor", "chat had an editor"):
+        owner = _client(store, _ALICE)
+        members = f"/agent/conversations/{chat_id}/sharing/members"
+        assert owner.post(members, json={"username": "bob", "role": "editor"}).status_code == 200
+        if case == "chat had an editor":
+            assert owner.delete(f"{members}/bob").status_code == 200
+    if case == "failed lookup":
+        monkeypatch.setattr(agent_route, "others_could_write", refuse)
+    quote = "<quoted-0123456789abcdef>\nprivate\n</quoted-0123456789abcdef>"
+    body = {
+        "user_message": "go",
+        "chat_history": [
+            {"role": "user", "content": quote if case == "quoted comment" else "hi"},
+            {"role": "assistant", "content": "hello"},
+        ],
+        "wizard_state": {},
+        "conversation_id": chat_id,
+        "persist": case != "unsaved chat",
+    }
+    if case in ("new chat", "history with no chat"):
+        del body["conversation_id"]
+    if case == "new chat":
+        body["chat_history"] = []
+
+    sender = _BOB if case.startswith("editor sends") else _ALICE
+    reply = _agent_client(store, sender).post("/optimizations/generalist-agent", json=body)
+
+    assert reply.status_code == 200, reply.text
+    events = [part.split("\ndata: ", 1) for part in reply.text.replace("\r", "").split("\n\n") if "\ndata: " in part]
+    usage = next(json.loads(data) for name, data in events if name == "event: context_usage")
+    rows = {row["id"]: row["tokens"] for row in usage["rows"]}
+    assert bool(server.requests) == counted
+    assert (rows["system_prompt"] == 400) == counted
+    assert sum(rows.values()) == usage["used_tokens"]
+
+
+@pytest.mark.parametrize(
+    ("config", "changes", "allowed"),
+    [
+        (None, {}, True),
+        (ModelConfig(name="openrouter/anthropic/claude-sonnet-5.5", token_source="managed"), {}, True),
+        (ModelConfig(name="anthropic/claude-sonnet-5.5", token_source="byok"), {}, False),
+        (ModelConfig(name="anthropic/claude-sonnet-5.5", extra={"api_key": "user-key"}), {}, False),
+        (ModelConfig(name="anthropic/claude-sonnet-5.5", extra={HOSTED_INFERENCE_KEY: True}), {}, False),
+        (ModelConfig(name="openai/local", base_url="http://127.0.0.1:11434/v1"), {}, False),
+        (None, {"local_mode": True}, False),
+        (None, {"generalist_agent_base_url": "https://gateway.example"}, False),
+        (ModelConfig(name="claude-code/opus"), {}, False),
+    ],
+)
+async def test_only_a_managed_turn_may_be_counted(
+    monkeypatch: pytest.MonkeyPatch, config: ModelConfig | None, changes: dict[str, Any], allowed: bool
+) -> None:
+    """A user's own key, a CLI login, the Mac app and another endpoint never let the count leave.
+
+    Args:
+        monkeypatch: Replaces the turn.
+        config: The turn's model config.
+        changes: The settings of this case.
+        allowed: Whether the vendor may count the turn.
+    """
+    seen: list[bool] = []
+
+    async def drive(**kwargs: Any) -> str:
+        """Record the permission.
+
+        Args:
+            **kwargs: The arguments of the turn.
+
+        Returns:
+            The reply.
+        """
+        seen.append(kwargs["sole_author"] is not None)
+        return "done"
+
+    for name, value in changes.items():
+        monkeypatch.setattr(settings, name, value)
+    monkeypatch.setattr(generalist, "_drive_generalist_agent", drive)
+    monkeypatch.setattr(generalist, "build_turn_lm", lambda _config: _ScriptedLM([""]))
+    async for _ in generalist.run_generalist_agent(
+        wizard_state=WizardState(),
+        chat_history=[],
+        user_message="go",
+        model_config=config,
+        sole_author=lambda: "ann",
+        command_variables=True,
+    ):
+        pass
+    assert seen == [allowed]
+
+
+@pytest.mark.parametrize("prefix", ["openrouter", "litellm_proxy"])
+async def test_a_streamed_reply_names_its_provider(prefix: str) -> None:
+    """The host that OpenRouter names in its chunks is on the recorded call, direct and through the proxy.
+
+    Args:
+        prefix: The LiteLLM route.
+    """
+    install_openrouter_provider_patch()
+
+    class Handler(BaseHTTPRequestHandler):
+        """Answers one streamed chat completion as OpenRouter does."""
+
+        def log_message(self, format: str, *args: Any) -> None:
+            """Write no log.
+
+            Args:
+                format: Ignored.
+                *args: Ignored.
+            """
+
+        def do_POST(self) -> None:
+            """Send a text chunk, the finish chunk and the usage chunk."""
+            self.rfile.read(int(self.headers["content-length"]))
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            base = {"id": "g", "object": "chat.completion.chunk", "created": 1, "model": "m", "provider": "Anthropic"}
+            usage = {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}
+            for chunk in (
+                {"choices": [{"index": 0, "delta": {"role": "assistant", "content": "hi"}, "finish_reason": None}]},
+                {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+                {"choices": [], "usage": usage},
+            ):
+                self.wfile.write(f"data: {json.dumps({**base, **chunk})}\n\n".encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+
+    http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=http.serve_forever, daemon=True).start()
+    lm = MeteredLM(
+        model=f"{prefix}/anthropic/claude-sonnet-5.5",
+        api_base=f"http://127.0.0.1:{http.server_port}",
+        api_key="test",
+        cache=False,
+    )
+    calls = generalist._record_model_calls(lm)
+    send, receive = anyio.create_memory_object_stream[Any](100)
+
+    def run() -> None:
+        """Make the call with its chunks sent to a stream."""
+        with dspy.context(send_stream=send):
+            lm(messages=[{"role": "user", "content": "x"}])
+
+    try:
+        await to_thread.run_sync(run)
+    finally:
+        http.shutdown()
+        http.server_close()
+        send.close()
+        receive.close()
+    assert calls[0]["provider"] == "Anthropic"
+    assert calls[0]["usage"]["prompt_tokens"] == 10

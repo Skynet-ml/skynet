@@ -150,6 +150,18 @@ export function setApiAuthToken(token: string | undefined) {
   _authToken = token;
 }
 
+let _authAccount = "";
+
+/** Record whose bearer token the API layer holds (`sessionIdentity`; "" when signed out). */
+export function setApiAuthAccount(account: string) {
+  _authAccount = account;
+}
+
+/** The account that a request sent now acts for; also right after a component unmounts. */
+export function getApiAuthAccount(): string {
+  return _authAccount;
+}
+
 let _authTokenRefresher: (() => Promise<string | undefined>) | undefined;
 
 /**
@@ -371,6 +383,7 @@ function endpointTag(path: string): string {
 async function request<T>(path: string, init?: RequestInit, source?: ApiSource): Promise<T> {
   const routed = routedPath(path, source);
   const hosted = isHostedPath(routed);
+  const account = _authAccount;
   const send = (token: string | undefined) =>
     fetch(`${apiBase()}${routed}`, {
       ...init,
@@ -390,7 +403,8 @@ async function request<T>(path: string, init?: RequestInit, source?: ApiSource):
     // (also through the hosted proxy) is the local session expiring.
     if (res.status === 401 && !(await isHostedLinkRevoked(routed, res))) {
       const fresh = await refreshAuthTokenOn401();
-      if (fresh) res = await send(fresh);
+      // Never repeat one user's request as another user.
+      if (fresh && account === _authAccount) res = await send(fresh);
     }
   } catch (err) {
     // A caller's own abort is not a network drop: pass it on unreported.

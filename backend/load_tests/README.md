@@ -1,85 +1,45 @@
-# Scale-readiness gate
+# Load tests
 
-This harness answers one narrow launch question: can the deployed Skynet
-topology serve hundreds of active users across representative product journeys
-without HTTP errors or unacceptable latency while real workers process a job
-burst?
+These scenarios run the current run path in process: the engine loop, the
+actor tree, the step log and the tree sandbox (SKY-727). The model is a mock
+and the boxes are local or fake. They need no running server and spend no
+money.
 
-It runs entirely on local or GitHub-hosted infrastructure. The model and
-embedding endpoints are deterministic OpenAI-compatible mocks, so the test
-exercises the production Next.js server, API, authentication, Redis, PgBouncer,
-pgvector, Postgres, workers, subprocesses, and SSE paths without spending
-provider credits.
+| Scenario | What it checks | Runs by default |
+| --- | --- | --- |
+| `reference_shapes` | Four small run shapes finish with the exact result that their score formula gives. | Yes |
+| `chaos_gate` | The same shapes finish correctly when boxes and workers die, and a replay does no new work. | Yes |
+| `swarm_10k` | The step log keeps the target commit rate and step wait for 10,000 agents. | No, only when named |
 
-## Target scenario
+The module docstring of each scenario gives its full gate.
 
-`mixed_realistic` ramps 200 distinct authenticated users over 20 seconds, then
-holds all users for a 60-second soak. In parallel it drives:
-
-- `/run` submissions through the worker queue;
-- dashboard list, counts, sidebar, and job-summary reads;
-- dashboard analytics aggregation;
-- dataset profile and split validation;
-- model-catalog reads;
-- semantic Explore search through the embedding gateway and pgvector;
-- `/login` rendering and the NextAuth session endpoint on the production
-  Next.js image; and
-- 24 long-lived job progress streams.
-
-Each user gets an independent browser-like connection pool, reuses one bearer
-token, and pauses between actions. Forty-eight users submit one job each; every
-other user remains read-heavy. The stack contains three HTTP-only API replicas,
-three standalone worker replicas, PgBouncer in transaction mode, shared Redis,
-pgvector-enabled Postgres, the production frontend image, and the mock
-model/embedding service.
-
-The release gate fails the process when any of these conditions is true:
-
-- HTTP error rate is above 0.5%;
-- p95 latency is above 1.5 seconds;
-- p99 latency is above 3 seconds;
-- throughput falls below 40 requests per second;
-- any virtual user fails to become active;
-- any submission or SSE connection is rejected;
-- more than 5% of Explore searches fall back during transient indexing;
-- no frontend request reaches the production Next.js server; or
-- any submitted mock-model job remains non-terminal after a 120-second queue
-  drain window, fails, or is cancelled.
-
-JSON and Markdown reports are written to `load_tests/results/` and contain the
-operation mix, queue state, SLO thresholds, and violations.
-
-## Run it
+## Run them
 
 From `backend/`:
 
 ```bash
-.venv/bin/python -m load_tests.run_all --scenarios=mixed_realistic
+.venv/bin/python -m load_tests.run_all
+.venv/bin/python -m load_tests.run_all --scenarios=chaos_gate
 ```
 
-For a faster smoke run:
+`--help` lists the flags. Each scenario flag sets the `LOAD_TEST_*` variable
+that it names.
+
+## Run the swarm gate
+
+The swarm gate passes only with about 10,000 agents, on a throwaway Postgres
+and a local S3 server such as MinIO. Set `LOAD_TEST_SWARM_DB_URL`,
+`LOAD_TEST_SWARM_S3_BUCKET` and `LOAD_TEST_SWARM_S3_ENDPOINT` in the
+environment. The database name must start with `loadtest`. Then run:
 
 ```bash
-LOAD_TEST_MIXED_USERS=20 \
-LOAD_TEST_MIXED_SUBMIT_USERS=4 \
-LOAD_TEST_MIXED_SSE_CONNECTIONS=2 \
-LOAD_TEST_MIXED_RAMP_SECONDS=2 \
-LOAD_TEST_MIXED_SOAK_SECONDS=5 \
-.venv/bin/python -m load_tests.run_all --scenarios=mixed_realistic
+.venv/bin/python -m load_tests.run_all --scenarios=swarm_10k --swarm-agents=10000
 ```
 
-The GitHub Actions **scale readiness** workflow runs the full target every
-Monday and can be triggered manually before a launch. Its metrics and container
-logs are retained as a workflow artifact.
+## Results
 
-## What a pass proves
+Each run writes a JSON and a Markdown report to `load_tests/results/`. The
+process exits with 1 when a gate fails and with 2 for an unknown scenario name.
 
-A pass proves the application behavior, frontend HTTP delivery, semantic-search
-path, and the tested topology at the resources available to the machine running
-the harness. It does not prove that an unscaled production deployment has
-equivalent CPU, RAM, database capacity, browser rendering performance on every
-client device, or a third-party provider's live quota. Before launch,
-production still needs the same topology and capacity assumptions: multiple API
-replicas, separate worker replicas, PgBouncer, shared Redis, a configured
-`/health` check, non-zero deployment draining time, and upstream model limits
-sized from the measured job rate.
+A pass does not show how the HTTP API, the frontend or a real provider behaves
+under load.
