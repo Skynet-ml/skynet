@@ -343,6 +343,15 @@ describe("buildChildEnv on Windows", () => {
     expect(buildChildEnv({ SystemRoot: "C:\\Windows", TEMP: "x" }, {}, "darwin")).toEqual({});
   });
 
+  it("gives the API every variable that its own Windows allow-lists pass on", () => {
+    // _WINDOWS_ENV in backend/core/local/terminal.py, which includes the Windows names of cli_env() in cli_probe.py.
+    const backend = `ALLUSERSPROFILE APPDATA COMMONPROGRAMFILES COMMONPROGRAMFILES(X86) COMMONPROGRAMW6432 COMPUTERNAME COMSPEC
+      HOMEDRIVE HOMEPATH LOCALAPPDATA NUMBER_OF_PROCESSORS OS PATHEXT PROCESSOR_ARCHITECTURE PROGRAMDATA PROGRAMFILES
+      PROGRAMFILES(X86) PROGRAMW6432 PUBLIC SYSTEMDRIVE SYSTEMROOT TEMP TMP USERDOMAIN USERNAME USERPROFILE WINDIR`.split(/\s+/);
+    const env = buildChildEnv(Object.fromEntries(backend.map((name) => [name, "x"])), {}, "win32");
+    expect(Object.keys(env).map((name) => name.toUpperCase()).sort()).toEqual([...backend].sort());
+  });
+
   it("lets an override replace the inherited Path", () => {
     expect(buildChildEnv({ Path: "C:\\bin" }, { PATH: "D:\\pi" }, "win32")).toEqual({ PATH: "D:\\pi" });
   });
@@ -352,8 +361,8 @@ describe("buildChildEnv on Windows", () => {
     const out = execFileSync(process.execPath, ["-e", "console.log(JSON.stringify(Object.keys(process.env)))"], { env, encoding: "utf8" });
     const seen = (JSON.parse(out) as string[]).map((key) => key.toUpperCase());
     expect(seen).toEqual(expect.arrayContaining(["SYSTEMROOT", "PATHEXT", "TEMP"]));
-    // Node itself adds the last two to every child on Windows.
-    const listed = [...ALLOWED_ENV_KEYS, ...WINDOWS_ENV_KEYS, "LOGONSERVER", "USERDOMAIN"].map((key) => key.toUpperCase());
+    // Node itself adds the last one to every child on Windows.
+    const listed = [...ALLOWED_ENV_KEYS, ...WINDOWS_ENV_KEYS, "LOGONSERVER"].map((key) => key.toUpperCase());
     expect(seen.filter((key) => !listed.includes(key) && !ALLOWED_ENV_PREFIXES.some((prefix) => key.startsWith(prefix)))).toEqual([]);
   });
 });
