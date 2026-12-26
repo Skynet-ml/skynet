@@ -284,9 +284,14 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
                   <Minus className="size-3" />
                 </button>
               </TooltipButton>
-              {/* As wide as the unit after the field, so the amount stays centered. */}
-              <span aria-hidden="true" className="invisible shrink-0 pe-1" dir="auto">
-                {unit}
+              {/* As wide as the unit after the field, so the amount stays centered. A long
+                  amount on a narrow phone needs the room, so this gives way first. */}
+              <span
+                aria-hidden="true"
+                className="invisible min-w-0 shrink-[9999] overflow-hidden whitespace-nowrap"
+                dir="auto"
+              >
+                <span className="pe-1">{unit}</span>
               </span>
               <Input
                 id="totalBudgetInput"
@@ -303,7 +308,7 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
                 }}
                 placeholder={formatMsg("submit.budget.placeholder", { suggested })}
                 dir="ltr"
-                className="h-full rounded-none border-0 bg-transparent px-2 text-center text-lg tabular-nums shadow-none backdrop-blur-none md:text-lg focus-visible:border-transparent focus-visible:ring-0"
+                className="field-sizing-content h-full w-auto grow rounded-none border-0 bg-transparent px-2 text-center text-lg tabular-nums shadow-none backdrop-blur-none md:text-lg focus-visible:border-transparent focus-visible:ring-0"
               />
               <span id="totalBudgetUnit" className="shrink-0 pe-1 text-muted-foreground" dir="auto">
                 {unit}

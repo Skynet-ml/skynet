@@ -328,14 +328,14 @@ function HourClock({
                 top: DIAL / 2 + RING * Math.sin(angle),
               }}
               className={cn(
-                "group/hour absolute grid size-6 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full focus-visible:outline-none",
+                "group/hour absolute grid size-[24px] -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full focus-visible:outline-none",
                 // The hours stand 28px apart, so on touch 28px is the largest target that does not cover the next hour.
-                "[@media(any-pointer:coarse)]:min-h-7! [@media(any-pointer:coarse)]:min-w-7!",
+                "[@media(any-pointer:coarse)]:min-h-[28px]! [@media(any-pointer:coarse)]:min-w-[28px]!",
               )}
             >
               <span
                 className={cn(
-                  "grid size-6 place-items-center rounded-full text-[11px] font-medium tabular-nums transition-[background-color,color,transform] duration-150 group-active/hour:scale-90",
+                  "grid size-[24px] place-items-center rounded-full text-[11px] font-medium tabular-nums transition-[background-color,color,transform] duration-150 group-active/hour:scale-90",
                   "group-focus-visible/hour:ring-2 group-focus-visible/hour:ring-primary/45",
                   lit
                     ? "bg-primary-fill text-primary-foreground shadow-sm"
