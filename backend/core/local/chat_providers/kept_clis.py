@@ -24,6 +24,7 @@ from typing import Any
 
 from core.async_tasks import log_failure
 from core.local.chat_providers.base import BackgroundEnded, Notice, SubagentOutcome
+from core.platform_compat import IS_WINDOWS, kill_tree
 from core.service_gateway.agents.command_groups import end_session as end_session_processes
 from core.service_gateway.agents.command_groups import forget, remember, remember_calls, started_groups
 from core.service_gateway.agents.local_command_runner import LOST_APP_CLOSED
@@ -239,6 +240,51 @@ def record_cli(proc: asyncio.subprocess.Process) -> None:
     task.add_done_callback(log_failure)
 
 
+def _kill_windows(proc: asyncio.subprocess.Process) -> None:
+    """Kill a CLI and what it started on Windows. It waits for ``taskkill``.
+
+    Args:
+        proc: The CLI.
+    """
+    kill_tree(proc)
+    # The job of a recorded CLI also holds the processes whose parent ended.
+    end_session_processes(proc.pid, leader_reaped=True)
+
+
+async def stop_cli(proc: asyncio.subprocess.Process, grace: float) -> None:
+    """Ask a CLI's process group to stop, and kill it when it does not. Safe to call for a CLI that ended.
+
+    Args:
+        proc: The CLI, the leader of its own process group.
+        grace: How long the CLI may take. Windows has no such request, so the CLI is killed at once there.
+    """
+    if IS_WINDOWS:
+        await asyncio.to_thread(_kill_windows, proc)
+        await proc.wait()
+    elif proc.returncode is None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            await asyncio.wait_for(proc.wait(), grace)
+        except TimeoutError:
+            kill_tree(proc)
+            await proc.wait()
+
+
+async def kill_cli(proc: asyncio.subprocess.Process) -> None:
+    """Kill a CLI's process group and read its exit code.
+
+    Args:
+        proc: The CLI, the leader of its own process group.
+    """
+    if IS_WINDOWS:
+        # ``taskkill`` takes a moment, and the chats share this loop.
+        await asyncio.to_thread(kill_tree, proc)
+    else:
+        kill_tree(proc)
+    await proc.wait()
+
+
 def open_calls(
     calls: Mapping[str, str], tasks: set[str], reason: str, titles: Mapping[str, str] = MappingProxyType({})
 ) -> list[BackgroundEnded]:
@@ -283,7 +329,9 @@ def kill(entry: KeptCli) -> None:
         entry: The kept CLI.
     """
     _cancel(entry)
-    if entry.proc.returncode is None:
+    if IS_WINDOWS:
+        _kill_windows(entry.proc)
+    elif entry.proc.returncode is None:
         # A CLI can run a command in a process session of its own, which only its parent links to the CLI.
         for group in {entry.proc.pid, *started_groups(entry.proc.pid)}:
             with contextlib.suppress(ProcessLookupError, PermissionError):

@@ -11,6 +11,7 @@ import logging
 import os
 import signal
 import socket
+import subprocess
 import sys
 import textwrap
 import threading
@@ -34,6 +35,7 @@ from ...billing.mcp_oauth_client import McpOAuthError
 from ...billing.model_gateway import ModelGateway
 from ...billing.runtime import BudgetRuntime
 from ...config import settings
+from ...platform_compat import IS_WINDOWS
 from ...storage.models import Base, BillingCustomerModel
 from .. import keychain, local_mcp, server_icons
 from .test_keychain import FakeSecurity
@@ -1629,3 +1631,270 @@ def test_the_logo_search_gets_the_environment_of_the_app(
     manager.host_icon("mcp.acme.com")
 
     assert seen == [environ, environ]
+
+
+@pytest.fixture
+def opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Simulate Windows, and record the addresses that it opens.
+
+    Args:
+        monkeypatch: Pytest fixture.
+
+    Returns:
+        The addresses that reached ``os.startfile``.
+    """
+
+    def no_process(*_args: Any, **_kwargs: Any) -> None:
+        """Refuse the Mac command."""
+        raise AssertionError("the browser needs no process on Windows")
+
+    addresses: list[str] = []
+    monkeypatch.setattr(local_mcp, "IS_WINDOWS", True)
+    monkeypatch.setattr(os, "startfile", addresses.append, raising=False)
+    monkeypatch.setattr(subprocess, "run", no_process)
+    return addresses
+
+
+@pytest.mark.parametrize("url", ["https://login.test/authorize?a=1&b=%20", "HTTP://127.0.0.1:8080/x"])
+def test_windows_opens_a_sign_in_page_with_the_default_browser(opened: list[str], url: str) -> None:
+    """A web address goes to the browser as it is."""
+    local_mcp._open_in_browser(url)
+    assert opened == [url]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "file:///C:/Windows/System32/calc.exe",
+        "skynet://open",
+        r"C:\Windows\System32\calc.exe",
+        r"\\host\share\run.exe",
+        "",
+        'https://login.test/" --load-extension=x',
+        "https://login.test/a b",
+        "https://login.test/\nfile:///C:/x",
+    ],
+)
+def test_windows_opens_only_web_addresses(opened: list[str], url: str) -> None:
+    """Windows would start a program for another address, so none reaches ``os.startfile``."""
+    with pytest.raises(McpOAuthError):
+        local_mcp._open_in_browser(url)
+    assert opened == []
+
+
+def test_a_windows_sign_in_waits_when_no_browser_opens(
+    tmp_path: Path,
+    security: FakeSecurity,
+    opened: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The user can open the shown address by hand, as on a Mac, and the log does not hold the address."""
+    tried = threading.Event()
+
+    def no_browser(url: str) -> None:
+        """Fail like Windows when no app opens web addresses.
+
+        Args:
+            url: The address.
+
+        Raises:
+            OSError: Always.
+        """
+        tried.set()
+        raise OSError(1155, "No application is associated", url)
+
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(os, "startfile", no_browser, raising=False)
+    auth = FakeAuthServer()
+    manager = _manager(tmp_path, security, auth, browser=local_mcp._open_in_browser)
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
+    url = manager.connect("docs")["authorization_url"]
+    assert tried.wait(5)
+    manager.wait_for_login("docs", timeout=0.3)
+    view = manager.server_view("docs")
+    assert (view["status"], view["authorization_url"]) == (local_mcp.STATUS_NEEDS_AUTH, url)
+    assert "did not open" in caplog.text
+    assert url not in caplog.text
+
+    auth.browser()(url)
+    manager.wait_for_login("docs", timeout=10)
+    assert manager.server_view("docs")["status"] == local_mcp.STATUS_CONNECTED
+
+
+@pytest.mark.parametrize("error", [McpOAuthError("mcp_connection.invalid_request", 400), OSError("no browser")])
+def test_a_sign_in_that_cannot_start_the_browser_frees_its_port(
+    tmp_path: Path, security: FakeSecurity, error: Exception
+) -> None:
+    """The listener closes with the failed sign-in, so the next one can use the same fixed port."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+
+    def refuse(_url: str) -> None:
+        """Fail in place of the browser.
+
+        Args:
+            _url: Unused.
+
+        Raises:
+            Exception: Always.
+        """
+        raise error
+
+    auth = FakeAuthServer()
+    manager = _manager(tmp_path, security, auth, browser=refuse)
+    manager.add_server(
+        {"name": "docs", "type": "http", "url": MCP_URL, "oauth": {"client_id": "pre", "callback_port": port}}
+    )
+    assert _sign_in(manager)["status"] == local_mcp.STATUS_FAILED
+    assert manager._listeners == {}
+    with socket.socket() as probe:
+        assert probe.connect_ex(("127.0.0.1", port)) != 0
+
+    manager.open_browser = auth.browser()
+    assert _sign_in(manager)["status"] == local_mcp.STATUS_CONNECTED
+
+
+class _FakeHelper:
+    """Stand in for the ``cmd.exe`` process of a header helper."""
+
+    returncode = 0
+
+    def __init__(self, line: str, **options: Any) -> None:
+        """Record the start.
+
+        Args:
+            line: The command line.
+            **options: The options of ``Popen``.
+        """
+        self.line = line
+        self.options = options
+        self.slow = False
+        self.ended: list[str] = []
+
+    def communicate(self, timeout: float) -> tuple[str, None]:
+        """Return the headers, or run out of time.
+
+        Args:
+            timeout: The time limit.
+
+        Returns:
+            The output.
+        """
+        if self.slow:
+            raise subprocess.TimeoutExpired(self.line, timeout)
+        return '{"X-Helper": "yes"}', None
+
+    def wait(self) -> int:
+        """Record the wait for the end.
+
+        Returns:
+            The exit code.
+        """
+        self.ended.append("wait")
+        return 1
+
+
+@pytest.mark.parametrize("slow", [False, True])
+def test_windows_runs_the_header_helper_with_cmd(monkeypatch: pytest.MonkeyPatch, slow: bool) -> None:
+    """The user's command keeps its quotes, and a slow helper ends with all that it started."""
+    started: list[_FakeHelper] = []
+
+    def popen(line: str, **options: Any) -> _FakeHelper:
+        """Start the fake.
+
+        Args:
+            line: The command line.
+            **options: The options of ``Popen``.
+
+        Returns:
+            The fake process.
+        """
+        process = _FakeHelper(line, **options)
+        process.slow = slow
+        started.append(process)
+        return process
+
+    monkeypatch.setenv("SYSTEMROOT", r"D:\Win")
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(local_mcp, "kill_tree", lambda process: process.ended.append("kill"))
+    monkeypatch.setattr(local_mcp, "new_group_kwargs", lambda: {"creationflags": 7})
+    command = r'"C:\My Tools\token.exe" --for "a & b"'
+    if slow:
+        with pytest.raises(subprocess.TimeoutExpired):
+            local_mcp._run_windows_helper(command, {"A": "1"})
+    else:
+        done = local_mcp._run_windows_helper(command, {"A": "1"})
+        assert (done.returncode, done.stdout) == (0, '{"X-Helper": "yes"}')
+    [process] = started
+    assert process.line == rf'"D:\Win\System32\cmd.exe" /d /s /c "{command}"'
+    assert process.options["env"] == {"A": "1"}
+    assert process.options["creationflags"] == 7
+    assert (process.options["stdin"], process.options["stderr"]) == (subprocess.DEVNULL, subprocess.DEVNULL)
+    assert process.ended == (["kill", "wait"] if slow else [])
+
+
+def test_windows_uses_the_header_helper_of_a_server(
+    tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The headers of the ``cmd.exe`` helper reach the server's requests, and ``/bin/sh`` never runs."""
+    ran: list[str] = []
+
+    def helper(command: str, _env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        """Answer in place of ``cmd.exe``.
+
+        Args:
+            command: The user's command.
+            _env: Unused.
+
+        Returns:
+            The headers.
+        """
+        ran.append(command)
+        return subprocess.CompletedProcess(command, 0, '{"X-Helper": "yes"}')
+
+    monkeypatch.setattr(local_mcp, "IS_WINDOWS", True)
+    monkeypatch.setattr(local_mcp, "_run_windows_helper", helper)
+    manager = _manager(tmp_path, security)
+    config = local_mcp.ServerConfig(name="docs", type="http", url=MCP_URL, headers_helper="token.exe")
+    assert manager._helper_headers(config) == {"X-Helper": "yes"}
+    assert ran == ["token.exe"]
+
+
+_real_windows = pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")
+
+
+@pytest.mark.windows
+@_real_windows
+def test_real_cmd_runs_a_quoted_helper(tmp_path: Path) -> None:
+    """A program path and an argument with spaces and ``&`` arrive as the user wrote them."""
+    script = tmp_path / "my helper.py"
+    script.write_text("import json, sys\nprint(json.dumps({'X-Arg': sys.argv[1]}))\n", encoding="utf-8")
+    done = local_mcp._run_windows_helper(f'"{sys.executable}" "{script}" "a & b"', dict(os.environ))
+    assert done.returncode == 0
+    assert json.loads(done.stdout) == {"X-Arg": "a & b"}
+
+
+@pytest.mark.windows
+@_real_windows
+def test_real_slow_helper_ends_with_its_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """At the time limit the program behind ``cmd.exe`` ends too, and the call does not wait for it."""
+    monkeypatch.setattr(local_mcp, "_HELPER_TIMEOUT_SECONDS", 4.0)
+    beats, script = tmp_path / "beats", tmp_path / "slow.py"
+    script.write_text(
+        "import sys, time\n"
+        "for _ in range(600):\n"
+        "    with open(sys.argv[1], 'a') as file:\n"
+        "        file.write('x')\n"
+        "    time.sleep(0.1)\n",
+        encoding="utf-8",
+    )
+    start = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        local_mcp._run_windows_helper(f'"{sys.executable}" "{script}" "{beats}"', dict(os.environ))
+    assert time.monotonic() - start < 30
+    size = beats.stat().st_size
+    assert size > 0
+    time.sleep(1)
+    assert beats.stat().st_size == size

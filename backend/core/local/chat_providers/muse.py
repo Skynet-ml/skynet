@@ -23,7 +23,6 @@ import contextlib
 import json
 import os
 import re
-import signal
 import tempfile
 import time
 import uuid
@@ -62,10 +61,11 @@ from core.local.chat_providers.base import (
     mcp_name,
     unsent_text,
 )
-from core.local.chat_providers.kept_clis import record_cli
-from core.local.claude_code import find_cli, search_path
+from core.local.chat_providers.kept_clis import record_cli, stop_cli
+from core.local.claude_code import cli_argv, find_cli, search_path, windows_env
 from core.local.cli_commands import CliCommand, clean, command_word, resolve_command, split_command
 from core.local.cli_probe import cli_env
+from core.platform_compat import new_group_kwargs
 
 PROVIDER_ID = "muse"
 # T3 sends Muse's own default by omitting ``modelId``.
@@ -126,6 +126,7 @@ def _env() -> dict[str, str]:
     """
     return {
         **cli_env(),
+        **windows_env(),
         **cli_settings.user_env("muse"),
         "PATH": search_path(),
         "MUSE_NO_AUTO_UPDATE": "1",
@@ -569,14 +570,14 @@ class MuseChatSession:
         if binary is None:
             raise MuseRpcError("the muse CLI is not installed")
         self._proc = await asyncio.create_subprocess_exec(
-            binary,
+            *cli_argv(binary),
             *args,
             cwd=str(cwd),
             env=env,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
+            **new_group_kwargs(),
             limit=_STDOUT_LIMIT,
         )
         record_cli(self._proc)
@@ -1398,15 +1399,8 @@ class MuseChatSession:
     async def close(self) -> None:
         """Kill Muse's process group. Safe to call twice."""
         proc, self._proc = self._proc, None
-        if proc is not None and proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGTERM)
-            try:
-                await asyncio.wait_for(proc.wait(), _STOP_GRACE_SECONDS)
-            except TimeoutError:
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                await proc.wait()
+        if proc is not None:
+            await stop_cli(proc, _STOP_GRACE_SECONDS)
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)

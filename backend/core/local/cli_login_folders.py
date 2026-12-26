@@ -50,12 +50,14 @@ from typing import Any
 
 from ..async_tasks import log_failure
 from ..config import Settings
+from ..platform_compat import IS_WINDOWS
 from ..sandbox import sync_bridge
 from ..sandbox.capabilities import SandboxSpecError
 from ..sandbox.environment import ExecResult
 from ..sandbox.errors import SandboxError
 from ..sandbox.providers.apple_container import AppleContainerEnvironment
 from ..sandbox.resources import HostMount, SandboxSpec
+from ..service_gateway.agents.command_groups import process_alive
 from .cli_catalog import CliProvider
 
 logger = logging.getLogger(__name__)
@@ -312,8 +314,10 @@ def _open_parent(home: Path, relative: str) -> tuple[int, str]:
         An open descriptor of the parent folder, and the file name in it.
 
     Raises:
-        OSError: A part is missing, or is a symlink or not a folder.
+        OSError: A part is missing, or is a symlink or not a folder; always on Windows, which has no such open.
     """
+    if IS_WINDOWS:
+        raise OSError("a login folder cannot open without links on Windows")
     *folders, name = relative.split("/")
     descriptor = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -1532,25 +1536,7 @@ def sweep_copies(settings: Settings) -> int:
     removed = 0
     for path in root.glob("*-*-*") if root.is_dir() else ():
         pid = path.name.split("-")[-2]
-        if pid.isdigit() and int(pid) != os.getpid() and not _alive(int(pid)):
+        if pid.isdigit() and int(pid) != os.getpid() and not process_alive(int(pid)):
             shutil.rmtree(path, ignore_errors=True)
             removed += 1
     return removed
-
-
-def _alive(pid: int) -> bool:
-    """Return True when a process with ``pid`` runs.
-
-    Args:
-        pid: The process id.
-
-    Returns:
-        Whether the process exists.
-    """
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True

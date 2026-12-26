@@ -42,7 +42,7 @@ from typing import Any
 import httpx
 
 from ..async_tasks import log_failure
-from ..platform_compat import pty
+from ..platform_compat import IS_WINDOWS, pty
 from . import cli_busy, cli_settings
 from .chat_providers import acp_registry, kept_clis, registry
 from .claude_code import find_cli, search_path
@@ -62,6 +62,7 @@ _FAILED_CACHE_SECONDS = 300.0
 _UPDATE_SECONDS = 600.0
 _STOP_SECONDS = 3.0
 _REASON_CHARS = 300
+_NOT_ON_WINDOWS = "CLI updates from the app are not available on Windows yet."
 
 # A version read must not start the CLI's own background update.
 _VERSION_ENV = {
@@ -282,6 +283,30 @@ def _brew_plan(cli: _Cli, real: str) -> _Plan | None:
     )
 
 
+def _windows_npm_plan(cli: _Cli, real: str, package: str | None) -> _Plan | None:
+    """Plan the update of an npm install on Windows, which has no ``lib`` folder.
+
+    Args:
+        cli: The CLI.
+        real: The real path of its binary.
+        package: The npm package that the path names, if any.
+
+    Returns:
+        The plan with only a manual command, or ``None`` when npm does not own the binary.
+    """
+    if package:
+        prefix = real[: real.replace("\\", "/").index(f"/node_modules/{package}/")]
+    else:
+        # npm puts a ``.cmd`` file on PATH, whose path does not name the package.
+        prefix = str(Path(real).parent)
+        beside = (name for name in cli.npm if Path(prefix, "node_modules", name).is_dir())
+        package = next(beside, None) if real.lower().endswith(".cmd") else None
+    if package is None:
+        return None
+    command = ("npm", "install", "-g", *cli.npm_flags, "--prefix", prefix, f"{package}@latest")
+    return _Plan(_NPM_LATEST.format(name=package), "version", manual=subprocess.list2cmdline(command))
+
+
 def _node_plan(cli: _Cli, real: str) -> _Plan | None:
     """Plan the update of an npm, pnpm or Bun install.
 
@@ -294,12 +319,17 @@ def _node_plan(cli: _Cli, real: str) -> _Plan | None:
     """
     if not cli.npm:
         return None
+    native = real
+    if IS_WINDOWS:
+        real = real.replace("\\", "/")
     package = next((name for name in cli.npm if f"/node_modules/{name}/" in real), None)
     for marker, tool in (("/pnpm/", "pnpm"), ("/.bun/", "bun")):
         # pnpm puts a small script on PATH, whose path does not name the package.
         name = package or (cli.npm[0] if len(cli.npm) == 1 else None)
         if marker in real and name:
             return _Plan(_NPM_LATEST.format(name=name), "version", manual=f"{tool} add -g {name}@latest")
+    if IS_WINDOWS:
+        return _windows_npm_plan(cli, native, package)
     prefix = real.partition(f"/lib/node_modules/{package}/")[0]
     if package is None or prefix == real:
         return None
@@ -468,7 +498,7 @@ def _check(provider_id: str, binary: str) -> dict[str, Any] | None:
         status = "unknown"
     else:
         status = "available" if _order(latest) > _order(current) else "current"
-    automatic = plan.argv is not None
+    automatic = plan.argv is not None and not IS_WINDOWS
     return {
         "id": provider_id,
         "current": current,
@@ -523,7 +553,7 @@ def _check_acp(factory: acp_registry.RegistryProviderFactory) -> dict[str, Any]:
         "current": agent["version"] if agent and installed else _newest_installed(factory.installed_versions()),
         "latest": latest,
         "status": status,
-        "automatic": True,
+        "automatic": not IS_WINDOWS,
         "manual": None,
     }
 
@@ -937,11 +967,15 @@ async def start_update(provider_id: str) -> dict[str, Any]:
         The progress, as :func:`read_update` gives it. A call while the update runs starts
         nothing and returns that update. ``busy`` when a chat turn or a background task of
         the CLI runs, or a turn that it began by itself waits for its chat.
+        On Windows it starts nothing and returns ``error`` with the reason.
     """
     job = _jobs.get(provider_id)
     if job is not None and job["status"] == "running":
         return dict(job)
     idle = {"bytes": None, "total": None, "version": None, "reason": None}
+    if IS_WINDOWS:
+        _jobs[provider_id] = {"status": "error", **idle, "reason": _NOT_ON_WINDOWS}
+        return dict(_jobs[provider_id])
     if kept_clis.works(provider_id):
         return {"status": "busy", **idle}
     if not cli_busy.begin_update(provider_id):

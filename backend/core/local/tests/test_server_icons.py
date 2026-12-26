@@ -1003,6 +1003,17 @@ def test_a_command_of_an_app_gets_the_icon_of_the_app(
     assert web.requests == []
 
 
+def test_windows_skips_the_icon_that_needs_sips(
+    tmp_path: Path, web: FakeWeb, find: Callable[..., str | None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows has no ``sips``, so the search starts no process and the default icon shows."""
+    monkeypatch.setattr(server_icons, "IS_WINDOWS", True)
+    command = _app(tmp_path, plistlib.dumps({"CFBundleIconFile": "acme"}))
+
+    assert find(command=str(command)) is None
+    assert web.requests == []
+
+
 @pytest.mark.parametrize("plist", [b"<?xml version='1.0'?><plist><dict>", b"junk", plistlib.dumps(["a"]), b""])
 def test_a_bad_app_bundle_gives_no_logo(tmp_path: Path, find: Callable[..., str | None], plist: bytes) -> None:
     """A malformed ``Info.plist`` is no error."""

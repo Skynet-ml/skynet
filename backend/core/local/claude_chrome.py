@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
 import subprocess
 import time
@@ -14,7 +15,8 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from core.local import cli_settings
-from core.local.claude_code import claude_env, find_claude
+from core.local.claude_code import claude_env, cli_argv, find_claude
+from core.platform_compat import IS_WINDOWS
 
 # The Chrome Web Store id of Claude in Chrome, the extension that Claude Code connects to.
 _EXTENSION_ID = "fcoeoabgfenejglbffodgkkbkcdhcgfn"
@@ -30,6 +32,17 @@ _BROWSER_FOLDERS = (
     "Vivaldi",
     "com.operasoftware.Opera",
 )
+# The same browsers on Windows: the variable of the parent folder, and the folder. Arc has no fixed folder there.
+_WINDOWS_BROWSER_FOLDERS = (
+    ("LOCALAPPDATA", "Google/Chrome/User Data"),
+    ("LOCALAPPDATA", "Google/Chrome Beta/User Data"),
+    ("LOCALAPPDATA", "Google/Chrome SxS/User Data"),
+    ("LOCALAPPDATA", "Chromium/User Data"),
+    ("LOCALAPPDATA", "Microsoft/Edge/User Data"),
+    ("LOCALAPPDATA", "BraveSoftware/Brave-Browser/User Data"),
+    ("LOCALAPPDATA", "Vivaldi/User Data"),
+    ("APPDATA", "Opera Software/Opera Stable"),
+)
 _PROFILE = re.compile(r"Default|Profile \d+")
 _CLOUD_VARIABLES = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
 _STATUS_SECONDS = 10.0
@@ -39,13 +52,16 @@ _sign_ins: dict[str | None, tuple[float, bool]] = {}
 
 
 def extension_installed() -> bool:
-    """Tell whether a browser profile on this Mac has the Claude in Chrome extension.
+    """Tell whether a browser profile on this computer has the Claude in Chrome extension.
 
     Returns:
         Whether one has it; a folder that cannot be read counts as one without it.
     """
     support = Path.home() / "Library" / "Application Support"
-    for root in (support / folder for folder in _BROWSER_FOLDERS):
+    roots = [support / folder for folder in _BROWSER_FOLDERS]
+    if IS_WINDOWS:
+        roots = [Path(os.environ[name]) / folder for name, folder in _WINDOWS_BROWSER_FOLDERS if os.environ.get(name)]
+    for root in roots:
         with contextlib.suppress(OSError):
             # Opera keeps its one profile in the data folder itself.
             profiles = [root, *(entry for entry in root.iterdir() if _PROFILE.fullmatch(entry.name))]
@@ -80,7 +96,7 @@ def _read_sign_in(env: Mapping[str, str]) -> bool | None:
         return None
     try:
         answer = subprocess.run(
-            [binary, "auth", "status", "--json"],
+            [*cli_argv(binary), "auth", "status", "--json"],
             env=dict(env),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,

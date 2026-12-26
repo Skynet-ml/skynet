@@ -31,7 +31,6 @@ import json
 import os
 import re
 import secrets
-import signal
 import socket
 import tempfile
 import time
@@ -71,12 +70,13 @@ from core.local.chat_providers.base import (
     UsageUpdated,
     UserInputRequested,
 )
-from core.local.chat_providers.kept_clis import record_cli
+from core.local.chat_providers.kept_clis import record_cli, stop_cli
 from core.local.chat_providers.opencode_v2 import EVENTS_PATH, OpenCodeV2
-from core.local.claude_code import find_cli, search_path
+from core.local.claude_code import cli_argv, find_cli, search_path, windows_env
 from core.local.cli_commands import CliCommand, clean, command_word, is_path, resolve_command, split_command
 from core.local.cli_probe import cli_env
 from core.local.project_commands import read_project_commands
+from core.platform_compat import new_group_kwargs
 
 PROVIDER_ID = "opencode"
 _HOSTNAME = "127.0.0.1"
@@ -492,7 +492,7 @@ def opencode_env(password: str, extra: dict[str, str] | None = None, *, code_mod
     Returns:
         The environment.
     """
-    env = {**cli_env(), **cli_settings.user_env(PROVIDER_ID), "PATH": search_path(), **(extra or {})}
+    env = {**cli_env(), **windows_env(), **cli_settings.user_env(PROVIDER_ID), "PATH": search_path(), **(extra or {})}
     env["OPENCODE_SERVER_PASSWORD"] = password
     env.setdefault("OPENCODE_CONFIG_CONTENT", "{}")
     if code_mode:
@@ -655,7 +655,7 @@ class OpenCodeSession:
         password = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
         started = time.monotonic()
         self._proc = await asyncio.create_subprocess_exec(
-            binary,
+            *cli_argv(binary),
             "serve",
             f"--hostname={_HOSTNAME}",
             f"--port={_free_port()}",
@@ -664,7 +664,7 @@ class OpenCodeSession:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
+            **new_group_kwargs(),
         )
         record_cli(self._proc)
         ready: asyncio.Future[str] = asyncio.get_running_loop().create_future()
@@ -1743,15 +1743,8 @@ class OpenCodeSession:
         if client is not None:
             await client.aclose()
         proc, self._proc = self._proc, None
-        if proc is not None and proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGTERM)
-            try:
-                await asyncio.wait_for(proc.wait(), _STOP_GRACE_SECONDS)
-            except TimeoutError:
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                await proc.wait()
+        if proc is not None:
+            await stop_cli(proc, _STOP_GRACE_SECONDS)
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)

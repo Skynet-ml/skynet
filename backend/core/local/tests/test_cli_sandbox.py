@@ -174,3 +174,26 @@ def test_a_mac_without_the_sandbox_gets_no_launcher(mac: Path, monkeypatch: pyte
     with pytest.raises(cli_sandbox.CliSandboxError, match="no sandbox-exec"):
         _launcher(mac)
     assert list((mac / "launcher").iterdir()) == []
+
+
+def test_windows_refuses_a_cli_step_before_it_starts(mac: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no sandbox there is no profile and no launcher, so the CLI has nothing to start from.
+
+    Args:
+        mac: The home folder and the run's folders.
+        monkeypatch: Simulates Windows.
+    """
+
+    def no_process(*_args: object, **_kwargs: object) -> None:
+        """Refuse each process."""
+        raise AssertionError("a process started")
+
+    monkeypatch.setattr(cli_sandbox, "IS_WINDOWS", True)
+    monkeypatch.setattr(subprocess, "Popen", no_process)
+    # A ``sandbox-exec`` from elsewhere must not count as protection.
+    monkeypatch.setattr(cli_sandbox, "SANDBOX_EXEC", Path(sys.executable))
+    with pytest.raises(cli_sandbox.CliSandboxError, match="not available on Windows yet"):
+        _launcher(mac)
+    with pytest.raises(cli_sandbox.CliSandboxError, match="not available on Windows yet"):
+        cli_sandbox.write_launcher(mac / "launcher", ["cli.exe"], "(version 1)")
+    assert not (mac / "launcher").exists() or not list((mac / "launcher").iterdir())
