@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { Spinner } from "@/shared/ui/spinner";
 import { motion, useReducedMotion } from "motion/react";
 
 import { ListChecks, X } from "@/shared/ui/icons";
@@ -101,7 +102,10 @@ export function HooksCard({ provider, folder, account, onClose }: HooksCardProps
         </Button>
       </div>
       {!loaded ? (
-        <p className="text-muted-foreground">{msg("share.loading")}</p>
+        <p role="status" className="flex items-center gap-2 text-muted-foreground">
+          <Spinner size="xs" />
+          {msg("share.loading")}
+        </p>
       ) : !loaded.hooks ? (
         <div role="alert" className="flex items-center gap-2 text-muted-foreground">
           <span className="flex-1">{msg("agent.hooks.failed")}</span>

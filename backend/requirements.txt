@@ -481,6 +481,8 @@ typing-inspection==0.4.5
     #   mcp
     #   pydantic
     #   pydantic-settings
+tzdata==2026.6 ; sys_platform == 'win32'
+    # via skynet
 uncalled-for==0.3.1
     # via fastmcp-slim
 urllib3==2.8.0

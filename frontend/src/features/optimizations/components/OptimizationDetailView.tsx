@@ -1100,7 +1100,7 @@ export function OptimizationDetailView({
                       disabled={pausing}
                       aria-label={msg("optimization.pause")}
                     >
-                      <Pause className={`size-4${pausing ? " animate-pulse" : ""}`} />
+                      {pausing ? <Spinner size="sm" /> : <Pause className="size-4" />}
                     </Button>
                   </TooltipButton>
                 )}

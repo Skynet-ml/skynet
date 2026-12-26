@@ -10,6 +10,7 @@ import {
   MAX_PICKED_FOLDERS,
   openPickedFile,
   PICKED_FOLDERS_FILE,
+  pickSettingsPath,
   recordPickedFolder,
   rememberPickedFolder,
   resolvePickedFile,
@@ -451,5 +452,28 @@ describe("revealPickedFolder", () => {
       expect(await revealPickedFolder(state, folder, shell)).toBe(false);
     }
     expect(shown).toEqual([]);
+  });
+});
+
+describe("pickSettingsPath", () => {
+  const dialog = (canceled: boolean, ...filePaths: string[]) => vi.fn(async () => ({ canceled, filePaths }));
+
+  it("opens no dialog for a call that is not from the app page", async () => {
+    const show = dialog(false, "/picked/folder");
+    const iframe = { fromAppWindow: true, fromMainFrame: false, frameUrl: "http://localhost:3000/" };
+    expect(await pickSettingsPath(isAppPageSender(iframe, "http://localhost:3000"), "folder", show)).toBeNull();
+    expect(show).not.toHaveBeenCalled();
+  });
+
+  it("asks for a file or a folder, and keeps links as links", async () => {
+    const show = dialog(false, "/opt/homebrew/bin/claude");
+    expect(await pickSettingsPath(true, "file", show)).toBe("/opt/homebrew/bin/claude");
+    expect(show).toHaveBeenLastCalledWith({ properties: ["openFile", "showHiddenFiles", "noResolveAliases"] });
+    await pickSettingsPath(true, "folder", show);
+    expect(show).toHaveBeenLastCalledWith({ properties: ["openDirectory", "showHiddenFiles", "noResolveAliases"] });
+  });
+
+  it("returns null when the user cancels", async () => {
+    expect(await pickSettingsPath(true, "file", dialog(true))).toBeNull();
   });
 });

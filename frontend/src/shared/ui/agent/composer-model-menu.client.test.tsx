@@ -509,7 +509,7 @@ void test("search has a placeholder, clear recovery, Escape recovery and direct 
       });
     };
     await setSearch("missing");
-    await click(byLabel("Clear search")!);
+    await click(byLabel("Clear the search")!);
     assert.equal(input.value, "");
     assert.equal(document.activeElement, input);
     assert.equal(menuRows().length, 2);

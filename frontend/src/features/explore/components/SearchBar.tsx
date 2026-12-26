@@ -2,14 +2,14 @@
 
 import { CountBadge } from "@/shared/ui/count-badge";
 import * as React from "react";
-import { FunnelSimple, FunnelX, Globe, User, Users, X } from "@/shared/ui/icons";
-import { Spinner } from "@/shared/ui/spinner";
+import { FunnelSimple, FunnelX, Globe, User, Users } from "@/shared/ui/icons";
 import { msg } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { Segmented } from "@/shared/ui/segmented";
 import type { ExploreCorpus } from "../hooks/use-semantic-search";
 import { SearchSuggestions } from "./SearchSuggestions";
+import { SearchInput } from "@/shared/ui/search-input";
 
 interface SearchBarProps {
   /** The committed query — what's actually being searched (mirrors the URL). */
@@ -152,60 +152,34 @@ export function SearchBar({
       <div className="flex items-center justify-center">
         <CorpusToggle value={corpus} onChange={onCorpusChange} signedIn={signedIn} />
       </div>
-      <div
-        className={`group relative flex h-11 items-center gap-1 rounded-2xl border border-border bg-background ps-4 pe-1 transition-[border-color,box-shadow] duration-150 ease-out focus-within:border-foreground/40 ${
-          isActive ? "border-foreground/25" : ""
-        }`}
+      <SearchInput
+        size="lg"
+        busy={loading}
+        onClear={clearAll}
+        className={isActive ? "border-foreground/25" : undefined}
+        ref={inputRef}
+        dir={inputDir}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        onKeyDown={(e) => {
+          if (onResultKeyDown(e)) return;
+          if (e.key === "Enter") {
+            e.preventDefault();
+            submitDraft();
+          } else if (e.key === "Escape") {
+            if (draft) clearAll();
+            else inputRef.current?.blur();
+          }
+        }}
+        placeholder={msg("explore.search.placeholder")}
+        aria-label={msg("explore.search.aria")}
+        aria-busy={loading}
+        aria-controls="explore-results"
+        aria-activedescendant={activeResultId}
+        style={{ textAlign: inputDir === "rtl" ? "right" : "left" }}
       >
-        <input
-          ref={inputRef}
-          dir={inputDir}
-          type="text"
-          inputMode="search"
-          autoComplete="off"
-          spellCheck={false}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
-          onKeyDown={(e) => {
-            if (onResultKeyDown(e)) return;
-            if (e.key === "Enter") {
-              e.preventDefault();
-              submitDraft();
-            } else if (e.key === "Escape") {
-              if (draft) clearAll();
-              else inputRef.current?.blur();
-            }
-          }}
-          placeholder={msg("explore.search.placeholder")}
-          aria-label={msg("explore.search.aria")}
-          aria-busy={loading}
-          aria-controls="explore-results"
-          aria-activedescendant={activeResultId}
-          style={{ textAlign: inputDir === "rtl" ? "right" : "left" }}
-          className="h-full min-w-0 flex-1 bg-transparent px-2 py-1.5 text-[15px] tracking-tight text-foreground placeholder:text-foreground/40 focus:outline-none"
-        />
-        {loading && (
-          <span
-            className="inline-flex size-8 shrink-0 items-center justify-center"
-            aria-hidden="true"
-          >
-            <Spinner className="size-4 text-foreground/40" />
-          </span>
-        )}
-        {draft.length > 0 && (
-          <TooltipButton tooltip={msg("explore.search.clear")}>
-            <button
-              type="button"
-              onClick={clearAll}
-              aria-label={msg("explore.search.clear")}
-              className="size-9 inline-flex shrink-0 cursor-pointer items-center justify-center rounded-lg text-foreground/55 transition-[background-color,color] duration-150 ease-out hover:bg-accent motion-reduce:transition-none hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
-            >
-              <X className="size-4" aria-hidden="true" />
-            </button>
-          </TooltipButton>
-        )}
         {filtersCount > 0 && (
           <TooltipButton tooltip={msg("explore.filters.reset")} side="bottom">
             <button
@@ -239,7 +213,7 @@ export function SearchBar({
             onClearRecent={onClearRecent}
           />
         )}
-      </div>
+      </SearchInput>
     </div>
   );
 }

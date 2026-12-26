@@ -26,7 +26,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/shared/ui/primitives/dialog";
-import { Input } from "@/shared/ui/primitives/input";
 import {
   Select,
   SelectContent,
@@ -45,6 +44,7 @@ import {
   type ImportSite,
   type ImportSource,
 } from "./browser-state";
+import { SearchInput } from "@/shared/ui/search-input";
 
 /** The first-run card hides itself after this long on screen. */
 const CARD_TIMEOUT_MS = 4 * 60 * 1000;
@@ -349,12 +349,13 @@ export function ImportDialog({
           </p>
         ) : (
           <div className="flex min-w-0 flex-col gap-2">
-            <Input
+            <SearchInput
+              size="sm"
+              onClear={() => setFilter("")}
               value={filter}
               onChange={(event) => setFilter(event.target.value)}
               placeholder={msg("agent.browser.import_filter")}
               aria-label={msg("agent.browser.import_filter")}
-              className="h-8 text-sm"
             />
             <div className="flex items-center justify-between text-xs text-muted-foreground">
               <label className="flex cursor-pointer items-center gap-2">

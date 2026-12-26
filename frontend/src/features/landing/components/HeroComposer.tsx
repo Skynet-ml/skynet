@@ -63,6 +63,7 @@ export function HeroComposer({
           value={goal}
           aria-labelledby={titleId}
           placeholder={msg("landing.goal_placeholder")}
+          data-tab-fill={msg("landing.goal_placeholder").replace(/…$/, "")}
           onChange={(e) => onGoalChange(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {

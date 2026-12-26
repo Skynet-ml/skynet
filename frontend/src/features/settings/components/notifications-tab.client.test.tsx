@@ -253,7 +253,8 @@ async function mountSettings(email: string) {
       </TooltipProvider>
     </SessionProvider>,
   ));
-  await tick();
+  // Settings draws the tab body one paint after it opens.
+  for (let i = 0; i < 100 && !document.querySelector("#notification-hold-minutes"); i++) await tick(10);
   return {
     // As another browser tab that signs in: the session changes and the page stays.
     signInAs: async (next: string) => {
@@ -333,6 +334,54 @@ void test("a disconnected Slack stays disconnected after the next save", async (
     await React.act(async () => saves.at(-1)!.resolve(prefs(10)));
     await tick();
     assert.doesNotMatch(document.body.textContent!, /Fixture team/);
+  } finally {
+    await view.unmount();
+  }
+});
+
+void test("the settings search lists matches, opens the first with Enter, and Escape empties it first", async () => {
+  const view = await mountSettings("search@example.test");
+  try {
+    await React.act(async () => gets.at(-1)!.resolve(prefs(10)));
+    const field = () => document.querySelector<HTMLInputElement>('input[aria-label="Search settings"]');
+    const tab = (name: string) =>
+      [...document.querySelectorAll<HTMLElement>("[data-settings-rail] [role=tab]")].find(
+        (item) => item.textContent === name,
+      )!;
+    const list = () => document.querySelector<HTMLElement>("[data-settings-rail] [role=tablist]")!;
+    const type = (text: string) =>
+      React.act(async () => {
+        Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(field(), text);
+        field()!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      });
+    const press = (key: string) =>
+      React.act(async () => {
+        field()!.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      });
+    assert.equal(list().classList.contains("hidden"), false);
+
+    await type("zzzzqqqq");
+    assert.equal(document.querySelector("[data-settings-rail] [role=status]")?.textContent, "No matches");
+    await press("Enter");
+    assert.equal(tab("Notifications").getAttribute("aria-selected"), "true", "no match opens nothing");
+
+    await type("privacy");
+    assert.ok(list().classList.contains("hidden"), "the matches take the place of the tabs");
+    await press("Enter");
+    assert.equal(tab("Privacy & data").getAttribute("aria-selected"), "true");
+    const open = () => document.querySelector<HTMLElement>('[role=tabpanel][data-state="active"]');
+    for (let i = 0; i < 100 && !open(); i++) await tick(10);
+    assert.ok(
+      document.getElementById(open()!.getAttribute("aria-labelledby")!),
+      "the open panel keeps its name while the search shows",
+    );
+
+    await press("Escape");
+    assert.equal(field()?.value, "", "the first Escape empties the search");
+    assert.equal(list().classList.contains("hidden"), false);
+    await press("Escape");
+    await tick();
+    assert.equal(field(), null, "the next Escape closes Settings");
   } finally {
     await view.unmount();
   }

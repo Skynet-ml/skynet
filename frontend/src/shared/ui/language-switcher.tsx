@@ -11,6 +11,7 @@ import { useLocale } from "@/shared/providers/locale-provider";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import { selectTriggerClass } from "@/shared/ui/primitives/select";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
+import { SearchInput } from "@/shared/ui/search-input";
 
 /** The highlight position of the "auto" row, above the languages. */
 const AUTO_ROW = -1;
@@ -135,7 +136,9 @@ export function LanguageSwitcher({ className }: { className?: string }) {
         onKeyDown={onKeyDown}
       >
         <SlidingHighlight />
-        <input
+        <SearchInput
+          size="sm"
+          className="mb-1.5"
           ref={inputRef}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
@@ -143,7 +146,6 @@ export function LanguageSwitcher({ className }: { className?: string }) {
           // An empty "auto" field puts the caret on the left in Hebrew.
           dir={query ? "auto" : getActiveDir()}
           aria-label={msg("shared.language.switch_aria")}
-          className="mb-1 w-full border-b border-border/60 bg-transparent p-2 text-sm text-foreground outline-none placeholder:text-muted-foreground/90"
         />
         {showAuto && (
           <button

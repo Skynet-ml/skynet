@@ -4,7 +4,7 @@ import { Skeleton } from "@/shared/ui/skeleton";
 import { CountPill } from "@/shared/ui/count-badge";
 import * as React from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { CaretDown, Check, MagnifyingGlass, X } from "@/shared/ui/icons";
+import { CaretDown, Check, X } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import type { FacetDimension, FacetOption } from "@/shared/lib/api";
 import { modelDisplayName } from "@/shared/lib/formatters";
@@ -22,6 +22,7 @@ import { pickerRows } from "../lib/facet-options";
 import { DATE_PRESETS, lastDaysRange, matchingPreset } from "../lib/date-range";
 import { engineDisplayName } from "../lib/format";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { SearchInput } from "@/shared/ui/search-input";
 
 /** A field in the panel; the facet dimensions plus the date range. */
 export type DrawerField = FacetDimension | "date";
@@ -571,44 +572,28 @@ function FacetField({
       onToggle={onToggle}
     >
       <div className="flex flex-col pb-2">
-        <div className="flex h-10 items-center gap-2 rounded-lg border border-border bg-background px-3">
-          <MagnifyingGlass className="size-3.5 shrink-0 text-foreground/45" aria-hidden="true" />
-          <input
-            type="text"
-            role="combobox"
-            aria-expanded="true"
-            aria-controls={listId}
-            aria-activedescendant={activeIndex >= 0 ? optionId(activeIndex) : undefined}
-            aria-autocomplete="list"
-            aria-label={formatMsg("explore.filters.section.search", { section })}
-            autoComplete="off"
-            autoFocus={!isPhone}
-            spellCheck={false}
-            value={query}
-            onChange={(event) => {
-              onQueryChange(event.target.value);
-              setHighlight(0);
-            }}
-            onKeyDown={onKeyDown}
-            placeholder={msg(`explore.filters.picker.placeholder.${dimension}`)}
-            className="h-full min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none placeholder:text-foreground/40"
-          />
-          {searching && (
-            <TooltipButton tooltip={msg("explore.filters.search.clear")}>
-              <button
-                type="button"
-                onClick={() => {
-                  onQueryChange("");
-                  setHighlight(0);
-                }}
-                aria-label={msg("explore.filters.search.clear")}
-                className="size-7 inline-flex shrink-0 cursor-pointer items-center justify-center rounded-lg text-foreground/55 transition-[background-color,color] duration-150 ease-out hover:bg-accent motion-reduce:transition-none hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
-              >
-                <X className="size-3.5" aria-hidden="true" />
-              </button>
-            </TooltipButton>
-          )}
-        </div>
+        <SearchInput
+          onClear={() => {
+            onQueryChange("");
+            setHighlight(0);
+          }}
+          role="combobox"
+          aria-expanded="true"
+          aria-controls={listId}
+          aria-activedescendant={activeIndex >= 0 ? optionId(activeIndex) : undefined}
+          aria-autocomplete="list"
+          aria-label={formatMsg("explore.filters.section.search", { section })}
+          autoComplete="off"
+          autoFocus={!isPhone}
+          spellCheck={false}
+          value={query}
+          onChange={(event) => {
+            onQueryChange(event.target.value);
+            setHighlight(0);
+          }}
+          onKeyDown={onKeyDown}
+          placeholder={msg(`explore.filters.picker.placeholder.${dimension}`)}
+        />
 
         <ul
           ref={listRef}
