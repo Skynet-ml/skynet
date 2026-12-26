@@ -65,8 +65,6 @@ just ci                                     # all checks in one session, one lin
 
 - New UI strings go into the source catalogs: `i18n/locales/ui/he.json` (base)
   **and** `en.json`. Then run `python3 scripts/generate_i18n.py`.
-- `backend/tests/test_llm_integration.py` needs a running server and paid
-  model credentials. It is not part of the credential-free PR gate.
 - Billing changes must also pass `core/billing/tests/test_budgets_postgres.py`
   against a real PostgreSQL URL in `SKYNET_BUDGET_TEST_DB_URL`.
 - Backend dependency or runtime changes must keep `uv.lock` and the pip
