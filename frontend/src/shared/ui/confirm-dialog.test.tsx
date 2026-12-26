@@ -65,7 +65,9 @@ void describe("ConfirmDialog", () => {
     assert.match(cancel, /disabled=""/);
     assert.match(confirm, /disabled=""/);
     assert.match(confirm, /aria-busy="true"/);
-    assert.match(confirm, /<span class="sr-only">Delete<\/span>/);
+    // The hidden label still takes its space, so the width of the button does not change.
+    assert.match(confirm, /<span class="[^"]*opacity-0[^"]*">Delete<\/span>/);
+    assert.doesNotMatch(confirm, /sr-only/);
   });
 
   void it("disables only the confirm button when confirmDisabled is set", () => {

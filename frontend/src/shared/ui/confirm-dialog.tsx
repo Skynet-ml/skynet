@@ -59,15 +59,11 @@ export function ConfirmDialogBody({
           disabled={pending || confirmDisabled}
           aria-busy={pending || undefined}
         >
-          {pending ? (
-            <>
-              <Spinner />
-              {/* The spinner replaces the label, so keep the button's name for screen readers. */}
-              <span className="sr-only">{confirmLabel}</span>
-            </>
-          ) : (
-            confirmLabel
-          )}
+          {/* The label keeps its space and its name under the spinner, so the buttons do not move. */}
+          <span className={cn("inline-flex items-center gap-2", pending && "opacity-0")}>
+            {confirmLabel}
+          </span>
+          {pending && <Spinner className="absolute" />}
         </Button>
       </DialogFooter>
     </>
