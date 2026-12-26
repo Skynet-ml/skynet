@@ -540,7 +540,7 @@ function NodeBody({
           {view.iteration !== null ? (
             <StatTile
               label={msg("trajectory.node.header.label.iteration")}
-              value={String(view.iteration)}
+              value={displayCandidateId(String(view.iteration))}
               icon={Hash}
             />
           ) : null}

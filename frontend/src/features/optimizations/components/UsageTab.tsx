@@ -40,6 +40,7 @@ import {
   type UsageGroup,
   type UsageGrouping,
 } from "../lib/run-usage";
+import { displayCandidateId } from "@/features/trajectory";
 import { runBudgetMode } from "../lib/budget-pace";
 
 // Shared by the summary strip and its skeleton. Seven columns wait for xl:
@@ -92,6 +93,7 @@ const STAGE_LABEL_KEYS: Record<string, Parameters<typeof msg>[0]> = {
   embedding: "usage_tab.stage.embedding",
 };
 
+// Candidates count from 1, as in the tree and the climb.
 function groupLabel(group: UsageGroup, grouping: UsageGrouping): string {
   if (group.nonModel || grouping === "role") {
     const key = ROLE_LABEL_KEYS[group.key];
@@ -102,6 +104,7 @@ function groupLabel(group: UsageGroup, grouping: UsageGrouping): string {
     const key = STAGE_LABEL_KEYS[group.key];
     return key ? msg(key) : group.key;
   }
+  if (grouping === "candidate") return displayCandidateId(group.key);
   return group.key;
 }
 
