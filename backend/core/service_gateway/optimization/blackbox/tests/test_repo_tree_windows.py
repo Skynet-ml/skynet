@@ -272,6 +272,7 @@ def test_the_unpack_gives_each_entry_its_plain_path(tmp_path: Path, monkeypatch:
     destination.mkdir()
     with tarfile.open(archive) as tree:
         modes = repo_tree._extract_on_windows(tree, destination)
-    assert names == [("docs", ""), ("docs/a.txt", ""), ("docs/b.txt", "docs/a.txt")]
+    # Python 3.12.16 asks the filter again for each folder, after it writes the files.
+    assert list(dict.fromkeys(names)) == [("docs", ""), ("docs/a.txt", ""), ("docs/b.txt", "docs/a.txt")]
     assert set(modes) == {"docs/a.txt", "docs/b.txt"}
     assert (destination / "docs" / "b.txt").is_file()
