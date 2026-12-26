@@ -381,4 +381,5 @@ tmp_path_retention_policy = "failed"
 markers = [
     "load: concurrency / latency stress tests",
     "docker: tests that need a running Docker daemon and a built local sandbox image",
+    "windows: tests that need a real Windows computer; they skip on each other system",
 ]
