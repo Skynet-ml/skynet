@@ -26,17 +26,19 @@ const { SettingsRowsSkeleton } = await import("./settings-rows-skeleton");
 
 void describe("SettingsRowsSkeleton", () => {
   void it("says that it loads, and draws its rows in the frame of a real row", () => {
-    const html = renderToStaticMarkup(<SettingsRowsSkeleton rows={2} />);
-    assert.match(html, /^<div role="status"><span class="sr-only">[^<]+<\/span><div aria-hidden="true">/);
-    const row = renderToStaticMarkup(
-      <SettingsRow label="Label" description="Help" icon={Key}>
-        {null}
-      </SettingsRow>,
-    );
-    const frame = /^<div class="([^"]+)"/.exec(row)![1]!;
-    assert.equal(html.split(`class="${frame}"`).length - 1, 2);
-    for (const part of ["mt-0.5", "gap-0.5"]) {
-      assert.ok(row.includes(part) && html.includes(part), part);
+    for (const inline of [false, true]) {
+      const html = renderToStaticMarkup(<SettingsRowsSkeleton rows={2} inline={inline} />);
+      assert.match(html, /^<div role="status"><span class="sr-only">[^<]+<\/span><div aria-hidden="true">/);
+      const row = renderToStaticMarkup(
+        <SettingsRow label="Label" description="Help" icon={Key} inline={inline}>
+          {null}
+        </SettingsRow>,
+      );
+      const frame = /^<div class="([^"]+)"/.exec(row)![1]!;
+      assert.equal(html.split(`class="${frame}"`).length - 1, 2);
+      for (const part of ["mt-0.5", "gap-0.5"]) {
+        assert.ok(row.includes(part) && html.includes(part), part);
+      }
     }
   });
 });

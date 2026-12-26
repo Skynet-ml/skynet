@@ -233,7 +233,8 @@ export function SavedSecretsSection() {
                 <Button
                   type="button"
                   variant="ghost"
-                  size="icon"
+                  size="icon-sm"
+                  className="text-muted-foreground hover:text-foreground"
                   onClick={() => edit(secret)}
                   aria-label={formatMsg("settings.secrets.edit_aria", { name: secret.name })}
                   aria-pressed={editing?.id === secret.id}
@@ -243,7 +244,8 @@ export function SavedSecretsSection() {
                 <Button
                   type="button"
                   variant="ghost"
-                  size="icon"
+                  size="icon-sm"
+                  className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                   onClick={() => remove(secret)}
                   aria-label={formatMsg("settings.secrets.delete_aria", { name: secret.name })}
                 >

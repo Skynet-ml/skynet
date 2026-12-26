@@ -134,7 +134,7 @@ import {
   visibleSettingsTabs,
   type SettingsTab,
 } from "../lib/tabs";
-import { SettingsRow } from "@/shared/ui/settings-row";
+import { SETTINGS_SELECT_CLASS, SettingsRow } from "@/shared/ui/settings-row";
 import { Separator } from "@/shared/ui/primitives/separator";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { linkedUsername, useLinkedAccount } from "@/shared/hooks/use-linked-account";
@@ -182,7 +182,9 @@ function AccountTab() {
       </SettingsRow>
 
       <SettingsRow icon={Translate} label={msg("shared.language.switch_aria")}>
-        <LanguageSwitcher />
+        <LanguageSwitcher
+          className={cn(TOUCH_FIELD_SM, SETTINGS_SELECT_CLASS, "min-h-0 px-3 lg:min-w-[180px]")}
+        />
       </SettingsRow>
 
       <ColorThemeControl />
@@ -239,7 +241,7 @@ function LegalRows() {
   return (
     <div className="space-y-1">
       {rows.map(({ kind, icon, label }) => (
-        <SettingsRow key={kind} icon={icon} label={label}>
+        <SettingsRow inline key={kind} icon={icon} label={label}>
           <Button variant="plain" size="icon-sm" onClick={() => setLegal(kind)} aria-label={label}>
             <ArrowUpRight
               className="size-3.5 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5"
@@ -272,7 +274,7 @@ function HelpRow({
   const external = target === "_blank";
   const Trail = external ? ArrowSquareOut : CaretRight;
   return (
-    <SettingsRow icon={icon} label={label}>
+    <SettingsRow inline icon={icon} label={label}>
       <Button variant="plain" size="icon-sm" aria-label={label} asChild>
         <Link href={href} target={target} rel={rel} onClick={external ? undefined : onLeave}>
           <Trail
@@ -751,6 +753,7 @@ function AdminTab() {
       <AdminMetricsCard enabled={Boolean(session?.backendAccessToken)} compact />
 
       <SettingsRow
+        inline
         icon={HardDrive}
         label={msg("settings.admin.storage.title")}
         description={
@@ -1108,7 +1111,7 @@ function ApiTab() {
     <div className="space-y-4">
       {loadError && <InlineErrorRow message={loadError} />}
 
-      <SettingsRow icon={Key} label={msg("settings.api.title")}>
+      <SettingsRow inline icon={Key} label={msg("settings.api.title")}>
         {loaded &&
           !revealed &&
           (info ? (
@@ -1120,7 +1123,7 @@ function ApiTab() {
               className="size-[44px] text-destructive hover:text-destructive sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
               aria-label={msg("settings.api.revoke")}
             >
-              <Trash className="size-3.5 group-hover/btn:-rotate-12" />
+              <Trash className="size-4 group-hover/btn:-rotate-12" />
             </Button>
           ) : (
             <Tooltip>
@@ -1188,6 +1191,7 @@ function ApiTab() {
       )}
 
       <SettingsRow
+        inline
         icon={BookOpen}
         label={msg("settings.api.docs_label")}
         description={msg("settings.api.docs_description")}
@@ -1227,6 +1231,7 @@ function ApiTab() {
       )}
 
       <SettingsRow
+        inline
         icon={BookOpen}
         label={msg("settings.api.guide_label")}
         description={msg("settings.api.guide_description")}
@@ -1437,7 +1442,7 @@ export function SettingsModal() {
                 </TabsContent>
                 <TabsContent value="privacy">
                   <PrivacyTab />
-                  <Separator className="my-4" />
+                  <Separator className="my-4 bg-border/40" />
                   <LegalRows />
                 </TabsContent>
                 <TabsContent value="billing">

@@ -399,7 +399,6 @@ function KeyStatusRow({ saved, nameId }: { saved: ByokKey; nameId: string }) {
       <Button
         variant="ghost"
         size="xs"
-        className="-me-2"
         onClick={() => void handleVerify()}
         disabled={checking}
         aria-busy={checking}
@@ -472,11 +471,11 @@ function SavedKeyCard({
           variant="ghost"
           size="icon-sm"
           onClick={handleRemove}
-          className="size-[44px] text-muted-foreground hover:text-foreground sm:size-7 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
+          className="size-[44px] text-muted-foreground hover:bg-destructive/10 hover:text-destructive sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
           aria-label={msg("settings.keys.remove")}
           aria-describedby={nameId}
         >
-          <Trash className="size-3.5 group-hover/btn:-rotate-12" />
+          <Trash className="size-4 group-hover/btn:-rotate-12" />
         </Button>
       </KeyDetail>
       {saved.status !== "verified" && <KeyStatusRow saved={saved} nameId={nameId} />}
@@ -555,7 +554,7 @@ function ProviderKeyRow({
   return (
     <div className="border-b border-border/40 py-3 last:border-b-0">
       <div className="flex items-center justify-between gap-4">
-        <div className="flex min-w-0 items-center gap-3">
+        <div className="flex min-w-0 items-center gap-2">
           <ProviderLogo slug={provider.slug} size={20} />
           <div className="flex min-w-0 flex-col gap-0.5">
             <span className="text-sm font-medium text-foreground">{provider.label}</span>
@@ -615,7 +614,7 @@ function ProviderKeyRow({
       </div>
 
       {hasKeys && (
-        <ul className="mt-2.5 flex flex-col gap-2 ps-8">
+        <ul className="mt-2.5 flex flex-col gap-2 ps-7">
           {saved.map((key) => (
             <SavedKeyCard key={key.id} saved={key} onRemoved={() => addRef.current?.focus()} />
           ))}

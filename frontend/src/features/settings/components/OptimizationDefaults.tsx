@@ -27,7 +27,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/shared/ui/primitives/select";
-import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
+import { SETTINGS_SELECT_CLASS, SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 
 import { useUserPrefs } from "../hooks/use-user-prefs";
@@ -113,7 +113,7 @@ export function OptimizationDefaults() {
         >
           <SelectTrigger
             size="sm"
-            className={cn(TOUCH_FIELD_SM, "w-full min-w-0 sm:w-auto sm:min-w-[160px]")}
+            className={cn(TOUCH_FIELD_SM, SETTINGS_SELECT_CLASS)}
           >
             <SelectValue />
           </SelectTrigger>

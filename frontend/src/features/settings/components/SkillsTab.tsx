@@ -158,7 +158,8 @@ export function SkillsTab() {
                 <Button
                   type="button"
                   variant="ghost"
-                  size="icon"
+                  size="icon-sm"
+                  className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                   disabled={busy}
                   onClick={() => setConfirm(skill)}
                   aria-label={formatMsg("settings.skills.delete_aria", { name: skill.name })}

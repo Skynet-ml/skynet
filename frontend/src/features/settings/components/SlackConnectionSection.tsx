@@ -182,7 +182,7 @@ export function SlackConnectionSection({
         >
           <SelectTrigger
             size="sm"
-            className={`${TOUCH_FIELD_SM} min-w-40 max-w-56`}
+            className={`${TOUCH_FIELD_SM} min-w-[180px] max-w-56`}
             aria-label={msg("notifications.slack.target")}
           >
             <SelectValue />

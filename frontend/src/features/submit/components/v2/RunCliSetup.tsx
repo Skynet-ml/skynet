@@ -166,6 +166,7 @@ export function RunCliSetup({
       <div className="px-1">
         {parts.map((part) => (
           <SettingsRow
+            inline
             key={part}
             icon={PART_ICONS[part]}
             label={msg(`submit.v2.run_cli.setup.${part}`)}

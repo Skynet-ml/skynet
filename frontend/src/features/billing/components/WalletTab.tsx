@@ -257,9 +257,9 @@ function AddFundsControls() {
           size="sm"
           onClick={onBuy}
           data-telemetry="wallet-buy-credits"
-          data-accent
+          data-own-size
           disabled={buying || (!pack && !customValid)}
-          className="h-[44px] rounded-full px-2.5 text-[0.6875rem] font-semibold sm:h-6 [@media(hover:none)_and_(pointer:coarse)]:h-[44px] [&_svg:not([class*='size-'])]:size-3"
+          className="h-[44px] rounded-md px-2.5 text-[0.6875rem] font-semibold sm:h-6 [@media(hover:none)_and_(pointer:coarse)]:h-[44px] [&_svg:not([class*='size-'])]:size-3"
         >
           {buying ? (
             <Spinner />
@@ -410,7 +410,7 @@ function TransactionHistory() {
                           p1: formatCentsUsd(transaction.cents, locale),
                         })}
                   </span>
-                  <span dir="ltr" className="text-xs text-muted-foreground">
+                  <span className="text-xs text-muted-foreground">
                     {formatResetDate(transaction.at, locale)}
                   </span>
                 </span>
@@ -689,7 +689,7 @@ function BillingDetailsSkeleton() {
             {Array.from({ length: 4 }, (_, row) => (
               <div
                 key={row}
-                className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[minmax(7rem,0.4fr)_1fr] sm:gap-4"
+                className="grid grid-cols-1 gap-1 py-2.5 ps-7 sm:grid-cols-[minmax(7rem,0.4fr)_1fr] sm:gap-4"
               >
                 <Skeleton width="60%" height={12} />
                 <Skeleton width="45%" height={12} />
@@ -699,7 +699,7 @@ function BillingDetailsSkeleton() {
         </div>
         <div className="flex flex-col gap-2">
           <Skeleton width={140} height={16} />
-          <div className="divide-y divide-border/40 border-y border-border/40 empty:hidden">
+          <div className="divide-y divide-border/40 border-t border-border/40 empty:hidden">
             {Array.from({ length: methods }, (_, row) => (
               <div key={row} className="flex items-center gap-3 py-3">
                 <Skeleton width={16} height={16} borderRadius={4} />
@@ -806,11 +806,11 @@ function BillingDetails() {
           ].map(([label, value]) => (
             <div
               key={label}
-              className="grid grid-cols-1 gap-1 py-2.5 text-xs sm:grid-cols-[minmax(7rem,0.4fr)_1fr] sm:gap-4"
+              className="grid grid-cols-1 gap-1 py-2.5 ps-7 text-xs sm:grid-cols-[minmax(7rem,0.4fr)_1fr] sm:gap-4"
             >
               <dt className="text-muted-foreground">{label}</dt>
-              <dd dir="auto" className="min-w-0 break-words text-foreground">
-                {value || msg("billing.profile.empty")}
+              <dd className="min-w-0 break-words text-foreground">
+                <bdi>{value || msg("billing.profile.empty")}</bdi>
               </dd>
             </div>
           ))}
@@ -846,10 +846,10 @@ function BillingDetails() {
                 ? msg("billing.profile.unavailable")
                 : msg("billing.payment_methods.empty")
             }
-            className="border-y border-border/40"
+            className="border-t border-border/40"
           />
         ) : (
-          <ul className="divide-y divide-border/40 border-y border-border/40">
+          <ul className="divide-y divide-border/40 border-t border-border/40">
             {profile.payment_methods.map((method) => (
               <li key={method.id} className="flex items-center gap-3 py-3">
                 <CreditCard className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -866,7 +866,7 @@ function BillingDetails() {
                     )}
                   </span>
                   {method.exp_month != null && method.exp_year != null && (
-                    <span dir="ltr" className="text-xs text-muted-foreground">
+                    <span className="text-xs text-muted-foreground">
                       {formatMsg("billing.payment_methods.expires", {
                         p1: `${String(method.exp_month).padStart(2, "0")}/${String(method.exp_year).slice(-2)}`,
                       })}

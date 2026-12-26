@@ -14,6 +14,7 @@ export function CommandSandboxSetting() {
   if (!isLocalMode()) return null;
   return (
     <SettingsRow
+      inline
       icon={TerminalWindow}
       label={<span id="settings-command-sandbox">{msg("settings.agent.command_sandbox.label")}</span>}
       description={

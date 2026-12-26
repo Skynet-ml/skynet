@@ -119,7 +119,9 @@ export function LanguageSwitcher({ className }: { className?: string }) {
           )}
         >
           <Translate className="size-3.5" aria-hidden="true" />
-          <span dir={current.dir}>{current.nativeName}</span>
+          <span dir={current.dir} className="flex-1 text-start">
+            {current.nativeName}
+          </span>
           <CaretDown
             aria-hidden="true"
             className="size-3.5 opacity-50 transition-[transform,opacity] duration-120 ease-[cubic-bezier(0.2,0.8,0.2,1)] group-hover/select-trigger:opacity-80 group-data-[state=open]/select-trigger:rotate-180 group-data-[state=open]/select-trigger:opacity-80 motion-reduce:transition-none"

@@ -39,8 +39,15 @@ export function LinkedMacsList({
           key={link.link_id}
           className="flex items-center justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5"
         >
-          <div className="min-w-0">
-            <p className="truncate text-sm font-medium text-foreground">{link.device_name}</p>
+          {/* The box starts at the page's start edge; the name inside keeps its own direction. */}
+          <div className="flex min-w-0 flex-col items-start">
+            <p
+              dir="auto"
+              title={link.device_name}
+              className="max-w-full truncate text-sm font-medium text-foreground"
+            >
+              {link.device_name}
+            </p>
             <p className="text-xs text-muted-foreground">
               {formatMsg("settings.security.macs.linked", { date: formatDate(link.created_at) })}
               {" · "}
@@ -104,6 +111,7 @@ export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) =>
   return (
     <>
       <SettingsRow
+        inline
         icon={Desktop}
         label={msg("settings.security.macs.label")}
         description={msg("settings.security.macs.description")}

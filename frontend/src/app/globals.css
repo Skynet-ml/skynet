@@ -953,13 +953,14 @@ svg[data-still-icon] {
   }
 }
 
-[data-settings-text-buttons] [data-slot="button"]:not([data-size^="icon"]) {
+/* No layer, so these rules beat a caller's utilities. data-own-size keeps a button out. */
+[data-settings-text-buttons] [data-slot="button"]:not([data-size^="icon"], [data-own-size]) {
   @apply h-8 gap-1.5 rounded-md border border-input bg-background px-3 text-sm font-medium text-foreground shadow-xs;
 }
-[data-settings-text-buttons] [data-slot="button"]:not([data-size^="icon"]):has(> svg) {
+[data-settings-text-buttons] [data-slot="button"]:not([data-size^="icon"], [data-own-size]):has(> svg) {
   @apply px-2.5;
 }
-[data-settings-text-buttons] [data-slot="button"]:not([data-size^="icon"]):hover {
+[data-settings-text-buttons] [data-slot="button"]:not([data-size^="icon"], [data-own-size]):hover {
   @apply bg-accent text-accent-foreground;
 }
 /* Solid accent surface: text inside turns white, but controls that paint their own fill keep theirs. */
