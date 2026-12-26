@@ -13,18 +13,20 @@ import hmac
 import json
 import time
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import Engine, create_engine, select, text
+from sqlalchemy import Engine, create_engine, event, select, text
 from sqlalchemy.orm import Session
 
 from core.api.account_data_service import delete_account
+from core.api.errors import DomainError
 from core.billing import service as billing_service
 from core.billing.service import StripeBillingService, local_customer_id
 from core.config import app_env, settings
@@ -364,6 +366,27 @@ def test_new_account_of_a_deleted_email_still_gets_its_own_payment(
     alert.assert_not_called()
 
 
+def _wait_until_blocked(engine: Engine, future: Future[None]) -> None:
+    """Wait until a lock blocks the call of another thread.
+
+    Args:
+        engine: Engine of the test schema.
+        future: The production call that must wait.
+    """
+    waiting = 0
+    deadline = time.monotonic() + 10
+    while not waiting and time.monotonic() < deadline and not future.done():
+        with engine.connect() as probe:
+            waiting = probe.scalar(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                    "AND application_name = current_setting('application_name')"
+                )
+            )
+        time.sleep(0.02)
+    assert waiting
+
+
 def _overlap(engine: Engine, holder: Session, call: Callable[[], None]) -> None:
     """Start a call, wait until a lock of the holder blocks it, commit the holder, then finish the call.
 
@@ -374,20 +397,11 @@ def _overlap(engine: Engine, holder: Session, call: Callable[[], None]) -> None:
     """
     with ThreadPoolExecutor(max_workers=1) as executor:
         future = executor.submit(call)
-        waiting = 0
-        deadline = time.monotonic() + 10
-        while not waiting and time.monotonic() < deadline and not future.done():
-            with engine.connect() as probe:
-                waiting = probe.scalar(
-                    text(
-                        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
-                        "AND application_name = current_setting('application_name')"
-                    )
-                )
-            time.sleep(0.02)
-        holder.commit()
+        try:
+            _wait_until_blocked(engine, future)
+        finally:
+            holder.commit()
         future.result(timeout=10)
-    assert waiting
 
 
 @pytest.mark.parametrize("wallet", ["cus_1", None])
@@ -477,6 +491,99 @@ def test_money_that_went_back_before_its_topup_is_not_spendable(
     _refund(database, 557, "evt_last")
     assert _wallets(database) == {_EMAIL: (0, 0, 0)}
     assert sum(row[2] for row in _ledger(database)) == 0
+
+
+def test_payment_after_the_user_lock_of_the_deletion_does_not_deadlock(database: Engine, alert: MagicMock) -> None:
+    """The deletion of an account without runs locks the wallet before the user row, as the webhook does.
+
+    Args:
+        database: Engine of the test schema.
+        alert: The operator alert.
+    """
+    _sign_up(database, "cus_1")
+    payments: list[Future[None]] = []
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+
+        @event.listens_for(database, "after_cursor_execute")
+        def _pay_after_user_lock(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
+            """Start the payment when the deletion holds the user row, and wait until it is blocked.
+
+            Args:
+                _conn: The connection.
+                _cursor: The cursor.
+                statement: The SQL text that ran.
+                *_: The other arguments of the event.
+            """
+            if not payments and "FROM users" in statement and statement.endswith("FOR UPDATE"):
+                payments.append(executor.submit(_pay, database, None))
+                _wait_until_blocked(database, payments[0])
+
+        _delete(database)
+        payments[0].result(timeout=10)
+
+    assert _wallets(database) == {"closed": (0, 0, 0)}
+    assert _ledger(database) == _CLOSED_TOPUP
+    alert.assert_called_once()
+
+
+@pytest.mark.parametrize("wallet", [None, local_customer_id(_EMAIL)])
+@pytest.mark.parametrize("open_page", ["checkout", "portal"])
+def test_deletion_during_the_stripe_customer_call_refuses_the_page(
+    database: Engine, monkeypatch: pytest.MonkeyPatch, wallet: str | None, open_page: str
+) -> None:
+    """A deleted account gets no wallet and no Stripe page, and a new account of its email gets both.
+
+    Args:
+        database: Engine of the test schema.
+        monkeypatch: Pytest patcher.
+        wallet: Customer id of the wallet before the call, if the account has one.
+        open_page: The Stripe page that the user opens.
+    """
+    _sign_up(database, wallet)
+    stripe_stub = MagicMock()
+
+    def _create_customer(**_: Any) -> SimpleNamespace:
+        """Delete the account while Stripe makes the customer.
+
+        Args:
+            **_: The customer's fields.
+
+        Returns:
+            The new Stripe customer.
+        """
+        _delete(database)
+        return SimpleNamespace(id="cus_new")
+
+    stripe_stub.Customer.create.side_effect = _create_customer
+    stripe_stub.checkout.Session.create.return_value = SimpleNamespace(url="https://stripe.test/pay")
+    stripe_stub.billing_portal.Session.create.return_value = SimpleNamespace(url="https://stripe.test/pay")
+    monkeypatch.setattr(StripeBillingService, "_stripe", lambda self: stripe_stub)
+    service = StripeBillingService(engine=database)
+
+    def _open() -> str:
+        """Open the Stripe page.
+
+        Returns:
+            Its URL.
+        """
+        if open_page == "portal":
+            return service.create_portal_session(_EMAIL, payment_method_update=False)
+        return service.create_custom_checkout(_EMAIL, 500)
+
+    with pytest.raises(DomainError) as refused:
+        _open()
+
+    assert (refused.value.code, refused.value.status_code) == ("auth.account_not_found", 401)
+    stripe_stub.checkout.Session.create.assert_not_called()
+    stripe_stub.billing_portal.Session.create.assert_not_called()
+    assert _wallets(database) == ({"closed": (0, 0, 0)} if wallet else {})
+
+    _sign_up(database, None)
+    stripe_stub.Customer.create.side_effect = None
+    stripe_stub.Customer.create.return_value = SimpleNamespace(id="cus_again")
+    assert _open() == "https://stripe.test/pay"
+    assert _wallets(database)[_EMAIL] == (0, 0, 0)
 
 
 @pytest.mark.parametrize("refund_first", [True, False])

@@ -770,9 +770,11 @@ def delete_account(
     the job before the wallet, so the jobs come first. The chats, their
     schedules and the continuous plans come after the wallet, so no other path
     may wait for a wallet while it holds one of them, also not on a second
-    connection: PostgreSQL does not see that deadlock. No writer locks the
-    user row and then a wallet or budget, so the wallet can come before the
-    user row; a writer that does would deadlock with this delete (SKY-733).
+    connection: PostgreSQL does not see that deadlock. The wallet comes at
+    this place also when the account has no run budget, because the payment
+    webhook locks the wallet and then the user row (SKY-1455). No writer locks
+    the user row and then an open wallet or a budget; a writer that does would
+    deadlock with this delete (SKY-733).
 
     Args:
         session: An open session on the store's engine; the caller commits.
@@ -834,6 +836,11 @@ def delete_account(
     # The job locks, then the run rows and budgets, in the same order as a run delete and a resume;
     # another order deadlocks with a concurrent delete or resume of one of these runs (SKY-733).
     deleted += tree_purge.delete_run_rows(session, job_ids, JobEmbeddingModel.user_id == username)
+    # The call above locks the wallet only when a run has a budget. The payment webhook locks the wallet
+    # and then the user row, so without this lock the two deadlock (SKY-1455).
+    session.execute(
+        select(BillingCustomerModel.username).where(BillingCustomerModel.username == username).with_for_update()
+    )
     # Read after the job locks, so a worker that changes a status commits first. Nothing
     # cancels the runs here: a running build could push again after the repository delete.
     # A cancel marks the run first and its worker stops the build later, so a run whose worker

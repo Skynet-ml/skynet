@@ -918,6 +918,10 @@ class StripeBillingService:
 
         Returns:
             The Stripe customer id (``cus_…``).
+
+        Raises:
+            DomainError: 401 ``auth.account_not_found`` when the account was
+                deleted during the Stripe call; no wallet is made then.
         """
         with Session(self._engine) as session:
             row = session.get(BillingCustomerModel, username)
@@ -927,7 +931,8 @@ class StripeBillingService:
         customer = stripe_mod.Customer.create(email=username, metadata={"username": username})
         now = datetime.now(UTC)
         with Session(self._engine) as session:
-            existing = session.get(BillingCustomerModel, username)
+            # The lock waits for an open deletion, which renames the wallet.
+            existing = session.get(BillingCustomerModel, username, with_for_update=True)
             if existing is not None:
                 # A local debit may have created a placeholder row before the
                 # account reached Stripe; upgrade it in place to the real id so the
@@ -938,6 +943,10 @@ class StripeBillingService:
                     session.commit()
                     return customer.id
                 return existing.stripe_customer_id
+            # A new wallet of a deleted account would keep its email and take the payment as
+            # spendable credit. The lock holds a deletion back until this wallet is there to close.
+            if session.get(UserModel, username, with_for_update={"read": True, "key_share": True}) is None:
+                raise DomainError("auth.account_not_found", status=401)
             session.add(
                 BillingCustomerModel(
                     username=username,
@@ -1247,8 +1256,9 @@ class StripeBillingService:
             The hosted Customer Portal URL.
 
         Raises:
-            DomainError: 502 when Stripe cannot create the portal session; 503
-                when Stripe is not configured.
+            DomainError: 401 when the account was deleted meanwhile; 502 when
+                Stripe cannot create the portal session; 503 when Stripe is not
+                configured.
         """
         stripe_mod = self._stripe()
         customer_id = self.get_or_create_customer(username)
@@ -1347,6 +1357,10 @@ class StripeBillingService:
 
         Returns:
             The hosted Stripe Checkout URL, or the embedded session's client secret.
+
+        Raises:
+            DomainError: 401 when the account was deleted meanwhile; 503 when
+                Stripe is not configured.
         """
         stripe_mod = self._stripe()
         metadata = {"username": username, "pack_id": pack_id, "cents": str(cents)}
@@ -2204,8 +2218,9 @@ class StripeBillingService:
         checkout has no customer, so its open time is compared with the sign-up
         of the current account.
 
-        Locks the wallet before the ``users`` row, as account deletion does. A
-        deletion that is not committed yet makes this wait for its result.
+        The caller locks the open wallet before this locks the ``users`` row, as
+        account deletion does. A deletion that is not committed yet makes this
+        wait for its result. The closed wallet comes last; no deletion locks it.
 
         Args:
             session: Open session (caller commits).
