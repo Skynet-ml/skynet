@@ -16,7 +16,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import ctypes
-import fcntl
 import hashlib
 import json
 import os
@@ -36,6 +35,12 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import IO, Any
+
+try:
+    import fcntl
+except ImportError:
+    # Windows does not have this module.
+    fcntl: Any = None
 
 Usage = dict[str, int]
 

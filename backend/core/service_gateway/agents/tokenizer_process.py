@@ -18,7 +18,6 @@ import contextlib
 import json
 import logging
 import os
-import resource
 import signal
 import subprocess
 import sys
@@ -31,6 +30,7 @@ from pathlib import Path
 from queue import SimpleQueue
 from typing import Any
 
+from ...platform_compat import resource
 from .open_tokenizers import _LOADED_TOKENIZERS, Source, open_tokenizer
 
 logger = logging.getLogger(__name__)
