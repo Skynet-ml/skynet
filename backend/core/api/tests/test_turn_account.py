@@ -77,6 +77,7 @@ def test_a_cli_turn_names_the_account_of_its_chat(pick: str, provider: str) -> N
     assert _account(pick) == {
         "kind": "cli",
         "provider": provider,
+        "id": "first",
         "name": None,
         "email": "user@example.com",
         "plan": "pro",
@@ -84,7 +85,7 @@ def test_a_cli_turn_names_the_account_of_its_chat(pick: str, provider: str) -> N
     # The chat's owner reads an editor's stored turn, so it does not name the editor's account.
     guest = _account(pick, guest=True)
     assert guest is not None
-    assert not {"name", "email", "plan"} & {key for key, value in guest.items() if value}
+    assert not {"id", "name", "email", "plan"} & {key for key, value in guest.items() if value}
 
 
 def test_an_own_key_turn_names_the_provider_and_the_label_of_its_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -107,7 +108,7 @@ def test_a_managed_turn_names_skynet_credits() -> None:
 
 @pytest.mark.parametrize("late", [False, True])
 async def test_the_stored_chat_holds_no_email_of_a_cli_account(wrapper_engine: Engine, late: bool) -> None:  # noqa: F811
-    """The local UI gets the email with the live turn; the stored chat keeps only the CLI and its plan.
+    """The local UI gets the email with the live turn; the stored chat keeps the account's id for a reload.
 
     Args:
         wrapper_engine: The chat's database.
@@ -136,6 +137,6 @@ async def test_the_stored_chat_holds_no_email_of_a_cli_account(wrapper_engine: E
     assert row.router_metadata is not None
     assert row.router_metadata["stats"] == {
         "cents": 4 if late else 3,
-        "account": {"kind": "cli", "provider": "claude-code", "plan": "pro"},
+        "account": {"kind": "cli", "provider": "claude-code", "id": "first", "plan": "pro"},
     }
     assert "user@example.com" not in json.dumps(row.router_metadata)

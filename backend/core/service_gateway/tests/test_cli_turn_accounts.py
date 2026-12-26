@@ -17,6 +17,7 @@ from sqlalchemy import create_engine
 
 from core.config import settings
 from core.exceptions import ServiceError
+from core.i18n import t_locale
 from core.local import cli_accounts
 from core.local.chat_providers import claude, registry
 from core.local.chat_providers.base import (
@@ -530,7 +531,7 @@ async def test_a_subagent_uses_the_account_of_its_chat(monkeypatch: pytest.Monke
     cli_accounts.update("codex-cli", work, paused=True)
     with pytest.raises(ServiceError) as error:
         await _send("codex-cli", None, tmp_path, account_chat=chat, subagent=True)
-    assert error.value.code == "agent.cli.account_paused"
+    assert error.value.code == "agent.cli.account_paused_unknown"
 
 
 async def test_a_subagent_never_takes_the_default_for_a_pick_that_is_not_known(
@@ -659,7 +660,7 @@ async def test_a_pick_repairs_a_chat_with_a_damaged_file(
 
 @_BOTH
 @pytest.mark.parametrize(
-    ("fault", "code"), [("folder", "agent.cli.account_removed"), ("login", "agent.cli.account_signed_out")]
+    ("fault", "code"), [("folder", "agent.cli.account_removed"), ("login", "agent.cli.account_signed_out_unknown")]
 )
 async def test_a_refused_switch_leaves_the_chat_as_it_was(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str, fault: str, code: str
@@ -678,7 +679,9 @@ async def test_a_refused_switch_leaves_the_chat_as_it_was(
         await _send(provider, chat, tmp_path, account=work)
     assert error.value.code == code
     if fault == "login":
-        assert {"provider": provider, "account": work}.items() <= error.value.params.items()
+        # The account has no known email, so its text has no place for a name.
+        label = registry.PROVIDERS[provider].label
+        assert error.value.params == {"cli": label, "provider": provider, "account": work}
     assert {path.name: path.read_bytes() for path in chat.iterdir()} == before
     await _send(provider, chat, tmp_path)
     assert [config.resume_id for config in _configs(factory)] == [None, "s-1"]
@@ -807,14 +810,42 @@ async def test_a_spare_does_not_start_during_a_removal(monkeypatch: pytest.Monke
     assert reasons == ["in_use"]
 
 
-async def test_a_paused_first_account_has_a_name_in_the_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """The first account can have no name of its own; the text must not show an empty one."""
+async def test_a_paused_account_with_no_email_has_its_own_text(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The text for a known email must not show an empty name, or "Unknown" in its place."""
     _install(monkeypatch, "codex-cli")
     cli_accounts.update("codex-cli", cli_accounts.add("codex-cli").id, default=True)
     cli_accounts.update("codex-cli", FIRST, paused=True)
     with pytest.raises(ServiceError) as error:
         await _send("codex-cli", tmp_path / "chat", tmp_path, account=FIRST)
-    assert (error.value.code, error.value.params["name"]) == ("agent.cli.account_paused", "Unknown")
+    assert error.value.code == "agent.cli.account_paused_unknown"
+    assert set(error.value.params) == {"cli"}
+
+
+@pytest.mark.parametrize("key", ["agent.cli.account_paused", "agent.cli.account_signed_out"])
+def test_every_language_has_its_own_text_for_an_account_with_no_email(key: str) -> None:
+    """A language without the text would show the English or Hebrew one."""
+    locales = [
+        "ar",
+        "de",
+        "en",
+        "es",
+        "fa",
+        "fr",
+        "he",
+        "hi",
+        "it",
+        "ja",
+        "ko",
+        "pt",
+        "ru",
+        "tr",
+        "uk",
+        "yue",
+        "zh-Hans",
+    ]
+    texts = {t_locale(locale, f"{key}_unknown", cli="Codex") for locale in locales}
+    assert len(texts) == len(locales)
+    assert all("Codex" in text and "{" not in text for text in texts)
 
 
 @_BOTH

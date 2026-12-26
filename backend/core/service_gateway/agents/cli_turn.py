@@ -2457,20 +2457,21 @@ def _account_refusal(factory: ProviderFactory, error: AccountError) -> ServiceEr
         The error for the chat.
     """
     # The text can reach the stored chat, the model and the logs. Only ``params``, for the local UI, name the account.
-    name = error.name or ("Unknown" if error.account_id in ("", FIRST) else "New account")
+    named = {"name": error.name} if error.name else {}
+    unknown = "" if error.name else "_unknown"
     if error.reason == "paused":
         return ServiceError(
             f"This {factory.label} account is paused.",
-            code="agent.cli.account_paused",
-            params={"cli": factory.label, "name": name},
+            code=f"agent.cli.account_paused{unknown}",
+            params={"cli": factory.label, **named},
         )
     if error.reason == "signed_out":
         return ServiceError(
             f"This {factory.label} account is signed out. Sign in under Settings > CLI providers.",
-            code="agent.cli.account_signed_out",
+            code=f"agent.cli.account_signed_out{unknown}",
             params={
                 "cli": factory.label,
-                "name": name,
+                **named,
                 "provider": factory.provider_id,
                 "account": error.account_id,
             },

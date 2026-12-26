@@ -33,6 +33,21 @@ export function cliAccountName(
   return at > 0 ? `${msg("cli_accounts.new")} ${at + 1}` : msg("cli_accounts.new");
 }
 
+/**
+ * What to show for the account of a turn: its current email, else the one that an older version stored.
+ * Null while the accounts are not loaded, or when the turn names no account.
+ */
+export function turnAccountName(
+  data: CliAccounts | null,
+  account: { provider?: string | null; id?: string | null; name?: string | null; email?: string | null },
+): string | null {
+  const rows = account.provider ? data?.accounts[account.provider] : undefined;
+  const row = rows?.find(({ id }) => id === account.id);
+  const known = row?.name || account.email || account.name;
+  if (known || !rows || !account.id) return known || null;
+  return row ? cliAccountName(row, rows) : msg("cli_accounts.error.removed");
+}
+
 // The last name that the backend gave for each sign-in, in a list or in a sign-in check.
 const names: Record<string, string> = {};
 

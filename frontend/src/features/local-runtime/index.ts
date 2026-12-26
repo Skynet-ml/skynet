@@ -49,6 +49,7 @@ export { CliSettingsTab } from "./components/CliSettingsTab";
 export {
   cliAccountName,
   cliAccountSignedIn,
+  turnAccountName,
   useChatCliAccount,
   useChatCliAccounts,
 } from "./hooks/use-cli-accounts";

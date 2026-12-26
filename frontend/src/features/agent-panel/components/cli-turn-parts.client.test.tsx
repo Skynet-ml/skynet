@@ -5,6 +5,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { after, test } from "node:test";
 import * as React from "react";
@@ -977,4 +978,10 @@ void test("a pick that shows as chosen is sent once, also when the card goes or 
     await pause(250);
     assert.deepEqual(sent, [[{ picks: ["Go"], other: "" }]], way);
   }
+});
+
+void test("the panel finds the account of a stored turn in the list that it loaded", () => {
+  const panel = readFileSync("src/features/agent-panel/components/GeneralistPanel.tsx", "utf8");
+  assert.match(panel, /\(used: TurnAccount\) => turnAccountName\(chatAccounts\.data, used\)/);
+  assert.match(panel, /<ChatTranscript[^>]*\scliAccountText=\{cliAccountText\}/);
 });

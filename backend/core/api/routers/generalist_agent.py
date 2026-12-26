@@ -1459,8 +1459,8 @@ def _turn_account(
 
     Returns:
         ``kind`` (``managed``, ``own_key`` or ``cli``), with the provider and the names that are
-        known; ``None`` when a read failed. It never holds a key or a part of one. The chat stores it
-        without the name and the email: see :func:`_without_account_names`.
+        known; ``None`` when a read failed. It never holds a key or a part of one. The chat stores a CLI
+        account by its ``id``, without the name and the email: see :func:`_without_account_names`.
     """
     try:
         resolved = registry.resolve(model)
@@ -1476,6 +1476,7 @@ def _turn_account(
                 known = cli_quota.cached_account(provider_id, account_id) or {}
                 used = cli_accounts.find(provider_id, account_id)
                 account |= {
+                    "id": account_id,
                     "name": used.name or None,
                     "email": known.get("email") or used.email or None,
                     "plan": known.get("plan"),
@@ -1496,7 +1497,8 @@ def _turn_account(
 def _without_account_names(stats: dict[str, Any]) -> dict[str, Any]:
     """Leave the email and the name of the CLI account out of the stats that the chat stores.
 
-    Only ``accounts.json`` and the local UI hold them. The stored chat can go to other readers.
+    Only ``accounts.json`` and the local UI hold them. The stored chat can go to other readers. It keeps
+    the account's id, from which the local UI finds the current email.
 
     Args:
         stats: The stats of a turn, as the client gets them.

@@ -112,6 +112,7 @@ import type {
   AskAnswer,
   ChatCompaction,
   ModelTag,
+  TurnAccount,
 } from "@/shared/ui/agent/types";
 import { tagsAfter } from "@/shared/ui/agent/model-tags";
 import { SubmitSplashOverlay, SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
@@ -136,6 +137,7 @@ import {
   RETIRED_AUTO_MODEL,
   skillsAccount,
   turnAccount,
+  turnAccountName,
   useChatCliAccount,
   useChatCliAccounts,
   useLocalAgentMenuModels,
@@ -1960,6 +1962,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     picks: cliPicks,
   });
   const cliAccountRows = cliAccount?.rows;
+  const cliAccountText = React.useCallback(
+    (used: TurnAccount) => turnAccountName(chatAccounts.data, used),
+    [chatAccounts.data],
+  );
   const localFolder = shownWorkspace?.provider === "local" ? shownWorkspace.path : null;
   const inPlanMode = agent.interactionMode === "plan" && Boolean(cliCaps?.has("plan_mode"));
   const localSkills = useLocalSkills(
@@ -2950,6 +2956,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                     >
                       <ChatTranscript
                         toolNames={toolNames}
+                        cliAccountText={cliAccountText}
                         key={chatView.key}
                         messages={shownMessages}
                         streaming={shownStreaming}
