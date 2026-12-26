@@ -50,6 +50,10 @@ def test_classification_summary_reaches_explore(unified: bool) -> None:
     session = MagicMock()
     session.__enter__.return_value = session
     session.query.return_value.filter.return_value.first.return_value = None
+    session.query.return_value.filter.return_value.with_for_update.return_value.first.side_effect = [
+        SimpleNamespace(status="success", payload_overview=job["payload_overview"]),
+        None,
+    ]
     embedder = MagicMock()
     embedder.encode.return_value = [0.1, 0.2, 0.3]
 
