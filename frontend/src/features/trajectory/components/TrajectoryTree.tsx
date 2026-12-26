@@ -620,6 +620,7 @@ export function TrajectoryTree({
         height="100%"
         viewBox={`0 0 ${Math.max(size.w, 1)} ${Math.max(size.h, 1)}`}
         preserveAspectRatio="xMidYMid meet"
+        className="select-none"
         style={{
           display: "block",
           direction: "ltr",
