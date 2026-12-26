@@ -32,7 +32,7 @@ import {
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { SettingsRow } from "@/shared/ui/settings-row";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { Ghost, Skeleton } from "@/shared/ui/skeleton";
 import {
   searchUsers,
   type GeneralAccess,
@@ -204,7 +204,11 @@ function ShareSkeleton({
           <SettingsRow
             icon={Lock}
             label={msg("share.visibility.label")}
-            description={<Skeleton width={160} />}
+            description={
+              <Ghost>
+                <span>{msg("share.visibility.private_desc")}</span>
+              </Ghost>
+            }
           >
             <SelectBone width={120} />
           </SettingsRow>
@@ -212,16 +216,22 @@ function ShareSkeleton({
         <SettingsRow
           icon={hasLink ? Globe : Lock}
           label={msg("share.general_access")}
-          description={hasLink ? undefined : <Skeleton width={160} />}
+          description={
+            hasLink ? undefined : (
+              <Ghost>
+                <span>{msg("share.general_access.restricted_desc")}</span>
+              </Ghost>
+            )
+          }
         >
           <SelectBone width={140} />
           {hasLink && linkRoleSelect && <SelectBone width={104} />}
         </SettingsRow>
         {hasLink && (
-          <div className="flex items-center rounded-xl border border-input/90 bg-background/75 px-3">
-            <div className="flex h-7 items-center any-pointer-coarse:h-[44px]">
-              <Skeleton width={180} height={12} containerClassName="leading-none" />
-            </div>
+          <div className="flex items-center rounded-xl border border-input/90 bg-background/75 px-3 any-pointer-coarse:min-h-[46px]">
+            <span className="py-2 font-mono text-[0.6875rem]">
+              <Skeleton width={180} />
+            </span>
           </div>
         )}
       </div>
