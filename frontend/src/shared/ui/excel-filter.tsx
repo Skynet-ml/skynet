@@ -28,9 +28,10 @@ import { TooltipButton } from "@/shared/ui/tooltip-button";
 // checkbox each froze the dropdown, and search reaches the rest.
 const OPTION_RENDER_CAP = 200;
 
-// ``relative`` holds the hidden checkbox inside its row, so a scrolled list does not stretch the panel.
-const FILTER_ROW =
-  "bui-menu-row group relative flex min-h-11 shrink-0 cursor-pointer items-center gap-2 px-2 py-1.5 text-[0.75rem] text-muted-foreground lg:min-h-9 any-pointer-coarse:min-h-11";
+// The rows are square and leave the hover fill to the sliding highlight. ``relative`` holds the
+// hidden checkbox inside its row, so a scrolled list does not stretch the panel.
+const FILTER_ROWS =
+  "[&_label]:relative [&_label]:shrink-0 [&_label]:rounded-none [&_label:hover]:bg-transparent";
 
 /** A column that folds away in a narrow table takes its buttons with it. */
 const isHidden = (el: Element) => el.getClientRects().length === 0;
@@ -258,7 +259,10 @@ export function ColumnHeader<K extends string>({
               sideOffset={4}
               // A folded column has no place for the panel to leave from.
               hideWhenDetached={!isOpen}
-              className="bui-menu relative isolate flex w-[min(90vw,320px)] flex-col rounded-none border-border bg-card p-1.5 text-start backdrop-blur-none"
+              className={cn(
+                "bui-menu relative isolate flex w-[min(90vw,320px)] flex-col rounded-none border-border bg-card p-1.5 text-start backdrop-blur-none",
+                FILTER_ROWS,
+              )}
               onClick={(e) => e.stopPropagation()}
               // On touch, focus in the search field would open the keyboard over the options.
               onOpenAutoFocus={(e) => {
@@ -388,7 +392,7 @@ function FilterPanel({
         />
       </div>
 
-      <label className={cn(FILTER_ROW, "font-semibold")}>
+      <label className="group flex min-h-11 cursor-pointer items-center gap-2 rounded-xl px-2 py-1.5 text-[0.75rem] font-semibold text-muted-foreground hover:bg-muted/70 lg:min-h-9 any-pointer-coarse:min-h-11">
         <input
           type="checkbox"
           className="peer sr-only"
@@ -412,7 +416,11 @@ function FilterPanel({
           </p>
         ) : (
           visibleOptions.slice(0, OPTION_RENDER_CAP).map((opt) => (
-            <label key={opt.value} className={FILTER_ROW} title={clipText(opt.value)}>
+            <label
+              key={opt.value}
+              className="group flex min-h-11 cursor-pointer items-center gap-2 rounded-xl px-2 py-1.5 text-[0.75rem] text-muted-foreground hover:bg-muted/70 lg:min-h-9 any-pointer-coarse:min-h-11"
+              title={clipText(opt.value)}
+            >
               <input
                 type="checkbox"
                 className="peer sr-only"
