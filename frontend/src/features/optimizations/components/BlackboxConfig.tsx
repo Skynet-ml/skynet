@@ -2,9 +2,9 @@
 
 import type { ReactNode } from "react";
 import {
-  ArrowsSplit,
   Brain,
   Coins,
+  Columns,
   Cpu,
   Database,
   DiceFive,
@@ -441,7 +441,10 @@ export function BlackboxConfigCard({
         {msg("optimization.blackbox.config.budget_runs_label")}
       </HelpTip>
     ),
-    value: budget.max_scorer_runs == null ? msg("submit.v2.optimizer.budget.no_limit") : String(budget.max_scorer_runs),
+    value:
+      budget.max_scorer_runs == null
+        ? msg("submit.v2.optimizer.budget.no_limit")
+        : String(budget.max_scorer_runs),
     icon: <Gauge />,
   });
   if (budget.max_iterations != null) {
@@ -542,7 +545,7 @@ export function BlackboxConfigCard({
         </HelpTip>
       ),
       value: String(target.concurrency),
-      icon: <ArrowsSplit />,
+      icon: <Columns />,
     });
   }
   for (const [key, labelKey] of [

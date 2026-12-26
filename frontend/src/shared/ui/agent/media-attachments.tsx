@@ -642,15 +642,17 @@ export function FailedTile({
   );
 }
 
-/** A sent file whose URL is still on its way: a pulsing tile in the same place and size. */
+/** A sent file whose URL is still on its way: a spinner tile in the same place and size. */
 export function PendingTile({ media }: { media: MediaAttachment }) {
   return (
     <span
       role="progressbar"
       aria-label={msg("shared.agent.media_loading_preview", { name: media.name })}
       title={media.name}
-      className={cn(CARD, TILE, "block animate-pulse motion-reduce:animate-none")}
-    />
+      className={cn(CARD, TILE, "flex items-center justify-center text-muted-foreground")}
+    >
+      <Spinner size="md" />
+    </span>
   );
 }
 
@@ -752,8 +754,10 @@ export function ChatImage({
           <span
             role="progressbar"
             aria-label={waitLabel}
-            className="absolute inset-0 animate-pulse bg-muted motion-reduce:animate-none"
-          />
+            className="absolute inset-0 flex items-center justify-center bg-muted text-muted-foreground"
+          >
+            <Spinner size="md" />
+          </span>
         )
       )}
       {/* A plain img: object URLs and stored files skip the image optimizer. */}

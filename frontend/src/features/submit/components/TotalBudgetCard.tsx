@@ -253,7 +253,9 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
             {
               value: "uncapped",
               label: msg("submit.budget.mode.uncapped"),
-              tip: msg(localRun ? "submit.budget.local_uncapped_tip" : "submit.budget.uncapped.warning"),
+              tip: msg(
+                localRun ? "submit.budget.local_uncapped_tip" : "submit.budget.uncapped.warning",
+              ),
             },
           ]}
         />
@@ -298,6 +300,7 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
                   setMaxCostCents(next.kind === "value" ? next.value : null);
                 }}
                 placeholder={formatMsg("submit.budget.placeholder", { suggested })}
+                data-tab-fill={suggested}
                 dir="ltr"
                 className="h-full rounded-none border-0 bg-transparent px-2 text-center text-lg tabular-nums shadow-none backdrop-blur-none md:text-lg focus-visible:border-transparent focus-visible:ring-0"
               />

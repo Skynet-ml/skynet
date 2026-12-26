@@ -22,6 +22,7 @@ import { PreflightNotifications } from "@/features/submit";
 import { BalanceProvider, ByokKeysProvider, InsufficientFundsModalHost } from "@/features/billing";
 import { AppSkeletonTheme } from "@/shared/ui/skeleton";
 import { DiffColorStyle } from "@/shared/ui/repo-files/diff-style";
+import { PlaceholderTabFill } from "@/shared/ui/placeholder-tab-fill";
 import { msg } from "@/shared/lib/messages";
 import { APP_NAME } from "@/shared/lib/brand";
 import { getServerRuntimeEnv, serializeRuntimeEnv } from "@/shared/lib/runtime-env";
@@ -242,6 +243,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             </SessionProvider>
             <CjkFonts locale={locale} />
             <DiffColorStyle />
+            <PlaceholderTabFill />
             <TelemetryProvider />
             <StorageQuotaModalHost />
             <ToastContainer />

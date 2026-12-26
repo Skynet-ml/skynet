@@ -20,6 +20,8 @@ interface NumberInputProps {
   disabled?: boolean;
   /** ``"sm"`` for dense settings rows: 32px on desktop instead of 36px. */
   size?: "default" | "sm";
+  /** Shown while the field is empty; the step buttons start from it. */
+  placeholder?: number;
   /** Digits after the point. Defaults to two for a fractional step, none otherwise. */
   decimals?: number;
   /** The field's accessible name when no ``<label htmlFor>`` points at it. */
@@ -39,12 +41,13 @@ export function NumberInput({
   className,
   disabled,
   size = "default",
+  placeholder,
   decimals = step < 1 ? Math.max(String(step).split(".")[1]?.length ?? 0, 2) : 0,
   "aria-label": ariaLabel,
   "aria-invalid": ariaInvalid,
   "aria-describedby": ariaDescribedBy,
 }: NumberInputProps) {
-  const numValue = typeof value === "number" ? value : 0;
+  const numValue = typeof value === "number" ? value : (placeholder ?? 0);
   const round = (n: number) => (decimals ? parseFloat(n.toFixed(decimals)) : n);
   const clamp = (n: number) => {
     if (min != null && n < min) return min;
@@ -125,6 +128,8 @@ export function NumberInput({
         type="text"
         inputMode={decimals ? "decimal" : "numeric"}
         value={text}
+        placeholder={placeholder === undefined ? undefined : format(placeholder)}
+        data-tab-fill
         onFocus={() => {
           editing.current = true;
         }}
@@ -147,7 +152,7 @@ export function NumberInput({
           }
         }}
         disabled={disabled}
-        className="flex-1 min-w-0 h-full bg-transparent text-center text-base sm:text-sm tabular-nums outline-none"
+        className="flex-1 min-w-0 h-full bg-transparent text-center text-base sm:text-sm tabular-nums outline-none placeholder:text-muted-foreground"
         dir="ltr"
       />
       <TooltipButton tooltip={msg("shared.number_input.increase")}>

@@ -754,12 +754,17 @@ body:has([data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] 
 }
 .Toastify__toast:has(.Toastify__spinner) {
   --toastify-spinner-color: var(--text-2);
-  --toastify-spinner-color-empty-area: var(--border);
+  --toastify-spinner-color-empty-area: color-mix(in srgb, currentColor 20%, transparent);
   background: var(--surface-3) !important;
   color: var(--text-1) !important;
 }
+/* The same half arc and speed as the app's Spinner. */
+.Toastify__toast .Toastify__spinner {
+  border-top-color: var(--toastify-spinner-color);
+  animation-duration: 900ms;
+}
 @media (prefers-reduced-motion: reduce) {
-  .Toastify__spinner {
+  .Toastify__toast .Toastify__spinner {
     animation: none;
   }
 }
@@ -1355,6 +1360,13 @@ html body[data-scroll-locked] {
   100% {
     transform: scale(1.75);
     opacity: 0;
+  }
+}
+
+/* The band holds its items twice, so half its width is one full turn. */
+@keyframes logo-marquee {
+  to {
+    transform: translateX(calc(-50% * var(--marquee-dir, 1)));
   }
 }
 

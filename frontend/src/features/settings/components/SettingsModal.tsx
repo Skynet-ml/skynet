@@ -22,11 +22,12 @@ import { motion, useReducedMotion } from "motion/react";
 import {
   ArrowUpRight,
   BookOpen,
+  CalendarBlank,
   CaretRight,
+  Clock,
   Columns,
   FastForward,
   GithubLogo,
-  Lock,
   Scroll,
   Key,
   ArrowSquareOut,
@@ -131,9 +132,12 @@ import { SecurityTab, prefetchSecurity } from "./SecurityTab";
 import { SetupBillingSetting } from "./SetupBillingSetting";
 import {
   SETTINGS_TABS,
+  settingsSearchEntries,
   visibleSettingsTabs,
   type SettingsTab,
 } from "../lib/tabs";
+import { fuzzyScoreEntry } from "@/shared/lib/fuzzy-score";
+import { SearchInput } from "@/shared/ui/search-input";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { Separator } from "@/shared/ui/primitives/separator";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -234,7 +238,7 @@ function LegalRows() {
   const [legal, setLegal] = React.useState<LegalDialogKind | null>(null);
   const rows = [
     { kind: "terms", icon: Scroll, label: msg("legal.terms_link") },
-    { kind: "privacy", icon: Lock, label: msg("legal.privacy_link") },
+    { kind: "privacy", icon: ShieldCheck, label: msg("legal.privacy_link") },
   ] as const;
   return (
     <div className="space-y-1">
@@ -1167,17 +1171,26 @@ function ApiTab() {
       {loaded && !revealed && info && (
         <div className="space-y-2 rounded-md border border-border/50 px-3 py-3 text-xs">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-muted-foreground">{msg("settings.api.active_label")}</span>
+            <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
+              <Key className="size-3.5 shrink-0" aria-hidden="true" />
+              {msg("settings.api.active_label")}
+            </span>
             <code dir="ltr" className="font-mono text-foreground">
               {msg("settings.api.token_masked", { last4: info.last4 })}
             </code>
           </div>
           <div className="flex items-center justify-between gap-2">
-            <span className="text-muted-foreground">{msg("settings.api.created")}</span>
+            <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
+              <CalendarBlank className="size-3.5 shrink-0" aria-hidden="true" />
+              {msg("settings.api.created")}
+            </span>
             <span dir="ltr">{formatTimestamp(info.created_at)}</span>
           </div>
           <div className="flex items-center justify-between gap-2">
-            <span className="text-muted-foreground">{msg("settings.api.last_used")}</span>
+            <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
+              <Clock className="size-3.5 shrink-0" aria-hidden="true" />
+              {msg("settings.api.last_used")}
+            </span>
             <span dir="ltr">
               {info.last_used_at
                 ? formatTimestamp(info.last_used_at)
@@ -1293,6 +1306,20 @@ export function SettingsModal() {
     () => visibleSettingsTabs(isAdmin, hostedAvailable),
     [isAdmin, hostedAvailable],
   );
+  const [query, setQuery] = React.useState("");
+  const hits = React.useMemo(() => {
+    const words = query.trim();
+    if (!words) return null;
+    return settingsSearchEntries(isAdmin, hostedAvailable)
+      .map((entry) => ({
+        entry,
+        // A tab's description is the same for all of them, so it says nothing about a match.
+        score: fuzzyScoreEntry(words, entry.label, entry.keywords),
+      }))
+      .filter((hit) => hit.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map((hit) => hit.entry);
+  }, [query, isAdmin, hostedAvailable]);
   React.useEffect(() => {
     if (!tabs.includes(activeTab)) setActiveTab("account");
   }, [activeTab, tabs]);
@@ -1312,6 +1339,7 @@ export function SettingsModal() {
   React.useEffect(() => {
     if (open && !wasOpen.current) {
       track(TelemetryEvent.SettingsOpened);
+      setQuery("");
       // Read the tabs' data now, so each tab shows it at once when it opens.
       if (tabs.includes("mods")) prefetchMods();
       if (tabs.includes("skills") && !isLocalMode()) prefetchAccountSkills();
@@ -1343,7 +1371,14 @@ export function SettingsModal() {
               ?.focus();
         }}
         onInteractOutside={guided ? (e) => e.preventDefault() : undefined}
-        onEscapeKeyDown={guided ? (e) => e.preventDefault() : undefined}
+        onEscapeKeyDown={(e) => {
+          if (guided) e.preventDefault();
+          else if (query) {
+            // The first Escape empties the search, the next one closes the window.
+            e.preventDefault();
+            setQuery("");
+          }
+        }}
         className={cn(
           "max-h-[calc(100dvh-1rem)] w-[calc(100vw-1rem)] gap-0 overflow-hidden p-0 sm:max-w-4xl",
           "[&_[data-slot=button]]:min-h-[44px] [&_[data-slot=button]]:min-w-[44px] [&_[data-slot=select-trigger]]:min-h-[44px] sm:[&_[data-slot=button]]:min-h-0 sm:[&_[data-slot=button]]:min-w-0 sm:[&_[data-slot=select-trigger]]:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:[&_[data-slot=button]]:min-h-[44px] [@media(hover:none)_and_(pointer:coarse)]:[&_[data-slot=button]]:min-w-[44px] [@media(hover:none)_and_(pointer:coarse)]:[&_[data-slot=select-trigger]]:min-h-[44px]",
@@ -1365,9 +1400,60 @@ export function SettingsModal() {
             data-settings-rail
             className="flex shrink-0 flex-col border-b border-border/40 md:w-[220px] md:border-b-0 md:border-e"
           >
+            <div className="px-3 pt-3">
+              <SearchInput
+                size="sm"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onClear={() => setQuery("")}
+                onKeyDown={(e) => {
+                  const first = hits?.[0];
+                  if (e.key !== "Enter" || e.nativeEvent.isComposing || !first) return;
+                  e.preventDefault();
+                  selectTab(first.tab);
+                }}
+                placeholder={msg("settings.search.placeholder")}
+                aria-label={msg("settings.search.placeholder")}
+              />
+            </div>
+            {hits && (
+              <div className="flex flex-col gap-1 overflow-y-auto px-3 py-3 max-md:max-h-48 md:min-h-0 md:flex-1">
+                {hits.length === 0 && (
+                  <p role="status" className="px-3 py-2 text-xs text-muted-foreground">
+                    {msg("app.shell.search.no_matches")}
+                  </p>
+                )}
+                {hits.map((hit) => {
+                  const { icon: Icon } = SETTINGS_TABS[hit.tab];
+                  return (
+                    <button
+                      key={hit.id}
+                      type="button"
+                      onClick={() => selectTab(hit.tab)}
+                      aria-current={hit.id === activeTab || undefined}
+                      className="flex w-full shrink-0 cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-start text-sm font-medium text-sidebar-foreground/60 transition-colors duration-150 hover:bg-sidebar-accent/40 hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 aria-[current=true]:bg-primary-fill aria-[current=true]:text-primary-foreground motion-reduce:transition-none"
+                    >
+                      <Icon aria-hidden="true" className="size-4 shrink-0" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate">{hit.label}</span>
+                        {hit.id !== hit.tab && (
+                          <span className="block truncate text-[0.6875rem] font-normal text-muted-foreground">
+                            {hit.description}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             <TabsList
               aria-label={msg("settings.title")}
-              className="relative flex h-auto w-full shrink-0 items-stretch justify-start gap-1 overflow-x-auto rounded-none border-0 bg-transparent px-3 py-3 shadow-none no-scrollbar max-md:flex-row! md:min-h-0 md:flex-1 md:overflow-x-visible md:overflow-y-auto"
+              // Hidden, not removed: the open panel takes its name from its tab.
+              className={cn(
+                "relative flex h-auto w-full shrink-0 items-stretch justify-start gap-1 overflow-x-auto rounded-none border-0 bg-transparent px-3 py-3 shadow-none no-scrollbar max-md:flex-row! md:min-h-0 md:flex-1 md:overflow-x-visible md:overflow-y-auto",
+                hits && "hidden",
+              )}
             >
               {/* A group with no tab for this user (System for non-admins) shows no heading. */}
               {SETTINGS_GROUPS.filter((group) =>

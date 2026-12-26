@@ -509,7 +509,7 @@ void test("search has a placeholder, clear recovery, Escape recovery and direct 
       });
     };
     await setSearch("missing");
-    await click(byLabel("Clear search")!);
+    await click(byLabel("Clear the search")!);
     assert.equal(input.value, "");
     assert.equal(document.activeElement, input);
     assert.equal(menuRows().length, 2);
@@ -932,7 +932,7 @@ void test("the menu shows CLI accounts only when there is a choice", async () =>
   let managed = 0;
   const m = await mount(null, LISTED, undefined, undefined, undefined, {
     rows: [
-      { id: "first", name: "This Mac", paused: false, disabled: false },
+      { id: "first", name: "Unknown", paused: false, disabled: false },
       { id: "work", name: "Work", paused: false, disabled: false },
       { id: "old", name: "Old", paused: true, disabled: true },
     ],

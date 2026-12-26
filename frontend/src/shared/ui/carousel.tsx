@@ -10,6 +10,8 @@ import { arrowPageStep } from "@/shared/lib/arrow-paging";
 import { cn } from "@/shared/lib/utils";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
+const SLIDE_TRANSITION = { duration: 0.18, ease: [0.2, 0.8, 0.2, 1] } as const;
+
 interface CarouselProps<T> {
   /** Slides to page through. */
   items: readonly T[];
@@ -31,6 +33,12 @@ interface CarouselProps<T> {
    * tall, variable content; leave off for the fixed-height tour cards.
    */
   fluid?: boolean;
+  /**
+   * Give the slide area the height of the tallest slide, so paging never moves
+   * the content below. It renders every slide at once, so use it for a few light
+   * slides. {@link fluid} has no effect with it.
+   */
+  equalHeight?: boolean;
   /**
    * Per-dot accent colour (inline ``background-color``) keyed by slide index;
    * return null for the default faint dot. Lets a caller paint slide status onto
@@ -73,6 +81,7 @@ export function Carousel<T>({
   itemKey,
   renderItem,
   fluid = false,
+  equalHeight = false,
   title,
   ariaLabel,
   bodyClassName,
@@ -165,33 +174,54 @@ export function Carousel<T>({
       <div
         className={cn(
           "relative overflow-hidden rounded-xl",
-          fluid ? bodyClassName : (bodyClassName ?? "h-[132px]"),
+          equalHeight && "grid grid-cols-1",
+          fluid || equalHeight ? bodyClassName : (bodyClassName ?? "h-[132px]"),
         )}
       >
-        <AnimatePresence custom={dir} mode={fluid ? "wait" : "popLayout"} initial={false}>
-          <motion.div
-            key={itemKey(active, clampedIdx)}
-            custom={dir}
-            variants={{
-              enter: (d: 1 | -1) => ({
-                x: reduceMotion ? 0 : d * 28,
-                opacity: 0,
-              }),
-              center: { x: 0, opacity: 1 },
-              exit: (d: 1 | -1) => ({
-                x: reduceMotion ? 0 : d * -28,
-                opacity: 0,
-              }),
-            }}
-            initial="enter"
-            animate="center"
-            exit="exit"
-            transition={{ duration: 0.18, ease: [0.2, 0.8, 0.2, 1] }}
-            className={fluid ? undefined : "absolute inset-0"}
-          >
-            {renderItem(active, clampedIdx)}
-          </motion.div>
-        </AnimatePresence>
+        {equalHeight ? (
+          items.map((item, i) => {
+            const shown = i === clampedIdx;
+            // Earlier slides wait at the inline-start side and later ones at the inline-end side.
+            const side = i < clampedIdx === isRtl ? 1 : -1;
+            return (
+              <motion.div
+                key={itemKey(item, i)}
+                inert={!shown}
+                initial={false}
+                animate={{ x: shown || reduceMotion ? 0 : side * 28, opacity: shown ? 1 : 0 }}
+                transition={SLIDE_TRANSITION}
+                className="col-start-1 row-start-1 grid grid-cols-1"
+              >
+                {renderItem(item, i)}
+              </motion.div>
+            );
+          })
+        ) : (
+          <AnimatePresence custom={dir} mode={fluid ? "wait" : "popLayout"} initial={false}>
+            <motion.div
+              key={itemKey(active, clampedIdx)}
+              custom={dir}
+              variants={{
+                enter: (d: 1 | -1) => ({
+                  x: reduceMotion ? 0 : d * 28,
+                  opacity: 0,
+                }),
+                center: { x: 0, opacity: 1 },
+                exit: (d: 1 | -1) => ({
+                  x: reduceMotion ? 0 : d * -28,
+                  opacity: 0,
+                }),
+              }}
+              initial="enter"
+              animate="center"
+              exit="exit"
+              transition={SLIDE_TRANSITION}
+              className={fluid ? undefined : "absolute inset-0"}
+            >
+              {renderItem(active, clampedIdx)}
+            </motion.div>
+          </AnimatePresence>
+        )}
       </div>
 
       <div
@@ -276,23 +306,23 @@ export function CarouselNav({
       : msg("auto.features.agent.panel.components.toolscarousel.literal.15");
   return (
     <TooltipButton tooltip={label}>
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      aria-label={label}
-      className={cn(
-        "inline-flex size-[44px] items-center justify-center rounded-full md:size-7 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]",
-        "border border-border/50 bg-background/85",
-        "transition-[background-color,border-color,transform] duration-150 ease-out motion-reduce:transition-none cursor-pointer",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-1",
-        "hover:bg-accent/60 hover:border-border active:scale-[0.96]",
-        "disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-background/85",
-        "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110",
-      )}
-    >
-      <Icon className="size-3.5 text-foreground/70" aria-hidden="true" />
-    </button>
+      <button
+        type="button"
+        onClick={onClick}
+        disabled={disabled}
+        aria-label={label}
+        className={cn(
+          "inline-flex size-[44px] items-center justify-center rounded-full md:size-7 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]",
+          "border border-border/50 bg-background/85",
+          "transition-[background-color,border-color,transform] duration-150 ease-out motion-reduce:transition-none cursor-pointer",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-1",
+          "hover:bg-accent/60 hover:border-border active:scale-[0.96]",
+          "disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-background/85",
+          "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110",
+        )}
+      >
+        <Icon className="size-3.5 text-foreground/70" aria-hidden="true" />
+      </button>
     </TooltipButton>
   );
 }

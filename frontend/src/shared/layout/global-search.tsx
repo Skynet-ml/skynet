@@ -46,6 +46,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/shared/ui/primitives/dialog";
+import { SEARCH_BAR_CLASS } from "@/shared/ui/search-input";
 
 type SearchGroup = "chats" | "pages" | "actions" | "settings" | "ask";
 type SearchScope = "all" | "chats" | "pages" | "actions" | "settings";
@@ -368,7 +369,10 @@ export function GlobalSearch() {
         type="button"
         onClick={() => setOpen(true)}
         dir={dir}
-        className="group inline-flex size-[44px] shrink-0 items-center justify-center gap-3 rounded-xl border border-border/70 bg-background/80 px-2.5 text-muted-foreground shadow-none transition-[background-color,border-color,color,box-shadow] duration-150 hover:border-border hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 lg:h-8 lg:w-96 lg:justify-between"
+        className={cn(
+          SEARCH_BAR_CLASS,
+          "group inline-flex size-[44px] shrink-0 items-center justify-center gap-3 px-2.5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 lg:h-8 lg:w-96 lg:justify-between",
+        )}
         aria-label={msg("app.shell.search.button_aria")}
         aria-keyshortcuts="Control+K Meta+K"
         aria-haspopup="dialog"

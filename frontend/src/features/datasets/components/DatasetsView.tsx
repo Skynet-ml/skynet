@@ -27,7 +27,6 @@ import { userErrorMessage } from "@/shared/lib/user-error";
 import { DATASET_UPLOAD_ACCEPT, parseDatasetFile } from "@/shared/lib/parse-dataset";
 import { track, TelemetryEvent } from "@/shared/lib/telemetry";
 import { cn } from "@/shared/lib/utils";
-import { PANE_INPUT_CLASS } from "@/shared/ui/list-row";
 import { ImportFromMenu } from "@/features/connectors";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { useDatasets } from "../hooks/use-datasets";
@@ -37,6 +36,7 @@ import { DatasetShareDialog } from "./DatasetShareDialog";
 import { DATASETS_LAYOUT_KEY, DatasetsSkeleton } from "./DatasetsSkeleton";
 import { rememberLayout } from "@/shared/lib/layout-hint";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
+import { SearchInput } from "@/shared/ui/search-input";
 
 /** What the library shows while it has no datasets to list. */
 export type DatasetsViewState =
@@ -268,12 +268,9 @@ export function DatasetsView({
 
       {datasets.length > 0 && compact ? (
         <div className="flex items-center gap-2">
-          <input
-            type="text"
-            inputMode="search"
-            autoComplete="off"
-            spellCheck={false}
-            dir="auto"
+          <SearchInput
+            size="sm"
+            onClear={() => setSearch("")}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             onKeyDown={(e) => {
@@ -281,7 +278,7 @@ export function DatasetsView({
             }}
             placeholder={msg("datasets.search.placeholder")}
             aria-label={msg("datasets.search.placeholder")}
-            className={cn(PANE_INPUT_CLASS, "flex-1")}
+            className="flex-1"
           />
           <ImportFromMenu
             variant="ghost"

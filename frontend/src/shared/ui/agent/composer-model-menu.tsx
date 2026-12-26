@@ -19,7 +19,6 @@ import {
   Coins,
   Gift,
   Key,
-  MagnifyingGlass,
   Plus,
   SealCheck,
   SignIn,
@@ -59,6 +58,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
+import { SearchInput } from "@/shared/ui/search-input";
 
 interface ComposerModelMenuProps {
   /** LiteLLM id of the chosen model; ``null`` runs the catalog's default. */
@@ -556,56 +556,40 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
         }
       }}
     >
-      <div className="shrink-0 bg-card p-2">
-        <div className="flex items-center gap-2 rounded-lg border border-border/60 bg-accent/40 ps-2.5 pe-1 transition-colors duration-150 focus-within:border-primary/60 focus-within:bg-accent/60 motion-reduce:transition-none">
-          <MagnifyingGlass aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-          <input
-            ref={searchRef}
-            type="text"
-            value={search}
-            aria-label={msg("agent.model_menu.search")}
-            placeholder={msg("agent.model_menu.search_placeholder")}
-            autoComplete="off"
-            spellCheck={false}
-            dir="auto"
-            className="h-9 min-w-0 flex-1 bg-transparent text-sm text-foreground caret-primary outline-none placeholder:text-muted-foreground"
-            onChange={(e) => {
-              setSlide(null);
-              setSearch(e.target.value);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") return;
-              // Keep typing and caret movement out of Radix's menu typeahead.
-              e.stopPropagation();
-              if (e.nativeEvent.isComposing) return;
-              if (e.key === "Enter") {
-                e.preventDefault();
-                const first = visibleExtra ?? visibleModels[0];
-                if (first) choose(first.value);
-              }
-              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-                e.preventDefault();
-                const rows = listRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]');
-                const row = e.key === "ArrowDown" ? rows?.[0] : rows?.[rows.length - 1];
-                row?.focus();
-              }
-            }}
-          />
-          <TooltipButton tooltip={msg("agent.model_menu.clear_search")}>
-            <button
-              type="button"
-              aria-label={msg("agent.model_menu.clear_search")}
-              disabled={!search}
-              aria-hidden={!search}
-              tabIndex={search ? 0 : -1}
-              onClick={clearSearch}
-              onKeyDown={(e) => { if (e.key === "Tab") e.stopPropagation(); }}
-              className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-[opacity,background-color] duration-150 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-0 motion-reduce:transition-none"
-            >
-              <X aria-hidden className="size-3.5" />
-            </button>
-          </TooltipButton>
-        </div>
+      <div
+        className="shrink-0 bg-card p-2"
+        // Radix menus trap Tab; the search bar's buttons pass it on.
+        onKeyDown={(e) => { if (e.key === "Tab") e.stopPropagation(); }}
+      >
+        <SearchInput
+          onClear={clearSearch}
+          ref={searchRef}
+          type="text"
+          value={search}
+          aria-label={msg("agent.model_menu.search")}
+          placeholder={msg("agent.model_menu.search_placeholder")}
+          onChange={(e) => {
+            setSlide(null);
+            setSearch(e.target.value);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") return;
+            // Keep typing and caret movement out of Radix's menu typeahead.
+            e.stopPropagation();
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "Enter") {
+              e.preventDefault();
+              const first = visibleExtra ?? visibleModels[0];
+              if (first) choose(first.value);
+            }
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              const rows = listRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]');
+              const row = e.key === "ArrowDown" ? rows?.[0] : rows?.[rows.length - 1];
+              row?.focus();
+            }
+          }}
+        />
         {sectionKeys.length > 1 && !query && (
           // Radix menus trap Tab; the switch passes it on like the search field does.
           <div className="model-view-toggle mt-2" onKeyDown={(e) => { if (e.key === "Tab") e.stopPropagation(); }}>

@@ -10,6 +10,7 @@ import {
   MAX_PICKED_FOLDERS,
   openPickedFile,
   PICKED_FOLDERS_FILE,
+  pickSettingsPath,
   recordPickedFolder,
   rememberPickedFolder,
   resolvePickedFile,
@@ -350,5 +351,48 @@ describe("revealPickedFolder", () => {
       expect(await revealPickedFolder(state, folder, shell)).toBe(false);
     }
     expect(shown).toEqual([]);
+  });
+});
+
+describe("pickSettingsPath", () => {
+  let tmp: string;
+
+  beforeEach(() => {
+    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "skynet-paths-")));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const dialog = (canceled: boolean, ...filePaths: string[]) => vi.fn(async () => ({ canceled, filePaths }));
+
+  it("opens no dialog for a call that is not from the app page", async () => {
+    const show = dialog(false, tmp);
+    const iframe = { fromAppWindow: true, fromMainFrame: false, frameUrl: "http://localhost:3000/" };
+    expect(await pickSettingsPath(isAppPageSender(iframe, "http://localhost:3000"), "folder", show)).toBeNull();
+    expect(show).not.toHaveBeenCalled();
+  });
+
+  it("asks for a file or a folder, and keeps links as links", async () => {
+    const show = dialog(false, "/opt/homebrew/bin/claude");
+    expect(await pickSettingsPath(true, "file", show)).toBe("/opt/homebrew/bin/claude");
+    expect(show).toHaveBeenLastCalledWith({ properties: ["openFile", "showHiddenFiles", "noResolveAliases"] });
+    await pickSettingsPath(true, "folder", show);
+    expect(show).toHaveBeenLastCalledWith({ properties: ["openDirectory", "showHiddenFiles", "noResolveAliases"] });
+  });
+
+  it("returns null when the user cancels", async () => {
+    expect(await pickSettingsPath(true, "file", dialog(true))).toBeNull();
+  });
+
+  it("gives a chat no access to the picked folder", async () => {
+    const [stateDir, folder] = [path.join(tmp, "state"), path.join(tmp, "config")];
+    fs.mkdirSync(stateDir);
+    fs.mkdirSync(folder);
+    fs.writeFileSync(path.join(folder, "notes.txt"), "x");
+    expect(await pickSettingsPath(true, "folder", dialog(false, folder))).toBe(folder);
+    expect(fs.existsSync(path.join(stateDir, PICKED_FOLDERS_FILE))).toBe(false);
+    expect(resolvePickedFile(stateDir, folder, "notes.txt")).toBeNull();
   });
 });

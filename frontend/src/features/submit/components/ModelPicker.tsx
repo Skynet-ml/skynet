@@ -3,7 +3,7 @@
 import { MicroPill } from "@/shared/ui/model-chip";
 import * as React from "react";
 import { motion, useReducedMotion } from "motion/react";
-import { Check, CaretDown, Info, MagnifyingGlass, Warning } from "@/shared/ui/icons";
+import { Check, CaretDown, Info, Warning } from "@/shared/ui/icons";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 
 import { cn } from "@/shared/lib/utils";
@@ -32,6 +32,7 @@ import type {
   ModelCatalogResponse,
   ModelDataPolicy,
 } from "@/shared/types/api";
+import { SearchInput } from "@/shared/ui/search-input";
 
 /** A picker group: models paid with Skynet credits, or models the user's own keys serve. */
 export type ModelPickerGroup = "credits" | "byok";
@@ -431,14 +432,15 @@ export function ModelPicker({
           inputRef.current?.focus();
         }}
       >
-        <div className="flex shrink-0 items-center gap-2 border-b border-border/50 px-3 py-2">
-          <MagnifyingGlass className="size-4 shrink-0 text-muted-foreground" />
-          <input
+        <div className="shrink-0 border-b border-border/50 p-2">
+          <SearchInput
+            size="sm"
+            aria-label={msg("auto.features.submit.components.modelpicker.literal.4")}
+            onClear={() => setQuery("")}
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={msg("auto.features.submit.components.modelpicker.literal.4")}
-            className="min-h-[44px] flex-1 bg-transparent text-start text-base outline-none placeholder:text-start placeholder:text-muted-foreground/90 lg:min-h-0 lg:text-sm"
           />
         </div>
 

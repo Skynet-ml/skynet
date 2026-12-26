@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { OpenDialogOptions, OpenDialogReturnValue } from "electron";
 
 /**
  * True for a folder name the web app may create: one plain path segment.
@@ -101,6 +102,24 @@ export function rememberPickedFolder(
     log("Could not record the picked folder", error);
   }
   return folder;
+}
+
+/**
+ * Let the user pick the path of a settings field, and return it. Return null
+ * when the call is not from the app page or the user cancels. The path does
+ * not go on the picked-folder list, so a chat gets no access to it.
+ */
+export async function pickSettingsPath(
+  fromAppPage: boolean,
+  kind: unknown,
+  showOpenDialog: (options: OpenDialogOptions) => Promise<OpenDialogReturnValue>,
+): Promise<string | null> {
+  if (!fromAppPage) return null;
+  const result = await showOpenDialog({
+    // Links stay links: a CLI in /opt/homebrew/bin must not become the path of its current version.
+    properties: [kind === "file" ? "openFile" : "openDirectory", "showHiddenFiles", "noResolveAliases"],
+  });
+  return result.canceled ? null : (result.filePaths[0] ?? null);
 }
 
 // A plain click opens a file in its default app. Only these document types

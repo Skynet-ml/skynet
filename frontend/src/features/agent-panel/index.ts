@@ -4,7 +4,7 @@ export { AgentChatPage } from "./components/AgentChatPage";
 export { MinimizedPill } from "./components/MinimizedPill";
 export { SchedulesDialog } from "./components/SchedulesDialog";
 export { ToolCallRow } from "./components/ToolCallRow";
-export { Carousel, CarouselNav } from "./components/Carousel";
+export { Carousel, CarouselNav } from "@/shared/ui/carousel";
 export { GeneralistPanelProvider, useGeneralistPanelStateOptional } from "./hooks/use-panel-state";
 export {
   WizardStateProvider,

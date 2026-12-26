@@ -75,6 +75,7 @@ export function DatasetPickerDialog({
         <DialogTitleRow title={msg("submit.dataset.library_picker_title")} />
 
         <SearchInput
+          onClear={() => setSearch("")}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder={msg("submit.dataset.library_search")}
