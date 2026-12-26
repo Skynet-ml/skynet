@@ -290,6 +290,41 @@ def test_pi_starts_through_its_shim(windows: Path, monkeypatch: pytest.MonkeyPat
     assert pi._pi_command(str(_install(windows))) == [str(windows / "node.exe"), script]
 
 
+@pytest.mark.parametrize(
+    "simulated", [True, pytest.param(False, marks=[pytest.mark.windows, _real_windows])], ids=["simulated", "windows"]
+)
+async def test_pi_gets_paths_that_cmd_would_split(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, simulated: bool
+) -> None:
+    """A real start of a Pi session keeps ``&`` and ``%`` in its own folder, the session file and the chat's folder."""
+    folder = tmp_path / "R&D (a) %PATH% ^ שלום"
+    npm = folder / "npm"
+    npm.mkdir(parents=True)
+    if simulated:
+        monkeypatch.setattr(claude_code, "IS_WINDOWS", True)
+        monkeypatch.setattr(pi, "IS_WINDOWS", True)
+    # Python stands in for Node.
+    monkeypatch.setattr(pi, "_pi_node", lambda: None)
+    monkeypatch.setattr(claude_code, "_windows_program", lambda _name: sys.executable)
+    report = tmp_path / "report.json"
+    shim = _install(
+        npm,
+        script="import json, os, pathlib, sys\n"
+        "pathlib.Path(os.environ['REPORT']).write_text(json.dumps([sys.argv, os.getcwd()]))\n",
+    )
+    arguments = ["--session", str(folder / "a & b.jsonl"), "--extension", str(folder / "x&calc.ts")]
+    session = pi.PiChatSession(str(shim))
+    await session._start(arguments, folder, {**os.environ, "REPORT": str(report)})
+    try:
+        assert session._proc is not None
+        assert await asyncio.wait_for(session._proc.wait(), 60) == 0
+        argv, cwd = json.loads(report.read_text())
+        assert argv == [str(npm / "node_modules" / "fake" / "cli.js"), *arguments]
+        assert Path(cwd).name == folder.name
+    finally:
+        await session.close()
+
+
 def test_the_chrome_extension_is_found_in_the_windows_profile(
     windows: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
