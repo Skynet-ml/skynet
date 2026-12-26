@@ -5406,6 +5406,7 @@
   "sidebar.chats.deleted_count": "Chat eliminate: {count}",
   "sidebar.chats.delete_failed_count": "Chat non eliminate: {count}",
   "sidebar.chats.delete_failed": "Impossibile eliminare la chat. Riprova.",
+  "sidebar.chats.open_failed": "Impossibile aprire la chat. Riprova.",
   "artifacts.tab_menu.close": "Chiudi scheda",
   "artifacts.tab_menu.close_others": "Chiudi le altre schede",
   "artifacts.tab_menu.close_right": "Chiudi le schede successive",

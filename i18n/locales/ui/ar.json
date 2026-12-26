@@ -5406,6 +5406,7 @@
   "sidebar.chats.deleted_count": "المحادثات المحذوفة: {count}",
   "sidebar.chats.delete_failed_count": "المحادثات التي لم تُحذف: {count}",
   "sidebar.chats.delete_failed": "تعذّر حذف المحادثة. حاول مرة أخرى.",
+  "sidebar.chats.open_failed": "تعذّر فتح المحادثة. حاول مرة أخرى.",
   "artifacts.tab_menu.close": "إغلاق علامة التبويب",
   "artifacts.tab_menu.close_others": "إغلاق علامات التبويب الأخرى",
   "artifacts.tab_menu.close_right": "إغلاق علامات التبويب التالية",

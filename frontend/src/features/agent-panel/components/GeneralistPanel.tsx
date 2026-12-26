@@ -898,9 +898,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       // in memory) re-attaches instantly — its stream was never interrupted.
       // Only session-less conversations need a server round-trip.
       if (!agent.activateConversation(id)) {
-        const { detail, missing } = await loadConversation(id);
+        const { detail, missing, dropped } = await loadConversation(id);
         if (!detail) {
           if (missing) toast.error(msg("agent.tool.chat_tab.error.chat_not_found"));
+          else if (!dropped) toast.error(msg("sidebar.chats.open_failed"));
           return;
         }
         agent.openConversation(id, hideKickoffs(detail.messages), { savedAt: detail.updatedAt });

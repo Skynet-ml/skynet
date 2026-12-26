@@ -5406,6 +5406,7 @@
   "sidebar.chats.deleted_count": "削除したチャット: {count}",
   "sidebar.chats.delete_failed_count": "削除できなかったチャット: {count}",
   "sidebar.chats.delete_failed": "チャットを削除できませんでした。もう一度お試しください。",
+  "sidebar.chats.open_failed": "チャットを開けませんでした。もう一度お試しください。",
   "artifacts.tab_menu.close": "タブを閉じる",
   "artifacts.tab_menu.close_others": "他のタブを閉じる",
   "artifacts.tab_menu.close_right": "右側のタブを閉じる",

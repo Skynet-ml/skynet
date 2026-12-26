@@ -8,6 +8,8 @@ interface SavedChat {
   detail: ConversationDetail | null;
   /** The server has no such chat. */
   missing: boolean;
+  /** The user went on to another chat, so this answer opens nothing and is no failure. */
+  dropped?: true;
 }
 
 interface ChatLoad {
@@ -16,7 +18,9 @@ interface ChatLoad {
   giveDraft: ((id: string) => void) | undefined;
 }
 
-const NO_ANSWER: SavedChat = { detail: null, missing: false };
+const NO_ANSWER: SavedChat = { detail: null, missing: false, dropped: true };
+// Send stays off while a chat loads, so a load that never answers must end.
+const LOAD_LIMIT_MS = 30_000;
 
 /** The first of two answers that has a chat, or `own` when neither has one. */
 function firstWithChat(own: Promise<SavedChat>, earlier: Promise<SavedChat>): Promise<SavedChat> {
@@ -31,12 +35,12 @@ function firstWithChat(own: Promise<SavedChat>, earlier: Promise<SavedChat>): Pr
  *
  * Args:
  *   inSetup: The setup's chat is on view, so no other chat may take its place.
- *   read: Loads one saved chat from the server.
+ *   read: Loads one saved chat from the server; an aborted load reads as no chat.
  *   drafts: The composer's drafts; what the user types during a load goes to the chat that opens.
  */
 export function useLoadingChat(
   inSetup: boolean,
-  read: (id: string) => Promise<SavedChat>,
+  read: (id: string, signal?: AbortSignal) => Promise<SavedChat>,
   drafts: React.RefObject<Pick<ComposerDrafts, "catchDraft"> | null>,
 ) {
   const [loadingChat, setLoadingChat] = React.useState<string | null>(null);
@@ -65,7 +69,7 @@ export function useLoadingChat(
       // A second pick of the chat that loads keeps what the user typed since the first one,
       // and the first request that has the chat opens it.
       const first = current.current?.id === id ? current.current : null;
-      const own = read(id);
+      const own = read(id, AbortSignal.timeout(LOAD_LIMIT_MS));
       const answer = first ? firstWithChat(own, first.answer) : own;
       const load = { id, answer, giveDraft: first ? first.giveDraft : drafts.current?.catchDraft() };
       show(load);

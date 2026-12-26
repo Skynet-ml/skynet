@@ -40,7 +40,11 @@ async function mount() {
   const log = { opened: [] as string[], active: [] as string[], given: [] as string[], toasts: [] as string[] };
   const live = new Set<string>();
   const answers: ((answer: Answer) => void)[] = [];
-  const read = () => new Promise<Answer>((resolve) => answers.push(resolve));
+  const signals: (AbortSignal | undefined)[] = [];
+  const read = (_id: string, signal?: AbortSignal) => {
+    signals.push(signal);
+    return new Promise<Answer>((resolve) => answers.push(resolve));
+  };
   let caught = 0;
   const drafts = {
     current: {
@@ -78,6 +82,7 @@ async function mount() {
   const answer = (n: number, value: Answer) => React.act(async () => answers[n - 1](value));
   return {
     log,
+    signals,
     live,
     seen,
     show,
@@ -120,6 +125,25 @@ test("a failed load ends the loading, opens nothing and takes no draft", async (
   await p.gone(2);
   assert.equal(p.seen.hook.loadingChat, null);
   assert.deepEqual([p.log.opened, p.log.active, p.log.given], [[], [], []]);
+  assert.deepEqual(p.log.toasts, ["sidebar.chats.open_failed", "agent.tool.chat_tab.error.chat_not_found"]);
+  await p.unmount();
+});
+
+test("a load that the user left does not say that it failed", async () => {
+  const p = await mount();
+  await p.pick("a");
+  await p.pick("b");
+  await p.fail(1);
+  await p.ok(2);
+  assert.deepEqual([p.log.opened, p.log.toasts], [["b answer 2"], []]);
+  await p.unmount();
+});
+
+test("only a picked chat has a time limit, so Send never waits for an answer that does not come", async () => {
+  const p = await mount();
+  await p.pick("a");
+  await React.act(async () => void p.seen.hook.loadConversation("setup"));
+  assert.deepEqual(p.signals.map((signal) => signal instanceof AbortSignal), [true, false]);
   await p.unmount();
 });
 

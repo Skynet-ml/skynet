@@ -5359,6 +5359,7 @@
   "sidebar.chats.deleted_count": "שיחות שנמחקו: {count}",
   "sidebar.chats.delete_failed_count": "שיחות שלא נמחקו: {count}",
   "sidebar.chats.delete_failed": "לא הצלחנו למחוק את השיחה. נסו שוב.",
+  "sidebar.chats.open_failed": "לא הצלחנו לפתוח את השיחה. נסו שוב.",
   "artifacts.tab_menu.close": "סגירת הכרטיסייה",
   "artifacts.tab_menu.close_others": "סגירת הכרטיסיות האחרות",
   "artifacts.tab_menu.close_right": "סגירת הכרטיסיות שאחרי זו",

@@ -4436,6 +4436,7 @@ export type MessageKey =
   | "sidebar.chats.new_session"
   | "sidebar.chats.no_match"
   | "sidebar.chats.no_unreads"
+  | "sidebar.chats.open_failed"
   | "sidebar.chats.open_in_finder"
   | "sidebar.chats.open_in_github"
   | "sidebar.chats.open_in_gitlab"

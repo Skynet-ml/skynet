@@ -5406,6 +5406,7 @@
   "sidebar.chats.deleted_count": "Видалено чатів: {count}",
   "sidebar.chats.delete_failed_count": "Не видалено чатів: {count}",
   "sidebar.chats.delete_failed": "Не вдалося видалити чат. Спробуйте ще раз.",
+  "sidebar.chats.open_failed": "Не вдалося відкрити чат. Спробуйте ще раз.",
   "artifacts.tab_menu.close": "Закрити вкладку",
   "artifacts.tab_menu.close_others": "Закрити інші вкладки",
   "artifacts.tab_menu.close_right": "Закрити вкладки праворуч",

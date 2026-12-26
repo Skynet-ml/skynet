@@ -5406,6 +5406,7 @@
   "sidebar.chats.deleted_count": "Chats eliminados: {count}",
   "sidebar.chats.delete_failed_count": "Chats no eliminados: {count}",
   "sidebar.chats.delete_failed": "No se pudo eliminar el chat. Inténtalo de nuevo.",
+  "sidebar.chats.open_failed": "No se pudo abrir el chat. Inténtalo de nuevo.",
   "artifacts.tab_menu.close": "Cerrar pestaña",
   "artifacts.tab_menu.close_others": "Cerrar las demás pestañas",
   "artifacts.tab_menu.close_right": "Cerrar las pestañas siguientes",
