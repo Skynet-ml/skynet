@@ -48,6 +48,30 @@ describe("onboarding locale keys", () => {
   });
 });
 
+describe("system name in the setup text", () => {
+  const renderer = path.join(__dirname, "..", "src", "renderer");
+  const source = fs.readFileSync(path.join(renderer, "onboarding.ts"), "utf8");
+  const body = /\nfunction systemWords\([\s\S]*?\n}\n/.exec(source)?.[0] ?? "";
+  const systemWords = new Function(`${transformSync(body, { loader: "ts" }).code}; return systemWords;`)() as (platform: string) => Record<string, string>;
+  const text = (key: keyof typeof en, platform: string) => en[key].replace(/\{(\w+)\}/g, (_, name: string) => systemWords(platform)[name]);
+
+  it("names the Mac on macOS", () => {
+    expect(text("welcome.for_system", "MacIntel")).toBe("for Mac");
+    expect(text("checking.title", "MacIntel")).toBe("Checking this Mac");
+    expect(text("offline.body", "MacIntel")).toMatch(/^This Mac cannot reach skynetml\.com\./);
+  });
+
+  it("names Windows and the PC on Windows", () => {
+    expect(text("welcome.for_system", "Win32")).toBe("for Windows");
+    expect(text("checking.title", "Win32")).toBe("Checking this PC");
+    expect(text("offline.body", "Win32")).toMatch(/^This PC cannot reach skynetml\.com\./);
+  });
+
+  it("has no fixed system name in the page", () => {
+    expect(fs.readFileSync(path.join(renderer, "index.html"), "utf8")).not.toMatch(/for Mac/);
+  });
+});
+
 // The renderer touches the DOM when it loads, so the test takes the pure
 // trigger functions out of its source and runs them alone.
 describe("setup to welcome transition trigger", () => {

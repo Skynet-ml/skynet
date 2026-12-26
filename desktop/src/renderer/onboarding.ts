@@ -51,9 +51,16 @@ declare global {
 // app. The web app inside the window still follows the user's language.
 const PRIVACY_URL = "https://skynetml.com/privacy";
 
+/** The words for the computer that runs the app. Chromium reports "Win32" on every Windows, also on Arm. */
+function systemWords(platform: string): Record<string, string> {
+  return platform === "Win32" ? { system: "Windows", computer: "PC" } : { system: "Mac", computer: "Mac" };
+}
+
+const SYSTEM_WORDS = systemWords(navigator.platform);
+
 function t(key: string, vars: Record<string, string> = {}): string {
   const text = en[key as keyof typeof en] ?? key;
-  return text.replace(/\{(\w+)\}/g, (_, name: string) => vars[name] ?? "");
+  return text.replace(/\{(\w+)\}/g, (_, name: string) => vars[name] ?? SYSTEM_WORDS[name] ?? "");
 }
 
 const seconds = (n: string) => t("timeline.seconds", { n });
@@ -878,6 +885,7 @@ new ResizeObserver(() => {
 }).observe(setup);
 
 mountWordmark(document.getElementById("welcome-wordmark") as HTMLElement);
+(document.getElementById("welcome-title") as HTMLElement).setAttribute("aria-label", `Skynet ${t("welcome.for_system")}`);
 mountWordmarkPhrase(document.getElementById("signin-wordmark") as HTMLElement, "SIGN IN TO SKYNET");
 document.getElementById("welcome-start")?.addEventListener("click", () => {
   welcomeDone = true;
