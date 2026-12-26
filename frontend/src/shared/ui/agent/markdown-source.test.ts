@@ -153,6 +153,36 @@ test("parseFilePath reads paths with a slash and an extension", () => {
   assert.equal(parseFilePath("npm run build"), null);
 });
 
+test("parseFilePath reads a Windows drive path", () => {
+  for (const [text, path, line] of [
+    [String.raw`C:\Users\me\app\main.py:12`, String.raw`C:\Users\me\app\main.py`, 12],
+    ["C:/Users/me/app/main.py", "C:/Users/me/app/main.py", null],
+    [String.raw`c:\a.py:3:7`, String.raw`c:\a.py`, 3],
+    [String.raw`C:\\Users\\me\\a.py:4-9`, String.raw`C:\\Users\\me\\a.py`, 4],
+    [String.raw`C:\My Files\my app\main.py:3`, String.raw`C:\My Files\my app\main.py`, 3],
+    [String.raw`C:\Users\דנה\תיקייה\קובץ שלי.md:2`, String.raw`C:\Users\דנה\תיקייה\קובץ שלי.md`, 2],
+  ] as const)
+    assert.deepEqual(parseFilePath(text), { path, line }, text);
+});
+
+test("parseFilePath reads no other text with a colon as a drive path", () => {
+  for (const text of [
+    "C:main.py",
+    "a:b.ts",
+    "x://host/a.ts",
+    "ab:/x/a.ts",
+    "file:///C:/Users/me/a.ts",
+    "javascript:/a.ts",
+    "data:/a.ts",
+    "C:/",
+    String.raw`C:\Users\me`,
+    String.raw`C:\src\*.ts`,
+    String.raw`C:\Python\python.exe main.py`,
+    String.raw`C:\bin\tool C:\app\main.py`,
+  ])
+    assert.equal(parseFilePath(text), null, text);
+});
+
 test("repairStreamingMarkdown looks only at prose after the last code fence", () => {
   const text = "```\na\n\nb *c\n```\nend *x";
   assert.equal(repairStreamingMarkdown(text), "```\na\n\nb *c\n```\nend *x*");

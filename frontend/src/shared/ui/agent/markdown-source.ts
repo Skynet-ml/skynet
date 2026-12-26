@@ -446,9 +446,14 @@ export function isHexColor(text: string): boolean {
 const FILE_PATH =
   /^((?:~?\/)?(?:[\w@~+%.()[\]-]+\/)+[\w@~+%.()[\]-]*\.\w[\w.-]*)(?::(\d+)(?:-\d+|:\d+)?)?$/;
 
+// The same for a Windows drive path, whose names can hold spaces and any letter. `x://` is a web address,
+// and a name after a program and a space is a command.
+const DRIVE_FILE_PATH =
+  /^(?!.*\.(?:exe|cmd|bat|ps1)\s)([a-z]:(?:\\+|\/(?!\/))(?:[^\\/:*?"<>|\n]+[\\/]+)*[^\\/:*?"<>|\n]*\.\w[\w.-]*)(?::(\d+)(?:-\d+|:\d+)?)?$/i;
+
 /** Read inline code as a file path with an optional line, or null when it is not one. */
 export function parseFilePath(text: string): { path: string; line: number | null } | null {
-  const m = FILE_PATH.exec(text);
+  const m = FILE_PATH.exec(text) ?? DRIVE_FILE_PATH.exec(text);
   if (!m?.[1]) return null;
   return { path: m[1], line: m[2] ? Number(m[2]) : null };
 }
