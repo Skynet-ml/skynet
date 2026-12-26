@@ -286,7 +286,7 @@
   "submit.v2.repo.issue.secret_hosts": "Schreiben Sie jeden erlaubten Host als api.example.com oder *.example.com, mit bis zu 20 pro Secret.",
   "submit.v2.repo.issue.secret_duplicate": "Geben Sie jedem Secret einen eigenen Namen.",
   "submit.v2.run_on.blocked.staged_data": "Dieser {term.dataset} ist nur auf diesem Computer gespeichert. Füge die Fälle im Setup hinzu oder führe auf diesem Computer aus.",
-  "submit.v2.run_on.blocked.unlinked": "Dieser Computer ist nicht mehr bei einem Web-Konto angemeldet. Melde dich erneut an oder wähle „Dieser Computer“.",
+  "submit.v2.run_on.blocked.unlinked": "Dieser Computer ist nicht mehr bei einem Web-Konto angemeldet. Melde dich erneut an oder wähle „Lokal“.",
   "submit.v2.run_on.blocked.catalog_loading": "Web-Engines werden geladen…",
   "submit.v2.run_on.blocked.catalog_failed": "Die Web-Engines wurden nicht geladen.",
   "submit.v2.run_on.retry": "Erneut versuchen",

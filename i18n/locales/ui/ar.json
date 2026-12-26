@@ -286,7 +286,7 @@
   "submit.v2.repo.issue.secret_hosts": "اكتب كل خادم مسموح به بصيغة api.example.com أو ‎*.example.com، بحد أقصى 20 لكل سر.",
   "submit.v2.repo.issue.secret_duplicate": "امنح كل سر اسمًا مختلفًا.",
   "submit.v2.run_on.blocked.staged_data": "{term.dataset} هذه محفوظة على هذا الكمبيوتر فقط. أضف الحالات في الإعداد، أو شغّل على هذا الكمبيوتر.",
-  "submit.v2.run_on.blocked.unlinked": "لم يعد هذا الكمبيوتر مسجَّل الدخول إلى حساب على الويب. سجّل الدخول مرة أخرى، أو اختر هذا الكمبيوتر.",
+  "submit.v2.run_on.blocked.unlinked": "لم يعد هذا الكمبيوتر مسجَّل الدخول إلى حساب على الويب. سجّل الدخول مرة أخرى، أو اختر «محلي».",
   "submit.v2.run_on.blocked.catalog_loading": "جارٍ تحميل محركات الويب…",
   "submit.v2.run_on.blocked.catalog_failed": "لم يتم تحميل محركات الويب.",
   "submit.v2.run_on.retry": "حاول مرة أخرى",

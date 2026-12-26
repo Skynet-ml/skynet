@@ -286,7 +286,7 @@
   "submit.v2.repo.issue.secret_hosts": "هر میزبان مجاز را به شکل api.example.com یا ‎*.example.com بنویسید، حداکثر ۲۰ مورد برای هر راز.",
   "submit.v2.repo.issue.secret_duplicate": "به هر راز نام متفاوتی بدهید.",
   "submit.v2.run_on.blocked.staged_data": "این {term.dataset} فقط روی همین رایانه ذخیره شده است. موردها را در تنظیمات اضافه کنید، یا روی همین رایانه اجرا کنید.",
-  "submit.v2.run_on.blocked.unlinked": "این رایانه دیگر به حساب وب وارد نشده است. دوباره وارد شوید، یا همین رایانه را انتخاب کنید.",
+  "submit.v2.run_on.blocked.unlinked": "این رایانه دیگر به حساب وب وارد نشده است. دوباره وارد شوید، یا «محلی» را انتخاب کنید.",
   "submit.v2.run_on.blocked.catalog_loading": "در حال بارگذاری موتورهای وب…",
   "submit.v2.run_on.blocked.catalog_failed": "موتورهای وب بارگذاری نشدند.",
   "submit.v2.run_on.retry": "تلاش دوباره",

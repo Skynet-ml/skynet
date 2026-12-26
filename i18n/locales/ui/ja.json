@@ -286,7 +286,7 @@
   "submit.v2.repo.issue.secret_hosts": "許可するホストは api.example.com または *.example.com の形で、各シークレットにつき最大 20 件まで書いてください。",
   "submit.v2.repo.issue.secret_duplicate": "各シークレットに別の名前を付けてください。",
   "submit.v2.run_on.blocked.staged_data": "この{term.dataset}はこのコンピューターにのみ保存されています。セットアップでケースを追加するか、このコンピューターで実行してください。",
-  "submit.v2.run_on.blocked.unlinked": "このコンピューターはもうウェブアカウントにサインインしていません。もう一度サインインするか、「このコンピューター」を選んでください。",
+  "submit.v2.run_on.blocked.unlinked": "このコンピューターはもうウェブアカウントにサインインしていません。もう一度サインインするか、「ローカル」を選んでください。",
   "submit.v2.run_on.blocked.catalog_loading": "ウェブのエンジンを読み込み中…",
   "submit.v2.run_on.blocked.catalog_failed": "ウェブのエンジンを読み込めませんでした。",
   "submit.v2.run_on.retry": "再試行",

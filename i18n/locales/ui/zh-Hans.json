@@ -286,7 +286,7 @@
   "submit.v2.repo.issue.secret_hosts": "请将每个允许的主机写成 api.example.com 或 *.example.com，每个密钥最多 20 个。",
   "submit.v2.repo.issue.secret_duplicate": "请为每个密钥使用不同的名称。",
   "submit.v2.run_on.blocked.staged_data": "此{term.dataset}只保存在这台电脑上。请在设置中添加案例，或在这台电脑上运行。",
-  "submit.v2.run_on.blocked.unlinked": "这台电脑已不再登录网页账户。请重新登录，或选择“这台电脑”。",
+  "submit.v2.run_on.blocked.unlinked": "这台电脑已不再登录网页账户。请重新登录，或选择“本地”。",
   "submit.v2.run_on.blocked.catalog_loading": "正在加载网页引擎…",
   "submit.v2.run_on.blocked.catalog_failed": "网页引擎未能加载。",
   "submit.v2.run_on.retry": "重试",

@@ -286,7 +286,7 @@
   "submit.v2.repo.issue.secret_hosts": "Вкажіть кожен дозволений хост як api.example.com або *.example.com, не більше 20 для кожного секрету.",
   "submit.v2.repo.issue.secret_duplicate": "Дайте кожному секрету окрему назву.",
   "submit.v2.run_on.blocked.staged_data": "Цей {term.dataset} зберігається лише на цьому комп’ютері. Додайте приклади в налаштуванні або запустіть на цьому комп’ютері.",
-  "submit.v2.run_on.blocked.unlinked": "На цьому комп’ютері більше не виконано вхід у вебобліковий запис. Увійдіть знову або виберіть «Цей комп’ютер».",
+  "submit.v2.run_on.blocked.unlinked": "На цьому комп’ютері більше не виконано вхід у вебобліковий запис. Увійдіть знову або виберіть «Локально».",
   "submit.v2.run_on.blocked.catalog_loading": "Завантаження вебрушіїв…",
   "submit.v2.run_on.blocked.catalog_failed": "Вебрушії не завантажилися.",
   "submit.v2.run_on.retry": "Спробувати ще раз",
