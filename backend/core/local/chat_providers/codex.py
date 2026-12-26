@@ -47,6 +47,7 @@ from core.local.chat_providers.base import (
     CommandsListed,
     ContextCompacted,
     ContextCompacting,
+    ContextItem,
     FileChange,
     GoalUpdated,
     InputOption,
@@ -74,6 +75,7 @@ from core.local.chat_providers.base import (
     UserInputRequested,
     unsent_text,
 )
+from core.local.chat_providers.context_split import Counter, Parts, count_parts, estimated_split, shown_path
 from core.local.chat_providers.elicitation import CANCEL, elicitation_input
 from core.local.cli_accounts import AccountError, listing_env
 from core.local.cli_commands import (
@@ -102,6 +104,8 @@ _END_OUTPUT_CHARS = 2_000
 _REPORT_CHARS = 40_000
 # One line can hold a whole base64 image, and a longer line would end the turn.
 _STDOUT_LIMIT = 64 * 1024 * 1024
+# Codex cuts a project's instruction files at this total size (its ``project_doc_max_bytes`` default).
+_PROJECT_DOC_BYTES = 32 * 1024
 _STDERR_TAIL = 4000
 # T3's CODEX_T3_MCP_TOOL_TIMEOUT_SEC.
 _MCP_TOOL_TIMEOUT_SECONDS = 65 * 60
@@ -292,6 +296,30 @@ def thread_config(config: SessionConfig) -> dict[str, Any]:
             "bearer_token_env_var": TOKEN_ENV,
             "tool_timeout_sec": _MCP_TOOL_TIMEOUT_SECONDS,
         },
+    }
+
+
+def instruction_parts(sources: Sequence[str], codex_home: Path, cwd: Path, count: Counter) -> Parts:
+    """Count the instruction files that Codex loaded.
+
+    Args:
+        sources: The file paths that Codex reports.
+        codex_home: Codex's own folder. Its instruction file has no size limit.
+        cwd: The chat's folder.
+        count: The token counter.
+
+    Returns:
+        The memory files, or nothing when Codex may have cut the project's files.
+    """
+    texts = {path: Path(path).read_bytes() for path in sources}
+    home = codex_home.resolve()
+    project = sum(len(text) for path, text in texts.items() if Path(path).resolve().parent != home)
+    if project > _PROJECT_DOC_BYTES:
+        return {}
+    return {
+        "memory_files": [
+            ContextItem(shown_path(path, cwd), count([text.decode("utf-8", "replace")])) for path, text in texts.items()
+        ]
     }
 
 
@@ -1089,6 +1117,10 @@ class CodexChatSession:
         self._allowed: set[str] = set()
         self._mode = ChatMode.SUPERVISED
         self._thread_id: str | None = None
+        # The instruction files that Codex says it loaded, and their counted tokens once a usage needs them.
+        self._instructions: list[str] = []
+        self._codex_home = Path()
+        self._parts: Parts | None = None
         self._turn_id: str | None = None
         self._interrupting = False
         self._compacting = False
@@ -1931,6 +1963,7 @@ class CodexChatSession:
             ephemeral = {"ephemeral": True} if config.launcher else {}
             result = await self._request("thread/start", {**params, **load, "threadSource": "user", **ephemeral})
             self._thread_id = str(result["thread"]["id"])
+            self._note_instructions(result, env)
             return
         try:
             if config.fork:
@@ -1941,10 +1974,41 @@ class CodexChatSession:
                     "thread/resume", {"threadId": config.resume_id, **params, **load_permissions(config.mode)}
                 )
             self._thread_id = str(result["thread"]["id"])
+            self._note_instructions(result, env)
             if config.rollback_turns > 0:
                 await self._revert(config.rollback_turns)
         except CodexRpcError as exc:
             raise CodexResumeError(str(exc)) from exc
+
+    def _note_instructions(self, result: dict[str, Any], env: Mapping[str, str]) -> None:
+        """Keep the instruction files that Codex loaded for the thread.
+
+        Args:
+            result: The answer to ``thread/start``, ``thread/resume`` or ``thread/fork``.
+            env: The process's environment.
+        """
+        sources = result.get("instructionSources")
+        self._instructions = [path for path in sources if isinstance(path, str)] if isinstance(sources, list) else []
+        self._codex_home = Path(env.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+        self._parts = None
+
+    async def _split(self, usage: UsageUpdated, config: SessionConfig) -> UsageUpdated:
+        """Show the loaded instruction files next to the messages; Codex itself reports only totals.
+
+        Args:
+            usage: Codex's total.
+            config: The session config.
+
+        Returns:
+            The usage, with rows when Codex named its instruction files.
+        """
+        if not self._instructions:
+            return usage
+        if self._parts is None:
+            self._parts = await count_parts(
+                lambda count: instruction_parts(self._instructions, self._codex_home, config.cwd, count), config.model
+            )
+        return estimated_split(usage, self._parts)
 
     async def _revert(self, turns: int) -> None:
         """Drop the thread's last turns (T3 ``revertCodexThread``).
@@ -2195,6 +2259,8 @@ class CodexChatSession:
                     yield late
                 yield event
                 return
+            if isinstance(event, UsageUpdated):
+                event = await self._split(event, config)
             yield event
 
     def _hand_over(self, config: SessionConfig, end: TurnCompleted) -> list[ProviderEvent]:
