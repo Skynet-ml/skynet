@@ -101,6 +101,8 @@ const savedKey = (over: Partial<SavedKey>): SavedKey => ({
 let stored: SavedKey[] = [];
 /** The error code that the server answers for a label; other keys are saved. */
 let refusals: Record<string, string> = {};
+/** The server answers a new key only after this settles. */
+let gate: Promise<void> = Promise.resolve();
 const added: Array<Record<string, unknown>> = [];
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -114,6 +116,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if ((init?.method ?? "GET") === "GET") return json({ keys: stored });
   const body = JSON.parse(String(init!.body)) as Record<string, string | null>;
   added.push(body);
+  await gate;
   const code = refusals[body.label ?? ""];
   if (code) return json({ code, detail: "refused" }, 400);
   const key = savedKey({
@@ -283,6 +286,135 @@ void test("the import needs a key in the hosted app, and only custom may omit it
       assert.equal(view.container.textContent!.includes(missing), refused);
       assert.equal(button(view.container, importOne) === undefined, refused);
       if (refused) assert.ok(view.container.textContent!.includes("Mine"), "names the entry");
+    } finally {
+      await view.cleanup();
+    }
+  }
+});
+
+void test("the text and its tools are locked while an import runs", async () => {
+  const view = await renderKeys([]);
+  let open = () => {};
+  gate = new Promise((resolve) => (open = resolve));
+  try {
+    refusals = { Lab: "billing.byok_key_rejected" };
+    await enterJson(view.container, [
+      { provider: "openai", api_key: "test-first-0001", label: "First" },
+      { provider: "custom", api_key: "test-lab-0002", api_base: BASE, label: "Lab" },
+    ]);
+    const locked = () => [
+      importBox(view.container).readOnly,
+      ...(["json_use_example", "json_format", "json_validate"] as const).map(
+        (key) => button(view.container, msg(`settings.keys.${key}`))!.disabled,
+      ),
+    ];
+    assert.deepEqual(locked(), [false, false, false, false]);
+    await click(button(view.container, formatMsg("settings.keys.json_import_count", { count: 2 })));
+    await waitFor(() => added.length === 1, "the first request");
+    assert.deepEqual(locked(), [true, true, true, true]);
+    open();
+    await waitFor(() => !importBox(view.container).readOnly, "the end of the import");
+    assert.deepEqual(locked(), [false, false, false, false]);
+  } finally {
+    open();
+    gate = Promise.resolve();
+    await view.cleanup();
+  }
+});
+
+void test("a key that is not text and a misspelled field are errors in both apps", async () => {
+  const custom = { provider: "custom", api_base: "https://llm.example/v1", label: "Mine" };
+  const wrongType = formatMsg("settings.keys.json_err_type", { field: "api_key" });
+  const missing = formatMsg("settings.keys.json_err_missing", { field: "api_key" });
+  const importOne = formatMsg("settings.keys.json_import_count", { count: 1 });
+  for (const localMode of [true, false]) {
+    for (const [extra, reason] of [
+      [{ api_key: 12345 }, wrongType],
+      [{ api_key: null }, wrongType],
+      [{ apikey: "test-lab-0002" }, formatMsg("settings.keys.json_err_unknown", { field: "apikey" })],
+    ] as const) {
+      const view = await renderKeys([], localMode);
+      try {
+        await enterJson(view.container, [{ ...custom, ...extra }]);
+        const shown = view.container.textContent!;
+        assert.ok(shown.includes(reason), reason);
+        if (reason === wrongType) assert.equal(shown.includes(missing), false, "one reason only");
+        assert.equal(button(view.container, importOne), undefined);
+      } finally {
+        await view.cleanup();
+      }
+    }
+  }
+});
+
+void test("each optional field of the wrong type is an error in both apps", async () => {
+  const good = { provider: "openai", api_key: "test-first-0001" };
+  const text = (field: string) => formatMsg("settings.keys.json_err_type", { field });
+  const object = formatMsg("settings.keys.json_err_object", { field: "params" });
+  const importOne = formatMsg("settings.keys.json_import_count", { count: 1 });
+  for (const localMode of [true, false]) {
+    for (const [extra, reason] of [
+      [{ api_base: ["https://proxy.example/v1"] }, text("api_base")],
+      [{ provider: "custom", api_base: 5 }, text("api_base")],
+      [{ label: 5 }, text("label")],
+      [{ params: "temperature=1" }, object],
+      [{ params: [1] }, object],
+    ] as const) {
+      const view = await renderKeys([], localMode);
+      try {
+        await enterJson(view.container, [{ ...good, ...extra }]);
+        const shown = view.container.textContent!;
+        assert.ok(shown.includes(reason), reason);
+        assert.equal(
+          shown.includes(msg("settings.keys.json_err_custom_base")),
+          false,
+          "one reason only",
+        );
+        assert.equal(button(view.container, importOne), undefined);
+      } finally {
+        await view.cleanup();
+      }
+    }
+  }
+});
+
+void test("an entry without a provider and a label is named by its number", async () => {
+  const good = { provider: "openai", api_key: "test-first-0001", label: "First" };
+  for (const bad of [{}, 5, []]) {
+    const view = await renderKeys([]);
+    try {
+      await enterJson(view.container, [good, bad]);
+      assert.ok(
+        view.container.textContent!.includes(formatMsg("settings.keys.json_entry", { n: 2 })),
+        JSON.stringify(bad),
+      );
+      assert.equal(
+        view.container.textContent!.includes(msg("settings.keys.json_err_not_object")),
+        bad === 5 || Array.isArray(bad),
+        JSON.stringify(bad),
+      );
+    } finally {
+      await view.cleanup();
+    }
+  }
+});
+
+void test("the older import forms still work", async () => {
+  const importOne = formatMsg("settings.keys.json_import_count", { count: 1 });
+  const all =
+    '{"provider": "custom", "api_key": "test-lab-0002", "api_base": "https://llm.example/v1", "label": "Mine", "params": {"a": 1}}';
+  for (const text of [
+    all,
+    `[${all}]`,
+    '[{"provider": "openai", // required\n "api_key": "test-first-0001"}]',
+    '{"provider": "openai", "api_key": "test-first-0001", "api_base": null, "label": null, "params": null}',
+  ]) {
+    const view = await renderKeys([], false);
+    try {
+      await click(button(view.container, msg("settings.keys.json_advanced")));
+      await type(importBox(view.container), text);
+      await click(button(view.container, msg("settings.keys.json_validate")));
+      assert.ok(button(view.container, importOne), text);
     } finally {
       await view.cleanup();
     }

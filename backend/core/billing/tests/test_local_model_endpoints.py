@@ -9,6 +9,7 @@ server stands in for the model server, so no call leaves the machine.
 
 from __future__ import annotations
 
+import asyncio
 import http.server
 import json
 import logging
@@ -41,6 +42,7 @@ from core.api.routers.models import _open_pinned, _validate_discover_url, discov
 from core.billing.budgets import BudgetService
 from core.billing.byok_bridge import inject_byok_connections
 from core.billing.byok_upstreams import (
+    NO_KEY,
     UPSTREAMS,
     is_hosted_provider_base,
     resolve_upstream,
@@ -48,7 +50,6 @@ from core.billing.byok_upstreams import (
 )
 from core.billing.byok_vault import (
     KEY_SHOWN_MAX,
-    NO_KEY,
     STATUS_INVALID,
     STATUS_VERIFIED,
     ProviderKeyVault,
@@ -60,6 +61,8 @@ from core.billing.model_gateway import ModelGateway
 from core.billing.operation_pricing import ChargePolicy, UnpricedOperationError
 from core.billing.runtime import BudgetRuntime
 from core.config import settings
+from core.models import ModelConfig
+from core.service_gateway.language_models import build_language_model
 from core.storage.models import Base, BillingCustomerModel
 from core.worker.loop_host import LeaseModelClient
 
@@ -67,8 +70,23 @@ USER = "alice"
 HOST = "models.home.test"
 SECRET = "test-key-do-not-show-4242"
 MESSAGES = [{"role": "user", "content": "hello"}]
-METADATA_ADDRESSES = ["169.254.169.254", "fd00:ec2::254", "::ffff:169.254.169.254"]
-PRIVATE_ADDRESSES = ["127.0.0.1", "192.168.1.20", "10.0.0.5", "::1"]
+METADATA_ADDRESSES = [
+    "169.254.169.254",
+    "169.254.170.2",
+    "100.100.100.200",
+    "fd00:ec2::254",
+    "fd20:ce::254",
+    "::ffff:169.254.169.254",
+    "::169.254.169.254",
+    "2002:a9fe:a9fe::1",
+    "64:ff9b::a9fe:a9fe",
+    "64:ff9b:1::a9fe:a9fe",
+]
+PRIVATE_ADDRESSES = ["127.0.0.1", "192.168.1.20", "10.0.0.5", "::1", "::10.0.0.5"]
+# Private IPv4 addresses inside IPv6 that Python calls public.
+PRIVATE_ADDRESSES += ["2002:a00:5::1", "2002:7f00:1::1", "64:ff9b::a00:5", "64:ff9b:1::a00:5"]
+# Shared addresses, which Python calls neither private nor public, and multicast ones.
+PRIVATE_ADDRESSES += ["100.64.0.1", "64:ff9b::6440:1", "224.0.0.251", "ff0e::1"]
 
 
 @dataclass
@@ -201,35 +219,37 @@ def _resolve(monkeypatch: pytest.MonkeyPatch, *addresses: str, host: str = HOST)
     return lookups
 
 
-def _loop_client(base: str) -> LeaseModelClient:
+def _loop_client(base: str, secret: str = SECRET) -> LeaseModelClient:
     """Return the loop host's client for a custom endpoint.
 
     Args:
         base: The endpoint.
+        secret: The saved key.
 
     Returns:
         The client.
     """
     return LeaseModelClient(
-        {"name": "openai/my-model", "token_source": "byok", "extra": {"api_key": SECRET, "api_base": base}},
+        {"name": "openai/my-model", "token_source": "byok", "extra": {"api_key": secret, "api_base": base}},
         payload_token_source=None,
         managed_key="",
     )
 
 
-def _register(gateway: ModelGateway, base: str) -> dict[str, Any]:
+def _register(gateway: ModelGateway, base: str, secret: str = SECRET) -> dict[str, Any]:
     """Register a custom endpoint route at the gateway.
 
     Args:
         gateway: The gateway under test.
         base: The endpoint.
+        secret: The saved key.
 
     Returns:
         The guest route.
     """
     return gateway.register(
         model="openai/my-model",
-        api_key=SECRET,
+        api_key=secret,
         role="task",
         policy=ChargePolicy("byok_model"),
         upstream=resolve_upstream({"name": "openai/my-model", "base_url": base}),
@@ -311,18 +331,31 @@ def test_plain_http_works_only_in_the_desktop_app(
     assert not any(_refusals(vault, gateway, base).values())
 
 
+@pytest.mark.parametrize("host", ["api.openai.com", "API.OpenAI.com.", "api.together.xyz"])
+def test_plain_http_to_a_known_provider_is_refused_in_the_desktop_app(
+    vault: ProviderKeyVault, gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch, local: None, host: str
+) -> None:
+    """A wrong scheme must not send a real provider key in clear text."""
+    _resolve(monkeypatch, "8.8.8.8")
+    refused = _refusals(vault, gateway, f"http://{host}/v1")
+    assert all(refused[place] for place in ("save", "probe", "loop", "gateway"))
+    assert not any(_refusals(vault, gateway, f"https://{host}/v1").values())
+
+
 @pytest.mark.parametrize("local_mode", [False, True])
 @pytest.mark.parametrize("address", METADATA_ADDRESSES)
 def test_metadata_addresses_are_refused_in_both_modes(
     vault: ProviderKeyVault, gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch, address: str, local_mode: bool
 ) -> None:
-    """No mode opens a cloud metadata address, also not in its IPv4-mapped IPv6 form."""
+    """No mode opens a cloud metadata address, also not as an IPv4 address inside IPv6."""
     monkeypatch.setattr(settings, "local_mode", local_mode)
     _resolve(monkeypatch, address)
     assert all(_refusals(vault, gateway, f"https://{HOST}/v1").values())
 
 
-@pytest.mark.parametrize("host", ["169.254.169.254", "[fd00:ec2::254]", "[::ffff:169.254.169.254]"])
+@pytest.mark.parametrize(
+    "host", ["169.254.169.254", "[fd00:ec2::254]", "[::ffff:169.254.169.254]", "[64:ff9b::169.254.169.254]"]
+)
 def test_metadata_address_literals_are_refused_in_the_desktop_app(
     vault: ProviderKeyVault, gateway: ModelGateway, local: None, host: str
 ) -> None:
@@ -424,7 +457,47 @@ def test_a_local_server_needs_no_key(
     view = vault.add_key(USER, "custom", "  ", api_base=f"http://localhost:{server.port}/v1")
     assert (view.last4, view.status, view.api_base) == ("", STATUS_VERIFIED, f"http://127.0.0.1:{server.port}/v1")
     assert view.shown_length == 0
-    assert server.requests[0][2] == f"Bearer {NO_KEY}"
+    assert server.requests[0][2] is None
+
+
+@pytest.mark.parametrize(("secret", "header"), [(SECRET, f"Bearer {SECRET}"), (NO_KEY, None)])
+def test_an_entry_without_a_key_sends_no_authorization_header(
+    vault: ProviderKeyVault,
+    gateway: ModelGateway,
+    local: None,
+    model_server: Callable[[], ModelServer],
+    monkeypatch: pytest.MonkeyPatch,
+    secret: str,
+    header: str | None,
+) -> None:
+    """Every path sends a saved key as before, and sends no header at all when there is none."""
+    # LiteLLM reads this key when it gets none.
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key-of-the-environment")
+    server = model_server()
+    base = f"http://127.0.0.1:{server.port}/v1"
+    lm = build_language_model(
+        ModelConfig(name="openai/my-model", base_url=base, extra={"api_key": secret, "extra_headers": {"X-Test": "1"}})
+    )
+    client = _loop_client(base, secret)
+    route = gateway._routes[_register(gateway, base, secret)["token"]]
+    body = {"model": "my-model", "messages": MESSAGES, "max_tokens": 10}
+    calls: dict[str, Callable[[], object]] = {
+        "probe": lambda: vault._probe("custom", secret, base),
+        "discovery": lambda: discover_models_at_endpoint(base, secret),
+        "gateway": lambda: route.dispatch("/chat/completions", body),
+        "loop": lambda: client(MESSAGES, None),
+        "language model": lambda: lm(f"sync {server.port}"),
+        "async language model": lambda: asyncio.run(lm.acall(f"async {server.port}")),
+    }
+
+    sent = {}
+    for name, call in calls.items():
+        server.requests.clear()
+        call()
+        sent[name] = [authorization for _, _, authorization in server.requests]
+    client.close()
+
+    assert sent == {name: [header] for name in calls}
 
 
 def test_the_hosted_app_refuses_an_empty_key(vault: ProviderKeyVault, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -441,7 +514,8 @@ def test_the_hosted_app_refuses_an_empty_key(vault: ProviderKeyVault, monkeypatc
     [(slug, None) for slug in UPSTREAMS]
     + [("openai", "http://127.0.0.1:9/v1")]
     + [("custom", upstream.base_url) for upstream in UPSTREAMS.values()]
-    + [("custom", "http://API.openai.com/other"), ("custom", "https://api.openai.com./v1")],
+    + [("custom", "https://API.openai.com/other"), ("custom", "https://api.openai.com./v1")]
+    + [("custom", "https://api.together.xyz/v1"), ("custom", "https://api.cohere.com/compatibility/v1")],
 )
 def test_a_hosted_provider_never_gets_the_no_key_value(
     vault: ProviderKeyVault, local: None, provider: str, base: str | None
