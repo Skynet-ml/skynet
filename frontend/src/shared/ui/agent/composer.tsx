@@ -1349,7 +1349,7 @@ export function Composer({
           canPromote={
             Boolean(streaming && onStop) || midTurn.canSteer || (midTurn.paused && !streaming)
           }
-          paused={midTurn.paused}
+          paused={midTurn.paused && !midTurn.interrupting}
           noPlanMode={noPlanMode}
           streaming={Boolean(streaming)}
           sendNowReason={headLength > maxLength ? tooLong(headLength) : undefined}

@@ -353,12 +353,19 @@ export function DeleteButton({
       <p
         className={cn(
           "text-muted-foreground",
-          iconOnly ? "min-w-0 flex-1 text-xs" : "text-sm",
+          iconOnly ? "min-w-36 flex-1 text-xs" : "text-sm",
         )}
       >
         {note}
       </p>
-      <Button variant="destructive" size={size} disabled={busy} onClick={onDelete}>
+      <Button
+        variant="destructive"
+        size={size}
+        // On a phone a long label takes two lines, so the note keeps to three and the row does not grow.
+        className={iconOnly ? "shrink whitespace-normal" : undefined}
+        disabled={busy}
+        onClick={onDelete}
+      >
         <Trash className={iconOnly ? undefined : "size-4"} aria-hidden />
         {msg("continuous_tab.delete.confirm")}
       </Button>
