@@ -215,8 +215,9 @@ export function useArtifactActions(target: ArtifactActionTarget) {
       setPending(false);
     }
   };
-  // The typed title of a rename that failed, so the next try starts from it.
+  // The typed title of the newest rename, if it failed, so the next try starts from it.
   const failedName = React.useRef<string | null>(null);
+  const newestRename = React.useRef(0);
   const startRename = () => {
     setName(failedName.current ?? title);
     failedName.current = null;
@@ -225,11 +226,13 @@ export function useArtifactActions(target: ArtifactActionTarget) {
   const saveName = async (next: string) => {
     if (!rename || !renaming) return;
     setRenaming(false);
+    failedName.current = null;
+    const own = ++newestRename.current;
     try {
       await rename(next);
       announceLibraryChange();
     } catch (error) {
-      failedName.current = next;
+      if (own === newestRename.current) failedName.current = next;
       // The dialog is closed, so the message names the action.
       toast.error(libraryErrorText(error, msg("sidebar.rename.failed")));
     }

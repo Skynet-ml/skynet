@@ -414,6 +414,34 @@ void it("shows a new title at once, puts the old one back on a failure, and keep
   await view.unmount();
 });
 
+void it("starts a rename from the new title when an older rename failed", async () => {
+  entries = [entry("e8", { title: "Old" })];
+  const replies: Array<(response: Response) => void> = [];
+  answers["PATCH /artifact-library/e8"] = () => new Promise((resolve) => replies.push(resolve));
+  const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
+  await act(async () => libraryTab(view.host)!.click());
+  await flush();
+  const row = () => view.host.querySelector("[data-entry]")!;
+  const field = () =>
+    document.querySelector<HTMLInputElement>(`input[aria-label="${msg("artifacts.library.name")}"]`)!;
+  const rename = (title: string) =>
+    click(formatMsg("artifacts.library.rename", { title }), row());
+  await rename("Old");
+  await type(field(), "One");
+  await click(msg("artifacts.library.save_confirm"));
+  await rename("One");
+  await type(field(), "Two");
+  await click(msg("artifacts.library.save_confirm"));
+  await act(async () => replies[0]!(Response.json({ detail: "down" }, { status: 500 })));
+  await flush();
+  entries = [entry("e8", { title: "Two" })];
+  await act(async () => replies[1]!(Response.json(entry("e8", { title: "Two" }))));
+  await flush();
+  await rename("Two");
+  assert.equal(field().value, "Two");
+  await view.unmount();
+});
+
 void it("removes a shared entry from a member's library, and offers no rename", async () => {
   answers["DELETE /artifact-library/e1"] = () => new Response(null, { status: 204 });
   const view = await mount(

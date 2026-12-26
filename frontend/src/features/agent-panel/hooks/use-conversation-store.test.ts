@@ -883,6 +883,23 @@ test("a failed pin, rename or unread mark goes back alone and says what failed",
     await act(() => current!.setWorkspace("p", null));
     await act(() => patches[3]!(null));
     assert.equal(toasts.at(-1), "agent.workspace.save_failed");
+
+    // The read after a failed rename answers after a newer rename and its list read.
+    let detail: (value: unknown) => void = () => {};
+    Object.assign(globalThis, { storeTestGet: () => new Promise((resolve) => (detail = resolve)) });
+    await act(() => current!.rename("p", "One"));
+    await act(() => current!.rename("p", "Two"));
+    await act(() => patches[4]!(null));
+    await act(() => patches[5]!(row("p", { title: "Two" })));
+    await act(() => current!.refresh());
+    await act(() => lists[3]!([row("p", { title: "Two" }), row("q")]));
+    await act(() => detail({ title: "Title p" }));
+    assert.deepEqual(shown("p"), ["Two", false]);
+    // With no newer title, the read shows the title the server saved during the rename.
+    await act(() => current!.rename("q", "One"));
+    await act(() => patches[6]!(null));
+    await act(() => detail({ title: "Model title" }));
+    assert.deepEqual(shown("q"), ["Model title", false]);
   } finally {
     for (const key of ["storeTestPatch", "storeTestUnseen", "storeTestToasts"])
       delete (globalThis as Record<string, unknown>)[key];

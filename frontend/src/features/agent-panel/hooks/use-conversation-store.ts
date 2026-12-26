@@ -324,6 +324,7 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
     async (id: string, title: string) => {
       const trimmed = title.trim();
       if (!trimmed) return;
+      const before = rows.find((row) => row.id === id)?.title;
       try {
         await chatEdits.change([id], { title: trimmed }, async () => {
           const updated = await patchConversation(id, { title: trimmed });
@@ -335,16 +336,17 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
       } catch {
         toast.error(msg("sidebar.rename.failed"));
         // The server may have saved a model title while the rename was in
-        // flight, so the earlier title can be stale: read the saved one.
+        // flight, so the earlier title can be stale: read the saved one. A
+        // title that came to the row since then is newer than this read.
         const detail = await getConversation(id);
         if (!detail?.title) return;
         const { title: saved } = detail;
         setConversations((rows) =>
-          rows.map((row) => (row.id === id ? { ...row, title: saved } : row)),
+          rows.map((row) => (row.id === id && row.title === before ? { ...row, title: saved } : row)),
         );
       }
     },
-    [applyPatch, announce],
+    [rows, applyPatch, announce],
   );
 
   const togglePin = React.useCallback(
