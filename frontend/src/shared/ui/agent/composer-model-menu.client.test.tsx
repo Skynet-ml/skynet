@@ -932,7 +932,7 @@ void test("the menu shows CLI accounts only when there is a choice", async () =>
   let managed = 0;
   const m = await mount(null, LISTED, undefined, undefined, undefined, {
     rows: [
-      { id: "first", name: "Unknown", paused: false, disabled: false },
+      { id: "first", name: "This Mac", paused: false, disabled: false },
       { id: "work", name: "Work", paused: false, disabled: false },
       { id: "old", name: "Old", paused: true, disabled: true },
     ],

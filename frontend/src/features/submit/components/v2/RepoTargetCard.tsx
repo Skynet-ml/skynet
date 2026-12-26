@@ -335,8 +335,7 @@ export function unlinkedRepoHost(
   accounts: Pick<ReturnType<typeof useConnectors>, "byProvider" | "loading" | "error">,
   macGit = false,
 ): RepoHost | null {
-  if (issue !== "submit.v2.repo.issue.repository" || isLocalRepo(repo) || !repo.provider)
-    return null;
+  if (issue !== "submit.v2.repo.issue.repository" || isLocalRepo(repo) || !repo.provider) return null;
   if (macGit && repo.provider === "github") return null;
   if (accounts.loading || accounts.error) return null;
   const account = accounts.byProvider(repo.provider);
@@ -405,7 +404,8 @@ export function RepoTargetCard({
   const offerFolder = localFolders && hasBridge;
   // A folder source stays in the draft when the run moves to the web, so the
   // run-place block can say why; the card shows no folder panel then.
-  const shown = (source === "folder" || source === "new-folder") && !offerFolder ? null : source;
+  const shown =
+    (source === "folder" || source === "new-folder") && !offerFolder ? null : source;
   const folderShown = shown === "folder" || shown === "new-folder";
   // offerFolder is false on the server, so window is read only in the browser.
   const canCreateFolder = offerFolder && typeof window.skynetDesktop?.createFolder === "function";
@@ -422,9 +422,7 @@ export function RepoTargetCard({
   if (seenTarget !== draftTarget) {
     setSeenTarget(draftTarget);
     if (source === null) {
-      setSource(
-        isLocalRepo(repo) ? "folder" : repo.repository || repo.provider ? "existing" : null,
-      );
+      setSource(isLocalRepo(repo) ? "folder" : repo.repository || repo.provider ? "existing" : null);
     }
     if (hostPicked === null) setHostPicked(repo.provider ?? (repo.repository ? "github" : null));
   }
@@ -681,11 +679,7 @@ export function RepoTargetCard({
 
   return (
     <div className="flex flex-col gap-5">
-      <div
-        role="group"
-        aria-label={t("submit.v2.repo.repository_label")}
-        className="flex flex-col gap-3"
-      >
+      <div role="group" aria-label={t("submit.v2.repo.repository_label")} className="flex flex-col gap-3">
         <SourceCard
           selected={shown === "existing"}
           disabled={folderBusy}
@@ -804,7 +798,6 @@ export function RepoTargetCard({
                   value={folderName}
                   onChange={(e) => setFolderName(e.target.value)}
                   placeholder="my-project"
-                  data-tab-fill
                   autoComplete="off"
                   spellCheck={false}
                   dir="ltr"
@@ -899,7 +892,6 @@ export function RepoTargetCard({
                       value={newName}
                       onChange={(e) => setNewName(e.target.value)}
                       placeholder="my-optimized-app"
-                      data-tab-fill
                       autoComplete="off"
                       spellCheck={false}
                       dir="ltr"
@@ -1081,15 +1073,15 @@ export function RepoTargetCard({
         issue !== "submit.v2.repo.issue.repository" &&
         // The folder panel's empty state already asks for a folder.
         !(shown === "folder" && issue === "submit.v2.repo.issue.local_path") && (
-          <p role="status" className="text-xs text-muted-foreground">
-            {/* With no folder card on offer, the user can only go back to a repository. */}
-            {t(
-              issue === "submit.v2.repo.issue.local_path" && !offerFolder
-                ? "submit.v2.run_on.blocked.local_folder"
-                : issue,
-            )}
-          </p>
-        )}
+        <p role="status" className="text-xs text-muted-foreground">
+          {/* With no folder card on offer, the user can only go back to a repository. */}
+          {t(
+            issue === "submit.v2.repo.issue.local_path" && !offerFolder
+              ? "submit.v2.run_on.blocked.local_folder"
+              : issue,
+          )}
+        </p>
+      )}
     </div>
   );
 }
@@ -1182,7 +1174,10 @@ function EnvSecrets({
  */
 function NewRepoIcon({ className }: { className?: string }) {
   return (
-    <span aria-hidden="true" className={cn("relative inline-flex", className)}>
+    <span
+      aria-hidden="true"
+      className={cn("relative inline-flex", className)}
+    >
       <GitBranch className="size-full" />
       {/* GitBranch keeps its bottom-right corner empty and does not mirror in RTL. */}
       <Plus weight="bold" className="absolute right-0 bottom-0 size-[45%]" />

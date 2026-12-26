@@ -77,14 +77,7 @@ export function HeroComposer({
           )}
         />
         <div className="flex min-w-0 items-center gap-1.5 px-2 pb-2 pt-0.5">
-          <Button
-            type="button"
-            size="icon"
-            variant="ghost"
-            aria-label={msg("landing.attach")}
-            onClick={toRun}
-            className={GHOST_ICON}
-          >
+          <Button type="button" size="icon" variant="ghost" aria-label={msg("landing.attach")} onClick={toRun} className={GHOST_ICON}>
             <Plus className="size-4" />
           </Button>
           <div className="ms-auto flex min-w-0 items-center justify-end gap-1.5">
@@ -98,19 +91,10 @@ export function HeroComposer({
                 "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
               )}
             >
-              <span className="min-w-0 max-w-20 truncate font-medium sm:max-w-40">
-                {msg("landing.model_auto")}
-              </span>
+              <span className="min-w-0 max-w-20 truncate font-medium sm:max-w-40">{msg("landing.model_auto")}</span>
               <CaretUp className="size-3 shrink-0 text-muted-foreground" />
             </button>
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              aria-label={msg("landing.dictate")}
-              onClick={toRun}
-              className={GHOST_ICON}
-            >
+            <Button type="button" size="icon" variant="ghost" aria-label={msg("landing.dictate")} onClick={toRun} className={GHOST_ICON}>
               <Microphone className="size-4" />
             </Button>
             <Button
@@ -121,13 +105,7 @@ export function HeroComposer({
               disabled={!canSend}
             >
               <svg viewBox="0 0 24 24" fill="none" className="size-4" aria-hidden="true">
-                <path
-                  d="M12 2L12 22M12 2L5 9M12 2L19 9"
-                  stroke="currentColor"
-                  strokeWidth="2.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
+                <path d="M12 2L12 22M12 2L5 9M12 2L19 9" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </Button>
           </div>

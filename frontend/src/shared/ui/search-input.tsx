@@ -83,7 +83,7 @@ export function SearchInput({
               onClear();
             }}
             aria-label={msg("search.clear")}
-            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 motion-reduce:transition-none"
+            className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 max-lg:-me-1 max-lg:size-[44px] lg:size-6 lg:hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 motion-reduce:transition-none"
           >
             <X className="size-3.5" aria-hidden="true" />
           </button>

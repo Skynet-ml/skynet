@@ -134,7 +134,10 @@ function InstructionsSection({ owner }: { owner: string }) {
         <SettingsHeading icon={PencilSimple} id="settings-chat-instructions">
           {msg("settings.chat.instructions")}
         </SettingsHeading>
-        <p id="settings-chat-instructions-hint" className={cn(SETTINGS_DESCRIPTION_CLASS, "ps-7")}>
+        <p
+          id="settings-chat-instructions-hint"
+          className={cn(SETTINGS_DESCRIPTION_CLASS, "ps-7")}
+        >
           {msg("settings.chat.instructions.description")}
         </p>
       </div>
@@ -146,7 +149,6 @@ function InstructionsSection({ owner }: { owner: string }) {
         value={draft}
         disabled={saved === null || saving}
         placeholder={msg("settings.chat.instructions.placeholder")}
-        data-tab-fill
         aria-labelledby="settings-chat-instructions"
         aria-describedby="settings-chat-instructions-hint"
         onChange={(e) => setDraft(e.target.value)}
@@ -194,9 +196,7 @@ function HomePageRow({ value }: { value: string }) {
       description={
         <span id="settings-browser-home-hint" className={invalid ? "text-destructive" : undefined}>
           {msg(
-            invalid
-              ? "settings.chat.browser_home.invalid"
-              : "settings.chat.browser_home.description",
+            invalid ? "settings.chat.browser_home.invalid" : "settings.chat.browser_home.description",
           )}
         </span>
       }

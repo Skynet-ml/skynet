@@ -1049,7 +1049,9 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
                   <ArrowCounterClockwise className="size-4" />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>{msg("datasets.editor.undo")}</TooltipContent>
+              <TooltipContent>
+                {msg("datasets.editor.undo")}
+              </TooltipContent>
             </Tooltip>
             <Tooltip>
               <TooltipTrigger asChild>
@@ -1063,7 +1065,9 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
                   <ArrowClockwise className="size-4" />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>{msg("datasets.editor.redo")}</TooltipContent>
+              <TooltipContent>
+                {msg("datasets.editor.redo")}
+              </TooltipContent>
             </Tooltip>
           </div>
         )}
@@ -1171,7 +1175,6 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
                           if (e.key === "Escape") setNewColumn(null);
                         }}
                         placeholder={msg("datasets.editor.column_placeholder")}
-                        data-tab-fill
                         dir="ltr"
                         autoFocus
                         className="h-8 px-2 font-mono text-xs"

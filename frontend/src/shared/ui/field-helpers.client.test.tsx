@@ -1,5 +1,5 @@
 /*
- * Mounts the shared field parts: the search bar, the placeholder Tab fill and the path picker.
+ * Mounts the shared field parts: the search bars, the placeholder Tab fill and the path picker.
  * field-helpers.render.test.ts runs this file through jiti inside `npm run test:unit`.
  */
 import assert from "node:assert/strict";
@@ -48,6 +48,9 @@ const { createRoot } = await import("react-dom/client");
 const { SearchInput } = await import("./search-input");
 const { PlaceholderTabFill } = await import("./placeholder-tab-fill");
 const { PathPickerButton } = await import("./path-picker-button");
+const { useEditorFind } = await import("./code-editor-find");
+const { EditorView } = await import("@codemirror/view");
+const { openSearchPanel } = await import("@codemirror/search");
 
 let container: HTMLElement;
 let root: ReturnType<typeof createRoot>;
@@ -91,6 +94,36 @@ void test("the clear button empties the search, keeps the focus in it, and goes 
 void test("a search with no onClear has no clear button", async () => {
   await draw(<Search clearable={false} />);
   assert.equal(container.querySelector("button"), null);
+});
+
+function EditorFind() {
+  const { extension, panel } = useEditorFind();
+  const host = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    const editor = new EditorView({ parent: host.current!, extensions: [extension] });
+    openSearchPanel(editor);
+    return () => editor.destroy();
+  }, [extension]);
+  return (
+    <>
+      <div ref={host} />
+      {panel}
+    </>
+  );
+}
+
+void test("the find bar of the code editor has a red border for a bad pattern, also on hover", async () => {
+  await draw(<EditorFind />);
+  const find = () => container.querySelector<HTMLInputElement>("input[main-field]")!;
+  const borders = () =>
+    [...find().parentElement!.classList].filter((name) => /^(hover:)?border-/.test(name)).sort();
+  assert.deepEqual(borders(), ["border-border/70", "hover:border-border"]);
+
+  const regex = container.querySelector<HTMLButtonElement>('button[aria-label="Use regular expression"]')!;
+  await React.act(async () => regex.click());
+  await React.act(async () => setValue(find(), "("));
+  assert.equal(find().getAttribute("aria-invalid"), "true");
+  assert.deepEqual(borders(), ["border-[#B5654A]", "hover:border-[#B5654A]"]);
 });
 
 /** Press Tab in the field. True when the key was used to fill it, so the focus stays. */

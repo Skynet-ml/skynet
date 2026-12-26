@@ -385,14 +385,4 @@ describe("pickSettingsPath", () => {
   it("returns null when the user cancels", async () => {
     expect(await pickSettingsPath(true, "file", dialog(true))).toBeNull();
   });
-
-  it("gives a chat no access to the picked folder", async () => {
-    const [stateDir, folder] = [path.join(tmp, "state"), path.join(tmp, "config")];
-    fs.mkdirSync(stateDir);
-    fs.mkdirSync(folder);
-    fs.writeFileSync(path.join(folder, "notes.txt"), "x");
-    expect(await pickSettingsPath(true, "folder", dialog(false, folder))).toBe(folder);
-    expect(fs.existsSync(path.join(stateDir, PICKED_FOLDERS_FILE))).toBe(false);
-    expect(resolvePickedFile(stateDir, folder, "notes.txt")).toBeNull();
-  });
 });

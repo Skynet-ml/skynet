@@ -129,7 +129,6 @@ export function NumberInput({
         inputMode={decimals ? "decimal" : "numeric"}
         value={text}
         placeholder={placeholder === undefined ? undefined : format(placeholder)}
-        data-tab-fill
         onFocus={() => {
           editing.current = true;
         }}

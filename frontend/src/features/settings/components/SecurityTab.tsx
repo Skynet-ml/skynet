@@ -222,7 +222,9 @@ export function SecurityTab() {
     <InlineErrorRow
       message={msg("settings.security.load_failed")}
       className="items-center py-2"
-      action={<RetryIconButton label={msg("settings.retry")} onClick={refresh} loading={loading} />}
+      action={
+        <RetryIconButton label={msg("settings.retry")} onClick={refresh} loading={loading} />
+      }
     />
   );
   if (!status) return loadError || <SettingsRowsSkeleton rows={skeletonRows} />;
@@ -535,7 +537,6 @@ export function SecurityTab() {
                 value={passkeyName}
                 onChange={(e) => setPasskeyName(e.target.value)}
                 placeholder={msg("settings.security.passkeys.name_placeholder")}
-                data-tab-fill="MacBook Touch ID"
                 autoFocus
                 maxLength={64}
                 className={TOUCH_FIELD}

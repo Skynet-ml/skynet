@@ -126,12 +126,7 @@ export function ApprovalChoices({
   };
 
   return (
-    <div
-      role="group"
-      aria-label={msg("agent.approval.choices")}
-      onKeyDown={onKey}
-      className="flex flex-col gap-0.5"
-    >
+    <div role="group" aria-label={msg("agent.approval.choices")} onKeyDown={onKey} className="flex flex-col gap-0.5">
       {options.map((option, i) => {
         const warning = option === "conversation" ? chatWarning : undefined;
         return (
@@ -188,16 +183,15 @@ export function ApprovalChoices({
               rows.current[options.indexOf(noteFor)]?.focus();
             }}
             placeholder={noteFor === "decline" ? msg("agent.approval.note_placeholder") : undefined}
-            data-tab-fill
-            aria-label={msg(
-              noteFor === "decline"
-                ? "agent.approval.note_label"
-                : "agent.approval.allow_note_label",
-            )}
+            aria-label={msg(noteFor === "decline" ? "agent.approval.note_label" : "agent.approval.allow_note_label")}
             className="h-8 min-w-0 flex-1 text-[0.8125rem]"
           />
           <Button type="submit" size="sm" disabled={busy}>
-            {busy ? <Spinner /> : msg("agent.approval.send_note")}
+            {busy ? (
+              <Spinner />
+            ) : (
+              msg("agent.approval.send_note")
+            )}
           </Button>
         </form>
       )}

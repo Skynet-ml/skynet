@@ -306,23 +306,23 @@ export function CarouselNav({
       : msg("auto.features.agent.panel.components.toolscarousel.literal.15");
   return (
     <TooltipButton tooltip={label}>
-      <button
-        type="button"
-        onClick={onClick}
-        disabled={disabled}
-        aria-label={label}
-        className={cn(
-          "inline-flex size-[44px] items-center justify-center rounded-full md:size-7 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]",
-          "border border-border/50 bg-background/85",
-          "transition-[background-color,border-color,transform] duration-150 ease-out motion-reduce:transition-none cursor-pointer",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-1",
-          "hover:bg-accent/60 hover:border-border active:scale-[0.96]",
-          "disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-background/85",
-          "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110",
-        )}
-      >
-        <Icon className="size-3.5 text-foreground/70" aria-hidden="true" />
-      </button>
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      aria-label={label}
+      className={cn(
+        "inline-flex size-[44px] items-center justify-center rounded-full md:size-7 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]",
+        "border border-border/50 bg-background/85",
+        "transition-[background-color,border-color,transform] duration-150 ease-out motion-reduce:transition-none cursor-pointer",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-1",
+        "hover:bg-accent/60 hover:border-border active:scale-[0.96]",
+        "disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-background/85",
+        "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110",
+      )}
+    >
+      <Icon className="size-3.5 text-foreground/70" aria-hidden="true" />
+    </button>
     </TooltipButton>
   );
 }

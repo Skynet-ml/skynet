@@ -169,7 +169,6 @@ export function RepoSecretsField({
                         value={secret.name}
                         onChange={(e) => patch(shown, { name: e.target.value })}
                         placeholder="API_KEY"
-                        data-tab-fill
                         autoComplete="off"
                         spellCheck={false}
                         dir="ltr"
@@ -204,7 +203,6 @@ export function RepoSecretsField({
                       value={secret.allowedHosts}
                       onChange={(e) => patch(shown, { allowedHosts: e.target.value })}
                       placeholder="api.example.com, *.example.com"
-                      data-tab-fill
                       autoComplete="off"
                       spellCheck={false}
                       dir="ltr"

@@ -53,14 +53,7 @@ import XAI from "@lobehub/icons/es/XAI";
 import XiaomiMiMo from "@lobehub/icons/es/XiaomiMiMo";
 import ZAI from "@lobehub/icons/es/ZAI";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
-import {
-  AVATAR_RING,
-  Fx,
-  GmiCloud,
-  Pi,
-  Reflection,
-  ThinkingMachines,
-} from "@/shared/ui/brand-marks";
+import { AVATAR_RING, Fx, GmiCloud, Pi, Reflection, ThinkingMachines } from "@/shared/ui/brand-marks";
 import { HardDrives, Plug } from "@/shared/ui/icons";
 
 type LoadedLogo = { url: string; mono: boolean } | null;

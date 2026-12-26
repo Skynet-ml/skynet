@@ -18,6 +18,7 @@ import {
   setSearchQuery,
 } from "@codemirror/search";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { cn } from "@/shared/lib/utils";
 import { ArrowDown, ArrowUp, CaretDown, CaretRight, MagnifyingGlass, X } from "@/shared/ui/icons";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { SEARCH_BAR_CLASS } from "@/shared/ui/search-input";
@@ -215,11 +216,14 @@ function FindPanel({ view, listeners, replaceOpen, onReplaceOpenChange }: FindPa
           </TooltipButton>
         )}
         <div
-          className={`relative flex min-w-0 flex-1 items-center ${SEARCH_BAR_CLASS} focus-within:ring-2 ${
+          className={cn(
+            "relative flex min-w-0 flex-1 items-center",
+            SEARCH_BAR_CLASS,
+            "focus-within:ring-2",
             invalid
-              ? "border-[#B5654A] focus-within:ring-[#B5654A]/40"
-              : "focus-within:border-primary/50 focus-within:ring-primary/15"
-          }`}
+              ? "border-[#B5654A] hover:border-[#B5654A] focus-within:ring-[#B5654A]/40"
+              : "focus-within:border-primary/50 focus-within:ring-primary/15",
+          )}
         >
           <MagnifyingGlass
             className="pointer-events-none absolute left-1.5 size-3 text-muted-foreground"
