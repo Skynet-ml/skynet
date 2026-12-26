@@ -19,6 +19,7 @@ Object.assign(globalThis, {
   window: dom.window,
   document: dom.window.document,
   HTMLElement: dom.window.HTMLElement,
+  HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
   SVGElement: dom.window.SVGElement,
   Element: dom.window.Element,
   Node: dom.window.Node,
@@ -26,6 +27,12 @@ Object.assign(globalThis, {
   requestAnimationFrame: (step: (now: number) => void) => frames.push(step),
   cancelAnimationFrame: (id: number) => {
     frames[id - 1] = () => {};
+  },
+  // jsdom has no layout, so there is no size to watch.
+  ResizeObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
   },
   IS_REACT_ACT_ENVIRONMENT: true,
 });
@@ -36,6 +43,9 @@ const { createRoot } = await import("react-dom/client");
 const { AnimatedNumber } = await import("./motion");
 const { CountBadge } = await import("./count-badge");
 const { DrawnCheck, IconSwap } = await import("./icon-swap");
+const { Composer } = await import("./agent/composer");
+const { LocaleProvider } = await import("@/shared/providers/locale-provider");
+const { UserPrefsProvider } = await import("@/features/settings/hooks/use-user-prefs");
 
 /** Move the clock and run the frames that wait. */
 async function frameAt(ms: number) {
@@ -126,4 +136,36 @@ void test("a check that is there on the first render is whole", async () => {
   );
   const drawn = view.container.querySelector("path")?.getAttribute("stroke-dasharray");
   assert.ok(!drawn?.startsWith("0"), drawn ?? "");
+});
+
+void test("Send shows again when a turn that started with an empty draft ends at once", async () => {
+  const view = mount();
+  const draw = (value: string, streaming: boolean) =>
+    view.render(
+      <LocaleProvider initialLocale="en">
+        <UserPrefsProvider>
+          <Composer
+            value={value}
+            onChange={() => {}}
+            onSubmit={() => {}}
+            onStop={() => {}}
+            streaming={streaming}
+          />
+        </UserPrefsProvider>
+      </LocaleProvider>,
+    );
+  const settle = async () => {
+    for (let step = 0; step < 40; step += 1) await frameAt(clock + 16);
+  };
+  await draw("", false);
+  await settle();
+  await draw("", true);
+  await frameAt(clock + 16);
+  await frameAt(clock + 16);
+  await draw("", false);
+  await settle();
+  await draw("again", false);
+  await settle();
+  const send = view.container.querySelector<HTMLElement>("button[type=submit]")?.parentElement;
+  assert.equal(send?.style.opacity, "1");
 });

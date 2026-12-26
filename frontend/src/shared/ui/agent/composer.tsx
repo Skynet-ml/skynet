@@ -1998,6 +1998,9 @@ export function Composer({
                 {(!stop || sendsTake) && (
                   <motion.div
                     key="send"
+                    // An explicit target: a cut exit would else return to the opacity it read at the start.
+                    animate={{ opacity: showSend ? 1 : 0 }}
+                    transition={{ duration: reduceMotion ? 0 : 0.2, ease: [0.22, 1, 0.36, 1] }}
                     exit={
                       reduceMotion
                         ? undefined
@@ -2005,10 +2008,10 @@ export function Composer({
                     }
                     inert={!showSend}
                     className={cn(
-                      "flex shrink-0 justify-end transition-[width,margin,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+                      "flex shrink-0 justify-end transition-[width,margin] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
                       showSend
-                        ? "w-7 opacity-100 [@media(hover:none)_and_(pointer:coarse)]:w-[44px]"
-                        : "-ms-1.5 w-0 overflow-hidden opacity-0",
+                        ? "w-7 [@media(hover:none)_and_(pointer:coarse)]:w-[44px]"
+                        : "-ms-1.5 w-0 overflow-hidden",
                     )}
                   >
                     <TooltipButton
