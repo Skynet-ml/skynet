@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import re
+import threading
 from collections.abc import Callable, Iterable, Mapping
+from concurrent.futures import Future
 from dataclasses import replace
 from pathlib import Path
 
@@ -82,17 +84,31 @@ def row_items(
 
 
 async def count_parts(build: Callable[[Counter], Parts], model: str) -> Parts:
-    """Count a prompt's known parts in a worker thread.
+    """Count a prompt's known parts in a worker thread, for a limited time.
 
     Args:
-        build: Builds the parts with the counter it gets.
+        build: Builds the parts with the counter it gets. It can read files.
         model: The chat's model.
 
     Returns:
         The parts, or none when a file is not readable or the count takes too long.
     """
+    result: Future[Parts] = Future()
+    # A started future cannot be cancelled, so a thread that ends after the limit can still set its result.
+    result.set_running_or_notify_cancel()
+
+    def run() -> None:
+        """Build the parts and hand over the result or the error."""
+        try:
+            result.set_result(build(token_counter(model, _COUNT_SECONDS)))
+        except Exception as exc:
+            result.set_exception(exc)
+
+    # A file read on a stalled disk cannot be stopped. In the shared thread pool it would hold a place
+    # that other work needs, and the app could not exit.
+    threading.Thread(target=run, name="context-split", daemon=True).start()
     try:
-        return await asyncio.to_thread(lambda: build(token_counter(model, _COUNT_SECONDS)))
+        return await asyncio.wait_for(asyncio.wrap_future(result), _COUNT_SECONDS)
     except (OSError, TimeoutError):
         return {}
 
