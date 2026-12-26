@@ -614,10 +614,13 @@ def test_a_box_stop_ends_the_round_and_keeps_every_session(cause: str | None, er
     """
     stop = BudgetReached("The box stopped.", cause)
     stopped = threading.Event()
+    second_asked = threading.Event()
     asked: list[str] = []
 
     def ask(messages: list[dict[str, Any]], tools: Any, limit: int) -> dict[str, Any]:
         """Ask for a metric run in the first session, and hold the second one until the box stopped.
+
+        The first session waits for the second one, because a stop before its first step ends it unasked.
 
         Args:
             messages: The session's messages.
@@ -629,7 +632,10 @@ def test_a_box_stop_ends_the_round_and_keeps_every_session(cause: str | None, er
         """
         asked.append(messages[0]["content"])
         if messages[0]["content"] == "two":
+            second_asked.set()
             assert stopped.wait(5)
+        else:
+            assert second_asked.wait(5)
         return _call(hs.RUN_METRIC_TOOL, patch_diff="+x")
 
     def scorer_for(index: int) -> Any:

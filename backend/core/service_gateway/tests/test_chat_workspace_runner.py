@@ -709,6 +709,9 @@ def test_a_read_without_a_timer_does_not_wait_for_a_busy_sandbox(
 
     assert not waited
     assert "session ID" in reads[0]
+    # The command's own threads can stop the box, and that stop must not land in the next test.
+    _wait(lambda: not chat.runner._calls)
+    _wait(lambda: all(thread.name != "chat-sandbox-save" for thread in threading.enumerate()))
 
 
 @pytest.mark.parametrize("workspace", ["a repository", "no saved files"])

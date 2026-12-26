@@ -23,7 +23,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from ...exceptions import ServiceError
-from ...local import cli_accounts
+from ...local import cli_accounts, cli_busy
 from ...local.chat_providers import kept_clis
 from ...local.chat_providers.base import ChatMode
 from ...local.tests.test_chat_provider_claude import (  # noqa: F401
@@ -339,17 +339,28 @@ async def test_a_due_reply_that_fails_with_no_text_tells_it_in_the_last_reply(sw
     assert message == f"{agent_mod._WAKE_FAILED} Claude Code could not answer: API Error: 500"
 
 
-async def test_a_sign_out_before_a_turn_takes_the_due_reply_tells_that_it_is_lost(switching: _SwitchingChat) -> None:
+async def test_a_sign_out_before_a_turn_takes_the_due_reply_tells_that_it_is_lost(
+    switching: _SwitchingChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The CLI stops with its half reply, so the chat gets the notice and the switch goes on.
 
     Args:
         switching: The chat.
+        monkeypatch: Holds the turn that takes the due reply until the sign-out ended.
     """
+    signed_out = asyncio.Event()
+
+    async def wait_for_sign_out(_provider: str) -> None:
+        """Wait where a turn waits for a CLI update."""
+        await signed_out.wait()
+
     old = await switching.owe()
     request = await switching.switch()
+    monkeypatch.setattr(cli_busy, "wait_for_update", wait_for_sign_out)
     switching.fed.feed(_INIT, _said("own"), cli=0)
     await _until(lambda: old.woke)
     await cli_accounts.sign_out(_CLAUDE, switching.work)
+    signed_out.set()
     await switching.answer(request)
     assert switching.rows() == ["one", "first", "two", "answer"]
     [(reply, _kind, message)] = switching.notices()
