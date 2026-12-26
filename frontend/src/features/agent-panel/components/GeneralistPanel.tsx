@@ -2848,7 +2848,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
 
   const chatBody = (
-    <div dir={dir} data-agent-chat className="relative flex min-w-0 flex-1 flex-col">
+    <div
+      dir={dir}
+      data-agent-chat
+      className={cn(
+        "relative flex min-w-0 flex-1 flex-col",
+        // The schedule strip's list button is on the center line of a lone schedule; with more, beside the first.
+        "[&_[data-testid=schedule-strip]:has(li:only-child)]:items-center",
+      )}
+    >
       {/* Floating, the chat's bar takes the header's place. */}
       {chatFloat && (
         <div className="flex h-9 shrink-0 items-center gap-2 px-3 text-[12.5px]">
@@ -3129,8 +3137,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           conversationId={agent.conversationId}
           streaming={streaming}
           onOpenChat={(id) => void handlePickConversation(id)}
-          // Beside one schedule the list button is on its center line; with more, beside the first.
-          className={cn(CHAT_COLUMN, "[&>section:has(>ul>li:only-child)]:items-center")}
+          className={CHAT_COLUMN}
         />
       )}
       {webChat && !setupChat && (
