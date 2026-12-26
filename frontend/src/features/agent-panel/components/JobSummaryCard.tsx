@@ -6,7 +6,7 @@ import { ArrowSquareOut } from "@/shared/ui/icons";
 import { msg } from "@/shared/lib/messages";
 
 import { TERMS } from "@/shared/lib/terms";
-import { formatPercent, modelDisplayName } from "@/shared/lib/formatters";
+import { formatBlackboxScore, modelDisplayName, scoreDecimals } from "@/shared/lib/formatters";
 import { getStatusLabel } from "@/shared/constants/job-status";
 import { StatusBadge } from "@/shared/ui/status-badge";
 import type { OptimizationSummaryResponse } from "@/shared/types/api";
@@ -44,7 +44,8 @@ function buildSummary(job: OptimizationSummaryResponse | null, isRunning: boolea
     job.optimized_test_metric,
     job.metric_improvement,
   );
-  if (gain && gain.kind !== "neutral") parts.push(gain.text);
+  // The mark keeps the sign before the number in right-to-left text.
+  if (gain && gain.kind !== "neutral") parts.push(`\u200e${gain.text}`);
   return parts.join(" · ");
 }
 
@@ -64,6 +65,12 @@ export function JobSummaryCard({ call }: JobSummaryCardProps) {
   }
 
   const hasScore = job.baseline_test_metric != null || job.optimized_test_metric != null;
+
+  const decimals = scoreDecimals([
+    job.baseline_test_metric,
+    job.optimized_test_metric,
+    job.metric_improvement,
+  ]);
 
   const customBody = (
     <div className="space-y-2.5">
@@ -85,11 +92,11 @@ export function JobSummaryCard({ call }: JobSummaryCardProps) {
           </span>
           {job.optimized_test_metric != null ? (
             <span dir="ltr" className="text-[0.8125rem] font-medium tabular-nums text-foreground/90">
-              {formatPercent(job.optimized_test_metric)}
+              {formatBlackboxScore(job.optimized_test_metric, decimals)}
             </span>
           ) : (
             <span dir="ltr" className="text-[0.8125rem] tabular-nums text-muted-foreground">
-              {formatPercent(job.baseline_test_metric)}
+              {formatBlackboxScore(job.baseline_test_metric, decimals)}
             </span>
           )}
           <GainPill

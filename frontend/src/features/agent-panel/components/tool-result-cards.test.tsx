@@ -32,6 +32,8 @@ const {
   WebPagesCard,
   WorkspaceWriteCard,
 } = await import("./ToolResultCards");
+const { JobSummaryCard } = await import("./JobSummaryCard");
+const { computeGain } = await import("./result-card-atoms");
 const { ToolCallRow } = await import("./ToolCallRow");
 const { commandSummary, parseExecResult } = await import("./CommandBox");
 const { TOOL_ICONS, getToolLabel, getToolMeta, toolStepLabel } = await import("../lib/tool-meta");
@@ -127,6 +129,37 @@ void describe("tool result cards", () => {
       />,
     );
     assert.match(full, /aria-expanded/);
+  });
+
+  void it("run cards show raw scores as the dashboard does, and a small gain is not zero", () => {
+    const run = {
+      optimization_id: "0123456789",
+      name: "Triage",
+      status: "success",
+      baseline_test_metric: 0.74,
+      optimized_test_metric: 0.76,
+      metric_improvement: 0.02,
+    };
+    const list = renderOpen(<JobListCard call={call("list_jobs", { items: [run], total: 1 })} />);
+    assert.match(list, /\+0\.02</);
+    assert.doesNotMatch(list, /0\.0%/);
+    const card = renderOpen(<JobSummaryCard call={call("get_job_summary", run)} />);
+    assert.match(card, />0\.76</);
+    assert.match(card, /Triage · [^<]* · \u200e\+0\.02/);
+    const stats = renderOpen(
+      <UsageStatsCard
+        call={call("get_model_stats", {
+          items: [{ name: "gpt", total_jobs: 2, avg_improvement: 0.18 }],
+        })}
+      />,
+    );
+    assert.match(stats, />\+0\.18</);
+
+    assert.deepEqual(computeGain(0.74, 0.74, 0), { text: "0.00", kind: "neutral" });
+    assert.deepEqual(computeGain(0.9, 0.5), { text: "-0.4", kind: "negative" });
+    // A minimize run got better although its score went down (SKY-750).
+    assert.deepEqual(computeGain(3, 2, 1), { text: "+1", kind: "positive" });
+    assert.equal(computeGain(null, 0.5), null);
   });
 
   void it("a setting change never shows the values the call sent", () => {
@@ -659,7 +692,7 @@ void describe("tool result cards", () => {
       },
     ];
     const html = renderOpen(<JobListCard call={call("list_jobs", { items: rows, total: 1 })} />);
-    assert.match(html, /\+5\.0%/);
+    assert.match(html, /\+5</);
     assert.doesNotMatch(html, /-5\.0%/);
   });
 
