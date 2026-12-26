@@ -231,6 +231,8 @@ export function GlobalSearch() {
 
   React.useEffect(() => {
     setActiveIndex(0);
+    // The fill still sits at the old row, which keeps a shorter list scrolled down.
+    document.getElementById("global-search-results")?.scrollTo(0, 0);
   }, [filteredItems.length, query, scope]);
 
   const activeId = filteredItems[activeIndex]
@@ -432,7 +434,7 @@ export function GlobalSearch() {
             aria-label={msg("app.shell.search.results")}
             className="relative isolate h-[min(22rem,55vh)] overflow-y-auto border-t border-border/60 px-1.5 pb-1.5 [&>.bui-menu-highlight]:rounded-lg"
           >
-            <SlidingHighlight />
+            {filteredItems.length > 0 && <SlidingHighlight />}
             {filteredItems.length > 0 ? (
               [...new Set(filteredItems.map((item) => item.group))].map((group) => {
                 const groupItems = filteredItems.filter((item) => item.group === group);
