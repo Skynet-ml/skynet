@@ -23,7 +23,8 @@ import {
   SETTINGS_TITLE_CLASS,
 } from "@/shared/ui/settings-row";
 import { useByokKeys } from "../providers/byok-provider";
-import { BYOK_PROVIDERS } from "../lib/byok";
+import { BYOK_PROVIDERS, heldKeyId } from "../lib/byok";
+import { settleDelete } from "@/shared/ui/undo-delete";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { Textarea } from "@/shared/ui/primitives/textarea";
 
@@ -234,6 +235,10 @@ export function ByokJsonImport() {
     try {
       for (const c of result.connections) {
         try {
+          // The save puts the new secret under the id of the provider's first key that is on.
+          const own = keys.filter((key) => key.provider === c.provider);
+          const replaced = own.find((key) => !key.disabled) ?? own[0];
+          if (replaced) await settleDelete(heldKeyId(replaced));
           await saveKey(c.provider, c.api_key, {
             apiBase: c.api_base ?? null,
             label: c.label ?? null,

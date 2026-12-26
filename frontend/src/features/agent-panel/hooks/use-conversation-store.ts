@@ -417,21 +417,15 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
 
   const remove = React.useCallback(
     async (id: string) => {
-      const index = conversations.findIndex((row) => row.id === id);
-      setConversations((rows) => rows.filter((row) => row.id !== id));
       const ok = await deleteConversation(id);
-      if (ok) announce();
-      // Put back only this row: other rows can change or go while the delete runs.
-      else if (index >= 0)
-        setConversations((rows) => {
-          if (rows.some((row) => row.id === id)) return rows;
-          const later = new Set(conversations.slice(index + 1).map((row) => row.id));
-          const next = rows.findIndex((row) => later.has(row.id));
-          return rows.toSpliced(next < 0 ? rows.length : next, 0, conversations[index]!);
-        });
+      // The row stays until the server says that the chat is gone.
+      if (ok) {
+        setConversations((rows) => rows.filter((row) => row.id !== id));
+        announce();
+      }
       return ok;
     },
-    [conversations, announce],
+    [announce],
   );
 
   const upsertFromMeta = React.useCallback((id: string, title: string, updatedAt?: string) => {

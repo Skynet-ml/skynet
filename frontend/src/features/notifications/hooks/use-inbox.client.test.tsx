@@ -47,8 +47,19 @@ function snapshotTaken() {
   afterSnapshot = null;
   run?.();
 }
-globalThis.fetch = (async (input: RequestInfo | URL) => {
+/** The server refuses the clear. */
+let clearDown = false;
+let removed: string[] = [];
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const { pathname } = new URL(String(input));
+  if (init?.method === "DELETE") {
+    if (clearDown) return Response.json({ detail: "down" }, { status: 500 });
+    const id = pathname.split("/").at(-1)!;
+    removed.push(id === "notifications" ? "all" : id);
+    ids = id === "notifications" ? [] : ids.filter((each) => each !== id);
+    counts = { focused: ids.length, everything: ids.length };
+    return Response.json({});
+  }
   if (pathname.endsWith("/notifications/unread-count")) {
     requests.push("counts");
     const answer = Response.json(counts);
@@ -84,6 +95,8 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
 }) as typeof fetch;
 
 const { createRoot } = await import("react-dom/client");
+const { ToastContainer, toast } = await import("react-toastify");
+const { cancelHeldDeletes } = await import("@/shared/ui/undo-delete");
 const { useInbox } = await import("./use-inbox");
 
 type Props = Parameters<typeof useInbox>[0];
@@ -123,6 +136,8 @@ beforeEach(() => {
   afterSnapshot = null;
   holdCounts = null;
   hidden = false;
+  clearDown = false;
+  removed = [];
   root = createRoot(document.createElement("div"));
 });
 afterEach(() => {
@@ -245,6 +260,139 @@ void test("a failed list read is repaired by the next poll", async () => {
   assert.deepEqual(await tick(), ["counts", "list"]);
   assert.deepEqual(shown(), ["two", "one"]);
   assert.deepEqual(await tick(), ["counts"]);
+});
+
+/** Show the messages next to the inbox, press "Clear all", and give the message back. */
+async function clear() {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const messages = createRoot(host);
+  toast.dismiss();
+  await React.act(async () => messages.render(<ToastContainer />));
+  const press = async () => {
+    const button = document.createElement("button");
+    await React.act(async () =>
+      inbox.clearAll({ detail: 1, currentTarget: button } as unknown as React.MouseEvent<HTMLElement>),
+    );
+    return settle();
+  };
+  const message = () => host.querySelector<HTMLElement>('.Toastify__toast[data-in="true"]')!;
+  await press();
+  return {
+    undo: () => React.act(async () => message().querySelector("button")!.click()),
+    timeEnds: async () => {
+      await React.act(async () => {
+        message()
+          .querySelector(".Toastify__progress-bar--animated")!
+          .dispatchEvent(new dom.window.Event("animationend", { bubbles: true }));
+      });
+      await settle();
+    },
+    error: () => host.querySelector(".Toastify__toast--error")?.textContent,
+    end: async () => {
+      await React.act(async () => {
+        cancelHeldDeletes();
+        toast.dismiss();
+      });
+      await React.act(async () => messages.unmount());
+      host.remove();
+    },
+  };
+}
+
+void test("Clear all empties the list at once, and Undo brings it back with its count", async () => {
+  ids = ["two", "one"];
+  counts = { focused: 2, everything: 2 };
+  await render({ open: true });
+  const cleared = await clear();
+  try {
+    assert.deepEqual(shown(), []);
+    assert.deepEqual(inbox.counts, { focused: 0, everything: 0 });
+    // A poll in the undo time still gets the items from the server.
+    await tick();
+    assert.deepEqual(shown(), []);
+    assert.deepEqual(removed, []);
+    await cleared.undo();
+    assert.deepEqual(shown(), ["two", "one"]);
+    assert.deepEqual(inbox.counts, { focused: 2, everything: 2 });
+  } finally {
+    await cleared.end();
+  }
+});
+
+void test("when the message closes, one request clears the tab", async () => {
+  ids = ["two", "one"];
+  counts = { focused: 2, everything: 2 };
+  await render({ open: true });
+  const cleared = await clear();
+  try {
+    await cleared.timeEnds();
+    assert.deepEqual(removed, ["all"]);
+    assert.deepEqual(shown(), []);
+    assert.deepEqual(inbox.counts, { focused: 0, everything: 0 });
+  } finally {
+    await cleared.end();
+  }
+});
+
+void test("a notification that comes in the undo time stays, on screen and on the server", async () => {
+  ids = ["two", "one"];
+  counts = { focused: 2, everything: 2 };
+  await render({ open: true });
+  const cleared = await clear();
+  try {
+    ids = ["new", "two", "one"];
+    counts = { focused: 3, everything: 3 };
+    await tick();
+    assert.deepEqual(shown(), ["new"]);
+    assert.deepEqual(inbox.counts, { focused: 1, everything: 1 });
+    await cleared.timeEnds();
+    assert.deepEqual(removed, ["two", "one"]);
+    assert.deepEqual(shown(), ["new"]);
+    assert.deepEqual(inbox.counts, { focused: 1, everything: 1 });
+  } finally {
+    await cleared.end();
+  }
+});
+
+void test("a notification that the page never saw stays too", async () => {
+  await render({ open: true });
+  const cleared = await clear();
+  try {
+    ids = ["unseen", "one"];
+    counts = { focused: 2, everything: 2 };
+    await cleared.timeEnds();
+    assert.deepEqual(removed, ["one"]);
+    assert.deepEqual(inbox.counts, { focused: 1, everything: 1 });
+  } finally {
+    await cleared.end();
+  }
+});
+
+void test("a refused clear puts the list back with an error", async () => {
+  await render({ open: true });
+  const cleared = await clear();
+  try {
+    clearDown = true;
+    await cleared.timeEnds();
+    assert.deepEqual(shown(), ["one"]);
+    assert.deepEqual(inbox.counts, { focused: 1, everything: 1 });
+    assert.ok(cleared.error());
+  } finally {
+    await cleared.end();
+  }
+});
+
+void test("another account takes the clear back", async () => {
+  await render({ open: true });
+  const cleared = await clear();
+  try {
+    await render({ open: true, account: "b@example.test" });
+    assert.deepEqual(shown(), ["one"]);
+    assert.deepEqual(removed, []);
+  } finally {
+    await cleared.end();
+  }
 });
 
 void test("another tab or another account starts over, also with equal counts", async () => {

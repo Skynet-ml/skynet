@@ -43,12 +43,14 @@ import { chatRowStatus } from "@/shared/ui/sidebar-row-status";
 import { SidebarRowStatusMark } from "@/shared/ui/sidebar-row-status-mark";
 import { useStableHandlers } from "@/shared/lib/use-stable-handlers";
 import { cn } from "@/shared/lib/utils";
+import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { ConversationDrawerSkeleton, type ChatListShape } from "./ConversationDrawerSkeleton";
 import { ClippedTitle, RevealTitle, TITLE_MAX_CHARS } from "./RevealTitle";
 
+import { useChatDeleting } from "../hooks/use-chat-deleting";
 import type { ConversationSummary } from "../lib/conversation-api";
 import type { ChatWorkspace } from "../lib/chat-workspace";
 import { workspaceFullName, workspaceShortName } from "../lib/chat-workspace";
@@ -447,8 +449,11 @@ const ConversationRow = React.memo(function ConversationRow({
   const dragged = React.useRef(false);
   const showUnread = unread && !active;
   const status = chatRowStatus({ question: waiting, busy, unread, active });
+  const deleting = useChatDeleting(row.id);
   // A quiet dot, and only when nothing else about the chat needs the row's end.
-  const mark = status ? (
+  const mark = deleting ? (
+    <Spinner className="size-3.5" />
+  ) : status ? (
     <SidebarRowStatusMark status={status} label={STATUS_LABEL[status]()} />
   ) : row.schedule === "needs_user" ? (
     <SidebarRowStatusMark status="question" label={msg("chat_schedule.mark_needs_user")} />
@@ -490,7 +495,10 @@ const ConversationRow = React.memo(function ConversationRow({
               menuOpen ? SIDEBAR_ROW_OPEN_CLASS : SIDEBAR_ROW_IDLE_CLASS,
               showUnread ? "text-foreground" : "text-muted-foreground",
             ),
+        deleting && "opacity-60",
       )}
+      // The row waits for the server: it dims and takes no press.
+      inert={deleting}
       onContextMenu={(e) => {
         // React also sends a right-click in the portaled menu here.
         if (!e.currentTarget.contains(e.target as Node)) return;
@@ -548,7 +556,7 @@ const ConversationRow = React.memo(function ConversationRow({
           className={cn(
             SIDEBAR_ROW_TRAILING_CLASS,
             "pointer-events-none absolute end-1 top-1/2 size-6 -translate-y-1/2 justify-center",
-            (active || menuOpen) && SIDEBAR_ROW_TRAILING_HIDDEN_CLASS,
+            (active || menuOpen) && !deleting && SIDEBAR_ROW_TRAILING_HIDDEN_CLASS,
           )}
         >
           {mark}

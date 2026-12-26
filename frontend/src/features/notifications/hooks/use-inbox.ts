@@ -4,21 +4,28 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import {
-  clearNotifications,
   getNotificationUnreadCount,
   listNotifications,
   markAllNotificationsRead,
   markNotificationRead,
   removeNotification,
+  webPicked,
   type NotificationItem,
   type NotificationTab,
   type NotificationUnreadCounts,
 } from "@/shared/lib/api";
 import { onLinkChange } from "@/shared/hooks/use-linked-account";
+import {
+  cancelDelete,
+  deleteWithUndo,
+  isDeleteHeld,
+  useHeldDeletes,
+} from "@/shared/ui/undo-delete";
 import { RESOURCE_MODE_EVENT } from "@/shared/lib/resource-mode";
 import { msg } from "@/shared/lib/messages";
 
 import { appendPage, mergeHead } from "../lib/catalog";
+import { inClear, sendClear, type InboxClear } from "../lib/inbox-clear";
 
 const INBOX_POLL_MS = 30_000;
 
@@ -71,8 +78,12 @@ export interface Inbox {
   markRead: (item: NotificationItem) => void;
   markAllRead: () => void;
   remove: (item: NotificationItem) => void;
-  clearAll: () => void;
+  clearAll: (event: React.MouseEvent<HTMLElement>) => void;
 }
+
+// Outside the hook, as a page change can mount the bell again in the undo time.
+let clears: InboxClear[] = [];
+const inboxSide = (account: string) => `${webPicked() ? "web" : "local"}:${account}`;
 
 /**
  * The inbox behind the bell: the unread counts and the selected tab's list.
@@ -98,7 +109,10 @@ export function useInbox({
   const identity = `${tab}:${accountRevision}:${account}`;
   // A link change or a Local/Web switch moves the inbox to another side.
   React.useEffect(() => {
-    const bump = () => setAccountRevision((n) => n + 1);
+    const bump = () => {
+      for (const { id } of clears) cancelDelete(id);
+      setAccountRevision((n) => n + 1);
+    };
     const unsubscribe = onLinkChange(bump);
     window.addEventListener(RESOURCE_MODE_EVENT, bump);
     return () => {
@@ -289,42 +303,84 @@ export function useInbox({
     [tab, identity, refreshCounts],
   );
 
-  const clearAll = React.useCallback(() => {
-    const snapshot = items;
-    const snapshotCursor = cursor;
-    const ids = removing.current;
-    snapshot.forEach((item) => ids.add(item.id));
-    setItems([]);
-    setCursor(null);
-    setCounts((prev) =>
-      tab === "everything"
-        ? NO_UNREAD
-        : { focused: 0, everything: Math.max(0, prev.everything - prev.focused) },
-    );
-    clearNotifications(tab)
-      .catch(() => {
-        if (tabRef.current === identity) {
-          setItems((prev) => appendPage(prev, snapshot));
-          setCursor(snapshotCursor);
-        }
-        toast.error(msg("notifications.clear_error"));
-      })
-      .finally(() => {
-        snapshot.forEach((item) => ids.delete(item.id));
+  // The cleared items belong to the account and the side that the inbox left.
+  React.useEffect(() => {
+    for (const clear of clears) if (clear.side !== inboxSide(account)) cancelDelete(clear.id);
+  }, [identity, account]);
+
+  // "Clear all" goes to the server when its Undo time ends.
+  // A cleared item stays in `items` and is left out of the view, so Undo puts it back in its place
+  // and a poll in the undo time does not bring it back.
+  const held = useHeldDeletes();
+  const standing = clears.filter((clear) => held.has(clear.id));
+  const cleared = (item: NotificationItem) => standing.some((clear) => inClear(clear, item));
+  const last = items.at(-1);
+  // Every page after a cleared item is cleared too.
+  const allCleared =
+    last !== undefined &&
+    standing.some((clear) => clear.tab === tab && clear.older && last.created_at <= clear.oldest);
+  const shownItems = standing.length ? items.filter((item) => !cleared(item)) : items;
+  const shownCounts = {
+    focused: standing.reduce((n, clear) => Math.max(0, n - clear.unread.focused), counts.focused),
+    everything: standing.reduce(
+      (n, clear) => Math.max(0, n - clear.unread.everything),
+      counts.everything,
+    ),
+  };
+
+  const clearAll = (event: React.MouseEvent<HTMLElement>) => {
+    const oldest = shownItems.at(-1);
+    if (!oldest) return;
+    const { focused, everything } = shownCounts;
+    const clear: InboxClear = {
+      id: `inbox:${crypto.randomUUID()}`,
+      side: inboxSide(account),
+      tab,
+      ids: new Set(shownItems.map((item) => item.id)),
+      oldest: oldest.created_at,
+      older: cursor !== null && !allCleared,
+      unread: { focused, everything: tab === "everything" ? everything : focused },
+    };
+    clears = [...clears.filter(({ id }) => isDeleteHeld(id)), clear];
+    const panel = event.currentTarget.closest<HTMLElement>("[role=dialog]");
+    deleteWithUndo({
+      id: clear.id,
+      message: msg("notifications.cleared"),
+      failed: msg("notifications.clear_error"),
+      send: async () => {
+        await sendClear(clear, () => isDeleteHeld(clear.id));
+        if (!isDeleteHeld(clear.id)) return;
+        // From here the server's counts are without the cleared items.
+        const { unread } = clear;
+        clear.unread = { ...NO_UNREAD };
+        setCounts((prev) => ({
+          focused: Math.max(0, prev.focused - unread.focused),
+          everything: Math.max(0, prev.everything - unread.everything),
+        }));
         void refreshCounts();
-      });
-  }, [items, cursor, tab, identity, refreshCounts]);
+      },
+      event,
+      focusAfter: () => panel?.focus(),
+    });
+  };
 
   return {
-    counts,
-    items,
+    counts: shownCounts,
+    items: shownItems,
     status,
-    hasMore: cursor !== null,
+    hasMore: cursor !== null && !allCleared,
     loadingMore,
     loadMore,
     retry,
     markRead,
-    markAllRead,
+    markAllRead: () => {
+      // The server marks the cleared items read too, so its next counts are without them.
+      for (const { unread } of standing) {
+        unread.everything = tab === "everything" ? 0 : unread.everything - unread.focused;
+        unread.focused = 0;
+      }
+      markAllRead();
+    },
     remove,
     clearAll,
   };
