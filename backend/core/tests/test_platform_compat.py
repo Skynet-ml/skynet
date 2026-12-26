@@ -1,4 +1,4 @@
-"""Tests for the differences between Unix and Windows. The Windows CI job runs the ``windows`` cases."""
+"""Tests for the differences between Unix and Windows. The ``windows`` cases run only on Windows."""
 
 from __future__ import annotations
 
@@ -392,6 +392,10 @@ def test_windows_keeps_and_sweeps_the_records_of_commands(
     # A backend that starts now has its hidden folder and its lock file, but not the lock.
     (root / ".new").mkdir()
     (root / "new.lock").touch()
+    # A crash before the rename leaves the hidden folder and the lock file.
+    (root / ".old").mkdir()
+    (root / "old.lock").touch()
+    os.utime(root / ".old", (time.time() - 3600, time.time() - 3600))
     command_groups.sweep_crashed()
 
     assert ended == [42]

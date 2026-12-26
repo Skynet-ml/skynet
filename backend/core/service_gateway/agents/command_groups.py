@@ -37,6 +37,8 @@ logger = logging.getLogger(__name__)
 
 _FOLDER = "command-groups"
 _LOCK_FILE = "lock"
+# Far longer than a backend needs to make and rename its hidden folder.
+_START_SECONDS = 60
 _CALLS_SUFFIX = ".calls"
 # In the folder of every backend's records. It has no lock file, so no sweep takes it for a backend's.
 _CRASHED_FOLDER = "crashed-calls"
@@ -319,8 +321,13 @@ def sweep_crashed() -> None:
         return
     for folder in root.iterdir():
         if IS_WINDOWS and folder.suffix == f".{_LOCK_FILE}":
-            # A crash can leave the lock file without its folder. A new backend makes its hidden folder first.
-            if not (root / f".{folder.stem}").exists() and not (root / folder.stem).exists():
+            # A crash can leave the lock file without its folder, or with the empty hidden one.
+            # A new backend makes its hidden folder first and renames it at once, so only an old one is left over.
+            hidden = root / f".{folder.stem}"
+            with contextlib.suppress(OSError):
+                if time.time() - hidden.stat().st_mtime > _START_SECONDS:
+                    hidden.rmdir()
+            if not hidden.exists() and not (root / folder.stem).exists():
                 with contextlib.suppress(OSError):
                     folder.unlink()
             continue
