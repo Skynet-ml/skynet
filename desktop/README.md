@@ -151,8 +151,8 @@ SmartScreen shows a warning. There are no automatic updates yet.
 - The app has its own Postgres 16, Git and `uv`. It opens without Docker. Only
   optimization runs need Docker.
 - The first start needs a network connection to download Python and the packages.
-- The user data is in `%APPDATA%\Skynet`. The Python environment and the unpacked
-  runtime are in `%LOCALAPPDATA%\Skynet`. The uninstaller keeps both folders and
+- The database (`postgres`), the Python environment and the unpacked runtime are in
+  `%LOCALAPPDATA%\Skynet`. The other user data is in `%APPDATA%\Skynet`. The uninstaller keeps both folders and
   shows where they are. To delete the data too, delete them after the uninstall.
 - The app uses the Git of the computer. When there is none, it uses the included Git.
 

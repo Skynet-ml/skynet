@@ -295,6 +295,7 @@ jobs:
           while ((Test-Path "$env:APP_DIR\Skynet.exe") -and (Get-Date) -lt $end) { Start-Sleep 2 }
           if (Test-Path "$env:APP_DIR\Skynet.exe") { throw "the uninstaller left the program files" }
           if (-not (Test-Path "$env:APPDATA\Skynet\logs\desktop.log")) { throw "the uninstaller deleted the user data" }
+          if (-not (Test-Path "$env:LOCALAPPDATA\Skynet\postgres\PG_VERSION")) { throw "the uninstaller deleted the database" }
           if (Test-Path HKCU:\Software\Classes\skynet) { throw "the uninstaller left the skynet:// key" }
       - name: Show the app logs
         if: failure()

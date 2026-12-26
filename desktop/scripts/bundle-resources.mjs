@@ -323,7 +323,7 @@ async function stageUvForWindows() {
 
 /**
  * Stage stage/postgres/{bin,lib,share}: the app runs initdb, pg_ctl and postgres
- * from postgres/bin (src/main/postgres.ts), and Postgres finds lib and share next to bin.
+ * from postgres/bin (src/main/postgres-native.ts), and Postgres finds lib and share next to bin.
  */
 async function stagePostgresForWindows() {
   const licenses = ["server_license.txt", "commandlinetools_3rd_party_licenses.txt"];
@@ -469,7 +469,11 @@ async function stageSandboxImage() {
   if (!WINDOWS) return stageImage(src, path.join(stageDir, "sandbox-image"));
   for (const arch of ["amd64", "arm64"]) {
     const from = path.join(src, arch);
-    if (arch === "amd64" || fs.existsSync(from)) await stageImage(from, path.join(stageDir, "sandbox-image", arch));
+    if (arch !== "amd64" && !fs.existsSync(from)) continue;
+    await stageImage(from, path.join(stageDir, "sandbox-image", arch));
+    // The backend refuses an image without it, and build-sandbox-image.mjs writes it only with --arch.
+    const { imageId } = JSON.parse(fs.readFileSync(path.join(from, "image.json"), "utf8"));
+    if (!imageId) throw new Error(`${from} has no imageId: build the image with --arch ${arch}`);
   }
 }
 
