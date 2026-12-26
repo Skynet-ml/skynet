@@ -245,10 +245,10 @@ export function SavedSecretsSection() {
                 <Button
                   type="button"
                   variant="ghost"
-                  size="icon-sm"
-                  className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                  size="icon"
                   onClick={() => remove(secret)}
                   aria-label={formatMsg("settings.secrets.delete_aria", { name: secret.name })}
+                  className="size-8 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                 >
                   <Trash aria-hidden="true" />
                 </Button>
