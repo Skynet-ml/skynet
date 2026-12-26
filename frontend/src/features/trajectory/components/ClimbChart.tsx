@@ -23,6 +23,7 @@ import { formatBlackboxScore, scoreDecimals as decimalsOf, sentenceCase } from "
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { TERMS } from "@/shared/lib/terms";
 import { cn } from "@/shared/lib/utils";
+import { Skeleton } from "@/shared/ui/skeleton";
 import {
   CanvasControlButton,
   CanvasControlDivider,
@@ -41,10 +42,12 @@ import {
   fullClimbView,
   revealInClimb,
   startClimbView,
+  wholeOnCanvas,
   zoomClimbView,
 } from "../lib/climb-view";
 import { usePinchZoom } from "../lib/pinch-zoom";
 import { displayCandidateId } from "../lib/types";
+import { drawerIsOpen, FocusRing } from "./TrajectoryTree";
 
 // The palette mirrors TrajectoryTree so a climb and a tree read as one family.
 const EDGE_STROKE = "color-mix(in srgb, var(--muted-foreground) 42%, transparent)";
@@ -77,11 +80,6 @@ const COARSE_POINTER_QUERY = "(any-pointer: coarse)";
 // Inline the chart is as tall as the climb's natural layout plus that room;
 // maximized, the climb stretches to the screen instead.
 const PLOT_HEIGHT_PX = CLIMB_LAYOUT.padTop + CLIMB_LAYOUT.plotHeight + CLIMB_LAYOUT.padBottom;
-/** The inline chart's height, for skeletons that stand in for it. */
-export const CLIMB_CHART_HEIGHT_PX = {
-  fine: PLOT_HEIGHT_PX + LEGEND_ROOM_PX,
-  coarse: PLOT_HEIGHT_PX + LEGEND_ROOM_COARSE_PX,
-} as const;
 
 function subscribeCoarsePointer(onChange: () => void): () => void {
   const query = window.matchMedia(COARSE_POINTER_QUERY);
@@ -121,6 +119,13 @@ interface LayerVisibility {
   lineage: boolean;
   winner: boolean;
 }
+
+const ALL_LAYERS: LayerVisibility = {
+  improved: true,
+  regressed: true,
+  lineage: true,
+  winner: true,
+};
 
 interface PanState {
   pointerId: number;
@@ -203,12 +208,7 @@ export function ClimbChart({
   const [isDragging, setIsDragging] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [layers, setLayers] = useState<LayerVisibility>({
-    improved: true,
-    regressed: true,
-    lineage: true,
-    winner: true,
-  });
+  const [layers, setLayers] = useState(ALL_LAYERS);
   const panStateRef = useRef<PanState | null>(null);
   // While versions stream in, "start" follows the newest one and "full" keeps
   // the whole climb in view. A view that the viewer panned or zoomed ("free")
@@ -246,12 +246,12 @@ export function ClimbChart({
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setIsMaximized(false);
+      if (event.key === "Escape" && !drawerIsOpen()) setIsMaximized(false);
     };
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       document.body.style.overflow = previousOverflow;
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [isMaximized]);
 
@@ -280,7 +280,7 @@ export function ClimbChart({
   const focusPoint = live ? newestPoint : (bestPoint ?? newestPoint);
   const fullView = useMemo(() => fullClimbView(plot, bounds), [plot, bounds]);
   const startView = useMemo(
-    () => startClimbView(plot, bounds, focusPoint),
+    () => startClimbView(plot, bounds, focusPoint, FOCUS_MARGIN),
     [plot, bounds, focusPoint],
   );
 
@@ -350,12 +350,12 @@ export function ClimbChart({
         pointerId: e.pointerId,
         startClientX: e.clientX,
         startClientY: e.clientY,
-        startTx: view.tx,
-        startTy: view.ty,
+        startTx: 0,
+        startTy: 0,
         moved: false,
       };
     },
-    [view.tx, view.ty, pinchStart],
+    [pinchStart],
   );
 
   const handlePointerMove = useCallback(
@@ -367,6 +367,9 @@ export function ClimbChart({
       const dy = e.clientY - ps.startClientY;
       if (!ps.moved && Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
         ps.moved = true;
+        // A new version can move the view between the press and the drag.
+        ps.startTx = view.tx;
+        ps.startTy = view.ty;
         followRef.current = "free";
         setIsDragging(true);
         (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
@@ -377,7 +380,7 @@ export function ClimbChart({
         );
       }
     },
-    [plot, bounds, pinchMove],
+    [plot, bounds, view.tx, view.ty, pinchMove],
   );
 
   const handlePointerUp = useCallback(
@@ -423,10 +426,20 @@ export function ClimbChart({
   // Zoomed out, the axis texts keep a readable size, and the gridlines start
   // after the wider tick labels.
   const axisFontSize = Math.max(AXIS_FONT_SIZE, AXIS_MIN_PX / view.k);
-  const tickEnd = Math.max(
-    CLIMB_LAYOUT.padStart - 4,
-    Math.max(...tickLabels.map((label) => label.length)) * 0.6 * axisFontSize,
-  );
+  const tickWidth = Math.max(...tickLabels.map((label) => label.length)) * 0.6 * axisFontSize;
+  const tickEnd = Math.max(CLIMB_LAYOUT.padStart - 4, tickWidth);
+  // The edge of the canvas would cut "0.55" down to "5", which is another score,
+  // so an axis text is drawn only where all of it is in view. All tick labels
+  // count as wide as the widest: the scale stays or goes as one.
+  const axisTextShown = (x: number, width: number, baseline: number) =>
+    wholeOnCanvas(view, { x, y: baseline - axisFontSize, w: width, h: axisFontSize * 1.2 }, size);
+  const captionShown = (text: string, baseline: number) =>
+    axisTextShown(CLIMB_LAYOUT.padStart, text.length * 0.8 * axisFontSize, baseline);
+  const scoreCaption = msg("climb.axis.score");
+  const scoreCaptionY = CLIMB_LAYOUT.padTop - axisFontSize * 1.8;
+  const versionCaption = `${msg("climb.axis.version")} →`;
+  const versionCaptionY =
+    layout.height - CLIMB_LAYOUT.padBottom + Math.max(34, axisFontSize * 1.8);
   // Too close together to read, only the two ends of the scale keep their label.
   const plotHeight = (layout.ticks[0]?.y ?? 0) - (layout.ticks.at(-1)?.y ?? 0);
   const allTicks = plotHeight / (layout.ticks.length - 1) >= axisFontSize * 1.2;
@@ -498,7 +511,8 @@ export function ClimbChart({
                   stroke={GRID_LINE_COLOR}
                   strokeWidth={1}
                 />
-                {allTicks || i === 0 || i === layout.ticks.length - 1 ? (
+                {(allTicks || i === 0 || i === layout.ticks.length - 1) &&
+                axisTextShown(tickEnd - tickWidth, tickWidth, tick.y + axisFontSize * 0.3) ? (
                   <text
                     x={tickEnd}
                     y={tick.y + axisFontSize * 0.3}
@@ -512,26 +526,30 @@ export function ClimbChart({
                 ) : null}
               </g>
             ))}
-            <text
-              x={CLIMB_LAYOUT.padStart}
-              y={CLIMB_LAYOUT.padTop - axisFontSize * 1.8}
-              fontSize={axisFontSize}
-              fontWeight={600}
-              fill={AXIS_INK}
-              style={{ letterSpacing: "0.08em", textTransform: "uppercase" }}
-            >
-              {msg("climb.axis.score")}
-            </text>
-            <text
-              x={CLIMB_LAYOUT.padStart}
-              y={layout.height - CLIMB_LAYOUT.padBottom + Math.max(34, axisFontSize * 1.8)}
-              fontSize={axisFontSize}
-              fontWeight={600}
-              fill={AXIS_INK}
-              style={{ letterSpacing: "0.08em", textTransform: "uppercase" }}
-            >
-              {msg("climb.axis.version")} →
-            </text>
+            {captionShown(scoreCaption, scoreCaptionY) ? (
+              <text
+                x={CLIMB_LAYOUT.padStart}
+                y={scoreCaptionY}
+                fontSize={axisFontSize}
+                fontWeight={600}
+                fill={AXIS_INK}
+                style={{ letterSpacing: "0.08em", textTransform: "uppercase" }}
+              >
+                {scoreCaption}
+              </text>
+            ) : null}
+            {captionShown(versionCaption, versionCaptionY) ? (
+              <text
+                x={CLIMB_LAYOUT.padStart}
+                y={versionCaptionY}
+                fontSize={axisFontSize}
+                fontWeight={600}
+                fill={AXIS_INK}
+                style={{ letterSpacing: "0.08em", textTransform: "uppercase" }}
+              >
+                {versionCaption}
+              </text>
+            ) : null}
           </g>
           <ClimbContent
             layout={layout}
@@ -581,52 +599,8 @@ export function ClimbChart({
         />
       </CanvasControlGroup>
 
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex justify-center px-3 pb-3">
-        <div
-          ref={legendRef}
-          className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-x-3 gap-y-1.5 rounded-full border border-border/50 bg-background/80 px-3 py-1 text-[0.6875rem] text-muted-foreground/80 backdrop-blur"
-        >
-          <LegendToggle
-            pressed={layers.improved}
-            onToggle={() => toggleLayer("improved")}
-            swatch={<RingSwatch color={IMPROVED_FILL} />}
-            label={msg("climb.legend.improved")}
-          />
-          <LegendToggle
-            pressed={layers.regressed}
-            onToggle={() => toggleLayer("regressed")}
-            swatch={<RingSwatch color={REGRESSED_FILL} />}
-            label={msg("climb.legend.regressed")}
-          />
-          <LegendDivider />
-          <LegendToggle
-            pressed={layers.lineage}
-            onToggle={() => toggleLayer("lineage")}
-            swatch={
-              <svg className="h-2.5 w-4" viewBox="0 0 16 10" aria-hidden="true">
-                <path
-                  d="M 1 8 C 8 8, 8 2, 15 2"
-                  fill="none"
-                  stroke={EDGE_STROKE}
-                  strokeWidth="1.6"
-                />
-              </svg>
-            }
-            label={msg("climb.legend.lineage")}
-          />
-          <LegendDivider />
-          <LegendToggle
-            pressed={layers.winner}
-            onToggle={() => toggleLayer("winner")}
-            swatch={
-              <span
-                className="inline-block h-2.5 w-4 rounded-[2px]"
-                style={{ background: WINNER_BADGE_FILL }}
-              />
-            }
-            label={sentenceCase(TERMS.winningCandidate)}
-          />
-        </div>
+      <div className="@container pointer-events-none absolute inset-x-0 bottom-0 z-10 flex justify-center px-3 pb-3">
+        <ClimbLegend ref={legendRef} layers={layers} onToggle={toggleLayer} />
       </div>
     </div>
   );
@@ -644,6 +618,95 @@ export function ClimbChart({
     );
   }
   return body;
+}
+
+function ClimbLegend({
+  ref,
+  layers,
+  onToggle,
+}: {
+  ref?: React.Ref<HTMLDivElement>;
+  layers: LayerVisibility;
+  onToggle: (key: keyof LayerVisibility) => void;
+}) {
+  return (
+    <div
+      ref={ref}
+      className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-x-3 gap-y-1.5 rounded-full border border-border/50 bg-background/80 px-3 py-1 text-[0.6875rem] text-muted-foreground/80 backdrop-blur"
+    >
+      <LegendToggle
+        pressed={layers.improved}
+        onToggle={() => onToggle("improved")}
+        swatch={<RingSwatch color={IMPROVED_FILL} />}
+        label={msg("climb.legend.improved")}
+      />
+      <LegendToggle
+        pressed={layers.regressed}
+        onToggle={() => onToggle("regressed")}
+        swatch={<RingSwatch color={REGRESSED_FILL} />}
+        label={msg("climb.legend.regressed")}
+      />
+      <LegendDivider />
+      <LegendToggle
+        pressed={layers.lineage}
+        onToggle={() => onToggle("lineage")}
+        swatch={
+          <svg className="h-2.5 w-4" viewBox="0 0 16 10" aria-hidden="true">
+            <path
+              d="M 1 8 C 8 8, 8 2, 15 2"
+              fill="none"
+              stroke={EDGE_STROKE}
+              strokeWidth="1.6"
+            />
+          </svg>
+        }
+        label={msg("climb.legend.lineage")}
+      />
+      <LegendDivider />
+      <LegendToggle
+        pressed={layers.winner}
+        onToggle={() => onToggle("winner")}
+        swatch={
+          <span
+            className="inline-block h-2.5 w-4 rounded-[2px]"
+            style={{ background: WINNER_BADGE_FILL }}
+          />
+        }
+        label={sentenceCase(TERMS.winningCandidate)}
+      />
+    </div>
+  );
+}
+
+/**
+ * The inline chart's place while the run loads. The hidden legend wraps as the
+ * real one does, so the height is right in every language and at every width.
+ */
+export function ClimbChartBone() {
+  return (
+    <div
+      className="relative min-h-(--climb-h) any-pointer-coarse:min-h-(--climb-h-coarse)"
+      style={
+        {
+          "--climb-h": `${PLOT_HEIGHT_PX + LEGEND_ROOM_PX}px`,
+          "--climb-h-coarse": `${PLOT_HEIGHT_PX + LEGEND_ROOM_COARSE_PX}px`,
+        } as React.CSSProperties
+      }
+    >
+      <Skeleton
+        height="100%"
+        borderRadius={12}
+        containerClassName="absolute inset-0 block leading-none"
+      />
+      {/* mx-px stands for the chart's border. */}
+      <div
+        className="invisible mx-px flex justify-center px-3"
+        style={{ paddingTop: PLOT_HEIGHT_PX + LEGEND_GAP_PX }}
+      >
+        <ClimbLegend layers={ALL_LAYERS} onToggle={() => {}} />
+      </div>
+    </div>
+  );
 }
 
 interface ClimbContentProps {
@@ -778,8 +841,10 @@ const ClimbContent = memo(function ClimbContent({
                   transition={
                     reduceMotion ? undefined : { duration: 0.45, ease: [0.2, 0.8, 0.2, 1] }
                   }
+                  className="group/node outline-none"
                   style={{ cursor: "pointer", transformBox: "view-box" }}
                 >
+                  <FocusRing radius={R + (winnerShown ? 17 : 9)} />
                   {/* A ring has no fill, so without this disc a click in its middle hits nothing. */}
                   <circle
                     data-node-hit
@@ -927,8 +992,12 @@ const ClimbContent = memo(function ClimbContent({
             initial={reduceMotion ? false : { opacity: 0, y: pending.y }}
             animate={{ opacity: 1, y: pending.y }}
             transition={reduceMotion ? { duration: 0 } : { duration: 0.6, ease: "easeOut" }}
+            className="group/node outline-none"
             style={{ cursor: "pointer" }}
           >
+            <g transform={`translate(${pending.x} 0)`}>
+              <FocusRing radius={R + 17} />
+            </g>
             {pendingSelected ? (
               <circle
                 cx={pending.x}
@@ -1144,6 +1213,8 @@ function LegendToggle({
   );
 }
 
+// Hidden where the legend can wrap: a divider alone at the end of a row divides
+// nothing. The widest legend of all languages is 655px in one row.
 function LegendDivider() {
-  return <span aria-hidden="true" className="inline-block h-3 w-px bg-border/70" />;
+  return <span aria-hidden="true" className="hidden h-3 w-px bg-border/70 @2xl:inline-block" />;
 }

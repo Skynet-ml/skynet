@@ -213,6 +213,14 @@ function useLayoutMorph(
     : { layout: target, progress: 1 };
 }
 
+/**
+ * Whether a drawer is over the fullscreen canvas, so Escape is for the drawer.
+ * Ask in the capture phase: later, the drawer already closed itself.
+ */
+export function drawerIsOpen(): boolean {
+  return document.querySelector('[role="dialog"][data-state="open"]') !== null;
+}
+
 export function TrajectoryTree({
   layout: fullLayout,
   layoutWithoutRejected,
@@ -366,15 +374,15 @@ export function TrajectoryTree({
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !drawerIsOpen()) {
         e.preventDefault();
         setIsMaximized(false);
       }
     };
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
     return () => {
       document.body.style.overflow = prevOverflow;
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, true);
     };
   }, [isMaximized]);
 
@@ -428,12 +436,12 @@ export function TrajectoryTree({
         pointerId: e.pointerId,
         startClientX: e.clientX,
         startClientY: e.clientY,
-        startTx: view.tx,
-        startTy: view.ty,
+        startTx: 0,
+        startTy: 0,
         moved: false,
       };
     },
-    [view.tx, view.ty, pinchStart],
+    [pinchStart],
   );
 
   const handlePointerMove = useCallback(
@@ -445,6 +453,9 @@ export function TrajectoryTree({
       const dy = e.clientY - ps.startClientY;
       if (!ps.moved && Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
         ps.moved = true;
+        // A new candidate can move the view between the press and the drag.
+        ps.startTx = view.tx;
+        ps.startTy = view.ty;
         userInteractedRef.current = true;
         setIsDragging(true);
         (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
@@ -453,7 +464,7 @@ export function TrajectoryTree({
         setView((v) => ({ k: v.k, tx: ps.startTx + dx, ty: ps.startTy + dy }));
       }
     },
-    [pinchMove],
+    [view.tx, view.ty, pinchMove],
   );
 
   const handlePointerUp = useCallback(
@@ -707,7 +718,7 @@ export function TrajectoryTree({
 
       <div
         ref={legendRef}
-        className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center"
+        className="@container pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center"
       >
         <div className="pointer-events-auto inline-flex flex-wrap items-center gap-x-1 gap-y-1 rounded-lg border border-border/70 bg-background/85 px-2 py-1 text-[11px] font-medium text-muted-foreground/90 backdrop-blur-sm">
           <LegendToggle
@@ -1148,7 +1159,7 @@ function HitArea() {
   );
 }
 
-function FocusRing({ radius }: { radius: number }) {
+export function FocusRing({ radius }: { radius: number }) {
   return (
     <circle
       r={radius}
@@ -1257,6 +1268,8 @@ function ScoreSwatch() {
   );
 }
 
+// Hidden where the legend can wrap: a divider alone at the end of a row divides
+// nothing. The widest legend of all languages is 655px in one row.
 function LegendDivider() {
-  return <span aria-hidden="true" className="inline-block h-3 w-px bg-border/70" />;
+  return <span aria-hidden="true" className="hidden h-3 w-px bg-border/70 @2xl:inline-block" />;
 }

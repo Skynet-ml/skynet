@@ -268,7 +268,7 @@ export function ClimbPanel({ job, engine, blackbox, source, replay = false }: Cl
               className="flex shrink-0 items-center gap-1.5 rounded-md border border-border/50 bg-background/80 px-3 py-1 text-[0.6875rem] font-semibold uppercase tracking-wider rtl:tracking-normal text-muted-foreground/80 backdrop-blur"
             >
               <PingDot size="sm" />
-              <span className="tabular-nums">{versionCount}</span>
+              <span className="[font-variant-numeric:tabular-nums]">{versionCount}</span>
             </motion.div>
           )}
         </CardHeader>

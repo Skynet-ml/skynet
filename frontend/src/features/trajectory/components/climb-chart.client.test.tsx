@@ -135,3 +135,93 @@ void test("a node with only a ring has a click area as large as the node, and a 
   await React.act(async () => root.unmount());
   container.remove();
 });
+
+/** Mount a live climb with ``count`` versions; ``grow`` renders it with more. */
+async function mountLive(count: number) {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const grow = (n: number) =>
+    React.act(async () =>
+      root.render(
+        <TooltipProvider>
+          <ClimbChart
+            model={buildClimb(
+              Array.from({ length: n }, (_, i) => seed(i)),
+              [],
+            )}
+            live
+            selectedId={null}
+            newestId={null}
+            scoreDecimals={2}
+            onSelect={() => {}}
+          />
+        </TooltipProvider>,
+      ),
+    );
+  await grow(count);
+  const canvas = () =>
+    document.querySelector<HTMLElement>("[data-trajectory-controls]")!.parentElement!;
+  const tx = () =>
+    Number(/translate\(([-\d.]+)/.exec(canvas().querySelector("svg > g")!.getAttribute("transform")!)![1]);
+  const pointer = (type: string, clientX: number) =>
+    React.act(async () => {
+      canvas().dispatchEvent(
+        new dom.window.MouseEvent(type, { bubbles: true, clientX, clientY: 300, button: 0 }),
+      );
+    });
+  const close = async () => {
+    await React.act(async () => root.unmount());
+    container.remove();
+  };
+  return { canvas, grow, tx, pointer, close };
+}
+
+void test("a drag starts from the present view when a version arrives after the press", async () => {
+  const climb = await mountLive(12);
+  await climb.pointer("pointerdown", 100);
+  await climb.grow(13);
+  const before = climb.tx();
+  await climb.pointer("pointermove", 106);
+  assert.equal(climb.tx() - before, 6);
+  await climb.close();
+});
+
+void test("a climb that starts panned shows no cut axis label", async () => {
+  const climb = await mountLive(12);
+  assert.ok(climb.tx() < 0);
+  assert.equal(climb.canvas().querySelectorAll("svg g[aria-hidden] text").length, 0);
+  await climb.close();
+  const short = await mountLive(3);
+  assert.equal(short.tx(), 0);
+  // Five tick labels and the names of the two axes.
+  assert.equal(short.canvas().querySelectorAll("svg g[aria-hidden] text").length, 7);
+  await short.close();
+});
+
+void test("Escape leaves fullscreen only when no drawer is open", async () => {
+  const climb = await mountLive(3);
+  const fullscreen = () => climb.canvas().classList.contains("fixed");
+  const escape = () =>
+    React.act(async () => {
+      document.body.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+  await React.act(async () => {
+    [...climb.canvas().querySelectorAll<HTMLButtonElement>("[data-trajectory-controls] button")]
+      .at(-1)!
+      .click();
+  });
+  assert.ok(fullscreen());
+  const drawer = document.createElement("div");
+  drawer.setAttribute("role", "dialog");
+  drawer.dataset.state = "open";
+  document.body.append(drawer);
+  await escape();
+  assert.ok(fullscreen());
+  drawer.remove();
+  await escape();
+  assert.ok(!fullscreen());
+  await climb.close();
+});

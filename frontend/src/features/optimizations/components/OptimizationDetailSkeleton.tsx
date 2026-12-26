@@ -1,8 +1,7 @@
 "use client";
 
-import type { CSSProperties } from "react";
 import { useParams, useSearchParams } from "next/navigation";
-import { CLIMB_CHART_HEIGHT_PX, useTrajectoryViewHint } from "@/features/trajectory";
+import { ClimbChartBone, useTrajectoryViewHint } from "@/features/trajectory";
 import { Ghost, Skeleton } from "@/shared/ui/skeleton";
 import { Card, CardContent, CardHeader } from "@/shared/ui/primitives/card";
 import {
@@ -20,23 +19,19 @@ import { RunAccessBanner } from "./RunAccessBanner";
 
 /*
  * Mirrors OptimizationDetailView: header card, tab bar, then the run Overview
- * (pipeline, score cards, trajectory, score progression). A finished run has no
- * status line, so a cold visit draws none.
+ * (status line, pipeline, score cards, trajectory, score progression).
  *
  * A view rendered before in this tab remembered its tab and stage counts (see
  * run-kind-hint.ts), so a revisit draws exactly those; a cold visit draws the
  * most common shape for the run's kind.
  */
 
-// Cold-visit stages (plannedStageKeys): a run on the auto strategy has four. In
-// a finished run each has its elapsed chip, and the search names its engine.
-const GENERIC_STAGES: readonly StageShape[] = [false, true, false, false].map((detail) => ({
-  detail,
-  foot: "chip",
-}));
+const GENERIC_STAGE: StageShape = { detail: false, foot: "time" };
 
+// Cold-visit stage count (plannedStageKeys): a run on the auto strategy has four.
 function stageShapes(shape: RunShape | undefined): readonly StageShape[] {
-  return shape?.stages?.length ? shape.stages : GENERIC_STAGES;
+  if (shape?.stages?.length) return shape.stages;
+  return Array.from({ length: 4 }, () => GENERIC_STAGE);
 }
 
 // Lays out a remembered header line in its own font so the bone wraps onto
@@ -224,12 +219,12 @@ export function OptimizationDetailSkeleton() {
               </span>
             )}
             {params?.id ? (
-              // The copy button: an icon and the id, 44px high on touch.
-              <span className="flex items-center gap-1.5 any-pointer-coarse:min-h-[44px]">
-                <span className="size-3.5 shrink-0" />
+              <span className="inline-flex items-center gap-1">
                 <code className="font-mono text-xs break-all" dir="ltr">
                   <TextBone text={params.id} />
                 </code>
+                {/* The icon-xs copy button. */}
+                <span className="flex size-7 any-pointer-coarse:size-[44px]" />
               </span>
             ) : (
               <div className="flex min-h-7 items-center any-pointer-coarse:min-h-[44px]">
@@ -287,6 +282,10 @@ export function OptimizationDetailSkeleton() {
               <MeasuredOverviewBone blocks={measured} stages={stageShapes(shape)} />
             ) : (
               <div className="space-y-6">
+                <p className="w-[70%] max-w-[460px] text-sm">
+                  <Skeleton />
+                </p>
+
                 <PipelineStagesBone stages={stageShapes(shape)} />
 
                 <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
@@ -334,21 +333,7 @@ export function OptimizationDetailSkeleton() {
                       {/* TrajectoryTree's fixed 560px canvas, or the shorter climb chart
                   when this run is remembered to draw one. */}
                       {climb ? (
-                        <div
-                          className="h-(--climb-h) any-pointer-coarse:h-(--climb-h-coarse)"
-                          style={
-                            {
-                              "--climb-h": `${CLIMB_CHART_HEIGHT_PX.fine}px`,
-                              "--climb-h-coarse": `${CLIMB_CHART_HEIGHT_PX.coarse}px`,
-                            } as CSSProperties
-                          }
-                        >
-                          <Skeleton
-                            height="100%"
-                            borderRadius={12}
-                            containerClassName="block h-full leading-none"
-                          />
-                        </div>
+                        <ClimbChartBone />
                       ) : (
                         <Skeleton height={560} borderRadius={12} />
                       )}

@@ -1,4 +1,6 @@
 import type { View } from "./canvas-view";
+// @ts-expect-error TS5097: node strip-types tests need the .ts extension.
+import { CLIMB_LAYOUT } from "./climb.ts";
 
 // Below this scale the climb's text and nodes get too small to read and to tap,
 // so the climb starts at its natural size (44px nodes) and the viewer pans.
@@ -42,11 +44,37 @@ export function clampClimbView(view: View, plot: Box, layout: Box): View {
   };
 }
 
+// A view that starts inside the strip of the score axis would cut its labels, so
+// it moves those few pixels back to the start of the climb if ``point`` stays in view.
+function clearOfAxis(view: View, point: Point, margin: number, plot: Box): View {
+  const cuts = view.tx < 0 && view.tx > -CLIMB_LAYOUT.padStart * view.k;
+  return cuts && point.x * view.k + margin <= plot.w ? { ...view, tx: 0 } : view;
+}
+
+/** Whether a box of the drawing is on the canvas with no part cut off. */
+export function wholeOnCanvas(view: View, box: Point & Box, canvas: Box): boolean {
+  const x = view.tx + box.x * view.k;
+  const y = view.ty + box.y * view.k;
+  // The slack takes up rounding where a box ends exactly at the edge.
+  return (
+    x >= -0.01 &&
+    y >= -0.01 &&
+    x + box.w * view.k <= canvas.w + 0.01 &&
+    y + box.h * view.k <= canvas.h + 0.01
+  );
+}
+
 /** Where the climb starts: all of it when that is readable, else its natural size around ``focus``. */
-export function startClimbView(plot: Box, layout: Box, focus: Point | null): View {
+export function startClimbView(
+  plot: Box,
+  layout: Box,
+  focus: Point | null,
+  margin: number,
+): View {
   const full = fullClimbView(plot, layout);
   if (full.k >= READABLE_FIT || focus === null) return full;
-  return clampClimbView({ k: 1, tx: plot.w / 2 - focus.x, ty: plot.h / 2 - focus.y }, plot, layout);
+  const centered = { k: 1, tx: plot.w / 2 - focus.x, ty: plot.h / 2 - focus.y };
+  return clearOfAxis(clampClimbView(centered, plot, layout), focus, margin, plot);
 }
 
 /** Zoom around a canvas point, never further out than the full view. */
@@ -71,13 +99,8 @@ export function revealInClimb(
 ): View {
   const into = (at: number, room: number) =>
     at < margin ? margin - at : at > room - margin ? room - margin - at : 0;
-  return clampClimbView(
-    {
-      k: view.k,
-      tx: view.tx + into(view.tx + point.x * view.k, plot.w),
-      ty: view.ty + into(view.ty + point.y * view.k, plot.h),
-    },
-    plot,
-    layout,
-  );
+  const dx = into(view.tx + point.x * view.k, plot.w);
+  const dy = into(view.ty + point.y * view.k, plot.h);
+  const next = clampClimbView({ k: view.k, tx: view.tx + dx, ty: view.ty + dy }, plot, layout);
+  return dx === 0 ? next : clearOfAxis(next, point, margin, plot);
 }

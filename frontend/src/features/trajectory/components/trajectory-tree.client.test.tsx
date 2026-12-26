@@ -186,6 +186,32 @@ void test("a new candidate keeps the framing after the user zoomed, and refits b
   await tree.close();
 });
 
+void test("a drag starts from the present view when a candidate arrives after the press", async () => {
+  const many = Array.from({ length: 9 }, (_, i) => candidate(i, i === 0 ? null : i - 1, i / 20));
+  const tree = await mount(many.slice(0, 8));
+  const at = () =>
+    tree.container
+      .querySelector('[role="tree"]')!
+      .getAttribute("transform")!
+      .match(/-?[\d.]+/g)!
+      .slice(0, 2)
+      .map(Number);
+  const pointer = (type: string, clientY: number) =>
+    React.act(async () => {
+      tree.container
+        .querySelector('[role="tree"]')!
+        .dispatchEvent(
+          new dom.window.MouseEvent(type, { bubbles: true, clientX: 100, clientY, button: 0 }),
+        );
+    });
+  await pointer("pointerdown", 300);
+  await tree.render(many);
+  const [x, y] = at();
+  await pointer("pointermove", 306);
+  assert.deepEqual(at(), [x, y! + 6]);
+  await tree.close();
+});
+
 void test("a run's decimals cover its candidates, its rejected proposals and its result", () => {
   const event = (name: string, metrics: Record<string, unknown>) => ({
     event: name,

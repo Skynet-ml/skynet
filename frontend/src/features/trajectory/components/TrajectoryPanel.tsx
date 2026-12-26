@@ -207,10 +207,10 @@ export function TrajectoryPanel({ job, blackbox, source, replay = false }: Traje
               className="flex shrink-0 items-center gap-1.5 rounded-md border border-border/50 bg-background/80 px-3 py-1 text-[0.6875rem] font-semibold uppercase tracking-wider rtl:tracking-normal text-muted-foreground/80 backdrop-blur"
             >
               <PingDot size="sm" />
-              <span className="tabular-nums">{candidateCount}</span>
+              <span className="[font-variant-numeric:tabular-nums]">{candidateCount}</span>
             </motion.div>
           ) : (
-            <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wider rtl:tracking-normal text-muted-foreground tabular-nums">
+            <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wider rtl:tracking-normal text-muted-foreground [font-variant-numeric:tabular-nums]">
               {candidateCount}
             </span>
           )}
