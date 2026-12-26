@@ -66,6 +66,7 @@ import type {
   OptimizationPayloadResponse,
 } from "@/shared/types/api";
 import type { SharedOptimizationData } from "@/shared/lib/api";
+import { NO_EDITS_IN_ROWS, runEdits } from "@/shared/lib/list-edits";
 import { extractBlackboxScorePoints } from "../lib/blackbox";
 import { canReplay, extractCandidates, minimizesRun, scopeToLatestLane } from "@/features/trajectory";
 import {
@@ -530,7 +531,16 @@ export function OptimizationDetailView({
   const authReady = isShare || sessionStatus === "authenticated";
   const { copy: copyRunId } = useCopyToClipboard();
 
-  const [job, setJob] = useState<OptimizationStatusResponse | null>(null);
+  const [loadedJob, setJob] = useState<OptimizationStatusResponse | null>(null);
+  // A rename in the sidebar shows here at once, and goes back here too when it fails.
+  const [editsInJob, setEditsInJob] = useState(NO_EDITS_IN_ROWS);
+  const edits = runEdits.useEdits();
+  const job = useMemo(
+    () =>
+      loadedJob &&
+      runEdits.show([loadedJob], editsInJob, () => (source === "hosted" ? null : id))[0]!,
+    [loadedJob, editsInJob, edits, source, id],
+  );
   // Opening a run shared with the caller shows it in Shared with me again if
   // they hid it there.
   const memberRole = isShare ? shareRole : (job?.effective_role ?? null);
@@ -630,6 +640,7 @@ export function OptimizationDetailView({
   const fetchJob = useCallback(async () => {
     if (fetchingRef.current) return;
     fetchingRef.current = true;
+    const saved = runEdits.savedNow();
     try {
       // Send what we already hold so the server can return just the newer tail
       // of progress_events / logs instead of the whole (growing) history. First
@@ -644,6 +655,7 @@ export function OptimizationDetailView({
       const data = await getJob(id, cursor, source);
       rememberRunKind(id, data.optimization_type);
       setJob((cur) => mergeJobDelta(cur, data));
+      setEditsInJob(saved);
       setError(null);
     } catch (err) {
       console.warn("OptimizationDetailView: getJob failed", err);
@@ -781,18 +793,12 @@ export function OptimizationDetailView({
 
   useEffect(() => {
     if (skipNetwork) return;
-    const onRenamed = (e: Event) => {
-      const { optimizationId, name } = (e as CustomEvent).detail;
-      if (optimizationId === id) setJob((prev) => (prev ? { ...prev, name } : prev));
-    };
     const onUpdated = (e: Event) => {
       const { optimizationId } = (e as CustomEvent).detail;
       if (optimizationId === id) void fetchJob();
     };
-    window.addEventListener("optimization-renamed", onRenamed);
     window.addEventListener("optimization-updated", onUpdated);
     return () => {
-      window.removeEventListener("optimization-renamed", onRenamed);
       window.removeEventListener("optimization-updated", onUpdated);
     };
   }, [id, fetchJob, skipNetwork]);

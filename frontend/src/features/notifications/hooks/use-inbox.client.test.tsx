@@ -33,6 +33,9 @@ Object.defineProperty(dom.window.document, "hidden", { configurable: true, get: 
 };
 
 let requests: string[] = [];
+/** Holds the next read mark until it resolves. */
+let holdRead: Promise<void> | null = null;
+let readDown = false;
 let ids: string[] = [];
 let counts = { focused: 0, everything: 0 };
 let listDown = false;
@@ -58,7 +61,12 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
     await hold;
     return answer;
   }
-  if (pathname.endsWith("/read")) return Response.json({});
+  if (/\/read(-all)?$/.test(pathname)) {
+    const hold = holdRead;
+    holdRead = null;
+    await hold;
+    return Response.json({ detail: "down" }, { status: readDown ? 500 : 200 });
+  }
   assert.ok(pathname.endsWith("/notifications"), `unexpected request ${pathname}`);
   requests.push("list");
   if (listDown) return Response.json({ detail: "down" }, { status: 500 });
@@ -122,6 +130,8 @@ beforeEach(() => {
   listDown = false;
   afterSnapshot = null;
   holdCounts = null;
+  holdRead = null;
+  readDown = false;
   hidden = false;
   root = createRoot(document.createElement("div"));
 });
@@ -256,4 +266,57 @@ void test("another tab or another account starts over, also with equal counts", 
     "list",
   ]);
   assert.deepEqual(shown(), ["theirs"]);
+});
+
+const unread = () => inbox.items.filter((item) => !item.read_at).map((item) => item.id);
+
+void test("a refused read puts back the dot and the count of only that item", async () => {
+  ids = ["one", "two"];
+  counts = { focused: 2, everything: 2 };
+  await render({ open: true });
+  readDown = true;
+  let answer = () => {};
+  holdRead = new Promise((resolve) => (answer = resolve));
+  await React.act(async () => inbox.markRead(inbox.items[0]!));
+  assert.deepEqual(unread(), ["two"]);
+  assert.equal(inbox.counts.everything, 1);
+  await React.act(async () => answer());
+  await settle();
+  assert.deepEqual(unread(), ["one", "two"]);
+  assert.equal(inbox.counts.everything, 2);
+});
+
+void test("a refused Mark all as read puts back the dots and the counts", async () => {
+  ids = ["one", "two"];
+  counts = { focused: 2, everything: 2 };
+  await render({ open: true });
+  readDown = true;
+  await React.act(async () => inbox.markAllRead());
+  await settle();
+  assert.deepEqual(unread(), ["one", "two"]);
+  assert.equal(inbox.counts.everything, 2);
+});
+
+void test("a list read from before the save that answers last does not bring the dot back", async () => {
+  await render({ open: true });
+  let list = () => {};
+  holdList = new Promise((resolve) => (list = resolve));
+  await tick();
+  await React.act(async () => inbox.markRead(inbox.items[0]!));
+  await settle();
+  await React.act(async () => list());
+  await settle();
+  assert.deepEqual(unread(), []);
+});
+
+void test("a list answer during the save keeps the item read", async () => {
+  await render({ open: true });
+  let answer = () => {};
+  holdRead = new Promise((resolve) => (answer = resolve));
+  await React.act(async () => inbox.markRead(inbox.items[0]!));
+  await tick();
+  assert.deepEqual(unread(), []);
+  await React.act(async () => answer());
+  await settle();
+  assert.deepEqual(unread(), []);
 });

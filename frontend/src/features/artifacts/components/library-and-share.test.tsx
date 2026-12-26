@@ -123,7 +123,7 @@ const summary = (id: string, over: Row = {}): Row => ({
 let entries: Row[] = [];
 let workspace: Row[] = [];
 let shares: Row[] = [];
-let answers: Record<string, () => Response> = {};
+let answers: Record<string, () => Response | Promise<Response>> = {};
 let calls: Array<{ path: string; method: string; body?: unknown }> = [];
 async function route(url: string, init: RequestInit): Promise<Response> {
   const method = init.method ?? "GET";
@@ -378,6 +378,39 @@ void it("renames an entry", async () => {
   await type(input, "New");
   await click(msg("artifacts.library.save_confirm"));
   assert.deepEqual(called("PATCH", "/artifact-library/e1")[0]?.body, { title: "New" });
+  await view.unmount();
+});
+
+void it("shows a new title at once, puts the old one back on a failure, and keeps the typed title", async () => {
+  entries = [entry("e9", { title: "Old" })];
+  let reply: (response: Response) => void = () => {};
+  answers["PATCH /artifact-library/e9"] = () => new Promise((resolve) => (reply = resolve));
+  const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
+  await act(async () => libraryTab(view.host)!.click());
+  await flush();
+  const row = () => view.host.querySelector("[data-entry]")!;
+  const field = () =>
+    document.querySelector<HTMLInputElement>(`input[aria-label="${msg("artifacts.library.name")}"]`);
+  const rename = (title: string) =>
+    click(formatMsg("artifacts.library.rename", { title }), row());
+  await rename("Old");
+  await type(field()!, "New");
+  await click(msg("artifacts.library.save_confirm"));
+  assert.ok(rowButton(row()).textContent!.includes("New"), "before the answer");
+  await act(async () => reply(Response.json({ detail: "down" }, { status: 500 })));
+  await flush();
+  assert.ok(rowButton(row()).textContent!.includes("Old"));
+  await rename("Old");
+  assert.equal(field()!.value, "New");
+  // A list read from before the save answers with the old title: the new one stays.
+  await click(msg("artifacts.library.save_confirm"));
+  await act(async () => window.dispatchEvent(new CustomEvent(LIBRARY_CHANGED_EVENT)));
+  await flush();
+  assert.ok(rowButton(row()).textContent!.includes("New"));
+  entries = [entry("e9", { title: "New" })];
+  await act(async () => reply(Response.json(entry("e9", { title: "New" }))));
+  await flush();
+  assert.ok(rowButton(row()).textContent!.includes("New"));
   await view.unmount();
 });
 

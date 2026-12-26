@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { NO_EDITS_IN_ROWS, artifactEdits } from "@/shared/lib/list-edits";
 import { listLibrary, listReceivedShares, listWorkspaceArtifacts } from "../lib/api";
 import type { ArtifactKind, ArtifactSummary, LibraryEntry, ReceivedShare } from "../lib/types";
 
@@ -495,9 +496,22 @@ export interface UiLibrary {
  *   keeps the last lists.
  */
 export function useUiLibrary(enabled = true): UiLibrary {
-  const [entries, setEntries] = React.useState<readonly LibraryEntry[]>([]);
+  // Each list keeps the renames that its rows already hold.
+  const [entryRead, setEntryRead] = React.useState({ rows: [] as LibraryEntry[], edits: NO_EDITS_IN_ROWS });
   const [shares, setShares] = React.useState<readonly ReceivedShare[]>([]);
-  const [artifacts, setArtifacts] = React.useState<readonly ArtifactSummary[]>([]);
+  const [artifactRead, setArtifactRead] = React.useState({
+    rows: [] as ArtifactSummary[],
+    edits: NO_EDITS_IN_ROWS,
+  });
+  const edits = artifactEdits.useEdits();
+  const entries = React.useMemo(
+    () => artifactEdits.show(entryRead.rows, entryRead.edits, (entry) => entry.id),
+    [entryRead, edits],
+  );
+  const artifacts = React.useMemo(
+    () => artifactEdits.show(artifactRead.rows, artifactRead.edits, (artifact) => artifact.id),
+    [artifactRead, edits],
+  );
   const [tick, setTick] = React.useState(0);
   const [artifactTick, setArtifactTick] = React.useState(0);
   const [done, setDone] = React.useState({ entries: false, shares: false, artifacts: false });
@@ -516,9 +530,10 @@ export function useUiLibrary(enabled = true): UiLibrary {
   React.useEffect(() => {
     if (!enabled) return;
     let live = true;
+    const saved = artifactEdits.savedNow();
     void listLibrary().then((list) => {
       if (!live) return;
-      setEntries(list);
+      setEntryRead({ rows: list, edits: saved });
       setDone((d) => (d.entries ? d : { ...d, entries: true }));
       failed("entries", false);
     }, () => live && failed("entries", true));
@@ -535,9 +550,10 @@ export function useUiLibrary(enabled = true): UiLibrary {
   React.useEffect(() => {
     if (!enabled) return;
     let live = true;
+    const saved = artifactEdits.savedNow();
     void listWorkspaceArtifacts().then((list) => {
       if (!live) return;
-      setArtifacts(list);
+      setArtifactRead({ rows: list, edits: saved });
       setDone((d) => (d.artifacts ? d : { ...d, artifacts: true }));
       failed("artifacts", false);
     }, () => live && failed("artifacts", true));

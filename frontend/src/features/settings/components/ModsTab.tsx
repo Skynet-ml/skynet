@@ -3,7 +3,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
-import { deleteMod, listMods, setModEnabled, type LookModResult } from "@/shared/lib/api";
+import { deleteMod, listMods, setModEnabled, type LookMod, type LookModResult } from "@/shared/lib/api";
 import { useCachedResource } from "@/shared/hooks/use-cached-resource";
 import { onLinkChange } from "@/shared/hooks/use-linked-account";
 import { parseCustomTheme } from "@/shared/lib/custom-theme";
@@ -57,12 +57,18 @@ export function ModsTab() {
     failed: loadFailed,
     loading,
     reload: load,
+    set,
     stale,
   } = useCachedResource(MODS_KEY, listMods);
   const mods = data?.mods;
   useRememberedCount(MODS_KEY, mods && !loadFailed ? mods.length : null);
   // One action at a time for all rows: two at once could leave the wrong colors on screen.
   const [busy, setBusy] = React.useState(false);
+  // The switch the user just moved: it shows the new side until the server answers.
+  const [moved, setMoved] = React.useState<{ name: string; on: boolean } | null>(null);
+  // Only one mod colors the app, so turning one on turns the others off.
+  const isOn = (mod: LookMod) =>
+    !moved ? mod.on : mod.name === moved.name ? moved.on : mod.on && !moved.on;
 
   // The on state comes from the server's colors, so read again when the colors change here.
   const shownTheme = React.useRef(customTheme);
@@ -92,9 +98,24 @@ export function ModsTab() {
       })
       .finally(() => {
         setBusy(false);
+        setMoved(null);
         // Also after a refusal: another device or the assistant can have deleted the mod.
         load();
       });
+  };
+
+  const toggle = (name: string, on: boolean) => {
+    if (busy) return;
+    setMoved({ name, on });
+    run(async () => {
+      const result = await setModEnabled(name, on);
+      // The kept list changes with the answer, so the switch does not jump back before the reload.
+      if (data && result.client_patch) {
+        const shown = (mod: LookMod) => (mod.name === name ? on : mod.on && !on);
+        set({ ...data, mods: data.mods.map((mod) => ({ ...mod, on: shown(mod) })) });
+      }
+      return result;
+    });
   };
 
   return (
@@ -141,9 +162,11 @@ export function ModsTab() {
               </div>
               <div className="flex shrink-0 items-center gap-1">
                 <Switch
-                  checked={mod.on}
-                  disabled={busy}
-                  onCheckedChange={(on) => run(() => setModEnabled(mod.name, on))}
+                  checked={isOn(mod)}
+                  // The moved switch keeps its color and the focus; `toggle` ignores a second click.
+                  disabled={busy && moved?.name !== mod.name}
+                  aria-busy={moved?.name === mod.name || undefined}
+                  onCheckedChange={(on) => toggle(mod.name, on)}
                   aria-label={formatMsg("settings.mods.toggle_aria", { name: mod.name })}
                 />
                 <Button

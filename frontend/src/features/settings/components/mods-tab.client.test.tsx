@@ -146,9 +146,16 @@ void test("the rows turn mods on, delete them, and wait for one action at a time
     assert.deepEqual(changes[0]!.body, { name: "one", enabled: true });
     assert.deepEqual(
       buttons().map((button) => button.disabled),
-      [true, true, true, true],
-      "every row waits",
+      [false, true, true, true],
+      "every other control waits",
     );
+    assert.deepEqual(
+      switches().map((toggle) => toggle.getAttribute("aria-checked")),
+      ["true", "false"],
+      "the switches move before the answer",
+    );
+    await React.act(async () => switches()[0]!.click());
+    assert.equal(changes.length, 1, "a second click waits too");
     stored = [mod("one", true), mod("two", false)];
     await React.act(async () =>
       changes[0]!.reply({ ok: true, client_patch: { custom_theme: LOOK } }),
@@ -160,6 +167,20 @@ void test("the rows turn mods on, delete them, and wait for one action at a time
     );
     assert.match(dom.window.localStorage.getItem(CUSTOM_THEME_STORAGE_KEY) ?? "", /Ocean/);
     assert.ok(buttons().every((button) => !button.disabled));
+
+    // A refused change moves the switches back.
+    await React.act(async () => switches()[1]!.click());
+    assert.deepEqual(
+      switches().map((toggle) => toggle.getAttribute("aria-checked")),
+      ["false", "true"],
+    );
+    await React.act(async () => changes[1]!.reply({ detail: "failed" }, 500));
+    await settle();
+    assert.deepEqual(
+      switches().map((toggle) => toggle.getAttribute("aria-checked")),
+      ["true", "false"],
+    );
+    changes.splice(1, 1);
 
     // A failed delete keeps the row and frees the buttons.
     await React.act(async () => buttons()[1]!.click());

@@ -17,7 +17,13 @@ import {
   renameLibraryEntry,
 } from "../lib/api";
 import type { ArtifactKind, ArtifactSummary, LibraryEntry } from "../lib/types";
-import { artifactInfo, libraryErrorText, saveForShare, useArtifactActions } from "./ArtifactActions";
+import {
+  artifactInfo,
+  libraryErrorText,
+  renameTitle,
+  saveForShare,
+  useArtifactActions,
+} from "./ArtifactActions";
 import { kindLabel, titleDir } from "./ArtifactHeader";
 
 // Its importers keep this path; the actions module owns it to avoid an import cycle.
@@ -86,7 +92,7 @@ function EntryRow({
   const actions = useArtifactActions({
     title: entry.title,
     info: artifactInfo({ updatedAt: entry.updated_at, sharedBy: entry.shared_by }),
-    rename: owner ? (title) => renameLibraryEntry(entry.id, title) : undefined,
+    rename: owner ? (title) => renameTitle(entry.id, title, renameLibraryEntry) : undefined,
     share: owner ? async () => entry.id : undefined,
     remove: () => deleteLibraryEntry(entry.id),
     removeMode: owner ? "delete" : "leave",
@@ -141,7 +147,7 @@ function ArtifactRow({ artifact }: { artifact: ArtifactSummary }) {
           msg("auto.features.agent.panel.components.conversationdrawer.untitled")
         : null,
     }),
-    rename: (next) => renameArtifact(artifact.id, next),
+    rename: (next) => renameTitle(artifact.id, next, renameArtifact),
     share: () => saveForShare(artifact.id),
     remove: () => deleteArtifact(artifact.id),
     deleteDescription: msg("artifacts.delete_description"),

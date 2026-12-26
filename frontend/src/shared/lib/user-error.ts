@@ -82,3 +82,13 @@ export function userErrorMessage(err: unknown, fallback?: string): string {
   }
   return fallback ?? msg("errors.generic");
 }
+
+/**
+ * Pick the copy for a change that showed at once and now goes back. The dialog
+ * or the menu of the change is closed, so a server or network failure names the
+ * action with `failed`; a refusal keeps its own reason.
+ */
+export function failedActionMessage(err: unknown, failed: string): string {
+  const text = userErrorMessage(err, failed);
+  return err instanceof ApiError && err.status < 500 ? text : failed;
+}
