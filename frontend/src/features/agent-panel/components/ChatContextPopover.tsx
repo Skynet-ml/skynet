@@ -141,8 +141,11 @@ function ContextBar({ rows }: { rows: readonly ContextPanelRow[] }) {
  * A file's path on one line. The folders give way first, so the file name
  * stays in view; the full path shows on hover and focus. A touch screen has
  * no hover, so there the path wraps.
+ *
+ * The path is a tab stop only while its list is `open`: the popover's focus
+ * loop counts tab stops by `tabIndex` and does not know `inert`.
  */
-function ItemPath({ path }: { path: string }) {
+function ItemPath({ path, open }: { path: string; open: boolean }) {
   const cut = path.lastIndexOf("/");
   if (cut < 0) return <bdi className="min-w-0 truncate">{path}</bdi>;
   return (
@@ -156,7 +159,7 @@ function ItemPath({ path }: { path: string }) {
     >
       <span
         dir="ltr"
-        tabIndex={0}
+        tabIndex={open ? 0 : undefined}
         data-testid="context-path"
         className="flex min-w-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring any-pointer-coarse:flex-wrap"
       >
@@ -170,9 +173,9 @@ function ItemPath({ path }: { path: string }) {
 }
 
 /** An item's name: a path, a kind of message, "Other" for the unnamed rest, or the name itself. */
-function ItemName({ rowId, name }: { rowId: string; name: string }) {
+function ItemName({ rowId, name, open }: { rowId: string; name: string; open: boolean }) {
   if (!name) return <span>{msg("agent.context.row.other")}</span>;
-  if (rowId === "memory_files") return <ItemPath path={name} />;
+  if (rowId === "memory_files") return <ItemPath path={name} open={open} />;
   if (rowId === "messages" && Object.hasOwn(MESSAGE_KINDS, name))
     return <span>{msg(MESSAGE_KINDS[name]!)}</span>;
   return <bdi className="min-w-0 [overflow-wrap:anywhere]">{name}</bdi>;
@@ -204,13 +207,13 @@ function DetailLine({
 }
 
 /** What a row holds, by connector when the tools name one. */
-function RowDetails({ row, f }: { row: ContextPanelRow; f: Formats }) {
+function RowDetails({ row, open, f }: { row: ContextPanelRow; open: boolean; f: Formats }) {
   const hasPercent = row.percent != null;
   const lines = (items: readonly ContextItem[]) =>
     items.map((item, i) => (
       <li key={i} data-testid="context-item">
         <DetailLine tokens={f.compact.format(item.tokens)} hasPercent={hasPercent}>
-          <ItemName rowId={row.id} name={item.name} />
+          <ItemName rowId={row.id} name={item.name} open={open} />
         </DetailLine>
       </li>
     ));
@@ -299,7 +302,7 @@ function ContextRow({ row, f }: { row: ContextPanelRow; f: Formats }) {
             inert={open ? undefined : true}
           >
             <div className="min-w-0 overflow-hidden">
-              <RowDetails row={row} f={f} />
+              <RowDetails row={row} open={open} f={f} />
             </div>
           </div>
         </>
