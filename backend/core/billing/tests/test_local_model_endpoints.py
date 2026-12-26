@@ -43,7 +43,6 @@ from core.billing.byok_bridge import inject_byok_connections
 from core.billing.byok_upstreams import (
     UPSTREAMS,
     is_hosted_provider_base,
-    refuse_mapped_metadata,
     resolve_upstream,
     validate_custom_base,
 )
@@ -329,14 +328,6 @@ def test_metadata_address_literals_are_refused_in_the_desktop_app(
 ) -> None:
     """A metadata address typed as the host is refused too, over plain HTTP."""
     assert all(_refusals(vault, gateway, f"http://{host}/v1").values())
-
-
-def test_mapped_metadata_check_keeps_other_addresses() -> None:
-    """Only a mapped link-local address is refused; other addresses come back unchanged."""
-    for address in ("8.8.8.8", "::1", "::ffff:192.168.1.20", "192.168.1.20"):
-        assert refuse_mapped_metadata(address) == address
-    with pytest.raises(ValueError, match="metadata"):
-        refuse_mapped_metadata("::ffff:169.254.169.254")
 
 
 @pytest.mark.parametrize("local_mode", [False, True])

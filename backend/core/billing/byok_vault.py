@@ -48,7 +48,6 @@ from .byok_upstreams import (
     canonical_base,
     deepseek_base,
     is_hosted_provider_base,
-    refuse_mapped_metadata,
     validate_custom_base,
 )
 from .mcp_broker import EndpointResolutionError, _pinned_address, _PinnedTransport
@@ -1179,7 +1178,7 @@ class ProviderKeyVault:
                 provider == "openrouter"
                 and canonical_base(api_base) in {"https://openrouter.ai", "https://openrouter.ai/api/v1"}
             ):
-                refuse_mapped_metadata(_pinned_address(api_base, settings.local_mode, label="custom provider endpoint"))
+                _pinned_address(api_base, settings.local_mode, label="custom provider endpoint")
         except EndpointResolutionError:
             resolution_failed = True
         except ValueError as error:
@@ -1391,9 +1390,7 @@ class ProviderKeyVault:
                     "https://openrouter.ai/api/v1",
                 }
                 if not canonical_openrouter:
-                    address = refuse_mapped_metadata(
-                        _pinned_address(api_base, settings.local_mode, label="custom provider endpoint")
-                    )
+                    address = _pinned_address(api_base, settings.local_mode, label="custom provider endpoint")
         except EndpointResolutionError:
             return STATUS_UNVERIFIED
         except ValueError as error:

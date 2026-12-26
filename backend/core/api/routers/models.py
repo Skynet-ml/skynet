@@ -29,6 +29,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
+from ...billing.mcp_broker import is_metadata_address
 from ...billing.openrouter_quotes import fetch_endpoint_prices, price_text_request, resolve_model_slug
 from ...billing.operation_pricing import ChargePolicy, UnpricedOperationError
 from ...billing.vercel_usage import sandbox_hold_cents
@@ -54,16 +55,6 @@ from ..response_limits import AGENT_MAX_LIST, AGENT_MAX_TEXT, cap_list, truncate
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
 _DISCOVER_ALLOWED_SCHEMES = frozenset({"http", "https"})
-
-# Cloud metadata service addresses that we never probe, even when the
-# operator has explicitly opted in to private-range discovery — these are
-# the canonical credential-exfil paths in EC2/GCE/Azure/IBM.
-_DISCOVER_BLOCKED_HOSTS = frozenset(
-    {
-        ipaddress.ip_address("169.254.169.254"),
-        ipaddress.ip_address("fd00:ec2::254"),
-    }
-)
 
 
 def _validate_discover_url(raw_url: str) -> tuple[str, str | None, str | None]:
@@ -95,7 +86,9 @@ def _validate_discover_url(raw_url: str) -> tuple[str, str | None, str | None]:
         return raw_url, None, "Hostname could not be resolved"
     addresses = {ipaddress.ip_address(info[4][0]) for info in infos}
     for addr in addresses:
-        if (getattr(addr, "ipv4_mapped", None) or addr) in _DISCOVER_BLOCKED_HOSTS:
+        # Never probed, even with private-range discovery on: these are the
+        # canonical credential-exfil paths in EC2/GCE/Azure/IBM.
+        if is_metadata_address(addr):
             return raw_url, None, "Address is on the blocked metadata-service list"
     # In the desktop app the private network is the user's own, for example a model server at home.
     if not (settings.discover_allow_private or settings.local_mode):

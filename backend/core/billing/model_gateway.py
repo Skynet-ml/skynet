@@ -40,7 +40,6 @@ from .byok_upstreams import (
     OPENROUTER,
     ProviderUpstream,
     byok_model_prefix,
-    refuse_mapped_metadata,
     resolve_upstream,
     validate_byok_novelty,
     validate_custom_base,
@@ -974,9 +973,7 @@ class ModelGateway:
         if upstream.slug == "custom":
             try:
                 validate_custom_base(upstream.base_url)
-                address = refuse_mapped_metadata(
-                    _pinned_address(upstream.base_url, settings.local_mode, label="custom provider endpoint")
-                )
+                address = _pinned_address(upstream.base_url, settings.local_mode, label="custom provider endpoint")
             except ValueError as error:
                 raise UnpricedOperationError(str(error)) from error
             client = httpx.Client(

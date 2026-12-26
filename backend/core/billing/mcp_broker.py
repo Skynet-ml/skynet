@@ -232,6 +232,20 @@ def _rpc_method(request: httpx.Request) -> str:
     return str(body.get("method") or "") if isinstance(body, dict) else ""
 
 
+def is_metadata_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return whether an address is a cloud metadata service, also in its IPv4-mapped IPv6 form.
+
+    A caller that permits private addresses has no other check that stops the mapped form.
+
+    Args:
+        address: A resolved address.
+
+    Returns:
+        True when a connection to the address reaches a metadata service.
+    """
+    return (getattr(address, "ipv4_mapped", None) or address) in _METADATA_ADDRESSES
+
+
 def _pinned_address(url: str, allow_private: bool, *, label: str = "MCP endpoint") -> str:
     """Apply endpoint-discovery policy once and pin its permitted destination address.
 
@@ -260,7 +274,7 @@ def _pinned_address(url: str, allow_private: bool, *, label: str = "MCP endpoint
         raise EndpointResolutionError(f"The {label} hostname has no resolved addresses.")
     for info in infos:
         address = ipaddress.ip_address(info[4][0])
-        if address in _METADATA_ADDRESSES:
+        if is_metadata_address(address):
             raise ValueError(f"The {label} resolves to a blocked metadata-service address.")
         if not allow_private and not address.is_global:
             raise ValueError(f"This deployment does not permit a private {label}.")

@@ -20,6 +20,10 @@ local backend drives the sync, and only while the Mac is linked:
   duplicates.
 - A key that comes from hosted keeps hosted's status; the Mac makes no
   provider call for it.
+- A custom key that only the Mac can use (see :func:`_local_only`) never
+  leaves the Mac, and hosted never overwrites or deletes it. When the user
+  changes a synced key into such a key, the sync deletes the old hosted copy,
+  so no stale key stays on the account.
 - When hosted refuses a local version, the sync does not send it again. A
   later hosted change then wins.
 
@@ -32,17 +36,21 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
+import socket
 import threading
 import time
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlalchemy import Engine
 
 from ..api.errors import DomainError
-from ..billing.byok_vault import ProviderKeyVault, SyncedKey
+from ..billing.byok_vault import NO_KEY, ProviderKeyVault, SyncedKey
+from ..billing.mcp_broker import EndpointResolutionError, _pinned_address
 from ..config import settings
 from . import hosted_link
 
@@ -53,6 +61,8 @@ KEYS_PATH = "/billing/byok/keys"
 # A stored digest with this mark means hosted refused this local version of
 # the key. The sync does not send it again until the key changes on a side.
 _REFUSED = "!"
+# Names that only a private network or the machine itself answers.
+_LOCAL_NAMES = (".localhost", ".local", ".localdomain", ".internal", ".lan", ".home", ".home.arpa")
 
 _state_lock = threading.Lock()
 _running = False
@@ -101,6 +111,67 @@ def _identity(key: SyncedKey) -> str:
     """
     fields = [key.provider, key.api_base or None, key.secret or ""]
     return hmac.new(_hmac_key(), json.dumps(fields).encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _saved_as_local(key: SyncedKey) -> bool:
+    """Return whether the saved data alone shows that only the Mac can use a key.
+
+    Args:
+        key: A key with its secret.
+
+    Returns:
+        True for a key with no real secret, and for an endpoint with plain
+        HTTP, a private address, a local host name or a bad URL.
+    """
+    if key.secret == NO_KEY:
+        return True
+    if not key.api_base:
+        return False
+    try:
+        parsed = urlsplit(key.api_base)
+        host = (parsed.hostname or "").rstrip(".")
+    except ValueError:
+        return True
+    if parsed.scheme != "https":
+        return True
+    try:
+        return not ipaddress.ip_address(host).is_global
+    except ValueError:
+        pass
+    try:
+        # The resolver also accepts short and numeric forms, such as 127.1.
+        return not ipaddress.ip_address(socket.inet_aton(host)).is_global
+    except (OSError, ValueError):
+        return "." not in host or host.endswith(_LOCAL_NAMES)
+
+
+def _local_only(key: SyncedKey) -> bool:
+    """Return whether only the Mac can use a key, so it must not leave the Mac.
+
+    A public-looking host name can still resolve to a private address, so the
+    name is looked up when the saved data does not decide.
+
+    Args:
+        key: A key with its secret.
+
+    Returns:
+        True for a key that must stay on the Mac.
+
+    Raises:
+        DomainError: 400 when the host name does not resolve now. The sync
+            then skips the key, because the name can be a private one.
+    """
+    if _saved_as_local(key):
+        return True
+    if not key.api_base:
+        return False
+    try:
+        _pinned_address(key.api_base, False, label="custom provider endpoint")
+    except EndpointResolutionError as error:
+        raise DomainError("billing.byok_invalid_endpoint", status=400) from error
+    except ValueError:
+        return True
+    return False
 
 
 def _account_tag(account: str) -> str:
@@ -356,6 +427,8 @@ def _add_to_hosted(engine: Engine, username: str, vault: ProviderKeyVault, mine:
     Returns:
         False: the local key does not change.
     """
+    if _local_only(mine):
+        return False
     digest = _digest(mine)
     body = {
         "provider": mine.provider,
@@ -423,6 +496,39 @@ def _deleted_on_hosted(username: str, vault: ProviderKeyVault, mine: SyncedKey) 
     return True
 
 
+def _sync_paired(
+    engine: Engine,
+    username: str,
+    vault: ProviderKeyVault,
+    mine: SyncedKey,
+    theirs: SyncedKey | None,
+    account: str,
+) -> bool:
+    """Sync an active local key that has a pair, and end the pair of a key that must stay here.
+
+    Args:
+        engine: Local database that holds the link.
+        username: The local user.
+        vault: The local key vault.
+        mine: The local key.
+        theirs: The hosted key it mirrors, or ``None`` when hosted deleted it.
+        account: The linked account tag.
+
+    Returns:
+        Whether the local key changed.
+    """
+    if theirs is None:
+        if not _local_only(mine):
+            return _deleted_on_hosted(username, vault, mine)
+    elif mine.secret is None or theirs.secret is None or _digest(mine) == _digest(theirs) or not _local_only(mine):
+        return _sync_pair(engine, username, vault, mine, theirs, mine.hosted_sync_digest, account)
+    elif mine.hosted_sync_digest != _digest(mine) and _identity(mine) != _identity(theirs):
+        # The user made this key local, so hosted still holds the version from before.
+        return _delete_on_hosted(engine, username, vault, mine, theirs)
+    vault.mark_synced(username, mine.id, hosted_key_id=None, digest=None, hosted_account=None)
+    return False
+
+
 def _sync_once(engine: Engine, username: str) -> bool:
     """Run one full key sync.
 
@@ -458,16 +564,14 @@ def _sync_once(engine: Engine, username: str) -> bool:
             changed |= _guarded(
                 lambda mine=mine, theirs=theirs: _delete_on_hosted(engine, username, vault, mine, theirs)
             )
-        elif theirs is None:
-            changed |= _guarded(lambda mine=mine: _deleted_on_hosted(username, vault, mine))
         else:
             changed |= _guarded(
-                lambda mine=mine, theirs=theirs: _sync_pair(
-                    engine, username, vault, mine, theirs, mine.hosted_sync_digest, account
-                )
+                lambda mine=mine, theirs=theirs: _sync_paired(engine, username, vault, mine, theirs, account)
             )
 
-    free = {key.id: key for key in hosted if key.id not in claimed and key.secret is not None}
+    free = {
+        key.id: key for key in hosted if key.id not in claimed and key.secret is not None and not _saved_as_local(key)
+    }
     by_identity = {_identity(key): key for key in free.values()}
     for mine in local:
         paired_here = mine.hosted_key_id is not None and mine.hosted_account == account

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ipaddress
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
@@ -104,28 +103,6 @@ def validate_custom_base(base: str) -> None:
         raise ValueError(
             f"Custom provider endpoints require {allowed} without credentials, query or fragment."
         ) from error
-
-
-def refuse_mapped_metadata(address: str) -> str:
-    """Refuse a metadata-service address in its IPv4-mapped IPv6 form.
-
-    The shared address check compares plain addresses only. The hosted app
-    refuses the mapped form as a private address, but the desktop app permits
-    private addresses, so the form needs its own check.
-
-    Args:
-        address: The pinned IP address that the shared check accepted.
-
-    Returns:
-        The same address.
-
-    Raises:
-        ValueError: When the address is a mapped link-local address.
-    """
-    mapped = getattr(ipaddress.ip_address(address), "ipv4_mapped", None)
-    if mapped is not None and mapped.is_link_local:
-        raise ValueError("The custom provider endpoint resolves to a blocked metadata-service address.")
-    return address
 
 
 def is_hosted_provider_base(base: str) -> bool:

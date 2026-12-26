@@ -51,7 +51,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..billing.budgets import CHUNK_CENTS, BudgetService
-from ..billing.byok_upstreams import refuse_mapped_metadata, resolve_upstream
+from ..billing.byok_upstreams import resolve_upstream
 from ..billing.data_policy import DEFAULT_DATA_POLICY, DataPolicy, apply_data_policy
 from ..billing.mcp_broker import _pinned_address, _PinnedTransport
 from ..billing.model_dispatch import (
@@ -229,9 +229,7 @@ class LeaseModelClient:
             self._client = client or httpx.Client(timeout=MODEL_TIMEOUT_SECONDS)
         else:
             # The user names this host, so each call goes to the one address that the check accepted.
-            address = refuse_mapped_metadata(
-                _pinned_address(upstream.base_url, settings.local_mode, label="custom provider endpoint")
-            )
+            address = _pinned_address(upstream.base_url, settings.local_mode, label="custom provider endpoint")
             self._owns_client = True
             self._client = httpx.Client(
                 transport=_PinnedTransport(upstream.base_url, address),

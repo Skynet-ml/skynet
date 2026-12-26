@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import secrets
+import socket
 from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any
@@ -24,7 +25,7 @@ from sqlalchemy.pool import StaticPool
 
 from ...api.auth import AuthenticatedUser, get_authenticated_user
 from ...api.routers.billing import create_billing_router
-from ...billing.byok_vault import ProviderKeyVault
+from ...billing.byok_vault import NO_KEY, ProviderKeyVault
 from ...config import settings
 from ...storage.models import BillingProviderKeyModel, UserConnectorModel
 from .. import byok_sync, hosted_link
@@ -42,6 +43,7 @@ class FakeKeyStore:
 
     keys: dict[str, dict[str, Any]] = field(default_factory=dict)
     calls: list[tuple[str, str]] = field(default_factory=list)
+    sent: list[str] = field(default_factory=list)
     refused_secrets: set[str] = field(default_factory=set)
     refused_patches: set[str] = field(default_factory=set)
     failing_patches: set[str] = field(default_factory=set)
@@ -86,6 +88,7 @@ class FakeKeyStore:
         if path != "/desktop/v1/byok-keys" and not path.startswith("/billing/byok/keys"):
             return None
         self.calls.append((request.method, path))
+        self.sent.append(request.content.decode("utf-8"))
         if self.down:
             return httpx.Response(500, json={"code": "internal"})
         if path == "/desktop/v1/byok-keys":
@@ -564,3 +567,268 @@ def test_a_synced_rename_keeps_saved_preflights_fresh(engine: Engine, store: Fak
         )
         assert stored is True
         assert (updated_at() != before) is moved
+
+
+_PUBLIC_BASE = "https://models.example.com/v1"
+_LOCAL_ENTRIES = [
+    ("http://models.example.com/v1", _LOCAL_SECRET),
+    ("https://127.0.0.1:11434/v1", _LOCAL_SECRET),
+    ("https://127.1/v1", _LOCAL_SECRET),
+    ("https://192.168.1.20/v1", _LOCAL_SECRET),
+    ("https://169.254.7.7/v1", _LOCAL_SECRET),
+    ("https://[::1]/v1", _LOCAL_SECRET),
+    ("https://[fe80::1]/v1", _LOCAL_SECRET),
+    ("https://[::ffff:10.0.0.5]/v1", _LOCAL_SECRET),
+    ("https://localhost/v1", _LOCAL_SECRET),
+    ("https://gpu-box/v1", _LOCAL_SECRET),
+    ("https://GPU.local./v1", _LOCAL_SECRET),
+    ("https://gpu.home.arpa/v1", _LOCAL_SECRET),
+    (_PUBLIC_BASE, NO_KEY),
+]
+
+
+@pytest.fixture
+def dns(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """Answer name lookups from a table; a name that is not in it does not resolve.
+
+    Args:
+        monkeypatch: Pytest fixture used to swap the resolver.
+
+    Returns:
+        The table of host name to address.
+    """
+    table = {"models.example.com": "8.8.8.8"}
+
+    def resolve(host: str, port: Any, *_args: Any, **_kwargs: Any) -> list[Any]:
+        """Answer one lookup, or fail as the resolver does."""
+        if host not in table:
+            raise socket.gaierror("no such name")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (table[host], port or 443))]
+
+    monkeypatch.setattr("core.billing.mcp_broker.socket.getaddrinfo", resolve)
+    return table
+
+
+def _save(engine: Engine, secret: str, api_base: str, *, key_id: str | None = None, label: str = "Box") -> str:
+    """Store a custom entry as the settings screen leaves it, with no endpoint check.
+
+    Args:
+        engine: Local database.
+        secret: The entry's secret.
+        api_base: The entry's endpoint.
+        key_id: The entry to change, or ``None`` for a new one.
+        label: The entry's label.
+
+    Returns:
+        The entry's id.
+    """
+    vault = _vault(engine)
+    with Session(engine) as session:
+        row = session.get(BillingProviderKeyModel, key_id) if key_id else None
+        if row is None:
+            row = BillingProviderKeyModel(username=_USER, provider="custom", sort_order=0, status="verified")
+            session.add(row)
+        row.secret_ciphertext = vault._cipher().encrypt(secret.encode("utf-8"))
+        row.last4 = secret[-4:]
+        row.api_base = api_base
+        row.label = label
+        session.commit()
+        return row.id
+
+
+def _entries(engine: Engine) -> list[tuple[str | None, str | None]]:
+    """Return the local active keys as ``(endpoint, secret)``.
+
+    Args:
+        engine: Local database.
+
+    Returns:
+        The keys in key order.
+    """
+    return [(key.api_base, key.secret) for key in _vault(engine).export_keys(_USER)]
+
+
+@pytest.mark.parametrize(("api_base", "secret"), _LOCAL_ENTRIES)
+def test_a_local_only_entry_never_leaves_the_mac(
+    engine: Engine, hosted: FakeHosted, store: FakeKeyStore, dns: dict[str, str], api_base: str, secret: str
+) -> None:
+    """The sync sends no write for an entry that only the Mac can use, and keeps the entry."""
+    _link(engine, hosted)
+    _save(engine, secret, api_base)
+
+    _sync(engine)
+    _sync(engine)
+
+    assert set(store.calls) == {("GET", "/desktop/v1/byok-keys")}
+    assert "".join(store.sent) == ""
+    assert _entries(engine) == [(api_base, secret)]
+
+
+def test_a_public_endpoint_with_a_real_key_still_syncs(
+    engine: Engine, hosted: FakeHosted, store: FakeKeyStore, dns: dict[str, str]
+) -> None:
+    """A public HTTPS entry reaches hosted once, and its later change reaches hosted too."""
+    _link(engine, hosted)
+    key_id = _save(engine, _LOCAL_SECRET, _PUBLIC_BASE)
+    _sync(engine)
+    [remote] = store.keys.values()
+    assert (remote["api_base"], remote["secret"]) == (_PUBLIC_BASE, _LOCAL_SECRET)
+
+    _save(engine, "sk-local-test-0003", _PUBLIC_BASE, key_id=key_id)
+    _sync(engine)
+    [remote] = store.keys.values()
+    assert (remote["api_base"], remote["secret"]) == (_PUBLIC_BASE, "sk-local-test-0003")
+
+
+def test_a_public_name_with_a_private_address_stays_on_the_mac(
+    engine: Engine, hosted: FakeHosted, store: FakeKeyStore, dns: dict[str, str]
+) -> None:
+    """A name that resolves to a private address, or not at all, sends nothing until it is public."""
+    _link(engine, hosted)
+    base = "https://gpu.example.com/v1"
+    _save(engine, _LOCAL_SECRET, base)
+
+    _sync(engine)
+    dns["gpu.example.com"] = "192.168.1.20"
+    _sync(engine)
+    assert "".join(store.sent) == ""
+
+    dns["gpu.example.com"] = "8.8.4.4"
+    _sync(engine)
+    assert [key["api_base"] for key in store.keys.values()] == [base]
+
+
+@pytest.mark.parametrize(("api_base", "secret"), [*_LOCAL_ENTRIES, ("https://gpu.example.com/v1", _LOCAL_SECRET)])
+def test_an_entry_that_becomes_local_deletes_the_old_hosted_copy(
+    engine: Engine, hosted: FakeHosted, store: FakeKeyStore, dns: dict[str, str], api_base: str, secret: str
+) -> None:
+    """Hosted keeps no stale key, gets nothing about the new entry, and the entry stays."""
+    dns["gpu.example.com"] = "10.0.0.5"
+    _link(engine, hosted)
+    key_id = _save(engine, _HOSTED_SECRET, _PUBLIC_BASE)
+    _sync(engine)
+    [hosted_id] = store.keys
+    store.sent.clear()
+    store.calls.clear()
+
+    _save(engine, secret, api_base, key_id=key_id)
+    _sync(engine)
+    _sync(engine)
+
+    assert store.keys == {}
+    writes = [call for call in store.calls if call[0] != "GET"]
+    assert writes == [("DELETE", f"/billing/byok/keys/{hosted_id}")]
+    assert "".join(store.sent) == ""
+    assert _entries(engine) == [(api_base, secret)]
+
+
+def test_an_outage_keeps_the_delete_of_the_old_copy_for_the_next_sync(
+    engine: Engine, hosted: FakeHosted, store: FakeKeyStore, dns: dict[str, str]
+) -> None:
+    """An entry that became local while hosted was down still removes its old copy later."""
+    _link(engine, hosted)
+    key_id = _save(engine, _LOCAL_SECRET, _PUBLIC_BASE)
+    _sync(engine)
+
+    _save(engine, _LOCAL_SECRET, "http://192.168.1.20/v1", key_id=key_id)
+    store.down = True
+    _sync(engine)
+    assert len(store.keys) == 1
+    store.down = False
+    _sync(engine)
+
+    assert store.keys == {}
+    assert _entries(engine) == [("http://192.168.1.20/v1", _LOCAL_SECRET)]
+
+
+def test_an_entry_that_becomes_public_again_syncs(
+    engine: Engine, hosted: FakeHosted, store: FakeKeyStore, dns: dict[str, str]
+) -> None:
+    """The end of a pair does not block the entry when the user makes it public later."""
+    _link(engine, hosted)
+    key_id = _save(engine, _LOCAL_SECRET, "http://192.168.1.20/v1")
+    _sync(engine)
+    _save(engine, _LOCAL_SECRET, _PUBLIC_BASE, key_id=key_id)
+    _sync(engine)
+
+    assert [key["api_base"] for key in store.keys.values()] == [_PUBLIC_BASE]
+    assert _entries(engine) == [(_PUBLIC_BASE, _LOCAL_SECRET)]
+
+
+@pytest.mark.parametrize("change", ["delete", "edit"])
+def test_hosted_cannot_delete_or_overwrite_a_local_only_entry(
+    engine: Engine, hosted: FakeHosted, store: FakeKeyStore, dns: dict[str, str], change: str
+) -> None:
+    """A paired entry whose name is private now survives a hosted delete or edit.
+
+    The hosted edit is a public key of its own, so it arrives as a second entry.
+    """
+    base = "https://gpu.example.com/v1"
+    dns["gpu.example.com"] = "8.8.4.4"
+    _link(engine, hosted)
+    _save(engine, _LOCAL_SECRET, base)
+    _sync(engine)
+    [hosted_id] = store.keys
+
+    dns["gpu.example.com"] = "192.168.1.20"
+    if change == "delete":
+        store.keys.clear()
+        expected = [(base, _LOCAL_SECRET)]
+    else:
+        store.keys[hosted_id].update(secret=_HOSTED_SECRET, api_base=_PUBLIC_BASE)
+        expected = [(base, _LOCAL_SECRET), (_PUBLIC_BASE, _HOSTED_SECRET)]
+    _sync(engine)
+    _sync(engine)
+
+    assert _entries(engine) == expected
+    assert list(store.keys) == ([] if change == "delete" else [hosted_id])
+
+
+def test_a_rename_of_a_private_entry_keeps_the_same_hosted_key(
+    engine: Engine, hosted: FakeHosted, store: FakeKeyStore, dns: dict[str, str]
+) -> None:
+    """Only a new key or endpoint makes the hosted copy stale, so a rename does not delete it."""
+    base = "https://gpu.example.com/v1"
+    dns["gpu.example.com"] = "8.8.4.4"
+    _link(engine, hosted)
+    key_id = _save(engine, _LOCAL_SECRET, base)
+    _sync(engine)
+
+    dns["gpu.example.com"] = "192.168.1.20"
+    _save(engine, _LOCAL_SECRET, base, key_id=key_id, label="Renamed")
+    _sync(engine)
+
+    assert _remote(store) == [(_LOCAL_SECRET, "Box", False)]
+    assert _local(engine) == [(_LOCAL_SECRET, "Renamed", False)]
+
+
+def test_a_keyless_hosted_entry_is_not_copied_to_the_mac(
+    engine: Engine, hosted: FakeHosted, store: FakeKeyStore, dns: dict[str, str]
+) -> None:
+    """The stand-in for no key does not sync from hosted, and hosted keeps its entry."""
+    _link(engine, hosted)
+    key_id = store.add(NO_KEY, provider="custom")
+    store.keys[key_id]["api_base"] = _PUBLIC_BASE
+    _save(engine, NO_KEY, _PUBLIC_BASE)
+
+    _sync(engine)
+
+    assert _entries(engine) == [(_PUBLIC_BASE, NO_KEY)]
+    assert list(store.keys) == [key_id]
+    assert all(call[0] == "GET" for call in store.calls)
+
+
+def test_a_local_only_entry_is_not_named_in_logs(
+    engine: Engine, hosted: FakeHosted, store: FakeKeyStore, dns: dict[str, str], caplog: pytest.LogCaptureFixture
+) -> None:
+    """The skip of an entry logs neither its key nor its address."""
+    caplog.set_level(logging.DEBUG)
+    _link(engine, hosted)
+    _save(engine, _LOCAL_SECRET, "https://gpu.example.com/v1")
+    _save(engine, _LOCAL_SECRET, "http://192.168.1.20/v1")
+
+    _sync(engine)
+
+    assert "Skipped a provider key" in caplog.text
+    for text in (_LOCAL_SECRET, "gpu.example.com", "192.168.1.20"):
+        assert text not in caplog.text
