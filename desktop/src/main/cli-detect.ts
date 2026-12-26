@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { executableName, isWindows, pathOf, type Platform } from "./platform";
+import { cliFolders } from "./platform/paths";
 import { buildChildEnv } from "./shell-env";
 
 /** When set, every binary (container and docker) is looked up only in this directory. */
@@ -23,7 +25,7 @@ const defaultRunner: Runner = (file, args, env) =>
     execFile(
       file,
       args,
-      { env, timeout: PROBE_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024, encoding: "utf8" },
+      { env, timeout: PROBE_TIMEOUT_MS, windowsHide: true, maxBuffer: 2 * 1024 * 1024, encoding: "utf8" },
       (err, stdout, stderr) => {
         const code = err ? (typeof err.code === "number" ? err.code : 1) : 0;
         resolve({ code, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
@@ -32,9 +34,13 @@ const defaultRunner: Runner = (file, args, env) =>
   });
 
 /** The directories searched for docker. */
-export function searchDirs(loginPath: string, env: NodeJS.ProcessEnv = process.env): string[] {
+export function searchDirs(loginPath: string, env: NodeJS.ProcessEnv = process.env, platform?: Platform): string[] {
   const fake = env[FAKE_CLI_DIR_ENV];
   if (fake) return [fake];
+  if (isWindows(platform)) {
+    const own = loginPath.split(pathOf(platform).delimiter).filter(Boolean);
+    return [...new Set([...own, ...cliFolders(env.USERPROFILE, env, platform)])];
+  }
   const home = env.HOME ?? "";
   // Docker Desktop links its CLI into ~/.docker/bin when it lacks admin rights for /usr/local/bin.
   const extras = ["/opt/homebrew/bin", "/usr/local/bin", `${home}/.docker/bin`, `${home}/.local/bin`];
@@ -42,10 +48,10 @@ export function searchDirs(loginPath: string, env: NodeJS.ProcessEnv = process.e
   return [...new Set(dirs)];
 }
 
-/** Find an executable by name in the given directories. */
-export function findExecutable(name: string, dirs: string[]): string | null {
+/** Find an executable by name in the given directories. On Windows only an .exe, which Node can start without a shell. */
+export function findExecutable(name: string, dirs: string[], platform?: Platform): string | null {
   for (const dir of dirs) {
-    const candidate = path.join(dir, name);
+    const candidate = path.join(dir, executableName(name, platform));
     try {
       const stat = fs.statSync(candidate);
       if (!stat.isFile()) continue;
@@ -65,9 +71,9 @@ export function containerBin(bundled: string, env: NodeJS.ProcessEnv = process.e
 }
 
 /** The PATH children see: the fake dir first when it is set, so fakes win over real installs. */
-export function childPath(loginPath: string, env: NodeJS.ProcessEnv = process.env): string {
+export function childPath(loginPath: string, env: NodeJS.ProcessEnv = process.env, platform?: Platform): string {
   const fake = env[FAKE_CLI_DIR_ENV];
-  return fake ? `${fake}:${loginPath}` : loginPath;
+  return fake ? `${fake}${pathOf(platform).delimiter}${loginPath}` : loginPath;
 }
 
 /** Find docker and check that its daemon answers. */

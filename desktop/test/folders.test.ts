@@ -13,6 +13,7 @@ import {
   recordPickedFolder,
   rememberPickedFolder,
   resolvePickedFile,
+  resolveWithPickedRoot,
   revealPickedFolder,
   type FolderSender,
 } from "../src/main/folders";
@@ -28,6 +29,14 @@ describe("isValidFolderName", () => {
     for (const name of ["", " ", " lead", "trail ", ".", "..", "a..b", "../x", "a/b", "/abs", "a\\b", "a\0b", "x".repeat(256), "ת".repeat(128), null, undefined, 1, ["a"]]) {
       expect(isValidFolderName(name)).toBe(false);
     }
+  });
+
+  it("refuses the reserved names and characters of Windows only on Windows", () => {
+    for (const name of ["CON", "con", "nul.txt", "COM1", "lpt9.log", "aux .txt", "a:b", "a?", 'a"b', "a|b", "a<b", "tab\there", "dot."]) {
+      expect(isValidFolderName(name, "win32"), name).toBe(false);
+      expect(isValidFolderName(name, "darwin"), name).toBe(true);
+    }
+    for (const name of ["console", "com10", "my-harness", "תיקייה", "a.b"]) expect(isValidFolderName(name, "win32"), name).toBe(true);
   });
 });
 
@@ -132,7 +141,8 @@ describe("recordPickedFolder", () => {
   it("stores the resolved path of a linked folder", () => {
     const real = folder("real");
     const link = path.join(tmp, "link");
-    fs.symlinkSync(real, link);
+    // A junction is the folder link that Windows lets every user create. Other systems ignore the word.
+    fs.symlinkSync(real, link, "junction");
     recordPickedFolder(stateDir, link);
     expect(read()).toEqual([real]);
   });
@@ -220,7 +230,8 @@ describe("resolvePickedFile", () => {
   });
 
   it("refuses a folder the user did not pick, an escape, a link out, a folder and a missing file", () => {
-    fs.symlinkSync(path.join(path.dirname(root), "outside.txt"), path.join(root, "link.txt"));
+    // Windows lets only some users create a file link. Without the link the check below reads a missing file.
+    if (process.platform !== "win32") fs.symlinkSync(path.join(path.dirname(root), "outside.txt"), path.join(root, "link.txt"));
     expect(resolvePickedFile(state, path.dirname(root), "outside.txt")).toBeNull();
     expect(resolvePickedFile(state, root, "../outside.txt")).toBeNull();
     expect(resolvePickedFile(state, root, "link.txt")).toBeNull();
@@ -242,10 +253,23 @@ describe("resolvePickedFile", () => {
     }
   });
 
+  it("never looks at a path on another computer that the user did not pick (Windows)", () => {
+    const realpath = vi.spyOn(fs, "realpathSync");
+    try {
+      for (const file of ["\\\\host\\share\\a.md", "//host/share/a.md", "\\\\?\\C:\\a.md"]) {
+        expect(resolveWithPickedRoot(state, root, file, "win32")).toBeNull();
+      }
+      expect(resolveWithPickedRoot(state, "//host/share", "a.md", "win32")).toBeNull();
+      expect(realpath).not.toHaveBeenCalled();
+    } finally {
+      realpath.mockRestore();
+    }
+  });
+
   it("refuses an absolute file outside the folder, and a folder that links out", () => {
     expect(resolvePickedFile(state, root, path.join(path.dirname(root), "outside.txt"))).toBeNull();
     expect(resolvePickedFile(state, root, "/etc/hosts")).toBeNull();
-    fs.symlinkSync(path.dirname(root), path.join(root, "up"));
+    fs.symlinkSync(path.dirname(root), path.join(root, "up"), "junction");
     expect(resolvePickedFile(state, path.join(root, "up"), "outside.txt")).toBeNull();
   });
 });
@@ -268,7 +292,8 @@ describe("isSafeToOpen", () => {
     expect(isSafeToOpen(write("page.html"))).toBe(false);
     expect(isSafeToOpen(write("share.smbloc"))).toBe(false);
     expect(isSafeToOpen(write("Makefile"))).toBe(false);
-    expect(isSafeToOpen(write("data.csv", 0o755))).toBe(false);
+    // Windows has no executable bit.
+    if (process.platform !== "win32") expect(isSafeToOpen(write("data.csv", 0o755))).toBe(false);
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });

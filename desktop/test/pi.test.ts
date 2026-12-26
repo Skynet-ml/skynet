@@ -1,10 +1,10 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { foreignBinaries, pruneForeignPrebuilds } from "../scripts/prune-prebuilds.mjs";
-import { installPiLauncher, piEnv } from "../src/main/pi";
+import { installPiLauncher, piEnv, piLauncher } from "../src/main/pi";
 
 let dir: string;
 
@@ -29,7 +29,7 @@ function stage(): { resources: string; node: string; cli: string } {
 }
 
 describe("installPiLauncher", () => {
-  it("runs the bundled CLI with the app's Node and passes every argument", () => {
+  it.skipIf(process.platform === "win32")("runs the bundled CLI with the app's Node and passes every argument", () => {
     const { resources, node, cli } = stage();
     const launcher = installPiLauncher(resources, path.join(dir, "bin"), node);
     expect(launcher).toBe(path.join(dir, "bin", "pi"));
@@ -47,7 +47,7 @@ describe("installPiLauncher", () => {
 
   // This runs under plain Node. The same check with the built app's Skynet Helper
   // (dist/mac-arm64/Skynet.app) printed cli=unset and child=unset (SKY-1343).
-  it("hides node mode from the CLI and from the commands it runs", () => {
+  it.skipIf(process.platform === "win32")("hides node mode from the CLI and from the commands it runs", () => {
     const { resources, cli } = stage();
     fs.writeFileSync(
       cli,
@@ -62,18 +62,49 @@ describe("installPiLauncher", () => {
     expect(out.trim().split("\n")).toEqual(["cli=unset", "child=unset"]);
   });
 
+  it("writes a .cmd file for Windows that keeps % signs and refuses a quote", () => {
+    expect(piLauncher("C:\\a 100%\\Skynet.exe", "C:\\pi\\cli.js", "data:x", "win32").split("\r\n")).toEqual([
+      "@echo off",
+      "setlocal DisableDelayedExpansion",
+      '"%SystemRoot%\\System32\\chcp.com" 65001 >nul',
+      'set "ELECTRON_RUN_AS_NODE=1"',
+      '"C:\\a 100%%\\Skynet.exe" --import "data:x" "C:\\pi\\cli.js" %*',
+      "",
+    ]);
+    expect(() => piLauncher('C:\\a"b', "cli.js", "data:x", "win32")).toThrow(/quote/);
+  });
+
+  it.runIf(process.platform === "win32")("[Windows] starts the CLI with arguments that contain spaces, out of node mode", () => {
+    dir = path.join(dir, "ש 100%");
+    const { resources, cli } = stage();
+    fs.writeFileSync(
+      cli,
+      [
+        'const { execFileSync } = require("node:child_process");',
+        'const child = execFileSync(process.execPath, ["-p", "process.env.ELECTRON_RUN_AS_NODE ?? null"], { encoding: "utf8" }).trim();',
+        "console.log(JSON.stringify([process.env.ELECTRON_RUN_AS_NODE ?? null, child, process.argv.slice(2)]));",
+      ].join("\n"),
+    );
+    const launcher = installPiLauncher(resources, path.join(dir, "bin"), process.execPath);
+    expect(launcher).toBe(path.join(dir, "bin", "pi.cmd"));
+    const out = execSync(`"${launcher}" --mode rpc "a b"`, { encoding: "utf8", env: { SystemRoot: process.env.SystemRoot } });
+    expect(JSON.parse(out)).toEqual([null, "null", ["--mode", "rpc", "a b"]]);
+    dir = path.dirname(dir);
+  }, 30_000);
+
   it("deletes an old launcher and returns null when the app has no bundled Pi", () => {
     const bin = path.join(dir, "bin");
     fs.mkdirSync(bin);
-    fs.writeFileSync(path.join(bin, "pi"), "old");
+    const name = process.platform === "win32" ? "pi.cmd" : "pi";
+    fs.writeFileSync(path.join(bin, name), "old");
     expect(installPiLauncher(path.join(dir, "Resources"), bin, "/usr/bin/false")).toBeNull();
-    expect(fs.existsSync(path.join(bin, "pi"))).toBe(false);
+    expect(fs.existsSync(path.join(bin, name))).toBe(false);
   });
 });
 
 describe("piEnv", () => {
   it("puts the launcher folder first on PATH and sets PI_BINARY", () => {
-    expect(piEnv("/data/bin/pi", "/usr/bin:/bin")).toEqual({ PATH: "/data/bin:/usr/bin:/bin", PI_BINARY: "/data/bin/pi" });
+    expect(piEnv("/data/bin/pi", "/usr/bin:/bin", "darwin")).toEqual({ PATH: "/data/bin:/usr/bin:/bin", PI_BINARY: "/data/bin/pi" });
   });
 
   it("keeps PATH and unsets PI_BINARY when there is no launcher", () => {
@@ -81,7 +112,13 @@ describe("piEnv", () => {
   });
 
   it("moves the launcher folder to the front when PATH already has it", () => {
-    expect(piEnv("/data/bin/pi", "/opt/pi:/data/bin:/usr/bin").PATH).toBe("/data/bin:/opt/pi:/usr/bin");
+    expect(piEnv("/data/bin/pi", "/opt/pi:/data/bin:/usr/bin", "darwin").PATH).toBe("/data/bin:/opt/pi:/usr/bin");
+  });
+});
+
+describe("piEnv on Windows", () => {
+  it("joins with ; and finds the launcher folder", () => {
+    expect(piEnv("C:\\data\\bin\\pi.cmd", "C:\\x;C:\\data\\bin", "win32")).toEqual({ PATH: "C:\\data\\bin;C:\\x", PI_BINARY: "C:\\data\\bin\\pi.cmd" });
   });
 });
 
@@ -150,7 +187,7 @@ describe("foreignBinaries", () => {
     expect(foreignBinaries(dir).sort()).toEqual([path.join("fat32", "without.node"), path.join("fat64", "without.node")]);
   });
 
-  it("names the file that it cannot read", () => {
+  it.skipIf(process.platform === "win32")("names the file that it cannot read", () => {
     binary("locked/secret.node", [0x7f, 0x45, 0x4c, 0x46]);
     fs.chmodSync(path.join(dir, "locked", "secret.node"), 0o000);
     expect(() => foreignBinaries(dir)).toThrow(/^cannot read locked\/secret\.node: EACCES/);

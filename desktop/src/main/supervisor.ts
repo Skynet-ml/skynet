@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import { isWindows, type Platform } from "./platform";
+import { killTree, startOptions } from "./platform/process-control";
 import type { RuntimeStatus } from "./container-runtime";
 import type { Timeline } from "./step-timing";
 
@@ -78,8 +80,14 @@ export function killActiveCommands(): void {
 function killGroup(child: ChildProcess): void {
   // pid is undefined when spawn failed; process.kill(-0) would signal our own group.
   if (!child.pid) return;
+  if (isWindows() && child.exitCode !== null) {
+    // The number can belong to another program now. A child that still holds the output must not keep the command open.
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+    return;
+  }
   try {
-    process.kill(-child.pid, "SIGKILL");
+    killTree(child.pid, "SIGKILL");
   } catch {
     child.kill("SIGKILL");
   }
@@ -103,7 +111,7 @@ export function runCommand(
     let stderr = "";
     let child: ChildProcess;
     try {
-      child = spawn(file, args, { env: opts.env, cwd: opts.cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+      child = spawn(file, args, { env: opts.env, cwd: opts.cwd, ...startOptions(), stdio: ["ignore", "pipe", "pipe"] });
     } catch (err) {
       resolve({ code: 127, stdout: "", stderr: String(err) });
       return;
@@ -138,6 +146,9 @@ export function runCommand(
  * A long-running service (API or frontend). It runs in its own process group
  * so that stopping it also stops grandchildren: `uv run` starts Python as a
  * child, and SIGTERM to uv alone would orphan the server.
+ *
+ * Windows has no SIGTERM, so there a closed stdin asks the service to stop (see
+ * pythonCommand), and only the end of the grace period kills the tree.
  */
 export class ManagedProcess {
   private child: ChildProcess | null = null;
@@ -149,7 +160,7 @@ export class ManagedProcess {
     readonly name: string,
     private readonly file: string,
     private readonly args: string[],
-    private readonly opts: { env: Record<string, string>; cwd: string; logFile: string },
+    private readonly opts: { env: Record<string, string>; cwd: string; logFile: string; platform?: Platform },
   ) {}
 
   start(): void {
@@ -157,17 +168,20 @@ export class ManagedProcess {
     this.child = spawn(this.file, this.args, {
       env: this.opts.env,
       cwd: this.opts.cwd,
-      detached: true,
-      stdio: ["ignore", log, log],
+      ...startOptions(this.opts.platform),
+      stdio: [isWindows(this.opts.platform) ? "pipe" : "ignore", log, log],
     });
+    // A service that exits first breaks the pipe; its exit is handled below.
+    this.child.stdin?.on("error", () => {});
     fs.closeSync(log);
     this.exitPromise = new Promise((resolve) => {
       this.child!.on("exit", (code) => {
         this.exited = true;
         this.exitCode = code;
         // The leader can exit before its children. Sweep the group now: later the
-        // pid may belong to an unrelated process.
-        this.signal("SIGKILL");
+        // pid may belong to an unrelated process. On Windows it already may, and
+        // the job object of pythonCommand ends the children.
+        if (!isWindows(this.opts.platform)) this.signal("SIGKILL");
         resolve();
       });
       this.child!.on("error", () => {
@@ -185,7 +199,7 @@ export class ManagedProcess {
     const pid = this.child?.pid;
     if (!pid) return;
     try {
-      process.kill(-pid, sig);
+      killTree(pid, sig, this.opts.platform);
     } catch {
       // After the leader exits, its bare pid is free for reuse.
       if (this.exited) return;
@@ -197,10 +211,11 @@ export class ManagedProcess {
     }
   }
 
-  /** SIGTERM the process group, then SIGKILL after the grace period. */
+  /** SIGTERM the process group (on Windows: close stdin), then SIGKILL after the grace period. */
   async stop(graceMs = STOP_GRACE_MS): Promise<void> {
     if (!this.child || !this.exitPromise || this.exited) return;
-    this.signal("SIGTERM");
+    if (isWindows(this.opts.platform)) this.child.stdin?.end();
+    else this.signal("SIGTERM");
     const timedOut = await Promise.race([
       this.exitPromise.then(() => false),
       new Promise<boolean>((r) => setTimeout(() => r(true), graceMs)),
