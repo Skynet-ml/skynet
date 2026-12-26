@@ -13,6 +13,8 @@ interface TocHeading {
 /** The "On this page" list. It marks the section at the top of the screen. */
 export function DocsToc({ headings, title }: { headings: TocHeading[]; title: string }) {
   const [current, setCurrent] = React.useState<string | null>(headings[0]?.id ?? null);
+  // A clicked section too short to reach the top of the screen; it stays marked until the user scrolls away.
+  const clickedRef = React.useRef<{ id: string; reached: boolean } | null>(null);
   const { ref: indicatorRef, box, moved } = useIndicator<HTMLUListElement>(current);
 
   React.useEffect(() => {
@@ -30,7 +32,10 @@ export function DocsToc({ headings, title }: { headings: TocHeading[]; title: st
       // Short last sections cannot reach that line, so the end of the page marks the last one.
       const root = document.documentElement;
       if (window.scrollY > 0 && window.scrollY + window.innerHeight >= root.scrollHeight - 2) {
-        id = elements[elements.length - 1]?.id ?? id;
+        if (clickedRef.current) clickedRef.current.reached = true;
+        id = clickedRef.current?.id ?? elements[elements.length - 1]?.id ?? id;
+      } else if (clickedRef.current?.reached) {
+        clickedRef.current = null;
       }
       setCurrent(id);
     };
@@ -38,6 +43,23 @@ export function DocsToc({ headings, title }: { headings: TocHeading[]; title: st
     window.addEventListener("scroll", update, { passive: true });
     return () => window.removeEventListener("scroll", update);
   }, [headings]);
+
+  const onPick = (id: string) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const root = document.documentElement;
+    const target =
+      el.getBoundingClientRect().top +
+      window.scrollY -
+      (parseFloat(getComputedStyle(el).scrollMarginTop) || 0);
+    const end = root.scrollHeight - window.innerHeight;
+    clickedRef.current = target >= end - 2 ? { id, reached: false } : null;
+    // At the end already, the click does not scroll, so no scroll event marks the section.
+    if (clickedRef.current && window.scrollY >= end - 2) {
+      clickedRef.current.reached = true;
+      setCurrent(id);
+    }
+  };
 
   if (!headings.length) return null;
   return (
@@ -62,6 +84,7 @@ export function DocsToc({ headings, title }: { headings: TocHeading[]; title: st
           <li key={h.id}>
             <a
               href={`#${h.id}`}
+              onClick={() => onPick(h.id)}
               aria-current={current === h.id ? "location" : undefined}
               data-active={current === h.id}
               className={cn(

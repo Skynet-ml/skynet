@@ -275,7 +275,7 @@ export function SecondStatement() {
   const { nodes, best, chain } = TREE;
   return (
     <section className="relative px-[var(--pad)] pb-[170px] pt-[110px]">
-      <h2 className={cn("relative z-[1] max-w-[14ch] text-[clamp(46px,6.6vw,92px)]! font-medium leading-none! tracking-[-.04em]", DISPLAY)}>
+      <h2 className={cn("relative z-[1] max-w-[14ch] text-balance text-[clamp(46px,6.6vw,92px)]! font-medium leading-none! tracking-[-.04em]", DISPLAY)}>
         {msg("landing.second_title")}
       </h2>
       <div className="relative mt-16 grid grid-cols-[1.15fr_1fr] items-center gap-[clamp(32px,6vw,96px)] max-[860px]:mt-10 max-[860px]:grid-cols-1">

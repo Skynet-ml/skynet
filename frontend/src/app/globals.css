@@ -2589,6 +2589,7 @@ table {
 }
 .docs-prose h3 {
   font-size: 1.125rem;
+  text-wrap: balance;
 }
 
 /* Public docs (/docs) body text. Components outside the prose (code blocks,

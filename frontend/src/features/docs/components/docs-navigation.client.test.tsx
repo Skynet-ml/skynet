@@ -126,10 +126,58 @@ void test("the table of contents marks the last section at the end of the page",
     assert.equal(current(), "a");
   } finally {
     await view.unmount();
+    headings.forEach((h) => document.getElementById(h.id)?.remove());
   }
 });
 
-void test("arrow keys keep the selected search result in view", async () => {
+void test("a clicked section stays marked at the end of the page until the user scrolls", async () => {
+  // The page can scroll 300px: "a" reaches the top, "b" and "c" do not.
+  const tops: Record<string, number> = { a: 100, b: 500, c: 700 };
+  const headings = Object.entries(tops).map(([id, top]) => {
+    const el = document.createElement("h2");
+    el.id = id;
+    el.getBoundingClientRect = () => ({ top: top - window.scrollY }) as DOMRect;
+    document.body.append(el);
+    return { depth: 2 as const, text: id, id };
+  });
+  Object.defineProperty(document.documentElement, "scrollHeight", {
+    configurable: true,
+    value: window.innerHeight + 300,
+  });
+  Object.assign(window, { scrollY: 0 });
+  const view = await mount(<DocsToc headings={headings} title="On this page" />);
+  const current = () => view.container.querySelector("[aria-current]")?.textContent;
+  const click = (id: string) =>
+    React.act(async () => view.container.querySelector<HTMLElement>(`a[href="#${id}"]`)?.click());
+  const scrollTo = async (y: number) => {
+    Object.assign(window, { scrollY: y });
+    await React.act(async () => window.dispatchEvent(new Event("scroll")));
+  };
+  try {
+    await click("b");
+    await scrollTo(150);
+    await scrollTo(300);
+    assert.equal(current(), "b");
+    // No scroll follows a click at the end of the page.
+    await click("c");
+    assert.equal(current(), "c");
+    await click("b");
+    assert.equal(current(), "b");
+    await scrollTo(250);
+    await scrollTo(300);
+    assert.equal(current(), "c");
+    await click("a");
+    await scrollTo(20);
+    assert.equal(current(), "a");
+    await scrollTo(300);
+    assert.equal(current(), "c");
+  } finally {
+    await view.unmount();
+    headings.forEach((h) => document.getElementById(h.id)?.remove());
+  }
+});
+
+void test("only the keyboard scrolls the search list", async () => {
   const view = await mount(
     <AppRouterContext.Provider value={{ push() {} } as never}>
       <LocaleProvider initialLocale="en">
@@ -152,6 +200,18 @@ void test("arrow keys keep the selected search result in view", async () => {
     );
     assert.equal(input.getAttribute("aria-activedescendant"), "docs-search-1");
     assert.deepEqual(scrolled, [{ id: "docs-search-1", block: "nearest" }]);
+    const mouse = (type: string) =>
+      React.act(async () =>
+        document
+          .getElementById("docs-search-2")
+          ?.dispatchEvent(new MouseEvent(type, { bubbles: true })),
+      );
+    // A scroll under a still pointer sends mouseover (React's mouse enter) without mousemove.
+    await mouse("mouseover");
+    assert.equal(input.getAttribute("aria-activedescendant"), "docs-search-1");
+    await mouse("mousemove");
+    assert.equal(input.getAttribute("aria-activedescendant"), "docs-search-2");
+    assert.equal(scrolled.length, 1);
   } finally {
     await view.unmount();
   }

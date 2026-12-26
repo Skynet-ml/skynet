@@ -209,9 +209,12 @@ export function DocsSearch({
   }, [defaultIndex, query]);
 
   const activeId = filteredItems[activeIndex] ? `docs-search-${activeIndex}` : undefined;
-  React.useEffect(() => {
-    if (activeId) document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
-  }, [activeId]);
+  // Only the keyboard scrolls the list. The rows listen to mousemove, not mouseenter: a scroll
+  // moves rows under a still pointer, and mouseenter would then take the selection back.
+  const moveTo = (position: number) => {
+    setActiveIndex(position);
+    document.getElementById(`docs-search-${position}`)?.scrollIntoView({ block: "nearest" });
+  };
 
   const selectItem = (item: SearchItem) => {
     setOpen(false);
@@ -227,10 +230,10 @@ export function DocsSearch({
     const count = Math.max(filteredItems.length, 1);
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setActiveIndex((index) => (index + 1) % count);
+      moveTo((activeIndex + 1) % count);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      setActiveIndex((index) => (index - 1 + count) % count);
+      moveTo((activeIndex - 1 + count) % count);
     } else if (event.key === "Enter" && filteredItems[activeIndex]) {
       event.preventDefault();
       selectItem(filteredItems[activeIndex]);
@@ -351,7 +354,7 @@ export function DocsSearch({
                             type="button"
                             role="option"
                             aria-selected={selected}
-                            onMouseEnter={() => setActiveIndex(position)}
+                            onMouseMove={() => setActiveIndex(position)}
                             onClick={() => selectItem(item)}
                             className={cn(
                               "group/item flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-start outline-none transition-[background-color,color] duration-100",

@@ -21,7 +21,7 @@ export function BlogIndex() {
               <h2
                 lang="en"
                 dir="ltr"
-                className="mt-3 font-display text-2xl! font-semibold tracking-tight"
+                className="mt-3 font-display text-2xl! font-semibold tracking-tight text-balance"
               >
                 <Link
                   href={blogHref(post.slug)}

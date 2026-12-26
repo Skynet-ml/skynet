@@ -10,7 +10,7 @@
  *
  * Positions are hand-placed around the edges to keep a clean centre; the wing
  * columns hug the form's left/right so the halo frames it rather than drifting
- * out to the viewport edges. The full halo shows from the `md` breakpoint up;
+ * out to the viewport edges. The full halo shows from the `lg` breakpoint up;
  * below it there isn't room to scatter cards around a near-full-width panel, so a
  * curated few carry `mobilePos` to frame the login on small portrait screens,
  * and the rest drop away (see LoginHalo).
@@ -27,6 +27,8 @@ export interface HaloCard {
   mobilePos?: { top?: string; bottom?: string; left?: string; right?: string };
   /** This card sits next to the form, so it shows only where the small screen is tall enough. */
   mobileTall?: boolean;
+  /** This card stays clear of the wordmark and the form in landscape windows below `lg` too. */
+  landscape?: boolean;
 }
 
 export const HALO_CARDS: HaloCard[] = [
@@ -37,12 +39,13 @@ export const HALO_CARDS: HaloCard[] = [
     rot: -5,
     mobilePos: { top: "6%", left: "4%" },
   },
-  { key: "auth.halo.video_encoding", pos: { top: "-4%", left: "15%" }, rot: 3 },
-  { key: "auth.halo.fraud_rules", pos: { top: "-2%", left: "29%" }, rot: -4 },
+  { key: "auth.halo.video_encoding", pos: { top: "-4%", left: "15%" }, rot: 3, landscape: true },
+  { key: "auth.halo.fraud_rules", pos: { top: "-2%", left: "29%" }, rot: -4, landscape: true },
   {
     key: "auth.halo.delivery_routes",
     pos: { top: "-3%", left: "43%" },
     rot: 4,
+    landscape: true,
     mobilePos: { top: "13%", right: "5%" },
   },
   { key: "auth.halo.database_indexes", pos: { top: "-2%", left: "57%" }, rot: -3 },
@@ -58,7 +61,7 @@ export const HALO_CARDS: HaloCard[] = [
     mobilePos: { top: "20%", left: "22%" },
     mobileTall: true,
   },
-  { key: "auth.halo.warehouse_layouts", pos: { top: "9%", left: "45%" }, rot: 5 },
+  { key: "auth.halo.warehouse_layouts", pos: { top: "9%", left: "45%" }, rot: 5, landscape: true },
   { key: "auth.halo.hyperparameters", pos: { top: "11%", left: "64%" }, rot: -4 },
   { key: "auth.halo.log_parsing", pos: { top: "9%", left: "81%" }, rot: 3 },
 
@@ -104,23 +107,24 @@ export const HALO_CARDS: HaloCard[] = [
   },
 
   // Bottom band — middle row
-  { key: "auth.halo.hash_functions", pos: { bottom: "10%", left: "9%" }, rot: -4 },
+  { key: "auth.halo.hash_functions", pos: { bottom: "10%", left: "9%" }, rot: -4, landscape: true },
   { key: "auth.halo.scheduling", pos: { bottom: "11%", left: "25%" }, rot: 4 },
-  { key: "auth.halo.antenna_design", pos: { bottom: "9%", left: "41%" }, rot: -5 },
+  { key: "auth.halo.antenna_design", pos: { bottom: "9%", left: "41%" }, rot: -5, landscape: true },
   { key: "auth.halo.spam_filters", pos: { bottom: "11%", left: "57%" }, rot: 3 },
-  { key: "auth.halo.inventory_levels", pos: { bottom: "9%", left: "72%" }, rot: -4 },
+  { key: "auth.halo.inventory_levels", pos: { bottom: "9%", left: "72%" }, rot: -4, landscape: true },
   {
     key: "auth.halo.image_classifiers",
     pos: { bottom: "11%", left: "85%" },
     rot: 4,
+    landscape: true,
     mobilePos: { bottom: "13%", left: "5%" },
   },
 
   // Bottom band — front row
-  { key: "auth.halo.sorting_algorithms", pos: { bottom: "-3%", left: "7%" }, rot: 4 },
-  { key: "auth.halo.model_distillation", pos: { bottom: "2%", left: "23%" }, rot: 5 },
-  { key: "auth.halo.code_translation", pos: { bottom: "-2%", left: "40%" }, rot: -3 },
-  { key: "auth.halo.build_pipelines", pos: { bottom: "3%", left: "57%" }, rot: 4 },
-  { key: "auth.halo.speech_recognition", pos: { bottom: "-3%", left: "73%" }, rot: 5 },
-  { key: "auth.halo.solver_heuristics", pos: { bottom: "-2%", right: "4%" }, rot: 5 },
+  { key: "auth.halo.sorting_algorithms", pos: { bottom: "-3%", left: "7%" }, rot: 4, landscape: true },
+  { key: "auth.halo.model_distillation", pos: { bottom: "2%", left: "23%" }, rot: 5, landscape: true },
+  { key: "auth.halo.code_translation", pos: { bottom: "-2%", left: "40%" }, rot: -3, landscape: true },
+  { key: "auth.halo.build_pipelines", pos: { bottom: "3%", left: "57%" }, rot: 4, landscape: true },
+  { key: "auth.halo.speech_recognition", pos: { bottom: "-3%", left: "73%" }, rot: 5, landscape: true },
+  { key: "auth.halo.solver_heuristics", pos: { bottom: "-2%", right: "4%" }, rot: 5, landscape: true },
 ];
