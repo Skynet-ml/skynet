@@ -557,7 +557,7 @@ export function LoginView() {
                         ? msg("auth.login.twofa_totp_hint")
                         : msg("auth.login.twofa_recovery_hint")}
                     </p>
-                    <form onSubmit={handleTwoFactorSubmit} className="mt-4 space-y-1">
+                    <form onSubmit={handleTwoFactorSubmit} className="mt-4 space-y-2">
                       <div>
                         <Label
                           htmlFor="twofa-code"
@@ -620,7 +620,7 @@ export function LoginView() {
                     <p className="mt-1 text-xs text-muted-foreground">
                       {msg("auth.login.code_hint", { email })}
                     </p>
-                    <form onSubmit={handleCodeSubmit} className="mt-4 space-y-1">
+                    <form onSubmit={handleCodeSubmit} className="mt-4 space-y-2">
                       <div>
                         <Label
                           htmlFor="login-code"
@@ -721,7 +721,7 @@ export function LoginView() {
                       </>
                     )}
 
-                    <form onSubmit={handleEmailSubmit} className="space-y-1">
+                    <form onSubmit={handleEmailSubmit} className="space-y-2">
                       <div>
                         <Label
                           htmlFor="login-email"
