@@ -45,14 +45,14 @@ export function ConversationDrawerSkeleton({ shape = COLD_SHAPE }: { shape?: Cha
             </div>
           )}
           {shape.heading === "date" && (
-            <div className="px-2 py-1.5 text-[0.625rem]">
+            <div className="ps-2.5 pe-2 py-1.5 text-[0.625rem]">
               <Skeleton width={64} />
             </div>
           )}
           {Array.from({ length: rows }, (_, r) => (
             <div
               key={r}
-              className="flex min-h-[44px] items-center py-1.5 ps-3 pe-3.5 lg:mb-0.5 lg:min-h-8 lg:ps-2"
+              className="flex min-h-[44px] items-center py-1.5 ps-2.5 pe-3.5 lg:mb-0.5 lg:min-h-8"
             >
               <Skeleton
                 width={TITLE_WIDTHS[r % TITLE_WIDTHS.length]}

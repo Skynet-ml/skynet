@@ -98,6 +98,7 @@ import {
   SIDEBAR_ROW_ACTIVE_CLASS,
   SIDEBAR_ROW_CLASS,
   SIDEBAR_ROW_HIT_CLASS,
+  SIDEBAR_ROW_RENAME_CLASS,
   SIDEBAR_ROW_IDLE_CLASS,
   SIDEBAR_ROW_MENU_CLASS,
   SIDEBAR_ROW_OPEN_CLASS,
@@ -798,7 +799,7 @@ export function Sidebar() {
                             exit={ROW_MOTION.exit}
                             transition={rowTransition(0)}
                             className={cn(
-                              "flex items-center gap-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60 px-2 py-1.5",
+                              "flex items-center gap-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60 ps-2.5 pe-2 py-1.5",
                               groupIdx > 0 && "mt-2",
                             )}
                           >
@@ -846,7 +847,7 @@ export function Sidebar() {
                 <SidebarRunsSkeleton groups={runGroupsHint} />
               )}
             {runsOpen && loadingMore && jobs.length > 0 && (
-              <div className="px-1 pt-1 pb-2" aria-hidden="true">
+              <div className="pb-2" aria-hidden="true">
                 <SidebarMoreSkeleton />
               </div>
             )}
@@ -1185,7 +1186,7 @@ export function JobRow({
 
   if (renaming) {
     return (
-      <div className="px-2 py-1.5">
+      <div className={SIDEBAR_ROW_RENAME_CLASS}>
         <Input
           ref={renameRef}
           type="text"

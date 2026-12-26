@@ -941,14 +941,15 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
             aria-label={msg("sidebar.mode.chats")}
             tabIndex={0}
             onKeyDown={openMenuByKey}
-            className="min-h-full rounded-lg pb-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            className="flow-root min-h-full rounded-lg pb-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           >
             {groups && rows.length > 0 && !store.swapping ? (
               groups.map((group, index, shown) => renderGroup(group, index, shown))
             ) : rows.length === 0 && !store.loading && !store.swapping ? (
               <SidebarListEmpty icon={ChatsCircle} title={emptyTitle} />
             ) : (
-              list(rows, false)
+              // The first heading sits as far from the mode switch as in the Optimizations list.
+              <div className="mt-2">{list(rows, false)}</div>
             )}
             <SharedChats active={active} onNavigate={onNavigate} />
           </div>

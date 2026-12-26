@@ -33,6 +33,7 @@ import {
   SIDEBAR_ROW_ACTIVE_CLASS,
   SIDEBAR_ROW_CLASS,
   SIDEBAR_ROW_HIT_CLASS,
+  SIDEBAR_ROW_RENAME_CLASS,
   SIDEBAR_ROW_IDLE_CLASS,
   SIDEBAR_ROW_MENU_CLASS,
   SIDEBAR_ROW_OPEN_CLASS,
@@ -259,7 +260,7 @@ export function ConversationList({
         return (
           <div key={group.key} className="mt-2 first:mt-0">
             {group.label && !flat && (
-              <div className="flex items-center gap-1.5 px-2 py-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
+              <div className="flex items-center gap-1.5 ps-2.5 pe-2 py-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
                 {group.key === "pinned" ? (
                   <PushPin className="size-3 shrink-0" aria-hidden="true" />
                 ) : (
@@ -392,7 +393,7 @@ function RenameField({ title, onEnd }: { title: string; onEnd: (title: string | 
   }, []);
   return (
     // Keep the browser's own menu, which has Paste: the list's menu would take its place.
-    <div className="px-2 py-1.5" onContextMenu={(e) => e.stopPropagation()}>
+    <div className={SIDEBAR_ROW_RENAME_CLASS} onContextMenu={(e) => e.stopPropagation()}>
       <Input
         ref={inputRef}
         type="text"
