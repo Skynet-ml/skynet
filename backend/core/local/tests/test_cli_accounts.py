@@ -681,6 +681,8 @@ def test_windows_types_no_sign_in_line(windows: Path) -> None:
 class _FakeProcess:
     """Stand in for an account command that ends well."""
 
+    returncode = 0
+
     def __init__(self, _argv: list[str], **options: Any) -> None:
         """Record the start.
 
@@ -690,16 +692,16 @@ class _FakeProcess:
         """
         self.options = options
 
-    def wait(self, timeout: float) -> int:
+    def communicate(self, timeout: float) -> tuple[None, None]:
         """End at once.
 
         Args:
             timeout: Unused.
 
         Returns:
-            A good exit code.
+            No output.
         """
-        return 0
+        return None, None
 
 
 def test_windows_starts_an_account_command_with_the_system_variables_and_no_window(

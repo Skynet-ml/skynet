@@ -41,7 +41,7 @@ from ..billing.usage_tags import header_tags
 from ..exceptions import ServiceError
 from ..models.blackbox import SUBSCRIPTION_MAX_PARALLEL_SESSIONS, CliSetup
 from ..models.common import cli_model_name
-from ..platform_compat import lock_file
+from ..platform_compat import IS_WINDOWS, lock_file
 from ..storage.models import ExecutionOperationModel, ExecutionUsageEvidenceModel
 from . import cli_schema_check
 from .run_clis import setup_switches
@@ -714,7 +714,8 @@ def _slot(cli: str, check: Callable[[], None]) -> Generator[None]:
     Yields:
         Nothing, while the slot is held.
     """
-    folder = Path(tempfile.gettempdir()) / f"skynet-cli-slots-{os.getuid()}"
+    # Each Windows user has a temporary folder of their own.
+    folder = Path(tempfile.gettempdir()) / ("skynet-cli-slots" if IS_WINDOWS else f"skynet-cli-slots-{os.getuid()}")
     folder.mkdir(mode=0o700, exist_ok=True)
     name = hashlib.sha256(cli.encode()).hexdigest()[:16]
     held = None

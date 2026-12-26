@@ -16,6 +16,7 @@ import os
 import signal
 import tempfile
 import time
+import weakref
 from collections import Counter, OrderedDict, deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -24,8 +25,9 @@ from typing import Any
 
 from core.async_tasks import log_failure
 from core.local.chat_providers.base import BackgroundEnded, Notice, SubagentOutcome
+from core.platform_compat import IS_WINDOWS, kill_tree
+from core.service_gateway.agents.command_groups import Job, forget, remember, remember_calls, started_groups
 from core.service_gateway.agents.command_groups import end_session as end_session_processes
-from core.service_gateway.agents.command_groups import forget, remember, remember_calls, started_groups
 from core.service_gateway.agents.local_command_runner import LOST_APP_CLOSED
 
 logger = logging.getLogger(__name__)
@@ -205,6 +207,10 @@ spare_stops: dict[str, Callable[[str | None], Awaitable[None]]] = {}
 # Background closes of kept CLIs and waits for a recorded CLI's exit; the loop holds tasks only weakly.
 closing: set[asyncio.Task[None]] = set()
 _exits: set[asyncio.Task[None]] = set()
+# The kills of :func:`_kill_off_loop` that run in a thread now.
+_kills: set[asyncio.Future[None]] = set()
+# The job of each recorded CLI on Windows, by the process itself: another process can get its pid.
+_jobs: weakref.WeakKeyDictionary[asyncio.subprocess.Process, Job] = weakref.WeakKeyDictionary()
 
 
 def login_count(provider_id: str, account: str = "") -> int:
@@ -232,11 +238,69 @@ def record_cli(proc: asyncio.subprocess.Process) -> None:
         await proc.wait()
         forget(proc.pid)
 
-    remember(proc.pid)
+    job = remember(proc.pid)
+    if job is not None:
+        _jobs[proc] = job
     task = asyncio.get_running_loop().create_task(gone())
     _exits.add(task)
     task.add_done_callback(_exits.discard)
     task.add_done_callback(log_failure)
+
+
+def _end_commands(proc: asyncio.subprocess.Process) -> None:
+    """End what a CLI that ended left running.
+
+    Args:
+        proc: The CLI.
+    """
+    job = _jobs.get(proc)
+    if job is not None or not IS_WINDOWS:
+        end_session_processes(proc.pid, leader_reaped=True, job=job)
+
+
+def _kill_windows(proc: asyncio.subprocess.Process) -> None:
+    """Kill a CLI and what it started on Windows. It waits for ``taskkill``.
+
+    Args:
+        proc: The CLI.
+    """
+    kill_tree(proc)
+    # The job of a recorded CLI also holds the processes whose parent ended.
+    _end_commands(proc)
+
+
+async def stop_cli(proc: asyncio.subprocess.Process, grace: float) -> None:
+    """Ask a CLI's process group to stop, and kill it when it does not. Safe to call for a CLI that ended.
+
+    Args:
+        proc: The CLI, the leader of its own process group.
+        grace: How long the CLI may take. Windows has no such request, so the CLI is killed at once there.
+    """
+    if IS_WINDOWS:
+        await asyncio.to_thread(_kill_windows, proc)
+        await proc.wait()
+    elif proc.returncode is None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            await asyncio.wait_for(proc.wait(), grace)
+        except TimeoutError:
+            kill_tree(proc)
+            await proc.wait()
+
+
+async def kill_cli(proc: asyncio.subprocess.Process) -> None:
+    """Kill a CLI's process group and read its exit code.
+
+    Args:
+        proc: The CLI, the leader of its own process group.
+    """
+    if IS_WINDOWS:
+        # ``taskkill`` takes a moment, and the chats share this loop.
+        await asyncio.to_thread(kill_tree, proc)
+    else:
+        kill_tree(proc)
+    await proc.wait()
 
 
 def open_calls(
@@ -277,13 +341,47 @@ def _cancel(entry: KeptCli) -> None:
 def kill(entry: KeptCli) -> None:
     """Kill a kept CLI and its commands at once and remove its folder.
 
-    It does not raise, so a caller that stops several CLIs reaches each one.
+    It does not raise, so a caller that stops several CLIs reaches each one. On Windows it waits for
+    ``taskkill``, so a caller that must not hold its event loop uses :func:`_kill_off_loop`.
 
     Args:
         entry: The kept CLI.
     """
     _cancel(entry)
-    if entry.proc.returncode is None:
+    _kill_now(entry)
+
+
+def _kill_off_loop(entry: KeptCli) -> None:
+    """Do :func:`kill`, on Windows in a thread. :func:`_killed` waits for it.
+
+    Args:
+        entry: The kept CLI.
+    """
+    if not IS_WINDOWS:
+        kill(entry)
+        return
+    _cancel(entry)
+    work = asyncio.get_running_loop().run_in_executor(None, _kill_now, entry)
+    _kills.add(work)
+    work.add_done_callback(_kills.discard)
+
+
+async def _killed() -> None:
+    """Wait for the kills that this event loop gave to a thread."""
+    loop = asyncio.get_running_loop()
+    if mine := {work for work in _kills if work.get_loop() is loop}:
+        await asyncio.wait(mine)
+
+
+def _kill_now(entry: KeptCli) -> None:
+    """Kill a kept CLI whose tasks are stopped, and remove its folder.
+
+    Args:
+        entry: The kept CLI.
+    """
+    if IS_WINDOWS:
+        _kill_windows(entry.proc)
+    elif entry.proc.returncode is None:
         # A CLI can run a command in a process session of its own, which only its parent links to the CLI.
         for group in {entry.proc.pid, *started_groups(entry.proc.pid)}:
             with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -302,13 +400,14 @@ async def end(entry: KeptCli) -> None:
         entry: The kept CLI.
     """
     if entry.loop is not asyncio.get_running_loop():
-        kill(entry)
+        _kill_off_loop(entry)
+        await _killed()
         return
     _cancel(entry)
     await entry.shut()
     if entry.proc.returncode is not None:
         # A CLI that died by itself leaves its commands running, and the chat hears that they are lost.
-        await asyncio.to_thread(end_session_processes, entry.proc.pid, leader_reaped=True)
+        await asyncio.to_thread(_end_commands, entry.proc)
 
 
 def end_soon(entry: KeptCli) -> None:
@@ -483,8 +582,9 @@ async def stop_provider(provider_id: str, account: str = "") -> None:
     sign_outs[provider_id, account] += 1
     for session_id, entry in list(kept.items()):
         if (entry.provider_id, entry.account) == (provider_id, account) and kept.pop(session_id, None) is not None:
-            kill(entry)
+            _kill_off_loop(entry)
             tell_lost(entry, LOST_SIGNED_OUT)
+    await _killed()
     if provider_id in spare_stops:
         await spare_stops[provider_id](account)
 
@@ -509,7 +609,8 @@ async def retire_provider(provider_id: str) -> None:
             # No message's key equals this one, so the chat's next message starts a new CLI.
             entry.key = (*entry.key, "retired")
         elif kept.pop(session_id, None) is not None:
-            kill(entry)
+            _kill_off_loop(entry)
+    await _killed()
 
 
 def woken(session_id: str) -> bool:

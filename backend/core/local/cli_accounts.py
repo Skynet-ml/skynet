@@ -874,16 +874,28 @@ def _login_folder(provider_id: str, account_id: str) -> dict[str, str]:
     return folder_env(provider_id, account_id) or cli_folder_env(VENDORS[provider_id].folder_variable)
 
 
-def _run_on_windows(argv: list[str], env: dict[str, str], seconds: float) -> int:
+def windows_env() -> dict[str, str]:
+    """Return the variables that a program on Windows needs, from this process's environment.
+
+    Returns:
+        The variables of ``_WINDOWS_ENV`` that are set.
+    """
+    return {name: value for name, value in os.environ.items() if name.upper() in _WINDOWS_ENV}
+
+
+def run_on_windows(
+    argv: list[str], env: dict[str, str], seconds: float, stdout: int = subprocess.DEVNULL
+) -> subprocess.CompletedProcess[str]:
     """Run a command with no console window, and end all that it started at the time limit.
 
     Args:
         argv: The command.
         env: Its environment.
         seconds: The time limit.
+        stdout: ``subprocess.PIPE`` to keep the output.
 
     Returns:
-        The exit code.
+        The exit code, and the output when it was kept.
 
     Raises:
         subprocess.TimeoutExpired: When the command takes too long.
@@ -892,17 +904,20 @@ def _run_on_windows(argv: list[str], env: dict[str, str], seconds: float) -> int
         argv,
         env=env,
         stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
+        stdout=stdout,
         stderr=subprocess.DEVNULL,
+        text=True,
+        errors="replace",
         **new_group_kwargs(),
     )
     try:
-        return process.wait(timeout=seconds)
+        output, _ = process.communicate(timeout=seconds)
     except subprocess.TimeoutExpired:
         # npm installs a ``.cmd`` file, so the CLI is a child of ``cmd.exe`` and would continue without it.
         kill_tree(process)
         process.wait()
         raise
+    return subprocess.CompletedProcess(argv, process.returncode, output)
 
 
 def _command(provider_id: str, account_id: str, args: tuple[str, ...], seconds: float) -> int | None:
@@ -925,7 +940,7 @@ def _command(provider_id: str, account_id: str, args: tuple[str, ...], seconds: 
     if binary is None:
         raise AccountError("not_installed")
     env = {
-        **({name: value for name, value in os.environ.items() if name.upper() in _WINDOWS_ENV} if IS_WINDOWS else {}),
+        **(windows_env() if IS_WINDOWS else {}),
         **cli_env(),
         **cli_settings.user_env(provider_id),
         **cli_folder_env(vendor.folder_variable),
@@ -934,7 +949,7 @@ def _command(provider_id: str, account_id: str, args: tuple[str, ...], seconds: 
     }
     try:
         if IS_WINDOWS:
-            return _run_on_windows([binary, *args], env, seconds)
+            return run_on_windows([binary, *args], env, seconds).returncode
         return subprocess.run(
             [binary, *args],
             env=env,

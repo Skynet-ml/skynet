@@ -43,7 +43,7 @@ import httpx
 
 from ..async_tasks import log_failure
 from ..platform_compat import IS_WINDOWS, pty
-from . import cli_busy, cli_settings
+from . import cli_accounts, cli_busy, cli_settings
 from .chat_providers import acp_registry, kept_clis, registry
 from .claude_code import find_cli, search_path
 from .cli_probe import cli_env, cli_folder_env
@@ -303,8 +303,10 @@ def _windows_npm_plan(cli: _Cli, real: str, package: str | None) -> _Plan | None
         package = next(beside, None) if real.lower().endswith(".cmd") else None
     if package is None:
         return None
-    command = ("npm", "install", "-g", *cli.npm_flags, "--prefix", prefix, f"{package}@latest")
-    return _Plan(_NPM_LATEST.format(name=package), "version", manual=subprocess.list2cmdline(command))
+    # A folder name can hold a character such as ``&``, which ends a command in cmd and in PowerShell.
+    folder = prefix if re.fullmatch(r"[\w\\/:.~-]+", prefix) else f'"{prefix}"'
+    command = ("npm", "install", "-g", *cli.npm_flags, "--prefix", folder, f"{package}@latest")
+    return _Plan(_NPM_LATEST.format(name=package), "version", manual=" ".join(command))
 
 
 def _node_plan(cli: _Cli, real: str) -> _Plan | None:
@@ -438,6 +440,7 @@ def _child_env(provider_id: str, path: str, extra: dict[str, str]) -> dict[str, 
         The environment.
     """
     return {
+        **(cli_accounts.windows_env() if IS_WINDOWS else {}),
         **cli_env(),
         **cli_settings.user_env(provider_id),
         "PATH": os.pathsep.join([str(Path(path).parent), search_path()]),
@@ -459,17 +462,21 @@ def _installed_version(provider_id: str, path: str) -> str | None:
         # The launcher can start an update on any call; it keeps the version in this file.
         with contextlib.suppress(OSError):
             return _parse(Path(os.path.realpath(path)).with_name(".muse-version").read_text(encoding="utf-8"))
+    argv, env = [path, "--version"], _child_env(provider_id, path, _VERSION_ENV)
     try:
-        result = subprocess.run(
-            [path, "--version"],
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=_VERSION_SECONDS,
-            env=_child_env(provider_id, path, _VERSION_ENV),
-            stdin=subprocess.DEVNULL,
-            check=False,
-        )
+        if IS_WINDOWS:
+            result = cli_accounts.run_on_windows(argv, env, _VERSION_SECONDS, subprocess.PIPE)
+        else:
+            result = subprocess.run(
+                argv,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=_VERSION_SECONDS,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                check=False,
+            )
     except (OSError, subprocess.SubprocessError):
         return None
     # fx's development channel has its own newest version, which the stable source does not give.
@@ -566,6 +573,8 @@ async def read_updates() -> list[dict[str, Any]]:
         ``status`` is ``available``, ``current``, or ``unknown`` when a version could not be
         read. ``automatic`` tells whether :func:`start_update` can update it; ``manual`` is
         the command to show when it cannot, or ``None`` when the install's owner is not known.
+        On Windows, an ACP agent with a newer version has no entry: Skynet installed it, so
+        the user has no way to update it.
     """
     checks = [
         asyncio.to_thread(_check, provider_id, registry.PROVIDERS[provider_id].binary)
@@ -585,7 +594,8 @@ async def read_updates() -> list[dict[str, Any]]:
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(_ACP_INDEX_SECONDS):
                 await acp_registry.refresh_providers()
-        return await asyncio.to_thread(lambda: [_check_acp(factory) for factory in agents.values()])
+        entries = await asyncio.to_thread(lambda: [_check_acp(factory) for factory in agents.values()])
+        return [entry for entry in entries if not IS_WINDOWS or entry["status"] != "available"]
 
     found, acp = await asyncio.gather(asyncio.gather(*checks), check_agents())
     return [*(entry for entry in found if entry is not None), *acp]

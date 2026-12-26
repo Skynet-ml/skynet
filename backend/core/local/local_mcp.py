@@ -30,6 +30,7 @@ import ntpath
 import os
 import re
 import secrets as secrets_module
+import socket
 import socketserver
 import subprocess
 import tempfile
@@ -109,6 +110,8 @@ _HELPER_TIMEOUT_SECONDS = 10.0
 # Windows opens any address with the program of its scheme, so ``file:`` or ``skynet:`` would start something else. A
 # quote or a space could add an argument to the browser's command line.
 _BROWSER_URL = re.compile(r"https?://[^\s\"<>]+", re.IGNORECASE)
+# Python defines this option only on Windows, as the complement of SO_REUSEADDR (4).
+_SO_EXCLUSIVEADDRUSE = ~4
 # The listener binds 127.0.0.1 only, so an IPv6 loopback redirect would reach nothing.
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
 # The server list waits this long for its probes; a slower probe records its state later.
@@ -339,6 +342,14 @@ class _CallbackServer(socketserver.TCPServer):
         self.result: dict[str, Any] | None = None
         self.done = threading.Event()
 
+    def server_bind(self) -> None:
+        """Bind the port, on Windows only when no other program can use it too."""
+        if IS_WINDOWS:
+            # SO_REUSEADDR on Windows lets two programs listen on one port, so a busy port would give no error.
+            self.allow_reuse_address = False
+            self.socket.setsockopt(socket.SOL_SOCKET, _SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
     def finish(self, result: dict[str, Any]) -> None:
         """Keep the first result and wake the sign-in.
 
@@ -568,8 +579,9 @@ def _stdio_parameters(
 ) -> StdioServerParameters:
     """Build the process parameters with a minimal environment.
 
-    The SDK adds only HOME, LOGNAME, PATH, SHELL, TERM and USER; the config's
-    ``env`` names pass their values through from the app's environment.
+    The SDK adds only HOME, LOGNAME, PATH, SHELL, TERM and USER, or on Windows
+    PATH and the variables that name the system, the user and their folders. The
+    config's ``env`` names pass their values through from the app's environment.
 
     Args:
         config: The stdio server.

@@ -1650,6 +1650,8 @@ def opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     addresses: list[str] = []
     monkeypatch.setattr(local_mcp, "IS_WINDOWS", True)
+    # A Mac does not know the Windows option.
+    monkeypatch.setattr(local_mcp, "_SO_EXCLUSIVEADDRUSE", socket.SO_KEEPALIVE)
     monkeypatch.setattr(os, "startfile", addresses.append, raising=False)
     monkeypatch.setattr(subprocess, "run", no_process)
     return addresses
@@ -1862,6 +1864,30 @@ def test_windows_uses_the_header_helper_of_a_server(
     assert ran == ["token.exe"]
 
 
+@pytest.mark.parametrize("windows", [False, True])
+def test_the_listener_takes_its_port_alone_on_windows(monkeypatch: pytest.MonkeyPatch, windows: bool) -> None:
+    """On Windows, SO_REUSEADDR lets another program use the same port; Mac and Linux keep it for a quick retry."""
+    options: list[tuple[int, int, int, int]] = []
+
+    def record(server: socket.socket, level: int, option: int, value: int) -> None:
+        """Record an option in place of the system call, because a Mac does not know the Windows option.
+
+        Args:
+            server: The listener's socket.
+            level: The protocol level.
+            option: The option.
+            value: Its value.
+        """
+        options.append((level, option, value, server.getsockname()[1]))
+
+    monkeypatch.setattr(local_mcp, "IS_WINDOWS", windows)
+    monkeypatch.setattr(socket.socket, "setsockopt", record, raising=False)
+    local_mcp._CallbackServer(0, "/callback", "state").server_close()
+    # ``~4`` is the Windows SO_EXCLUSIVEADDRUSE. Port 0 shows that the bind comes later.
+    option = ~4 if windows else socket.SO_REUSEADDR
+    assert options == [(socket.SOL_SOCKET, option, 1, 0)]
+
+
 _real_windows = pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")
 
 
@@ -1898,3 +1924,28 @@ def test_real_slow_helper_ends_with_its_child(tmp_path: Path, monkeypatch: pytes
     assert size > 0
     time.sleep(1)
     assert beats.stat().st_size == size
+
+
+@pytest.mark.windows
+@_real_windows
+def test_real_busy_callback_port_is_refused(tmp_path: Path, security: FakeSecurity) -> None:
+    """A port that another program uses gives the 409 answer and no browser; a free one works again and again."""
+    auth = FakeAuthServer()
+    opened: list[str] = []
+    manager = _manager(tmp_path, security, auth, browser=opened.append)
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        port = other.getsockname()[1]
+        manager.add_server(
+            {"name": "docs", "type": "http", "url": MCP_URL, "oauth": {"client_id": "pre", "callback_port": port}}
+        )
+        with pytest.raises(McpOAuthError) as error:
+            manager.connect("docs")
+    assert (error.value.code, error.value.status) == ("mcp_connection.invalid_request", 409)
+    assert opened == []
+
+    manager.open_browser = auth.browser()
+    assert _sign_in(manager)["status"] == local_mcp.STATUS_CONNECTED
+    # The connections of the first sign-in must not keep the port busy.
+    local_mcp._CallbackServer(port, "/callback", "state").server_close()
