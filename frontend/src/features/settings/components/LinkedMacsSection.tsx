@@ -33,6 +33,8 @@ export function LinkedMacsList({
       <p className="ps-7 text-xs text-muted-foreground">{msg("settings.security.macs.empty")}</p>
     );
   }
+  // A date that wraps goes to the next line as a whole.
+  const wholeDate = (iso: string) => formatDate(iso).replace(/\s/g, "\u00a0");
   return (
     <RowList className="flex flex-col gap-2.5 ps-7">
       {links.map((link) => (
@@ -40,14 +42,21 @@ export function LinkedMacsList({
           key={link.link_id}
           className="flex items-center justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5"
         >
-          <div className="min-w-0">
-            <p className="truncate text-sm font-medium text-foreground">{link.device_name}</p>
+          {/* The box starts at the page's start edge; the name inside keeps its own direction. */}
+          <div className="flex min-w-0 flex-col items-start">
+            <p
+              dir="auto"
+              title={link.device_name}
+              className="max-w-full truncate text-sm font-medium text-foreground"
+            >
+              {link.device_name}
+            </p>
             <p className="text-xs text-muted-foreground">
-              {formatMsg("settings.security.macs.linked", { date: formatDate(link.created_at) })}
+              {formatMsg("settings.security.macs.linked", { date: wholeDate(link.created_at) })}
               {" · "}
               {link.last_used_at
                 ? formatMsg("settings.security.macs.last_used", {
-                    date: formatDate(link.last_used_at),
+                    date: wholeDate(link.last_used_at),
                   })
                 : msg("settings.security.macs.never_used")}
             </p>
@@ -105,6 +114,7 @@ export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) =>
   return (
     <>
       <SettingsRow
+        inline
         icon={Desktop}
         label={msg("settings.security.macs.label")}
         description={msg("settings.security.macs.description")}

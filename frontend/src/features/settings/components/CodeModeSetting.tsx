@@ -16,6 +16,7 @@ export function CodeModeSetting() {
   const [asking, setAsking] = React.useState(false);
   return (
     <SettingsRow
+      inline
       icon={FileJs}
       label={<span id="settings-code-mode">{msg("settings.agent.code_mode.label")}</span>}
       description={

@@ -51,12 +51,12 @@ import {
   SelectValue,
 } from "@/shared/ui/primitives/select";
 import { Segmented } from "@/shared/ui/segmented";
-import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
+import { SETTINGS_SELECT_CLASS, SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 
 import { PrefSelect, PrefSwitch } from "./PrefRows";
 
-const TRIGGER = cn(TOUCH_FIELD_SM, "w-full min-w-0 sm:w-auto sm:min-w-[180px]");
+const TRIGGER = cn(TOUCH_FIELD_SM, SETTINGS_SELECT_CLASS);
 
 type Mode = "light" | "dark";
 

@@ -82,6 +82,7 @@ export function ExperienceLevelControl({ onRerun }: { onRerun?: () => void }) {
       </div>
 
       <SettingsRow
+        inline
         icon={ArrowCounterClockwise}
         label={msg("experience.rerun.label")}
         description={msg("experience.rerun.description")}

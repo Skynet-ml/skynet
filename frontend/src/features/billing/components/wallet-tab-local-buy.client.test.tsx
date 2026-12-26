@@ -273,6 +273,28 @@ void test("a Mac buy asks the web account for the in-app form and opens it", asy
   }
 });
 
+void test("the custom range shows with an amount selected and stays while a custom amount is typed", async () => {
+  checkoutStatus = 503;
+  const view = await renderAndBuy();
+  try {
+    const range = msg("billing.plans.topup.custom_range").split("{")[0]!;
+    const shown = () => view.container.textContent!.includes(range);
+    assert.ok(shown(), "with an amount selected");
+    const input = view.container.querySelector<HTMLInputElement>('input[inputmode="numeric"]')!;
+    await React.act(async () => input.focus());
+    assert.ok(shown(), "with an empty custom amount");
+    await React.act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, "100");
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    assert.equal(input.value, "100");
+    assert.ok(shown(), "with a valid custom amount");
+  } finally {
+    await view.cleanup();
+    checkoutStatus = 200;
+  }
+});
+
 void test("a finished payment closes the form, toasts, and polls the web wallet until it moves", async () => {
   checkoutStatus = 200;
   hostedCents = 1000;

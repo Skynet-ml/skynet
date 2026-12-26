@@ -173,7 +173,8 @@ export function ModsTab() {
                 <Button
                   type="button"
                   variant="ghost"
-                  size="icon"
+                  size="icon-sm"
+                  className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                   disabled={busy}
                   onClick={() => run(() => deleteMod(mod.name))}
                   aria-label={formatMsg("settings.mods.delete_aria", { name: mod.name })}

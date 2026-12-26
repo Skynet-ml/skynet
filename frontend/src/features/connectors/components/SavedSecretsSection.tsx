@@ -27,6 +27,7 @@ import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { Info, Key, PencilSimple, Plus, Trash } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
@@ -290,7 +291,8 @@ export function SavedSecretsSection() {
                 <Button
                   type="button"
                   variant="ghost"
-                  size="icon"
+                  size="icon-sm"
+                  className="text-muted-foreground hover:text-foreground"
                   onClick={() => edit(secret)}
                   aria-label={formatMsg("settings.secrets.edit_aria", { name: secret.name })}
                   aria-pressed={editing?.id === secret.id}
@@ -303,6 +305,7 @@ export function SavedSecretsSection() {
                   size="icon"
                   onClick={(event) => remove(secret, event)}
                   aria-label={formatMsg("settings.secrets.delete_aria", { name: secret.name })}
+                  className="size-8 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                 >
                   <Trash aria-hidden="true" />
                 </Button>
@@ -450,8 +453,10 @@ export function SavedSecretsSection() {
           <Button
             type="submit"
             disabled={busy || !validName || !value || !validHost}
+            aria-busy={busy || undefined}
             className="w-full"
           >
+            {busy && <Spinner />}
             {msg("settings.secrets.save")}
           </Button>
           <Button type="button" variant="ghost" onClick={clearForm} className="w-full">

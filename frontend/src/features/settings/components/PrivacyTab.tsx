@@ -276,6 +276,7 @@ export function PrivacyTab() {
     <div className="space-y-4">
       <div className="space-y-1">
         <SettingsRow
+          inline
           icon={ChartBar}
           label={msg("settings.privacy.analytics.label")}
           description={msg("settings.privacy.analytics.description")}
@@ -290,7 +291,7 @@ export function PrivacyTab() {
         </SettingsRow>
       </div>
 
-      <Separator />
+      <Separator className="bg-border/40" />
 
       <div className="space-y-2">
         {modelPolicyLoadError && (
@@ -336,10 +337,11 @@ export function PrivacyTab() {
         </div>
       </div>
 
-      <Separator />
+      <Separator className="bg-border/40" />
 
       <div className="space-y-1">
         <SettingsRow
+          inline
           icon={Database}
           label={msg("settings.privacy.clear_cache.label")}
           description={msg("settings.privacy.clear_cache.description")}
@@ -373,10 +375,11 @@ export function PrivacyTab() {
         )}
       </div>
 
-      <Separator />
+      <Separator className="bg-border/40" />
 
       <div className="space-y-1">
         <SettingsRow
+          inline
           icon={DownloadSimple}
           label={msg("settings.privacy.export.label")}
           description={msg("settings.privacy.export.description")}
@@ -433,6 +436,7 @@ export function PrivacyTab() {
         </SettingsRow>
 
         <SettingsRow
+          inline
           icon={Trash}
           label={msg("settings.privacy.delete.label")}
           description={msg("settings.privacy.delete.description")}

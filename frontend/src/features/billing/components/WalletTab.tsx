@@ -179,15 +179,13 @@ function AddFundsControls() {
   };
 
   const customActive = pack === undefined;
-  const description =
-    customActive && !customValid
-      ? formatMsg("billing.plans.topup.custom_range", {
-          p1: formatUsdWhole(CUSTOM_CENTS_MIN / 100, locale),
-          p2: formatUsdWhole(CUSTOM_CENTS_MAX / 100, locale),
-        })
-      : undefined;
+  // Always shown: a help text that comes and goes moves the title and the rows below.
+  const description = formatMsg("billing.plans.topup.custom_range", {
+    p1: formatUsdWhole(CUSTOM_CENTS_MIN / 100, locale),
+    p2: formatUsdWhole(CUSTOM_CENTS_MAX / 100, locale),
+  });
   return (
-    <SettingsRow icon={Coins} label={msg("billing.action.add_funds")} description={description}>
+    <SettingsRow wide icon={Coins} label={msg("billing.action.add_funds")} description={description}>
       <div
         role="group"
         aria-label={msg("billing.plans.topup.pack_aria")}
@@ -260,9 +258,9 @@ function AddFundsControls() {
           size="sm"
           onClick={onBuy}
           data-telemetry="wallet-buy-credits"
-          data-accent
+          data-own-size
           disabled={buying || (!pack && !customValid)}
-          className="h-[44px] rounded-full px-2.5 text-[0.6875rem] font-semibold sm:h-6 [@media(hover:none)_and_(pointer:coarse)]:h-[44px] [&_svg:not([class*='size-'])]:size-3"
+          className="h-[44px] rounded-md px-2.5 text-[0.6875rem] font-semibold sm:h-6 [@media(hover:none)_and_(pointer:coarse)]:h-[44px] [&_svg:not([class*='size-'])]:size-3"
         >
           {buying ? (
             <Spinner />
@@ -712,7 +710,7 @@ function BillingDetailsSkeleton() {
             {Array.from({ length: 4 }, (_, row) => (
               <div
                 key={row}
-                className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[minmax(7rem,0.4fr)_1fr] sm:gap-4"
+                className="grid grid-cols-1 gap-1 py-2.5 ps-7 sm:grid-cols-[minmax(7rem,0.4fr)_1fr] sm:gap-4"
               >
                 <Skeleton width="60%" height={12} />
                 <Skeleton width="45%" height={12} />
@@ -722,7 +720,7 @@ function BillingDetailsSkeleton() {
         </div>
         <div className="flex flex-col gap-2">
           <Skeleton width={140} height={16} />
-          <div className="divide-y divide-border/40 border-y border-border/40 empty:hidden">
+          <div className="divide-y divide-border/40 border-t border-border/40 empty:hidden">
             {Array.from({ length: methods }, (_, row) => (
               <div key={row} className="flex items-center gap-3 py-3">
                 <Skeleton width={16} height={16} borderRadius={4} />
@@ -829,18 +827,22 @@ function BillingDetails() {
           ].map(([label, value]) => (
             <div
               key={label}
-              className="grid grid-cols-1 gap-1 py-2.5 text-xs sm:grid-cols-[minmax(7rem,0.4fr)_1fr] sm:gap-4"
+              className="grid grid-cols-1 gap-1 py-2.5 ps-7 text-xs sm:grid-cols-[minmax(7rem,0.4fr)_1fr] sm:gap-4"
             >
               <dt className="text-muted-foreground">{label}</dt>
-              <dd dir="auto" className="min-w-0 break-words text-foreground">
-                {value || msg("billing.profile.empty")}
+              <dd className="min-w-0 break-words text-foreground">
+                <bdi>{value || msg("billing.profile.empty")}</bdi>
               </dd>
             </div>
           ))}
         </dl>
       </section>
 
-      <section className="flex flex-col gap-2" aria-labelledby="payment-methods-heading">
+      {/* The purchases below start with a line, so this list ends with none. */}
+      <section
+        className="flex flex-col gap-2 [&>ul]:border-b-0"
+        aria-labelledby="payment-methods-heading"
+      >
         <div className="flex items-center justify-between gap-3">
           <SettingsHeading id="payment-methods-heading" icon={CreditCard}>
             {msg("billing.payment_methods.title")}
@@ -869,7 +871,7 @@ function BillingDetails() {
                 ? msg("billing.profile.unavailable")
                 : msg("billing.payment_methods.empty")
             }
-            className="border-y border-border/40"
+            className="border-t border-border/40"
           />
         ) : (
           <RowList className="divide-y divide-border/40 border-y border-border/40">
@@ -889,7 +891,7 @@ function BillingDetails() {
                     )}
                   </span>
                   {method.exp_month != null && method.exp_year != null && (
-                    <span dir="ltr" className="text-xs text-muted-foreground">
+                    <span className="text-xs text-muted-foreground">
                       {formatMsg("billing.payment_methods.expires", {
                         p1: `${String(method.exp_month).padStart(2, "0")}/${String(method.exp_year).slice(-2)}`,
                       })}

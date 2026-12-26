@@ -242,13 +242,14 @@ export function SecurityTab() {
       }
     />
   );
-  if (!status) return loadError || <SettingsRowsSkeleton rows={skeletonRows} />;
+  if (!status) return loadError || <SettingsRowsSkeleton rows={skeletonRows} inline />;
 
   return (
     <div className="space-y-1">
       {/* The rows stay under the error: they hold the open recovery codes dialog. */}
       {loadError}
       <SettingsRow
+        inline
         icon={DeviceMobile}
         label={msg("settings.security.totp.label")}
         description={msg("settings.security.totp.description")}
@@ -285,6 +286,7 @@ export function SecurityTab() {
       </SettingsRow>
 
       <SettingsRow
+        inline
         icon={Fingerprint}
         label={msg("settings.security.passkeys.label")}
         description={
@@ -314,10 +316,10 @@ export function SecurityTab() {
               key={passkey.credential_id}
               className="flex flex-col items-stretch gap-3 rounded-lg border border-border/50 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
             >
-              <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 flex-1 flex-col items-start">
                 {editingPasskey === passkey.credential_id ? (
                   <form
-                    className="flex min-w-0 flex-wrap items-center gap-1.5"
+                    className="flex w-full min-w-0 flex-wrap items-center gap-1.5"
                     onSubmit={(event) => {
                       event.preventDefault();
                       void savePasskeyRename(passkey.credential_id);
@@ -358,7 +360,13 @@ export function SecurityTab() {
                     </Button>
                   </form>
                 ) : (
-                  <p className="truncate text-sm font-medium text-foreground">{passkey.nickname}</p>
+                  <p
+                    dir="auto"
+                    title={passkey.nickname}
+                    className="max-w-full truncate text-sm font-medium text-foreground"
+                  >
+                    {passkey.nickname}
+                  </p>
                 )}
                 <p className="text-xs text-muted-foreground">
                   {formatMsg("settings.security.passkeys.created", {
@@ -453,8 +461,13 @@ export function SecurityTab() {
                     dir="ltr"
                     className="flex items-center gap-2 rounded-lg bg-muted/40 py-1 ps-3 pe-1"
                   >
-                    <code className="min-w-0 flex-1 break-all font-mono text-xs text-foreground">
-                      {totpSetup.secret}
+                    {/* Groups of four are easy to type by hand. The gaps are margins, so a copy has no spaces. */}
+                    <code className="-me-1.5 min-w-0 flex-1 font-mono text-xs text-balance text-foreground">
+                      {totpSetup.secret.match(/.{1,4}/g)?.map((group, index) => (
+                        <span key={index} className="me-1.5 inline-block">
+                          {group}
+                        </span>
+                      ))}
                     </code>
                     <CopyButton
                       text={totpSetup.secret}
