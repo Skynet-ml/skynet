@@ -190,6 +190,7 @@ function OfflineDialog({
     window.addEventListener("focusin", keep, true);
     window.addEventListener("focusout", keep, true);
     element.addEventListener("pointerdown", keep);
+    element.addEventListener("mousedown", keep);
     element.addEventListener("cancel", stay);
     // The browser can close a dialog without a cancel event.
     element.addEventListener("close", show);
@@ -198,6 +199,7 @@ function OfflineDialog({
       element.removeEventListener("close", show);
       element.close();
       element.removeEventListener("cancel", stay);
+      element.removeEventListener("mousedown", keep);
       element.removeEventListener("pointerdown", keep);
       window.removeEventListener("focusin", keep, true);
       window.removeEventListener("focusout", keep, true);

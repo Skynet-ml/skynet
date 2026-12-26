@@ -131,6 +131,7 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
 const { createRoot } = await import("react-dom/client");
 const { PopoverAnchor } = (await import("radix-ui")).Popover;
 const { OfflineScreen } = await import("./offline-screen");
+const { ColumnHeader, useColumnFilters } = await import("@/shared/ui/excel-filter");
 const { Popover, PopoverContent } = await import("@/shared/ui/primitives/popover");
 const page = await import("./offline-page");
 
@@ -256,6 +257,44 @@ function OpenPopover({ focusOutside = false }: { focusOutside?: boolean }) {
       </PopoverContent>
     </Popover>
   );
+}
+
+/** A table column of the app with its filter. */
+function FilterColumn() {
+  const { filters, setColumnFilter, openFilter, setOpenFilter } = useColumnFilters();
+  return (
+    <table>
+      <thead>
+        <tr>
+          <ColumnHeader
+            label="Status"
+            sortKey="status"
+            currentSort="status"
+            sortDir="asc"
+            onSort={() => {}}
+            filterCol="status"
+            filterOptions={[
+              { value: "done", label: "Done" },
+              { value: "failed", label: "Failed" },
+            ]}
+            filters={filters}
+            onFilter={setColumnFilter}
+            openFilter={openFilter}
+            setOpenFilter={setOpenFilter}
+          />
+        </tr>
+      </thead>
+    </table>
+  );
+}
+
+/** Send the events of a mouse press or a tap, in the order of a browser. */
+async function tap(target: Element): Promise<void> {
+  await React.act(async () => {
+    for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click"]) {
+      target.dispatchEvent(new dom.window.MouseEvent(type, { bubbles: true, cancelable: true }));
+    }
+  });
 }
 
 afterEach(async () => {
@@ -423,6 +462,33 @@ for (const focusOutside of [false, true]) {
     assert.equal(field.value, "half a name");
   });
 }
+
+void test("an open column filter keeps its ticks under a press on the page", async () => {
+  await mount({ extra: <FilterColumn /> });
+  await tap(document.querySelector('[aria-label="Filter Status column"]')!);
+  const tick = [...document.querySelectorAll<HTMLInputElement>("label input")].at(-1)!;
+  await React.act(async () => tick.click());
+  assert.equal(tick.checked, false);
+
+  await network(false);
+  await wait(1000);
+  await tap(dialog()!);
+  assert.ok(tick.isConnected, "closed by a press on the page");
+  await play(3);
+  await network(true);
+  await wait(1000);
+  // The press started a run, so the page waits for its button.
+  const back = [...dialog()!.querySelectorAll("button")].find((button) =>
+    /^Back to/.test(button.textContent!),
+  )!;
+  await tap(back);
+  assert.ok(!dialog());
+  assert.ok(tick.isConnected, "closed by a press on the button");
+  assert.equal(tick.checked, false);
+
+  await tap(document.body);
+  assert.ok(!tick.isConnected, "the app hears its own presses again");
+});
 
 void test("a page that the browser closes opens again, and its own close stays closed", async () => {
   await mount();
