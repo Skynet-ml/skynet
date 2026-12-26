@@ -1757,32 +1757,34 @@ class OpenCodeSession:
             The models as ``providerID/modelID``, sorted by name, or ``[]`` when the CLI fails.
         """
         try:
-            with tempfile.TemporaryDirectory(prefix="skynet-opencode-") as folder:
-                await self._start(Path(folder), {})
-                if self._v2:
-                    entries = await self._v2.models()
+            with tempfile.TemporaryDirectory(prefix="skynet-opencode-", ignore_cleanup_errors=True) as folder:
+                try:
+                    await self._start(Path(folder), {})
+                    if self._v2:
+                        entries = await self._v2.models()
+                        default = None
+                        # An older server without this route must not lose the models.
+                        with contextlib.suppress(OpenCodeError):
+                            default = await self._v2.default_model()
+                        usable = [
+                            ProviderModel(
+                                model_id := f"{entry['providerID']}/{entry['id']}",
+                                str(entry["name"]),
+                                _variants(variant.get("id") for variant in entry.get("variants") or []),
+                                default=model_id == default,
+                            )
+                            for entry in entries
+                        ]
+                        return sorted(usable, key=lambda model: model.label)
+                    listing = await self._call("GET", "/provider")
                     default = None
-                    # An older server without this route must not lose the models.
                     with contextlib.suppress(OpenCodeError):
-                        default = await self._v2.default_model()
-                    usable = [
-                        ProviderModel(
-                            model_id := f"{entry['providerID']}/{entry['id']}",
-                            str(entry["name"]),
-                            _variants(variant.get("id") for variant in entry.get("variants") or []),
-                            default=model_id == default,
-                        )
-                        for entry in entries
-                    ]
-                    return sorted(usable, key=lambda model: model.label)
-                listing = await self._call("GET", "/provider")
-                default = None
-                with contextlib.suppress(OpenCodeError):
-                    default = (await self._call("GET", "/config")).get("model")
+                        default = (await self._call("GET", "/config")).get("model")
+                finally:
+                    # Windows removes no folder that a live process works in.
+                    await self.close()
         except (OpenCodeError, OSError):
             return []
-        finally:
-            await self.close()
         if listing.get("connected") == []:
             return SignedOutModels()
         connected = set(listing.get("connected") or [])
@@ -1842,7 +1844,7 @@ class _OpenCodeFactory:
         Yields:
             The commands so far, and whether the list is full.
         """
-        with tempfile.TemporaryDirectory(prefix="skynet-opencode-") as empty:
+        with tempfile.TemporaryDirectory(prefix="skynet-opencode-", ignore_cleanup_errors=True) as empty:
             async with contextlib.aclosing(OpenCodeSession().list_commands(Path(empty))) as lists:
                 async for listed in lists:
                     yield listed

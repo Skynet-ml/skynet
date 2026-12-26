@@ -28,7 +28,17 @@ from core.local import (
     cli_turn_runner,
     codex_cli,
 )
-from core.local.chat_providers import acp_registry, claude, kept_clis, pi, provider_choices
+from core.local.chat_providers import (
+    acp,
+    acp_registry,
+    claude,
+    codex,
+    kept_clis,
+    muse,
+    opencode,
+    pi,
+    provider_choices,
+)
 from core.local.chat_providers.base import ChatMode, McpEndpoint, SessionConfig, TurnCompleted
 from core.platform_compat import IS_WINDOWS, new_group_kwargs
 from core.service_gateway.agents.command_groups import Job, process_alive
@@ -99,6 +109,23 @@ for line in sys.stdin:
     elif message["type"] == "user":
         tell(type="system", subtype="init", session_id="sess-1")
         tell(type="result", subtype="success", is_error=False, result="done", session_id="sess-1")
+"""
+# Lists one model over JSON-RPC, as Codex and as an ACP agent, and stays until it is stopped.
+_FAKE_LISTING = """
+import json, os, sys, time
+with open(os.environ["FAKE_LOG"], "w", encoding="utf-8") as log:
+    log.write(os.getcwd())
+answers = {
+    "initialize": {},
+    "model/list": {"data": [{"model": "m1", "displayName": "M1"}]},
+    "account/read": {"account": {"type": "apiKey"}},
+    "session/new": {"sessionId": "s1", "models": {"availableModels": [{"modelId": "m1", "name": "M1"}]}},
+}
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" in message:
+        print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": answers[message["method"]]}), flush=True)
+time.sleep(300)
 """
 # CreateProcess takes no longer command line.
 _WINDOWS_COMMAND_LINE = 32_767
@@ -406,6 +433,81 @@ async def test_claude_gets_prompts_longer_than_a_windows_command_line(
     assert initialize["appendSystemPrompt"] == instructions
     [user] = [row for row in messages if row["type"] == "user"]
     assert prompt.strip() in json.dumps(user, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("session_class", [codex.CodexChatSession, acp.AcpChatProvider], ids=["codex", "acp"])
+@pytest.mark.parametrize(
+    "simulated", [True, pytest.param(False, marks=[pytest.mark.windows, _real_windows])], ids=["simulated", "windows"]
+)
+async def test_a_listing_gives_the_models_and_leaves_no_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, simulated: bool, session_class: Any
+) -> None:
+    """Windows removes no folder that a live CLI works in, and that error must not lose the models."""
+    if simulated:
+        monkeypatch.setattr(claude_code, "IS_WINDOWS", True)
+    # Python stands in for Node. The one of a Windows venv starts a second process, which can outlive it for a moment.
+    monkeypatch.setattr(claude_code, "_windows_program", lambda _name: getattr(sys, "_base_executable", sys.executable))
+    npm = tmp_path / "npm"
+    npm.mkdir()
+    log = tmp_path / "folder.txt"
+    environment = {**os.environ, **claude_code.windows_env(), "FAKE_LOG": str(log)}
+    monkeypatch.setattr(codex, "codex_env", lambda: environment)
+    monkeypatch.setattr(acp.AcpChatProvider, "launch_env", lambda _self: environment)
+    models = await session_class(str(_install(npm, script=_FAKE_LISTING))).list_models()
+    assert [(model.id, model.label) for model in models] == [("m1", "M1")]
+    folder = Path(log.read_text(encoding="utf-8"))
+    assert folder.name.startswith("skynet-")
+    assert not os.access(folder, os.F_OK)
+
+
+@pytest.mark.parametrize(
+    ("session_class", "listing"),
+    [
+        (codex.CodexChatSession, "list_models"),
+        (codex.CodexChatSession, "list_hooks"),
+        (pi.PiChatSession, "list_models"),
+        (opencode.OpenCodeSession, "list_models"),
+        (muse.MuseChatSession, "list_models"),
+        (acp.AcpChatProvider, "list_models"),
+    ],
+)
+async def test_a_listing_stops_the_cli_before_its_folder_goes(
+    monkeypatch: pytest.MonkeyPatch, session_class: Any, listing: str
+) -> None:
+    """The folder of each listing is still there at the stop, also when the start fails."""
+    folders: list[Path] = []
+    there_at_stop: list[bool] = []
+
+    async def start(_self: Any, *args: Any) -> None:
+        """Record the CLI's folder and fail.
+
+        Args:
+            _self: The session.
+            args: The arguments of the start, with the folder.
+
+        Raises:
+            OSError: Always, so that no process starts.
+        """
+        folders.extend(arg for arg in args if isinstance(arg, Path))
+        raise OSError("no start")
+
+    async def close(_self: Any) -> None:
+        """Record whether the folder is there.
+
+        Args:
+            _self: The session.
+        """
+        there_at_stop.append(os.access(folders[0], os.F_OK))
+
+    monkeypatch.setattr(session_class, "_start", start)
+    monkeypatch.setattr(session_class, "close", close)
+    if listing == "list_hooks":
+        with pytest.raises(OSError, match="no start"):
+            await session_class().list_hooks(Path("project"), {})
+    else:
+        assert await session_class().list_models() == []
+    assert there_at_stop == [True]
+    assert not os.access(folders[0], os.F_OK)
 
 
 class _KilledCli:

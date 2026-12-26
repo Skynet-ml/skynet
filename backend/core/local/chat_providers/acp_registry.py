@@ -1543,7 +1543,7 @@ class RegistryProviderFactory:
         """
         if not self.installed():
             return
-        with tempfile.TemporaryDirectory(prefix="skynet-acp-") as empty:
+        with tempfile.TemporaryDirectory(prefix="skynet-acp-", ignore_cleanup_errors=True) as empty:
             async with contextlib.aclosing(self._session_class().list_commands(Path(empty))) as lists:
                 async for listed in lists:
                     yield listed

@@ -1585,7 +1585,7 @@ class FxChatSession:
         Returns:
             The models; only ``default`` when no backend is signed in or the CLI is missing.
         """
-        with tempfile.TemporaryDirectory(prefix="skynet-fx-") as folder:
+        with tempfile.TemporaryDirectory(prefix="skynet-fx-", ignore_cleanup_errors=True) as folder:
             status = await self._probe(["status", "--json"], _env(), folder)
             saved = status.get("model")
             modes = [ChatMode.SUPERVISED, ChatMode.AUTO]
