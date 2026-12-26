@@ -32,8 +32,7 @@ import {
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { SettingsRow } from "@/shared/ui/settings-row";
-import { SettingsRowsSkeleton } from "@/shared/ui/settings-rows-skeleton";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { Ghost, Skeleton } from "@/shared/ui/skeleton";
 import {
   searchUsers,
   type GeneralAccess,
@@ -43,7 +42,12 @@ import {
 } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
 import { linkState, useLinkedAccountLoad } from "@/shared/hooks/use-linked-account";
-import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
+import {
+  rememberLayout,
+  useLayoutHint,
+  useRememberedCount,
+  useSkeletonRows,
+} from "@/shared/lib/layout-hint";
 import { msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { track, TelemetryEvent } from "@/shared/lib/telemetry";
@@ -122,12 +126,38 @@ export interface ShareTarget<S extends ObjectSharingState> {
 }
 
 const peopleLayoutKey = (kind: ShareDialogKind) => `share-people:${kind}`;
+const linkLayoutKey = (kind: ShareDialogKind) => `share-link:${kind}`;
+
+// The people list is the only scroller, so the invite field and the access rows
+// stay in view. A short screen has no space left for that list: there the three
+// parts scroll together, under the title.
+const SHARE_BODY_CLASS = "flex min-h-0 flex-1 flex-col short-dialog:overflow-y-auto";
+const PEOPLE_LIST_CLASS =
+  "min-h-0 flex-1 overflow-y-auto px-4 short-dialog:flex-none short-dialog:overflow-visible sm:px-6";
+
+/** The placeholder of a closed select in an access row. */
+function SelectBone({ width }: { width: number }) {
+  return (
+    <div className={TOUCH_FIELD_SM} style={{ width }}>
+      <Skeleton height="100%" borderRadius={12} containerClassName="block h-full leading-none" />
+    </div>
+  );
+}
 
 /** The dialog's body while the sharing state loads: the invite field, the people and the access row. */
-function ShareSkeleton({ kind }: { kind: ShareDialogKind }) {
+function ShareSkeleton({
+  kind,
+  visibilityRow,
+  linkRoleSelect,
+}: {
+  kind: ShareDialogKind;
+  visibilityRow: boolean;
+  linkRoleSelect: boolean;
+}) {
   const people = useSkeletonRows(peopleLayoutKey(kind), 57, 1);
+  const hasLink = useLayoutHint<boolean>(linkLayoutKey(kind)) === true;
   return (
-    <>
+    <div className={SHARE_BODY_CLASS}>
       <div
         aria-hidden="true"
         className="shrink-0 space-y-2 border-b border-border/40 px-4 py-4 sm:px-6"
@@ -142,19 +172,70 @@ function ShareSkeleton({ kind }: { kind: ShareDialogKind }) {
       <div aria-hidden="true" className="shrink-0 px-4 pb-1 pt-3 sm:px-6">
         <p className="text-sm font-medium text-foreground">{msg("share.people_with_access")}</p>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 sm:px-6">
-        <SettingsRowsSkeleton rows={people} />
+      <div className={PEOPLE_LIST_CLASS}>
+        <span role="status" className="sr-only">
+          {msg("share.loading")}
+        </span>
+        <div aria-hidden="true">
+          {/* The owner comes first, with no select. */}
+          {Array.from({ length: people }, (_, row) => (
+            <SettingsRow
+              key={row}
+              icon={User}
+              label={<Skeleton width={140} />}
+              description={row === 0 ? <Skeleton width={40} /> : undefined}
+            >
+              {row === 0 ? (
+                <span className="text-[0.6875rem]">
+                  <Skeleton width={44} />
+                </span>
+              ) : (
+                <SelectBone width={120} />
+              )}
+            </SettingsRow>
+          ))}
+        </div>
       </div>
-      <div aria-hidden="true" className="shrink-0 border-t border-border/40 px-4 py-4 sm:px-6">
+      <div
+        aria-hidden="true"
+        className="shrink-0 space-y-3 border-t border-border/40 px-4 py-4 sm:px-6"
+      >
+        {visibilityRow && (
+          <SettingsRow
+            icon={Lock}
+            label={msg("share.visibility.label")}
+            description={
+              <Ghost>
+                <span className="rounded-md box-decoration-clone">{msg("share.visibility.private_desc")}</span>
+              </Ghost>
+            }
+          >
+            <SelectBone width={120} />
+          </SettingsRow>
+        )}
         <SettingsRow
-          icon={Lock}
+          icon={hasLink ? Globe : Lock}
           label={msg("share.general_access")}
-          description={<Skeleton width={160} />}
+          description={
+            hasLink ? undefined : (
+              <Ghost>
+                <span className="rounded-md box-decoration-clone">{msg("share.general_access.restricted_desc")}</span>
+              </Ghost>
+            )
+          }
         >
-          <Skeleton width={140} height={32} borderRadius={12} containerClassName="leading-none" />
+          <SelectBone width={140} />
+          {hasLink && linkRoleSelect && <SelectBone width={104} />}
         </SettingsRow>
+        {hasLink && (
+          <div className="flex items-center rounded-xl border border-input/90 bg-background/75 px-3 any-pointer-coarse:min-h-[46px]">
+            <span className="py-2 font-mono text-[0.6875rem]">
+              <Skeleton width={180} />
+            </span>
+          </div>
+        )}
       </div>
-    </>
+    </div>
   );
 }
 
@@ -237,6 +318,10 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
   // Owner (if present) plus every invited member — drives the header count.
   const accessCount = state ? (state.owner ? 1 : 0) + state.members.length : 0;
   useRememberedCount(peopleLayoutKey(target.kind), state ? accessCount : null);
+  const linkShown = state ? state.general_access === "anyone" : null;
+  useEffect(() => {
+    if (linkShown !== null) rememberLayout(linkLayoutKey(target.kind), linkShown);
+  }, [target.kind, linkShown]);
 
   const handleOpenChange = (next: boolean) => setOpen(next);
 
@@ -360,9 +445,6 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
           className="w-[min(32rem,92vw)] max-w-[min(32rem,92vw)] overflow-hidden p-0 sm:max-w-lg"
           aria-describedby={undefined}
         >
-          {/* Flex column so the people list is the only scroller — invite stays
-              pinned at the top and access/link controls pinned at the bottom no
-              matter how many members are granted. */}
           <div className="flex max-h-[85dvh] flex-col">
             <DialogHeader className="shrink-0 border-b border-border/40 px-4 pb-4 pt-6 sm:px-6">
               <DialogTitle>{msg("share.dialog_title")}</DialogTitle>
@@ -387,9 +469,13 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                 </Button>
               </div>
             ) : state === null ? (
-              <ShareSkeleton kind={target.kind} />
+              <ShareSkeleton
+                kind={target.kind}
+                visibilityRow={plan.showExploreVisibility}
+                linkRoleSelect={linkRoles.length > 1}
+              />
             ) : (
-              <>
+              <div className={SHARE_BODY_CLASS}>
                 <div className="shrink-0 border-b border-border/40 px-4 py-4 sm:px-6">
                   <InvitePeople
                     ownerName={state.owner}
@@ -409,7 +495,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                   </p>
                 </div>
 
-                <div className="min-h-0 flex-1 overflow-y-auto px-4 sm:px-6">
+                <div className={PEOPLE_LIST_CLASS}>
                   {state.owner && (
                     <SettingsRow
                       icon={User}
@@ -598,7 +684,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                     </div>
                   )}
                 </div>
-              </>
+              </div>
             )}
           </div>
         </DialogContent>

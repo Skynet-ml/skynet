@@ -256,7 +256,7 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
           aria-hidden={!sidebarOpen}
         />
 
-        <main className="app-main flex-1 overflow-auto min-w-0 page-gradient">
+        <main className="app-main page-step-back flex-1 overflow-auto min-w-0 page-gradient">
           {/* The full-screen chat fills the whole area. */}
           {pathname === "/chat" ? children : <PageContainer>{children}</PageContainer>}
         </main>

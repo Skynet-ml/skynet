@@ -98,7 +98,7 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
       </header>
 
       <main
-        className="min-w-0 flex-1 pt-[var(--header-height)] pb-[var(--tabbar-height)]"
+        className="page-step-back min-w-0 flex-1 pt-[var(--header-height)] pb-[var(--tabbar-height)]"
         dir={dir}
       >
         {/* The chat fills the whole area, as in the desktop shell. */}

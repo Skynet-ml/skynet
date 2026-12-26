@@ -538,12 +538,12 @@ function WorkspaceChangesCard({
             )
               event.preventDefault();
           }}
-          className="flex h-[85dvh] flex-col gap-0 overflow-hidden bg-card p-0 max-sm:h-dvh max-sm:max-h-none max-sm:max-w-none max-sm:rounded-none max-sm:border-0 sm:max-w-[min(72rem,92vw)]"
+          className="flex h-[85dvh] flex-col gap-0 overflow-hidden bg-card p-0 [--dialog-close-y:1.467rem] any-pointer-coarse:[--dialog-close-y:30px] max-sm:h-dvh max-sm:max-h-none max-sm:max-w-none max-sm:rounded-none max-sm:border-0 sm:max-w-[min(72rem,92vw)]"
         >
           <CodeAppearanceStyle />
           <DialogTitleRow
             title={msg("submit.agentic_ide.review.changed_files")}
-            className="shrink-0 border-b border-border/70 px-4 py-3 pe-12"
+            className="shrink-0 border-b border-border/70 px-4 py-3 pe-12 any-pointer-coarse:min-h-[60px] any-pointer-coarse:justify-center"
           />
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/70 px-4 py-1.5 text-xs text-muted-foreground">
             <bdi className="min-w-0 truncate">{repository}</bdi>

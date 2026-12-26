@@ -7,6 +7,8 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "./button";
 import { msg } from "@/shared/lib/messages";
+import { anchorPageStepBack } from "@/shared/lib/page-step-back";
+import { modalScrimClass } from "./modal-scrim";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./tooltip";
 
 function Dialog({ ...props }: React.ComponentProps<typeof DialogPrimitive.Root>) {
@@ -17,6 +19,12 @@ function DialogPortal({ ...props }: React.ComponentProps<typeof DialogPrimitive.
   return <DialogPrimitive.Portal data-slot="dialog-portal" {...props} />;
 }
 
+/** Mounted with the overlay, so it runs once for each open, before the first frame. */
+function PageStepBackAnchor() {
+  React.useLayoutEffect(anchorPageStepBack, []);
+  return null;
+}
+
 function DialogOverlay({
   className,
   ...props
@@ -25,12 +33,15 @@ function DialogOverlay({
     <DialogPrimitive.Overlay
       data-slot="dialog-overlay"
       className={cn(
-        "fixed inset-0 bg-[rgb(28_22_18/0.32)] backdrop-blur-[3px] dark:bg-black/55 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:duration-(--duration-dialog-out) data-[state=closed]:ease-in data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:duration-(--duration-dialog-in) data-[state=open]:ease-out",
+        modalScrimClass,
+        "data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:duration-(--duration-dialog-out) data-[state=closed]:ease-in data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:duration-(--duration-dialog-in) data-[state=open]:ease-out",
         className,
       )}
       style={{ zIndex: 50 }}
       {...props}
-    />
+    >
+      <PageStepBackAnchor />
+    </DialogPrimitive.Overlay>
   );
 }
 
@@ -60,8 +71,11 @@ function DialogContent({
           "data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-[0.98] data-[state=closed]:duration-(--duration-dialog-out) data-[state=closed]:ease-in",
           "motion-reduce:[--tw-enter-scale:1] motion-reduce:[--tw-enter-translate-y:0] motion-reduce:[--tw-exit-scale:1]",
           // The close X sits in the top end corner (top-left in RTL); the header keeps clear of it.
+          // Its middle stands on the middle of the first title line: the p-6 top plus half a
+          // line. A header with another padding sets its own --dialog-close-y, and a dialog
+          // with no visible title keeps the X in the corner.
           showCloseButton &&
-            "[&>[data-slot=dialog-header]]:pe-6 [@media(any-pointer:coarse)]:[&>[data-slot=dialog-header]]:pe-8",
+            "[--dialog-close-y:2.217rem] [&:has([data-slot=dialog-title].sr-only)]:[--dialog-close-y:1.875rem] [&>[data-slot=dialog-header]]:pe-6 [@media(any-pointer:coarse)]:[&>[data-slot=dialog-header]]:pe-8",
           className,
         )}
         // Centred with `translate`, not `transform`: the open and close
@@ -94,7 +108,7 @@ function DialogContent({
               >
                 <DialogPrimitive.Close
                   data-slot="dialog-close"
-                  className="close-button absolute top-4 end-4 [@media(any-pointer:coarse)]:top-2 [@media(any-pointer:coarse)]:end-2"
+                  className="close-button absolute top-(--dialog-close-y) end-4 -translate-y-1/2 [@media(any-pointer:coarse)]:end-2"
                 >
                   <X />
                   <span className="sr-only">{msg("shared.dialog.close")}</span>
