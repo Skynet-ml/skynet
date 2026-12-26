@@ -18,7 +18,6 @@ It stays until no stored reply needs it (``background_calls.clear_crash_records`
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import logging
 import os
 import re
@@ -32,11 +31,14 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from ...config import settings
+from ...platform_compat import IS_WINDOWS, lock_file
 
 logger = logging.getLogger(__name__)
 
 _FOLDER = "command-groups"
 _LOCK_FILE = "lock"
+# Far longer than a backend needs to make and rename its hidden folder.
+_START_SECONDS = 60
 _CALLS_SUFFIX = ".calls"
 # In the folder of every backend's records. It has no lock file, so no sweep takes it for a backend's.
 _CRASHED_FOLDER = "crashed-calls"
@@ -187,6 +189,20 @@ def _root() -> Path | None:
     return Path(settings.local_state_dir) / _FOLDER
 
 
+def _lock_path(folder: Path, name: str) -> Path:
+    """Return the lock file of a backend's folder.
+
+    Args:
+        folder: The folder.
+        name: The folder's name, or the name that it gets later.
+
+    Returns:
+        The path. On Windows it is next to the folder, because Windows cannot rename or remove a folder that holds an
+        open file.
+    """
+    return folder.with_name(f"{name}.{_LOCK_FILE}") if IS_WINDOWS else folder / _LOCK_FILE
+
+
 def _record_file(session_id: int) -> Path | None:
     """Return a command's record in this backend's locked folder, which the first call makes.
 
@@ -206,8 +222,8 @@ def _record_file(session_id: int) -> Path | None:
             # The folder gets its real name only with its lock held, so no other start can sweep it before.
             new = root / f".{name}"
             new.mkdir(parents=True)
-            fd = os.open(new / _LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fd = os.open(_lock_path(new, name), os.O_RDWR | os.O_CREAT, 0o600)
+            lock_file(fd, blocking=False)
             new.rename(root / name)
             _own_folder = (root / name, fd)
         return _own_folder[0] / str(session_id)
@@ -304,12 +320,27 @@ def sweep_crashed() -> None:
     if root is None or not root.is_dir():
         return
     for folder in root.iterdir():
+        if IS_WINDOWS and folder.suffix == f".{_LOCK_FILE}":
+            # A crash can leave the lock file without its folder, or with the empty hidden one.
+            # A new backend makes its hidden folder first and renames it at once, so only an old one is left over.
+            hidden = root / f".{folder.stem}"
+            with contextlib.suppress(OSError):
+                if time.time() - hidden.stat().st_mtime > _START_SECONDS:
+                    hidden.rmdir()
+            if not hidden.exists() and not (root / folder.stem).exists():
+                with contextlib.suppress(OSError):
+                    folder.unlink()
+            continue
+        lock = _lock_path(folder, folder.name)
         try:
-            fd = os.open(folder / _LOCK_FILE, os.O_RDWR)
+            fd = os.open(lock, os.O_RDWR)
         except OSError:
             continue
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_file(fd, blocking=False)
+            if not folder.exists():
+                # Another start of the app swept it between the open and the lock.
+                continue
             records = [record for record in folder.iterdir() if record.name.isdecimal()]
             for record in records:
                 calls = record.with_suffix(_CALLS_SUFFIX)
@@ -328,6 +359,10 @@ def sweep_crashed() -> None:
             logger.warning("Could not end the commands of a crashed app", exc_info=True)
         finally:
             os.close(fd)
+            # Windows removes no open file, so the lock file next to a removed folder goes last.
+            if IS_WINDOWS and not folder.exists():
+                with contextlib.suppress(OSError):
+                    lock.unlink()
 
 
 def _end_left(session_id: int, recorded: float) -> bool:

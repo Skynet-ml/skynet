@@ -5,18 +5,19 @@ has no operator to set it, so without this file the vault stays read-only and
 the user cannot save a provider key. The file has the same protection as the
 desktop shell's other local secrets: it is readable only by the user.
 
-Only standard-library and ``cryptography`` imports, because ``core.config``
+Only standard-library, ``cryptography`` and ``core.platform_compat`` imports, because ``core.config``
 loads this module while it builds the settings.
 """
 
 from __future__ import annotations
 
-import fcntl
 import os
 import tempfile
 from pathlib import Path
 
 from cryptography.fernet import Fernet
+
+from ..platform_compat import lock_file
 
 VAULT_KEY_FILE = "byok_vault.key"
 _LOCK_FILE = f"{VAULT_KEY_FILE}.lock"
@@ -48,7 +49,7 @@ def load_or_create_vault_key(state_dir: str | os.PathLike[str]) -> str:
     path = directory / VAULT_KEY_FILE
     lock_fd = os.open(directory / _LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        lock_file(lock_fd)
         existing = _read_key(path)
         if existing is not None:
             return existing

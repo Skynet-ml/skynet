@@ -17,7 +17,6 @@ the parts are ``<account>.<index>``.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
@@ -28,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import HOSTED_TARGET_STAMP
+from ..platform_compat import lock_file
 
 
 def service_name(stamp_file: Path = HOSTED_TARGET_STAMP) -> str:
@@ -254,7 +254,7 @@ class SecretStore:
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd = os.open(self.directory / f"{FALLBACK_FILE}.lock", os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            lock_file(fd)
             yield
         finally:
             os.close(fd)
