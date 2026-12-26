@@ -1,8 +1,10 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ALLOWED_ENV_KEYS, ALLOWED_ENV_PREFIXES, buildChildEnv, fallbackPath, isLoadedEnvFile, loginShellPath, parseEnvNul } from "../src/main/shell-env";
+import { WINDOWS_ENV_KEYS } from "../src/main/platform/shell-env";
 
 describe("parseEnvNul", () => {
   it("parses NUL-separated records, including values with = and newlines", () => {
@@ -26,6 +28,7 @@ describe("loginShellPath", () => {
     const result = await loginShellPath({
       shell: "/bin/zsh",
       home: "/Users/x",
+      platform: "darwin",
       exec: async (file, args) => {
         expect(file).toBe("/bin/zsh");
         expect(args).toEqual(["-ilc", "env -0"]);
@@ -42,6 +45,7 @@ describe("loginShellPath", () => {
       await loginShellPath({
         shell: "/bin/zsh",
         home: "/Users/x",
+        platform: "darwin",
         exec: async (_file, _args, options) => {
           env = options.env ?? {};
           return { stdout: "PATH=/usr/bin\0" };
@@ -58,6 +62,7 @@ describe("loginShellPath", () => {
     const result = await loginShellPath({
       shell: "/bin/zsh",
       home: "/Users/x",
+      platform: "darwin",
       exec: async () => {
         throw new Error("timed out");
       },
@@ -67,11 +72,11 @@ describe("loginShellPath", () => {
   });
 
   it("falls back when the output has no PATH", async () => {
-    const result = await loginShellPath({ home: "/Users/x", exec: async () => ({ stdout: "HOME=/Users/x\0" }) });
+    const result = await loginShellPath({ home: "/Users/x", platform: "darwin", exec: async () => ({ stdout: "HOME=/Users/x\0" }) });
     expect(result.fromShell).toBe(false);
   });
 
-  describe("with a real zsh", () => {
+  describe.skipIf(process.platform === "win32")("with a real zsh", () => {
     const zdotdir = process.env.ZDOTDIR;
     beforeEach(() => delete process.env.ZDOTDIR);
     afterEach(() => {
@@ -241,7 +246,7 @@ describe("buildChildEnv", () => {
   it("keeps only the allowed variables", () => {
     const base: NodeJS.ProcessEnv = { ...KEPT };
     for (const key of DROPPED_KEYS) base[key] = "secret";
-    expect(buildChildEnv(base)).toEqual(KEPT);
+    expect(buildChildEnv(base, {}, "darwin")).toEqual(KEPT);
   });
 
   it("lists exactly the allowed keys and prefixes", () => {
@@ -327,5 +332,28 @@ describe("buildChildEnv secrets", () => {
 
   it("drops an inherited secret", () => {
     expect(buildChildEnv({ PATH: "/usr/bin", BACKEND_AUTH_SECRET: "x", REMOTE_DB_URL: "y" }, {})).toEqual({ PATH: "/usr/bin" });
+  });
+});
+
+describe("buildChildEnv on Windows", () => {
+  it("adds the Windows variables, matches names in any case and still drops the rest", () => {
+    const base: NodeJS.ProcessEnv = { Path: "C:\\bin", SYSTEMROOT: "C:\\Windows", PathExt: ".EXE", Temp: "C:\\t", lc_all: "C" };
+    for (const key of DROPPED_KEYS) base[key.toLowerCase()] = "secret";
+    expect(buildChildEnv(base, {}, "win32")).toEqual({ PATH: "C:\\bin", SystemRoot: "C:\\Windows", PATHEXT: ".EXE", TEMP: "C:\\t", LC_ALL: "C" });
+    expect(buildChildEnv({ SystemRoot: "C:\\Windows", TEMP: "x" }, {}, "darwin")).toEqual({});
+  });
+
+  it("lets an override replace the inherited Path", () => {
+    expect(buildChildEnv({ Path: "C:\\bin" }, { PATH: "D:\\pi" }, "win32")).toEqual({ PATH: "D:\\pi" });
+  });
+
+  it.runIf(process.platform === "win32")("[Windows] gives a real child the system variables and no unlisted one", () => {
+    const env = buildChildEnv({ ...process.env, SKYNET_JUNK: "secret", ANTHROPIC_API_KEY: "secret" });
+    const out = execFileSync(process.execPath, ["-e", "console.log(JSON.stringify(Object.keys(process.env)))"], { env, encoding: "utf8" });
+    const seen = (JSON.parse(out) as string[]).map((key) => key.toUpperCase());
+    expect(seen).toEqual(expect.arrayContaining(["SYSTEMROOT", "PATHEXT", "TEMP"]));
+    // Node itself adds the last two to every child on Windows.
+    const listed = [...ALLOWED_ENV_KEYS, ...WINDOWS_ENV_KEYS, "LOGONSERVER", "USERDOMAIN"].map((key) => key.toUpperCase());
+    expect(seen.filter((key) => !listed.includes(key) && !ALLOWED_ENV_PREFIXES.some((prefix) => key.startsWith(prefix)))).toEqual([]);
   });
 });

@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -10,6 +10,7 @@ import {
   copyReceivedFile,
   fileClipboardData,
   handleCopyIpc,
+  quarantineFile,
   safeCopyName,
 } from "../src/main/copy-file";
 import { PICKED_FOLDERS_FILE } from "../src/main/folders";
@@ -41,7 +42,11 @@ afterEach(() => {
 });
 
 describe("fileClipboardData", () => {
-  it("is one encoded file URI", () => {
+  it.runIf(process.platform === "win32")("[Windows] is one encoded file URI with the drive", () => {
+    expect(fileClipboardData("C:\\a b\\ש#1.txt")).toEqual({ "text/uri-list": "file:///C:/a%20b/%D7%A9%231.txt" });
+  });
+
+  it.skipIf(process.platform === "win32")("is one encoded file URI", () => {
     expect(fileClipboardData("/a b/ש#1.txt")).toEqual({ "text/uri-list": "file:///a%20b/%D7%A9%231.txt" });
   });
 });
@@ -57,9 +62,11 @@ describe("copyPickedFile", () => {
   it("refuses files outside the folder, links out, folders, missing files and private files", async () => {
     const outside = path.join(tmp, "outside.txt");
     fs.writeFileSync(outside, "secret");
-    fs.symlinkSync(outside, path.join(folder, "link.txt"));
+    // Windows lets only some users create a file link. Without them the checks below read missing files.
+    const links = process.platform !== "win32";
+    if (links) fs.symlinkSync(outside, path.join(folder, "link.txt"));
     fs.writeFileSync(path.join(folder, ".env.local"), "KEY=1");
-    fs.symlinkSync(path.join(folder, ".env.local"), path.join(folder, "plain.txt"));
+    if (links) fs.symlinkSync(path.join(folder, ".env.local"), path.join(folder, "plain.txt"));
     fs.mkdirSync(path.join(folder, ".git"));
     fs.writeFileSync(path.join(folder, ".git", "config"), "x");
     for (const file of ["../outside.txt", outside, "link.txt", "src", "gone.ts", ".env.local", "plain.txt", ".git/config", "a\0b", "", null, 1]) {
@@ -79,7 +86,7 @@ describe("copyPickedFile", () => {
     put(".git", "hooks", "run");
     put("sub", ".env.d", "keys.txt");
     put(".Trashes", "old.txt");
-    fs.symlinkSync(path.join(folder, ".git"), path.join(folder, "plain"));
+    fs.symlinkSync(path.join(folder, ".git"), path.join(folder, "plain"), "junction");
     for (const [root, file] of [
       [".git", "config"],
       [".git/hooks", "run"],
@@ -92,6 +99,58 @@ describe("copyPickedFile", () => {
     }
     expect(copy).not.toHaveBeenCalled();
     expect(await copyPickedFile(state, path.join(folder, "src"), "my file.ts", copy)).toBe(true);
+  });
+
+  it("refuses a private file under its Windows short name", async () => {
+    // Windows keeps the name that the caller gave, and only the native call returns the name on the disk.
+    const long = (name: string) => name.replace(/GIT~1/i, ".git").replace(/ENV~1/i, ".env").replace(/REPO~1/i, "repository");
+    const realpath = vi.spyOn(fs, "realpathSync").mockImplementation(((name: string) => name) as never);
+    Object.assign(fs.realpathSync, { native: long });
+    const stat = vi.spyOn(fs, "statSync").mockReturnValue({ isFile: () => true } as never);
+    try {
+      for (const pick of ["D:\\", "D:\\REPO~1"]) {
+        fs.writeFileSync(path.join(state, PICKED_FOLDERS_FILE), JSON.stringify([pick]));
+        for (const file of [".env", "ENV~1", "GIT~1\\config", ".git::$INDEX_ALLOCATION\\config", ".env::$DATA"]) {
+          expect(await copyPickedFile(state, pick, file, copy, "win32"), file).toBe(false);
+        }
+        expect(await copyPickedFile(state, path.win32.join(pick, "GIT~1"), "config", copy, "win32")).toBe(false);
+        expect(copy).not.toHaveBeenCalled();
+        expect(await copyPickedFile(state, pick, "src\\a.ts", copy, "win32")).toBe(true);
+        copy.mockClear();
+      }
+      // A disk that puts the file elsewhere is refused, not trusted.
+      Object.assign(fs.realpathSync, { native: (name: string) => name.replace("D:\\REPO~1\\src", "E:\\src") });
+      expect(await copyPickedFile(state, "D:\\REPO~1", "src\\a.ts", copy, "win32")).toBe(false);
+    } finally {
+      realpath.mockRestore();
+      stat.mockRestore();
+    }
+  });
+
+  it.runIf(process.platform === "win32")("[Windows] refuses a private file under its second names", async () => {
+    fs.mkdirSync(path.join(folder, ".git"));
+    fs.writeFileSync(path.join(folder, ".git", "config"), "secret");
+    fs.writeFileSync(path.join(folder, ".env"), "secret");
+    for (const file of [".git::$INDEX_ALLOCATION\\config", ".env::$DATA", ".git.\\config", ".env "]) {
+      expect(await copyPickedFile(state, folder, file, copy), file).toBe(false);
+    }
+    expect(await copyPickedFile(state, `${folder}\\.git::$INDEX_ALLOCATION`, "config", copy)).toBe(false);
+    expect(copy).not.toHaveBeenCalled();
+  });
+
+  it.runIf(process.platform === "win32")("[Windows] refuses a private file under its real short name", async (ctx) => {
+    fs.mkdirSync(path.join(folder, ".git"));
+    fs.writeFileSync(path.join(folder, ".git", "config"), "secret");
+    fs.writeFileSync(path.join(folder, ".env"), "secret");
+    const short = (name: string) =>
+      path.basename(execSync(`for %I in ("${path.join(folder, name)}") do @echo %~sI`, { encoding: "utf8" }).trim());
+    const [git, env] = [short(".git"), short(".env")];
+    if (git === ".git" || env === ".env") ctx.skip("this drive makes no short names");
+    expect(fs.readFileSync(path.join(folder, git, "config"), "utf8")).toBe("secret");
+    expect(await copyPickedFile(state, folder, `${git}\\config`, copy)).toBe(false);
+    expect(await copyPickedFile(state, path.join(folder, git), "config", copy)).toBe(false);
+    expect(await copyPickedFile(state, folder, env, copy)).toBe(false);
+    expect(copy).not.toHaveBeenCalled();
   });
 
   it("copies a file that only .gitignore leaves out, as a click on its link opens it today", async () => {
@@ -130,6 +189,20 @@ describe("safeCopyName", () => {
     for (const bad of ["", "..", "a/", " . ", null, 4]) expect(safeCopyName(bad)).toBeNull();
   });
 
+  it("drops what Windows cannot store, and refuses its device names", () => {
+    expect(safeCopyName('a<b>"c"|d?*.txt', "win32")).toBe("abcd.txt");
+    expect(safeCopyName("a.txt:evil.exe", "win32")).toBe("a.txtevil.exe");
+    for (const bad of ["CON", "nul.txt", "c?on", "COM1.log"]) expect(safeCopyName(bad, "win32"), bad).toBeNull();
+    expect(safeCopyName("nul.txt", "darwin")).toBe("nul.txt");
+  });
+
+  it("leaves no space or dot at the end of a shortened name on Windows", () => {
+    const long = `${"a".repeat(198)}. ${"b".repeat(20)}`;
+    expect(safeCopyName(`${"a".repeat(199)} ${"b".repeat(20)}`, "win32")).toBe("a".repeat(199));
+    expect(safeCopyName(`${"a".repeat(199)} ${"b".repeat(20)}`, "darwin")).toBe(`${"a".repeat(199)} `);
+    expect(safeCopyName(long, "win32")).not.toMatch(/[. ]$/);
+  });
+
   it("shortens a long name and keeps its ending", () => {
     const name = safeCopyName(`${"ש".repeat(300)}.txt`)!;
     expect(name.endsWith(".txt")).toBe(true);
@@ -144,6 +217,7 @@ describe("copyReceivedFile", () => {
     expect(path.basename(target)).toBe("logo.png");
     expect(path.dirname(path.dirname(target))).toBe(dir);
     expect([...fs.readFileSync(target)]).toEqual([1, 2]);
+    if (process.platform === "win32") return; // Windows has no such modes; the profile folder is private.
     expect(fs.statSync(target).mode & 0o777).toBe(0o600);
     expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
   });
@@ -155,6 +229,21 @@ describe("copyReceivedFile", () => {
     });
     expect(await copyReceivedFile(dir, "run me;$(x).command", new Uint8Array([1]), copy)).toBe(true);
     expect(atCopy).toMatch(/^com\.apple\.quarantine: 0081;[0-9a-f]{8};Skynet;[0-9A-F-]{36}$/m);
+  });
+
+  it("marks the file as a download from the internet on Windows", async () => {
+    const file = path.join(tmp, "a.txt");
+    await quarantineFile(file, "win32");
+    // On a Mac this is a plain file with that name; on Windows it is a stream of a.txt.
+    expect(fs.readFileSync(`${file}:Zone.Identifier`, "utf8")).toBe("[ZoneTransfer]\r\nZoneId=3\r\n");
+  });
+
+  it.runIf(process.platform === "win32")("[Windows] marks the file before the copy", async () => {
+    let atCopy = "";
+    copy.mockImplementation(async (file) => void (atCopy = fs.readFileSync(`${file}:Zone.Identifier`, "utf8")));
+    expect(await copyReceivedFile(dir, "run me.cmd", new Uint8Array([1]), copy)).toBe(true);
+    expect(atCopy).toContain("ZoneId=3");
+    expect([...fs.readFileSync(copy.mock.calls[0]![0])]).toEqual([1]);
   });
 
   it("copies nothing and keeps no file when the mark fails", async () => {
@@ -186,7 +275,7 @@ describe("copyReceivedFile", () => {
     clearCopiedFiles(dir);
   });
 
-  it.skipIf(process.getuid?.() === 0)("keeps the new file when an old folder cannot be deleted", async () => {
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("keeps the new file when an old folder cannot be deleted", async () => {
     await copyReceivedFile(dir, "a.txt", new Uint8Array([1]), copy, marked);
     const old = path.dirname(copy.mock.calls[0]![0]);
     fs.chmodSync(old, 0o500);

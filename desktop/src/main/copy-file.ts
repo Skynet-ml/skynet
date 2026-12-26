@@ -6,6 +6,8 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { IpcMain, IpcMainInvokeEvent } from "electron";
 import { resolveWithPickedRoot } from "./folders";
+import { isWindows, pathOf, type Platform } from "./platform";
+import { isReservedName, WINDOWS_FORBIDDEN_CHARS } from "./platform/paths";
 
 /** RAW_FILE_MAX_BYTES in connectors.py is the same limit for the download. */
 export const COPY_FILE_MAX_BYTES = 25 * 1024 * 1024;
@@ -36,14 +38,20 @@ export async function copyPickedFile(
   folder: unknown,
   file: unknown,
   copy: FileClipboard,
+  platform?: Platform,
 ): Promise<boolean> {
-  const found = resolveWithPickedRoot(stateDir, folder, file);
+  const found = resolveWithPickedRoot(stateDir, folder, file, platform);
   if (!found) return false;
   try {
     // Real paths, from the folder the user picked: neither a link with a plain name nor a page that
     // names `<picked>/.git` as the chat's folder can hide a private part.
-    const inside = path.relative(fs.realpathSync(found.pickedRoot), found.target);
-    if (inside.split(path.sep).some(isPrivatePart)) return false;
+    const { relative, isAbsolute, sep } = pathOf(platform);
+    const isPrivate = (inside: string) => inside.split(sep).some(isPrivatePart);
+    // Windows can give `.git` a second name (GIT~1), and only the native call returns the name on the disk.
+    if (isWindows(platform)) {
+      const inside = relative(fs.realpathSync.native(found.pickedRoot), fs.realpathSync.native(found.target));
+      if (isAbsolute(inside) || inside.split(sep)[0] === ".." || isPrivate(inside)) return false;
+    } else if (isPrivate(relative(fs.realpathSync(found.pickedRoot), found.target))) return false;
     await copy(found.target);
     return true;
   } catch {
@@ -52,24 +60,31 @@ export async function copyPickedFile(
 }
 
 /** A file name with no folder part, control or direction character, short enough for the disk; null when nothing is left. */
-export function safeCopyName(raw: unknown): string | null {
+export function safeCopyName(raw: unknown, platform?: Platform): string | null {
   if (typeof raw !== "string") return null;
-  const last = raw.split(/[\\/]/).at(-1) ?? "";
+  let last = raw.split(/[\\/]/).at(-1) ?? "";
+  if (isWindows(platform)) last = last.replace(WINDOWS_FORBIDDEN_CHARS, "");
   // Direction marks can make "txt.exe" read as "exe.txt".
   const clean = last.replace(/[\p{Cc}\u200e\u200f\u202a-\u202e\u2066-\u2069:]/gu, "").replace(/^[.\s]+|[.\s]+$/g, "");
-  if (!clean) return null;
+  if (!clean || isReservedName(clean, platform)) return null;
   const ext = path.extname(clean);
   let stem = clean.slice(0, clean.length - ext.length);
   if (Buffer.byteLength(ext) > NAME_MAX_BYTES / 2) return null;
   while (Buffer.byteLength(stem + ext) > NAME_MAX_BYTES) stem = [...stem].slice(0, -1).join("");
-  return stem + ext;
+  // The cut can leave a space or a dot at the end, which Windows does not store.
+  return isWindows(platform) ? (stem + ext).replace(/[. ]+$/, "") : stem + ext;
 }
 
 /**
  * Mark a file as downloaded, as a browser does, so Gatekeeper checks it
- * before it can run. 0081 is the flag value of a normal download.
+ * before it can run. 0081 is the flag value of a normal download. On Windows
+ * the mark is the Zone.Identifier stream, and zone 3 is the internet.
  */
-export async function quarantineFile(file: string): Promise<void> {
+export async function quarantineFile(file: string, platform?: Platform): Promise<void> {
+  if (isWindows(platform)) {
+    fs.writeFileSync(`${file}:Zone.Identifier`, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    return;
+  }
   const when = Math.floor(Date.now() / 1000).toString(16).padStart(8, "0");
   const value = `0081;${when};Skynet;${randomUUID().toUpperCase()}`;
   await promisify(execFile)("/usr/bin/xattr", ["-w", "com.apple.quarantine", value, file], { timeout: 5_000 });
@@ -94,7 +109,7 @@ export async function copyReceivedFile(
   name: unknown,
   bytes: unknown,
   copy: FileClipboard,
-  mark: (file: string) => Promise<void> = quarantineFile,
+  mark: (file: string) => Promise<void> = (file) => quarantineFile(file),
 ): Promise<boolean> {
   const safe = safeCopyName(name);
   if (!safe || !(bytes instanceof Uint8Array) || bytes.byteLength > COPY_FILE_MAX_BYTES) return false;
