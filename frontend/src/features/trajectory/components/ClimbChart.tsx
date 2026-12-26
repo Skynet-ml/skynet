@@ -120,13 +120,6 @@ interface LayerVisibility {
   winner: boolean;
 }
 
-const ALL_LAYERS: LayerVisibility = {
-  improved: true,
-  regressed: true,
-  lineage: true,
-  winner: true,
-};
-
 interface PanState {
   pointerId: number;
   startClientX: number;
@@ -201,14 +194,18 @@ export function ClimbChart({
 }: ClimbChartProps) {
   const reduceMotion = useReducedMotion() === true;
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const legendRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [legendHeight, setLegendHeight] = useState(0);
   const [view, setView] = useState<View>({ k: 1, tx: 0, ty: 0 });
   const [isDragging, setIsDragging] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [layers, setLayers] = useState(ALL_LAYERS);
+  const [layers, setLayers] = useState<LayerVisibility>({
+    improved: true,
+    regressed: true,
+    lineage: true,
+    winner: true,
+  });
   const panStateRef = useRef<PanState | null>(null);
   // While versions stream in, "start" follows the newest one and "full" keeps
   // the whole climb in view. A view that the viewer panned or zoomed ("free")
@@ -221,17 +218,19 @@ export function ClimbChart({
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+    // The legend floats in the canvas's last child.
+    const legend = el.lastElementChild?.firstElementChild as HTMLElement;
     // Measure synchronously so the first paint after a portal move has the new
     // container's dimensions rather than one stale frame.
     const measure = () => {
       const rect = el.getBoundingClientRect();
       setSize({ w: el.clientWidth || rect.width, h: el.clientHeight || rect.height });
-      setLegendHeight(legendRef.current?.offsetHeight ?? 0);
+      setLegendHeight(legend.offsetHeight);
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
-    if (legendRef.current) ro.observe(legendRef.current);
+    ro.observe(legend);
     return () => ro.disconnect();
     // The maximize toggle moves the container through a portal, so the
     // observer has to re-attach to the new host element.
@@ -472,8 +471,8 @@ export function ClimbChart({
       ref={containerRef}
       className={
         isMaximized
-          ? "fixed inset-0 z-50 h-dvh w-screen overflow-hidden border-0"
-          : "relative w-full overflow-hidden rounded-xl border border-border/60"
+          ? "@container fixed inset-0 z-50 h-dvh w-screen overflow-hidden border-0"
+          : "@container relative w-full overflow-hidden rounded-xl border border-border/60"
       }
       style={
         isMaximized
@@ -599,8 +598,49 @@ export function ClimbChart({
         />
       </CanvasControlGroup>
 
-      <div className="@container pointer-events-none absolute inset-x-0 bottom-0 z-10 flex justify-center px-3 pb-3">
-        <ClimbLegend ref={legendRef} layers={layers} onToggle={toggleLayer} />
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex justify-center px-3 pb-3">
+        <div className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-x-3 gap-y-1.5 rounded-full border border-border/50 bg-background/80 px-3 py-1 text-[0.6875rem] text-muted-foreground/80 backdrop-blur">
+          <LegendToggle
+            pressed={layers.improved}
+            onToggle={() => toggleLayer("improved")}
+            swatch={<RingSwatch color={IMPROVED_FILL} />}
+            label={msg("climb.legend.improved")}
+          />
+          <LegendToggle
+            pressed={layers.regressed}
+            onToggle={() => toggleLayer("regressed")}
+            swatch={<RingSwatch color={REGRESSED_FILL} />}
+            label={msg("climb.legend.regressed")}
+          />
+          <LegendDivider />
+          <LegendToggle
+            pressed={layers.lineage}
+            onToggle={() => toggleLayer("lineage")}
+            swatch={
+              <svg className="h-2.5 w-4" viewBox="0 0 16 10" aria-hidden="true">
+                <path
+                  d="M 1 8 C 8 8, 8 2, 15 2"
+                  fill="none"
+                  stroke={EDGE_STROKE}
+                  strokeWidth="1.6"
+                />
+              </svg>
+            }
+            label={msg("climb.legend.lineage")}
+          />
+          <LegendDivider />
+          <LegendToggle
+            pressed={layers.winner}
+            onToggle={() => toggleLayer("winner")}
+            swatch={
+              <span
+                className="inline-block h-2.5 w-4 rounded-[2px]"
+                style={{ background: WINNER_BADGE_FILL }}
+              />
+            }
+            label={sentenceCase(TERMS.winningCandidate)}
+          />
+        </div>
       </div>
     </div>
   );
@@ -620,67 +660,9 @@ export function ClimbChart({
   return body;
 }
 
-function ClimbLegend({
-  ref,
-  layers,
-  onToggle,
-}: {
-  ref?: React.Ref<HTMLDivElement>;
-  layers: LayerVisibility;
-  onToggle: (key: keyof LayerVisibility) => void;
-}) {
-  return (
-    <div
-      ref={ref}
-      className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-x-3 gap-y-1.5 rounded-full border border-border/50 bg-background/80 px-3 py-1 text-[0.6875rem] text-muted-foreground/80 backdrop-blur"
-    >
-      <LegendToggle
-        pressed={layers.improved}
-        onToggle={() => onToggle("improved")}
-        swatch={<RingSwatch color={IMPROVED_FILL} />}
-        label={msg("climb.legend.improved")}
-      />
-      <LegendToggle
-        pressed={layers.regressed}
-        onToggle={() => onToggle("regressed")}
-        swatch={<RingSwatch color={REGRESSED_FILL} />}
-        label={msg("climb.legend.regressed")}
-      />
-      <LegendDivider />
-      <LegendToggle
-        pressed={layers.lineage}
-        onToggle={() => onToggle("lineage")}
-        swatch={
-          <svg className="h-2.5 w-4" viewBox="0 0 16 10" aria-hidden="true">
-            <path
-              d="M 1 8 C 8 8, 8 2, 15 2"
-              fill="none"
-              stroke={EDGE_STROKE}
-              strokeWidth="1.6"
-            />
-          </svg>
-        }
-        label={msg("climb.legend.lineage")}
-      />
-      <LegendDivider />
-      <LegendToggle
-        pressed={layers.winner}
-        onToggle={() => onToggle("winner")}
-        swatch={
-          <span
-            className="inline-block h-2.5 w-4 rounded-[2px]"
-            style={{ background: WINNER_BADGE_FILL }}
-          />
-        }
-        label={sentenceCase(TERMS.winningCandidate)}
-      />
-    </div>
-  );
-}
-
 /**
- * The inline chart's place while the run loads. The hidden legend wraps as the
- * real one does, so the height is right in every language and at every width.
+ * The inline chart's place while the run loads. The hidden toggles wrap as the
+ * legend's do, so the height is right in every language and at every width.
  */
 export function ClimbChartBone() {
   return (
@@ -703,7 +685,22 @@ export function ClimbChartBone() {
         className="invisible mx-px flex justify-center px-3"
         style={{ paddingTop: PLOT_HEIGHT_PX + LEGEND_GAP_PX }}
       >
-        <ClimbLegend layers={ALL_LAYERS} onToggle={() => {}} />
+        <div className="flex max-w-full flex-wrap items-center justify-center gap-x-3 gap-y-1.5 border px-3 py-1 text-[0.6875rem]">
+          {[
+            { swatch: "w-2.5", label: msg("climb.legend.improved") },
+            { swatch: "w-2.5", label: msg("climb.legend.regressed") },
+            { swatch: "w-4", label: msg("climb.legend.lineage") },
+            { swatch: "w-4", label: sentenceCase(TERMS.winningCandidate) },
+          ].map(({ swatch, label }) => (
+            <LegendToggle
+              key={label}
+              pressed
+              onToggle={() => {}}
+              swatch={<span className={swatch} />}
+              label={label}
+            />
+          ))}
+        </div>
       </div>
     </div>
   );
