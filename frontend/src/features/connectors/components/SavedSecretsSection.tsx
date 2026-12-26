@@ -18,7 +18,7 @@ import {
   cancelDelete,
   deleteWithUndo,
   isDeleteHeld,
-  settleDelete,
+  saveOverDelete,
   useHeldDeletes,
 } from "@/shared/ui/undo-delete";
 import { EmptyState } from "@/shared/ui/empty-state";
@@ -144,8 +144,9 @@ export function SavedSecretsSection() {
         : (secrets?.find((secret) => secret.name === name)?.allowed_hosts ?? []);
     const replaced = data?.secrets.find((secret) => secret.name === name);
     try {
-      if (replaced) await settleDelete(heldId(replaced));
-      await saveSecret(name, value, [...new Set([...approved, ...hosts])], sentHeader);
+      await saveOverDelete(replaced && heldId(replaced), () =>
+        saveSecret(name, value, [...new Set([...approved, ...hosts])], sentHeader),
+      );
       clearForm();
       toast.success(msg("settings.secrets.saved"));
       load();

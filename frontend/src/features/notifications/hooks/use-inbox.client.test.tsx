@@ -49,12 +49,15 @@ function snapshotTaken() {
 }
 /** The server refuses the clear. */
 let clearDown = false;
+/** The server refuses to remove this one item. */
+let clearDownAt = "";
 let removed: string[] = [];
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const { pathname } = new URL(String(input));
   if (init?.method === "DELETE") {
     if (clearDown) return Response.json({ detail: "down" }, { status: 500 });
     const id = pathname.split("/").at(-1)!;
+    if (id === clearDownAt) return Response.json({ detail: "down" }, { status: 500 });
     removed.push(id === "notifications" ? "all" : id);
     ids = id === "notifications" ? [] : ids.filter((each) => each !== id);
     counts = { focused: ids.length, everything: ids.length };
@@ -127,8 +130,9 @@ async function tick() {
 }
 const shown = () => inbox.items.map((item) => item.id);
 
+let start = Date.now();
 beforeEach(() => {
-  mock.timers.enable({ apis: ["setInterval"] });
+  mock.timers.enable({ apis: ["setInterval", "Date"], now: (start += 3_600_000) });
   requests = [];
   ids = ["one"];
   counts = { focused: 1, everything: 1 };
@@ -137,6 +141,7 @@ beforeEach(() => {
   holdCounts = null;
   hidden = false;
   clearDown = false;
+  clearDownAt = "";
   removed = [];
   root = createRoot(document.createElement("div"));
 });
@@ -272,7 +277,10 @@ async function clear() {
   const press = async () => {
     const button = document.createElement("button");
     await React.act(async () =>
-      inbox.clearAll({ detail: 1, currentTarget: button } as unknown as React.MouseEvent<HTMLElement>),
+      inbox.clearAll({
+        detail: 1,
+        currentTarget: button,
+      } as unknown as React.MouseEvent<HTMLElement>),
     );
     return settle();
   };
@@ -282,9 +290,7 @@ async function clear() {
     undo: () => React.act(async () => message().querySelector("button")!.click()),
     timeEnds: async () => {
       await React.act(async () => {
-        message()
-          .querySelector(".Toastify__progress-bar--animated")!
-          .dispatchEvent(new dom.window.Event("animationend", { bubbles: true }));
+        for (let i = 0; i < 40; i += 1) mock.timers.tick(200);
       });
       await settle();
     },
@@ -378,6 +384,25 @@ void test("a refused clear puts the list back with an error", async () => {
     assert.deepEqual(shown(), ["one"]);
     assert.deepEqual(inbox.counts, { focused: 1, everything: 1 });
     assert.ok(cleared.error());
+  } finally {
+    await cleared.end();
+  }
+});
+
+void test("a clear that fails half way shows what the server still has", async () => {
+  ids = ["three", "two", "one"];
+  counts = { focused: 3, everything: 3 };
+  await render({ open: true });
+  const cleared = await clear();
+  try {
+    ids = ["new", ...ids];
+    counts = { focused: 4, everything: 4 };
+    clearDownAt = "two";
+    await cleared.timeEnds();
+    assert.deepEqual(removed, ["three"]);
+    assert.ok(cleared.error());
+    assert.deepEqual(shown(), ["new", "two", "one"]);
+    assert.deepEqual(inbox.counts, { focused: 3, everything: 3 });
   } finally {
     await cleared.end();
   }

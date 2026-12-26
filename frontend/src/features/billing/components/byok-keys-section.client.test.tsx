@@ -1,6 +1,6 @@
 /* byok-keys-section.render.test.ts runs this file through jiti. */
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, test } from "node:test";
+import { after, afterEach, beforeEach, mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -77,6 +77,8 @@ interface Key {
 let keys: Key[] = [];
 let refuse = false;
 let sent: string[] = [];
+let saves = 0;
+let saveStatus = 422;
 const list = () => ({
   keys: keys.map((key, i) => ({
     ...key,
@@ -96,6 +98,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (refuse) return Response.json({ detail: "down" }, { status: 500 });
     keys = keys.filter((key) => key.id !== id);
     return Response.json(list());
+  }
+  if (init?.method === "PUT" || init?.method === "POST") {
+    saves += 1;
+    return Response.json({ detail: "down" }, { status: saveStatus });
   }
   if (pathname.endsWith("/billing/byok/keys")) return Response.json(list());
   return Response.json({}, { status: 404 });
@@ -127,23 +133,23 @@ const press = async (el: Element) => {
   });
   await settle();
 };
-const removeSecond = () =>
+const removeCard = (index: number) =>
   press(
-    [...cards()[1]!.querySelectorAll("button")].find((b) =>
+    [...cards()[index]!.querySelectorAll("button")].find((b) =>
       b.getAttribute("aria-label")?.startsWith("Remove"),
     )!,
   );
 const timeEnds = async () => {
   await React.act(async () => {
-    message()!
-      .querySelector(".Toastify__progress-bar--animated")!
-      .dispatchEvent(new dom.window.Event("animationend", { bubbles: true }));
+    for (let i = 0; i < 40; i += 1) mock.timers.tick(200);
   });
   await settle();
 };
 
 let root: ReturnType<typeof createRoot>;
+let start = Date.now();
 beforeEach(async () => {
+  mock.timers.enable({ apis: ["setInterval", "Date"], now: (start += 3_600_000) });
   keys = [
     { id: "k-1", last4: "1111" },
     { id: "k-2", last4: "2222" },
@@ -177,11 +183,12 @@ afterEach(async () => {
   });
   await React.act(async () => root.unmount());
   document.body.replaceChildren();
+  mock.timers.reset();
 });
 after(() => dom.window.close());
 
 void test("a removed key goes from the list, and still works until the message closes", async () => {
-  await removeSecond();
+  await removeCard(1);
   assert.deepEqual(shown(), ["k-1", "k-3"]);
   assert.match(
     message()!.textContent!,
@@ -198,7 +205,7 @@ void test("a removed key goes from the list, and still works until the message c
 });
 
 void test("Undo puts the key back in its place", async () => {
-  await removeSecond();
+  await removeCard(1);
   await press(message()!.querySelector("button")!);
   assert.deepEqual(shown(), ["k-1", "k-2", "k-3"]);
   assert.deepEqual(sent, []);
@@ -206,7 +213,7 @@ void test("Undo puts the key back in its place", async () => {
 
 void test("a refused delete puts the key back in its place with an error", async () => {
   refuse = true;
-  await removeSecond();
+  await removeCard(1);
   await timeEnds();
   assert.deepEqual(sent, ["k-2"]);
   assert.deepEqual(shown(), ["k-1", "k-2", "k-3"]);
@@ -214,9 +221,46 @@ void test("a refused delete puts the key back in its place with an error", async
 });
 
 void test("a new secret under the id of the removed key stays", async () => {
-  await removeSecond();
+  await removeCard(1);
   keys = keys.map((key) => (key.id === "k-2" ? { ...key, last4: "9999" } : key));
   await timeEnds();
   assert.deepEqual(sent, []);
   assert.deepEqual(shown(), ["k-1", "k-2", "k-3"]);
+});
+
+/** Import one key from JSON; the save fails. */
+async function importKey(secret: string) {
+  const find = (text: string) =>
+    [...document.querySelectorAll("button")].find((b) => b.textContent?.includes(text))!;
+  await press(find("JSON"));
+  const area = document.querySelector("textarea")!;
+  const set = Object.getOwnPropertyDescriptor(
+    dom.window.HTMLTextAreaElement.prototype,
+    "value",
+  )!.set!;
+  await React.act(async () => {
+    set.call(area, JSON.stringify([{ provider: "openai", api_key: secret }]));
+    area.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+  saves = 0;
+  await press(document.querySelector('[aria-label="Validate"]')!);
+  await press(find("Import"));
+  assert.equal(saves, 1);
+}
+void test("an import that fails leaves the delete of the key as it was", async () => {
+  saveStatus = 422;
+  await removeCard(0);
+  await importKey("sk-new-9999");
+  assert.deepEqual(shown(), ["k-2", "k-3"]);
+  await timeEnds();
+  assert.deepEqual(sent, ["k-1"]);
+});
+
+void test("an import with no clear answer and the same last digits takes the delete back", async () => {
+  saveStatus = 500;
+  await removeCard(0);
+  await importKey("sk-new-1111");
+  assert.deepEqual(shown(), ["k-1", "k-2", "k-3"]);
+  await timeEnds();
+  assert.deepEqual(sent, []);
 });

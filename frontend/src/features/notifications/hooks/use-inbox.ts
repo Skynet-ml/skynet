@@ -83,6 +83,8 @@ export interface Inbox {
 
 // Outside the hook, as a page change can mount the bell again in the undo time.
 let clears: InboxClear[] = [];
+/** Start the list and the counts of every mounted inbox over. */
+const restarts = new Set<() => void>();
 const inboxSide = (account: string) => `${webPicked() ? "web" : "local"}:${account}`;
 
 /**
@@ -107,6 +109,11 @@ export function useInbox({
 }): Inbox {
   const [accountRevision, setAccountRevision] = React.useState(0);
   const identity = `${tab}:${accountRevision}:${account}`;
+  React.useEffect(() => {
+    const restart = () => setAccountRevision((n) => n + 1);
+    restarts.add(restart);
+    return () => void restarts.delete(restart);
+  }, []);
   // A link change or a Local/Web switch moves the inbox to another side.
   React.useEffect(() => {
     const bump = () => {
@@ -348,7 +355,13 @@ export function useInbox({
       message: msg("notifications.cleared"),
       failed: msg("notifications.clear_error"),
       send: async () => {
-        await sendClear(clear, () => isDeleteHeld(clear.id));
+        try {
+          await sendClear(clear, () => isDeleteHeld(clear.id));
+        } catch (error) {
+          // Some of the items can be gone on the server.
+          for (const restart of restarts) restart();
+          throw error;
+        }
         if (!isDeleteHeld(clear.id)) return;
         // From here the server's counts are without the cleared items.
         const { unread } = clear;

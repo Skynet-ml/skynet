@@ -13,6 +13,7 @@ import {
 } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { toast } from "react-toastify";
+import { ApiError } from "@/shared/lib/api";
 import { msg, formatMsg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/primitives/button";
@@ -24,7 +25,7 @@ import {
 } from "@/shared/ui/settings-row";
 import { useByokKeys } from "../providers/byok-provider";
 import { BYOK_PROVIDERS, heldKeyId } from "../lib/byok";
-import { settleDelete } from "@/shared/ui/undo-delete";
+import { cancelDelete, saveOverDelete } from "@/shared/ui/undo-delete";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { Textarea } from "@/shared/ui/primitives/textarea";
 
@@ -234,18 +235,24 @@ export function ByokJsonImport() {
     );
     try {
       for (const c of result.connections) {
+        // The save puts the new secret under the id of the provider's first key that is on.
+        const own = keys.filter((key) => key.provider === c.provider);
+        const replaced = own.find((key) => !key.disabled) ?? own[0];
         try {
-          // The save puts the new secret under the id of the provider's first key that is on.
-          const own = keys.filter((key) => key.provider === c.provider);
-          const replaced = own.find((key) => !key.disabled) ?? own[0];
-          if (replaced) await settleDelete(heldKeyId(replaced));
-          await saveKey(c.provider, c.api_key, {
-            apiBase: c.api_base ?? null,
-            label: c.label ?? null,
-            params: c.params,
-          });
+          await saveOverDelete(replaced && heldKeyId(replaced), () =>
+            saveKey(c.provider, c.api_key, {
+              apiBase: c.api_base ?? null,
+              label: c.label ?? null,
+              params: c.params,
+            }),
+          );
           imported += 1;
-        } catch {
+        } catch (error) {
+          // The server can have the new key although its answer failed. The delete tells the two
+          // apart by the last digits, so with the same digits it must not go on.
+          const refused = error instanceof ApiError && error.status < 500;
+          if (replaced && !refused && c.api_key.endsWith(replaced.last4))
+            cancelDelete(heldKeyId(replaced));
           failed += 1;
         }
       }

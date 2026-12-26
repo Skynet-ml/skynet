@@ -450,7 +450,7 @@ function SavedKeyCard({
 
   const handleRemove = (event: React.MouseEvent) => {
     const id = heldKeyId(saved);
-    deleteWithUndo({
+    const gone = deleteWithUndo({
       id,
       message: formatMsg("settings.keys.remove_undo", {
         key: `${saved.label ? `${saved.label} · ` : ""}••••${saved.last4}`,
@@ -467,7 +467,7 @@ function SavedKeyCard({
       event,
       focusAfter: onRemoved,
     });
-    onRemoved();
+    if (gone) onRemoved();
   };
 
   return (

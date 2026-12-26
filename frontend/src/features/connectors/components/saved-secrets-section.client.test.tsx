@@ -4,7 +4,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -459,6 +459,7 @@ const three = () =>
     updated_at: "2026-12-01T00:00:00Z",
   }));
 
+let start = Date.now();
 /** Mount the section with the messages, and delete BETA_KEY. */
 async function mountDeleted() {
   saved = three();
@@ -467,6 +468,7 @@ async function mountDeleted() {
   puts.length = 0;
   // The messages of the tests before this one.
   toast.dismiss();
+  mock.timers.enable({ apis: ["setInterval", "Date"], now: (start += 3_600_000) });
   const host = document.createElement("div");
   document.body.append(host);
   const messages = createRoot(host);
@@ -479,7 +481,12 @@ async function mountDeleted() {
   const names = () =>
     [...view.container.querySelectorAll("li")].map((li) => li.textContent!.match(/[A-Z]+_KEY/)![0]);
   const message = () => host.querySelector<HTMLElement>('.Toastify__toast[data-in="true"]');
-  await React.act(async () => button(view.container, "Delete BETA_KEY").click());
+  // A mouse click: a click from a key moves the focus to Undo, and that stops the clock.
+  await React.act(async () => {
+    button(view.container, "Delete BETA_KEY").dispatchEvent(
+      new dom.window.MouseEvent("click", { bubbles: true, detail: 1 }),
+    );
+  });
   await settle();
   return {
     ...view,
@@ -488,9 +495,7 @@ async function mountDeleted() {
     message,
     timeEnds: async () => {
       await React.act(async () => {
-        message()!
-          .querySelector(".Toastify__progress-bar--animated")!
-          .dispatchEvent(new dom.window.Event("animationend", { bubbles: true }));
+        for (let i = 0; i < 40; i += 1) mock.timers.tick(200);
       });
       await settle();
     },
@@ -502,6 +507,7 @@ async function mountDeleted() {
       await view.unmount();
       await React.act(async () => messages.unmount());
       host.remove();
+      mock.timers.reset();
     },
   };
 }
@@ -568,6 +574,27 @@ void test("a new secret with the same name takes the delete back", async () => {
     assert.deepEqual(deletes, []);
     assert.deepEqual(view.names(), ["ALPHA_KEY", "BETA_KEY", "GAMMA_KEY"]);
   } finally {
+    await view.end();
+  }
+});
+
+void test("a save of the same name that fails leaves the delete as it was", async () => {
+  const view = await mountDeleted();
+  try {
+    refusal = { detail: "no", code: "secrets.any" };
+    await React.act(async () => {
+      type(view.field("saved-secret-name"), "BETA_KEY");
+      type(view.field("saved-secret-value"), "new-value");
+    });
+    await React.act(async () => view.save.click());
+    await view.settle();
+    assert.equal(puts.length, 1);
+    assert.deepEqual(view.names(), ["ALPHA_KEY", "GAMMA_KEY"]);
+    assert.match(view.message()!.textContent!, /will be deleted/);
+    await view.timeEnds();
+    assert.deepEqual(deletes, ["d-2"]);
+  } finally {
+    refusal = null;
     await view.end();
   }
 });

@@ -3,7 +3,7 @@
 import * as React from "react";
 import { flushSync } from "react-dom";
 import { FocusScope } from "radix-ui/internal";
-import { toast, type Id } from "react-toastify";
+import { toast } from "react-toastify";
 
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
@@ -15,22 +15,31 @@ import { Button } from "@/shared/ui/primitives/button";
  * reloads first deletes nothing, and the row shows again on the next load.
  */
 
-// As long as the other toast in the app that asks for a decision. Also in UNDO_CLASS.
+// As long as the other toast in the app that asks for a decision.
 const UNDO_MS = 8000;
+const TICK_MS = 200;
+// A hidden tab still ticks about once a second. A longer gap means that the computer or the page slept.
+const SLEEP_MS = 5000;
+// The time in which systems count a second press as a double-click.
+const DOUBLE_CLICK_MS = 500;
+let lastPress = -Infinity;
 
 const UNDO_CLASS = cn(
   // An open dialog turns off the pointer for the page behind it.
   "pointer-events-auto text-sm !py-3 !px-4 data-[in=false]:pointer-events-none",
-  // The bar is the clock. The keyboard focus stops it, as the pointer does.
-  "[&:focus-within_[role=progressbar]]:[animation-play-state:paused]!",
-  // The Reduce motion setting cuts every animation to 0.01ms, and that would end the undo time at once.
-  "[&_[role=progressbar]]:[animation-duration:8000ms]!",
+  // The clock moves the bar in equal steps.
+  "[&_[role=progressbar]]:ease-linear!",
 );
 
 interface HeldDelete {
-  state: "waiting" | "sending" | "done";
+  /** "saving": a save in its place runs, so the clock and the request wait. */
+  state: "waiting" | "saving" | "sending" | "done";
   /** Close the message. */
   close: () => void;
+  /** Close the message and send the request, once. */
+  end: () => void;
+  /** The user closed the message during a save. */
+  closed?: boolean;
   /** Settles when the request ends; set while it runs. */
   sent?: Promise<void>;
 }
@@ -77,24 +86,75 @@ export function cancelHeldDeletes(): void {
 }
 
 /**
- * Clear the way for a save that takes the place of a deleted item. The save can
- * keep the item's id, so a delete after it would delete the new value.
+ * Run a save that takes the place of a deleted item. The save can keep the item's
+ * id, so a delete after it would delete the new value: the save takes the delete
+ * back. A save that fails leaves the delete as it was.
  */
-export async function settleDelete(id: string): Promise<void> {
-  const entry = held.get(id);
-  if (entry?.state === "waiting") cancelDelete(id);
-  else await entry?.sent;
+export async function saveOverDelete<T>(
+  id: string | undefined,
+  save: () => Promise<T>,
+): Promise<T> {
+  const entry = id === undefined ? undefined : held.get(id);
+  if (id === undefined || entry?.state !== "waiting") {
+    await entry?.sent;
+    return save();
+  }
+  entry.state = "saving";
+  try {
+    const saved = await save();
+    if (held.get(id) === entry) cancelDelete(id);
+    return saved;
+  } catch (error) {
+    entry.state = "waiting";
+    if (entry.closed) entry.end();
+    throw error;
+  }
+}
+
+/**
+ * Count down the undo time and move the bar with it, then end the message.
+ *
+ * The clock is a timer, as a hidden tab draws no frames and an animation stops in it.
+ * The pointer or the focus on the message stops the clock only while the user can be
+ * there: in a visible page of the window in use. After a sleep the time starts again,
+ * and it runs only while the page is visible, so nothing goes without a message in view.
+ *
+ * Returns:
+ *   Stops the clock.
+ */
+function startClock(entry: HeldDelete, message: () => HTMLElement | null): () => void {
+  let left = UNDO_MS;
+  let last = Date.now();
+  let slept = false;
+  const timer = setInterval(() => {
+    const now = Date.now();
+    const gap = Math.max(0, now - last);
+    last = now;
+    const el = message();
+    const visible = document.visibilityState === "visible";
+    if (gap > SLEEP_MS) {
+      slept = true;
+      left = UNDO_MS;
+    } else if (entry.state !== "waiting") return;
+    else if (visible && document.hasFocus() && el?.matches(":hover, :focus-within")) return;
+    else if (visible || !slept) left -= gap;
+    if (left <= 0) return entry.end();
+    const bar = el?.querySelector<HTMLElement>("[role=progressbar]");
+    if (bar) bar.style.transform = `scaleX(${left / UNDO_MS})`;
+  }, TICK_MS);
+  return () => clearInterval(timer);
 }
 
 function UndoMessage({
   id,
-  toastId,
+  root,
   message,
   keyboard,
   focusAfter,
 }: {
   id: string;
-  toastId: Id;
+  /** Takes the element of the whole message. */
+  root: (el: HTMLElement) => void;
   message: string;
   keyboard: boolean;
   focusAfter: () => void;
@@ -109,15 +169,16 @@ function UndoMessage({
   const body = (
     <span
       ref={(node) => {
+        const el = node?.closest<HTMLElement>(".Toastify__toast");
+        if (!el) return;
         // A press on the message must not close the dialog or panel around the list.
-        node?.closest(".Toastify__toast")?.setAttribute("data-modal-safe-portal", "");
+        el.setAttribute("data-modal-safe-portal", "");
+        root(el);
       }}
       className="flex w-full items-center gap-3"
       onBlur={(event) => {
         if (event.currentTarget.contains(event.relatedTarget)) return;
         setFocused(false);
-        // Alt+T, the shortcut of the toasts, stops the clock and does not start it again.
-        if (!event.currentTarget.closest(".Toastify__toast:hover")) toast.play({ id: toastId });
       }}
       onKeyDown={(event) => {
         // The held Enter that deleted the row must not press Undo too.
@@ -137,7 +198,7 @@ function UndoMessage({
         className="any-pointer-coarse:min-h-11"
         onClick={() => {
           // A press while the message closes is too late: the request is on its way.
-          if (held.get(id)?.state !== "waiting") return;
+          if (!/waiting|saving/.test(held.get(id)?.state ?? "")) return;
           // The row is back before the focus moves, so the focus can go to it.
           flushSync(() => cancelDelete(id));
           if (focused) leave();
@@ -173,6 +234,10 @@ function UndoMessage({
  *   failed: The error text. It names what stays, as the row can be out of view by then.
  *   event: The press on Delete.
  *   focusAfter: Moves the focus back from Undo to the list.
+ *
+ * Returns:
+ *   False when the press does not count: the row is deleted already, or it is the second
+ *   press of a double-click, which lands on the row that moved up.
  */
 export function deleteWithUndo({
   id,
@@ -188,8 +253,14 @@ export function deleteWithUndo({
   failed: string;
   event: React.MouseEvent;
   focusAfter: () => void;
-}): void {
-  if (held.has(id)) return;
+}): boolean {
+  // A click from a key has no click count.
+  const keyboard = event.detail === 0;
+  const now = Date.now();
+  const double = !keyboard && (event.detail > 1 || Math.abs(now - lastPress) < DOUBLE_CLICK_MS);
+  if (double || held.has(id)) return false;
+  lastPress = now;
+  let el: HTMLElement | null = null;
   const run = async () => {
     try {
       await send();
@@ -202,30 +273,43 @@ export function deleteWithUndo({
       toast.error(failed);
     }
   };
-  // A click from a key has no click count.
-  const keyboard = event.detail === 0;
-  const entry: HeldDelete = { state: "waiting", close: () => toast.dismiss(toastId) };
+  const entry: HeldDelete = {
+    state: "waiting",
+    close: () => {
+      stop();
+      toast.dismiss(toastId);
+    },
+    end: () => {
+      if (held.get(id) !== entry || entry.state !== "waiting") return;
+      entry.state = "sending";
+      entry.close();
+      entry.sent = run();
+    },
+  };
   held.set(id, entry);
   const toastId = toast(
-    ({ toastProps }) => (
+    () => (
       <UndoMessage
         id={id}
-        toastId={toastProps.toastId}
+        root={(node) => (el = node)}
         message={message}
         keyboard={keyboard}
         focusAfter={focusAfter}
       />
     ),
     {
-      autoClose: UNDO_MS,
+      autoClose: false,
+      // A full bar (1) would make the toast close itself.
+      progress: 0.999,
       closeOnClick: false,
       onClose: () => {
-        if (held.get(id) !== entry || entry.state !== "waiting") return;
-        entry.state = "sending";
-        entry.sent = run();
+        entry.closed = true;
+        entry.end();
       },
       className: UNDO_CLASS,
     },
   );
+  const stop = startClock(entry, () => el);
   publish();
+  return true;
 }

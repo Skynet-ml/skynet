@@ -1,6 +1,6 @@
 /* undo-delete.render.test.ts runs this file through jiti. */
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, test } from "node:test";
+import { after, afterEach, beforeEach, mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -33,7 +33,7 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
 
 const { createRoot } = await import("react-dom/client");
 const { ToastContainer, toast } = await import("react-toastify");
-const { cancelHeldDeletes, deleteWithUndo, isDeleteHeld, settleDelete, useHeldDeletes } =
+const { cancelHeldDeletes, deleteWithUndo, isDeleteHeld, saveOverDelete, useHeldDeletes } =
   await import("./undo-delete");
 
 let sent: string[] = [];
@@ -97,18 +97,49 @@ async function click(target: Element, detail = 1) {
   });
   await settle();
 }
-const remove = (id: string, detail = 1) => click(document.getElementById(`delete-${id}`)!, detail);
-/** The progress bar is the clock: its animation ends the message. */
-async function timeEnds(text: string) {
-  const bar = toastOf(text).querySelector(".Toastify__progress-bar--animated")!;
+const press = (id: string, detail = 1) => click(document.getElementById(`delete-${id}`)!, detail);
+/** Let time go by, in steps as long as the ticks of the page. */
+async function pass(ms: number, step = 200) {
   await React.act(async () => {
-    bar.dispatchEvent(new dom.window.Event("animationend", { bubbles: true }));
+    for (let gone = 0; gone < ms; gone += step) mock.timers.tick(step);
   });
   await settle();
 }
+/** A press that is not part of a double-click. */
+async function remove(id: string, detail = 1) {
+  await pass(600);
+  await press(id, detail);
+}
+async function timeEnds(text: string) {
+  toastOf(text);
+  await pass(8000);
+}
+let visible = true;
+let inUse = true;
+Object.defineProperty(document, "visibilityState", {
+  get: () => (visible ? "visible" : "hidden"),
+});
+document.hasFocus = () => inUse;
+/** Put the pointer on the message; jsdom has no pointer. */
+function hover(text: string) {
+  const el = toastOf(text);
+  Object.assign(el, { matches: (selector: string) => selector.includes(":hover") });
+}
+const bar = (text: string) =>
+  Number(
+    /scaleX\((.+)\)/.exec(
+      toastOf(text).querySelector<HTMLElement>("[role=progressbar]")!.style.transform,
+    )![1],
+  );
+let start = Date.now();
 
 let root: ReturnType<typeof createRoot>;
 beforeEach(async () => {
+  // Later than every press of the test before.
+  start += 3_600_000;
+  mock.timers.enable({ apis: ["setInterval", "Date"], now: start });
+  visible = true;
+  inUse = true;
   sent = [];
   answers = {};
   const host = document.createElement("div");
@@ -130,16 +161,87 @@ afterEach(async () => {
   });
   await React.act(async () => root.unmount());
   document.body.replaceChildren();
+  mock.timers.reset();
 });
 after(() => dom.window.close());
 
 void test("the row goes at once and the request goes out once, when the time ends", async () => {
   await remove("b");
   assert.deepEqual(rows(), ["a", "c"]);
+  await pass(4000);
+  assert.equal(bar("b goes"), 0.5);
+  await pass(3800);
   assert.deepEqual(sent, []);
-  await timeEnds("b goes");
+  await pass(200);
   assert.deepEqual(sent, ["b"]);
   assert.deepEqual(rows(), ["a", "c"]);
+  await pass(20_000);
+  assert.deepEqual(sent, ["b"]);
+});
+
+void test("a hidden tab sends the delete at the same time, also with its slow timers", async () => {
+  await remove("b");
+  visible = false;
+  await pass(7000, 1000);
+  assert.deepEqual(sent, []);
+  await pass(1000, 1000);
+  assert.deepEqual(sent, ["b"]);
+});
+
+void test("the pointer or the focus stops the clock only in a visible page of the window in use", async () => {
+  await remove("b");
+  await pass(4000);
+  hover("b goes");
+  await pass(60_000);
+  assert.deepEqual(sent, []);
+  assert.equal(bar("b goes"), 0.5);
+  inUse = false;
+  await pass(2000);
+  assert.equal(bar("b goes"), 0.25);
+  inUse = true;
+  visible = false;
+  await pass(2000);
+  assert.deepEqual(sent, ["b"]);
+
+  visible = true;
+  await remove("a", 0);
+  await pass(60_000);
+  assert.deepEqual(sent, ["b"], "the focus is on Undo");
+  inUse = false;
+  await pass(8000);
+  assert.deepEqual(sent, ["b", "a"]);
+});
+
+void test("after a sleep the message stays for the full time, and only a visible page counts", async () => {
+  await remove("b");
+  await pass(7000);
+  await pass(3_600_000, 3_600_000);
+  assert.deepEqual(sent, []);
+  assert.equal(bar("b goes"), 1);
+  visible = false;
+  await pass(60_000, 1000);
+  assert.deepEqual(sent, []);
+  visible = true;
+  await pass(7800);
+  assert.deepEqual(sent, []);
+  await pass(200);
+  assert.deepEqual(sent, ["b"]);
+});
+
+void test("the second press of a double-click does not delete the row that moved up", async () => {
+  await remove("a");
+  await press("b", 2);
+  assert.deepEqual(rows(), ["b", "c"]);
+  // Two taps have no click count, and a slow double-click can start a new count.
+  await pass(400);
+  await press("b", 1);
+  assert.deepEqual(rows(), ["b", "c"]);
+  await pass(200);
+  await press("b", 1);
+  assert.deepEqual(rows(), ["c"]);
+  // Keys have no double-click.
+  await press("c", 0);
+  assert.deepEqual(rows(), []);
 });
 
 void test("Undo puts the row back in its place and sends nothing", async () => {
@@ -206,8 +308,15 @@ void test("another account takes every delete back, also one with its request op
 
 void test("a save in the place of the item stops a waiting delete, and waits for one on its way", async () => {
   await remove("a");
-  await React.act(async () => settleDelete("a"));
+  let finish = () => {};
+  const over = saveOverDelete("a", () => new Promise<void>((resolve) => (finish = resolve)));
+  // A slow save: the delete waits for it.
+  await pass(10_000);
+  assert.deepEqual(sent, []);
+  finish();
+  await React.act(async () => over);
   assert.equal(isDeleteHeld("a"), false);
+  await pass(10_000);
   assert.deepEqual(sent, []);
 
   let answer = () => {};
@@ -215,7 +324,7 @@ void test("a save in the place of the item stops a waiting delete, and waits for
   await remove("b");
   await timeEnds("b goes");
   let saved = false;
-  const save = settleDelete("b").then(() => (saved = true));
+  const save = saveOverDelete("b", async () => void (saved = true));
   await settle();
   assert.equal(saved, false);
   answer();
@@ -223,10 +332,32 @@ void test("a save in the place of the item stops a waiting delete, and waits for
   assert.equal(saved, true);
 });
 
+void test("a failed save in the place of the item leaves the delete as it was", async () => {
+  const fail = () => Promise.reject(new Error("refused"));
+  await remove("b");
+  await React.act(async () => assert.rejects(saveOverDelete("b", fail)));
+  assert.deepEqual(rows(), ["a", "c"]);
+  assert.deepEqual(sent, []);
+  await timeEnds("b goes");
+  assert.deepEqual(sent, ["b"]);
+
+  // The user closes the message while the save runs.
+  await remove("a");
+  let refuse = (_: Error) => {};
+  const over = saveOverDelete("a", () => new Promise((_, reject) => (refuse = reject)));
+  await React.act(async () => toast.dismiss());
+  await settle();
+  assert.deepEqual(sent, ["b"]);
+  refuse(new Error("refused"));
+  await React.act(async () => assert.rejects(over));
+  await settle();
+  assert.deepEqual(sent, ["b", "a"]);
+});
+
 void test("a delete with a key moves the focus to Undo, and Tab goes back to the list", async () => {
   await remove("b", 0);
   assert.equal(document.activeElement === undo("b goes"), true);
-  const press = (init: KeyboardEventInit) => {
+  const key = (init: KeyboardEventInit) => {
     const event = new dom.window.KeyboardEvent("keydown", {
       bubbles: true,
       cancelable: true,
@@ -236,9 +367,9 @@ void test("a delete with a key moves the focus to Undo, and Tab goes back to the
     return event.defaultPrevented;
   };
   // The key that pressed Delete can still be down.
-  assert.equal(press({ key: "Enter", repeat: true }), true);
-  assert.equal(press({ key: "Enter" }), false);
-  assert.equal(press({ key: "Tab" }), true);
+  assert.equal(key({ key: "Enter", repeat: true }), true);
+  assert.equal(key({ key: "Enter" }), false);
+  assert.equal(key({ key: "Tab" }), true);
   assert.equal(document.activeElement?.id, "add");
   await remove("a", 0);
   await click(undo("a goes"), 0);
