@@ -309,12 +309,14 @@ void test("Escape leaves fullscreen only when no drawer is open", async () => {
         new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
       );
     });
+  const toggle = () =>
+    [...climb.canvas().querySelectorAll<HTMLButtonElement>("[data-trajectory-controls] button")].at(-1)!;
   await React.act(async () => {
-    [...climb.canvas().querySelectorAll<HTMLButtonElement>("[data-trajectory-controls] button")]
-      .at(-1)!
-      .click();
+    toggle().focus();
+    toggle().click();
   });
   assert.ok(fullscreen());
+  assert.ok(document.activeElement === toggle(), "the canvas moved in the page and kept the focus");
   const drawer = document.createElement("div");
   drawer.setAttribute("role", "dialog");
   drawer.dataset.state = "open";
@@ -324,6 +326,7 @@ void test("Escape leaves fullscreen only when no drawer is open", async () => {
   drawer.remove();
   await escape();
   assert.ok(!fullscreen());
+  assert.ok(document.activeElement === toggle());
   await climb.close();
 });
 
