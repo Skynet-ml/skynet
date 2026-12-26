@@ -58,11 +58,13 @@ for (const name of Object.getOwnPropertyNames(dom.window)) {
 }
 
 let calls: string[] = [];
+let bodies: string[] = [];
 let statusFails = false;
 let sharingFails = false;
 globalThis.fetch = ((input: string, init?: RequestInit) => {
   const path = input.replace("http://localhost:8000", "");
   calls.push(`${init?.method ?? "GET"} ${path}`);
+  if (typeof init?.body === "string") bodies.push(init.body);
   const json = (body: unknown, status = 200) =>
     Promise.resolve(new Response(JSON.stringify(body), { status }));
   if (path === "/local/hosted-link/status")
@@ -70,6 +72,7 @@ globalThis.fetch = ((input: string, init?: RequestInit) => {
       ? json({ detail: "down" }, 500)
       : json({ linked: true, account_email: "me@x.test" });
   if (path === "/local/hosted-link/whoami") return json({ email: "me@x.test", name: "Me" });
+  if (path.startsWith("/users/search")) return json({ usernames: ["noa@x.test", "nir@x.test"] });
   const id = /\/(?:conversations|optimizations)\/([^/]+)\/(?:sharing|visibility)/.exec(path)?.[1];
   if (!id) return json({});
   if (sharingFails) return json({ detail: "down" }, 502);
@@ -220,6 +223,52 @@ void test("each run sharing call goes to the source of the run", async () => {
       `POST ${run}/sharing/transfer`,
     ]);
   }
+});
+
+void test("arrow keys pick an invite result, and Enter alone keeps the typed name", async () => {
+  const { show, unmount } = mount();
+  // A run with an owner on the hosted account has the invite field.
+  await show(<ShareDialog optimizationId="r9" source="hosted" open onOpenChange={noop} hideTrigger />);
+  const input = document.querySelector<HTMLInputElement>('[role="dialog"] input[role="combobox"]')!;
+  const type = (text: string) =>
+    React.act(async () => {
+      input.focus();
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        text,
+      );
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+  const press = (key: string) =>
+    React.act(async () => {
+      input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+  const active = () =>
+    document.getElementById(input.getAttribute("aria-activedescendant") ?? "")?.textContent;
+  const invited = () => calls.filter((call) => call.startsWith("POST") && call.includes("members"));
+
+  await type("n");
+  assert.equal(document.querySelectorAll('[role="listbox"] > [role="option"]').length, 2);
+  assert.equal(input.getAttribute("aria-expanded"), "true");
+  assert.equal(active(), undefined);
+  await press("ArrowDown");
+  assert.equal(active(), "noa@x.test");
+  await press("ArrowDown");
+  assert.equal(active(), "nir@x.test");
+  await type("ni");
+  assert.equal(active(), undefined);
+
+  bodies = [];
+  await press("Enter");
+  assert.equal(JSON.parse(bodies.at(-1)!).username, "ni");
+  await type("n");
+  await press("ArrowUp");
+  await press("Enter");
+  assert.equal(JSON.parse(bodies.at(-1)!).username, "nir@x.test");
+  assert.equal(invited().length, 2);
+  await unmount();
 });
 
 void test("only a chat gets the Web mode advice", async () => {

@@ -15,18 +15,20 @@ export function radioNavigationIndex(
   return (index + (backward ? -1 : 1) + count) % count;
 }
 
+const GROUP = '[role="tablist"], [role="radiogroup"]';
 const SEGMENTS = '[role="tab"], [role="radio"]';
 
 /**
  * Arrow, Home and End keys for a hand-built tab list or radio group. Put it on
- * the group and give only the chosen item ``tabIndex={0}``. It focuses the next
+ * the group or on each item, and give only the chosen item ``tabIndex={0}``. It focuses the next
  * enabled item and clicks it, so the item's own ``onClick`` makes the choice.
  * Keys from anything else in the group (a text field, a buy button) pass through.
  */
 export function moveByArrowKeys(event: KeyboardEvent<HTMLElement>): void {
   if (event.defaultPrevented || event.nativeEvent.isComposing) return;
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-  const group = event.currentTarget;
+  const group = event.currentTarget.closest<HTMLElement>(GROUP);
+  if (!group) return;
   const items = [...group.querySelectorAll<HTMLElement>(SEGMENTS)].filter(
     (item) => !item.matches(':disabled, [aria-disabled="true"]'),
   );
