@@ -6576,15 +6576,17 @@ def growth_gap(grown: int, counts: Sequence[int], added: int) -> float | None:
 
     Returns:
         How far the reported growth is outside the range, as a share of it, or
-        ``None`` when the range is too wide to tell.
+        ``None`` when it is inside a range that is too wide to tell.
     """
     firm = counts[1] - counts[0]
     loose = counts[3] - counts[2]
     low = firm + min(0, loose)
     high = firm + max(0, loose) + _MESSAGE_MARKS * added
-    if high - low > _GROWTH_RANGE * grown:
+    outside = max(0, low - grown, grown - high)
+    # A growth inside a wide range proves nothing, but one outside it shows a wrong count at any width.
+    if not outside and high - low > _GROWTH_RANGE * grown:
         return None
-    return max(0, low - grown, grown - high) / grown
+    return outside / grown
 
 
 def turn_context_usage(

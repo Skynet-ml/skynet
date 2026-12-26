@@ -480,6 +480,9 @@ def test_a_hidden_model_comes_back_and_a_failed_read_changes_nothing(
         (10_000, (500, 11_500, 0, 0), 0, 0.1),
         # Reasoning that the template can drop makes the range too wide to tell.
         (10_000, (0, 10_000, 0, 5_000), 0, None),
+        # Outside even that wide range, on each side, the count is wrong.
+        (10_000, (0, 12_000, 0, 5_000), 0, 0.2),
+        (10_000, (0, 4_000, 0, 5_000), 0, 0.1),
     ],
 )
 def test_the_gap_is_what_lies_outside_the_possible_growth(
