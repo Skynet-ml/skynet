@@ -143,6 +143,61 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  windows:
+    # The Windows signal for the desktop app and the backend (SKY-1462). It does not build the installer.
+    name: desktop · windows tests
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            desktop/package-lock.json
+            frontend/package-lock.json
+      # Two desktop tests load jsdom from the frontend's node_modules.
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+      - name: Typecheck
+        working-directory: desktop
+        run: npm run typecheck
+      - name: Unit tests
+        working-directory: desktop
+        run: npm test
+      # The backend steps also run when a desktop step fails, so one run shows both results.
+      # Same uv and Python as ci.yml.
+      - name: Install uv
+        if: ${{ !cancelled() }}
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.13.11"
+          python-version: "3.12"
+          enable-cache: true
+      - name: Install the backend
+        if: ${{ !cancelled() }}
+        working-directory: backend
+        run: uv sync --frozen --extra dev
+      - name: Backend tests with the windows marker
+        if: ${{ !cancelled() }}
+        working-directory: backend
+        shell: bash
+        run: |
+          # Collection of all files imports Unix-only modules, so pytest gets only the marked files.
+          # git grep exits 1 for no match. Any other failure must fail the step.
+          found=$(git grep -l 'pytest\.mark\.windows' -- '*.py') || [ $? -eq 1 ]
+          if [ -z "$found" ]; then
+            echo "No backend test file has pytest.mark.windows."
+            exit 0
+          fi
+          mapfile -t files <<<"$found"
+          uv run --no-sync pytest -m windows "${files[@]}"
+
   release:
     name: desktop · publish release
     if: startsWith(github.ref, 'refs/tags/desktop-v')
