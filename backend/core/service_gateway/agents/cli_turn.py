@@ -2403,7 +2403,7 @@ def _keep_account(
         # Only the user's pick comes this far with a damaged file, and nobody knows whose session it is.
         switched = True
     if switched and _signed_out(factory, account):
-        raise AccountError("signed_out", account.name, account.id)
+        raise AccountError("signed_out", account.label, account.id)
     if switched and (read_cli_file(state_file) or {}).get("provider") == provider_id:
         session_id = _own_session_id(state_file)
         if session_id is not None:
@@ -2418,7 +2418,8 @@ def _keep_account(
 def _limit_offer(factory: ProviderFactory, account: cli_accounts.CliAccount, resets_at: float | None) -> dict | None:
     """Offer the user's other accounts of a CLI when the turn's account is at its limit.
 
-    Skynet never changes the account by itself: the user reads the offer and clicks.
+    Skynet never changes the account by itself: the user reads the offer and clicks. The chat stores
+    the offer, so it names each account only by its id, and the UI adds the emails.
 
     Args:
         factory: The CLI's provider factory.
@@ -2432,12 +2433,12 @@ def _limit_offer(factory: ProviderFactory, account: cli_accounts.CliAccount, res
         listed = cli_accounts.accounts(factory.provider_id)
     except AccountError:
         return None
-    others = [{"id": other.id, "name": other.name} for other in listed if other.id != account.id and not other.paused]
+    others = [{"id": other.id} for other in listed if other.id != account.id and not other.paused]
     if not others:
         return None
     limit = {
         "provider": factory.provider_id,
-        "account": {"id": account.id, "name": account.name},
+        "account": {"id": account.id},
         "others": others,
         "resets_at": resets_at,
     }
@@ -2455,20 +2456,22 @@ def _account_refusal(factory: ProviderFactory, error: AccountError) -> ServiceEr
     Returns:
         The error for the chat.
     """
-    name = error.name or f"This {SYSTEM_NAME}"
+    # The text can reach the stored chat, the model and the logs. Only ``params``, for the local UI, name the account.
+    named = {"name": error.name} if error.name else {}
+    unknown = "" if error.name else "_unknown"
     if error.reason == "paused":
         return ServiceError(
-            f"The {factory.label} account {name} is paused.",
-            code="agent.cli.account_paused",
-            params={"cli": factory.label, "name": name},
+            f"This {factory.label} account is paused.",
+            code=f"agent.cli.account_paused{unknown}",
+            params={"cli": factory.label, **named},
         )
     if error.reason == "signed_out":
         return ServiceError(
-            f"The {factory.label} account {name} is signed out. Sign in under Settings > CLI providers.",
-            code="agent.cli.account_signed_out",
+            f"This {factory.label} account is signed out. Sign in under Settings > CLI providers.",
+            code=f"agent.cli.account_signed_out{unknown}",
             params={
                 "cli": factory.label,
-                "name": name,
+                **named,
                 "provider": factory.provider_id,
                 "account": error.account_id,
             },
@@ -3410,7 +3413,7 @@ async def _run_host_cli_turn(
         # The CLI's own text tells the user to sign in with a command, which would use the wrong folder.
         typed_out = completed is not None and completed.signed_out
         if account.id != FIRST and (typed_out or await asyncio.to_thread(_signed_out, factory, account)):
-            raise _account_refusal(factory, AccountError("signed_out", account.name, account.id))
+            raise _account_refusal(factory, AccountError("signed_out", account.label, account.id))
         message = f"{factory.label} could not answer: {detail}"
         if typed_out:
             # The first account keeps the CLI's text: Settings does not hold every sign-in of its own.

@@ -4,7 +4,7 @@ import { useState, type ReactNode } from "react";
 import { motion, useReducedMotion } from "motion/react";
 
 import type { CliProvider } from "@/features/billing";
-import { cliAccountName, cliLabel, CliPicker } from "@/features/local-runtime";
+import { cliAccountName, cliLabel, CliPicker, FIRST_ACCOUNT } from "@/features/local-runtime";
 import { useSettingsActions } from "@/features/settings";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg, type MessageKey } from "@/shared/lib/messages";
@@ -329,7 +329,7 @@ function CliQuota({
 /** The limits of one account that the user added, under its name. Its sign-in is in the CLI providers settings. */
 function AddedAccountQuota({ entry, account, locale }: { entry: CliUsageEntry; account: CliAccountUsage; locale: string }) {
   return (
-    <Section title={account.name}>
+    <Section title={cliAccountName(account, entry.accounts ?? [])}>
       {account.quota.status === "reconnect" ? (
         <p className="text-sm text-muted-foreground">{msg("localUsage.signedOut", { cli: cliLabel(entry.cli) })}</p>
       ) : (
@@ -616,7 +616,7 @@ export function LocalCliUsageView({
             {/* With one account, the limits need no name. */}
             {addedAccounts.length > 0 && (
               <div className="pb-3">
-                <SettingsHeading>{cliAccountName({ name: entry?.account_name ?? "" })}</SettingsHeading>
+                <SettingsHeading>{cliAccountName({ id: FIRST_ACCOUNT, name: entry?.account_name ?? "" }, [])}</SettingsHeading>
               </div>
             )}
             {/* Each body fades in on its own; an exit animation would hold the next body back. */}

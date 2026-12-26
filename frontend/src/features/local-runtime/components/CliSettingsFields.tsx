@@ -19,6 +19,7 @@ import {
   GoogleChromeLogo,
   Hash,
   Key,
+  LinkSimple,
   Plus,
   SignIn,
   Terminal,
@@ -28,10 +29,10 @@ import {
 } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { NumberInput } from "@/shared/ui/number-input";
+import { PathPickerButton, usePathPicker, type PathKind } from "@/shared/ui/path-picker-button";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { Switch } from "@/shared/ui/primitives/switch";
-import { Textarea } from "@/shared/ui/primitives/textarea";
 import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
@@ -67,7 +68,7 @@ const FIELDS: Record<string, { icon: Icon; title: MessageKey; hint?: MessageKey;
     title: "cli_settings.launchFlags.title",
     hint: "cli_settings.launchFlags.hint",
   },
-  serverUrl: { icon: Globe, title: "cli_settings.serverUrl.title", hint: "cli_settings.serverUrl.hint" },
+  serverUrl: { icon: LinkSimple, title: "cli_settings.serverUrl.title", hint: "cli_settings.serverUrl.hint" },
   serverPassword: {
     icon: Key,
     title: "cli_settings.serverPassword.title",
@@ -136,6 +137,7 @@ function CommitInput({
   secret = false,
   disabled,
   problem = null,
+  pick,
   commit,
 }: {
   id: string;
@@ -147,6 +149,8 @@ function CommitInput({
   disabled?: boolean;
   /** A failure from outside the field, which shows until the field has its own. */
   problem?: string | null;
+  /** Adds a button that picks the path in the system's dialog. */
+  pick?: PathKind;
   commit: (value: string) => Promise<SettingsFailure | null>;
 }) {
   const { draft, setDraft, error, setError, save } = useSavedDraft(saved);
@@ -166,26 +170,39 @@ function CommitInput({
   const shown = error ?? problem;
   return (
     <>
-      <Input
-        id={id}
-        type={secret ? "password" : "text"}
-        dir="ltr"
-        value={draft}
-        placeholder={placeholder}
-        disabled={disabled}
-        aria-label={label}
-        aria-invalid={shown !== null || undefined}
-        aria-describedby={shown ? `${id}-error` : undefined}
-        autoComplete={secret ? "new-password" : "off"}
-        autoCapitalize="none"
-        spellCheck={false}
-        className={TOUCH_FIELD_SM}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={() => void submit()}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur();
-        }}
-      />
+      <div className="flex items-start gap-1">
+        <Input
+          id={id}
+          type={secret ? "password" : "text"}
+          dir="ltr"
+          value={draft}
+          placeholder={placeholder}
+          data-tab-fill={secret ? undefined : ""}
+          disabled={disabled}
+          aria-label={label}
+          aria-invalid={shown !== null || undefined}
+          aria-describedby={shown ? `${id}-error` : undefined}
+          autoComplete={secret ? "new-password" : "off"}
+          autoCapitalize="none"
+          spellCheck={false}
+          className={TOUCH_FIELD_SM}
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={() => void submit()}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur();
+          }}
+        />
+        {pick && (
+          <PathPickerButton
+            kind={pick}
+            disabled={disabled}
+            onPick={(path) => {
+              setDraft(path);
+              void save(path, () => commit(path));
+            }}
+          />
+        )}
+      </div>
       <FieldError id={`${id}-error`}>{shown}</FieldError>
     </>
   );
@@ -260,6 +277,7 @@ function NumberControl({
         aria-invalid={error !== null || undefined}
         aria-describedby={error ? `${id}-error` : undefined}
         value={draft ?? ""}
+        placeholder={typeof field.default === "number" ? field.default : undefined}
         min={field.min ?? undefined}
         max={field.max ?? undefined}
         step={10_000}
@@ -271,7 +289,12 @@ function NumberControl({
   );
 }
 
-/** One full path per line. */
+interface PathRow {
+  id: number;
+  path: string;
+}
+
+/** One row for each folder, and a button that adds one from the system's dialog. Each save sends the whole list. */
 function PathsControl({
   id,
   label,
@@ -283,28 +306,132 @@ function PathsControl({
   saved: string[];
   commit: (value: string[]) => Promise<SettingsFailure | null>;
 }) {
-  const text = saved.join("\n");
-  const { draft, setDraft, error, save } = useSavedDraft(text);
+  const pick = usePathPicker();
+  const nextId = React.useRef(saved.length);
+  const [rows, setRows] = React.useState<PathRow[]>(() =>
+    saved.map((path, index) => ({ id: index, path })),
+  );
+  const [error, setError] = React.useState<{ row: number; text: string } | null>(null);
+  const addRef = React.useRef<HTMLButtonElement>(null);
+  const removing = React.useRef(false);
+  // The folders of the newest save that has no answer yet.
+  const open = React.useRef<string[] | null>(null);
+
+  /** Save the list after a change of the row `changed`. An empty or a second equal row goes away. */
+  const store = async (next: PathRow[], changed: number) => {
+    const trimmed = next.map((row) => ({ ...row, path: row.path.trim() }));
+    const kept = trimmed.filter(
+      (row, index) => row.path && trimmed.findIndex((each) => each.path === row.path) === index,
+    );
+    setRows(kept);
+    const paths = kept.map((row) => row.path);
+    const last = open.current ?? saved;
+    if (paths.length === last.length && paths.every((path, index) => path === last[index])) {
+      setError(null);
+      return;
+    }
+    open.current = paths;
+    const failure = await commit(paths);
+    if (open.current !== paths) return;
+    open.current = null;
+    setError((shown) => {
+      if (!failure) return null;
+      // A refused row stays in the list, so the next save can fail on it too.
+      const row = shown && kept.some((each) => each.id === shown.row) ? shown.row : changed;
+      return { row, text: failure.text };
+    });
+  };
+  const add = (path: string) => {
+    const row = { id: nextId.current++, path };
+    if (path) void store([...rows, row], row.id);
+    else setRows([...rows, row]);
+  };
+
   return (
-    <div className={CONTROL}>
-      <Textarea
-        id={id}
-        dir="ltr"
-        rows={2}
-        wrap="off"
-        value={draft}
-        aria-label={label}
-        aria-invalid={error !== null || undefined}
-        aria-describedby={error ? `${id}-error` : undefined}
-        spellCheck={false}
-        className="text-start md:text-sm"
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={() => {
-          const lines = draft.split("\n").flatMap((line) => line.trim() || []);
-          void save(lines.join("\n"), () => commit(lines));
-        }}
-      />
-      <FieldError id={`${id}-error`}>{error}</FieldError>
+    <div
+      className={cn(CONTROL, rows.length ? "sm:w-80" : "sm:w-auto")}
+      role="group"
+      aria-label={label}
+    >
+      {rows.map((row) => {
+        const failed = error?.row === row.id;
+        return (
+          <div
+            key={row.id}
+            className="flex flex-col gap-1"
+            onBlur={(event) => {
+              if (!removing.current && !event.currentTarget.contains(event.relatedTarget))
+                void store(rows, row.id);
+            }}
+          >
+            <div className="flex items-center gap-1">
+              <Input
+                dir="ltr"
+                autoFocus={!row.path && row.id >= saved.length}
+                value={row.path}
+                aria-label={label}
+                aria-invalid={failed || undefined}
+                aria-describedby={failed ? `${id}-error-${row.id}` : undefined}
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                className={cn(TOUCH_FIELD_SM, "flex-1")}
+                onChange={(event) =>
+                  setRows((all) =>
+                    all.map((each) =>
+                      each.id === row.id ? { ...each, path: event.target.value } : each,
+                    ),
+                  )
+                }
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.nativeEvent.isComposing)
+                    event.currentTarget.blur();
+                }}
+              />
+              <TooltipButton tooltip={msg("cli_settings.extraFolders.remove")} side="top">
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="text-muted-foreground hover:text-foreground"
+                  aria-label={msg("cli_settings.extraFolders.remove")}
+                  onClick={() => {
+                    // The focus leaves the removed row, which must not save the row once more.
+                    removing.current = true;
+                    addRef.current?.focus();
+                    removing.current = false;
+                    void store(
+                      rows.filter((each) => each.id !== row.id),
+                      row.id,
+                    );
+                  }}
+                >
+                  <Trash className="size-4 group-hover/btn:scale-110" aria-hidden />
+                </Button>
+              </TooltipButton>
+            </div>
+            {failed && <FieldError id={`${id}-error-${row.id}`}>{error.text}</FieldError>}
+          </div>
+        );
+      })}
+      {/* A removal that is refused has no row left to show the reason. */}
+      {error && !rows.some((row) => row.id === error.row) && (
+        <FieldError id={`${id}-error`}>{error.text}</FieldError>
+      )}
+      <TooltipButton tooltip={msg("cli_settings.extraFolders.add")} side="top">
+        <Button
+          ref={addRef}
+          variant="ghost"
+          size="icon-sm"
+          className="self-start text-muted-foreground hover:text-foreground sm:self-end"
+          aria-label={msg("cli_settings.extraFolders.add")}
+          onClick={async () => {
+            const path = pick ? await pick("folder") : "";
+            if (path !== null) add(path);
+          }}
+        >
+          <Plus className="size-4" aria-hidden />
+        </Button>
+      </TooltipButton>
     </div>
   );
 }
@@ -392,6 +519,7 @@ export function FieldRow({ field, save }: { field: CliSettingsField; save: SaveS
             id={id}
             label={label}
             saved={typeof field.value === "string" ? field.value : ""}
+            pick={field.kind === "path" ? "folder" : undefined}
             commit={(next) => commit(next || null)}
           />
         </div>
@@ -562,6 +690,7 @@ export function SharedRows({ settings, save }: { settings: CliSettings; save: Sa
             label={msg("cli_settings.program.title")}
             saved={settings.program ?? ""}
             placeholder={settings.found_program ?? undefined}
+            pick="file"
             commit={(next) => save({ program: next || null })}
           />
         </div>

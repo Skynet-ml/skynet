@@ -15,7 +15,6 @@ import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import {
   DotsThree,
   Pause,
-  PencilSimple,
   Play,
   Plus,
   SignIn,
@@ -31,7 +30,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
-import { Input } from "@/shared/ui/primitives/input";
 import { SETTINGS_DESCRIPTION_CLASS, SettingsHeading } from "@/shared/ui/settings-row";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import {
@@ -39,6 +37,7 @@ import {
   addCliAccount,
   cliAccountName,
   cliAccountSignedIn,
+  cliAccountStatus,
   removeCliAccount,
   signOutCliAccount,
   updateCliAccount,
@@ -55,111 +54,60 @@ import {
 } from "../lib/cli-accounts";
 import { SignInStep, TERMINAL_CLIS } from "./ProviderSetup";
 
-const NAME_MAX_LENGTH = 64;
-
 /** Show why a change did not happen. */
 function showError(error: unknown) {
   toast.error(msg(accountErrorKey(error instanceof Error ? error.message : "")));
-}
-
-/** The name field of a new or renamed account. */
-function NameForm({
-  initial = "",
-  note,
-  submitLabel,
-  inputRef,
-  onSubmit,
-  onCancel,
-}: {
-  initial?: string;
-  note?: string;
-  submitLabel: string;
-  inputRef?: React.Ref<HTMLInputElement>;
-  /** Rejects when the backend refuses the name; the form stays open then. */
-  onSubmit: (name: string) => Promise<void>;
-  onCancel: () => void;
-}) {
-  const [name, setName] = React.useState(initial);
-  const [busy, setBusy] = React.useState(false);
-  const noteId = React.useId();
-  return (
-    <form
-      className="flex min-w-0 flex-1 flex-col gap-2 py-1"
-      onSubmit={(event) => {
-        event.preventDefault();
-        setBusy(true);
-        onSubmit(name.trim())
-          .catch(showError)
-          .finally(() => setBusy(false));
-      }}
-      onKeyDown={(event) => {
-        if (event.key !== "Escape") return;
-        // Escape leaves the form, not the settings dialog.
-        event.preventDefault();
-        event.stopPropagation();
-        onCancel();
-      }}
-    >
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <Input
-          ref={inputRef}
-          autoFocus
-          dir="auto"
-          value={name}
-          maxLength={NAME_MAX_LENGTH}
-          aria-label={msg("cli_accounts.name_label")}
-          placeholder={msg("cli_accounts.name_label")}
-          aria-describedby={note ? noteId : undefined}
-          className="h-8 min-w-32 flex-1"
-          onChange={(event) => setName(event.target.value)}
-        />
-        <Button type="submit" size="sm" disabled={busy || !name.trim()}>
-          {submitLabel}
-        </Button>
-        <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
-          {msg("local_providers.wizard.cancel")}
-        </Button>
-      </div>
-      {note && (
-        <p id={noteId} className={SETTINGS_DESCRIPTION_CLASS}>
-          {note}
-        </p>
-      )}
-    </form>
-  );
 }
 
 /** One account: its state, its sign-in and the changes it takes. */
 function AccountRow({
   provider,
   account,
+  accounts,
   startSignIn,
   onRemoved,
 }: {
   provider: HostCliProvider;
   account: CliAccount;
+  /** Every account of the CLI. */
+  accounts: CliAccount[];
   /** Opens the sign-in at once, for an account that was just added. */
   startSignIn: boolean;
   onRemoved: () => void;
 }) {
   const first = account.id === FIRST_ACCOUNT;
-  const name = cliAccountName(account);
+  const name = cliAccountName(account, accounts);
   // Undefined while the CLI is asked; null when it gives no answer.
   const [signedIn, setSignedIn] = React.useState<boolean | null | undefined>(undefined);
   const [checks, setChecks] = React.useState(0);
-  const [mode, setMode] = React.useState<"view" | "rename" | "sign-in">(startSignIn ? "sign-in" : "view");
+  const [mode, setMode] = React.useState<"view" | "sign-in">(startSignIn ? "sign-in" : "view");
   const [removing, setRemoving] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const running = React.useRef(false);
   const rowRef = React.useRef<HTMLLIElement>(null);
   const triggerRef = React.useRef<HTMLButtonElement>(null);
-  const nameRef = React.useRef<HTMLInputElement>(null);
+  // The menu can go away while it has the focus. Its cleanup runs before the DOM removal, so the row
+  // takes the focus. When the whole row goes away, `rowRef` is already empty.
+  const menuRef = React.useCallback(
+    (menu: HTMLDivElement) => () => {
+      if (menu.contains(document.activeElement)) rowRef.current?.focus();
+    },
+    [],
+  );
+  // A sign-in that just ended in this row, whose email is not known yet.
+  const justSignedIn = React.useRef(false);
+  // An account that signed in once in this view stays when a later sign-in is cancelled.
+  const signedOnce = React.useRef(false);
+  const accountsRef = React.useRef(accounts);
+  React.useEffect(() => {
+    accountsRef.current = accounts;
+  }, [accounts]);
 
   const askAgain = () => {
     setSignedIn(undefined);
     setChecks((n) => n + 1);
   };
-  /** Close the name field or the sign-in; the focus in it goes to the row's menu, not to the page. */
+  /** Close the sign-in; the focus in it goes to the row's menu, not to the page. */
   const backToView = () => {
     const at = document.activeElement;
     if (!at || at === document.body || rowRef.current?.contains(at)) triggerRef.current?.focus();
@@ -168,10 +116,17 @@ function AccountRow({
 
   React.useEffect(() => {
     let active = true;
-    void cliAccountSignedIn(provider.id, account.id)
+    void cliAccountStatus(provider.id, account.id)
       .catch(() => null)
       .then((state) => {
-        if (active) setSignedIn(state);
+        if (!active) return;
+        setSignedIn(state && state.signed_in);
+        if (state?.signed_in) signedOnce.current = true;
+        if (!justSignedIn.current || !state?.signed_in) return;
+        justSignedIn.current = false;
+        const { name: email } = state;
+        if (email && accountsRef.current.some((row) => row.id !== account.id && row.name === email))
+          toast.info(msg("cli_accounts.duplicate", { name: email }));
       });
     return () => {
       active = false;
@@ -204,6 +159,21 @@ function AccountRow({
     }
   };
 
+  /** Leave the sign-in. An account that was just added and never signed in goes away again. */
+  const cancelSignIn = () => {
+    if (!startSignIn || account.default || signedOnce.current) return backToView();
+    void run(async () => {
+      // The browser can end the sign-in just before the click, and a signed-in account must stay.
+      if ((await cliAccountSignedIn(provider.id, account.id)) !== false) {
+        askAgain();
+        backToView();
+        return;
+      }
+      await removeCliAccount(provider.id, account.id);
+      onRemoved();
+    });
+  };
+
   const status =
     signedIn === undefined
       ? null
@@ -214,6 +184,7 @@ function AccountRow({
               ? "localUsage.setup.status.signed_in"
               : "settings.account.signed_out",
         );
+  const hasActions = !first || !account.default || signedIn !== true;
   const facts = [
     account.default && msg("billing.payment_methods.default"),
     account.paused && msg("cli_accounts.paused"),
@@ -221,31 +192,18 @@ function AccountRow({
   ].filter(Boolean);
 
   return (
-    <li ref={rowRef} className="flex flex-col gap-2 py-2" data-account={account.id}>
+    <li ref={rowRef} tabIndex={-1} className="flex flex-col gap-2 py-2" data-account={account.id}>
       <div className="flex min-w-0 items-center gap-2.5">
-        {mode === "rename" ? (
-          <NameForm
-            inputRef={nameRef}
-            initial={account.name}
-            submitLabel={msg("local_providers.wizard.save")}
-            onSubmit={async (next) => {
-              await updateCliAccount(provider.id, account.id, { name: next });
-              backToView();
-            }}
-            onCancel={backToView}
-          />
-        ) : (
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-sm rtl:text-right" dir="auto" title={name}>
-              {name}
-            </p>
-            {/* The line keeps its height while the CLI is asked, so the list does not jump. */}
-            <p className="min-h-4 text-xs text-muted-foreground" role="status">
-              {facts.join(" · ")}
-            </p>
-            {account.paused && <p className={SETTINGS_DESCRIPTION_CLASS}>{msg("cli_accounts.paused_hint")}</p>}
-          </div>
-        )}
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm rtl:text-right" dir="auto" title={name}>
+            {name}
+          </p>
+          {/* The line keeps its height while the CLI is asked, so the list does not jump. */}
+          <p className="min-h-4 text-xs text-muted-foreground" role="status">
+            {facts.join(" · ")}
+          </p>
+          {account.paused && <p className={SETTINGS_DESCRIPTION_CLASS}>{msg("cli_accounts.paused_hint")}</p>}
+        </div>
         {mode === "view" && signedIn === false && (
           <TooltipButton tooltip={msg("local_providers.wizard.step.sign_in")} side="top">
             <Button
@@ -259,81 +217,88 @@ function AccountRow({
             </Button>
           </TooltipButton>
         )}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            {/* Not disabled during a change: a disabled button loses the keyboard focus. */}
-            <Button
-              ref={triggerRef}
-              variant="ghost"
-              size="icon-sm"
-              className="text-muted-foreground hover:text-foreground"
-              aria-label={msg("cli_accounts.actions", { name })}
-            >
-              <DotsThree aria-hidden />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            align="end"
-            onCloseAutoFocus={(event) => {
-              // The rename field and the sign-in take the focus; the menu must not take it back.
-              if (mode !== "view") event.preventDefault();
-              if (mode === "rename") nameRef.current?.focus();
-            }}
-          >
-            <DropdownMenuItem onSelect={() => setMode("rename")}>
-              <PencilSimple aria-hidden />
-              {msg("datasets.action.rename")}
-            </DropdownMenuItem>
-            {!account.default && !account.paused && (
-              <DropdownMenuItem
-                onSelect={() => void run(() => updateCliAccount(provider.id, account.id, { default: true }))}
+        {/* The CLI's own account can have no action left: signed in, and the default. */}
+        {hasActions && (
+          <div ref={menuRef} className="shrink-0">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                {/* Not disabled during a change: a disabled button loses the keyboard focus. */}
+                <Button
+                  ref={triggerRef}
+                  variant="ghost"
+                  size="icon-sm"
+                  className="text-muted-foreground hover:text-foreground"
+                  aria-label={msg("cli_accounts.actions", { name })}
+                >
+                  <DotsThree aria-hidden />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="end"
+                onCloseAutoFocus={(event) => {
+                  // The sign-in takes the focus; the menu must not take it back.
+                  if (mode !== "view") return event.preventDefault();
+                  // The open menu went away together with its button.
+                  if (triggerRef.current) return;
+                  event.preventDefault();
+                  rowRef.current?.focus();
+                }}
               >
-                <Star aria-hidden />
-                {msg("cli_accounts.make_default")}
-              </DropdownMenuItem>
-            )}
-            {!account.default && (
-              <DropdownMenuItem
-                onSelect={() => void run(() => updateCliAccount(provider.id, account.id, { paused: !account.paused }))}
-              >
-                {account.paused ? <Play aria-hidden /> : <Pause aria-hidden />}
-                {msg(account.paused ? "optimization.resume" : "optimization.pause")}
-              </DropdownMenuItem>
-            )}
-            {signedIn !== true && (
-              <DropdownMenuItem onSelect={() => setMode("sign-in")}>
-                <SignIn aria-hidden />
-                {msg("local_providers.wizard.step.sign_in")}
-              </DropdownMenuItem>
-            )}
-            {/* The CLI providers tab signs the CLI's own account out. */}
-            {!first && signedIn !== false && (
-              <DropdownMenuItem
-                onSelect={() =>
-                  void run(async () => {
-                    await signOutCliAccount(provider.id, account.id);
-                    setSignedIn(false);
-                  })
-                }
-              >
-                <SignOut aria-hidden />
-                {msg("localUsage.signOut")}
-              </DropdownMenuItem>
-            )}
-            {!first && !account.default && (
-              <DropdownMenuItem
-                className="text-destructive data-[highlighted]:bg-destructive/10"
-                onSelect={() => setRemoving(true)}
-              >
-                <Trash aria-hidden />
-                {msg("local_providers.remove")}
-              </DropdownMenuItem>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
+                {!account.default && !account.paused && (
+                  <DropdownMenuItem
+                    onSelect={() => void run(() => updateCliAccount(provider.id, account.id, { default: true }))}
+                  >
+                    <Star aria-hidden />
+                    {msg("cli_accounts.make_default")}
+                  </DropdownMenuItem>
+                )}
+                {!account.default && (
+                  <DropdownMenuItem
+                    onSelect={() => void run(() => updateCliAccount(provider.id, account.id, { paused: !account.paused }))}
+                  >
+                    {account.paused ? <Play aria-hidden /> : <Pause aria-hidden />}
+                    {msg(account.paused ? "optimization.resume" : "optimization.pause")}
+                  </DropdownMenuItem>
+                )}
+                {signedIn !== true && (
+                  <DropdownMenuItem onSelect={() => setMode("sign-in")}>
+                    <SignIn aria-hidden />
+                    {msg("local_providers.wizard.step.sign_in")}
+                  </DropdownMenuItem>
+                )}
+                {/* The CLI providers tab signs the CLI's own account out. */}
+                {!first && signedIn !== false && (
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      void run(async () => {
+                        await signOutCliAccount(provider.id, account.id);
+                        setSignedIn(false);
+                      })
+                    }
+                  >
+                    <SignOut aria-hidden />
+                    {msg("localUsage.signOut")}
+                  </DropdownMenuItem>
+                )}
+                {!first && !account.default && (
+                  <DropdownMenuItem
+                    className="text-destructive data-[highlighted]:bg-destructive/10"
+                    onSelect={() => setRemoving(true)}
+                  >
+                    <Trash aria-hidden />
+                    {msg("local_providers.remove")}
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        )}
       </div>
       {mode === "sign-in" && (
         <div className="flex flex-col gap-2">
+          {startSignIn && (
+            <p className={SETTINGS_DESCRIPTION_CLASS}>{msg("cli_accounts.add_note")}</p>
+          )}
           <SignInStep
             provider={{
               ...provider,
@@ -344,6 +309,8 @@ function AccountRow({
               login_command: first ? provider.login_command : null,
             }}
             onReady={() => {
+              justSignedIn.current = true;
+              signedOnce.current = true;
               askAgain();
               backToView();
               // The chat behind Settings offers accounts and Codex models by their sign-in state.
@@ -353,7 +320,7 @@ function AccountRow({
               if (cli) void loadLoginFolders(true, [cli]);
             }}
           />
-          <Button variant="ghost" size="xs" className="w-fit" onClick={backToView}>
+          <Button variant="ghost" size="xs" className="w-fit" onClick={cancelSignIn}>
             {msg("local_providers.wizard.cancel")}
           </Button>
         </div>
@@ -389,21 +356,34 @@ function CliAccountGroup({
   accounts: CliAccount[];
   heading: React.ReactNode;
 }) {
-  const [adding, setAdding] = React.useState(false);
-  const [added, setAdded] = React.useState<string | null>(null);
+  // The accounts added in this view.
+  const [added, setAdded] = React.useState<string[]>([]);
+  const adding = React.useRef(false);
   const addRef = React.useRef<HTMLButtonElement>(null);
-  // What closes and leaves the focus to the Add button: a removed account's id, or "" for the name form.
+  // A removed account's id: its row leaves the focus to the Add button.
   const closing = React.useRef<string | null>(null);
   React.useEffect(() => {
-    if (closing.current === null || adding || accounts.some((row) => row.id === closing.current)) return;
+    if (closing.current === null || accounts.some((row) => row.id === closing.current)) return;
     closing.current = null;
     addRef.current?.focus();
-  }, [adding, accounts]);
+  }, [accounts]);
+  const add = async () => {
+    if (adding.current) return;
+    adding.current = true;
+    try {
+      const account = await addCliAccount(provider.id);
+      setAdded((ids) => [...ids, account.id]);
+    } catch (error) {
+      showError(error);
+    } finally {
+      adding.current = false;
+    }
+  };
   return (
     <div role="group" aria-label={provider.name} className="flex flex-col">
       <div className="flex items-start gap-2.5">
         {heading}
-        {provider.installed && !adding && (
+        {provider.installed && (
           <TooltipButton tooltip={msg("cli_accounts.add")} side="top">
             <Button
               ref={addRef}
@@ -411,7 +391,7 @@ function CliAccountGroup({
               size="icon-sm"
               className="text-muted-foreground hover:text-foreground"
               aria-label={msg("cli_accounts.add")}
-              onClick={() => setAdding(true)}
+              onClick={() => void add()}
             >
               <Plus className="size-4" aria-hidden />
             </Button>
@@ -424,29 +404,13 @@ function CliAccountGroup({
             key={account.id}
             provider={provider}
             account={account}
-            startSignIn={account.id === added}
+            accounts={accounts}
+            startSignIn={added.includes(account.id)}
             onRemoved={() => {
               closing.current = account.id;
             }}
           />
         ))}
-        {adding && (
-          <li className="flex py-2">
-            <NameForm
-              note={msg("cli_accounts.add_note")}
-              submitLabel={msg("cli_accounts.add")}
-              onSubmit={async (name) => {
-                const account = await addCliAccount(provider.id, name);
-                setAdded(account.id);
-                setAdding(false);
-              }}
-              onCancel={() => {
-                closing.current = "";
-                setAdding(false);
-              }}
-            />
-          </li>
-        )}
       </ul>
     </div>
   );

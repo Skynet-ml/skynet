@@ -112,7 +112,8 @@ globalThis.fetch = async (input, init) => {
     return json({ accounts: { "claude-code": first, "codex-cli": first }, chat: {} });
   }
   if (path.endsWith("/status")) {
-    return json({ signed_in: backend.folders[path.includes("claude") ? "claude" : "codex"] === "signed_in" });
+    const signedIn = backend.folders[path.includes("claude") ? "claude" : "codex"] === "signed_in";
+    return json({ signed_in: signedIn, name: "" });
   }
   return json({ detail: "not here" }, 404);
 };

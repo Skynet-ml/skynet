@@ -134,7 +134,7 @@ def _cli_settings_view(provider_id: str) -> dict[str, Any]:
                 "min": spec.get("min"),
                 "max": spec.get("max"),
                 "available": extension_installed() if chrome else True,
-                "default": True if chrome else None,
+                "default": True if chrome else spec.get("default"),
             }
         )
     return {

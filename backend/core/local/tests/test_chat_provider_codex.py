@@ -952,7 +952,7 @@ async def test_the_model_list_follows_the_chats_account(tmp_path: Path, monkeypa
         monkeypatch: Records the environment of each start and starts nothing.
     """
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
-    work, team = (cli_accounts.add("codex-cli", name).id for name in ("Work", "Team"))
+    work, team = (cli_accounts.add("codex-cli").id for _ in range(2))
     cli_accounts.update("codex-cli", team, default=True)
     homes: list[str] = []
 
@@ -2807,7 +2807,7 @@ async def test_the_model_list_of_a_paused_account_stays_its_own(
 ) -> None:
     """A chat keeps a paused account, so its model list does not become the default's."""
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
-    work, team = (cli_accounts.add("codex-cli", name).id for name in ("Work", "Team"))
+    work, team = (cli_accounts.add("codex-cli").id for _ in range(2))
     cli_accounts.update("codex-cli", team, default=True)
     cli_accounts.update("codex-cli", work, paused=True)
     assert Path(cli_accounts.listing_env("codex-cli", work)["CODEX_HOME"]).name == work

@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { after, it } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
+import type { TurnAccount } from "./types";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -42,6 +43,7 @@ Object.assign(globalThis, {
 after(() => dom.window.close());
 const { createRoot } = await import("react-dom/client");
 const { MessageActions } = await import("./message-actions");
+const { ChatTranscript } = await import("./chat-transcript");
 const { parseTurnStats } = await import("./turn-stats");
 const { msg } = await import("@/shared/lib/messages");
 
@@ -60,18 +62,31 @@ async function rowsOf(
   model: string | undefined,
   stats: Record<string, unknown> | undefined,
   servedModel?: string,
+  cliText?: (account: TurnAccount) => string | null,
 ): Promise<Array<[string, string]> | null> {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
+  const actions = (
+    <MessageActions
+      text="Hello"
+      model={model}
+      servedModel={servedModel}
+      stats={parseTurnStats(stats)}
+    />
+  );
   await React.act(async () =>
     root.render(
-      <MessageActions
-        text="Hello"
-        model={model}
-        servedModel={servedModel}
-        stats={parseTurnStats(stats)}
-      />,
+      cliText ? (
+        <ChatTranscript
+          messages={[{ role: "assistant", content: "Hello", model, stats: parseTurnStats(stats) }]}
+          streaming={false}
+          editAndResend={() => {}}
+          cliAccountText={cliText}
+        />
+      ) : (
+        actions
+      ),
     ),
   );
   try {
@@ -203,4 +218,15 @@ void it("names the model that Auto picked, or says it is unknown", async () => {
   const auto = "openrouter/openrouter/auto";
   assert.equal(value(await rowsOf(auto, stats, "openai/gpt"), routed), "openai/gpt");
   assert.equal(value(await rowsOf(auto, stats), routed), UNKNOWN);
+});
+
+void it("asks this computer for the account that a stored turn names by its id", async () => {
+  const { ACCOUNT, UNKNOWN } = names();
+  const account = { kind: "cli", provider: "codex-cli", id: "a1", plan: "pro" };
+  const shown = await rowsOf("codex-cli/gpt", { ...usage, account }, undefined, (used) =>
+    used.provider === "codex-cli" && used.id === "a1" ? "now@example.com" : null,
+  );
+  assert.equal(value(shown, ACCOUNT), "now@example.com");
+  // Where the accounts are not known, the id itself never shows.
+  assert.equal(value(await rowsOf("codex-cli/gpt", { ...usage, account }), ACCOUNT), UNKNOWN);
 });
