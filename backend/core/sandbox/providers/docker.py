@@ -811,13 +811,13 @@ class DockerEnvironment(SandboxEnvironment):
             # The archive comes from the box, so the unpack checks every
             # member before it writes anything.
             try:
+                unpack(result.stdout, scratch)
                 with tarfile.open(fileobj=io.BytesIO(result.stdout), mode="r:") as archive:
                     named = [m for m in archive.getmembers() if posixpath.normpath(m.name) == file_name]
                 # Where Windows permits no links, ``tarfile`` writes a copy of the
                 # link's target, so the file on disk does not show the link.
                 if len(named) != 1 or not named[0].isreg():
                     raise SandboxInfraError(f"The Docker sandbox sent no regular file for {path!r}")
-                unpack(result.stdout, scratch)
             except tarfile.ReadError as error:
                 raise SandboxInfraError(f"The Docker sandbox sent no readable archive for {path!r}: {error}") from error
             member = Path(scratch) / file_name

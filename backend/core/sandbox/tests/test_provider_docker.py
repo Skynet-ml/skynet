@@ -786,7 +786,13 @@ async def test_a_cancel_kills_the_pull_at_once(monkeypatch: pytest.MonkeyPatch, 
     with pytest.raises(asyncio.CancelledError):
         await start
     assert time.monotonic() - began < 10
-    assert not process_alive(int(await asyncio.to_thread(pid_file.read_text)))
+    pid = int(await asyncio.to_thread(pid_file.read_text))
+    # A Windows venv starts Python through a launcher, so the recorded child can end just after the CLI.
+    for _ in range(200):
+        if not process_alive(pid):
+            break
+        await asyncio.sleep(0.05)
+    assert not process_alive(pid)
     assert (await asyncio.to_thread(calls.read_text)).split() == ["image", "pull"]
 
 
@@ -1084,7 +1090,8 @@ def _box_archive(kind: str) -> bytes:
         kind: ``directory`` sends ``out.txt`` as a directory, ``symlink`` and
             ``hardlink`` as a link to another member, ``symlink-then-file``
             as a link and then as a file, and ``missing`` sends only another
-            file. ``unsafe`` sends the file and a member outside the folder.
+            file. ``unsafe`` sends the file and a member outside the folder,
+            and ``unsafe-link`` sends ``out.txt`` as a link to a path outside it.
 
     Returns:
         The uncompressed tar bytes.
@@ -1104,6 +1111,11 @@ def _box_archive(kind: str) -> bytes:
             info.type = tarfile.LNKTYPE if kind == "hardlink" else tarfile.SYMTYPE
             info.linkname = "other.txt"
             archive.addfile(info)
+        elif kind == "unsafe-link":
+            info = tarfile.TarInfo("out.txt")
+            info.type = tarfile.SYMTYPE
+            info.linkname = "/etc/passwd"
+            archive.addfile(info)
         if kind in ("symlink-then-file", "unsafe"):
             archive.addfile(tarfile.TarInfo("out.txt"))
         if kind == "unsafe":
@@ -1117,6 +1129,8 @@ async def test_download_refuses_an_archive_without_the_regular_file(
     monkeypatch: pytest.MonkeyPatch, fake_docker: _FakeDocker, kind: str, links: bool
 ) -> None:
     """Raise SandboxInfraError when the box does not send one regular file under the asked name.
+
+    A file that goes through a link on disk is unsafe, so ``unpack`` refuses it first.
 
     Args:
         monkeypatch: Pytest patch helper.
@@ -1143,19 +1157,23 @@ async def test_download_refuses_an_archive_without_the_regular_file(
     env = DockerEnvironment(_spec())
     await env.start()
     fake_docker.answers["exec"] = _CliResult(0, _box_archive(kind), b"")
-    with pytest.raises(SandboxInfraError, match="no regular file"):
+    through_link = kind == "symlink-then-file" and links
+    expected, text = (UnsafeArchiveError, "symlink") if through_link else (SandboxInfraError, "no regular file")
+    with pytest.raises(expected, match=text):
         await env.download_file("out.txt")
 
 
-async def test_download_refuses_an_unsafe_member_beside_the_file(fake_docker: _FakeDocker) -> None:
-    """Raise UnsafeArchiveError when a member beside the asked file leaves the folder.
+@pytest.mark.parametrize("kind", ["unsafe", "unsafe-link"])
+async def test_download_refuses_an_unsafe_member(fake_docker: _FakeDocker, kind: str) -> None:
+    """Raise UnsafeArchiveError, which permits no paid retry, when a member leaves the folder.
 
     Args:
         fake_docker: The Docker CLI recorder.
+        kind: Whether the asked file or a member beside it is unsafe.
     """
     env = DockerEnvironment(_spec())
     await env.start()
-    fake_docker.answers["exec"] = _CliResult(0, _box_archive("unsafe"), b"")
+    fake_docker.answers["exec"] = _CliResult(0, _box_archive(kind), b"")
     with pytest.raises(UnsafeArchiveError):
         await env.download_file("out.txt")
 
