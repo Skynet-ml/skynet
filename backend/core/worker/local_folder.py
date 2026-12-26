@@ -50,6 +50,20 @@ from ..local.folder_tree import (
 )
 from ..models.blackbox import LOCAL_FOLDER_ONLY_HERE, LOCAL_REPO_PROVIDER, REPO_COMMIT_PATTERN
 from ..platform_compat import lock_file
+from ..safe_paths import (
+    change_case,
+    create_file,
+    list_names,
+    make_folder,
+    open_file,
+    open_folder,
+    open_root,
+    remove_file,
+    remove_folder,
+    replace_file,
+    replace_name,
+    set_mode,
+)
 from ..service_gateway.optimization.blackbox.repo_tree import (
     NOT_CLEAN,
     SAFE_GIT,
@@ -72,8 +86,6 @@ FRESH_PACK_SECONDS = 15 * 60
 _DIR_MODE = 0o755
 _EXEC_MODE = 0o755
 _FILE_MODE = 0o644
-_NO_FOLLOW = getattr(os, "O_NOFOLLOW", 0)
-_FOLDER_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _NO_FOLLOW
 # One Apply or Undo at a time on this computer, so two clicks cannot interleave their writes.
 # The router also holds it while it saves the run's state, so the state follows the folder's order.
 APPLY_LOCK = threading.RLock()
@@ -843,7 +855,9 @@ def _scan(tree: Path) -> dict[str, _Blob]:
             if not stat.S_ISREG(status.st_mode):
                 raise LocalFolderError(f"The version leaves a link or a special file at {rel}.")
             with item.open("rb") as body:
-                found[rel] = _Blob(hashlib.file_digest(body, "sha256").hexdigest(), is_executable(status.st_mode))
+                # From the open file, as in _read_disk: Windows gives an execute bit to a .bat only by its path.
+                mode = os.fstat(body.fileno()).st_mode
+                found[rel] = _Blob(hashlib.file_digest(body, "sha256").hexdigest(), is_executable(mode))
     return found
 
 
@@ -939,7 +953,7 @@ def _open_root(root: str | os.PathLike[str]) -> int:
     Raises:
         OSError: When the folder is missing, not a folder, or a link.
     """
-    return os.open(root, _FOLDER_FLAGS)
+    return open_root(root)
 
 
 def _walk(
@@ -974,14 +988,14 @@ def _walk(
     try:
         for index, part in enumerate(parts):
             try:
-                below = os.open(part, _FOLDER_FLAGS, dir_fd=current)
+                below = open_folder(current, part)
             except FileNotFoundError:
                 if made is None:
                     os.close(current)
                     return None
-                os.mkdir(part, _DIR_MODE, dir_fd=current)
+                make_folder(current, part, _DIR_MODE)
                 made.append("/".join([*([prefix] if prefix else []), *parts[: index + 1]]))
-                below = os.open(part, _FOLDER_FLAGS, dir_fd=current)
+                below = open_folder(current, part)
             if exact or names is not None:
                 name = _disk_name(current, part)
                 if exact and name != part:
@@ -992,8 +1006,8 @@ def _walk(
                     # A folder rename by case only. The disk keeps one form per folder, so the
                     # folder itself takes the new form, and the files the copy leaves out
                     # (.DS_Store), the user's files and the version's other new files move with it.
-                    os.rename(name, part, src_dir_fd=current, dst_dir_fd=current)
-                    below = os.open(part, _FOLDER_FLAGS, dir_fd=current)
+                    change_case(current, name, part)
+                    below = open_folder(current, part)
                     name = part
                 if names is not None:
                     names.append(name)
@@ -1016,8 +1030,7 @@ def _disk_name(folder: int, name: str) -> str:
         ``name`` when the folder lists it; else the one other case or Unicode
         form it lists. ``name`` again when it lists no form or more than one.
     """
-    # pathlib cannot list a folder descriptor.
-    listed = os.listdir(folder)
+    listed = list_names(folder)
     if name in listed:
         return name
     folded = _FOLD_BLOCKED(name)
@@ -1073,7 +1086,7 @@ def _read_disk(folder: int, path: str, twins: Collection[str] | None = None) -> 
         return None, None, None
     try:
         try:
-            handle = os.open(parts[-1], os.O_RDONLY | _NO_FOLLOW | getattr(os, "O_NONBLOCK", 0), dir_fd=parent)
+            handle = open_file(parent, parts[-1])
         except FileNotFoundError:
             return None, None, None
         except OSError:
@@ -1149,22 +1162,22 @@ def _put(
         if _read_disk(parent, parts[-1], set() if exact else None)[0] != expected:
             raise LocalFolderConflictError([path])
         if data is None:
-            os.unlink(parts[-1], dir_fd=parent)
+            remove_file(parent, parts[-1])
             return
         temporary = f".{parts[-1]}.{secrets.token_hex(6)}.apply"
-        handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NO_FOLLOW, 0o600, dir_fd=parent)
+        handle = create_file(parent, temporary)
         try:
             with os.fdopen(handle, "wb") as body:
                 body.write(data)
                 body.flush()
                 # The umask does not apply to fchmod, so the file gets exactly these bits.
-                os.fchmod(body.fileno(), mode if mode is not None else _FILE_MODE)
+                set_mode(body.fileno(), mode if mode is not None else _FILE_MODE)
                 os.fsync(body.fileno())
             # A rename replaces a link that appeared at the name, and never writes through it.
-            os.replace(temporary, parts[-1], src_dir_fd=parent, dst_dir_fd=parent)
+            replace_name(parent, temporary, parts[-1])
         except BaseException:
             with contextlib.suppress(OSError):
-                os.unlink(temporary, dir_fd=parent)
+                remove_file(parent, temporary)
             raise
     finally:
         os.close(parent)
@@ -1214,7 +1227,7 @@ def _put_back(
             if parent is not None:
                 try:
                     # Only an empty folder goes; a file the user added since keeps its folder.
-                    os.rmdir(parts[-1], dir_fd=parent)
+                    remove_folder(parent, parts[-1])
                 finally:
                     os.close(parent)
     return restored
@@ -1250,7 +1263,7 @@ def _save_record(record: Path, root: str | os.PathLike[str], changes: list[_Chan
         # A full disk can fail at the write, at the flush on close, or at the rename.
         with os.fdopen(descriptor, "w") as handle:
             json.dump(body, handle)
-        partial.replace(record)
+        replace_file(partial, record)
     except BaseException:
         partial.unlink(missing_ok=True)
         raise
@@ -1444,7 +1457,7 @@ def _keep(archive: Path, commit: str) -> None:
         # A reader never sees half a copy: the rename is atomic on one disk. The lock
         # keeps a cleanup from deleting the new pack after it checked the old one.
         with _kept_lock(kept):
-            partial.replace(kept)
+            replace_file(partial, kept)
     except BaseException:
         partial.unlink(missing_ok=True)
         raise

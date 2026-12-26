@@ -33,6 +33,7 @@ from core.service_gateway.agents.folder_workspace import (
     sweep_stale_copies,
 )
 from core.service_gateway.agents.repo_browser import LocalFolderBrowser
+from core.tests.windows_paths import make_junction, on_windows
 
 on_mac = pytest.mark.skipif(
     sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").exists(), reason="needs macOS sandbox-exec"
@@ -922,3 +923,17 @@ def test_the_copy_streams_each_file_and_refuses_a_folder_past_its_cap(
     grown.mkdir()
     with pytest.raises(FolderTreeError, match="more than the setup shell can copy"):
         fw.copy_folder(source, grown, entries)
+
+
+@on_windows
+def test_windows_refuses_a_workspace_whose_folder_is_a_junction(tmp_path: Path) -> None:
+    """Make no copy of a folder that a junction names.
+
+    Args:
+        tmp_path: The scratch folder.
+    """
+    (tmp_path / "outside").mkdir()
+    make_junction(tmp_path / "door", tmp_path / "outside")
+    with pytest.raises(fw.FolderTreeError):
+        FolderWorkspace(tmp_path / "door", tmp_path / "session", tmp_path / "egress")
+    assert not (tmp_path / "session").exists()

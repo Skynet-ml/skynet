@@ -55,6 +55,7 @@ from sqlalchemy import Engine
 
 from ..api.errors import DomainError
 from ..config import settings
+from ..safe_paths import check_name, is_redirect, open_below, replace_file, stat_redirects
 from ..service_gateway.agents.skills import SKILL_FILE
 from ..service_gateway.agents.web_skills import (
     SKILL_BYTES_MAX,
@@ -259,11 +260,11 @@ def _write_json(path: Path, value: Any) -> None:
         value: The JSON value.
     """
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    # mkstemp makes the file readable by the user only.
+    # mkstemp makes the file readable by the user only. On Windows, the profile folder limits who can read it.
     handle, tmp = tempfile.mkstemp(dir=path.parent, prefix=".state-")
     with os.fdopen(handle, "w", encoding="utf-8") as file:
         json.dump(value, file)
-    Path(tmp).replace(path)
+    replace_file(tmp, path)
 
 
 def _link_stamp(engine: Engine, username: str) -> str | None:
@@ -406,6 +407,8 @@ def _walk(folder: Path) -> tuple[list[tuple[str, str, os.stat_result]], float]:
                 entries += 1
                 info = entry.stat(follow_symlinks=False)
                 name = f"{prefix}{entry.name}"
+                if stat_redirects(info):
+                    raise _RefusedError("link")
                 if stat.S_ISDIR(info.st_mode):
                     touched = max(touched, info.st_mtime)
                     waiting.append((f"{name}/", entry.path))
@@ -435,7 +438,7 @@ def _read(files: Sequence[tuple[str, str, os.stat_result]]) -> list[tuple[str, b
     left = SKILL_BYTES_MAX
     for name, path, _info in files:
         # A file that became a link after the walk must not send another file.
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as file:
+        with open_below(path[: -len(name) - 1], name) as file:
             data = file.read(left + 1)
         left -= len(data)
         if left < 0:
@@ -485,7 +488,7 @@ def _local_skill(folder: Path) -> LocalSkill | None:
         The skill, or ``None`` when it is gone.
     """
     try:
-        if folder.is_symlink():
+        if is_redirect(folder):
             return LocalSkill(folder.name, refusal="link")
         if not folder.is_dir():
             return LocalSkill(folder.name, refusal="other")
@@ -993,6 +996,8 @@ def _write_files(folder: Path, files: Sequence[tuple[str, bytes]], executable: f
     """
     folder.mkdir()
     for name, data in files:
+        for part in name.split("/"):
+            check_name(part)
         path = folder / name
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("xb") as file:
@@ -1132,6 +1137,7 @@ def _place(
         _MovedError: When the user changed or added the folder in the meantime.
     """
     folder = root / (old.name if old else name)
+    check_name(folder.name)
     if old:
         executable |= _executable(_walk(folder)[0])
     with _stage(root) as stage:
@@ -1258,7 +1264,7 @@ def _same_copies(account: str, name: str, digest: str) -> list[Path]:
 
 
 def _is_special(path: Path) -> bool:
-    """Say if an entry is a socket or a pipe, which holds no work and cannot be copied. Git makes one for itself.
+    """Say if an entry holds no work and cannot be copied: a socket or a pipe, which Git makes for itself, or a junction.
 
     Args:
         path: The entry.
@@ -1266,8 +1272,11 @@ def _is_special(path: Path) -> bool:
     Returns:
         False for a file, a folder and a link.
     """
-    mode = path.lstat().st_mode
-    return not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode))
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode):
+        return False
+    # A junction has the mode of a folder, so a copy would take the files of its target.
+    return stat_redirects(info) or not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode))
 
 
 def _copy_tree(source: Path, folder: Path) -> None:

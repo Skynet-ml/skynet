@@ -7,11 +7,11 @@ from __future__ import annotations
 
 import base64
 import os
-import stat
 from pathlib import Path
 from typing import Any
 
 from core.local.chat_providers.base import MAX_TOOL_IMAGE_BYTES, ToolImage
+from core.safe_paths import check_root, open_below
 
 
 def encoded_image(value: Any) -> ToolImage | None:
@@ -79,12 +79,11 @@ def file_image(path: Any) -> ToolImage | None:
     if not isinstance(path, str) or not Path(path).is_absolute():
         return None
     try:
-        # A named pipe would block the open without O_NONBLOCK.
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
-            info = os.fstat(file.fileno())
-            if not stat.S_ISREG(info.st_mode):
-                return ToolImage(problem="unreadable")
-            if info.st_size > MAX_TOOL_IMAGE_BYTES:
+        # Before any look at the disk: Windows would send the user's login to the server of a network path.
+        check_root(path)
+        folder, name = os.path.split(path)
+        with open_below(os.path.realpath(folder), name) as file:
+            if os.fstat(file.fileno()).st_size > MAX_TOOL_IMAGE_BYTES:
                 return ToolImage(problem="too_large")
             return ToolImage(file.read(MAX_TOOL_IMAGE_BYTES + 1))
     except (OSError, ValueError):

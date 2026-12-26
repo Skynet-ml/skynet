@@ -6,14 +6,18 @@ The web page cannot write that file, so the local folder routes read only a
 folder on the list or below an entry. The backend adds a folder to the list
 only when the user approves the agent's ``use_folder`` call. It never adds the
 home folder, a system root, ~/Library, a hidden home folder, or a path that a
-link or ``..`` sends somewhere else.
+link or ``..`` sends somewhere else. On Windows it also never adds a drive
+root, a system folder or ``AppData``, nor a folder in one of them.
 """
 
 from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+
+from ..platform_compat import IS_WINDOWS
+from ..safe_paths import check_root, replace_file
 
 PICKED_FOLDERS_FILE = "picked-folders.json"
 # The same bound as MAX_PICKED_FOLDERS in desktop/src/main/folders.ts.
@@ -33,6 +37,18 @@ _BROAD_ROOTS = (
     "/opt",
 )
 _DATA_VOLUME = "/system/volumes/data"
+# Windows names its system and app data folders in these variables, because they can be on any drive.
+_WINDOWS_CLOSED_VARIABLES = (
+    "SystemRoot",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramW6432",
+    "ProgramData",
+    "APPDATA",
+    "LOCALAPPDATA",
+)
+# The usual places, for a process that starts without the variables.
+_WINDOWS_CLOSED_NAMES = ("Windows", "Program Files", "Program Files (x86)", "ProgramData")
 
 
 def _canonical(path: str | Path) -> str:
@@ -50,6 +66,67 @@ def _canonical(path: str | Path) -> str:
     return real
 
 
+def _windows_parts(path: str | Path) -> tuple[str, ...]:
+    """Split a Windows path into parts that compare without case.
+
+    Args:
+        path: An absolute path.
+
+    Returns:
+        The parts of the real path, with the drive first.
+    """
+    return PureWindowsPath(_canonical(path)).parts
+
+
+def _windows_closed() -> list[tuple[str, ...]]:
+    """List the Windows folders that hold the system, the programs and the data of the apps.
+
+    Returns:
+        The parts of each folder.
+    """
+    drive = os.environ.get("SYSTEMDRIVE") or "C:"
+    named = [value for name in _WINDOWS_CLOSED_VARIABLES if (value := os.environ.get(name))]
+    usual = [f"{drive}\\{name}" for name in _WINDOWS_CLOSED_NAMES]
+    return [_windows_parts(folder) for folder in (*named, *usual, Path.home() / "AppData")]
+
+
+def _windows_is_broad(path: str | Path) -> bool:
+    """Tell whether a Windows folder is or holds the home folder, a system folder or a whole drive.
+
+    Args:
+        path: The folder's absolute path.
+
+    Returns:
+        True also for ``C:\\Users`` and for the profile folder of another user.
+    """
+    parts = _windows_parts(path)
+    users = _windows_parts(f"{os.environ.get('SYSTEMDRIVE') or 'C:'}\\Users")
+    kept = (_windows_parts(Path.home()), users, *_windows_closed())
+    return len(parts) < 2 or parts[:-1] == users or any(folder[: len(parts)] == parts for folder in kept)
+
+
+def _holds_app_data(path: str | Path) -> bool:
+    """Tell whether a folder is in the part of the home folder that holds app data or hidden tool setup.
+
+    Args:
+        path: The folder's absolute path.
+
+    Returns:
+        True for ``~/Library``, each hidden folder in the home folder, and the folders below them. On Windows, also
+        for ``AppData``, the system folders and the program folders.
+    """
+    if IS_WINDOWS:
+        parts, home = _windows_parts(path), _windows_parts(Path.home())
+        if any(parts[: len(folder)] == folder for folder in _windows_closed()):
+            return True
+        return len(parts) > len(home) and parts[: len(home)] == home and parts[len(home)].startswith(".")
+    canonical, home = _canonical(path), _canonical(Path.home())
+    if not canonical.startswith(home + "/"):
+        return False
+    top = canonical[len(home) + 1 :].split("/")[0]
+    return top == "library" or top.startswith(".")
+
+
 def is_broad_root(path: str | Path) -> bool:
     """Tell whether a folder is the home folder or a system root that the agent may not take.
 
@@ -57,8 +134,11 @@ def is_broad_root(path: str | Path) -> bool:
         path: The folder's absolute path.
 
     Returns:
-        True for the home folder, ``/``, ``/Users``, ``/Volumes`` and the system folders.
+        True for the home folder, ``/``, ``/Users``, ``/Volumes`` and the system folders. On Windows, see
+        :func:`_windows_is_broad`.
     """
+    if IS_WINDOWS:
+        return _windows_is_broad(path)
     canonical = _canonical(path)
     return canonical in {_canonical(root) for root in (*_BROAD_ROOTS, Path.home())}
 
@@ -79,6 +159,8 @@ def folder_refusal(path: str) -> str | None:
     if not Path(path).is_absolute():
         return "The path must be absolute, in the Mac app."
     try:
+        # Before the first look at the disk: a look at a network path sends the user's login to that server.
+        check_root(path)
         resolved = Path(path).resolve()
     except (OSError, ValueError, RuntimeError):
         return "The path is not a folder."
@@ -86,14 +168,15 @@ def folder_refusal(path: str) -> str | None:
         return "The path is not a folder."
     if is_broad_root(resolved):
         return "The folder is too broad. Use the project folder inside it."
-    if str(resolved) != (path.rstrip("/") or "/"):
+    # Windows gives the real path in the case on the disk, so there only another name is a move.
+    moved = (
+        PureWindowsPath(path) != PureWindowsPath(resolved) if IS_WINDOWS else str(resolved) != (path.rstrip("/") or "/")
+    )
+    if moved:
         return f"The path goes through a link or '..'. Ask for the real folder: {resolved}"
-    canonical, home = _canonical(resolved), _canonical(Path.home())
-    if canonical.startswith(home + "/"):
-        top = canonical[len(home) + 1 :].split("/")[0]
-        # App data and hidden tool setup (keys, logins, shell files) are not project folders.
-        if top == "library" or top.startswith("."):
-            return "The folder holds app data or hidden setup. Use a project folder."
+    # App data and hidden tool setup (keys, logins, shell files) are not project folders.
+    if _holds_app_data(resolved):
+        return "The folder holds app data or hidden setup. Use a project folder."
     return None
 
 
@@ -118,6 +201,7 @@ def _picked_roots(state_dir: str) -> list[Path]:
         if not isinstance(entry, str) or not Path(entry).is_absolute():
             continue
         try:
+            check_root(entry)
             roots.append(Path(entry).resolve())
         except (OSError, ValueError, RuntimeError):
             continue
@@ -150,6 +234,7 @@ def picked_root(path: str | Path, state_dir: str) -> Path | None:
     if not state_dir or not Path(path).is_absolute():
         return None
     try:
+        check_root(path)
         resolved = Path(path).resolve()
     except (OSError, ValueError, RuntimeError):
         return None
@@ -190,5 +275,5 @@ def record_picked(path: str | Path, state_dir: str) -> Path:
     # Write and rename, so a reader never sees a half-written list.
     tmp = file.with_name(f"{file.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps([*kept, str(resolved)][-MAX_PICKED_FOLDERS:]), encoding="utf-8")
-    tmp.replace(file)
+    replace_file(tmp, file)
     return resolved

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from ... import safe_paths
 from ...config import settings
 from ...connectors.github_publish import RepoPublishError, push_candidates
 from ...connectors.github_repo import RepoFetchError, clone_snapshot
@@ -395,3 +396,21 @@ def test_a_clone_with_a_git_file_is_not_read(mac: dict[str, Path | str], tmp_pat
     (clone / ".git").write_text(f"gitdir: {tmp_path / 'elsewhere.git'}\n")
 
     assert git_access.remote_and_env("credential_helper", "acme/app")[0] == "https://github.com/acme/app.git"
+
+
+@pytest.mark.parametrize("repository", ["acme/nul", "acme/NUL", "con/app", "acme/com1.app", "acme/app."])
+def test_a_repository_name_that_windows_cannot_keep_gets_no_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: str
+) -> None:
+    """Refuse a device name and a dot at the end on Windows only.
+
+    Args:
+        tmp_path: The state folder.
+        monkeypatch: Pytest's patcher.
+        repository: The repository name.
+    """
+    monkeypatch.setattr(safe_paths, "IS_WINDOWS", True)
+    with pytest.raises(clones.WorkspaceError, match="Windows cannot keep"):
+        clones.clone_folder(str(tmp_path), repository)
+    monkeypatch.setattr(safe_paths, "IS_WINDOWS", False)
+    assert clones.clone_folder(str(tmp_path), repository).name == repository.lower().split("/")[1]

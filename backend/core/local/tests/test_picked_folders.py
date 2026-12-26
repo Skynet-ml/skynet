@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
+from core.local import picked_folders
 from core.local.picked_folders import (
     MAX_PICKED_FOLDERS,
     PICKED_FOLDERS_FILE,
@@ -15,6 +17,7 @@ from core.local.picked_folders import (
     is_picked,
     record_picked,
 )
+from core.tests.windows_paths import make_junction, on_windows
 
 # These roots exist only on a Mac; elsewhere the path is refused as not a folder.
 _MAC_ROOTS = ("/Users", "/users/", "/Volumes", "/System", "/Library", "/private/etc")
@@ -220,3 +223,161 @@ def test_folder_refusal_refuses_library_and_hidden_home_folders(
         assert refusal is not None, path
         assert "hidden setup" in refusal, path
     assert folder_refusal(str(home / "code" / ".hidden-ok")) is None
+
+
+@pytest.fixture
+def windows_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the folder checks the names of a usual Windows computer, without a look at the disk.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+    """
+    monkeypatch.setattr(picked_folders, "IS_WINDOWS", True)
+    monkeypatch.setattr(picked_folders, "_canonical", lambda path: str(path).casefold())
+    monkeypatch.setattr(Path, "home", lambda: PureWindowsPath("C:\\Users\\Dana"))
+    for name in picked_folders._WINDOWS_CLOSED_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SYSTEMDRIVE", "C:")
+    monkeypatch.setenv("SystemRoot", "D:\\WinNT")
+    monkeypatch.setenv("APPDATA", "E:\\Roaming")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "C:\\",
+        "c:\\",
+        "Z:\\",
+        "C:\\Users",
+        "c:\\USERS",
+        "C:\\Users\\Dana",
+        "C:\\Users\\dana\\",
+        "C:\\Users\\Other",
+        "C:\\Windows",
+        "C:\\Program Files",
+        "C:\\Program Files (x86)",
+        "C:\\ProgramData",
+        "D:\\winnt",
+        "E:\\roaming",
+    ],
+)
+def test_a_broad_windows_folder_is_refused(windows_names: None, path: str) -> None:
+    """Refuse each drive root, the profile folders and the system folders, in each case.
+
+    Args:
+        windows_names: The Windows names.
+        path: The folder.
+    """
+    assert picked_folders.is_broad_root(path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "C:\\Users\\Dana\\.ssh",
+        "C:\\Users\\Dana\\.SSH\\keys",
+        "c:\\users\\dana\\.aws",
+        "C:\\Users\\Dana\\appdata\\x",
+        "C:\\Windows\\System32",
+        "C:\\PROGRAM FILES\\Git",
+        "D:\\WinNT\\Temp",
+        "E:\\Roaming\\App",
+    ],
+)
+def test_app_data_and_hidden_windows_folders_are_refused(windows_names: None, path: str) -> None:
+    """Refuse the folders below the closed ones, in each case.
+
+    Args:
+        windows_names: The Windows names.
+        path: The folder.
+    """
+    assert picked_folders._holds_app_data(path)
+
+
+@pytest.mark.parametrize(
+    "path", ["C:\\Users\\Dana\\code\\app", "C:\\Users\\Dana\\Library", "D:\\work", "C:\\WindowsApp"]
+)
+def test_a_windows_project_folder_may_be_offered(windows_names: None, path: str) -> None:
+    """Accept a folder that only starts with the name of a closed one.
+
+    Args:
+        windows_names: The Windows names.
+        path: The folder.
+    """
+    assert not picked_folders.is_broad_root(path)
+    assert not picked_folders._holds_app_data(path)
+
+
+@pytest.fixture
+def windows_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Move the home folder out of the real one, because the temporary folder of Windows is in ``AppData``.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Pytest's patcher.
+
+    Returns:
+        The home folder, with a project, ``.ssh`` and ``AppData``.
+    """
+    home = tmp_path / "Dana"
+    for name in ("code/app", ".ssh", "AppData/Roaming", "AppData/Local"):
+        (home / name).mkdir(parents=True)
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
+    monkeypatch.setenv("LOCALAPPDATA", str(home / "AppData" / "Local"))
+    return home
+
+
+@on_windows
+@pytest.mark.parametrize(
+    "path",
+    [
+        "C:\\",
+        "%USERPROFILE%",
+        "%USERPROFILE%\\.ssh",
+        "%USERPROFILE%\\.SSH",
+        "%APPDATA%",
+        "%LOCALAPPDATA%",
+        "%SystemRoot%",
+        "%SystemRoot%\\System32",
+        "%ProgramFiles%",
+        "%ProgramData%",
+        "C:\\Users",
+        "C:\\Users\\Public",
+        "\\\\localhost\\C$\\Windows",
+        "\\\\?\\%USERPROFILE%\\code\\app",
+        "%USERPROFILE%\\code\\..\\.ssh",
+    ],
+)
+def test_real_windows_refuses_a_closed_folder(windows_home: Path, tmp_path: Path, path: str) -> None:
+    """Refuse the grant and leave the picked list alone.
+
+    Args:
+        windows_home: The home folder.
+        tmp_path: Pytest's temporary directory.
+        path: The folder, with Windows variables.
+    """
+    folder = os.path.expandvars(path)
+    assert "%" not in folder
+    assert folder_refusal(folder)
+    with pytest.raises(ValueError):
+        record_picked(folder, str(tmp_path / "state"))
+    assert not (tmp_path / "state").exists()
+
+
+@on_windows
+def test_real_windows_refuses_a_junction_and_grants_a_project(windows_home: Path, tmp_path: Path) -> None:
+    """Refuse a junction to ``.ssh``, also below a picked folder, and accept a normal project in each case.
+
+    Args:
+        windows_home: The home folder.
+        tmp_path: Pytest's temporary directory.
+    """
+    project, state = windows_home / "code" / "app", str(tmp_path / "state")
+    make_junction(project / "keys", windows_home / ".ssh")
+    assert folder_refusal(str(project / "keys"))
+    assert folder_refusal(str(project)) is None
+    assert folder_refusal(str(project).upper()) is None
+    record_picked(project, state)
+    assert is_picked(str(project).upper(), state)
+    assert not is_picked(project / "keys", state)

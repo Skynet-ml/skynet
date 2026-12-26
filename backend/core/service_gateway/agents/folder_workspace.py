@@ -55,6 +55,16 @@ from ...local.folder_tree import (
 )
 from ...local.picked_folders import is_picked
 from ...models.blackbox import DRAFT_FILE_BYTES, clean_draft_path
+from ...safe_paths import (
+    create_file,
+    is_redirect,
+    make_folder,
+    open_folder,
+    parent_of,
+    remove_folder,
+    remove_tree,
+    set_mode,
+)
 from .apply_patch import apply_patch, remove_inside, write_inside
 from .local_command_runner import LOST_CHAT_CLOSED, LocalCommandRunner, chat_deleted, clamp_yield_ms
 from .local_egress_proxy import LocalEgressProxy, SetupSecret
@@ -130,23 +140,13 @@ def _write_new(root: Path, rel: str, chunks: Iterable[bytes], mode: int) -> None
     Raises:
         OSError: When a part of the path is a link, or the file exists.
     """
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    *folders, name = rel.split("/")
-    fd = os.open(root, flags)
-    try:
-        for folder in folders:
-            with contextlib.suppress(FileExistsError):
-                os.mkdir(folder, dir_fd=fd)
-            child = os.open(folder, flags, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        out = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=fd)
-        with os.fdopen(out, "wb") as handle:
-            for chunk in chunks:
-                handle.write(chunk)
-            os.fchmod(handle.fileno(), mode)
-    finally:
-        os.close(fd)
+    with (
+        parent_of(root, rel, create=True) as (folder, name),
+        os.fdopen(create_file(folder, name, mode), "wb") as handle,
+    ):
+        for chunk in chunks:
+            handle.write(chunk)
+        set_mode(handle.fileno(), mode)
 
 
 def copy_folder(source: Path, folder: Path, entries: list[dict[str, Any]]) -> dict[str, bytes]:
@@ -255,17 +255,10 @@ def _make_folder(root: Path, rel: str) -> None:
         root: The copy's root.
         rel: The folder's ``/``-joined path.
     """
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    fd = os.open(root, flags)
-    try:
-        for part in rel.split("/"):
-            with contextlib.suppress(FileExistsError):
-                os.mkdir(part, dir_fd=fd)
-            child = os.open(part, flags, dir_fd=fd)
-            os.close(fd)
-            fd = child
-    finally:
-        os.close(fd)
+    with parent_of(root, rel, create=True) as (folder, name):
+        with contextlib.suppress(FileExistsError):
+            make_folder(folder, name)
+        os.close(open_folder(folder, name))
 
 
 class FolderWorkspace:
@@ -387,7 +380,7 @@ class FolderWorkspace:
             if part not in names:
                 return True
             path = path / part
-        return path.is_dir() and not path.is_symlink()
+        return path.is_dir() and not is_redirect(path)
 
     def reset(self, files: Mapping[str, str], deleted: Iterable[str] = ()) -> None:
         """Make the copy hold the user's folder with the setup draft on top, as the run will see it.
@@ -418,10 +411,10 @@ class FolderWorkspace:
                 rel = clean_draft_path(path)
                 remove_inside(self.folder, rel)
                 # The run keeps no folder that the deletes empty, so a draft file can take its path.
-                parent = (self.folder / rel).parent
-                while parent != self.folder:
-                    parent.rmdir()
-                    parent = parent.parent
+                while "/" in rel:
+                    rel = rel.rpartition("/")[0]
+                    with parent_of(self.folder, rel) as (folder, name):
+                        remove_folder(folder, name)
         for path, text in files.items():
             with contextlib.suppress(ValueError, OSError):
                 write_inside(self.folder, clean_draft_path(path), text.encode("utf-8", "surrogatepass"))
@@ -573,12 +566,13 @@ class FolderWorkspace:
             return
         try:
             held, new = self._attachments(set(self._held))
-            root = self.session.resolve()
             for media_id in self._held - held:
-                gone = (self.session / ATTACHMENTS_DIR / media_id).resolve()
                 # A command can make ``attachments`` a link; never delete outside the session.
-                if root in gone.parents:
-                    shutil.rmtree(gone, ignore_errors=True)
+                with (
+                    contextlib.suppress(OSError),
+                    parent_of(self.session, f"{ATTACHMENTS_DIR}/{media_id}") as (folder, name),
+                ):
+                    remove_tree(folder, name)
             self._held &= held
             for file in new:
                 name = "file" if file.name in ("", ".", "..") else file.name
@@ -703,7 +697,7 @@ def sweep_stale_copies() -> None:
     root = _state_root()
     shutil.rmtree(root / SESSIONS_DIR, ignore_errors=True)
     egress = root / EGRESS_DIR
-    if egress.is_dir() and not egress.is_symlink():
+    if egress.is_dir() and not is_redirect(egress):
         for stale in egress.glob("egress-*"):
             shutil.rmtree(stale, ignore_errors=True)
 

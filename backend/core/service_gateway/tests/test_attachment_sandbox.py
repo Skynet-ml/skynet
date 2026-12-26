@@ -57,6 +57,7 @@ from core.service_gateway.tests.chat_shell_box import (
     wallet_charges,
 )
 from core.storage.models import Base, ChatMediaModel
+from core.tests.windows_paths import make_junction, on_windows
 
 on_mac = pytest.mark.skipif(
     sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").exists(), reason="needs macOS sandbox-exec"
@@ -1736,3 +1737,22 @@ def test_the_exit_waits_until_the_end_of_a_command_is_stored(
     monkeypatch.setattr(module, "_RUNNERS", {"chat-1": chat.runner})
     module.close_all_chat_boxes()
     assert (ends["call-1"]["backgroundEnd"], ends["call-1"]["backgroundReason"]) == ("lost", LOST_APP_CLOSED)
+
+
+@on_windows
+def test_windows_writes_no_attachment_through_a_junction(tmp_path: Path) -> None:
+    """Refuse a junction and a trick name, and write a normal attachment.
+
+    Args:
+        tmp_path: The scratch folder.
+    """
+    workspace, outside = tmp_path / "ws", tmp_path / "outside"
+    workspace.mkdir()
+    outside.mkdir()
+    make_junction(workspace / "attachments", outside)
+    for name in ("attachments/m1/a.txt", "a.txt:stream", "NUL", "..\\outside\\a.txt"):
+        with pytest.raises(OSError):
+            module._write_inside(workspace, name, b"x")
+    assert not any(outside.iterdir())
+    module._write_inside(workspace, "files/m1/a.txt", b"x")
+    assert (workspace / "files" / "m1" / "a.txt").read_bytes() == b"x"

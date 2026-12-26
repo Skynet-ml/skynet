@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from core import safe_paths
 from core.config import settings
 from core.local import folder_tree
 from core.models.blackbox import BlackboxRunRequest
@@ -1263,7 +1264,7 @@ def test_apply_refuses_a_version_that_turns_a_file_into_a_folder_in_another_case
 
 
 class _FoldedOs:
-    """Stand in for ``os`` in ``local_folder``, finding a name under another case as macOS does.
+    """Stand in for ``os`` in ``safe_paths``, finding a name under another case as macOS does.
 
     It lets the case tests run on a case-sensitive disk, as on Linux CI. Like
     APFS, a rename onto another form of an existing name keeps the old form.
@@ -1367,13 +1368,13 @@ class _FoldedOs:
 def folded_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Make the user's folder and the version build act as on a disk that ignores case.
 
-    On such a disk the test uses it as it is. Else ``local_folder`` gets a
+    On such a disk the test uses it as it is. Else ``safe_paths`` gets a
     folding ``os``, and git apply refuses every patch, as it refuses a
     case-only rename on macOS, so the build takes its index path.
 
     Args:
         tmp_path: Scratch folder.
-        monkeypatch: Restores ``local_folder`` after the test.
+        monkeypatch: Restores the modules after the test.
     """
     if case_insensitive(tmp_path):
         return
@@ -1391,7 +1392,7 @@ def folded_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         if patch.strip():
             raise RuntimeError(f"{NOT_CLEAN}: error: already exists in working directory")
 
-    monkeypatch.setattr(local_folder, "os", _FoldedOs())
+    monkeypatch.setattr(safe_paths, "os", _FoldedOs())
     monkeypatch.setattr(local_folder, "apply_patch", refuse)
     monkeypatch.setattr(local_folder, "case_insensitive", lambda directory: True)
 

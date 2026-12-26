@@ -33,7 +33,6 @@ import posixpath
 import re
 import shlex
 import shutil
-import stat
 import tarfile
 import tempfile
 import threading
@@ -56,6 +55,17 @@ from ...billing.credential_safety import redact_secret_text
 from ...billing.vercel_usage import SANDBOX_NETWORK_BYTES_CAP
 from ...config import settings
 from ...connectors.github_repo import RepoFetchError, RepoTooLargeError
+from ...safe_paths import (
+    create_file,
+    entry_mode,
+    is_redirect,
+    move_in,
+    open_root,
+    parent_of,
+    remove_file,
+    remove_tree,
+    write_below,
+)
 from ...sandbox import sync_bridge
 from ...sandbox.environment import ExecResult, NetworkPolicy, NetworkUse, SandboxEnvironment
 from ...sandbox.errors import KillUnconfirmedError, is_temporary_provider_error
@@ -2696,27 +2706,7 @@ def _write_inside(root: Path, relative: str, data: bytes) -> None:
     Raises:
         OSError: A level of the path is a link or not a folder.
     """
-    *folders, name = relative.split("/")
-    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        for folder in folders:
-            with contextlib.suppress(FileExistsError):
-                os.mkdir(folder, dir_fd=fd)
-            child = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        temp = f".{name}.{uuid4().hex}"
-        out = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
-        try:
-            with os.fdopen(out, "wb") as handle:
-                handle.write(data)
-            os.replace(temp, name, src_dir_fd=fd, dst_dir_fd=fd)
-        except OSError:
-            with contextlib.suppress(OSError):
-                os.unlink(temp, dir_fd=fd)
-            raise
-    finally:
-        os.close(fd)
+    write_below(root, relative, data, 0o600)
 
 
 def _remove_repo_at(workspace_fd: int) -> None:
@@ -2726,25 +2716,10 @@ def _remove_repo_at(workspace_fd: int) -> None:
         workspace_fd: The open workspace folder.
     """
     try:
-        info = os.stat(REPO_FOLDER, dir_fd=workspace_fd, follow_symlinks=False)
+        entry_mode(workspace_fd, REPO_FOLDER)
     except FileNotFoundError:
         return
-    if stat.S_ISDIR(info.st_mode):
-        shutil.rmtree(REPO_FOLDER, dir_fd=workspace_fd)
-    else:
-        os.unlink(REPO_FOLDER, dir_fd=workspace_fd)
-
-
-def _open_workspace(workspace: Path) -> int:
-    """Open the workspace folder without following a link.
-
-    Args:
-        workspace: The chat's folder.
-
-    Returns:
-        The open folder's descriptor; the caller closes it.
-    """
-    return os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    remove_tree(workspace_fd, REPO_FOLDER)
 
 
 def _remove_local_repo(workspace: Path, *, only_checkout: bool = False) -> None:
@@ -2754,16 +2729,16 @@ def _remove_local_repo(workspace: Path, *, only_checkout: bool = False) -> None:
         workspace: The chat's folder.
         only_checkout: Keep a ``repo/`` that has no checkout marker next to it.
     """
-    fd = _open_workspace(workspace)
+    fd = open_root(workspace)
     try:
         try:
-            os.stat(_REPO_MARKER, dir_fd=fd, follow_symlinks=False)
+            entry_mode(fd, _REPO_MARKER)
         except FileNotFoundError:
             if only_checkout:
                 return
         _remove_repo_at(fd)
         with contextlib.suppress(FileNotFoundError):
-            os.unlink(_REPO_MARKER, dir_fd=fd)
+            remove_file(fd, _REPO_MARKER)
     finally:
         os.close(fd)
 
@@ -2806,13 +2781,14 @@ def _put_local_repo(workspace: Path, archive: bytes) -> None:
             else:
                 _check_members(tar)
                 tar.extractall(temp)
-        fd = _open_workspace(workspace)
+        fd = open_root(workspace)
         try:
             _remove_repo_at(fd)
             # A link a command puts at repo/ after the removal makes the rename fail (ENOTDIR), and the
             # rename never follows it, so the copy fails safe and the next turn tries again.
-            os.rename(temp, REPO_FOLDER, dst_dir_fd=fd)
-            os.close(os.open(_REPO_MARKER, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=fd))
+            move_in(temp, fd, REPO_FOLDER)
+            with contextlib.suppress(FileExistsError):
+                os.close(create_file(fd, _REPO_MARKER))
         finally:
             os.close(fd)
     except BaseException:
@@ -2839,9 +2815,9 @@ class _LocalFilesRunner(LocalCommandRunner):
             {
                 p.name
                 for p in attachments.iterdir()
-                if p.is_dir() and not p.is_symlink() and any(not _TEMP_NAME.fullmatch(c.name) for c in p.iterdir())
+                if p.is_dir() and not is_redirect(p) and any(not _TEMP_NAME.fullmatch(c.name) for c in p.iterdir())
             }
-            if attachments.is_dir() and not attachments.is_symlink()
+            if attachments.is_dir() and not is_redirect(attachments)
             else set()
         )
         self._files_lock = threading.Lock()
@@ -2934,12 +2910,13 @@ class _LocalFilesRunner(LocalCommandRunner):
         """Bring ``attachments/`` in line with the chat's files; the caller holds the files lock."""
         held, new = self._load_files(set(self._copied))
         # A file that left the chat (a delete, or an edit that dropped it) leaves the workspace too.
-        root = self.workspace.resolve()
         for media_id in self._copied - held:
-            folder = (self.workspace / "attachments" / media_id).resolve()
             # A command can make ``attachments`` a link; never delete outside the workspace.
-            if root in folder.parents:
-                shutil.rmtree(folder, ignore_errors=True)
+            with (
+                contextlib.suppress(OSError),
+                parent_of(self.workspace, f"attachments/{media_id}") as (folder, name),
+            ):
+                remove_tree(folder, name)
         self._copied &= held
         for file in new:
             try:

@@ -11,7 +11,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-import stat
 from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import islice
@@ -19,6 +18,8 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+
+from ..safe_paths import is_redirect, open_below
 
 logger = logging.getLogger(__name__)
 
@@ -119,18 +120,10 @@ def _head(path: str, root: str) -> dict[str, str] | None:
     if not real.startswith(root.rstrip(os.sep) + os.sep):
         return None
     try:
-        # A named pipe must not block the read.
-        handle = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with open_below(root, os.path.relpath(real, root).replace(os.sep, "/")) as file:
+            text = file.read(_HEAD_BYTES).decode("utf-8", "replace")
     except OSError:
         return None
-    try:
-        if not stat.S_ISREG(os.fstat(handle).st_mode):
-            return None
-        text = os.read(handle, _HEAD_BYTES).decode("utf-8", "replace")
-    except OSError:
-        return None
-    finally:
-        os.close(handle)
     match = _FRONTMATTER.match(text)
     try:
         return _fields(match.group(1)) if match else {}
@@ -157,7 +150,7 @@ def _walk(base: str, budget: Iterator[int], depth: int = 0) -> Iterator[os.DirEn
     for entry in seen:
         if not entry.is_dir(follow_symlinks=False):
             yield entry
-        elif depth < _MAX_DEPTH:
+        elif depth < _MAX_DEPTH and not is_redirect(entry):
             yield from _walk(entry.path, budget, depth + 1)
 
 

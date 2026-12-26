@@ -10,6 +10,7 @@ import pytest
 from pydantic import ValidationError
 
 from ...models.blackbox import DRAFT_FILE_BYTES, BlackboxRepoSource
+from ...tests.windows_paths import make_junction, on_windows
 from ..repo_drafts import DraftFileError, apply_to_archive, clean_drafts, write_to_checkout
 
 
@@ -289,3 +290,23 @@ def test_a_deleted_file_can_become_a_folder_and_an_emptied_folder_a_file_in_a_ch
     assert (tmp_path / "pkg").read_text() == "p\n"
     with pytest.raises(DraftFileError, match="a link or a folder"):
         write_to_checkout(tmp_path, {"lib": "l\n"}, deleted=["lib/a.py"])
+
+
+@on_windows
+def test_windows_writes_no_draft_through_a_trick_path(tmp_path: Path) -> None:
+    """Refuse a junction, a stream, a device and a backslash, and still write a Hebrew name.
+
+    Args:
+        tmp_path: The scratch folder.
+    """
+    outside, checkout = tmp_path / "outside", tmp_path / "checkout"
+    outside.mkdir()
+    checkout.mkdir()
+    make_junction(checkout / "door", outside)
+    for name in ("door/x.py", "a.txt:stream", "NUL", "..\\outside\\x.py", "x.py."):
+        with pytest.raises(DraftFileError):
+            write_to_checkout(checkout, {name: "1"})
+    assert [path.name for path in checkout.iterdir()] == ["door"]
+    assert list(outside.iterdir()) == []
+    name = "\u05e9\u05dc\u05d5\u05dd.txt"
+    assert write_to_checkout(checkout, {name: "1"}) == [name]

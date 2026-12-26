@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from ...tests.windows_paths import make_junction, on_windows
 from .. import project_commands
 from ..project_commands import read_project_commands
 
@@ -147,3 +148,20 @@ def test_a_value_that_is_no_text_is_left_out(project: Path, value: str) -> None:
     assert read_project_commands("claude-code", project)[0] == {"name": "audit", "description": None, "hint": None}
     assert _names("claude-code", project) == ["audit", "ship", "web:build"]
     assert _names("copilot", project) == ["triage", "plan-it"]
+
+
+@on_windows
+def test_windows_reads_no_command_through_a_junction(tmp_path: Path) -> None:
+    """Show no text from outside the project.
+
+    Args:
+        tmp_path: The scratch folder.
+    """
+    project = tmp_path / "app"
+    for folder in (project / ".claude/commands", project / ".claude/skills", tmp_path / "secret"):
+        folder.mkdir(parents=True)
+    _write(project / ".claude/commands/ship.md", "x")
+    _write(tmp_path / "secret/SKILL.md", "---\nname: secret\ndescription: private\n---\n")
+    make_junction(project / ".claude/commands/tree", tmp_path / "secret")
+    make_junction(project / ".claude/skills/out", tmp_path / "secret")
+    assert _names("claude-code", project) == ["ship"]

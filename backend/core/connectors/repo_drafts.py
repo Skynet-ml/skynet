@@ -20,6 +20,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from ..models.blackbox import clean_draft_path, path_inside
+from ..safe_paths import check_name, is_redirect
 
 # Compressed tree ceiling: the tree crosses into each sandbox as base64 text.
 # It lives here, not in ``github_repo``, as that module imports this one.
@@ -215,10 +216,16 @@ def write_to_checkout(
     files = clean_drafts(drafts)
     gone = clean_deleted(deleted, files)
     readonly = tuple(readonly_paths)
+    for path in (*gone, *files):
+        try:
+            for part in path.split("/"):
+                check_name(part)
+        except OSError as exc:
+            raise DraftFileError(f"{path} is not a file name that Windows can keep.") from exc
     for path in gone:
         parts = path.split("/")
         target = checkout.joinpath(*parts)
-        linked = any(checkout.joinpath(*parts[:depth]).is_symlink() for depth in range(1, len(parts) + 1))
+        linked = any(is_redirect(checkout.joinpath(*parts[:depth])) for depth in range(1, len(parts) + 1))
         if path_inside(path, readonly) or linked or target.is_dir():
             raise DraftFileError(f"{path} is read-only, a link or a folder in the repository, so it cannot be deleted.")
     for path in gone:
@@ -239,10 +246,10 @@ def write_to_checkout(
         parts = path.split("/")
         for depth in range(1, len(parts)):
             parent = checkout.joinpath(*parts[:depth])
-            if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
+            if is_redirect(parent) or (parent.exists() and not parent.is_dir()):
                 raise DraftFileError(f"{path} lies under a link or a file in the repository, so it cannot be written.")
         target = checkout.joinpath(*parts)
-        if target.is_symlink() or target.is_dir():
+        if is_redirect(target) or target.is_dir():
             raise DraftFileError(f"{path} is a link or a folder in the repository, so it cannot be written.")
     for path, text in files.items():
         target = checkout.joinpath(*path.split("/"))
