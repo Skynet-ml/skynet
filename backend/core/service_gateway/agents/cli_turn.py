@@ -1492,20 +1492,33 @@ def context_usage_payload(usage: UsageUpdated) -> dict[str, Any]:
         usage: The last usage snapshot the CLI sent in the turn.
 
     Returns:
-        The ``{event, data}`` dict. ``rows`` is empty when the CLI reports only a total.
+        The ``{event, data}`` dict. ``rows`` is empty when the CLI reports only a total. A row has
+        ``items`` only when its parts are known, and ``count_method`` says who counted (SKY-1456).
     """
+    items = {
+        row_id: [
+            {"name": item.name, "tokens": item.tokens} | ({"source": item.source} if item.source else {})
+            for item in parts
+        ]
+        for row_id, parts in usage.row_items
+    }
     data = {
         "used_tokens": usage.used_tokens,
         "context_window": usage.context_window,
         "auto_compact_threshold": usage.auto_compact_threshold,
         "buffer_tokens": usage.buffer_tokens,
-        "rows": [{"id": row_id, "tokens": tokens} for row_id, tokens in usage.rows],
+        "rows": [
+            {"id": row_id, "tokens": tokens} | ({"items": items[row_id]} if row_id in items else {})
+            for row_id, tokens in usage.rows
+        ],
         "input_tokens": usage.input_tokens,
         "cached_input_tokens": usage.cached_input_tokens,
         "output_tokens": usage.output_tokens,
         "reasoning_tokens": usage.reasoning_tokens,
         "cost_usd": usage.cost_usd,
     }
+    if usage.count_method is not None:
+        data["count_method"] = usage.count_method
     return {"event": "context_usage", "data": data}
 
 

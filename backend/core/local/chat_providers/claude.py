@@ -50,6 +50,7 @@ from core.local.chat_providers.base import (
     ChatMode,
     ContextCompacted,
     ContextCompacting,
+    ContextItem,
     FileChange,
     InputOption,
     InputQuestion,
@@ -78,6 +79,7 @@ from core.local.chat_providers.base import (
     UserInputRequested,
     mcp_name,
 )
+from core.local.chat_providers.context_split import row_items, shown_path
 from core.local.chat_providers.elicitation import CANCEL, elicitation_input
 from core.local.chat_providers.kept_clis import (
     LOST_CHAT_REWOUND,
@@ -200,19 +202,22 @@ _silent_context_binaries: dict[str, float] = {}
 _context_timeouts: dict[str, int] = {}
 # The timed-out request ids, with their binary: a late answer to one shows the CLI does answer.
 _late_context_requests: dict[str, str] = {}
-# Claude Code's context categories that match Skynet's row ids; any other
-# category keeps its own snake_case name.
+# Claude Code's context categories that match Skynet's row ids, by the category's id and, for
+# an older CLI without ids, by its name. Any other category keeps its own snake_case name.
 _CONTEXT_ROW_IDS = {
-    "system prompt": "system_prompt",
-    "system tools": "builtin_tools",
-    "mcp tools": "connector_tools",
+    "system_prompt": "system_prompt",
+    "system_tools": "builtin_tools",
+    "mcp_tools": "connector_tools",
+    "mcp_instructions": "connector_instructions",
+    "mcp_server_instructions": "connector_instructions",
+    "custom_agents": "custom_agents",
     "skills": "skills",
-    "memory files": "memory_files",
+    "memory_files": "memory_files",
     "messages": "messages",
 }
 # The room left in the window, not a part of the context.
-_CONTEXT_FREE_SPACE = "free space"
-_CONTEXT_BUFFER = "autocompact buffer"
+_CONTEXT_FREE_SPACE = "free_space"
+_CONTEXT_BUFFERS = frozenset({"autocompact_buffer", "compact_buffer"})
 # T3 sends PDFs as document blocks only up to the API's request size.
 _PDF_MAX_BYTES = 20 * 1024 * 1024
 _IMAGE_TYPES = frozenset({"image/gif", "image/jpeg", "image/png", "image/webp"})
@@ -729,7 +734,7 @@ def _context_rows(categories: Any) -> tuple[tuple[tuple[str, int], ...], int | N
     """Map the categories of a ``get_context_usage`` answer to context rows.
 
     Args:
-        categories: The answer's ``categories``: ``{name, tokens, isDeferred?}`` items.
+        categories: The answer's ``categories``: ``{id?, name, tokens, isDeferred?}`` items.
 
     Returns:
         The ``(id, tokens)`` rows in the CLI's order, one row for each id,
@@ -743,16 +748,81 @@ def _context_rows(categories: Any) -> tuple[tuple[tuple[str, int], ...], int | N
         name, tokens = category.get("name"), _optional_int(category.get("tokens"))
         if not isinstance(name, str) or tokens is None:
             continue
-        key = name.strip().lower()
+        label = category_id if isinstance(category_id := category.get("id"), str) else name
+        key = re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")
         if key == _CONTEXT_FREE_SPACE:
             continue
-        if key == _CONTEXT_BUFFER:
+        if key in _CONTEXT_BUFFERS:
             buffer_tokens = tokens
             continue
-        row_id = _CONTEXT_ROW_IDS.get(key) or re.sub(r"[^a-z0-9]+", "_", key).strip("_")
+        row_id = _CONTEXT_ROW_IDS.get(key, key)
         if row_id:
             rows[row_id] = rows.get(row_id, 0) + tokens
     return tuple(rows.items()), buffer_tokens
+
+
+def _context_items(answer: dict[str, Any], cwd: Path) -> dict[str, list[ContextItem]]:
+    """Read the parts of each context row from a ``get_context_usage`` answer.
+
+    Args:
+        answer: The CLI's answer; an older CLI leaves some lists out.
+        cwd: The chat's folder.
+
+    Returns:
+        The items by row id. A tool that the CLI holds back until it is needed is no item.
+    """
+
+    def listed(value: Any, name_key: str) -> list[tuple[dict[str, Any], str, int]]:
+        """Read the well-formed entries of one of the answer's lists.
+
+        Args:
+            value: The list.
+            name_key: The field with the entry's name.
+
+        Returns:
+            Each entry with its name and tokens.
+        """
+        return [
+            (entry, name, tokens)
+            for entry in (value if isinstance(value, list) else [])
+            if isinstance(entry, dict)
+            and entry.get("isLoaded") is not False
+            and isinstance(name := entry.get(name_key), str)
+            and name
+            and (tokens := _optional_int(entry.get("tokens"))) is not None
+        ]
+
+    skills = answer.get("skills")
+    frontmatter = skills.get("skillFrontmatter") if isinstance(skills, dict) else None
+    builtin = {
+        name: ContextItem(name, tokens)
+        for key in ("deferredBuiltinTools", "systemTools")
+        for _, name, tokens in listed(answer.get(key), "name")
+    }
+    raw = answer.get("messageBreakdown")
+    breakdown = {key: _optional_int(value) or 0 for key, value in raw.items()} if isinstance(raw, dict) else {}
+    return {
+        "builtin_tools": list(builtin.values()),
+        "connector_tools": [
+            ContextItem(mcp_name(name)[1] or name, tokens, str(entry.get("serverName") or mcp_name(name)[0]))
+            for entry, name, tokens in listed(answer.get("mcpTools"), "name")
+        ],
+        "connector_instructions": [
+            ContextItem(name, tokens) for _, name, tokens in listed(answer.get("mcpInstructions"), "serverName")
+        ],
+        "custom_agents": [ContextItem(name, tokens) for _, name, tokens in listed(answer.get("agents"), "agentType")],
+        "skills": [ContextItem(name, tokens) for _, name, tokens in listed(frontmatter, "name")],
+        "memory_files": [
+            ContextItem(shown_path(path, cwd), tokens) for _, path, tokens in listed(answer.get("memoryFiles"), "path")
+        ],
+        "messages": [
+            ContextItem("user", breakdown.get("userMessageTokens", 0)),
+            # A tool call is text that the model wrote.
+            ContextItem("assistant", breakdown.get("assistantMessageTokens", 0) + breakdown.get("toolCallTokens", 0)),
+            ContextItem("tool_results", breakdown.get("toolResultTokens", 0)),
+            ContextItem("attachments", breakdown.get("attachmentTokens", 0)),
+        ],
+    }
 
 
 def _token_usage(usage: dict[str, Any]) -> tuple[int, int, int, int]:
@@ -2040,6 +2110,7 @@ class ClaudeCodeSession:
         self._title_deadline = 0.0
         # The ``get_context_usage`` request that waits for its answer after the result (SKY-1334).
         self._context_request: str | None = None
+        self._cwd = Path()
         self._context_deadline = 0.0
         # The CLI binary this turn runs; :data:`_silent_context_binaries` is keyed by it.
         self._binary: str | None = None
@@ -2140,6 +2211,7 @@ class ClaudeCodeSession:
             yield TurnCompleted(resume_id=self._session_id, stop_reason="error", error="Claude Code is not installed.")
             return
         self._binary = binary
+        self._cwd = config.cwd
         env = claude_env() | config.env
         self._tail_root = _task_output_root(env)
         resume_id, resume_at = config.resume_id, None
@@ -2735,6 +2807,8 @@ class ClaudeCodeSession:
             auto_compact_threshold=_optional_int(answer.get("autoCompactThreshold")),
             buffer_tokens=buffer_tokens,
             rows=rows,
+            row_items=row_items(rows, _context_items(answer, self._cwd)),
+            count_method="cli" if rows else None,
         )
         return [self._usage]
 

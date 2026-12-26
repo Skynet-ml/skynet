@@ -9,8 +9,10 @@ import os
 import stat
 import sys
 import textwrap
+import threading
 import time
 from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +21,7 @@ import pytest
 from core.api.model_catalog import REASONING_EFFORTS
 from core.config import settings
 from core.local import cli_accounts
-from core.local.chat_providers import codex, kept_clis
+from core.local.chat_providers import codex, context_split, kept_clis
 from core.local.chat_providers.base import (
     PROVIDER_CAPABILITIES,
     ApprovalDecision,
@@ -137,7 +139,7 @@ _FAKE = textwrap.dedent(
                  plan=[{"step": "Read", "status": "completed"}, {"step": " ", "status": "inProgress"}])
             note("item/commandExecution/outputDelta", itemId="c1", delta="out")
             note("thread/tokenUsage/updated", tokenUsage={"modelContextWindow": 1000, "total": {}, "last": {
-                "totalTokens": 10, "inputTokens": 6, "cachedInputTokens": 2, "outputTokens": 4,
+                "totalTokens": int(os.environ.get("FAKE_CODEX_TOTAL", 10)), "inputTokens": 6, "cachedInputTokens": 2, "outputTokens": 4,
                 "reasoningOutputTokens": 1}})
             note("item/completed", item={"id": "k1", "type": "contextCompaction"})
             note("error", willRetry=True, error={"message": "limit", "codexErrorInfo": "usageLimitExceeded"})
@@ -437,7 +439,8 @@ _FAKE = textwrap.dedent(
                 send({"id": rpc_id, "error": {"code": -32600, "message": "no active turn"}})
         elif method in ("thread/start", "thread/resume"):
             T = message["params"].get("threadId", T)
-            send({"id": rpc_id, "result": {"thread": {"id": T}, "model": "gpt-a"}})
+            sources = json.loads(os.environ.get("FAKE_CODEX_SOURCES", "[]"))
+            send({"id": rpc_id, "result": {"thread": {"id": T}, "model": "gpt-a", "instructionSources": sources}})
         elif method == "turn/start":
             send({"id": rpc_id, "result": {"turn": {"id": U, "status": "inProgress", "items": []}}})
             run_scenario()
@@ -1026,6 +1029,117 @@ def test_capabilities() -> None:
         "user_input",
     }
     assert codex.PROVIDER.capabilities <= PROVIDER_CAPABILITIES
+
+
+@pytest.mark.parametrize(("project_bytes", "split"), [(400, True), (40_000, False)])
+async def test_the_instruction_files_that_codex_loaded_become_a_row(
+    tmp_path: Path, fake_codex: Path, project_bytes: int, split: bool
+) -> None:
+    """Codex's ``instructionSources`` are counted; files past Codex's own size limit give no split (SKY-1456).
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        project_bytes: The size of the project's file.
+        split: Whether the usage gets rows.
+    """
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    # Codex does not cut its home file, so its size never stops the split.
+    (home / "AGENTS.md").write_text("word " * 8_000)
+    (tmp_path / "AGENTS.md").write_text("word " * (project_bytes // 5))
+    sources = json.dumps([str(home / "AGENTS.md"), str(tmp_path / "AGENTS.md")])
+    config = _config(tmp_path, "items")
+    env = {**config.env, "CODEX_HOME": str(home), "FAKE_CODEX_SOURCES": sources, "FAKE_CODEX_TOTAL": "50000"}
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, replace(config, env=env))
+    finally:
+        await session.close()
+    usage = next(event for event in events if isinstance(event, UsageUpdated))
+    assert usage.used_tokens == 50_000
+    if not split:
+        assert (usage.rows, usage.row_items, usage.count_method) == ((), (), None)
+        return
+    items = dict(usage.row_items)["memory_files"]
+    assert [item.name for item in items] == ["codex-home/AGENTS.md", "AGENTS.md"]
+    counted = sum(item.tokens for item in items)
+    assert usage.rows == (("memory_files", counted), ("messages", 50_000 - counted))
+    assert 8_000 <= counted <= 8_200
+    assert usage.count_method == "estimate"
+
+
+async def test_a_stalled_instruction_file_does_not_hold_the_turn(
+    tmp_path: Path, fake_codex: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The turn ends with totals only while the read of an instruction file does not return (SKY-1456).
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        monkeypatch: Holds the read of the instruction file.
+    """
+    rules = tmp_path / "AGENTS.md"
+    rules.write_text("Run the tests.")
+    released, read_bytes = threading.Event(), Path.read_bytes
+
+    def stalled(path: Path) -> bytes:
+        """Hold the read of the instruction file until the test ends.
+
+        Args:
+            path: The file.
+
+        Returns:
+            The file's bytes.
+        """
+        if path == rules:
+            released.wait()
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", stalled)
+    monkeypatch.setattr(context_split, "_COUNT_SECONDS", 0.1)
+    config = _config(tmp_path, "items")
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        env = {**config.env, "FAKE_CODEX_SOURCES": json.dumps([str(rules)])}
+        events = await asyncio.wait_for(_run(session, replace(config, env=env)), 20)
+    finally:
+        released.set()
+        await session.close()
+    usage = next(event for event in events if isinstance(event, UsageUpdated))
+    assert (usage.used_tokens, usage.rows, usage.count_method) == (10, (), None)
+    assert isinstance(events[-1], TurnCompleted)
+
+
+@pytest.mark.parametrize(
+    ("sources", "counted"),
+    [
+        (["home/AGENTS.md", "project/AGENTS.md"], True),
+        (["project/linked.md"], False),
+        (["home/big.md", "home/big.md"], False),
+    ],
+    ids=["linked user file has no limit", "project link into the home has it", "home as the project has it"],
+)
+def test_an_instruction_file_counts_to_the_limit_where_codex_found_it(
+    tmp_path: Path, sources: list[str], counted: bool
+) -> None:
+    """Codex limits every file but the user's own, and never looks where a link points (SKY-1456).
+
+    Args:
+        tmp_path: The test's temporary folder.
+        sources: The files that Codex reports.
+        counted: Whether the files become a row.
+    """
+    for folder in ("home", "project", "dotfiles"):
+        (tmp_path / folder).mkdir()
+    (tmp_path / "dotfiles" / "AGENTS.md").write_text("x" * 40_000)
+    (tmp_path / "home" / "AGENTS.md").symlink_to(tmp_path / "dotfiles" / "AGENTS.md")
+    (tmp_path / "home" / "big.md").write_text("x" * 40_000)
+    (tmp_path / "project" / "linked.md").symlink_to(tmp_path / "home" / "big.md")
+    (tmp_path / "project" / "AGENTS.md").write_text("Run the tests.")
+    paths = [str(tmp_path / source) for source in sources]
+    parts = codex.instruction_parts(paths, tmp_path / "home", tmp_path, lambda texts: 1)
+    assert [item.name for item in parts.get("memory_files", [])] == (sources if counted else [])
 
 
 async def test_item_events(tmp_path: Path, fake_codex: Path) -> None:

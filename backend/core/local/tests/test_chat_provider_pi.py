@@ -222,6 +222,13 @@ _FAKE = textwrap.dedent(
             send({"type": "message_start", "message": {"role": "assistant"}})
             delta("text_delta", "got " + steer["message"])
             end()
+        elif scenario == "context":
+            send({"type": "extension_ui_request", "id": "c1", "method": "setStatus", "statusKey": "skynet-context",
+                  "statusText": os.environ["FAKE_PI_CONTEXT"]})
+            for total in (5000, 10):
+                send({"type": "message_update", "message": {"role": "assistant"},
+                      "assistantMessageEvent": {"type": "start"}, "usage": {"totalTokens": total}})
+            end()
         elif scenario == "features":
             send({"type": "message_update", "message": {"role": "assistant"},
                   "assistantMessageEvent": {"type": "start"},
@@ -2134,6 +2141,49 @@ async def test_a_subagent_does_not_inherit_fast_mode(tmp_path: Path, fake_pi: Pa
     assert [m["level"] for m in _commands(tmp_path, "set_thinking_level")] == ["high"]
 
 
+async def test_the_parts_of_pis_request_split_its_total(tmp_path: Path, fake_pi: Path) -> None:
+    """The prompt parts from the extension become rows, and the rows never pass Pi's total (SKY-1456).
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    rules = "Always run the tests. " * 20
+    context = {
+        "prompt": f"You are Pi.\n{rules}\n<available_skills>\n<skill>\n<name>a&amp;b</name>\n"
+        "<description>Ships it.</description>\n</skill>\n</available_skills>",
+        "files": [
+            {"path": str(tmp_path / "AGENTS.md"), "content": rules},
+            {"path": str(tmp_path / "OLD.md"), "content": "not in the prompt"},
+        ],
+        "tools": [
+            {"name": "read", "text": '{"name": "read"}'},
+            {"name": "mcp__docs__search", "text": '{"name": "mcp__docs__search"}'},
+        ],
+    }
+    config = _config(tmp_path, "context")
+    session = pi.PiChatSession(str(fake_pi))
+    try:
+        events = await _run(session, replace(config, env={**config.env, "FAKE_PI_CONTEXT": json.dumps(context)}))
+    finally:
+        await session.close()
+    large, small = [event for event in events if isinstance(event, UsageUpdated)]
+    rows = dict(large.rows)
+    assert list(rows) == ["system_prompt", "builtin_tools", "connector_tools", "skills", "memory_files", "messages"]
+    assert sum(rows.values()) == 5000
+    assert 80 <= rows["memory_files"] <= 120
+    assert rows["system_prompt"] < 40
+    assert {row: [(item.name, item.source) for item in items] for row, items in large.row_items} == {
+        "builtin_tools": [("read", "")],
+        "connector_tools": [("search", "docs")],
+        "skills": [("a&b", "")],
+        "memory_files": [("AGENTS.md", "")],
+    }
+    assert large.count_method == small.count_method == "estimate"
+    assert sum(tokens for _, tokens in small.rows) == 10
+    assert all(sum(item.tokens for item in items) <= dict(small.rows)[row] for row, items in small.row_items)
+
+
 # Pi starts in the chat folder, so a relative PI_BINARY must resolve against the test's folder first.
 _REAL_PI = str(Path(os.environ["PI_BINARY"]).resolve()) if os.environ.get("PI_BINARY") else None
 
@@ -2153,6 +2203,7 @@ class _ScriptedModel(BaseHTTPRequestHandler):
         chunks = [
             {"choices": [{"index": 0, "delta": {"role": "assistant", "content": "done"}}]},
             {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+            {"choices": [], "usage": {"prompt_tokens": 9000, "completion_tokens": 1, "total_tokens": 9001}},
         ]
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -2274,6 +2325,10 @@ async def test_real_pi_runs_a_turn_with_the_users_pi_config(tmp_path: Path) -> N
         (agent_dir / "auth.json").write_text(json.dumps({"scripted": {"type": "api_key", "key": "sk-from-auth-json"}}))
         work = tmp_path / "work"
         work.mkdir()
+        (work / "AGENTS.md").write_text("Always run the tests. " * 20)
+        skill = agent_dir / "skills" / "deploy"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: deploy\ndescription: Ships the app.\n---\nShip it.\n")
         config = SessionConfig(
             model="scripted/scripted",
             cwd=work,
@@ -2293,6 +2348,14 @@ async def test_real_pi_runs_a_turn_with_the_users_pi_config(tmp_path: Path) -> N
     assert [r["path"] for r in _ScriptedModel.requests] == ["/v1/chat/completions"]
     assert _ScriptedModel.requests[0]["body"]["model"] == "scripted"
     assert _ScriptedModel.requests[0]["auth"] == "Bearer sk-from-auth-json"
+    usage = [event for event in events if isinstance(event, UsageUpdated)][-1]
+    assert (usage.used_tokens, sum(tokens for _, tokens in usage.rows)) == (9001, 9001)
+    items = {row: [item.name for item in items] for row, items in usage.row_items}
+    assert items["memory_files"] == ["AGENTS.md"]
+    assert items["skills"] == ["deploy"]
+    assert {"read", "bash"} <= set(items["builtin_tools"])
+    # Pi's real request holds the skill's list entry and the file, and both left the system prompt's row.
+    assert dict(usage.rows)["system_prompt"] > 100
 
 
 def test_pi_starts_with_a_supported_node(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
