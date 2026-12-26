@@ -152,7 +152,7 @@ export function ApprovalShell({ icon: Icon, title, entries, styles, className, c
           <span className={cn("inline-flex shrink-0 items-center gap-1 text-[0.6875rem]", styles.descText)}>
             {msg("agent.approval.details")}
             <CaretDown
-              className={cn("size-3 transition-transform motion-reduce:transition-none", open && "rotate-180")}
+              className={cn("size-3 transition-transform duration-200 ease-out motion-reduce:transition-none", open && "rotate-180")}
               aria-hidden="true"
             />
           </span>

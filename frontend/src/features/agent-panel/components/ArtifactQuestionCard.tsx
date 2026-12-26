@@ -327,10 +327,18 @@ export function ArtifactQuestionCard({
               variant="outline"
               size="sm"
               disabled={busy !== null || !seen}
+              aria-busy={busy === choice.id}
               onClick={() => void choose(choice.id)}
             >
-              {busy === choice.id && <Spinner className="size-3.5" />}
-              <span dir="auto">{choice.label}</span>
+              {/* The label stays in place, so the choices beside it do not move. */}
+              <span dir="auto" className={cn(busy === choice.id && "opacity-0")}>
+                {choice.label}
+              </span>
+              {busy === choice.id && (
+                <span className="absolute">
+                  <Spinner className="block size-3.5" />
+                </span>
+              )}
             </Button>
           ))}
         </div>

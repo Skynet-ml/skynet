@@ -143,7 +143,8 @@ export function ApprovalChoices({
             onFocus={() => setFocus(i)}
             onClick={() => pick(option)}
             className={cn(
-              "flex h-8 cursor-pointer items-center gap-2.5 rounded px-2 text-start text-[0.8125rem] outline-none transition-colors disabled:cursor-default disabled:opacity-60",
+              "flex h-8 cursor-pointer items-center gap-2.5 rounded px-2 text-start text-[0.8125rem] outline-none disabled:cursor-default disabled:opacity-60",
+              "transition-[color,background-color,scale] duration-100 ease-out active:scale-[0.98] motion-reduce:transition-none motion-reduce:active:scale-100",
               focus === i ? "bg-accent text-foreground" : "text-foreground/85 hover:bg-accent/60",
             )}
           >
