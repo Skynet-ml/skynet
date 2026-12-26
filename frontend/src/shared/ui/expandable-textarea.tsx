@@ -20,6 +20,9 @@ interface ExpandableTextareaProps {
   /** `data-tutorial` hook for the compact textarea. */
   tutorial?: string;
   readOnly?: boolean;
+  invalid?: boolean;
+  /** The id of the field's error text. */
+  describedBy?: string;
   /**
    * Receives the compact textarea and the expand trigger so the caller seats
    * them in its own field markup (the trigger usually lives in the label row).
@@ -45,6 +48,8 @@ export function ExpandableTextarea({
   className,
   tutorial,
   readOnly,
+  invalid,
+  describedBy,
   children,
 }: ExpandableTextareaProps) {
   const [expanded, setExpanded] = React.useState(false);
@@ -104,6 +109,8 @@ export function ExpandableTextarea({
       rows={rows}
       readOnly={readOnly}
       aria-busy={readOnly || undefined}
+      aria-invalid={invalid || undefined}
+      aria-describedby={describedBy}
       dir="auto"
       data-tutorial={tutorial}
       className={className}

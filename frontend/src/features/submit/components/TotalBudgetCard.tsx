@@ -30,6 +30,7 @@ import type { WizardV2Context } from "../lib/wizard-v2";
 import { useExecutionBudget } from "../hooks/use-execution-budget";
 import { Segmented } from "@/shared/ui/segmented";
 import { StepCard } from "./blackbox/shared";
+import { useFieldRefusal } from "./v2/field-refusal";
 
 /**
  * The one budget surface of both wizards: a spending limit that covers the
@@ -206,8 +207,11 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
           balance: localRun ? null : (w.balanceCents ?? null),
         })
       : null;
+  const refused = useFieldRefusal("budget", "totalBudgetInput");
   const fieldError =
-    parsed.kind === "invalid"
+    refused && parsed.kind === "empty"
+      ? msg("submit.budget.error.empty")
+      : parsed.kind === "invalid"
       ? formatMsg("submit.budget.error.invalid", { suggested })
       : parsed.kind === "fraction"
         ? msg("submit.budget.error.fraction")
@@ -265,6 +269,7 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
             {title}
           </Label>
           <div
+            data-field-bar
             className={cn(
               "overflow-hidden rounded-xl border bg-background/75 backdrop-blur-sm transition-[border-color,box-shadow] focus-within:ring-[3px]",
               fieldError
@@ -316,24 +321,27 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
               </TooltipButton>
             </div>
           </div>
-          {fieldMessage && (
-            <p
-              id="totalBudgetMessage"
-              aria-live="polite"
-              className={cn(
-                "flex items-start gap-1.5 text-xs leading-snug",
-                fieldError ? "text-destructive" : "text-muted-foreground",
-              )}
-              dir="auto"
-            >
-              {fieldError ? (
-                <XCircle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
-              ) : (
-                <Info className="mt-px size-3.5 shrink-0" aria-hidden="true" />
-              )}
-              {fieldMessage}
-            </p>
-          )}
+          {/* One line stays free, so a message does not move the buttons under the card. */}
+          <div className="min-h-[1lh] text-xs leading-snug">
+            {fieldMessage && (
+              <p
+                id="totalBudgetMessage"
+                aria-live="polite"
+                className={cn(
+                  "flex items-start gap-1.5",
+                  fieldError ? "text-destructive" : "text-muted-foreground",
+                )}
+                dir="auto"
+              >
+                {fieldError ? (
+                  <XCircle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Info className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+                )}
+                {fieldMessage}
+              </p>
+            )}
+          </div>
         </div>
       )}
 

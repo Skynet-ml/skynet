@@ -34,7 +34,7 @@ import {
   parseWorkspace,
   workspaceKey,
 } from "@/features/agent-panel";
-import { SidebarListEmpty, WorkspaceGroupHeader } from "./WorkspaceGroupHeader";
+import { SidebarListEmpty, SidebarListError, WorkspaceGroupHeader } from "./WorkspaceGroupHeader";
 import { groupByWorkspace } from "../lib/workspace-groups";
 import { useSidebarMode } from "../lib/use-sidebar-mode";
 import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
@@ -313,6 +313,9 @@ export function Sidebar() {
   const listRef = React.useRef<HTMLDivElement>(null);
   const sentinelRef = React.useRef<HTMLDivElement | null>(null);
 
+  // The lists whose last read failed. Rows from an earlier read stay on screen.
+  const [failed, setFailed] = React.useState({ mine: false, shared: false });
+  const [retrying, setRetrying] = React.useState(false);
   const hostedRetry = useHostedRetry();
   const { web } = useResourceMode();
   // The side the listed runs belong to; the other side's runs never show.
@@ -374,13 +377,19 @@ export function Sidebar() {
       loadedItemsRef.current = next;
       setLists(next);
       setJobsSide(web);
+      setFailed((prev) => ({
+        mine: read.mine ? false : prev.mine,
+        shared: read.shared ? sharedRead === null : prev.shared,
+      }));
       setListsDone((prev) => ({
         mine: mine ? allLoaded(mine.items, mine.totals) : prev.mine,
         shared: shared ? allLoaded(shared.items, shared.totals) : prev.shared,
       }));
     } catch (err) {
       console.warn("sidebar fetch failed:", err);
-      if (isCurrentSide(web)) setJobsSide(web);
+      if (!isCurrentSide(web)) return;
+      setJobsSide(web);
+      setFailed((prev) => ({ ...prev, mine: read.mine || prev.mine }));
     }
   }, [listPage, hostedRetry.failed, web, isCurrentSide]);
 
@@ -607,6 +616,16 @@ export function Sidebar() {
   // The first page lands into an empty list; remembering its groups lets that
   // first load draw the same date headings and rows instead of three bare bones.
   const runGroupsHint = useLayoutHint<number[]>(SIDEBAR_RUNS_LAYOUT_KEY);
+  // A list on view that never loaded: an empty pane would look like "no runs".
+  const loadFailed =
+    jobs.length === 0 &&
+    !swapping &&
+    !hostedRetry.pending &&
+    RUN_LISTS.some((list) => paged[list] && failed[list]);
+  const retryLoad = () => {
+    setRetrying(true);
+    void fetchData().finally(() => setRetrying(false));
+  };
   const noRuns = loadedAll && !swapping && jobs.length === 0;
   const runGroupSizes = groupedJobs.map((group) => group.jobs.length).join(",");
   React.useEffect(() => {
@@ -842,9 +861,17 @@ export function Sidebar() {
               </div>
             )}
             {runsOpen &&
-              (swapping || ((loadingMore || hostedRetry.pending) && jobs.length === 0)) && (
+              (swapping ||
+                (!loadFailed && (loadingMore || hostedRetry.pending) && jobs.length === 0)) && (
                 <SidebarRunsSkeleton groups={runGroupsHint} />
               )}
+            {loadFailed && (
+              <SidebarListError
+                message={msg("dashboard.load_error")}
+                onRetry={retryLoad}
+                retrying={retrying}
+              />
+            )}
             {runsOpen && loadingMore && jobs.length > 0 && (
               <div className="px-1 pt-1 pb-2" aria-hidden="true">
                 <SidebarMoreSkeleton />

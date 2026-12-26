@@ -134,6 +134,8 @@ export function useSemanticSearch(opts: UseSemanticSearchOptions): {
   query: SearchQueryState;
   response: SearchResponseState;
   actions: SearchActions;
+  /** Runs the shown search again, after it failed. */
+  retry: () => void;
   /** Cleared count for the "X filters active" pill — excludes free-text query. */
   appliedFilterCount: number;
 } {
@@ -165,6 +167,8 @@ export function useSemanticSearch(opts: UseSemanticSearchOptions): {
     isActive: false,
     searchType: null,
   });
+
+  const [attempt, retry] = React.useReducer((n: number) => n + 1, 0);
 
   const updateUrl = React.useCallback(
     (mutator: (params: URLSearchParams) => void, opts: { resetPage?: boolean } = {}) => {
@@ -369,7 +373,7 @@ export function useSemanticSearch(opts: UseSemanticSearchOptions): {
     return () => {
       controller.abort();
     };
-  }, [query, sessionUser, sessionReady]);
+  }, [query, sessionUser, sessionReady, attempt]);
 
-  return { query, response, actions, appliedFilterCount };
+  return { query, response, actions, appliedFilterCount, retry };
 }

@@ -863,6 +863,16 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     const sameChat = chatView.id === null && streaming;
     setChatView({ id: agent.conversationId, key: sameChat ? chatView.key : chatView.key + 1 });
   }
+  // An error is new only when it came while this chat was on view.
+  const [shownError, setShownError] = React.useState({
+    view: chatView.key,
+    text: agent.error,
+    fresh: false,
+  });
+  if (shownError.view !== chatView.key || shownError.text !== agent.error) {
+    const fresh = shownError.view === chatView.key && agent.error !== null;
+    setShownError({ view: chatView.key, text: agent.error, fresh });
+  }
   // A layout effect, so the old chat's files are freed before the new chat's tiles fetch theirs.
   React.useLayoutEffect(() => freeChatMediaUrls, [chatView.key]);
   // Any conversation still streaming or waiting its turn keeps the user's
@@ -881,8 +891,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       // in memory) re-attaches instantly — its stream was never interrupted.
       // Only session-less conversations need a server round-trip.
       if (!agent.activateConversation(id)) {
-        const detail = await getConversation(id);
-        if (!detail) return;
+        const { detail, missing } = await loadConversation(id);
+        if (!detail) {
+          if (missing) toast.error(msg("agent.tool.chat_tab.error.chat_not_found"));
+          return;
+        }
         agent.openConversation(id, hideKickoffs(detail.messages), { savedAt: detail.updatedAt });
         setWorkspaceOverride({ id, workspace: detail.workspace ?? null });
         rememberEnvironment(id, detail.environmentId ?? null);
@@ -3069,6 +3082,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                 // A new key for each capacity failure starts its countdown again.
                                 key={agent.capacityFailures}
                                 message={agent.error}
+                                // The chat's own retries fail in silence.
+                                shake={shownError.fresh && agent.capacityFailures <= 1}
                                 retryInSeconds={
                                   agent.errorCode === CAPACITY_ERROR_CODE &&
                                   agent.capacityFailures > 0

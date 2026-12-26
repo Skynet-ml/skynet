@@ -59,6 +59,7 @@ import { InputsStep } from "./InputsStep";
 import { MetricStep } from "./MetricStep";
 import { OptimizerStep } from "./OptimizerStep";
 import { TaskStep } from "./TaskStep";
+import { FieldRefusalContext, type FieldRefusal } from "./field-refusal";
 
 const STEP_VIEWS: Record<WizardStepId, (page: number, back: () => void, pane: boolean) => ReactNode> = {
   task: (page) => <TaskStep page={page} />,
@@ -269,6 +270,10 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   // keeps its move mark until the move lands.
   const [waitingOn, setWaitingOn] = useState<{ screen: string; agent: boolean } | null>(null);
   if (waitingOn !== null && waitingOn.screen !== visibleScreen) setWaitingOn(null);
+  // The user's own press shows the error at the field; the agent's press must
+  // not take the focus from the chat, so it keeps the toast.
+  const [refusal, setRefusal] = useState<FieldRefusal | null>(null);
+  if (refusal !== null && refusal.screen !== visibleScreen) setRefusal(null);
   // A repository run's ascent.toml must parse before the user leaves the
   // code screen. The server holds the agent's own moves on the same check.
   const setupText =
@@ -356,6 +361,10 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   const moveForward = useCallback(
     (checkSetup: boolean) => {
       if (!inputsOpen) return;
+      if (objectiveHold && checkSetup) {
+        setRefusal({ field: "objective", screen: visibleScreen });
+        return;
+      }
       if (objectiveHold) {
         toast.error(v2Text(objectiveHold, w.guided), { toastId: OBJECTIVE_TOAST_ID });
         return;
@@ -364,12 +373,18 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
         setWaitingOn({ screen: visibleScreen, agent: !checkSetup });
         return;
       }
+      const limitField = checkSetup && (LIMIT_SCREENS as readonly string[]).includes(visibleScreen);
       const choice = { uncapped: budgetUncapped, limit: maxCostCents, balance };
       if (limitHoldsContinue(visibleScreen, choice, w.limitCleared, beforeMetric, current)) {
-        toast.error(msg("submit.budget.error.empty"), { toastId: SHORTFALL_TOAST_ID });
+        if (limitField) setRefusal({ field: "budget", screen: visibleScreen });
+        else toast.error(msg("submit.budget.error.empty"), { toastId: SHORTFALL_TOAST_ID });
         return;
       }
       if (shortfall !== null) {
+        // A short balance is not the field's fault.
+        if (limitField && shortfall.kind !== "balance") {
+          setRefusal({ field: "budget", screen: visibleScreen });
+        }
         toast.error(
           shortfallToast(
             shortfallMessage(shortfall),
@@ -652,7 +667,9 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
               animate={active ? "center" : "enter"}
               transition={{ duration: active ? 0.1 : 0 }}
             >
-              {STEP_VIEWS[step](Math.min(pages[step], stepPages(step, w.state).length - 1), back, pane)}
+              <FieldRefusalContext.Provider value={refusal}>
+                {STEP_VIEWS[step](Math.min(pages[step], stepPages(step, w.state).length - 1), back, pane)}
+              </FieldRefusalContext.Provider>
             </motion.div>
           );
         })}

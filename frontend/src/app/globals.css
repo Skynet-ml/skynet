@@ -1540,6 +1540,13 @@ button[data-slot="button"][data-variant="default"] {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 12%, transparent);
 }
 
+/* A refused field keeps its red state while it has the focus. In a field bar the bar draws it. */
+[data-slot="input"][aria-invalid="true"]:focus:not([data-field-bar] *),
+[data-slot="textarea"][aria-invalid="true"]:focus {
+  border-color: var(--destructive);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--destructive) 20%, transparent);
+}
+
 /* ── Sidebar glass effect ── */
 aside {
   backdrop-filter: blur(16px);

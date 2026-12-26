@@ -42,6 +42,10 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
+import { InlineErrorRow } from "@/shared/ui/inline-error-row";
+import { RetryIconButton } from "@/shared/ui/retry-icon-button";
+import { Skeleton } from "@/shared/ui/skeleton";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { useByokKeys, type ByokKey } from "../providers/byok-provider";
@@ -513,6 +517,9 @@ function SavedKeyCard({
 const ROW_ICON_BUTTON =
   "text-muted-foreground hover:text-foreground size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]";
 
+/** The height of a saved key's card with its four lines. */
+const KEY_CARD_HEIGHT = 142;
+
 function ProviderKeyRow({
   provider,
   finishingOAuth = false,
@@ -521,9 +528,12 @@ function ProviderKeyRow({
   /** True while a "Continue with OpenRouter" sign-in finishes for this row. */
   finishingOAuth?: boolean;
 }) {
-  const { keysFor, addKey, openrouterOAuthAvailable } = useByokKeys();
+  const { keysFor, addKey, openrouterOAuthAvailable, loading, failed } = useByokKeys();
   const saved = keysFor(provider.slug);
   const hasKeys = saved.length > 0;
+  const countKey = `settings:byok:${provider.slug}`;
+  const bones = useSkeletonRows(countKey, KEY_CARD_HEIGHT, 0);
+  useRememberedCount(countKey, loading || failed ? null : saved.length);
 
   const [adding, setAdding] = React.useState(false);
   // A removed key's controls leave the DOM; focus goes here instead of to the page.
@@ -614,6 +624,14 @@ function ProviderKeyRow({
         </div>
       </div>
 
+      {loading && !hasKeys && bones > 0 && (
+        <div aria-hidden="true" className="mt-2.5 flex flex-col gap-2 ps-8">
+          {Array.from({ length: bones }, (_, bone) => (
+            <Skeleton key={bone} height={KEY_CARD_HEIGHT} borderRadius={6} className="block" />
+          ))}
+        </div>
+      )}
+
       {hasKeys && (
         <ul className="mt-2.5 flex flex-col gap-2 ps-8">
           {saved.map((key) => (
@@ -645,6 +663,12 @@ export function ByokKeysSection() {
   useByokErrorParam();
   const finishingOpenRouter = useOpenRouterFinishFragment();
   const routing = useByokRoutingState();
+  const { loading, failed, reload } = useByokKeys();
+  const [retrying, setRetrying] = React.useState(false);
+  const retry = () => {
+    setRetrying(true);
+    void reload().finally(() => setRetrying(false));
+  };
   return (
     <ByokRoutingContext.Provider value={routing}>
       <div data-setup="model-keys" className="space-y-3">
@@ -652,7 +676,23 @@ export function ByokKeysSection() {
           <p className="text-xs text-muted-foreground">{msg("settings.keys.description")}</p>
         )}
 
-        <div className="flex flex-col">
+        {/* The rows stay below the error, so a key can still be added. */}
+        {failed && (
+          <InlineErrorRow
+            message={msg("settings.keys.load_failed")}
+            className="items-center py-2"
+            action={
+              <RetryIconButton label={msg("settings.retry")} onClick={retry} loading={retrying} />
+            }
+          />
+        )}
+
+        <div className="flex flex-col" aria-busy={loading || undefined}>
+          {loading && (
+            <span role="status" className="sr-only">
+              {msg("share.loading")}
+            </span>
+          )}
           {BYOK_PROVIDERS.map((p) => (
             <ProviderKeyRow
               key={p.slug}

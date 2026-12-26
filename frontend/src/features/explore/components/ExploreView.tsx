@@ -1,6 +1,7 @@
 "use client";
 
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
+import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Button } from "@/shared/ui/primitives/button";
 import * as React from "react";
 import { useSession } from "next-auth/react";
@@ -49,7 +50,7 @@ export function ExploreView() {
   const { points: rawPoints, loading: corpusLoading, error: corpusError } = usePublicDashboard();
   const points = Array.isArray(rawPoints) ? rawPoints : [];
 
-  const { query, response, actions, appliedFilterCount } = useSemanticSearch({
+  const { query, response, actions, appliedFilterCount, retry } = useSemanticSearch({
     sessionUser,
     sessionReady: status !== "loading",
   });
@@ -245,6 +246,7 @@ export function ExploreView() {
             query={query}
             response={response}
             activeIndex={activeIndex}
+            onRetry={retry}
             onSetPage={actions.setPage}
             onSetSort={actions.setSort}
             onClearAll={actions.clearAll}
@@ -265,6 +267,7 @@ function ListPane({
   query,
   response,
   activeIndex,
+  onRetry,
   onSetPage,
   onSetSort,
   onClearAll,
@@ -276,6 +279,7 @@ function ListPane({
   query: ReturnType<typeof useSemanticSearch>["query"];
   response: ReturnType<typeof useSemanticSearch>["response"];
   activeIndex: number;
+  onRetry: () => void;
   onSetPage: ReturnType<typeof useSemanticSearch>["actions"]["setPage"];
   onSetSort: ReturnType<typeof useSemanticSearch>["actions"]["setSort"];
   onClearAll: () => void;
@@ -307,7 +311,13 @@ function ListPane({
   }, [shown, layoutKey, query.page, query.size, response.total]);
 
   if (response.error) {
-    return <InlineErrorRow message={msg("explore.results.error")} className="mx-auto max-w-2xl" />;
+    return (
+      <InlineErrorRow
+        message={msg("explore.results.error")}
+        className="mx-auto max-w-2xl items-center py-2"
+        action={<RetryIconButton label={msg("settings.retry")} onClick={onRetry} />}
+      />
+    );
   }
 
   if (response.loading && response.results.length === 0) {

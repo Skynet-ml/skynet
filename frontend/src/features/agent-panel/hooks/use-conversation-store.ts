@@ -174,6 +174,8 @@ function latest(a: string | null | undefined, b: string | undefined): number | n
 export interface ConversationStoreState {
   conversations: ConversationSummary[];
   loading: boolean;
+  /** The last read of the list failed; rows from an earlier read stay. */
+  loadFailed: boolean;
   /** A Local/Web switch is in progress: the listed chats belong to the other side. */
   swapping: boolean;
   activeId: string | null;
@@ -214,6 +216,7 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
   const { enabled, poll = false } = args;
   const [conversations, setConversations] = React.useState<ConversationSummary[]>([]);
   const [loading, setLoading] = React.useState(false);
+  const [loadFailed, setLoadFailed] = React.useState(false);
   const [activeId, setActiveId] = React.useState<string | null>(null);
   const lastSeen = React.useSyncExternalStore(subscribeLastSeen, lastSeenNow, serverLastSeen);
   const markedUnread = React.useSyncExternalStore(
@@ -256,6 +259,7 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
       const rows = await listConversations({ ...params, previews: false });
       if (!isCurrentSide(web) || seq !== listSeq.current) return;
       setLoading(false);
+      setLoadFailed(rows === null);
       // A list that left before a model title came back still holds the cut
       // title; keep the model title on those rows.
       if (rows !== null) {
@@ -520,6 +524,7 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
   return {
     conversations,
     loading,
+    loadFailed,
     swapping,
     activeId,
     unreadIds,

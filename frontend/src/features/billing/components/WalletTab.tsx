@@ -36,6 +36,7 @@ import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { StatusPill } from "@/shared/ui/status-badge";
 import { Badge } from "@/shared/ui/primitives/badge";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/primitives/dialog";
+import { FieldMessage } from "@/shared/ui/field-error";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
 import { Switch } from "@/shared/ui/primitives/switch";
@@ -562,6 +563,7 @@ function EditPaymentMethodDialog({
                   autoComplete="cc-exp-month"
                   dir="ltr"
                   aria-invalid={!expiryValid || undefined}
+                  aria-describedby={expiryValid ? undefined : "payment-method-expiry-error"}
                   className={cn(TOUCH_FIELD, "text-left")}
                 />
               </div>
@@ -578,9 +580,22 @@ function EditPaymentMethodDialog({
                   autoComplete="cc-exp-year"
                   dir="ltr"
                   aria-invalid={!expiryValid || undefined}
+                  aria-describedby={expiryValid ? undefined : "payment-method-expiry-error"}
                   className={cn(TOUCH_FIELD, "text-left")}
                 />
               </div>
+              <FieldMessage
+                id="payment-method-expiry-error"
+                message={
+                  expiryValid
+                    ? null
+                    : formatMsg("billing.payment_methods.expiry_invalid", {
+                        from: thisYear,
+                        to: thisYear + 30,
+                      })
+                }
+                className="col-span-2 -mt-1.5"
+              />
             </div>
           )}
           {!method.is_default && (

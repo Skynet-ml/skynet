@@ -5,6 +5,7 @@ import { XCircle } from "@/shared/ui/icons";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { RetryCountdownButton } from "@/shared/ui/agent/retry-countdown-button";
 import { cn } from "@/shared/lib/utils";
+import { shakeField } from "@/shared/ui/field-error";
 
 interface ChatErrorBannerProps {
   message: React.ReactNode;
@@ -19,6 +20,8 @@ interface ChatErrorBannerProps {
   retryInSeconds?: number | null;
   /** A compact icon action with a tooltip (e.g. "Add funds"), at the end of the row. */
   action?: React.ReactNode;
+  /** False when the error is not new: a chat opened again, or an automatic retry that failed. */
+  shake?: boolean;
   className?: string;
 }
 
@@ -35,10 +38,16 @@ export function ChatErrorBanner({
   onRetry,
   retryInSeconds,
   action,
+  shake = true,
   className,
 }: ChatErrorBannerProps) {
+  const ref = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (shake) shakeField(ref.current);
+  }, [message, shake]);
   return (
     <div
+      ref={ref}
       role="alert"
       className={cn(
         "flex items-center gap-2.5 rounded-md border border-[var(--danger-border)] bg-[var(--danger-dim)] py-2 ps-3 pe-2",
