@@ -8,6 +8,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -60,15 +62,14 @@ def test_descendants_leaves_other_processes_out() -> None:
     assert orphan_worker_guard._descendants(listing, 10) == [11, 12]
 
 
-@pytest.mark.parametrize(
-    ("stop", "stuck"), [(signal.SIGKILL, True), (signal.SIGTERM, False)], ids=["stuck thread", "clean stop"]
-)
-def test_worker_and_its_program_end_after_the_controller(tmp_path: Path, stop: signal.Signals, stuck: bool) -> None:
+@pytest.mark.skipif(sys.platform == "win32", reason="the guard does nothing on Windows")
+@pytest.mark.parametrize(("stop", "stuck"), [("SIGKILL", True), ("SIGTERM", False)], ids=["stuck thread", "clean stop"])
+def test_worker_and_its_program_end_after_the_controller(tmp_path: Path, stop: str, stuck: bool) -> None:
     """Kill only the controller while a test blocks. The fixture cleans up, and the worker and its program end.
 
     Args:
         tmp_path: Holds the temporary suite.
-        stop: The signal that ends the controller.
+        stop: The name of the signal that ends the controller.
         stuck: Whether a thread of the test keeps the worker alive.
     """
     (tmp_path / "test_suite.py").write_text(f"STUCK = {stuck}\n{_SUITE}")
@@ -97,7 +98,7 @@ def test_worker_and_its_program_end_after_the_controller(tmp_path: Path, stop: s
         pids = [int(pid) for pid in ready.read_text().split()]
         assert all(_alive(pid) for pid in pids)
 
-        controller.send_signal(stop)
+        controller.send_signal(signal.Signals[stop])
         controller.wait(timeout=30)
 
         deadline = time.monotonic() + 60
@@ -111,3 +112,20 @@ def test_worker_and_its_program_end_after_the_controller(tmp_path: Path, stop: s
         for pid in pids:
             if _alive(pid):
                 os.kill(pid, signal.SIGKILL)
+
+
+def test_install_does_nothing_without_sigkill(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start no guard in a worker on Windows, which has no SIGKILL.
+
+    Args:
+        monkeypatch: Takes the signal away and records the threads.
+    """
+    started: list[object] = []
+    monkeypatch.setattr(orphan_worker_guard, "SIGKILL", None)
+    monkeypatch.setattr(
+        orphan_worker_guard, "threading", SimpleNamespace(Thread=lambda **kwargs: started.append(kwargs))
+    )
+
+    orphan_worker_guard.install(cast(Any, SimpleNamespace(workerinput={})))
+
+    assert started == []

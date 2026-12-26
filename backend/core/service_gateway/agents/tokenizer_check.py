@@ -13,12 +13,17 @@ from __future__ import annotations
 
 import base64
 import json
-import resource
 import sys
 from pathlib import Path
 from typing import Any
 
 from tokenizers import Tokenizer
+
+try:
+    import resource
+except ImportError:
+    # Windows does not have this module. There, ``main`` fails before it opens the file, so no file passes.
+    resource: Any = None
 
 # Python's own failures use 1 and 2.
 BAD_FORMAT = 3
