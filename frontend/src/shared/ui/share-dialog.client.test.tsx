@@ -187,6 +187,24 @@ void test("a hosted run shares through the hosted proxy with a hosted link", asy
   await unmount();
 });
 
+void test("an open dialog sets the point around which the page steps back", async () => {
+  const page = document.createElement("main");
+  page.className = "page-step-back";
+  Object.defineProperty(page, "offsetHeight", { value: 2000 });
+  page.getBoundingClientRect = () => ({ top: -100, height: 2000 }) as DOMRect;
+  document.body.append(page);
+  const { show, unmount } = mount();
+  const run = (open: boolean) => (
+    <ShareDialog optimizationId="r1" open={open} onOpenChange={noop} hideTrigger />
+  );
+  await show(run(false));
+  assert.equal(page.style.transformOrigin, "");
+  await show(run(true));
+  assert.equal(page.style.transformOrigin, `50% ${window.innerHeight / 2 + 100}px`);
+  await unmount();
+  page.remove();
+});
+
 void test("the loading dialog draws the rows that the loaded dialog had", async () => {
   const rows = () => document.querySelectorAll('[role="dialog"] .space-y-3 > *').length;
   const run = (id: string) => (

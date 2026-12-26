@@ -1351,7 +1351,7 @@ export function SettingsModal() {
           "[&_[data-slot=button]]:min-h-[44px] [&_[data-slot=button]]:min-w-[44px] [&_[data-slot=select-trigger]]:min-h-[44px] sm:[&_[data-slot=button]]:min-h-0 sm:[&_[data-slot=button]]:min-w-0 sm:[&_[data-slot=select-trigger]]:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:[&_[data-slot=button]]:min-h-[44px] [@media(hover:none)_and_(pointer:coarse)]:[&_[data-slot=button]]:min-w-[44px] [@media(hover:none)_and_(pointer:coarse)]:[&_[data-slot=select-trigger]]:min-h-[44px]",
         )}
       >
-        <DialogHeader className="border-b border-border/40 px-4 py-3 pe-12 any-pointer-coarse:min-h-[60px] any-pointer-coarse:justify-center sm:px-5 sm:py-4">
+        <DialogHeader className="border-b border-border/40 px-4 py-3 pe-12 any-pointer-coarse:h-[60px] any-pointer-coarse:justify-center sm:px-5 sm:py-4">
           <div className="min-w-0">
             <DialogTitle>{msg("settings.title")}</DialogTitle>
           </div>

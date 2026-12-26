@@ -19,13 +19,18 @@ function DialogPortal({ ...props }: React.ComponentProps<typeof DialogPrimitive.
   return <DialogPrimitive.Portal data-slot="dialog-portal" {...props} />;
 }
 
+/** Mounted with the overlay, so it runs once for each open, before the first frame. */
+function PageStepBackAnchor() {
+  React.useLayoutEffect(anchorPageStepBack, []);
+  return null;
+}
+
 function DialogOverlay({
   className,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Overlay>) {
   return (
     <DialogPrimitive.Overlay
-      ref={anchorPageStepBack}
       data-slot="dialog-overlay"
       className={cn(
         modalScrimClass,
@@ -34,7 +39,9 @@ function DialogOverlay({
       )}
       style={{ zIndex: 50 }}
       {...props}
-    />
+    >
+      <PageStepBackAnchor />
+    </DialogPrimitive.Overlay>
   );
 }
 

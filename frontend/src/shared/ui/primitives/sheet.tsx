@@ -97,7 +97,7 @@ function SheetContent({
               >
                 <SheetPrimitive.Close
                   data-slot="sheet-close"
-                  className="close-button absolute top-[2.2rem] end-4 -translate-y-1/2 max-sm:top-8 [@media(any-pointer:coarse)]:end-2"
+                  className="close-button absolute top-[2.17rem] end-4 -translate-y-1/2 max-sm:top-8 [@media(any-pointer:coarse)]:end-2"
                 >
                   <X />
                   <span className="sr-only">{msg("shared.dialog.close")}</span>

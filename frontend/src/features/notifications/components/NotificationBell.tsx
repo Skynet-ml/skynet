@@ -194,9 +194,12 @@ function SkeletonRows({ layoutKey }: { layoutKey: string }) {
   const rows = useSkeletonRows(layoutKey, 56, 16);
   return (
     // On a first visit, enough rows to fill the tallest panel (the phone sheet); the rest clip.
-    <ul className="flex h-full flex-col overflow-hidden" aria-busy="true">
+    <ul
+      className="flex h-full flex-col divide-y divide-border/30 overflow-hidden"
+      aria-busy="true"
+    >
       {Array.from({ length: rows }, (_, i) => (
-        <li key={i} className="flex items-start gap-3 px-4 py-3">
+        <li key={i} className="flex shrink-0 items-start gap-3 px-4 py-3">
           <Skeleton
             width={16}
             height={16}
