@@ -1,5 +1,6 @@
 import type { BrowserWindowConstructorOptions } from "electron";
 import { appScheme } from "./app-url";
+import { isWindows, type Platform } from "./platform";
 
 export type Theme = "light" | "dark";
 
@@ -23,8 +24,8 @@ export function titleBarOverlay(theme: Theme): { color: string; symbolColor: str
 }
 
 /** The window options for a page that draws its own title bar. */
-export function titleBarOptions(theme: Theme, platform: NodeJS.Platform = process.platform): Pick<BrowserWindowConstructorOptions, "titleBarStyle" | "titleBarOverlay"> {
-  if (platform === "win32") return { titleBarStyle: "hidden", titleBarOverlay: titleBarOverlay(theme) };
+export function titleBarOptions(theme: Theme, platform?: Platform): Pick<BrowserWindowConstructorOptions, "titleBarStyle" | "titleBarOverlay"> {
+  if (isWindows(platform)) return { titleBarStyle: "hidden", titleBarOverlay: titleBarOverlay(theme) };
   return { titleBarStyle: "hiddenInset" };
 }
 

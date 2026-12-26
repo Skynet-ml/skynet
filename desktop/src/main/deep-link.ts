@@ -1,5 +1,6 @@
 import type { App, BrowserWindow } from "electron";
 import { APP_SCHEMES, appScheme, appUrlFromArgv, parseConnectorsCallback, parseLinkCallback, type ConnectorsCallback, type LinkCallback } from "./app-url";
+import { isWindows, type Platform } from "./platform";
 import { isOpenAppUrl } from "./theme";
 
 /** A valid link of this app's scheme. */
@@ -46,14 +47,14 @@ export function receiveAppLinks(opts: {
   onLink: (link: AppLink) => void;
   onSecondLaunch: () => boolean;
   log: (line: string) => void;
-  platform?: NodeJS.Platform;
+  platform?: Platform;
   argv?: readonly string[];
 }): void {
-  const { app, appWindow, onLink, onSecondLaunch, log, platform = process.platform, argv = process.argv } = opts;
+  const { app, appWindow, onLink, onSecondLaunch, log, platform, argv = process.argv } = opts;
   const bringToFront = (steal: boolean): void => {
     const win = appWindow();
     if (win?.isMinimized()) win.restore();
-    if (platform === "win32" && win && !win.isVisible()) win.show();
+    if (isWindows(platform) && win && !win.isVisible()) win.show();
     // After a sign-in the browser is in front; macOS keeps a plain focus() behind it.
     if (steal) app.focus({ steal: true });
     win?.focus();
@@ -74,6 +75,6 @@ export function receiveAppLinks(opts: {
     const url = appUrlFromArgv(secondArgv);
     if (url) receive(url);
   });
-  const firstUrl = platform === "win32" ? appUrlFromArgv(argv) : null;
+  const firstUrl = isWindows(platform) ? appUrlFromArgv(argv) : null;
   if (firstUrl) receive(firstUrl);
 }

@@ -21,6 +21,9 @@ const fake = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   appEvents: new Map<string, (...args: unknown[]) => unknown>(),
   pageLoaded: () => {},
+  appUserModelId: "",
+  windowOptions: {} as Record<string, unknown>,
+  altMenus: 0,
   exited: () => {},
 }));
 
@@ -46,7 +49,8 @@ vi.mock("electron", () => {
   });
   class BrowserWindow {
     static getAllWindows = () => [];
-    constructor() {
+    constructor(options: Record<string, unknown>) {
+      fake.windowOptions = options;
       return over({ webContents, isDestroyed: () => false, isMinimized: () => false }) as unknown as BrowserWindow;
     }
   }
@@ -56,6 +60,7 @@ vi.mock("electron", () => {
       dock: undefined,
       getPath: () => fake.root,
       getVersion: () => "0.0.0",
+      setAppUserModelId: (id: string) => (fake.appUserModelId = id),
       requestSingleInstanceLock: () => true,
       whenReady: async () => undefined,
       on: (event: string, run: (...args: unknown[]) => unknown) => fake.appEvents.set(event, run),
@@ -81,6 +86,7 @@ vi.mock("../src/main/updater", () => ({
   handleUpdateIpc: () => undefined,
   onUpdateProgress: () => undefined,
   onUpdateStatus: () => undefined,
+  openMenuOnAlt: () => fake.altMenus++,
   readStamp: () => null,
   removeUpdateDownload: () => undefined,
   startUpdater: async () => undefined,
@@ -186,7 +192,10 @@ beforeAll(async () => {
     if (!asked) return "1";
     return asked === serverPid ? `${BigInt(serverStartedAt) * 10_000n + TICKS_1970} postgres\r\n` : "none\r\n";
   };
+  const argv = process.argv;
+  process.argv = ["Skynet.exe", "--flag", "skynet://connectors/callback?status=failed"];
   await import("../src/main/index");
+  process.argv = argv;
 });
 
 afterAll(() => {
@@ -197,6 +206,16 @@ afterAll(() => {
 });
 
 const currentState = () => fake.handlers.get("onboarding:get-state")?.() as { kind: string; error?: string; timeline?: { steps: { name: string }[] } };
+
+it("the Windows app sets its id, title bar and Alt menu, and reads the link of a cold start and of a second launch", async () => {
+  await vi.waitFor(() => expect(fake.altMenus).toBe(1));
+  expect(fake.appUserModelId).toBe("com.skynetml.desktop");
+  expect(fake.windowOptions).toMatchObject({ titleBarStyle: "hidden", titleBarOverlay: { symbolColor: "#1d1b1b", height: 40 } });
+  const ended = () => fs.readFileSync(path.join(fake.root, "data", "logs", "desktop.log"), "utf8").split("connector sign-in ended: failed").length - 1;
+  await vi.waitFor(() => expect(ended()).toBe(1));
+  fake.appEvents.get("second-instance")?.({}, ["Skynet.exe", "--flag", "skynet://connectors/callback?status=failed"]);
+  await vi.waitFor(() => expect(ended()).toBe(2));
+});
 
 it("the Windows app opens with no Docker, and a quit stops its Postgres after the API", { timeout: 30_000 }, async () => {
   await vi.waitFor(() => expect(fake.appEvents.has("before-quit")).toBe(true));

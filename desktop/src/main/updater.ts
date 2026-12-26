@@ -10,6 +10,7 @@ import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { app, autoUpdater, dialog, Menu, net, shell, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 import { hostedAppOrigin } from "./app-url";
+import { isWindows, type Platform } from "./platform";
 import { WINDOWS_TITLEBAR_HEIGHT } from "./theme";
 
 /** Hosted API origin for each build target. Same values as HOSTED_TARGET_URLS in backend/core/config.py. */
@@ -389,9 +390,9 @@ export async function startUpdater(
   log: (line: string) => void,
   resourcesDir: string,
   onAbout: () => void,
-  platform: NodeJS.Platform = process.platform,
+  platform?: Platform,
 ): Promise<void> {
-  if (platform === "win32") {
+  if (isWindows(platform)) {
     const download = (): void => {
       shell
         .openExternal(`${hostedAppOrigin(readStamp(resourcesDir))}/download`)

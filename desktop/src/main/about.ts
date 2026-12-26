@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { app, BrowserWindow, nativeTheme, shell } from "electron";
+import { isWindows, type Platform } from "./platform";
 import { pickTheme, titleBarOptions } from "./theme";
 
 const SUPPORT_EMAIL = "support@skynetml.com";
@@ -26,10 +27,10 @@ export function readBuildInfo(bundleIdFile: string, version: string): BuildInfo 
 }
 
 /** What a link of the About page opens outside the app, or null for any other URL. */
-export function aboutTarget(url: string, build: BuildInfo, docsUrl: string, platform: NodeJS.Platform = process.platform): string | null {
+export function aboutTarget(url: string, build: BuildInfo, docsUrl: string, platform?: Platform): string | null {
   if (url === "skynet-about:help") return docsUrl;
   if (url === "skynet-about:support") {
-    const subject = `Skynet for ${platform === "win32" ? "Windows" : "Mac"} support (version ${build.version}${build.commit ? ` ${build.commit}` : ""})`;
+    const subject = `Skynet for ${isWindows(platform) ? "Windows" : "Mac"} support (version ${build.version}${build.commit ? ` ${build.commit}` : ""})`;
     return `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(subject)}`;
   }
   return null;
@@ -38,7 +39,7 @@ export function aboutTarget(url: string, build: BuildInfo, docsUrl: string, plat
 let aboutWin: BrowserWindow | null = null;
 
 /** Open the About window, or bring the open one to the front. */
-export function showAbout(build: BuildInfo, docsUrl: string, platform: NodeJS.Platform = process.platform): void {
+export function showAbout(build: BuildInfo, docsUrl: string, platform?: Platform): void {
   if (aboutWin) {
     aboutWin.focus();
     return;
@@ -74,7 +75,7 @@ export function showAbout(build: BuildInfo, docsUrl: string, platform: NodeJS.Pl
   // about.css shows "for Windows" when #windows is the target of the URL.
   const query: Record<string, string> = { version: build.version, commit: build.commit };
   if (build.builtAt !== null) query.builtAt = String(build.builtAt);
-  void win.loadFile(path.join(__dirname, "..", "renderer", "about.html"), platform === "win32" ? { query, hash: "windows" } : { query });
+  void win.loadFile(path.join(__dirname, "..", "renderer", "about.html"), isWindows(platform) ? { query, hash: "windows" } : { query });
 }
 
 /** Close the About window, if it is open. */
