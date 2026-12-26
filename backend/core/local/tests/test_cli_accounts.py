@@ -7,9 +7,10 @@ import os
 import stat
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import pytest
 
@@ -677,33 +678,101 @@ def test_windows_types_no_sign_in_line(windows: Path) -> None:
     assert _reason(error) == "not_available"
 
 
-def test_windows_gives_an_account_command_the_system_variables(windows: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A Windows program needs these to start; a key of the app stays out."""
-    seen: list[dict[str, str]] = []
+class _FakeProcess:
+    """Stand in for an account command that ends well."""
 
-    def run(_argv: list[str], *, env: dict[str, str], **_options: object) -> subprocess.CompletedProcess[str]:
-        """Record the environment.
+    def __init__(self, _argv: list[str], **options: Any) -> None:
+        """Record the start.
 
         Args:
             _argv: Unused.
-            env: The environment.
-            **_options: Unused.
+            **options: The options of ``Popen``.
+        """
+        self.options = options
+
+    def wait(self, timeout: float) -> int:
+        """End at once.
+
+        Args:
+            timeout: Unused.
 
         Returns:
-            A good end.
+            A good exit code.
         """
-        seen.append(env)
-        return subprocess.CompletedProcess([], 0)
+        return 0
+
+
+def test_windows_starts_an_account_command_with_the_system_variables_and_no_window(
+    windows: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Windows program needs the variables to start; a key of the app stays out, and no console opens."""
+    started: list[_FakeProcess] = []
+
+    def popen(argv: list[str], **options: Any) -> _FakeProcess:
+        """Start the fake.
+
+        Args:
+            argv: The command.
+            **options: The options of ``Popen``.
+
+        Returns:
+            The fake process.
+        """
+        started.append(_FakeProcess(argv, **options))
+        return started[-1]
 
     account = cli_accounts.add("codex-cli", "Work")
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(cli_accounts, "new_group_kwargs", lambda: {"creationflags": 7})
     monkeypatch.setenv("SystemRoot", r"C:\Windows")
     monkeypatch.setenv("APP_SECRET_KEY", "not-for-the-cli")
     assert cli_accounts.own_sign_in("codex-cli", account.id) is True
-    [env] = seen
+    [process] = started
+    env = process.options["env"]
     assert {name.upper(): value for name, value in env.items()}["SYSTEMROOT"] == r"C:\Windows"
     assert env["CODEX_HOME"] == str(cli_accounts.folder("codex-cli", account.id))
     assert "APP_SECRET_KEY" not in env
+    assert process.options["creationflags"] == 7
+
+
+# Writes to a file until it is stopped, as a CLI that hangs behind its ``.cmd`` file.
+_BEATS = """import sys, time
+for _ in range(600):
+    with open(sys.argv[1], "a") as file:
+        file.write("x")
+    time.sleep(0.1)
+"""
+
+
+def _slow_command_ends_whole(shim: Path, beats: Path, monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """Check that a command over its time limit ends together with the program that it started.
+
+    Args:
+        shim: The command, which starts the program that writes to ``beats``.
+        beats: The file.
+        monkeypatch: The patcher.
+        seconds: The time limit.
+    """
+    account = cli_accounts.add("codex-cli", "Work")
+    monkeypatch.setattr(cli_accounts, "find_cli", lambda _name: str(shim))
+    start = time.monotonic()
+    assert cli_accounts._command("codex-cli", account.id, ("logout",), seconds) is None
+    assert time.monotonic() - start < 30
+    size = beats.stat().st_size
+    assert size > 0
+    time.sleep(1)
+    assert beats.stat().st_size == size
+
+
+def test_windows_ends_a_slow_account_command_with_its_child(
+    windows: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The CLI behind the direct child cannot write in the account folder after the time limit."""
+    script, beats, shim = tmp_path / "slow.py", tmp_path / "beats", tmp_path / "shim"
+    script.write_text(_BEATS, encoding="utf-8")
+    shim.write_text(f'#!/bin/sh\n"{sys.executable}" "{script}" "{beats}"\nexit 0\n', encoding="utf-8")
+    shim.chmod(0o755)
+    _slow_command_ends_whole(shim, beats, monkeypatch, 2)
 
 
 def test_a_junction_names_no_account_folder(calls: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -764,3 +833,15 @@ def test_real_account_command_starts_on_its_folder(tmp_path: Path, monkeypatch: 
     folder = cli_accounts.folder("codex-cli", account.id)
     code = f"import os, socket, sys; socket.socket().close(); sys.exit(os.environ['CODEX_HOME'] != {str(folder)!r})"
     assert cli_accounts._command("codex-cli", account.id, ("-c", code), 60) == 0
+
+
+@pytest.mark.windows
+@_real_windows
+def test_real_slow_cmd_file_ends_with_its_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An npm install gives a ``.cmd`` file, so ``cmd.exe`` is the direct child and the CLI is behind it."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    monkeypatch.setattr(cli_accounts, "search_path", lambda: os.environ["PATH"])
+    script, beats, shim = tmp_path / "slow.py", tmp_path / "beats", tmp_path / "codex.cmd"
+    script.write_text(_BEATS, encoding="utf-8")
+    shim.write_text(f'@echo off\n"{sys.executable}" "{script}" "{beats}"\n', encoding="utf-8")
+    _slow_command_ends_whole(shim, beats, monkeypatch, 4)

@@ -43,7 +43,7 @@ from core.local.chat_providers import kept_clis
 from core.local.claude_code import find_cli, search_path
 from core.local.cli_login_folders import claude_login_token
 from core.local.cli_probe import cli_env, cli_folder_env
-from core.platform_compat import IS_WINDOWS, is_link, new_group_kwargs
+from core.platform_compat import IS_WINDOWS, is_link, kill_tree, new_group_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -874,6 +874,37 @@ def _login_folder(provider_id: str, account_id: str) -> dict[str, str]:
     return folder_env(provider_id, account_id) or cli_folder_env(VENDORS[provider_id].folder_variable)
 
 
+def _run_on_windows(argv: list[str], env: dict[str, str], seconds: float) -> int:
+    """Run a command with no console window, and end all that it started at the time limit.
+
+    Args:
+        argv: The command.
+        env: Its environment.
+        seconds: The time limit.
+
+    Returns:
+        The exit code.
+
+    Raises:
+        subprocess.TimeoutExpired: When the command takes too long.
+    """
+    process = subprocess.Popen(
+        argv,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        **new_group_kwargs(),
+    )
+    try:
+        return process.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        # npm installs a ``.cmd`` file, so the CLI is a child of ``cmd.exe`` and would continue without it.
+        kill_tree(process)
+        process.wait()
+        raise
+
+
 def _command(provider_id: str, account_id: str, args: tuple[str, ...], seconds: float) -> int | None:
     """Run one of the vendor's account commands on an account's folder and drop its output.
 
@@ -902,6 +933,8 @@ def _command(provider_id: str, account_id: str, args: tuple[str, ...], seconds: 
         **folder_env(provider_id, account_id),
     }
     try:
+        if IS_WINDOWS:
+            return _run_on_windows([binary, *args], env, seconds)
         return subprocess.run(
             [binary, *args],
             env=env,
@@ -910,8 +943,6 @@ def _command(provider_id: str, account_id: str, args: tuple[str, ...], seconds: 
             stderr=subprocess.DEVNULL,
             timeout=seconds,
             check=False,
-            # Without this a console window opens on Windows for each command.
-            **(new_group_kwargs() if IS_WINDOWS else {}),
         ).returncode
     except (OSError, subprocess.SubprocessError):
         return None

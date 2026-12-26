@@ -873,7 +873,12 @@ def _open_in_browser(url: str) -> None:
     if IS_WINDOWS:
         if not _BROWSER_URL.fullmatch(url):
             raise McpOAuthError("mcp_connection.invalid_request", 400)
-        os.startfile(url)
+        try:
+            os.startfile(url)
+        except OSError as error:
+            # The sign-in waits, as on a Mac: the user can open the shown address by hand. The error's text holds
+            # the address, so only its type goes to the log.
+            logger.info("The browser did not open for a sign-in: %s", type(error).__name__)
         return
     subprocess.run(["/usr/bin/open", url], check=False, timeout=10)
 
@@ -2247,14 +2252,16 @@ class LocalMcpManager:
         retried = False
         try:
             while True:
-                self.open_browser(attempt.url)
-                finished = attempt.server.done.wait(_LOGIN_TIMEOUT_SECONDS)
-                result = attempt.server.result
-                attempt.server.shutdown()
-                attempt.server.server_close()
-                with self._lock:
-                    if self._listeners.get(config.name) is attempt.server:
-                        del self._listeners[config.name]
+                try:
+                    self.open_browser(attempt.url)
+                    finished = attempt.server.done.wait(_LOGIN_TIMEOUT_SECONDS)
+                    result = attempt.server.result
+                finally:
+                    attempt.server.shutdown()
+                    attempt.server.server_close()
+                    with self._lock:
+                        if self._listeners.get(config.name) is attempt.server:
+                            del self._listeners[config.name]
                 if not finished or result is None:
                     raise McpOAuthError("mcp_connection.state_expired", 408)
                 if result.get("error") == "cancelled":
