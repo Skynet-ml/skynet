@@ -71,9 +71,6 @@ import {
   type TopUpPack,
 } from "../lib/wallet";
 
-// Slide transition for the top-up pack selector's shared-layout pill — matches the
-// runs-source segmented control in explore/SearchBar so the two read identically.
-
 const TRANSACTION_STATUS_LABEL: Record<BillingTransaction["status"], MessageKey> = {
   paid: "billing.transactions.status.paid",
   processing: "billing.transactions.status.processing",

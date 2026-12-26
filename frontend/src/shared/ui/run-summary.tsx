@@ -149,7 +149,7 @@ export function SummaryTabs<Id extends string>({
       <div
         role="tablist"
         aria-label={label}
-        className="@container relative flex shrink-0 gap-0.5 border-b border-border bg-secondary/50 p-1"
+        className="relative flex shrink-0 gap-0.5 border-b border-border bg-secondary/50 p-1"
       >
         <div
           aria-hidden
@@ -175,10 +175,11 @@ export function SummaryTabs<Id extends string>({
             aria-selected={current.id === tab.id}
             aria-controls={`${baseId}-panel`}
             tabIndex={current.id === tab.id ? 0 : -1}
+            title={tab.label}
             onClick={() => setActive(tab.id)}
             onKeyDown={onKeyDown}
             className={cn(
-              "relative z-10 flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 py-2.5 text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0 [&_svg]:size-3.5 [&_svg]:shrink-0",
+              "@container relative z-10 flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 py-2.5 text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0 [&_svg]:size-3.5 [&_svg]:shrink-0",
               TAB_RADIUS,
               current.id === tab.id
                 ? "text-foreground"
@@ -186,7 +187,8 @@ export function SummaryTabs<Id extends string>({
             )}
           >
             {tab.icon}
-            <span className="sr-only min-w-0 wrap-anywhere @2xl:not-sr-only">{tab.label}</span>
+            {/* A narrower tab has no room for the longest English or Hebrew word beside the icon. */}
+            <span className="sr-only @min-[5.75rem]:not-sr-only">{tab.label}</span>
           </button>
         ))}
       </div>
