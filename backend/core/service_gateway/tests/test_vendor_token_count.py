@@ -875,18 +875,20 @@ async def test_a_streamed_reply_names_its_provider(prefix: str) -> None:
             """
 
         def do_POST(self) -> None:
-            """Send a text chunk, the finish chunk and the usage chunk."""
-            self.rfile.read(int(self.headers["content-length"]))
+            """Send a text chunk and the finish chunk, then the usage chunk when the request asks for it."""
+            request = json.loads(self.rfile.read(int(self.headers["content-length"])))
             self.send_response(200)
             self.send_header("content-type", "text/event-stream")
             self.end_headers()
             base = {"id": "g", "object": "chat.completion.chunk", "created": 1, "model": "m", "provider": "Anthropic"}
             usage = {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}
-            for chunk in (
+            chunks: list[dict[str, Any]] = [
                 {"choices": [{"index": 0, "delta": {"role": "assistant", "content": "hi"}, "finish_reason": None}]},
                 {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
-                {"choices": [], "usage": usage},
-            ):
+            ]
+            if (request.get("stream_options") or {}).get("include_usage"):
+                chunks.append({"choices": [], "usage": usage})
+            for chunk in chunks:
                 self.wfile.write(f"data: {json.dumps({**base, **chunk})}\n\n".encode())
             self.wfile.write(b"data: [DONE]\n\n")
 
