@@ -1037,7 +1037,11 @@ export function AgenticIde({
           {/* Floating, the dock joins the flow, so the chat's own content sets the box height.
               While the column eases in or out of the full view, its content keeps its open width. */}
           <div
-            className={cn(floating ? "[&>*]:static!" : "h-full")}
+            className={cn(
+              floating ? "[&>*]:static!" : "h-full",
+              // On touch the pane's tab row beside it is 45px high; the chat's header (h-10) keeps one bottom line with it.
+              !tabs && "any-pointer-coarse:[&_[data-agent-chat]>.h-10]:h-[45px]",
+            )}
             style={fullMove ? { width: Math.round(width * share), flex: "none" } : undefined}
           >
             {chat}
