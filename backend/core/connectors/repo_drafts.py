@@ -22,6 +22,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from ..models.blackbox import clean_draft_path, path_inside
+from ..platform_compat import IS_WINDOWS
 from ..safe_paths import (
     check_names,
     create_file,
@@ -133,13 +134,13 @@ def apply_to_archive(
         members = {posixpath.normpath(member.name): member for member in source.getmembers()}
     for path in gone:
         existing = members.get(path)
-        if path_inside(path, readonly) or (existing is not None and not existing.isreg()):
+        if _is_readonly(path, readonly) or (existing is not None and not existing.isreg()):
             raise DraftFileError(f"{path} is read-only, a link or a folder in the repository, so it cannot be deleted.")
     kept = _kept_members(members, gone)
     # The packed tree need not list a folder on its own, so its files name it.
     folders = {"/".join(name.split("/")[:depth]) for name in kept for depth in range(1, name.count("/") + 1)}
     for path in files:
-        if path_inside(path, readonly):
+        if _is_readonly(path, readonly):
             raise DraftFileError(f"{path} is read-only in this repository, so the run cannot change it.")
         parts = path.split("/")
         for depth in range(1, len(parts)):
@@ -200,6 +201,21 @@ def _kept_members(members: Mapping[str, tarfile.TarInfo], gone: Iterable[str]) -
     return kept
 
 
+def _is_readonly(path: str, readonly: Iterable[str]) -> bool:
+    """Tell whether a draft path is in a read-only path.
+
+    Args:
+        path: The draft path.
+        readonly: The read-only paths.
+
+    Returns:
+        The answer. On Windows two paths that differ only in letter case are one path.
+    """
+    if IS_WINDOWS:
+        return path_inside(path.casefold(), [other.casefold() for other in readonly])
+    return path_inside(path, readonly)
+
+
 def write_to_checkout(
     checkout: Path,
     drafts: Mapping[str, str] | None,
@@ -220,7 +236,7 @@ def write_to_checkout(
     Raises:
         DraftFileError: When a draft path is invalid or read-only, or a path or
             a folder above it is a link, or a file stands where a folder must be,
-            or a deleted path is read-only or not a regular file. The deletes
+            or a deleted path is read-only or not a regular file, or the disk refuses the write. The deletes
             apply first, so a draft can take the path of a deleted file or of a
             folder that the deletes empty.
     """
@@ -236,7 +252,7 @@ def write_to_checkout(
         parts = path.split("/")
         target = checkout.joinpath(*parts)
         linked = any(is_redirect(checkout.joinpath(*parts[:depth])) for depth in range(1, len(parts) + 1))
-        if path_inside(path, readonly) or linked or target.is_dir():
+        if _is_readonly(path, readonly) or linked or target.is_dir():
             raise DraftFileError(f"{path} is read-only, a link or a folder in the repository, so it cannot be deleted.")
     for path in gone:
         # A file above the path means the path is missing too.
@@ -251,7 +267,7 @@ def write_to_checkout(
             except OSError:
                 break
     for path in files:
-        if path_inside(path, readonly):
+        if _is_readonly(path, readonly):
             raise DraftFileError(f"{path} is read-only in this repository, so the run cannot change it.")
         parts = path.split("/")
         for depth in range(1, len(parts)):
@@ -262,15 +278,18 @@ def write_to_checkout(
         if is_redirect(target) or target.is_dir():
             raise DraftFileError(f"{path} is a link or a folder in the repository, so it cannot be written.")
     for path, text in files.items():
-        with parent_of(checkout, path, create=True) as (folder, name):
-            mode = None
-            with contextlib.suppress(FileNotFoundError):
-                mode = stat.S_IMODE(entry_mode(folder, name))
-                remove_file(folder, name)
-            with os.fdopen(create_file(folder, name, 0o666), "wb") as file:
-                file.write(text.encode("utf-8"))
-                if mode is not None:
-                    set_mode(file.fileno(), mode)
+        try:
+            with parent_of(checkout, path, create=True) as (folder, name):
+                mode = None
+                with contextlib.suppress(FileNotFoundError):
+                    mode = stat.S_IMODE(entry_mode(folder, name))
+                    remove_file(folder, name)
+                with os.fdopen(create_file(folder, name, 0o666), "wb") as file:
+                    file.write(text.encode("utf-8"))
+                    if mode is not None:
+                        set_mode(file.fileno(), mode)
+        except OSError as exc:
+            raise DraftFileError(f"{path} cannot be written in the repository.") from exc
     return list(files)
 
 

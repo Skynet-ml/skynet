@@ -101,7 +101,7 @@ def test_a_bad_tree_entry_is_refused(entry: TreeEntry) -> None:
         encode_tree([entry])
 
 
-@pytest.mark.parametrize("name", [".git", ".GIT", ".Git"])
+@pytest.mark.parametrize("name", [".git", ".GIT", ".Git", ".git.", ".git ", "git~1", ".g\u200cit"])
 def test_a_git_name_in_any_letter_case_is_refused(name: str) -> None:
     """A ``.git`` entry in any letter case makes no tree, as a file or as a folder (SKY-810)."""
     with pytest.raises(ValueError, match="bad tree entry name"):

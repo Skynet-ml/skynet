@@ -749,3 +749,106 @@ def test_windows_refuses_a_real_link_to_a_server(tmp_path: Path, monkeypatch: py
     for path in (tmp_path / "door", tmp_path / "door" / "a.txt", tmp_path / "hop" / "a.txt"):
         with pytest.raises(OSError, match="full path on a drive"):
             safe_paths.check_links(path)
+
+
+def test_a_name_that_windows_cannot_hold_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Count UTF-16 units, as Windows does, so no name wraps to a short one.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+    """
+    monkeypatch.setattr(safe_paths, "IS_WINDOWS", True)
+    safe_paths.check_name("a" * 255)
+    for name in ("a" * 256, "\U0001f600" * 128, "a" * 65_537):
+        with pytest.raises(OSError, match="too long"):
+            safe_paths.check_name(name)
+
+
+def test_a_tree_with_names_that_only_windows_can_open_is_deleted(place: tuple[Path, str]) -> None:
+    r"""Delete ``a.`` and ``NUL``, which a program makes with a ``\\?\`` path, and keep the target of a link.
+
+    Args:
+        place: The folder and its root.
+    """
+    work, root = place
+    tree = Path(f"\\\\?\\{work}\\tree") if IS_WINDOWS else work / "tree"
+    (tree / "a.").mkdir(parents=True)
+    (tree / "a." / "NUL").write_text("x")
+    _link(work / "tree" / "door", work.parent / "outside")
+    with safe_paths.parent_of(root, "tree") as (folder, name):
+        with pytest.raises(OSError, match="another path"):
+            safe_paths.remove_tree(folder, "a.")
+        safe_paths.remove_tree(folder, name)
+    assert list(work.iterdir()) == []
+    assert (work.parent / "outside" / "secret.txt").read_text() == "secret"
+
+
+@pytest.mark.parametrize(("code", "calls"), [(0, [21]), (87, [21, 4]), (50, [21, 4]), (1, [21, 4]), (5, [21])])
+def test_the_delete_falls_back_only_when_the_disk_cannot_free_the_name(
+    monkeypatch: pytest.MonkeyPatch, code: int, calls: list[int]
+) -> None:
+    """Ask for the delete that frees the name, and use the classic one only on a disk that lacks it.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+        code: The Windows error of the first call; 0 for none.
+        calls: The kinds of call that the module makes.
+    """
+    seen: list[int] = []
+
+    def set_information(_handle: int, kind: int, _data: object, _size: int) -> bool:
+        """Stand in for the Windows call.
+
+        Args:
+            _handle: Ignored.
+            kind: The kind of information.
+            _data: Ignored.
+            _size: Ignored.
+
+        Returns:
+            Whether the call works.
+        """
+        seen.append(kind)
+        return not code or kind == 4
+
+    kernel32 = SimpleNamespace(SetFileInformationByHandle=set_information)
+    monkeypatch.setattr(safe_paths, "_libraries", lambda: (kernel32, None))
+    monkeypatch.setattr(safe_paths, "_handle", lambda descriptor: descriptor)
+    monkeypatch.setattr(safe_paths, "_error", lambda _code=None: PermissionError(errno.EACCES, "Access is denied"))
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: code, raising=False)
+    if code == 5:
+        with pytest.raises(PermissionError):
+            safe_paths._mark_deleted(3)
+    else:
+        safe_paths._mark_deleted(3)
+    assert seen == calls
+
+
+@on_windows
+def test_windows_deletes_a_tree_with_a_read_only_file(tmp_path: Path) -> None:
+    """Delete a tree such as a git repository, whose objects are read-only.
+
+    Args:
+        tmp_path: The scratch folder.
+    """
+    (tmp_path / "repo" / "objects").mkdir(parents=True)
+    (tmp_path / "repo" / "objects" / "one").write_text("x")
+    (tmp_path / "repo" / "objects" / "one").chmod(stat.S_IREAD)
+    with safe_paths.parent_of(tmp_path, "repo") as (folder, name):
+        safe_paths.remove_tree(folder, name)
+    assert list(tmp_path.iterdir()) == []
+
+
+@on_windows
+def test_windows_frees_a_deleted_name_while_a_program_holds_the_file(tmp_path: Path) -> None:
+    """Make a new file at once with the name of a deleted file that a virus scanner still reads.
+
+    Args:
+        tmp_path: The scratch folder.
+    """
+    (tmp_path / "a.txt").write_text("old")
+    with safe_paths.open_below(tmp_path, "a.txt") as held, safe_paths.parent_of(tmp_path, "a.txt") as (folder, name):
+        safe_paths.remove_file(folder, name)
+        os.close(safe_paths.create_file(folder, name))
+        assert held.read() == b"old"
+    assert (tmp_path / "a.txt").read_bytes() == b""

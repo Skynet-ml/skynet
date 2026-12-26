@@ -33,6 +33,7 @@ import posixpath
 import re
 import shlex
 import shutil
+import stat
 import tarfile
 import tempfile
 import threading
@@ -2787,8 +2788,11 @@ def _put_local_repo(workspace: Path, archive: bytes) -> None:
             # A link a command puts at repo/ after the removal makes the rename fail (ENOTDIR), and the
             # rename never follows it, so the copy fails safe and the next turn tries again.
             move_in(temp, fd, REPO_FOLDER)
-            with contextlib.suppress(FileExistsError):
+            try:
                 os.close(create_file(fd, _REPO_MARKER))
+            except FileExistsError:
+                if not stat.S_ISREG(entry_mode(fd, _REPO_MARKER)):
+                    raise
         finally:
             os.close(fd)
     except BaseException:

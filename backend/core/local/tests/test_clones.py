@@ -465,3 +465,23 @@ def test_a_clone_that_leads_to_a_server_is_not_followed(
     link.parent.mkdir(parents=True)
     make_server_link(monkeypatch, link, clones)
     assert clones.existing_clone(str(tmp_path), "acme/app") is None
+
+
+@pytest.mark.windows
+@pytest.mark.parametrize("name", ["objects/info/alternates", "commondir"])
+def test_a_git_link_to_a_server_is_refused_before_a_look(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Read the link itself first, because a look at its target would send the user's login to the server.
+
+    Args:
+        tmp_path: The scratch folder.
+        monkeypatch: Pytest's patcher.
+        name: The file in the git folder that is the link.
+    """
+    link = tmp_path / ".git" / name
+    link.parent.mkdir(parents=True)
+    (tmp_path / ".git" / "objects" / "info").mkdir(parents=True, exist_ok=True)
+    make_server_link(monkeypatch, link)
+    with pytest.raises(RepoFetchError, match="another folder"):
+        git_access._check_clone(tmp_path)

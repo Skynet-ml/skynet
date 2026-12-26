@@ -57,6 +57,8 @@ _REPARSE_POINT = 0x400
 _NAME_SURROGATE = 0x2000_0000
 # The same limit as on Linux.
 _LINKS_MAX = 40
+# In UTF-16 units. Windows cannot hold a longer name.
+_NAME_MAX = 255
 # Values from the Windows headers (winnt.h, ntifs.h, winbase.h).
 _DELETE = 0x0001_0000
 _READ_ATTRIBUTES = 0x80
@@ -75,6 +77,11 @@ _OPEN_REPARSE_POINT = 0x0020_0000
 _CASE_INSENSITIVE = 0x40
 _NT_RENAME = 10
 _DISPOSITION_INFO = 4
+_DISPOSITION_INFO_EX = 21
+# Delete now, free the name although another program holds the file, and also delete a read-only file.
+_DELETE_NOW = 0x1 | 0x2 | 0x10
+# A disk such as FAT, or an old Windows, gives one of these for ``_DISPOSITION_INFO_EX`` or its flags.
+_NOT_SUPPORTED = (1, 50, 87)
 _BASIC_INFO = 0
 _FULL_DIRECTORY_INFO = 14
 _FULL_DIRECTORY_RESTART_INFO = 15
@@ -152,10 +159,13 @@ def check_name(name: str) -> None:
 
     Raises:
         OSError: On Windows, for ``.``, ``..``, an empty name, a separator, ``:`` (``file.txt:stream``), a character
-            that Windows does not allow, a dot or a space at the end, and a device such as ``NUL`` or ``COM1.txt``.
+            that Windows does not allow, a dot or a space at the end, a device such as ``NUL`` or ``COM1.txt``, and a
+            name that is too long.
     """
     if not IS_WINDOWS:
         return
+    if len(name.encode("utf-16-le", "surrogatepass")) > 2 * _NAME_MAX:
+        raise OSError(errno.ENAMETOOLONG, "The name is too long for Windows", name)
     if not name or name[-1] in ". " or _BAD_CHARACTER.search(name) or _DEVICE_NAME.fullmatch(name):
         raise OSError(errno.EINVAL, "Windows can read this name as another path", name)
 
@@ -411,6 +421,19 @@ def entry_mode(folder: int, name: str) -> int:
     if not IS_WINDOWS:
         return os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode
     check_name(name)
+    return _listed_mode(folder, name)
+
+
+def _listed_mode(folder: int, name: str) -> int:
+    """Do the work of :func:`entry_mode` on Windows, also for a name that :func:`check_name` refuses.
+
+    Args:
+        folder: The open folder.
+        name: A checked name, or a name that Windows listed.
+
+    Returns:
+        The mode.
+    """
     descriptor = _open_at(folder, name, _READ_ATTRIBUTES | _SYNCHRONIZE, _SHARE_ALL, _OPEN, 0)
     try:
         _check_place(folder, name, descriptor)
@@ -448,6 +471,7 @@ def remove_file(folder: int, name: str) -> None:
     if not IS_WINDOWS:
         os.unlink(name, dir_fd=folder)
         return
+    check_name(name)
     _delete(folder, name, is_folder=False)
 
 
@@ -464,6 +488,7 @@ def remove_folder(folder: int, name: str) -> None:
     if not IS_WINDOWS:
         os.rmdir(name, dir_fd=folder)
         return
+    check_name(name)
     _delete(folder, name, is_folder=True)
 
 
@@ -708,19 +733,36 @@ def remove_tree(folder: int, name: str) -> None:
     Raises:
         OSError: When an entry cannot be deleted.
     """
-    if not stat.S_ISDIR(entry_mode(folder, name)):
-        remove_file(folder, name)
-        return
-    if not IS_WINDOWS:
+    if IS_WINDOWS:
+        check_name(name)
+        _remove_listed(folder, name)
+    elif stat.S_ISDIR(entry_mode(folder, name)):
         shutil.rmtree(name, dir_fd=folder)
-        return
-    below = open_folder(folder, name)
-    try:
-        for child in list_names(below):
-            remove_tree(below, child)
-    finally:
-        os.close(below)
-    remove_folder(folder, name)
+    else:
+        remove_file(folder, name)
+
+
+def _remove_listed(folder: int, name: str) -> None:
+    """Do the work of :func:`remove_tree` on Windows.
+
+    A program can make a name such as ``a.`` or ``NUL``. The disk listed it and ``NtCreateFile`` takes it as it is, so
+    it leads to no other place, and a tree that holds it can go.
+
+    Args:
+        folder: The open folder.
+        name: A checked name, or a name that Windows listed.
+    """
+    is_folder = stat.S_ISDIR(_listed_mode(folder, name))
+    if is_folder:
+        below = _open_child(
+            folder, name, _GENERIC_READ, _SHARE_READ_WRITE, options=_DIRECTORY, is_folder=True, listed=True
+        )
+        try:
+            for child in list_names(below):
+                _remove_listed(below, child)
+        finally:
+            os.close(below)
+    _delete(folder, name, is_folder=is_folder)
 
 
 def _open_child(
@@ -732,6 +774,7 @@ def _open_child(
     options: int = 0,
     *,
     is_folder: bool | None = False,
+    listed: bool = False,
 ) -> int:
     """Open or make an entry in an open folder on Windows, with every check of this module.
 
@@ -743,6 +786,7 @@ def _open_child(
         disposition: ``_OPEN`` or ``_CREATE``.
         options: More create options.
         is_folder: True when the entry must be a folder. The caller checks the other kinds.
+        listed: Whether Windows itself listed the name, so :func:`check_name` does not apply.
 
     Returns:
         The descriptor.
@@ -750,7 +794,8 @@ def _open_child(
     Raises:
         OSError: When the name is refused, the entry is a reparse point, or its real path is not ``name`` in ``folder``.
     """
-    check_name(name)
+    if not listed:
+        check_name(name)
     descriptor = _checked(_open_at(folder, name, access, share, disposition, options), folder=bool(is_folder))
     try:
         _check_place(folder, name, descriptor)
@@ -805,13 +850,12 @@ def _delete(folder: int, name: str, *, is_folder: bool) -> None:
 
     Args:
         folder: The open folder.
-        name: The name in it.
+        name: A checked name, or a name that Windows listed.
         is_folder: Whether to delete a folder. Else the entry is a file or a link, and a junction is a link.
 
     Raises:
         OSError: When the entry is missing or has the other kind, or a folder is not empty.
     """
-    check_name(name)
     descriptor = _open_at(folder, name, _DELETE | _READ_ATTRIBUTES | _SYNCHRONIZE, _SHARE_ALL, _OPEN, 0)
     try:
         _check_place(folder, name, descriptor)
@@ -960,7 +1004,7 @@ def _open_at(folder: int, name: str, access: int, share: int, disposition: int, 
 
     Args:
         folder: The open folder.
-        name: The name in it, after :func:`check_name`.
+        name: The name in it, after :func:`check_name`, or a name that Windows listed.
         access: The access mask.
         share: The share mode.
         disposition: ``_OPEN`` or ``_CREATE``.
@@ -1123,7 +1167,7 @@ def _rename(descriptor: int, folder: int, target: str) -> None:
 
 
 def _mark_deleted(descriptor: int) -> None:
-    """Delete an open entry when it closes.
+    """Delete an open entry, so its name is free when this descriptor closes.
 
     Args:
         descriptor: The entry, open with the delete right.
@@ -1131,6 +1175,13 @@ def _mark_deleted(descriptor: int) -> None:
     Raises:
         OSError: When Windows refuses the delete, as for a folder that is not empty.
     """
+    flags = wintypes.DWORD(_DELETE_NOW)
+    if _libraries()[0].SetFileInformationByHandle(
+        _handle(descriptor), _DISPOSITION_INFO_EX, ctypes.byref(flags), ctypes.sizeof(flags)
+    ):
+        return
+    if (code := ctypes.get_last_error()) not in _NOT_SUPPORTED:  # ty: ignore[missing-attribute]
+        raise _error(code)
     delete = ctypes.c_ubyte(1)
     if not _libraries()[0].SetFileInformationByHandle(
         _handle(descriptor), _DISPOSITION_INFO, ctypes.byref(delete), ctypes.sizeof(delete)

@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import threading
@@ -957,3 +958,40 @@ def test_a_link_to_a_server_is_not_followed(tmp_path: Path, monkeypatch: pytest.
     assert not workspace._gone("door")
     assert workspace._gone("door/a.txt")
     assert workspace.source_text("door/a.txt") is None
+
+
+@pytest.mark.windows
+def test_a_work_folder_with_dot_dot_stays_in_the_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Accept ``src/../lib`` on Windows as elsewhere, and refuse a way out.
+
+    Args:
+        tmp_path: The scratch folder.
+        monkeypatch: Pytest's patcher.
+    """
+    monkeypatch.setattr(fw, "IS_WINDOWS", True)
+    folder = tmp_path.resolve() / "copy"
+    for name in ("src", "lib"):
+        (folder / name).mkdir(parents=True)
+    runner = object.__new__(fw._CopyRunner)
+    runner.folder = folder
+    assert runner._workdir("src/../lib") == folder / "lib"
+    assert runner._workdir("src/../..") is None
+
+
+@on_windows
+def test_the_end_of_a_chat_deletes_a_read_only_file(state_dir: Path, tmp_path: Path) -> None:
+    """Delete the objects that git makes in the copy; Windows deletes no read-only file at the first try.
+
+    Args:
+        state_dir: The app's state folder.
+        tmp_path: The scratch folder.
+    """
+    root = tmp_path / "plain"
+    root.mkdir()
+    (root / "a.txt").write_text("a")
+    pick(state_dir, root)
+    workspace, _ = open_workspace("chat1", root)
+    (workspace.folder / "object").write_text("x")
+    (workspace.folder / "object").chmod(stat.S_IREAD)
+    close_workspace("chat1")
+    assert not workspace.session.exists()

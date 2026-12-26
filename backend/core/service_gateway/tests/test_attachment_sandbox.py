@@ -1773,3 +1773,33 @@ def test_an_attachment_folder_that_leads_to_a_server_is_not_followed(
     (tmp_path / link).parent.mkdir(exist_ok=True)
     make_server_link(monkeypatch, tmp_path / link)
     assert module._LocalFilesRunner(tmp_path, lambda _known: (set(), []))._copied == set()
+
+
+@pytest.mark.parametrize("kind", ["file", "folder", "link"])
+def test_only_a_file_can_be_the_marker_of_the_repository_copy(
+    tmp_path: Path, github: dict[str, Any], kind: str
+) -> None:
+    """Accept the marker of an earlier turn, and refuse a link or a folder that a command puts there.
+
+    Args:
+        tmp_path: The scratch folder.
+        github: The fake GitHub.
+        kind: What is at the place of the marker.
+    """
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    marker = workspace / module._REPO_MARKER
+    if kind == "file":
+        marker.write_text("")
+    elif kind == "folder":
+        marker.mkdir()
+    else:
+        marker.symlink_to(tmp_path / "missing")
+    archive = repo_browser.checkout_tarball(github_tarball({"a/b.txt": b"x"}))
+    if kind == "file":
+        module._put_local_repo(workspace, archive)
+        assert (workspace / "repo" / "a" / "b.txt").read_bytes() == b"x"
+    else:
+        with pytest.raises(OSError):
+            module._put_local_repo(workspace, archive)
+    assert not (tmp_path / "missing").exists()

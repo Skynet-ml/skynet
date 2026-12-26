@@ -31,7 +31,6 @@ import hashlib
 import logging
 import os
 import re
-import shutil
 import tempfile
 import threading
 import time
@@ -41,6 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from ...config import settings
+from ...connectors.github_repo import remove_tree as remove_own_folder
 from ...connectors.saved_secrets import SavedSecretStore
 from ...local.folder_tree import (
     EXEC_MARKER,
@@ -55,6 +55,7 @@ from ...local.folder_tree import (
 )
 from ...local.picked_folders import is_picked
 from ...models.blackbox import DRAFT_FILE_BYTES, clean_draft_path
+from ...platform_compat import IS_WINDOWS
 from ...safe_paths import (
     check_links,
     create_file,
@@ -126,6 +127,9 @@ class _CopyRunner(LocalCommandRunner):
             The directory, or None when it leaves the copy.
         """
         path = self.folder / (workdir or ".")
+        if IS_WINDOWS:
+            # ``check_links`` refuses "..". Windows itself removes it from the text of a path before it follows a link.
+            path = Path(os.path.normpath(path))
         try:
             # A command can make a link in the copy. Windows would send the user's login to the server of a link.
             check_links(path)
@@ -304,7 +308,7 @@ class FolderWorkspace:
         entries, _ = folder_entries(source, limit=None)
         # The same id the folder browser gives, so the drafts' workspace_base compares with it.
         self.base = folder_source_id(source, entries)
-        shutil.rmtree(session, ignore_errors=True)
+        remove_own_folder(session)
         self.folder.mkdir(parents=True)
         try:
             self.snapshot = copy_folder(source, self.folder, entries)
@@ -320,7 +324,7 @@ class FolderWorkspace:
                 self._egress.stop()
                 raise
         except BaseException:
-            shutil.rmtree(session, ignore_errors=True)
+            remove_own_folder(session)
             raise
 
     def source_changed(self) -> bool:
@@ -663,7 +667,7 @@ class FolderWorkspace:
         self.stop_commands()
         self.wait_stops()
         self._egress.stop()
-        shutil.rmtree(self.session, ignore_errors=True)
+        remove_own_folder(self.session)
 
 
 _WORKSPACES: dict[str, FolderWorkspace] = {}
@@ -707,11 +711,11 @@ def sweep_stale_copies() -> None:
     The app's start calls this before any setup chat opens a copy.
     """
     root = _state_root()
-    shutil.rmtree(root / SESSIONS_DIR, ignore_errors=True)
+    remove_own_folder(root / SESSIONS_DIR)
     egress = root / EGRESS_DIR
     if not is_redirect(egress) and egress.is_dir():
         for stale in egress.glob("egress-*"):
-            shutil.rmtree(stale, ignore_errors=True)
+            remove_own_folder(stale)
 
 
 def open_workspace(
@@ -814,7 +818,7 @@ def close_workspace(key: str) -> None:
             if workspace is not None:
                 workspace.close()
             elif settings.local_mode:
-                shutil.rmtree(session_folder(key), ignore_errors=True)
+                remove_own_folder(session_folder(key))
         except Exception:
             logger.exception("A setup folder copy failed to close")
 

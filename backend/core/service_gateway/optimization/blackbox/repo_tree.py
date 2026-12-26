@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import os
 import posixpath
 import re
 import shutil
@@ -50,6 +51,12 @@ _WINDOWS_SETTINGS = (
     "core.longpaths=true",
     "core.symlinks=false",
     "core.fileMode=false",
+)
+# The names that git refuses with core.protectNTFS and core.protectHFS. NTFS drops dots and spaces at the end, reads
+# ":" as a stream, and knows ``.git`` by its short name too. HFS+ ignores the characters of the second value.
+_GIT_NAME = re.compile(r"(?:\.git|git~1)[. ]*(?:[:\\].*)?", re.IGNORECASE | re.DOTALL)
+_HFS_IGNORES = dict.fromkeys(
+    [*range(0x200C, 0x2010), *range(0x202A, 0x202F), *range(0x206A, 0x2070), 0xFEFF],
 )
 
 # A run with a constraints file answers every refused action with this fixed
@@ -500,7 +507,7 @@ def patch_violations(
         problems.append("The change has a file header Skynet cannot read, so it cannot check the files it touches.")
     for path in paths or []:
         parts = path.split("/")
-        if path.startswith("/") or any(part in ("", ".", "..") for part in parts) or ".git" in parts:
+        if path.startswith("/") or any(part in ("", ".", "..") for part in parts) or any(map(is_git_name, parts)):
             problems.append(f"'{path}' is not a path inside the repository.")
         elif inside(folded := path.casefold(), exploits) or any(root.startswith(folded + "/") for root in exploits):
             # Generic text: the proposer must not learn where the hidden attacks live (SKY-353).
@@ -824,6 +831,55 @@ def _index_entries(checkout: Path) -> dict[str, tuple[str, str]]:
     return entries
 
 
+def is_git_name(name: str) -> bool:
+    """Tell whether some disk reads a path part as ``.git``.
+
+    Args:
+        name: One path part.
+
+    Returns:
+        Whether the part is ``.git`` in any letter case, or a form of it that NTFS or HFS+ accepts.
+    """
+    return _GIT_NAME.fullmatch(name.translate(_HFS_IGNORES)) is not None
+
+
+def check_member(member: tarfile.TarInfo, folder: str) -> None:
+    """Refuse an archive entry that can write git's own files, so no tree can give git a command to run (SKY-1466).
+
+    Args:
+        member: The entry.
+        folder: Folder the tree goes in, with the entries before this one.
+
+    Raises:
+        RuntimeError: When a part of the path is a ``.git`` name, a link leads the entry into ``.git``, or Windows
+            reads a part as more than one name.
+    """
+    top = len(Path(os.path.realpath(folder)).parts)
+    for path in (member.name, member.linkname) if member.islnk() else (member.name,):
+        parts = path.split("/")
+        if _WINDOWS and any("\\" in part or ":" in part for part in parts):
+            raise RuntimeError(f"Windows cannot hold the file name {path!r} of this repository.")
+        # A new link replaces what has its name, so only the folder above it is followed.
+        below = posixpath.dirname(path) if member.issym() else path
+        real = Path(os.path.realpath(Path(folder, below.lstrip("/")))).parts[top:]
+        if any(map(is_git_name, (*parts, *real))):
+            raise RuntimeError(f"The file name {path!r} of this repository leads to git's own files.")
+
+
+def checked_member(member: tarfile.TarInfo, folder: str) -> tarfile.TarInfo:
+    """Filter an archive entry with :func:`check_member` and tarfile's ``data`` filter.
+
+    Args:
+        member: The entry.
+        folder: Folder the tree goes in.
+
+    Returns:
+        The entry to write.
+    """
+    check_member(member, folder)
+    return tarfile.data_filter(member, folder)
+
+
 def _extract_on_windows(tree: tarfile.TarFile, destination: Path) -> dict[str, str]:
     """Unpack a tree where the disk holds no git links: each link becomes a text file with its target.
 
@@ -853,7 +909,7 @@ def _extract_on_windows(tree: tarfile.TarFile, destination: Path) -> dict[str, s
         Returns:
             The entry to write, or ``None`` for a link.
         """
-        checked = tarfile.data_filter(member, folder)
+        checked = checked_member(member, folder)
         path = _member_path(member.name)
         if member.issym():
             links[path] = member.linkname
@@ -914,7 +970,7 @@ def unpack_tree(chunks: Iterable[str | Path], destination: Path) -> Path:
         if _WINDOWS:
             modes = _extract_on_windows(tree, destination)
         else:
-            tree.extractall(destination, filter="data")
+            tree.extractall(destination, filter=checked_member)
     archive.unlink()
     _git(["init", "--quiet"], destination)
     if _WINDOWS:

@@ -87,6 +87,7 @@ from ..service_gateway.optimization.blackbox.protocol import (
 from ..service_gateway.optimization.blackbox.remote_sandbox import RemoteSandboxRuntime
 from ..service_gateway.optimization.blackbox.repo_tree import (
     REPO_SNAPSHOT_KEY,
+    checked_member,
     forget_file_stats,
     unpack_tree,
     version_patch,
@@ -583,7 +584,7 @@ def tree_patch(trees: TreeStore, run_id: str, base_tree: str, candidate_tree: st
             else:
                 entry.unlink()
         with tarfile.open(fileobj=BytesIO(tree_to_tar(trees, run_id, candidate_tree))) as archive:
-            archive.extractall(checkout, filter="data")
+            archive.extractall(checkout, filter=checked_member)
         # Both tars carry the same mtime, so git's cached stats can hide edits (SKY-843).
         forget_file_stats(checkout)
         return version_patch(checkout)

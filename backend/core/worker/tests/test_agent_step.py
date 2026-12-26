@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import gzip
+import io
+import tarfile
 import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -342,3 +344,20 @@ def test_the_gzip_level_changes_no_content_of_a_packed_folder(tmp_path: Path, mo
 
     assert len(before) < len(now)
     assert gzip.decompress(now) == gzip.decompress(before)
+
+
+def test_a_stored_tree_with_a_git_config_is_not_unpacked(tmp_path: Path) -> None:
+    """Refuse the config before the CLI runs git in the folder, and keep an absolute link (SKY-1466).
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+    """
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w:gz") as archive:
+        link = tarfile.TarInfo("link")
+        link.type, link.linkname = tarfile.SYMTYPE, "/etc/hosts"
+        archive.addfile(link)
+        archive.addfile(tarfile.TarInfo("git~1/config"), io.BytesIO())
+    with pytest.raises(RuntimeError, match="git's own files"):
+        agent_step._unpack(packed.getvalue(), tmp_path)
+    assert [path.name for path in tmp_path.iterdir()] == ["link"]

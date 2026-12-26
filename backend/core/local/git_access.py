@@ -329,7 +329,7 @@ def _check_clone(clone: Path) -> None:
                 "Skynet does not run from it. Clone the repository again."
             )
     for link in ("objects/info/alternates", "commondir"):
-        if (git_dir / link).exists() or is_link(git_dir / link):
+        if is_link(git_dir / link) or (git_dir / link).exists():
             raise RepoFetchError(
                 f"The local clone at {clone} reads git objects from another folder (.git/{link}). "
                 "Skynet does not run from it. Remove that file, or clone the repository again."

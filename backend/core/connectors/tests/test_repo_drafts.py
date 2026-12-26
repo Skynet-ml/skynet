@@ -396,3 +396,48 @@ def test_windows_changes_no_git_file_through_a_short_name(tmp_path: Path) -> Non
         write_to_checkout(tmp_path, {}, deleted=[f"{short}/config"])
     assert config.read_text() == "safe"
     assert not (tmp_path / "a.py").exists()
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_a_read_only_path_in_another_letter_case_is_refused_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, windows: bool
+) -> None:
+    """Compare as the disk does: on Windows ``Vendor`` is ``vendor``.
+
+    Args:
+        tmp_path: The scratch folder.
+        monkeypatch: Pytest's patcher.
+        windows: Whether the Windows rule applies.
+    """
+    monkeypatch.setattr(repo_drafts, "IS_WINDOWS", windows)
+    assert repo_drafts._is_readonly("Vendor/LIB/x.py", ("vendor/lib",)) is windows
+    assert repo_drafts._is_readonly("vendor/lib/x.py", ("Vendor/Lib",)) is windows
+    assert not repo_drafts._is_readonly("vendor/library", ("vendor/lib",))
+    if windows:
+        with pytest.raises(DraftFileError, match="read-only"):
+            write_to_checkout(tmp_path, {"Vendor/lib/x.py": "1"}, ("vendor/lib",))
+        assert list(tmp_path.iterdir()) == []
+
+
+def test_a_write_that_the_disk_refuses_is_a_draft_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Name the path, and do not let the raw disk error out.
+
+    Args:
+        tmp_path: The scratch folder.
+        monkeypatch: Pytest's patcher.
+    """
+
+    def refuse(*_args: object) -> int:
+        """Refuse the new file.
+
+        Args:
+            *_args: Ignored.
+
+        Raises:
+            PermissionError: Always.
+        """
+        raise PermissionError("Access is denied")
+
+    monkeypatch.setattr(repo_drafts, "create_file", refuse)
+    with pytest.raises(DraftFileError, match=r"a\.py cannot be written"):
+        write_to_checkout(tmp_path, {"a.py": "1"})
