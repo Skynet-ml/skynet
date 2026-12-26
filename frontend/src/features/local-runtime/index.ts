@@ -54,6 +54,7 @@ export {
   useChatCliAccounts,
 } from "./hooks/use-cli-accounts";
 export {
+  ACCOUNT_NAMES_CHANGED_EVENT,
   ACCOUNTS_CHANGED_EVENT,
   FIRST_ACCOUNT,
   noteSignIn,

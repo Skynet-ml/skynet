@@ -24,6 +24,9 @@ export interface CliAccounts {
 /** Fires after a change, so that every open list loads the accounts again. `detail` is the CLI, if known. */
 export const ACCOUNTS_CHANGED_EVENT = "skynet:cli-accounts-changed";
 
+/** Fires when a check finds a new email. The lists of accounts load again, but no CLI is asked again. */
+export const ACCOUNT_NAMES_CHANGED_EVENT = "skynet:cli-account-names-changed";
+
 const SIGN_INS_KEY = "skynet.cliSignIns";
 // Takes over when the window's session storage is blocked or full; a page reload then loses it.
 let memory: Record<string, boolean> | null = null;

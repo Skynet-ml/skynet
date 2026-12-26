@@ -36,7 +36,7 @@ from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from core.config import settings
 from core.local import cli_settings
@@ -156,6 +156,9 @@ _lock = threading.RLock()
 _in_use: Counter[tuple[str, str]] = Counter()
 _removing: set[tuple[str, str]] = set()
 _signing_out: set[tuple[str, str]] = set()
+_Answer = TypeVar("_Answer")
+# How often each account's sign-in changed, so an answer from before a change is not saved.
+_sign_ins: Counter[tuple[str, str]] = Counter()
 # Called with the provider and the account around each sign-in or sign-out of an added account.
 # ``cli_quota`` imports this module, so it adds itself here.
 login_change_listeners: list[Callable[[str, str], None]] = []
@@ -393,17 +396,21 @@ def add(provider_id: str) -> CliAccount:
     return account
 
 
-def keep_email(provider_id: str, account_id: str, email: str) -> None:
+def keep_email(provider_id: str, account_id: str, email: str, generation: int | None = None) -> None:
     """Save the email of an account's sign-in, so the app shows it without asking the CLI again.
 
     Args:
         provider_id: The provider.
         account_id: The account.
         email: The email, or an empty string to forget it.
+        generation: The :func:`sign_in_generation` from before the CLI gave the email. The email is not
+            saved when the sign-in changed after it.
     """
     try:
         with _lock:
-            # An answer from before a sign-out must not bring the email back.
+            if generation is not None and generation != sign_in_generation(provider_id, account_id):
+                return
+            # An answer that comes during a sign-out must not bring the email back.
             if email and is_leaving(provider_id, account_id):
                 return
             if find(provider_id, account_id).email != email:
@@ -800,6 +807,42 @@ def is_leaving(provider_id: str, account_id: str) -> bool:
         return (provider_id, account_id) in _signing_out | _removing
 
 
+def sign_in_generation(provider_id: str, account_id: str) -> int:
+    """Return a number that changes with each sign-in and sign-out of an account.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account.
+
+    Returns:
+        The number.
+    """
+    with _lock:
+        return _sign_ins[(provider_id, account_id)]
+
+
+def read_sign_in(provider_id: str, account_id: str, read: Callable[[], _Answer]) -> tuple[_Answer, int]:
+    """Ask a CLI about an account's sign-in, and ask once more when the sign-in changed meanwhile.
+
+    The app checks an account as soon as its sign-in ends, which can be just before :func:`login_changed`.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account.
+        read: Asks the CLI.
+
+    Returns:
+        The answer, and the :func:`sign_in_generation` from before the CLI gave it.
+    """
+    generation = sign_in_generation(provider_id, account_id)
+    answer = read()
+    # No new CLI may use the login while a sign-out runs.
+    if sign_in_generation(provider_id, account_id) == generation or is_leaving(provider_id, account_id):
+        return answer, generation
+    generation = sign_in_generation(provider_id, account_id)
+    return read(), generation
+
+
 def login_changed(provider_id: str, account_id: str) -> None:
     """Tell each listener that the sign-in of an added account changes.
 
@@ -807,6 +850,8 @@ def login_changed(provider_id: str, account_id: str) -> None:
         provider_id: The provider.
         account_id: The added account.
     """
+    with _lock:
+        _sign_ins[(provider_id, account_id)] += 1
     for listener in login_change_listeners:
         listener(provider_id, account_id)
 
@@ -993,11 +1038,15 @@ def signed_in(provider_id: str, account_id: str) -> bool | None:
         AccountError: ``not_installed`` or ``removed``.
     """
     find(provider_id, account_id)
-    if account_id == FIRST and provider_id == "claude-code" and claude_login_token(settings):
-        # A chat on the first account uses the sign-in made in Skynet, not the Mac's own one.
-        keep_email(provider_id, account_id, "")
-        return True
-    return own_sign_in(provider_id, account_id)
+    first_claude = account_id == FIRST and provider_id == "claude-code"
+    if not (first_claude and claude_login_token(settings)):
+        answer = own_sign_in(provider_id, account_id)
+        # The user can sign in to Skynet while the CLI answers.
+        if not (first_claude and claude_login_token(settings)):
+            return answer
+    # A chat on the first account uses the sign-in made in Skynet, not the Mac's own one.
+    keep_email(provider_id, account_id, "")
+    return True
 
 
 def own_sign_in(provider_id: str, account_id: str) -> bool | None:
@@ -1016,13 +1065,17 @@ def own_sign_in(provider_id: str, account_id: str) -> bool | None:
     Raises:
         AccountError: ``not_installed`` or ``removed``.
     """
-    status = _command(provider_id, account_id, VENDORS[provider_id].status, _STATUS_SECONDS)
+    status, generation = read_sign_in(
+        provider_id,
+        account_id,
+        lambda: _command(provider_id, account_id, VENDORS[provider_id].status, _STATUS_SECONDS),
+    )
     # Both CLIs answer 1 when signed out. Another code is a failure, such as an old CLI without the command.
     answer = {0: True, 1: False}.get(status.returncode) if status is not None else None
     if answer is False:
-        keep_email(provider_id, account_id, "")
+        keep_email(provider_id, account_id, "", generation)
     elif answer and status is not None and provider_id == "claude-code":
-        keep_email(provider_id, account_id, _printed_email(status.stdout))
+        keep_email(provider_id, account_id, _printed_email(status.stdout), generation)
     return answer
 
 
@@ -1033,7 +1086,8 @@ def _printed_email(output: str | None) -> str:
         output: The command's output.
 
     Returns:
-        The email, or an empty string when there is none, as for an API key.
+        The email, or an empty string when there is none, as for an API key. Output that is not a JSON
+        object also gives an empty string. The caller saves it, which clears the account's saved email.
     """
     try:
         printed = json.loads(output or "")

@@ -1475,6 +1475,10 @@ def _turn_account(
             if account_id is not None:
                 known = cli_quota.cached_account(provider_id, account_id) or {}
                 used = cli_accounts.find(provider_id, account_id)
+                # Each status check saves the email, so after a switch outside Skynet the last read of
+                # the limits can still describe the old sign-in.
+                if used.email and known.get("email") != used.email:
+                    known = {}
                 account |= {
                     "id": account_id,
                     "name": used.name or None,

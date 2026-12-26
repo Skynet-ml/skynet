@@ -765,7 +765,7 @@ def test_a_sign_out_marks_the_read_that_it_stops() -> None:
     """A killed process has exit code 1 on Windows, so the code alone cannot tell a stop from a failure."""
     process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"], text=True, **new_group_kwargs())
     key = cli_quota._account_key("claude-code", "work")
-    cli_quota._account_processes[key] = process
+    cli_quota._account_processes[key] = {process}
     try:
         cli_quota._forget_account("claude-code", "work")
         process.wait(30)

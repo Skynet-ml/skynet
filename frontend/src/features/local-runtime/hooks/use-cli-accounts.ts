@@ -6,6 +6,7 @@ import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import { msg } from "@/shared/lib/messages";
 import {
   ACCOUNT_CLIS,
+  ACCOUNT_NAMES_CHANGED_EVENT,
   ACCOUNTS_CHANGED_EVENT,
   ASK_ACCOUNT,
   carriedAccounts,
@@ -134,7 +135,8 @@ export async function cliAccountStatus(
     // The check can find a new email. The open lists then load again, once.
     const before = names[login];
     names[login] = status.name;
-    if (before !== undefined && before !== status.name) tellAccountsChanged(undefined, undefined, provider);
+    if (before !== undefined && before !== status.name)
+      window.dispatchEvent(new CustomEvent(ACCOUNT_NAMES_CHANGED_EVENT));
     return status;
   } catch (error) {
     // A failed read leaves the sign-in unknown, but the limit card then does not offer the account,
@@ -185,8 +187,11 @@ export function useCliAccounts(
   const reload = React.useCallback(() => setTries((n) => n + 1), []);
   React.useEffect(() => {
     if (!local) return;
-    window.addEventListener(ACCOUNTS_CHANGED_EVENT, reload);
-    return () => window.removeEventListener(ACCOUNTS_CHANGED_EVENT, reload);
+    const events = [ACCOUNTS_CHANGED_EVENT, ACCOUNT_NAMES_CHANGED_EVENT];
+    for (const event of events) window.addEventListener(event, reload);
+    return () => {
+      for (const event of events) window.removeEventListener(event, reload);
+    };
   }, [local, reload]);
   React.useEffect(() => {
     if (!local) return;

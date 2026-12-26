@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy.engine import Engine
 
 from ...config import settings
-from ...local import cli_quota
+from ...local import cli_accounts, cli_quota
 from ...models import ModelConfig
 from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ..routers import generalist_agent as agent_mod
@@ -86,6 +86,25 @@ def test_a_cli_turn_names_the_account_of_its_chat(pick: str, provider: str) -> N
     guest = _account(pick, guest=True)
     assert guest is not None
     assert not {"id", "name", "email", "plan"} & {key for key, value in guest.items() if value}
+
+
+@pytest.mark.parametrize(
+    ("saved", "plan"), [("user@example.com", "pro"), ("other@example.com", None)], ids=["same", "switched"]
+)
+def test_the_saved_email_wins_over_the_last_read_of_the_limits(saved: str, plan: str | None) -> None:
+    """After a switch outside Skynet, the last read describes the old sign-in, so its email and plan do not show.
+
+    Args:
+        saved: The email that the last sign-in check saved.
+        plan: The plan that the details show.
+    """
+    folder = local_workspace("c1")
+    folder.mkdir(parents=True)
+    (folder / "cli-session.json").write_text(json.dumps({"provider": "claude-code"}))
+    cli_accounts.keep_email("claude-code", cli_accounts.FIRST, saved)
+    account = _account("claude-code/claude-haiku-5-5")
+    assert account is not None
+    assert (account["email"], account["plan"]) == (saved, plan)
 
 
 def test_an_own_key_turn_names_the_provider_and_the_label_of_its_key(monkeypatch: pytest.MonkeyPatch) -> None:

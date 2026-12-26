@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from core.api.routers import local_accounts
 from core.config import settings
 from core.local import cli_accounts, cli_quota, host_login
 from core.local.chat_providers import kept_clis, registry
@@ -223,7 +224,7 @@ async def test_leaving_an_account_stops_its_read_first(
     await _until(lambda: all((each / "pid").is_file() and (each / "pid").read_text() for each in (folder, other)))
     keys = [cli_quota._account_key(provider, item.id) for item in cli_accounts.accounts(provider)[1:]]
     await _until(lambda: all(key in cli_quota._account_processes for key in keys))
-    running, others = (cli_quota._account_processes[key] for key in keys)
+    ([running], [others]) = (cli_quota._account_processes[key] for key in keys)
     run = cli_accounts._command
 
     def after_the_read(*args: Any) -> subprocess.CompletedProcess[str] | None:
@@ -252,6 +253,90 @@ async def test_leaving_an_account_stops_its_read_first(
         (other / "slow").unlink()
         # The next sign-in can be another person, so the sign-out forgets the email.
         assert _shown(cli) == [("", "reconnect", []), ("Home", "ok", [7.0])]
+
+
+async def test_a_sign_out_stops_each_of_two_reads(calls: Path) -> None:
+    """The email read and the limits read of one account run at the same time, and an ended one hides no other."""
+    account, folder = _add("codex-cli", "me@example.com", 40)
+    row = cli_accounts.find("codex-cli", account)
+    key = cli_quota._account_key("codex-cli", account)
+    (folder / "slow").touch()
+    reads = [
+        asyncio.create_task(asyncio.to_thread(read, row))
+        for read in (cli_quota.keep_codex_email, cli_quota._read_codex_account, cli_quota.keep_codex_email)
+    ]
+    await _until(lambda: len(cli_quota._account_processes.get(key, ())) == 3)
+    running = list(cli_quota._account_processes[key])
+    try:
+        cli_quota._kill_group(running[0])
+        await _until(lambda: len(cli_quota._account_processes[key]) == 2)
+        await cli_accounts.sign_out("codex-cli", account)
+        assert [process.poll() is not None for process in running] == [True, True, True]
+        (folder / "slow").unlink()
+        await asyncio.gather(*reads)
+        assert key not in cli_quota._account_processes
+        assert cli_accounts.find("codex-cli", account).email == ""
+    finally:
+        for process in running:
+            cli_quota._kill_group(process)
+
+
+@pytest.mark.parametrize("ended", [False, True])
+def test_a_cli_that_registers_late_stops(calls: Path, monkeypatch: pytest.MonkeyPatch, ended: bool) -> None:
+    """A CLI that started before a sign-out stops, also when it registers after the sign-out began or ended."""
+    account, _ = _add("codex-cli", "Work", 40)
+    row = cli_accounts.find("codex-cli", account)
+    stopped: list[object] = []
+    monkeypatch.setattr(cli_quota, "_kill_group", stopped.append)
+    process: Any = subprocess.Popen(["/usr/bin/true"], text=True)
+    process.wait(10)
+    before = cli_accounts.sign_in_generation("codex-cli", account)
+    with cli_quota._account_process(row, process, before):
+        assert stopped == []
+    if ended:
+        cli_accounts.login_changed("codex-cli", account)
+    else:
+        monkeypatch.setattr(cli_accounts, "is_leaving", lambda *_args: True)
+    with cli_quota._account_process(row, process, before):
+        assert stopped == [process]
+
+
+@pytest.mark.parametrize("read", [cli_quota.keep_codex_email, cli_quota._read_codex_account])
+def test_codex_saves_no_email_from_before_a_sign_out(
+    calls: Path, monkeypatch: pytest.MonkeyPatch, read: Callable[[cli_accounts.CliAccount], Any]
+) -> None:
+    """The answer of the old sign-in comes after a whole sign-out, and the email stays forgotten."""
+    account, _ = _add("codex-cli", "", 40)
+    row = cli_accounts.find("codex-cli", account)
+    emails = ["old@example.com"]
+
+    def answer(*_args: Any) -> dict[Any, dict[str, Any]]:
+        """Answer with the old sign-in once, while the account signs out, and then as signed out.
+
+        Args:
+            _args: Unused.
+
+        Returns:
+            The answers.
+        """
+        if not emails:
+            return {number: {"result": {"account": None, "requiresOpenaiAuth": True}} for number in (2, 3)}
+        cli_accounts.login_changed("codex-cli", account)
+        old = {"account": {"email": emails.pop(), "planType": "pro"}}
+        return {2: {"result": old}, 3: {"result": old}}
+
+    monkeypatch.setattr(cli_quota, "_host_codex_requests", answer)
+    read(row)
+    assert cli_accounts.find("codex-cli", account).email == ""
+
+
+def test_the_usage_panel_and_settings_name_the_first_account_alike(calls: Path) -> None:
+    """Only the limits of a Claude sign-in made in Skynet name its email, and both screens show it."""
+    quota = cli_quota._quota("ok", account={"email": "me@example.com", "plan": "max"})
+    cli_quota._cache["claude"] = (time.monotonic(), quota)
+    shown = local_accounts._rows(cli_accounts.accounts("claude-code"))[0]["name"]
+    assert shown == "me@example.com"
+    assert cli_quota.read_account_quotas(wait_seconds=30)["claude"]["account_name"] == shown
 
 
 @_BOTH

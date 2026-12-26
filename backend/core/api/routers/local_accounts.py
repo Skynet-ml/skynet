@@ -2,7 +2,8 @@
 
 The ``/local/host-cli/accounts`` routes list, add, change, check, sign out and remove the
 accounts that :mod:`core.local.cli_accounts` keeps. They exist only in local mode and stay out
-of the OpenAPI schema. An answer holds account emails and states only: no path and no login. An account signs in on the Mac through the host sign-in routes of ``local_runtime``,
+of the OpenAPI schema. An answer holds account emails and states only: no path and no login.
+An account signs in on the Mac through the host sign-in routes of ``local_runtime``,
 with ``<provider id>@<account id>`` as the provider.
 """
 
@@ -36,22 +37,6 @@ class AccountChange(BaseModel):
     paused: bool | None = None
 
 
-def _name(account: cli_accounts.CliAccount) -> str:
-    """Return what the app shows for an account.
-
-    Args:
-        account: The account.
-
-    Returns:
-        The email of its sign-in, else a name from an older Skynet, else an empty string.
-    """
-    if not account.email and account.provider_id == "claude-code" and account.id == cli_accounts.FIRST:
-        # The sign-in made in Skynet: only the read of its limits names its email.
-        known = cli_quota.cached_account(account.provider_id, account.id) or {}
-        return known.get("email") or account.name
-    return account.label
-
-
 def _rows(accounts: list[cli_accounts.CliAccount]) -> list[dict[str, Any]]:
     """Shape accounts for the app.
 
@@ -62,7 +47,10 @@ def _rows(accounts: list[cli_accounts.CliAccount]) -> list[dict[str, Any]]:
         ``{id, name, default, paused}`` rows; the first account has the id ``first``, and ``name``
         is the account's email.
     """
-    return [{"id": row.id, "name": _name(row), "default": row.default, "paused": row.paused} for row in accounts]
+    return [
+        {"id": row.id, "name": cli_quota.account_name(row), "default": row.default, "paused": row.paused}
+        for row in accounts
+    ]
 
 
 def _refused(error: cli_accounts.AccountError) -> HTTPException:
@@ -204,7 +192,7 @@ def create_local_accounts_router(*, job_store: Any) -> APIRouter:
             signed_in = cli_accounts.signed_in(provider_id, account_id)
             if signed_in and provider_id == "codex-cli":
                 cli_quota.keep_codex_email(cli_accounts.find(provider_id, account_id))
-            return {"signed_in": signed_in, "name": _name(cli_accounts.find(provider_id, account_id))}
+            return {"signed_in": signed_in, "name": cli_quota.account_name(cli_accounts.find(provider_id, account_id))}
         except cli_accounts.AccountError as error:
             raise _refused(error) from error
 

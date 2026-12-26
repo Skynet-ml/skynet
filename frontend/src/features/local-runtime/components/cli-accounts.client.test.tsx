@@ -98,6 +98,7 @@ let emails: Record<string, string> = {};
 async function mount(rows: CliAccount[], signedIn: Record<string, boolean | null> = {}, refuse?: string) {
   let accounts = rows;
   const sent: Sent[] = [];
+  const checks: string[] = [];
   const logins: string[] = [];
   globalThis.fetch = async (input, init) => {
     const path = decodeURIComponent(String(input).replace("http://api.test", ""));
@@ -110,6 +111,7 @@ async function mount(rows: CliAccount[], signedIn: Record<string, boolean | null
     if (path.endsWith("/status")) {
       await gate;
       const id = path.split("/").at(-2)!;
+      checks.push(id);
       // The check saves the email with the account, so the next list has it too.
       accounts = accounts.map((row) => (row.id === id ? { ...row, name: emails[id] ?? row.name } : row));
       const account = accounts.find((row) => row.id === id);
@@ -159,6 +161,7 @@ async function mount(rows: CliAccount[], signedIn: Record<string, boolean | null
   return {
     host,
     sent,
+    checks,
     logins,
     row: (id: string) => host.querySelector<HTMLElement>(`[data-account="${id}"]`),
     button: (name: string) => find("button", name),
@@ -374,6 +377,19 @@ void test("a finished sign-in offers no second one while the new state loads", a
     release();
     gate = undefined;
     loginRefusal = "start_failed";
+    await m.unmount();
+  }
+});
+
+void test("a new email shows after one check of each account", async () => {
+  emails = { work: "new@example.com" };
+  const m = await mount([first, work], { first: true, work: true });
+  try {
+    await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 30)));
+    assert.match(m.row("work")?.textContent ?? "", /new@example\.com/);
+    assert.deepEqual(m.checks.sort(), ["first", "work"]);
+  } finally {
+    emails = {};
     await m.unmount();
   }
 });

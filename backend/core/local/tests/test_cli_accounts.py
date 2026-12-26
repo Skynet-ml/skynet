@@ -498,6 +498,93 @@ def test_claudes_status_updates_the_email(calls: Path, monkeypatch: pytest.Monke
         assert shown() == ""
 
 
+def _status_answers(
+    monkeypatch: pytest.MonkeyPatch, account: str, answers: list[tuple[int, str]], *, change: bool = True
+) -> list[int]:
+    """Give each status command its own answer, and change the sign-in during the first one.
+
+    Args:
+        monkeypatch: The patcher.
+        account: The Claude Code account.
+        answers: The exit code and the email of each command.
+        change: Whether the sign-in changes during the first command.
+
+    Returns:
+        A list that gets one item for each command.
+    """
+    asked: list[int] = []
+
+    def status(*_args: Any) -> subprocess.CompletedProcess[str]:
+        """Answer the next status command.
+
+        Args:
+            _args: Unused.
+
+        Returns:
+            The ended command.
+        """
+        code, email = answers[len(asked)]
+        asked.append(code)
+        if change and len(asked) == 1:
+            cli_accounts.login_changed("claude-code", account)
+        return subprocess.CompletedProcess([], code, json.dumps({"email": email}))
+
+    monkeypatch.setattr(cli_accounts, "_command", status)
+    return asked
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "email"),
+    [
+        ((0, "old@example.com"), (1, ""), ""),
+        ((0, "old@example.com"), (0, "new@example.com"), "new@example.com"),
+        ((1, ""), (0, "new@example.com"), "new@example.com"),
+    ],
+)
+def test_a_sign_in_that_changes_during_the_check_is_asked_again(
+    calls: Path, monkeypatch: pytest.MonkeyPatch, before: tuple[int, str], after: tuple[int, str], email: str
+) -> None:
+    """A sign-out or a new sign-in during the check leaves the answer and the email of the present sign-in."""
+    account = cli_accounts.add("claude-code").id
+    asked = _status_answers(monkeypatch, account, [before, after])
+    assert cli_accounts.signed_in("claude-code", account) is (after[0] == 0)
+    assert len(asked) == 2
+    assert cli_accounts.find("claude-code", account).email == email
+
+
+def test_a_check_during_a_sign_out_starts_no_second_cli(calls: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The account is leaving, so the old answer saves no email and no new CLI uses the login."""
+    account = cli_accounts.add("claude-code").id
+    asked = _status_answers(monkeypatch, account, [(0, "old@example.com")])
+    monkeypatch.setattr(cli_accounts, "is_leaving", lambda *_args: True)
+    cli_accounts.signed_in("claude-code", account)
+    assert len(asked) == 1
+    assert cli_accounts.find("claude-code", account).email == ""
+
+
+def test_an_email_from_before_a_change_is_not_saved(calls: Path) -> None:
+    """Neither an old email nor an old empty answer replaces the email of the new sign-in."""
+    account = cli_accounts.add("claude-code").id
+    before = cli_accounts.sign_in_generation("claude-code", account)
+    cli_accounts.login_changed("claude-code", account)
+    now = cli_accounts.sign_in_generation("claude-code", account)
+    cli_accounts.keep_email("claude-code", account, "new@example.com", now)
+    for old in ("old@example.com", ""):
+        cli_accounts.keep_email("claude-code", account, old, before)
+        assert cli_accounts.find("claude-code", account).email == "new@example.com"
+
+
+def test_a_sign_in_made_in_skynet_during_the_check_forgets_the_macs_email(
+    calls: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first Claude account then uses Skynet's own sign-in, so the email of the Mac's one does not stay."""
+    _status_answers(monkeypatch, cli_accounts.FIRST, [(0, "mac@example.com")], change=False)
+    tokens = iter([None, "skynet-token"])
+    monkeypatch.setattr(cli_accounts, "claude_login_token", lambda _settings: next(tokens))
+    assert cli_accounts.signed_in("claude-code", cli_accounts.FIRST) is True
+    assert cli_accounts.find("claude-code", cli_accounts.FIRST).email == ""
+
+
 def test_the_list_of_an_older_app_loads_whole_and_survives_a_change(calls: Path, tmp_path: Path) -> None:
     """Accounts with user-given names and no email keep their ids, names and states, also after a new save."""
     ids = [letter * 32 for letter in "abc"]
