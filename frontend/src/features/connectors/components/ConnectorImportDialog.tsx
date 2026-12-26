@@ -3,6 +3,7 @@
 import { EmptyState } from "@/shared/ui/empty-state";
 import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
 import { Skeleton } from "@/shared/ui/skeleton";
+import { useStepSlide } from "@/shared/ui/use-step-slide";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import * as React from "react";
 import { toast } from "react-toastify";
@@ -205,6 +206,7 @@ export function ConnectorImportDialog({
   const [attempt, setAttempt] = React.useState(0);
 
   const [selected, setSelected] = React.useState<ConnectorEntry | null>(null);
+  const slide = useStepSlide(selected === null ? 0 : 1, open);
   const [preview, setPreview] = React.useState<HubPreview | null>(null);
   const [previewLoading, setPreviewLoading] = React.useState(false);
   const [previewExpanded, setPreviewExpanded] = React.useState(false);
@@ -459,7 +461,7 @@ export function ConnectorImportDialog({
             <div className="mt-3 max-h-[min(24rem,55vh)] overflow-hidden">{listBones}</div>
           </div>
         ) : selected === null ? (
-          <div className="flex min-h-0 flex-1 flex-col px-5 pb-5 pt-4">
+          <div key="list" className={cn("flex min-h-0 flex-1 flex-col px-5 pb-5 pt-4", slide)}>
             <div className="mb-3 flex min-w-0 items-center gap-1.5">
               <Button
                 variant="ghost"
@@ -629,7 +631,7 @@ export function ConnectorImportDialog({
             </div>
           </div>
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col">
+          <div key="preview" className={cn("flex min-h-0 flex-1 flex-col", slide)}>
             <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 pb-4 pt-4">
               <div className="flex items-center gap-2">
                 <Button
