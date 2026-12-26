@@ -560,7 +560,7 @@ export function TokenUsageSkeleton({ label }: { label: string }) {
           </div>
           <div className="grid grid-cols-2 gap-x-2 gap-y-3 @2xl:grid-cols-4">
             {[0, 1, 2, 3].map((tile) => (
-              <div key={tile} className="flex min-w-0 flex-col gap-1.5">
+              <div key={tile} className="flex min-w-0 flex-col gap-1.5 odd:pe-4 @2xl:not-last:pe-4">
                 <div className="h-4">
                   <Skeleton width="50%" height={12} />
                 </div>
@@ -762,7 +762,7 @@ export function TokenUsageBlocks({
             // percent close it, so the bar's share is readable, not only seen.
             <div
               key={key}
-              className="usage-swap flex min-w-0 flex-col gap-1.5"
+              className="usage-swap flex min-w-0 flex-col gap-1.5 odd:pe-4 @2xl:not-last:pe-4"
               style={{ animationDelay: `${index * 40}ms` }}
             >
               <dt className="truncate text-xs font-medium text-muted-foreground">{msg(key)}</dt>
