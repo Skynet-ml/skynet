@@ -45,6 +45,7 @@ def test_expected_failure():
     ("reason", "core", "all_"),
     [
         ("needs macOS zsh", True, True),
+        ("needs real Windows", True, True),
         ("Row locks need PostgreSQL.", True, True),
         ("Docker or the local ubuntu:24.04 image is missing.", True, True),
         ("could not import 'shinka.core.async_runner': No module named 'shinka'", True, True),
