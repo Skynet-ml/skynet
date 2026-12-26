@@ -18,7 +18,7 @@ import dspy
 import pytest
 
 from core.service_gateway.agents import browser_tools as bt
-from core.service_gateway.agents import cli_turn, pi_react
+from core.service_gateway.agents import cli_turn, command_groups, pi_react
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.generalist import (
     ApprovalRegistry,
@@ -153,6 +153,23 @@ def test_read_control_refuses_missing_stale_and_remote_files(tmp_path: Path) -> 
     assert bt.read_control(str(tmp_path)) is None
     (tmp_path / bt.CONTROL_FILE).write_text("not json", encoding="utf-8")
     assert bt.read_control(str(tmp_path)) is None
+
+
+def test_read_control_sends_no_signal_on_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On Windows the check opens the desktop app's process, because ``os.kill(pid, 0)`` sends Ctrl+C there."""
+    signals: list[tuple[int, int]] = []
+    kernel32 = SimpleNamespace(
+        OpenProcess=lambda *_: 7,
+        WaitForSingleObject=lambda *_: command_groups._WAIT_TIMEOUT,
+        CloseHandle=lambda _: 1,
+    )
+    monkeypatch.setattr(command_groups, "IS_WINDOWS", True)
+    monkeypatch.setattr(command_groups, "_kernel32", kernel32)
+    monkeypatch.setattr(os, "kill", lambda pid, number: signals.append((pid, number)))
+    _write_control(tmp_path, "http://127.0.0.1:5000", pid=4321)
+
+    assert bt.read_control(str(tmp_path)) == ("http://127.0.0.1:5000", "secret")
+    assert signals == []
 
 
 async def test_call_sends_token_and_drops_unset_args(fake_browser: tuple[Path, list[dict[str, Any]]]) -> None:
