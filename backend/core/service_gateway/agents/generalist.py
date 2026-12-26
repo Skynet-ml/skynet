@@ -288,6 +288,7 @@ from .tagged_models import TaggedModels
 from .todo_tools import TODO_WRITE_TOOL, TodoState, todo_tool
 from .token_count import token_counter, tokenizer_name
 from .tool_output import ToolOutputStream, tool_stream
+from .vendor_token_count import vendor_token_sizes
 from .web_skills import SKILL_WORKSPACE_PROMPT, WEB_SKILLS_PROMPT, chat_skills, has_skill_files, repo_skills_note
 from .workspace_tools import (
     DRAFT_BASE_FIELD,
@@ -6284,10 +6285,11 @@ def _record_model_calls(lm: Any) -> list[dict[str, Any]]:
         lm: The turn's language model.
 
     Returns:
-        The list that gets one ``{messages, tools, usage, cost}`` dict per
+        The list that gets one ``{messages, tools, provider, usage, cost}`` dict per
         call; it stays empty for an LM with no history hook. Only the first
         call with input tokens keeps its ``messages`` and ``tools``; the
-        others hold ``None`` there. ``cost`` is the cost the provider
+        others hold ``None`` there. ``provider`` is the host that OpenRouter
+        names in the reply, or ``None``. ``cost`` is the cost the provider
         reported in ``usage``, or ``None`` when it reported none.
     """
     calls: list[dict[str, Any]] = []
@@ -6314,6 +6316,7 @@ def _record_model_calls(lm: Any) -> list[dict[str, Any]]:
                 {
                     "messages": entry.get("messages") if first else None,
                     "tools": kwargs.get("tools") if first and isinstance(kwargs, Mapping) else None,
+                    "provider": getattr(entry.get("response"), "provider", None),
                     "usage": usage,
                     # dspy's ``cost`` is LiteLLM's own price, 0.0 for a model it cannot price. Billing
                     # reads the provider's ``usage.cost``, so the chat shows that one (SKY-1353).
@@ -6451,6 +6454,7 @@ def turn_context_usage(
     max_output: int | None,
     by_tokens: bool = True,
     too_slow: bool = False,
+    sizes: dict[str, int] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
     """Build a Skynet turn's ``context_usage`` event data and the state the chat stores (SKY-1334).
 
@@ -6481,6 +6485,8 @@ def turn_context_usage(
         too_slow: Whether a count by tokens ran out of time. The next turns
             then keep the split by text length while the parts stay the same,
             so only one turn waits for the count.
+        sizes: The exact tokens of each part and of the ``messages``, from
+            :func:`vendor_token_sizes`; ``None`` counts them here.
 
     Returns:
         The event data and the new state, or ``None`` when no call reported usage.
@@ -6519,6 +6525,9 @@ def turn_context_usage(
     ):
         system_and_tools, parts = stored_total, stored_parts
         fingerprint = fingerprint if too_slow else previous["fingerprint"]
+    elif sizes is not None:
+        part_sizes = {part: count for part, count in sizes.items() if part != "messages"}
+        system_and_tools, parts = split_system_and_tools(turn_start, sum(sizes.values()), sizes["messages"], part_sizes)
     else:
         size = token_counter(model, _TOKEN_COUNT_SECONDS) if by_tokens else _text_length
         fingerprint = fingerprint if by_tokens or too_slow else by_length
@@ -6569,32 +6578,59 @@ def turn_context_usage(
 
 
 async def _report_context_usage(
-    calls: list[dict[str, Any]], *, emit: Callable[[dict], None], todo_counts: Any, **options: Any
+    calls: list[dict[str, Any]],
+    *,
+    emit: Callable[[dict], None],
+    todo_counts: Any,
+    exact_for: Collection[str] = (),
+    skill_texts: Collection[str] = (),
+    **options: Any,
 ) -> None:
     """Emit a turn's ``context_usage`` and ``context_state`` events, with its parts counted off the event loop.
 
     A count that fails, is slow, or that a stop cuts short falls back to the
-    text length, so the turn always reports (SKY-1333).
+    text length, so the turn always reports (SKY-1333). When the turn measured
+    its parts anew, the vendor that served it can then count them exactly in
+    the time that is left; without that count, the local one stays.
 
     Args:
         calls: The turn's recorded model calls.
         emit: The turn's emitter.
         todo_counts: The to-do counts that the stored state keeps.
+        exact_for: The users of a chat whose vendor may count it, when each
+            one's data policy allows that; empty keeps the count on this server.
+        skill_texts: The texts that ``skill_text`` joins.
         **options: The other arguments of :func:`turn_context_usage`.
 
     Raises:
         asyncio.CancelledError: If the turn stops during the count, after the events.
     """
     stop: asyncio.CancelledError | None = None
+    report: tuple[dict[str, Any], dict[str, Any]] | None = None
     try:
         async with asyncio.timeout(_TOKEN_COUNT_SECONDS):
             report = await asyncio.to_thread(turn_context_usage, calls, **options)
+            stored = options["previous"] or {}
+            if exact_for and report is not None and report[1]["fingerprint"] != stored.get("fingerprint"):
+                first = next(call for call in calls if _usage_field(call["usage"], "prompt_tokens") > 0)
+                sizes = await vendor_token_sizes(
+                    first,
+                    model=options["model"],
+                    input_tokens=_usage_field(first["usage"], "prompt_tokens"),
+                    connector_names=options["connector_names"],
+                    skill_texts=skill_texts,
+                    usernames=exact_for,
+                )
+                if sizes is not None:
+                    exact: dict[str, Any] = {**options, "previous": None, "sizes": sizes}
+                    report = turn_context_usage(calls, **exact)
     except (asyncio.CancelledError, Exception) as error:
         stop = error if isinstance(error, asyncio.CancelledError) else None
         if stop is None:
             # Only the type: the message of a tokenizer error can hold prompt text.
             logger.warning("Could not count the context by tokens: %s", type(error).__name__)
-        report = turn_context_usage(calls, **options, by_tokens=False, too_slow=isinstance(error, TimeoutError))
+        if report is None:
+            report = turn_context_usage(calls, **options, by_tokens=False, too_slow=isinstance(error, TimeoutError))
     if report is not None:
         emit({"event": "context_usage", "data": report[0]})
         emit({"event": "context_state", "data": {**report[1], "todo": todo_counts}})
@@ -6645,6 +6681,7 @@ async def _drive_generalist_agent(
     todos: dict[str, Any] | None = None,
     todo_counts: dict[str, Any] | None = None,
     follow_up: FollowedPull | None = None,
+    exact_count: bool = False,
     command_variables: bool,
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
@@ -6721,6 +6758,8 @@ async def _drive_generalist_agent(
         todo_counts: How long the last turn left that list untouched, or ``None``.
         follow_up: The pull request whose events started this turn, or None
             for a turn that a message started.
+        exact_count: Whether the vendor that serves the turn may count its
+            context parts (:func:`_vendor_may_count`).
         command_variables: Whether the turn's commands get the saved
             variables of the chat's environment.
 
@@ -7730,6 +7769,14 @@ async def _drive_generalist_agent(
                             skill_names=[skill.name for skill in skills],
                             named_skills=[skill.name for skill in picked],
                             skill_text=(listing_text or "") + (picked_text or ""),
+                            skill_texts=[text for text in (listing_text, picked_text) if text],
+                            exact_for={
+                                name
+                                for name in (approval_owner, feedback_target.username if feedback_target else None)
+                                if name
+                            }
+                            if exact_count
+                            else (),
                             window=context_window,
                             max_output=max_output_tokens,
                         )
@@ -7920,6 +7967,27 @@ def build_turn_lm(model_config: ModelConfig | None) -> Any:
     override = apply_model_reasoning_config(override)
     _apply_interactive_timeout(override)
     return build_language_model(override, disable_cache=True)
+
+
+def _vendor_may_count(model_config: ModelConfig | None) -> bool:
+    """Tell whether a turn's context may go to a vendor's count endpoint (SKY-1333).
+
+    Only a turn on Skynet's own managed route may. A chat of the Mac app, on
+    the user's own key, or on another endpoint has no such route, and the
+    count must not add one.
+
+    Args:
+        model_config: The turn's resolved model config, or ``None`` for the default agent model.
+
+    Returns:
+        Whether the turn is managed.
+    """
+    if settings.local_mode or settings.generalist_agent_base_url:
+        return False
+    if model_config is None:
+        return True
+    own_route = {"api_key", "api_base", "base_url", HOSTED_INFERENCE_KEY} & model_config.extra.keys()
+    return model_config.token_source != TOKEN_SOURCE_BYOK and not model_config.base_url and not own_route
 
 
 @dataclass
@@ -8275,6 +8343,7 @@ async def run_generalist_agent(
             hand_over=hand_over,
             asks_user=events.asks_user,
             follow_up=follow_up,
+            exact_count=cli_model is None and _vendor_may_count(model_config),
             command_variables=command_variables,
         )
     )

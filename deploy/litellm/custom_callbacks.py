@@ -18,6 +18,10 @@ the point, exactly like Azure's model router. Explicit (non-auto) requests
 keep the stock restamp behavior. Side benefit: the proxy's own spend logs
 record the concrete served model instead of the unpriced router group.
 
+A third patch keeps the ``provider`` field of OpenRouter's chunks, which
+LiteLLM's chunk parser drops. The backend reads it to learn which vendor served
+a chat (``install_openrouter_provider_patch`` in the same backend module).
+
 LiteLLM has no "run code at startup" hook, so the patches ride the callback
 loader: ``config.yaml`` registers ``custom_callbacks.proxy_handler_instance``,
 importing this module — the callback object itself is a no-op.
@@ -27,11 +31,17 @@ from litellm.integrations.custom_logger import CustomLogger
 from litellm.litellm_core_utils.streaming_handler import CustomStreamWrapper
 
 try:
+    from litellm.llms.openrouter.chat.transformation import OpenRouterChatCompletionStreamingHandler
+except ImportError:  # pragma: no cover - depends on litellm internals
+    OpenRouterChatCompletionStreamingHandler = None
+
+try:
     from litellm.proxy import proxy_server
 except ImportError:  # pragma: no cover - depends on litellm internals
     proxy_server = None
 
 _PATCH_FLAG = "_skynet_served_model_patch"
+_PROVIDER_PATCH_FLAG = "_skynet_provider_patch"
 
 
 def _install_chunk_adoption() -> None:
@@ -87,8 +97,43 @@ def _install_restamp_carveout() -> None:
     print("skynet: auto-route restamp carve-out installed", flush=True)
 
 
+def _install_provider_passthrough() -> None:
+    """Keep the provider OpenRouter names on each chunk, and send it with the last text chunk. Idempotent."""
+    if OpenRouterChatCompletionStreamingHandler is None:
+        print("skynet: openrouter chunk parser not found; provider passthrough disabled", flush=True)
+        return
+    parser = OpenRouterChatCompletionStreamingHandler.chunk_parser
+    if not getattr(parser, _PROVIDER_PATCH_FLAG, False):
+
+        def _provider_keeping_parser(self, chunk):
+            """Parse the chunk, and copy its provider to the parsed chunk."""
+            parsed = parser(self, chunk)
+            provider = chunk.get("provider")
+            if isinstance(provider, str):
+                parsed.provider = provider
+            return parsed
+
+        setattr(_provider_keeping_parser, _PROVIDER_PATCH_FLAG, True)
+        OpenRouterChatCompletionStreamingHandler.chunk_parser = _provider_keeping_parser
+
+    # The proxy writes plain text chunks with a fast serializer that knows only the OpenAI fields.
+    fast = getattr(proxy_server, "_fast_serialize_simple_model_response_stream", None) if proxy_server else None
+    if fast is None or getattr(fast, _PROVIDER_PATCH_FLAG, False):
+        return
+
+    def _provider_keeping_serializer(chunk):
+        """Leave the finish chunk to the full serializer, which writes the provider; the others stay fast."""
+        finished = any(getattr(choice, "finish_reason", None) for choice in getattr(chunk, "choices", None) or [])
+        return None if finished and getattr(chunk, "provider", None) else fast(chunk)
+
+    setattr(_provider_keeping_serializer, _PROVIDER_PATCH_FLAG, True)
+    proxy_server._fast_serialize_simple_model_response_stream = _provider_keeping_serializer
+    print("skynet: provider passthrough installed", flush=True)
+
+
 _install_chunk_adoption()
 _install_restamp_carveout()
+_install_provider_passthrough()
 
 
 class _ServedModelPatch(CustomLogger):
