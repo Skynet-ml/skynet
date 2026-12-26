@@ -43,6 +43,8 @@ export function SlidingHighlight() {
         token++;
         return;
       }
+      // In Hebrew the scrollbar is on the left: offsetLeft counts it, but the fill starts after it.
+      x -= pill.offsetLeft;
       pill.style.translate = `${x}px ${y}px`;
       pill.style.width = `${row.offsetWidth}px`;
       pill.style.height = `${row.offsetHeight}px`;
@@ -64,6 +66,9 @@ export function SlidingHighlight() {
       attributes: true,
       attributeFilter: ["data-highlighted", "aria-selected"],
     });
+    // A new window width or a scrollbar changes the row width without an event on the menu.
+    const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+    resize?.observe(host);
     const events = ["pointerover", "pointerleave", "focusin", "focusout"] as const;
     for (const name of events) host.addEventListener(name, place);
     // Scroll does not bubble; capture it so the fill follows rows in a scrolled list.
@@ -71,6 +76,7 @@ export function SlidingHighlight() {
     place();
     return () => {
       observer.disconnect();
+      resize?.disconnect();
       token++;
       for (const name of events) host.removeEventListener(name, place);
       host.removeEventListener("scroll", place, true);

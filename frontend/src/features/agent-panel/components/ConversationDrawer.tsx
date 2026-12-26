@@ -55,6 +55,7 @@ import { useChatDeleting } from "../hooks/use-chat-deleting";
 import type { ConversationSummary } from "../lib/conversation-api";
 import type { ChatWorkspace } from "../lib/chat-workspace";
 import { workspaceFullName, workspaceShortName } from "../lib/chat-workspace";
+import { menuSeparatorClass } from "@/shared/ui/primitives/menu-surface";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { MovableRow, RemovableRow, RowList, RowPresence } from "@/shared/ui/list-motion";
 
@@ -657,7 +658,7 @@ const ConversationRow = React.memo(function ConversationRow({
                 <span className="flex-1 text-start">{msg("agent.fork.label")}</span>
               </button>
             </PopoverPrimitive.Close>
-            <div role="separator" className="mx-3.5 my-1 border-t border-border/40" />
+            <div role="separator" className={menuSeparatorClass} />
             <PopoverPrimitive.Close asChild>
               <button
                 type="button"

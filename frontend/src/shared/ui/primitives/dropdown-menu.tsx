@@ -4,7 +4,12 @@ import * as React from "react";
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
 
 import { cn } from "@/shared/lib/utils";
-import { menuPanelClass, menuRowClass } from "@/shared/ui/primitives/menu-surface";
+import {
+  menuPanelClass,
+  menuRowClass,
+  menuSeparatorClass,
+} from "@/shared/ui/primitives/menu-surface";
+import { useSafeTriangle } from "@/shared/ui/primitives/safe-triangle";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 
 // The shared menu look, with the size and origin that Radix measured for this primitive.
@@ -84,7 +89,7 @@ function DropdownMenuLabel({
     <DropdownMenuPrimitive.Label
       data-slot="dropdown-menu-label"
       className={cn(
-        "px-2 pb-0.5 pt-1 text-xs font-medium text-muted-foreground",
+        "px-2.5 pb-0.5 pt-1 text-xs font-medium text-muted-foreground",
         className,
       )}
       {...props}
@@ -99,7 +104,7 @@ function DropdownMenuSeparator({
   return (
     <DropdownMenuPrimitive.Separator
       data-slot="dropdown-menu-separator"
-      className={cn("-mx-1.5 my-1 h-px bg-border", className)}
+      className={cn(menuSeparatorClass, className)}
       {...props}
     />
   );
@@ -129,10 +134,12 @@ function DropdownMenuSubContent({
   collisionPadding = 8,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.SubContent>) {
+  const safeTriangleRef = useSafeTriangle();
   return (
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.SubContent
         data-slot="dropdown-menu-sub-content"
+        ref={safeTriangleRef}
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
         className={cn(panelClass, className)}

@@ -15,6 +15,9 @@ export const menuPanelClass = cn(
   "isolate flex flex-col gap-0.5 overflow-y-auto overscroll-contain p-1.5 [&>*]:shrink-0",
 );
 
+/** The line between two groups of a menu: as wide as the rows, so both share their start and end edges. */
+export const menuSeparatorClass = "my-1 h-px bg-border/60";
+
 /** One row of a menu. */
 export const menuRowClass = cn(
   "flex min-h-[44px] w-full cursor-pointer select-none items-center gap-2 p-2 text-start text-sm text-foreground",

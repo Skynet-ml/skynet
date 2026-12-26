@@ -9,6 +9,7 @@ import { toast } from "react-toastify";
 import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
+import { menuSeparatorClass } from "@/shared/ui/primitives/menu-surface";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import {
   COMPACT_POPOVER_ICON_CLASS,
@@ -241,7 +242,7 @@ export function AccountMenu({
           </span>
         </div>
 
-        <div role="separator" className="my-1 h-px bg-border/60" />
+        <div role="separator" className={menuSeparatorClass} />
 
         <button
           type="button"
@@ -267,7 +268,7 @@ export function AccountMenu({
             Log out there unlinks the hosted account, so it shows only when linked. */}
         {(!local || linked) && (
           <>
-            <div role="separator" className="my-1 h-px bg-border/60" />
+            <div role="separator" className={menuSeparatorClass} />
 
             <button
               type="button"

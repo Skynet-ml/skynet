@@ -133,6 +133,7 @@ import {
 } from "../lib/collapsed-groups";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { SharedItemMenuItems, useSharedItemActions } from "@/shared/ui/shared-item-menu";
+import { menuSeparatorClass } from "@/shared/ui/primitives/menu-surface";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 
 const NAV_ITEMS = perLocale(() =>
@@ -1509,7 +1510,7 @@ export function JobRow({
                   </PopoverPrimitive.Close>
                 )}
 
-                <div role="separator" className="mx-3.5 my-1 border-t border-border/40" />
+                <div role="separator" className={menuSeparatorClass} />
                 {!isShared && (
                   <PopoverPrimitive.Close asChild>
                     <button
