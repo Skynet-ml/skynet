@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import faulthandler
 import ntpath
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -18,6 +20,7 @@ import pytest
 
 from core.config import settings
 from core.local import app_terminal, cli_accounts, shell_integration, terminal
+from core.local.cli_login_folders import _ANSI
 from core.platform_compat import IS_WINDOWS
 
 
@@ -722,3 +725,63 @@ class TestRealWindows:
         """
         with pytest.raises(OSError):
             terminal.TerminalSession().start(terminal.shell_env(), argv=[str(tmp_path / "none.exe")])
+
+    def test_close_during_endless_output_does_not_stop_the_backend(self, chat: str, tmp_path: Path) -> None:
+        """Closing a tab whose program prints without stop ends soon, and the other threads keep running.
+
+        Args:
+            chat: The chat id.
+            tmp_path: Holds the script.
+        """
+        script = tmp_path / "endless.py"
+        script.write_text("print('go', 40 + 2, flush=True)\nwhile True: print('x' * 200)\n")
+        stop = threading.Event()
+        gaps = [0.0]
+
+        def beat() -> None:
+            """Measure the longest time in which no other thread could run."""
+            last = time.monotonic()
+            while not stop.wait(0.01):
+                now = time.monotonic()
+                gaps.append(now - last)
+                last = now
+
+        shell = app_terminal.ensure(chat)
+        _until(lambda: shell.phase() == "idle", 60)
+        heart = threading.Thread(target=beat, daemon=True)
+        # A thread that keeps the GIL stops every Python check here, so a C thread ends a test that hangs.
+        faulthandler.dump_traceback_later(120, exit=True)
+        try:
+            heart.start()
+            shell.write(f"& '{sys.executable}' '{script}'\r")
+            _until(lambda: "go 42" in shell.output, 30)
+            time.sleep(1)
+            begun = time.monotonic()
+            app_terminal.close(chat)
+            _until(lambda: shell.status != "running", 30)
+            assert time.monotonic() - begun < 20
+            # The console's last reference can go a moment after the end.
+            time.sleep(2)
+        finally:
+            stop.set()
+            heart.join(10)
+            faulthandler.cancel_dump_traceback_later()
+        assert max(gaps) < 2
+
+    def test_a_long_line_is_whole_after_a_resize(self, chat: str, tmp_path: Path) -> None:
+        """A line longer than the terminal loses no text after the terminal gets narrow, then wide.
+
+        Args:
+            chat: The chat id.
+            tmp_path: Holds the script.
+        """
+        script = tmp_path / "long.py"
+        script.write_text("import sys\nprint(sys.argv[1] + ''.join(f'{n:03},' for n in range(60)))\n")
+        shell = app_terminal.ensure(chat)
+        _until(lambda: shell.phase() == "idle", 60)
+        for columns in (60, 133):
+            shell.resize(columns, 30)
+            line = f"w{columns}:" + "".join(f"{n:03}," for n in range(60))
+            shell.write(f"& '{sys.executable}' '{script}' 'w{columns}:'\r")
+            _until(lambda line=line: line in re.sub(r"[\r\n]", "", _ANSI.sub("", shell.output)), 30)
+            _until(lambda: shell.phase() == "idle", 30)

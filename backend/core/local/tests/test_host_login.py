@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import asyncio
-import ntpath
+import json
+import os
 import sys
 import textwrap
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 
-from core.local import cli_accounts, host_login, provider_usage
+from core import platform_compat
+from core.local import claude_code, cli_accounts, host_login, provider_usage, terminal
 from core.local.chat_providers import kept_clis, registry
+from core.local.chat_providers.acp import AcpChatProvider
 from core.local.chat_providers.base import BackgroundEnded, Notice
 from core.platform_compat import IS_WINDOWS
 
@@ -339,6 +343,7 @@ class _FakeAgentSession:
             env: Extra environment.
         """
         self.seen.update(capabilities=self.client_capabilities(), auth_method=self.auth_method)
+        self._folder = cwd
         self._init = {"authMethods": self.methods}
         self._binary = sys.executable
 
@@ -373,8 +378,8 @@ class _FakeAgentSession:
         return {}
 
     async def close(self) -> None:
-        """Record the close."""
-        self.seen["closed"] = True
+        """Record the close, and whether the start folder is still there."""
+        self.seen["closed"] = self._folder.is_dir()
 
 
 class _FakeFactory:
@@ -418,15 +423,18 @@ async def test_acp_agent_method_authenticates_without_terminal() -> None:
     session = host_login._Session("acp:fake")
     await host_login._start_acp(session, cast(Any, _FakeFactory()))
     assert _FakeAgentSession.seen["request"] == ("authenticate", {"methodId": "oauth"})
+    assert _FakeAgentSession.seen["closed"] is True
     assert (session.mode, session.status, session.method) == ("agent", "done", "Sign in with browser")
     assert session.output == ""
 
 
 async def test_acp_with_no_sign_in_is_refused() -> None:
     """An agent with only an env-var method has no sign-in here."""
+    _FakeAgentSession.seen = {}
     _FakeAgentSession.methods = [{"id": "key", "type": "env_var"}]
     with pytest.raises(host_login.LoginError, match="no_sign_in"):
         await host_login._start_acp(host_login._Session("acp:fake"), cast(Any, _FakeFactory()))
+    assert _FakeAgentSession.seen["closed"] is True
 
 
 class _FakeCli:
@@ -533,20 +541,6 @@ async def test_an_empty_account_id_is_refused(monkeypatch: pytest.MonkeyPatch, k
         host_login._SESSIONS.pop("acp:x@", None)
 
 
-# The lines of real ``.cmd`` files that matter: npm for a script, npm for a native program, and pnpm.
-_NPM_SCRIPT = (
-    'IF EXIST "%dp0%\\node.exe" (\n  SET "_prog=%dp0%\\node.exe"\n) ELSE (\n  SET "_prog=node"\n)\n'
-    'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%" --no-warnings '
-    ' "%dp0%\\node_modules\\x\\bin\\x" %*\n'
-)
-_NPM_PROGRAM = '@ECHO off\nCALL :find_dp0\n"%dp0%\\node_modules\\x\\bin\\x.exe"   %*\n'
-_PNPM_SCRIPT = (
-    '@IF EXIST "%~dp0\\node.exe" (\n  "%~dp0\\node.exe"  "%~dp0\\..\\store\\x.js" %*\n) ELSE (\n'
-    '  node  "%~dp0\\..\\store\\x.js" %*\n)\n'
-)
-_NODE = r"C:\Node\node.exe"
-
-
 @pytest.fixture
 def fake_windows(monkeypatch: pytest.MonkeyPatch) -> list[tuple[list[str] | None, dict[str, str]]]:
     """Make the sign-in run its Windows branch, and record each start in place of a terminal.
@@ -575,44 +569,138 @@ def fake_windows(monkeypatch: pytest.MonkeyPatch) -> list[tuple[list[str] | None
 
     monkeypatch.setattr(host_login, "IS_WINDOWS", True)
     monkeypatch.setattr(host_login._Session, "start", start)
-    monkeypatch.setattr(
-        host_login, "find_program", lambda name, path: _NODE if (name, path) == ("node.exe", "P") else None
-    )
     return starts
 
 
+async def test_windows_says_why_a_batch_file_does_not_start(
+    fake_windows: list[tuple[list[str] | None, dict[str, str]]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unknown batch file never starts, and the terminal names it."""
+    monkeypatch.setattr(claude_code, "IS_WINDOWS", True)
+    shim = tmp_path / "x.cmd"
+    shim.write_text("@echo off\nstart calc\n")
+    session = host_login._Session("muse")
+    with pytest.raises(host_login.LoginError, match="start_failed"):
+        await host_login._run_command(session, {}, [str(shim), "login"])
+    assert fake_windows == []
+    assert "x.cmd does not name a program" in session.raw
+
+
+def test_windows_finds_an_agent_on_absolute_path_folders_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first ``PATH`` folder wins, and a program in the current folder never starts."""
+    there = {r"C:\bin\tool.cmd", r"C:\later\tool.exe", r".\tool.exe", "tool.exe", r"C:\bin\tool"}
+    monkeypatch.setattr(terminal.os.path, "isfile", lambda path: path in there)
+    assert host_login._windows_binary("tool", r".;;C:\bin;C:\later") == r"C:\bin\tool.cmd"
+    assert host_login._windows_binary("tool.exe", r"C:\bin;C:\later") == r"C:\later\tool.exe"
+    assert host_login._windows_binary(r"D:\own\tool.exe", "") == r"D:\own\tool.exe"
+    for name, path in (("tool", "."), ("tool", ""), (r".\tool.exe", r"C:\later"), ("other", r"C:\bin")):
+        with pytest.raises(host_login.LoginError, match="start_failed"):
+            host_login._windows_binary(name, path)
+
+
+# An ACP agent that names the sign-ins of its first argument, and that signs in with ``--login``.
+_FAKE_AGENT = textwrap.dedent(
+    """
+    import json, sys
+    if "--login" in sys.argv:
+        print("signed in", flush=True)
+        sys.exit(0)
+    for line in sys.stdin:
+        message = json.loads(line)
+        result = {"protocolVersion": 1, "authMethods": json.loads(sys.argv[1])}
+        if message.get("method") != "initialize":
+            result = {}
+        print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+    """
+)
+
+
 @pytest.mark.parametrize(
-    ("text", "expected"),
+    "real_system",
     [
-        (_NPM_SCRIPT, [_NODE, "--no-warnings", r"node_modules\x\bin\x"]),
-        (_NPM_PROGRAM, [r"node_modules\x\bin\x.exe"]),
-        (_PNPM_SCRIPT, [_NODE, r"..\store\x.js"]),
+        pytest.param(
+            "windows", marks=[pytest.mark.windows, pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")]
+        ),
+        pytest.param("unix", marks=pytest.mark.skipif(IS_WINDOWS, reason="needs real Unix")),
     ],
 )
-@pytest.mark.usefixtures("fake_windows")
-def test_windows_starts_the_program_of_a_cmd_file(tmp_path: Path, text: str, expected: list[str]) -> None:
-    """A ``.cmd`` file of npm or pnpm gives its real program, so no ``cmd.exe`` reads the arguments."""
-    shim = tmp_path / "x.CMD"
-    shim.write_text(text)
-    *first, target = expected
-    program = ntpath.normpath(ntpath.join(str(tmp_path), target))
-    assert host_login._real_program(str(shim), "P") == [*first, program]
+@pytest.mark.parametrize("kind", ["terminal", "agent", "none"])
+async def test_windows_signs_in_an_acp_agent(
+    real_system: str, kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    """A real agent process lists its sign-ins, signs in and stops, with no ``os.killpg``.
 
+    Args:
+        real_system: The system of this case.
+        kind: The sign-in that the agent names.
+        tmp_path: Holds the agent.
+        monkeypatch: The patcher.
+        request: Gives the fake Windows on Unix.
+    """
+    if real_system == "unix":
+        request.getfixturevalue("fake_windows")
+        monkeypatch.setattr(kept_clis, "IS_WINDOWS", True)
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        # Unix refuses the flags of Windows.
+        monkeypatch.setattr(platform_compat, "_CREATE_NEW_PROCESS_GROUP", 0)
+        monkeypatch.setattr(platform_compat, "_CREATE_NO_WINDOW", 0)
+        monkeypatch.delattr(os, "killpg")
+    script = tmp_path / "agent.py"
+    script.write_text(_FAKE_AGENT)
+    login = {"id": "x", "name": "X"}
+    methods = {
+        "terminal": [{**login, "type": "terminal", "args": ["--login"]}],
+        "agent": [login],
+        "none": [{**login, "type": "env_var"}],
+    }[kind]
+    started: list[Any] = []
 
-@pytest.mark.usefixtures("fake_windows")
-def test_windows_runs_npx_and_a_plain_program_and_refuses_another_batch_file(tmp_path: Path) -> None:
-    """Node's own ``npx.cmd`` has another form, and an unknown batch file never starts."""
-    npx = r"C:\Node\node_modules\npm\bin\npx-cli.js"
-    assert host_login._real_program(r"C:\Node\npx.cmd", "P") == [_NODE, npx]
-    assert host_login._real_program(r"C:\x\claude.exe", "P") == [r"C:\x\claude.exe"]
-    other = tmp_path / "x.cmd"
-    other.write_text("@echo off\nstart calc\n")
-    with pytest.raises(host_login.LoginError, match="start_failed"):
-        host_login._real_program(str(other), "P")
-    shim = tmp_path / "y.cmd"
-    shim.write_text(_NPM_SCRIPT)
-    with pytest.raises(host_login.LoginError, match="start_failed"):
-        host_login._real_program(str(shim), "no node here")
+    class _Agent(AcpChatProvider):
+        """The fake agent, as a chat session."""
+
+        provider_id = "acp:fake"
+
+        def __init__(self) -> None:
+            """Use this Python as the agent's program."""
+            super().__init__(sys.executable)
+
+        def launch_args(self) -> list[str]:
+            """Return the script and its sign-ins.
+
+            Returns:
+                The arguments.
+            """
+            return [str(script), json.dumps(methods)]
+
+        async def close(self) -> None:
+            """Keep the process for the test, then close."""
+            started.append(self._proc)
+            await super().close()
+
+    provider: Any = SimpleNamespace(
+        provider_id="acp:fake", _session_class=_Agent, installed=lambda: True, agent=lambda: {"version": kind}
+    )
+    monkeypatch.setattr(host_login, "_ACP_METHODS", {})
+    assert await host_login._acp_methods(provider) == ([] if kind == "none" else methods)
+    session = host_login._Session("acp:fake")
+    try:
+        if kind == "none":
+            with pytest.raises(host_login.LoginError, match="no_sign_in"):
+                await host_login._start_acp(session, provider)
+        else:
+            await host_login._start_acp(session, provider)
+            for _ in range(600):
+                if session.status != "running":
+                    break
+                await asyncio.sleep(0.05)
+            assert session.status == "done"
+            assert (session.mode, session.method) == (kind, "X")
+        if real_system == "windows" and kind == "terminal":
+            assert "signed in" in session.raw
+        assert len(started) == 2
+        assert all(proc.returncode is not None for proc in started)
+    finally:
+        await asyncio.to_thread(session.kill)
 
 
 @pytest.mark.parametrize("folder", [{}, {"CLAUDE_CONFIG_DIR": r"C:\a=b"}])
@@ -697,8 +785,8 @@ async def test_windows_prompts(
         code: The exit code.
     """
     method = host_login._built_in_method(vendor, method_id)
-    argv = host_login._windows_command([sys.executable, "-c", _SHOW, "x"], "", method)
     session = host_login._Session(vendor)
+    argv = host_login._windows_command(session, [sys.executable, "-c", _SHOW, "x"], method)
     session.start(host_login.shell_env(), argv=argv)
     try:
         for _ in range(600):
@@ -724,6 +812,16 @@ async def test_real_windows_sign_in_runs_the_command_itself(fake_cli: str) -> No
     await host_login.start(fake_cli)
     found = await _wait(fake_cli, lambda s: _shown(fake_cli, "Type yes"), 60)
     assert (found["status"], found["user_code"]) == ("running", "ABCD-EFGH")
+    # The link is longer than a line of the terminal.
+    assert found["url"] == "https://example.test/device?flow=" + "x" * 150
     host_login.write(fake_cli, "yes\r")
     found = await _wait(fake_cli, lambda s: s["status"] != "running", 30)
     assert (found["status"], found["exit_code"]) == ("done", 0)
+
+
+@pytest.mark.windows
+@pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")
+async def test_real_windows_sign_in_shows_text_with_no_viewer(fake_cli: str) -> None:
+    """The console host does not wait for an answer from a viewer that is not there."""
+    await host_login.start(fake_cli)
+    await _wait(fake_cli, lambda s: _shown(fake_cli, "Sign in"), 10)

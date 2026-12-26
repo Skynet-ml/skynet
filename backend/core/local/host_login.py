@@ -34,7 +34,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ntpath
-import re
 import shlex
 import shutil
 import sys
@@ -49,7 +48,7 @@ from core.local import cli_session, cli_settings, provider_usage
 from core.local.chat_providers import kept_clis, provider_choices, registry
 from core.local.chat_providers.acp import AcpError
 from core.local.chat_providers.acp_registry import RegistryError, RegistryProviderFactory
-from core.local.claude_code import find_cli
+from core.local.claude_code import cli_argv, find_cli
 from core.local.cli_accounts import FIRST, VENDORS, AccountError, folder_env, login_changed, login_command, login_line
 from core.local.cli_login_folders import _ANSI, _DEVICE_CODE, _URL, LOGIN_SECONDS
 from core.local.terminal import TerminalSession, find_program, shell_env
@@ -123,9 +122,8 @@ _WINDOWS_SCRIPTS = {
         "sys.exit(subprocess.run([*sys.argv[1:], '--host', 'https://' + host]).returncode)\n"
     ),
 }
-# The line of an npm or pnpm ``.cmd`` file that starts the program: Node flags, then a path from the file's folder.
-_SHIM_TARGET = re.compile(r'((?:\s--?[\w=:.,-]+)*)\s+"(?:%~dp0|%dp0%)\\?([^"%]+)"\s+%\*')
-_SHIM_NODE = re.compile(r'_prog=node"|^\s*"?(?:%~dp0\\?)?node(?:\.exe)?"?\s', re.IGNORECASE | re.MULTILINE)
+# The endings of the files that a command name can mean on Windows.
+_WINDOWS_ENDINGS = (".exe", ".cmd", ".bat")
 # T3's methods of each CLI, its default first. A CLI that is not here has one way, or asks in the terminal.
 _METHODS: dict[str, tuple[_Method, ...]] = {
     "claude-code": (
@@ -292,51 +290,38 @@ def _built_in_method(vendor: str, method_id: str | None) -> _Method | None:
     return next((method for method in methods if method_id in (None, method.id)), None)
 
 
-def _real_program(binary: str, path: str) -> list[str]:
-    """Return the program that an npm ``.cmd`` file starts, so no ``cmd.exe`` reads the arguments.
+def _windows_binary(name: str, path: str) -> str:
+    """Find an agent's program on Windows.
+
+    ``shutil.which`` also looks in the current folder there.
 
     Args:
-        binary: The CLI's full path on Windows.
-        path: The ``PATH``, to find Node.
+        name: The full path, or the name of a command.
+        path: The ``PATH``.
 
     Returns:
-        The program and its first arguments; any other binary as it is.
+        The full path.
 
     Raises:
-        LoginError: ``start_failed`` for a batch file that does not have the form of npm or pnpm, or without Node.
+        LoginError: ``start_failed`` when no absolute folder of the ``PATH`` has the program.
     """
-    folder, file = ntpath.split(binary)
-    name, extension = ntpath.splitext(file.lower())
-    if extension not in {".cmd", ".bat"}:
-        return [binary]
-    if name in {"npm", "npx"}:
-        # Node's own files for these two have another form.
-        flags, target, node = "", rf"node_modules\npm\bin\{name}-cli.js", True
-    else:
-        try:
-            text = Path(binary).read_text(errors="replace")
-        except OSError as exc:
-            raise LoginError("start_failed") from exc
-        found = _SHIM_TARGET.search(text)
-        if found is None:
-            raise LoginError("start_failed")
-        flags, target = found.groups()
-        node = _SHIM_NODE.search(text) is not None
-    program = ntpath.normpath(ntpath.join(folder, target))
-    if program.lower().endswith(".exe"):
-        return [program]
-    runtime = (find_program("node.exe", folder) or find_program("node.exe", path)) if node else None
-    if runtime is None:
-        raise LoginError("start_failed")
-    return [runtime, *flags.split(), program]
+    if ntpath.isabs(name):
+        return name
+    if ntpath.basename(name) == name:
+        endings = ("",) if name.lower().endswith(_WINDOWS_ENDINGS) else _WINDOWS_ENDINGS
+        for folder in path.split(";"):
+            for ending in endings:
+                if found := find_program(name + ending, folder):
+                    return found
+    raise LoginError("start_failed")
 
 
-def _windows_command(argv: list[str], path: str, method: _Method | None = None) -> list[str]:
+def _windows_command(session: _Session, argv: list[str], method: _Method | None = None) -> list[str]:
     """Turn a sign-in command into one that Windows can start with no shell.
 
     Args:
+        session: The sign-in, whose terminal shows why a command cannot start.
         argv: The login command.
-        path: The ``PATH``, to find Node.
         method: The sign-in method, for its prompt.
 
     Returns:
@@ -345,7 +330,11 @@ def _windows_command(argv: list[str], path: str, method: _Method | None = None) 
     Raises:
         LoginError: ``start_failed`` when the command is a batch file that Skynet cannot read.
     """
-    command = [*_real_program(argv[0], path), *argv[1:]]
+    try:
+        command = [*cli_argv(argv[0]), *argv[1:]]
+    except OSError as exc:
+        session.feed(f"Skynet cannot start this command file: {exc}.\r\n".encode())
+        raise LoginError("start_failed") from exc
     if method is not None and method.script is not None:
         command = [sys.executable, "-I", "-c", _WINDOWS_SCRIPTS[method.script], *command]
     return command
@@ -364,7 +353,7 @@ async def _run_command(session: _Session, env: dict[str, str], argv: list[str], 
         LoginError: ``start_failed`` when the terminal cannot start.
     """
     if IS_WINDOWS:
-        _spawn(session, env, _windows_command(argv, env.get("PATH", ""), method))
+        _spawn(session, env, _windows_command(session, argv, method))
         return
     _spawn(session, env)
     await _type_command(session, _with_script(method, argv) if method else argv)
@@ -514,6 +503,16 @@ def _usable_acp_methods(methods: Any) -> list[dict[str, Any]]:
     return list(found.values())[:_MAX_ACP_METHODS]
 
 
+def _probe_folder() -> tempfile.TemporaryDirectory[str]:
+    """Make the start folder of a probe. Close the probe before the folder goes.
+
+    Returns:
+        The folder. Windows cannot delete it while a last child of the agent still ends, and that must not fail
+        a sign-in that works.
+    """
+    return tempfile.TemporaryDirectory(prefix="skynet-login-", ignore_cleanup_errors=True)
+
+
 async def _acp_methods(provider: RegistryProviderFactory) -> list[dict[str, Any]]:
     """Read an installed agent's sign-ins from its ``initialize`` answer; nothing installs or signs in.
 
@@ -532,14 +531,15 @@ async def _acp_methods(provider: RegistryProviderFactory) -> list[dict[str, Any]
             return _ACP_METHODS[key]
         probe = _probe_class(provider)()
         try:
-            with tempfile.TemporaryDirectory(prefix="skynet-login-") as folder:
-                await asyncio.wait_for(probe._start(Path(folder), {}), _METHODS_SECONDS)
-                _ACP_METHODS[key] = _usable_acp_methods(probe._init.get("authMethods"))
-                return _ACP_METHODS[key]
+            with _probe_folder() as folder:
+                try:
+                    await asyncio.wait_for(probe._start(Path(folder), {}), _METHODS_SECONDS)
+                    _ACP_METHODS[key] = _usable_acp_methods(probe._init.get("authMethods"))
+                    return _ACP_METHODS[key]
+                finally:
+                    await probe.close()
         except (AcpError, OSError, TimeoutError):
             return []
-        finally:
-            await probe.close()
 
 
 async def login_methods(provider_id: str) -> dict[str, Any]:
@@ -631,34 +631,38 @@ async def _start_acp(session: _Session, provider: RegistryProviderFactory) -> No
     """
     probe = _probe_class(provider)()
     try:
-        with tempfile.TemporaryDirectory(prefix="skynet-login-") as folder:
-            await asyncio.wait_for(probe._start(Path(folder), {}), _ACP_PROBE_SECONDS)
-            methods = probe._init.get("authMethods")
-            if session.method_id is not None:
-                methods = [each for each in _usable_acp_methods(methods) if each["id"] == session.method_id]
-            terminal = _terminal_method(methods)
-            if terminal is not None:
-                env = probe.launch_env()
-                command = terminal["command"] or probe._binary
-                command = shutil.which(command, path=env.get("PATH")) or command
-                argv = [command, *([] if terminal["command"] else probe.launch_args()), *terminal["args"]]
-                session.method = terminal["name"]
-                await _run_command(session, shell_env({**env, **terminal["env"]}, env.get("PATH")), argv)
-                return
-            agent = _agent_method(methods)
-            if agent is None:
-                raise LoginError("no_sign_in")
-            session.mode, session.method = "agent", str(agent.get("name") or agent["id"])
-            await probe._request("authenticate", {"methodId": agent["id"]}, LOGIN_SECONDS)
-            session.status = "done"
+        with _probe_folder() as folder:
+            try:
+                await asyncio.wait_for(probe._start(Path(folder), {}), _ACP_PROBE_SECONDS)
+                methods = probe._init.get("authMethods")
+                if session.method_id is not None:
+                    methods = [each for each in _usable_acp_methods(methods) if each["id"] == session.method_id]
+                terminal = _terminal_method(methods)
+                if terminal is not None:
+                    env = probe.launch_env()
+                    command = terminal["command"] or probe._binary
+                    if IS_WINDOWS:
+                        command = _windows_binary(command, env.get("PATH", ""))
+                    else:
+                        command = shutil.which(command, path=env.get("PATH")) or command
+                    argv = [command, *([] if terminal["command"] else probe.launch_args()), *terminal["args"]]
+                    session.method = terminal["name"]
+                    await _run_command(session, shell_env({**env, **terminal["env"]}, env.get("PATH")), argv)
+                    return
+                agent = _agent_method(methods)
+                if agent is None:
+                    raise LoginError("no_sign_in")
+                session.mode, session.method = "agent", str(agent.get("name") or agent["id"])
+                await probe._request("authenticate", {"methodId": agent["id"]}, LOGIN_SECONDS)
+                session.status = "done"
+            finally:
+                await probe.close()
     except (AcpError, OSError, TimeoutError) as exc:
         raise LoginError("start_failed") from exc
-    finally:
-        await probe.close()
 
 
 async def _start_account(session: _Session) -> None:
-    """Type the vendor's own login command for one account of the Mac.
+    """Run the vendor's own login command for one account of this computer.
 
     Args:
         session: The sign-in; a provider id without an account means the first account.
