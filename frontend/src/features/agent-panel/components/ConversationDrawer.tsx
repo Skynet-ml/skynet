@@ -33,6 +33,7 @@ import {
   SIDEBAR_ROW_ACTIVE_CLASS,
   SIDEBAR_ROW_CLASS,
   SIDEBAR_ROW_HIT_CLASS,
+  SIDEBAR_ROW_RENAME_CLASS,
   SIDEBAR_ROW_IDLE_CLASS,
   SIDEBAR_ROW_MENU_CLASS,
   SIDEBAR_ROW_OPEN_CLASS,
@@ -375,7 +376,7 @@ function RenameField({ title, onEnd }: { title: string; onEnd: (title: string | 
   }, []);
   return (
     // Keep the browser's own menu, which has Paste: the list's menu would take its place.
-    <div className="px-2 py-1.5" onContextMenu={(e) => e.stopPropagation()}>
+    <div className={SIDEBAR_ROW_RENAME_CLASS} onContextMenu={(e) => e.stopPropagation()}>
       <Input
         ref={inputRef}
         type="text"

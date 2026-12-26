@@ -948,7 +948,9 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
             ) : rows.length === 0 && !store.loading && !store.swapping ? (
               <SidebarListEmpty icon={ChatsCircle} title={emptyTitle} />
             ) : (
-              list(rows, false)
+              // The first heading sits as far from the mode switch as in the Optimizations list,
+              // and the date labels start on the line of the rows.
+              <div className="pt-2 [&_div.uppercase]:ps-2.5">{list(rows, false)}</div>
             )}
             <SharedChats active={active} onNavigate={onNavigate} />
           </div>

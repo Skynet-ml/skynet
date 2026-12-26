@@ -116,7 +116,7 @@ function PendingRow({
           </span>
         </TooltipButton>
       )}
-      <p className="min-w-0 flex-1 truncate text-sm" title={previewText(item)}>
+      <p dir="auto" className="min-w-0 flex-1 truncate text-sm" title={previewText(item)}>
         {previewText(item)}
       </p>
       {!steering && canPromote && !item.uncertain && (

@@ -1,0 +1,89 @@
+"use client";
+
+import * as React from "react";
+import type { ConversationDetail } from "../lib/conversation-api";
+import type { ComposerDrafts } from "./use-composer-drafts";
+
+interface SavedChat {
+  detail: ConversationDetail | null;
+  /** The server has no such chat. */
+  missing: boolean;
+}
+
+interface ChatLoad {
+  id: string;
+  answer: Promise<SavedChat>;
+  giveDraft: ((id: string) => void) | undefined;
+}
+
+const NO_ANSWER: SavedChat = { detail: null, missing: false };
+
+/** The first of two answers that has a chat, or `own` when neither has one. */
+function firstWithChat(own: Promise<SavedChat>, earlier: Promise<SavedChat>): Promise<SavedChat> {
+  const withChat = (answer: Promise<SavedChat>) =>
+    answer.then((chat) => (chat.detail ? chat : Promise.reject(chat)));
+  return Promise.any([withChat(own), withChat(earlier)]).catch(() => own);
+}
+
+/**
+ * The saved chat that loads now. The user can go on to another chat, a new chat or the setup
+ * while the server answers, so only the newest pick gets its answer; an older one reads as no chat.
+ *
+ * Args:
+ *   inSetup: The setup's chat is on view, so no other chat may take its place.
+ *   read: Loads one saved chat from the server.
+ *   drafts: The composer's drafts; what the user types during a load goes to the chat that opens.
+ */
+export function useLoadingChat(
+  inSetup: boolean,
+  read: (id: string) => Promise<SavedChat>,
+  drafts: React.RefObject<Pick<ComposerDrafts, "catchDraft"> | null>,
+) {
+  const [loadingChat, setLoadingChat] = React.useState<string | null>(null);
+  const current = React.useRef<ChatLoad | null>(null);
+  const picking = React.useRef(false);
+  const show = React.useCallback((load: ChatLoad | null) => {
+    current.current = load;
+    setLoadingChat(load?.id ?? null);
+  }, []);
+  const dropLoad = React.useCallback(() => show(null), [show]);
+
+  /** Run `open`, which opens the chat that the user picked. The read that it starts is a pick's load. */
+  const asPick = React.useCallback((open: () => void) => {
+    picking.current = true;
+    try {
+      open();
+    } finally {
+      picking.current = false;
+    }
+  }, []);
+
+  const loadConversation = React.useCallback(
+    async (id: string): Promise<SavedChat> => {
+      // The setup and the reload of the chat on view read too, and they have their own checks.
+      if (!picking.current) return read(id);
+      // A second pick of the chat that loads keeps what the user typed since the first one,
+      // and the first request that has the chat opens it.
+      const first = current.current?.id === id ? current.current : null;
+      const own = read(id);
+      const answer = first ? firstWithChat(own, first.answer) : own;
+      const load = { id, answer, giveDraft: first ? first.giveDraft : drafts.current?.catchDraft() };
+      show(load);
+      const chat = await answer;
+      if (current.current !== load) return NO_ANSWER;
+      dropLoad();
+      if (chat.detail) load.giveDraft?.(id);
+      return chat;
+    },
+    [read, drafts, show, dropLoad],
+  );
+  const getConversation = React.useCallback(
+    async (id: string) => (await loadConversation(id)).detail,
+    [loadConversation],
+  );
+
+  React.useEffect(() => {
+    if (inSetup) dropLoad();
+  }, [inSetup, dropLoad]);
+  return { loadingChat, asPick, loadConversation, getConversation, dropLoad };
+}

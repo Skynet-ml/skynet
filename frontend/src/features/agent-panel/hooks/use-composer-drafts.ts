@@ -16,6 +16,7 @@ import {
   clearOtherOwners,
   dropSlot,
   followView,
+  giveNewDraft,
   isEmptyDraft,
   joinDrafts,
   openSlot,
@@ -75,6 +76,12 @@ export interface ComposerDrafts {
   ) => string | null;
   /** Put text of the user in the draft of a chat; null is the new chat. Text that is there stays after it. */
   addToChat: (conversationId: string | null, added: ComposerDraft) => void;
+  /**
+   * A saved chat starts to load over the chat on screen. Returns the call for the end of the load:
+   * it gives that chat what the user put in the empty composer of a new chat since then, files too.
+   * A chat that has a draft keeps its own, and the new chat keeps this one.
+   */
+  catchDraft: () => (conversationId: string) => void;
   /** The server gave the chat of this session its id. The chat can be off screen. */
   adoptChat: (sessionKey: string, conversationId: string) => void;
   /** A setup with no server id ended: the next setup does not show its draft. */
@@ -207,6 +214,16 @@ export function useComposerDrafts(
     },
     [commit, idOf, isEmpty, since],
   );
+  const catchDraft = React.useCallback<ComposerDrafts["catchDraft"]>(() => {
+    const { slot, shown } = latestRef.current;
+    const blank = slot === NEW_CHAT_SLOT && isEmpty(shown);
+    return (conversationId) => {
+      const now = latestRef.current;
+      // Another slot or id: the chat was sent, or another account signed in, since then.
+      if (!blank || now.slot !== NEW_CHAT_SLOT || now.shown !== shown || isEmpty(shown)) return;
+      if (isEmpty(idOf(conversationId))) commit((s) => giveNewDraft(s, conversationId));
+    };
+  }, [commit, idOf, isEmpty]);
   const adoptChat = React.useCallback(
     (sessionKey: string, id: string) => commit((s) => adoptDraft(s, sessionKey, id)),
     [commit],
@@ -238,6 +255,7 @@ export function useComposerDrafts(
     holdDraft,
     fillChat,
     addToChat,
+    catchDraft,
     adoptChat,
     dropSetup,
     restartSetup,

@@ -1,7 +1,6 @@
 "use client";
 
 import * as React from "react";
-import dynamic from "next/dynamic";
 import { FileText, X } from "@/shared/ui/icons";
 
 import { msg } from "@/shared/lib/messages";
@@ -9,12 +8,9 @@ import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogFooter, DialogTitle } from "@/shared/ui/primitives/dialog";
 
+import { MessageMarkdown } from "./lazy-message-markdown";
 import { countLines } from "./pasted-text";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
-
-const MessageMarkdown = dynamic(() => import("./message-markdown").then((m) => m.MessageMarkdown), {
-  ssr: false,
-});
 
 interface PastedTextCardProps {
   text: string;

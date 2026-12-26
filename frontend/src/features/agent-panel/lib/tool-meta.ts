@@ -1052,6 +1052,7 @@ export function getToolMeta(tool: string): ToolMeta {
 export function getApprovalTitle(tool: string): string {
   // A script did not run yet, so its row's "Ran code" is wrong here.
   if (tool === "run_code") return msg("agent.code_run.title");
+  if (tool === "exec_command") return msg("agent.approval.kind.command");
   return TOOL_META[tool]?.title() ?? TOOL_TITLES[tool]?.() ?? tool;
 }
 
