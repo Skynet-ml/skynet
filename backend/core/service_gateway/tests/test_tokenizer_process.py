@@ -6,7 +6,10 @@ import io
 import json
 import subprocess
 import sys
+import threading
+import time
 import weakref
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -19,13 +22,12 @@ _BACKEND = tokenizer_process._BACKEND
 def test_the_server_counts_exactly_and_loads_no_open_tokenizer_itself() -> None:
     """The load holds the interpreter lock, so it must not run in the process of the event loop."""
     open_tokenizers._load.cache_clear()
-    count = token_count.token_counter("openrouter/deepseek/deepseek-v4-pro", 60)
     texts = ["def total(rows):\n    return 12345\n", "שלום עולם", "cut emoji \ud83d"]
-    counted = count(texts)
+    counted = token_count.count_parts("openrouter/deepseek/deepseek-v4-pro", [texts, [], texts[:1]], 60)
     assert open_tokenizers._load.cache_info().currsize == 0
     own = open_tokenizers.open_tokenizer("deepseek-v4-pro")
     assert own is not None
-    assert counted == sum(own(text) for text in texts)
+    assert counted == [sum(own(text) for text in texts), 0, own(texts[0])]
     open_tokenizers._load.cache_clear()
 
 
@@ -51,7 +53,8 @@ def test_the_helper_keeps_at_most_two_tokenizers(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(open_tokenizers, "rebuild", lambda _packed, _repo: {})
     open_tokenizers._load.cache_clear()
     models = ["glm-5", "deepseek-v4-pro", "phi-4", "qwen3-14b"]
-    requests = [json.dumps({"model": model, "texts": ["abc", "d"]}).encode() for model in models]
+    late = time.monotonic() + 60
+    requests = [json.dumps({"model": model, "parts": [["abc"], ["d"]], "deadline": late}).encode() for model in models]
     answers = io.BytesIO()
     tokenizer_process.serve(requests, answers)
     try:
@@ -80,7 +83,7 @@ def test_the_helper_ends_with_a_server_that_crashes() -> None:
         "import os, subprocess\n"
         "from core.service_gateway.agents import tokenizer_process as module\n"
         "module.subprocess.DEVNULL = None\n"
-        "module.tokenizer_process.load('deepseek-v4-pro', 60)\n"
+        "module.tokenizer_process.count('deepseek-v4-pro', [], 60)\n"
         "print('loaded', flush=True)\n"
         "os._exit(1)\n"
     )
@@ -88,3 +91,64 @@ def test_the_helper_ends_with_a_server_that_crashes() -> None:
         [sys.executable, "-c", script], cwd=_BACKEND, capture_output=True, text=True, timeout=60, check=False
     )
     assert (done.returncode, done.stdout.strip()) == (1, "loaded"), done.stderr
+
+
+def test_a_count_that_is_too_long_stops_at_its_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The helper does not finish a count that nobody waits for, and then counts for the next chat."""
+
+    def count(text: str) -> int:
+        """Count characters, but never end a long text."""
+        if text == "long":
+            threading.Event().wait()
+        return len(text)
+
+    monkeypatch.setattr(tokenizer_process, "open_tokenizer", lambda _model: count)
+    now = time.monotonic()
+    requests = [
+        json.dumps({"model": "glm-5", "parts": [[text]], "deadline": now + seconds}).encode()
+        for text, seconds in (("long", 0.5), ("late", 0), ("short", 60))
+    ]
+    answers = io.BytesIO()
+    tokenizer_process.serve(requests, answers)
+    late = {"error": "TimeoutError"}
+    assert [json.loads(line) for line in answers.getvalue().splitlines()] == [late, late, {"tokens": [5]}]
+
+
+# Keeps two tokenizers and writes each load to a file. It loads the first time only when the file "go" exists.
+_TWO_TOKENIZERS = """
+import json, pathlib, sys, time
+folder, loaded = pathlib.Path(sys.argv[1]), []
+for line in sys.stdin:
+    request = json.loads(line)
+    while not (folder / "go").exists():
+        time.sleep(0.01)
+    model = request["model"]
+    if model not in loaded:
+        with (folder / "loads").open("a") as loads:
+            print(model, file=loads)
+    loaded = [model, *(other for other in loaded if other != model)][:2]
+    late = time.monotonic() >= request["deadline"]
+    print(json.dumps({"error": "TimeoutError"} if late else {"tokens": [1] * len(request["parts"])}), flush=True)
+"""
+
+
+def test_chats_on_three_models_that_end_together_all_get_their_count(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A turn needs one load, and a load for a later turn does not unload a tokenizer that no turn used yet."""
+    monkeypatch.setattr(tokenizer_process, "_COMMAND", [sys.executable, "-c", _TWO_TOKENIZERS, str(tmp_path)])
+    helper = tokenizer_process.TokenizerProcess()
+    monkeypatch.setattr(token_count, "tokenizer_process", helper)
+    models = ["glm-5", "deepseek-v4-pro", "kimi-k2"]
+    parts = [["system"], ["chat"], *([f"tool {index}"] for index in range(10))]
+    try:
+        # No tokenizer is ready in time. The loads of the first two go on, and the third does not replace them.
+        for model in models:
+            with pytest.raises(TimeoutError):
+                token_count.count_parts(model, parts, 0)
+        (tmp_path / "go").touch()
+        assert [token_count.count_parts(model, parts, 60) for model in models] == [[1] * len(parts)] * 3
+        assert (tmp_path / "loads").read_text().split() == models
+    finally:
+        assert helper._process is not None
+        helper._process.kill()

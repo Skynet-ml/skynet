@@ -87,7 +87,7 @@ def is_open_weight(model: str) -> bool:
 
 
 def exact_tokenizer(model: str) -> bool:
-    """Tell whether :func:`token_counter` counts a model's text as the model itself reads it.
+    """Tell whether :func:`count_parts` counts a model's text as the model itself reads it.
 
     Args:
         model: The model id with its provider prefix.
@@ -142,22 +142,39 @@ def _encoder(name: str) -> Callable[[str], int]:
     return lambda text: len(encoding.encode_ordinary(text))
 
 
-def token_counter(model: str, seconds: float) -> Callable[[Iterable[str]], int]:
-    """Build the token counter of one report. Loading and counting block, so call both in a worker thread.
+def count_parts(model: str, parts: list[list[str]], seconds: float, ready: threading.Event | None = None) -> list[int]:
+    """Count the tokens of each part of one report. This blocks, so call it in a worker thread.
 
     Args:
         model: The model id.
+        parts: The texts of each part.
+        seconds: The time for all counts together, the load included.
+        ready: Set when an open-weight model's tokenizer starts the count at once.
+
+    Returns:
+        The tokens of each part.
+
+    Raises:
+        TimeoutError: If the time is over.
+    """
+    if is_open_weight(model):
+        return tokenizer_process.count(model, parts, seconds, ready)
+    count = token_counter(model, seconds)
+    return [count(texts) for texts in parts]
+
+
+def token_counter(model: str, seconds: float) -> Callable[[Iterable[str]], int]:
+    """Build the counter of a bundled tokenizer. Loading and counting block, so call both in a worker thread.
+
+    Args:
+        model: The model id. An open-weight model counts only in :func:`count_parts`.
         seconds: The time for all counts together, the load included.
 
     Returns:
         A function that counts the tokens of some texts. It raises
-        ``TimeoutError`` when the time is over, so its thread ends too. For an
-        open-weight model, this function itself can raise it.
+        ``TimeoutError`` when the time is over, so its thread ends too.
     """
     deadline = time.monotonic() + seconds
-    if is_open_weight(model):
-        tokenizer_process.load(model, seconds)
-        return lambda texts: tokenizer_process.count(model, list(texts), deadline - time.monotonic())
     with _LOAD_LOCK:
         encode = _encoder(tokenizer_name(model))
 

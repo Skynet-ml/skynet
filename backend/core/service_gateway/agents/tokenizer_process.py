@@ -6,6 +6,10 @@ module as a script and not with ``multiprocessing``, which would run the
 server's main file again, and with it the whole app. It ends when the server
 does, also after a crash, because its input then ends. Its error output is
 dropped, because an error can hold the text of a prompt.
+
+Nothing can stop a tokenizer inside a long text, and no cut of a text keeps the
+count of every vendor's tokenizer. So the helper counts in a fork of itself,
+which has the loaded tokenizer and ends at the deadline.
 """
 
 from __future__ import annotations
@@ -13,16 +17,20 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
+import signal
 import subprocess
 import sys
 import threading
-from collections.abc import Iterable
+import time
+from collections.abc import Callable, Iterable
 from concurrent.futures import Future
+from dataclasses import dataclass, field
 from pathlib import Path
 from queue import SimpleQueue
 from typing import Any
 
-from .open_tokenizers import open_tokenizer
+from .open_tokenizers import _LOADED_TOKENIZERS, _source_for, open_tokenizer
 
 logger = logging.getLogger(__name__)
 
@@ -36,18 +44,77 @@ def serve(requests: Iterable[bytes], answers: Any) -> None:
     This keeps no counter: ``open_tokenizers`` limits how many tokenizers stay loaded.
 
     Args:
-        requests: One JSON object in each line, with a ``model`` and its ``texts``.
+        requests: One JSON object in each line, with a ``model``, its ``parts`` and the ``deadline``.
         answers: The binary stream for one JSON line for each request.
     """
     for line in requests:
         request = json.loads(line)
         try:
             count = open_tokenizer(request["model"])
-            answer: dict[str, Any] = {"tokens": [count(text) for text in request["texts"]] if count else None}
+            # Every process of a computer reads the same monotonic clock.
+            seconds = request["deadline"] - time.monotonic()
+            answer = _count_in_fork(count, request["parts"], seconds) if count else {"tokens": None}
         except Exception as error:  # one bad file or text must not end the helper
             answer = {"error": type(error).__name__}
         answers.write(json.dumps(answer).encode() + b"\n")
         answers.flush()
+
+
+def _count_in_fork(count: Callable[[str], int], parts: list[list[str]], seconds: float) -> dict[str, Any]:
+    """Count the parts in a fork that ends when the time is over.
+
+    Args:
+        count: The counter of a loaded tokenizer.
+        parts: The texts of each part.
+        seconds: The time for the count.
+
+    Returns:
+        The ``tokens`` of each part, or the type name of the ``error``.
+    """
+    if seconds <= 0:
+        return {"error": TimeoutError.__name__}
+    reader, writer = os.pipe()
+    child = os.fork()
+    if child == 0:
+        try:
+            # The default action also ends a tokenizer that runs no Python code.
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+            signal.setitimer(signal.ITIMER_REAL, seconds)
+            # The server must see at once when the helper dies, so only the helper holds its pipes.
+            os.closerange(0, 2)
+            try:
+                answer: dict[str, Any] = {"tokens": [sum(count(text) for text in texts) for texts in parts]}
+            except Exception as error:
+                answer = {"error": type(error).__name__}
+            with os.fdopen(writer, "wb") as pipe:
+                pipe.write(json.dumps(answer).encode())
+        finally:
+            os._exit(0)
+    os.close(writer)
+    with os.fdopen(reader, "rb") as pipe:
+        counted = pipe.read()
+    _, status = os.waitpid(child, 0)
+    if os.WIFSIGNALED(status):
+        stopped = os.WTERMSIG(status) == signal.SIGALRM
+        return {"error": TimeoutError.__name__ if stopped else ChildProcessError.__name__}
+    return json.loads(counted)
+
+
+@dataclass(eq=False)
+class _Request:
+    """One turn's texts.
+
+    Attributes:
+        model: The model id.
+        parts: The texts of each part.
+        deadline: When the turn stops waiting, on the monotonic clock.
+        answer: The tokens of each part, later.
+    """
+
+    model: str
+    parts: list[list[str]]
+    deadline: float
+    answer: Future[list[int]] = field(default_factory=Future)
 
 
 class TokenizerProcess:
@@ -55,90 +122,119 @@ class TokenizerProcess:
 
     def __init__(self) -> None:
         """Prepare the queue. Nothing starts yet."""
-        self._requests: SimpleQueue[tuple[bytes, Future[list[int]]]] = SimpleQueue()
+        self._requests: SimpleQueue[_Request] = SimpleQueue()
         self._lock = threading.Lock()
+        self._unanswered = 0
         self._thread: threading.Thread | None = None
+        self._process: subprocess.Popen[bytes] | None = None
+        # The tokenizers that the helper keeps, the last used one last, and whether each one gave a turn its count.
+        self._loaded: dict[tuple[str, str] | None, bool] = {}
 
-    def load(self, model: str, seconds: float) -> None:
-        """Wait until the tokenizer of an open-weight model is loaded.
+    def count(
+        self, model: str, parts: list[list[str]], seconds: float, ready: threading.Event | None = None
+    ) -> list[int]:
+        """Count the tokens of a turn's parts, in one request, so the turn needs at most one load.
 
-        The load goes on after a ``TimeoutError``, so a later turn finds it ready.
-
-        Args:
-            model: The model id.
-            seconds: The time to wait.
-        """
-        self._send(model, []).result(max(0, seconds))
-
-    def count(self, model: str, texts: list[str], seconds: float) -> int:
-        """Count the tokens of some texts.
+        A load goes on after a ``TimeoutError``, so a later turn finds the tokenizer ready.
 
         Args:
-            model: The model id.
-            texts: The texts.
+            model: The id of an open-weight model.
+            parts: The texts of each part.
             seconds: The time to wait.
+            ready: Set when the count starts at once with a loaded tokenizer.
+                Then only the length of the texts can make it too slow.
 
         Returns:
-            The tokens of all texts together.
+            The tokens of each part.
 
         Raises:
             TimeoutError: If the time is over.
         """
-        future = self._send(model, texts)
-        try:
-            return sum(future.result(max(0, seconds)))
-        except TimeoutError:
-            # Nobody reads this answer, so a count that did not start must not delay the next one.
-            future.cancel()
-            raise
-
-    def _send(self, model: str, texts: list[str]) -> Future[list[int]]:
-        """Queue one request for the helper.
-
-        Args:
-            model: The model id.
-            texts: The texts to count; none only loads the tokenizer.
-
-        Returns:
-            The tokens of each text, later.
-        """
+        request = _Request(model, parts, time.monotonic() + seconds)
         with self._lock:
             if self._thread is None:
                 # A daemon thread, so a load that still runs does not delay the end of the server.
                 self._thread = threading.Thread(target=self._work, name="tokenizer-process", daemon=True)
                 self._thread.start()
-        future: Future[list[int]] = Future()
-        self._requests.put((json.dumps({"model": model, "texts": texts}).encode() + b"\n", future))
-        return future
+            if ready is not None and not self._unanswered and self._alive() and _source_for(model) in self._loaded:
+                ready.set()
+            self._unanswered += 1
+            self._requests.put(request)
+        return request.answer.result(max(0, seconds))
+
+    def _alive(self) -> bool:
+        """Tell whether the helper runs.
+
+        Returns:
+            ``False`` before the first request, and after the helper died.
+        """
+        return self._process is not None and self._process.poll() is None
 
     def _work(self) -> None:
-        """Send the requests one by one, and start the helper again when it died."""
-        process: subprocess.Popen[bytes] | None = None
+        """Send the requests one by one."""
         while True:
-            line, future = self._requests.get()
-            if not future.set_running_or_notify_cancel():
-                continue
+            request = self._requests.get()
+            tokens: list[int] | None = None
+            error: Exception | None = None
             try:
-                if process is None or process.poll() is not None:
-                    process = subprocess.Popen(
-                        _COMMAND,
-                        cwd=_BACKEND,
-                        stdin=subprocess.PIPE,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.DEVNULL,
-                    )
-                answer = _exchange(process, line)
-            except Exception as error:
-                if process is not None:
-                    process.kill()
-                    logger.warning("The tokenizer process ended with code %s", process.wait())
-                    process = None
-                future.set_exception(error)
-                continue
-            if answer.get("tokens") is None:
-                future.set_exception(RuntimeError(f"The tokenizer failed: {answer.get('error')}"))
+                tokens = self._ask(request)
+            except Exception as problem:
+                error = problem
+            # Before the answer, so the next turn of the same chat finds the helper free.
+            with self._lock:
+                self._unanswered -= 1
+            if tokens is None:
+                request.answer.set_exception(error)
             else:
-                future.set_result(answer["tokens"])
+                request.answer.set_result(tokens)
+
+    def _ask(self, request: _Request) -> list[int]:
+        """Send one request to the helper, and start the helper again when it died.
+
+        Args:
+            request: The request.
+
+        Returns:
+            The tokens of each part.
+
+        Raises:
+            TimeoutError: If the time is over.
+            RuntimeError: If the tokenizer failed.
+        """
+        if self._process is None or not self._alive():
+            self._loaded = {}
+            self._process = subprocess.Popen(
+                _COMMAND,
+                cwd=_BACKEND,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+        source = _source_for(request.model)
+        parts = request.parts
+        if time.monotonic() >= request.deadline:
+            # Nobody waits for this count, but the load lets the next turn count. It must not unload a tokenizer that
+            # still waits for its own next turn. Else chats on many models would only load, turn after turn.
+            full = len(self._loaded) == _LOADED_TOKENIZERS
+            if source not in self._loaded and full and not next(iter(self._loaded.values())):
+                raise TimeoutError
+            parts = []
+        line = json.dumps({"model": request.model, "parts": parts, "deadline": request.deadline}).encode() + b"\n"
+        try:
+            answer = _exchange(self._process, line)
+        except Exception:
+            self._process.kill()
+            logger.warning("The tokenizer process ended with code %s", self._process.wait())
+            raise
+        tokens = answer.get("tokens")
+        self._loaded[source] = self._loaded.pop(source, False) or tokens is not None
+        if len(self._loaded) > _LOADED_TOKENIZERS:
+            del self._loaded[next(iter(self._loaded))]
+        if tokens is not None:
+            return tokens
+        if answer.get("error") == TimeoutError.__name__:
+            raise TimeoutError
+        raise RuntimeError(f"The tokenizer failed: {answer.get('error')}")
 
 
 def _exchange(process: subprocess.Popen[bytes], line: bytes) -> dict[str, Any]:

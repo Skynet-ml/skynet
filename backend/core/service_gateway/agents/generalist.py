@@ -296,10 +296,10 @@ from .tagged_models import TaggedModels
 from .todo_tools import TODO_WRITE_TOOL, TodoState, todo_tool
 from .token_count import (
     SPLIT_VERSION,
+    count_parts,
     exact_tokenizer,
     is_open_weight,
     text_in_prompt,
-    token_counter,
     tokenizer_name,
 )
 from .tool_output import ToolOutputStream, tool_stream
@@ -6516,6 +6516,7 @@ def turn_context_usage(
     by_tokens: bool = True,
     too_slow: bool = False,
     sizes: dict[str, int] | None = None,
+    ready: threading.Event | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
     """Build a Skynet turn's ``context_usage`` event data and the state the chat stores (SKY-1334).
 
@@ -6554,6 +6555,7 @@ def turn_context_usage(
             so only one turn waits for the count.
         sizes: The exact tokens of each part and of the ``messages``, from
             :func:`vendor_token_sizes`; ``None`` counts them here.
+        ready: Set when an open-weight model's tokenizer starts the count at once.
 
     Returns:
         The event data and the new state, or ``None`` when no call reported usage.
@@ -6603,27 +6605,39 @@ def turn_context_usage(
         system_and_tools, parts = stored_total, stored_parts
         fingerprint = fingerprint if too_slow else previous["fingerprint"]
     else:
-        size = token_counter(model, _TOKEN_COUNT_SECONDS) if by_tokens else _text_length
         fingerprint = fingerprint if by_tokens or too_slow else by_length
         system_texts = [text for m in messages if m.get("role") == "system" for text in _message_texts(m)]
-        system_size = size(system_texts)
-        message_size = size(text for m in messages if m.get("role") != "system" for text in _message_texts(m))
-        held: dict[str, list[dict[str, Any]]] = {"builtin_tools": [], "connector_tools": []}
-        for spec in tools:
-            name = _tool_name(spec)
-            part = "connector_tools" if name in connector_names else "builtin_tools"
-            tokens = size([json.dumps(spec, ensure_ascii=False)])
-            held[part].append({**_tool_item(name, name in connector_names), "tokens": tokens})
-        tool_sizes = {part: sum(item["tokens"] for item in tools_held) for part, tools_held in held.items()}
+        message_texts = [text for m in messages if m.get("role") != "system" for text in _message_texts(m)]
         sections = _skill_sections(skill_texts, skill_names, named_skills)
-        held["skills"] = [{"name": name, "tokens": size(texts)} for name, texts in sections.items()]
         exact = by_tokens and exact_tokenizer(model)
         if exact:
             prompt = "\n".join(system_texts)
             skill_texts = [text_in_prompt(prompt, text) or text for text in skill_texts]
             memory_text = text_in_prompt(prompt, memory_text) or memory_text
-        skills = min(size(skill_texts), system_size)
-        memory = min(size([memory_text]), system_size - skills)
+        measured_parts = [
+            system_texts,
+            message_texts,
+            list(skill_texts),
+            [memory_text],
+            *([json.dumps(spec, ensure_ascii=False)] for spec in tools),
+            *sections.values(),
+        ]
+        counts = (
+            count_parts(model, measured_parts, _TOKEN_COUNT_SECONDS, ready)
+            if by_tokens
+            else [_text_length(texts) for texts in measured_parts]
+        )
+        system_size, message_size, skill_size, memory_size = counts[:4]
+        own_sizes = iter(counts[4:])
+        held: dict[str, list[dict[str, Any]]] = {"builtin_tools": [], "connector_tools": []}
+        for spec in tools:
+            name = _tool_name(spec)
+            part = "connector_tools" if name in connector_names else "builtin_tools"
+            held[part].append({**_tool_item(name, name in connector_names), "tokens": next(own_sizes)})
+        tool_sizes = {part: sum(item["tokens"] for item in tools_held) for part, tools_held in held.items()}
+        held["skills"] = [{"name": name, "tokens": next(own_sizes)} for name in sections]
+        skills = min(skill_size, system_size)
+        memory = min(memory_size, system_size - skills)
         part_sizes = {"system_prompt": system_size - skills - memory, "skills": skills, **tool_sizes}
         if memory_text:
             part_sizes["memory_files"] = memory
@@ -6707,9 +6721,10 @@ async def _report_context_usage(
     """
     stop: asyncio.CancelledError | None = None
     report: tuple[dict[str, Any], dict[str, Any]] | None = None
+    ready = threading.Event()
     try:
         async with asyncio.timeout(_TOKEN_COUNT_SECONDS):
-            report = await asyncio.to_thread(turn_context_usage, calls, **options)
+            report = await asyncio.to_thread(turn_context_usage, calls, **options, ready=ready)
             stored = options["previous"] or {}
             if sole_author is not None and report is not None and report[1]["fingerprint"] != stored.get("fingerprint"):
                 first = next(call for call in calls if _usage_field(call["usage"], "prompt_tokens") > 0)
@@ -6732,8 +6747,8 @@ async def _report_context_usage(
             # Only the type: the message of a tokenizer error can hold prompt text.
             logger.warning("Could not count the context by tokens: %s", type(error).__name__)
         if report is None:
-            # An open-weight model mostly waited for its tokenizer, which is ready on a later turn. So that turn counts.
-            too_slow = isinstance(error, TimeoutError) and not is_open_weight(options["model"])
+            # A turn that waited for its tokenizer or another chat says nothing about its texts, so the next turn counts.
+            too_slow = isinstance(error, TimeoutError) and (ready.is_set() or not is_open_weight(options["model"]))
             report = turn_context_usage(calls, **options, by_tokens=False, too_slow=too_slow)
     if report is not None:
         emit({"event": "context_usage", "data": report[0]})

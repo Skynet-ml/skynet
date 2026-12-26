@@ -119,8 +119,7 @@ def _tokens(*texts: str, model: str = "openrouter/m1") -> list[int]:
     Returns:
         The tokens of each text.
     """
-    count = token_count.token_counter(model, 60)
-    return [count([text]) for text in texts]
+    return token_count.count_parts(model, [[text] for text in texts], 60)
 
 
 def _rows(data: dict[str, Any]) -> dict[str, int]:
@@ -815,7 +814,8 @@ for line in sys.stdin:
         sys.exit(1)
     while not (folder / "go").exists():
         time.sleep(0.01)
-    print(json.dumps({"tokens": [len(text.split()) for text in json.loads(line)["texts"]]}), flush=True)
+    parts = json.loads(line)["parts"]
+    print(json.dumps({"tokens": [sum(len(text.split()) for text in texts) for texts in parts]}), flush=True)
 """
 
 
@@ -852,6 +852,57 @@ async def test_a_chat_on_an_open_weight_model_counts_on_a_later_turn(
     await report(previous=events[1]["data"])
     assert events[2]["data"]["count_method"] == "tokenizer"
     assert _rows(events[2]["data"])["system_prompt"] == len(_ENGLISH.split())
+
+
+# Loads at once, answers a short text and never ends the count of a long one.
+_STUCK_ON_LONG_TEXTS = """
+import json, sys, time
+for line in sys.stdin:
+    parts = json.loads(line)["parts"]
+    if any(len(text) > 1000 for texts in parts for text in texts):
+        time.sleep(600)
+    print(json.dumps({"tokens": [1] * len(parts)}), flush=True)
+"""
+
+
+async def test_only_one_turn_waits_for_a_text_that_is_too_long_for_a_loaded_tokenizer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A long open-weight chat waits once, and counts again only when its fixed parts change.
+
+    Args:
+        monkeypatch: Puts a fake helper process in place.
+    """
+    helper = tokenizer_process.TokenizerProcess()
+    monkeypatch.setattr(tokenizer_process, "_COMMAND", [sys.executable, "-c", _STUCK_ON_LONG_TEXTS])
+    monkeypatch.setattr(token_count, "tokenizer_process", helper)
+    options: dict[str, Any] = {
+        "model": "openrouter/z-ai/glm-5.3",
+        "connector_names": set(),
+        "skill_names": [],
+        "skill_texts": [],
+        "window": None,
+        "max_output": None,
+    }
+    events: list[dict[str, Any]] = []
+    report = partial(generalist._report_context_usage, emit=events.append, todo_counts={}, **options)
+    monkeypatch.setattr(generalist, "_TOKEN_COUNT_SECONDS", 30)
+    await report([_call(10_000, system="short", chat="go")], previous=None)
+    assert events[0]["data"]["count_method"] == "tokenizer"
+    monkeypatch.setattr(generalist, "_TOKEN_COUNT_SECONDS", 0.5)
+    long = _call(10_000, system="short", chat="go " * 1000)
+    try:
+        await report([long], previous=None)
+        assert events[2]["data"]["count_method"] == "estimate"
+        asked: list[Any] = []
+        monkeypatch.setattr(generalist, "count_parts", lambda *args: asked.append(args) or [1] * len(args[1]))
+        await report([long], previous=events[3]["data"])
+        assert not asked
+        await report([_call(10_000, system="changed", chat="go")], previous=events[3]["data"])
+        assert len(asked) == 1
+    finally:
+        assert helper._process is not None
+        helper._process.kill()
 
 
 def test_an_exact_count_never_gives_the_tools_more_than_the_call_has() -> None:
@@ -1003,7 +1054,7 @@ async def test_a_count_that_does_not_end_well_reports_by_text_length(
             release.wait(10)
         raise ValueError("cannot count: secret prompt")
 
-    monkeypatch.setattr(generalist, "token_counter", broken_counter)
+    monkeypatch.setattr(token_count, "token_counter", broken_counter)
     monkeypatch.setattr(generalist, "_TOKEN_COUNT_SECONDS", 0.1 if problem == "slow" else 5)
     call = _call(10_000, system=_ENGLISH, chat=_HEBREW)
     options: dict[str, Any] = {
