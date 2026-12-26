@@ -134,6 +134,24 @@ void test("a drag starts from the present view when a version arrives after the 
   await climb.close();
 });
 
+void test("a version grows from the center of its ring, also after the ring moved", async () => {
+  const climb = await mountLive(3);
+  const centers = () =>
+    [...climb.canvas().querySelectorAll('svg g[role="button"]')].map((node) => {
+      const hit = node.querySelector("[data-node-hit]")!;
+      return {
+        ring: `${hit.getAttribute("cx")}px ${hit.getAttribute("cy")}px`,
+        origin: (node as SVGElement).style.transformOrigin.split(" ").slice(0, 2).join(" "),
+      };
+    });
+  const before = centers();
+  await climb.grow(12);
+  const now = centers();
+  assert.notEqual(now[1]!.ring, before[1]!.ring);
+  for (const { ring, origin } of now) assert.equal(origin, ring);
+  await climb.close();
+});
+
 void test("a climb that starts panned shows no cut axis label", async () => {
   const climb = await mountLive(12);
   assert.ok(climb.tx() < 0);

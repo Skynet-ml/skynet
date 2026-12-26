@@ -825,7 +825,8 @@ const ClimbContent = memo(function ClimbContent({
           const badgeShown = layers.winner && !tallLabels;
           const score = formatBlackboxScore(version.score, scoreDecimals);
           // A node grows from the center of its ring. Motion's default is the
-          // middle of the box, and the label pulls that down.
+          // middle of the box, and the label pulls that down. In `style`, not in
+          // `initial`: the point moves when the width of the canvas is known.
           const growOrigin = { originX: `${point.x}px`, originY: `${point.y}px` };
           return (
             <LayerFade key={point.id} show={shown} reduceMotion={reduceMotion}>
@@ -844,15 +845,13 @@ const ClimbContent = memo(function ClimbContent({
                 onFocus={(e) => {
                   if (e.currentTarget.matches(":focus-visible")) onFocusPoint(point);
                 }}
-                initial={
-                  reduceMotion ? false : { ...growOrigin, scale: isNewest ? 0 : 0.7, opacity: 0 }
-                }
+                initial={reduceMotion ? false : { scale: isNewest ? 0 : 0.7, opacity: 0 }}
                 animate={reduceMotion ? undefined : { scale: 1, opacity: 1 }}
                 transition={
                   reduceMotion ? undefined : { duration: 0.45, ease: [0.2, 0.8, 0.2, 1] }
                 }
                 className="group/node outline-none"
-                style={{ cursor: "pointer", transformBox: "view-box" }}
+                style={{ cursor: "pointer", transformBox: "view-box", ...growOrigin }}
               >
                 <g transform={`translate(${point.x} ${point.y})`}>
                   <FocusRing radius={R + (winnerShown ? 17 : 9)} />
