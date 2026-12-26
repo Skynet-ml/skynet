@@ -310,13 +310,18 @@ export function ClimbChart({
     [plot, bounds, restView.k, startView.k],
   );
 
-  // A version off the canvas comes into view when the keyboard reaches it.
+  // A version off the canvas comes into view when the keyboard reaches it. Only a
+  // view that really moved stops following new versions, as after a pan.
   const handleFocus = useCallback(
     (point: { x: number; y: number }) => {
-      if (startView.k > restView.k) followRef.current = "free";
-      setView((v) => revealInClimb(v, point, FOCUS_MARGIN * v.k, plot, bounds));
+      setView((v) => {
+        const next = revealInClimb(v, point, FOCUS_MARGIN * v.k, plot, bounds);
+        if (next.tx === v.tx && next.ty === v.ty) return v;
+        followRef.current = "free";
+        return next;
+      });
     },
-    [plot, bounds, restView.k, startView.k],
+    [plot, bounds],
   );
 
   useEffect(() => {

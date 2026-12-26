@@ -164,6 +164,66 @@ void test("a climb that starts panned shows no cut axis label", async () => {
   await short.close();
 });
 
+/** Move the keyboard focus to version ``index``, as Tab or a closed drawer does. */
+async function focusVersion(canvas: HTMLElement, index: number) {
+  const node = canvas.querySelectorAll<SVGElement>('svg g[role="button"]')[index]!;
+  await React.act(async () => node.focus());
+  assert.ok(node.matches(":focus-visible"));
+}
+
+const transformOf = (canvas: HTMLElement) =>
+  canvas.querySelector("svg > g")!.getAttribute("transform")!;
+
+/** Where a climb with ``count`` versions starts when nobody touched it. */
+async function untouched(count: number, zoomedOut = false) {
+  const climb = await mountLive(count);
+  if (zoomedOut) await zoomOut(climb.canvas());
+  const transform = transformOf(climb.canvas());
+  await climb.close();
+  return transform;
+}
+
+async function zoomOut(canvas: HTMLElement) {
+  const button = canvas.querySelectorAll<HTMLButtonElement>("[data-trajectory-controls] button")[1]!;
+  for (let i = 0; i < 20 && !button.disabled; i++) await React.act(async () => button.click());
+  assert.ok(button.disabled);
+}
+
+void test("focus on a version in view does not stop the climb from following new versions", async () => {
+  const start = await untouched(15);
+  const climb = await mountLive(12);
+  const before = climb.tx();
+  await focusVersion(climb.canvas(), 11);
+  assert.equal(climb.tx(), before);
+  await climb.grow(15);
+  assert.equal(transformOf(climb.canvas()), start);
+  await climb.close();
+});
+
+void test("focus keeps the full view full when new versions arrive", async () => {
+  const full = await untouched(15, true);
+  const climb = await mountLive(12);
+  await zoomOut(climb.canvas());
+  const before = transformOf(climb.canvas());
+  await focusVersion(climb.canvas(), 11);
+  assert.equal(transformOf(climb.canvas()), before);
+  await climb.grow(15);
+  assert.notEqual(full, before);
+  assert.equal(transformOf(climb.canvas()), full);
+  await climb.close();
+});
+
+void test("focus on a version out of view moves there, and new versions do not move it away", async () => {
+  const climb = await mountLive(15);
+  const start = climb.tx();
+  await focusVersion(climb.canvas(), 0);
+  const moved = climb.tx();
+  assert.ok(moved > start);
+  await climb.grow(16);
+  assert.equal(climb.tx(), moved);
+  await climb.close();
+});
+
 void test("Escape leaves fullscreen only when no drawer is open", async () => {
   const climb = await mountLive(3);
   const fullscreen = () => climb.canvas().classList.contains("fixed");
