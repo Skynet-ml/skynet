@@ -6,10 +6,12 @@ from datetime import UTC, datetime
 
 import pytest
 
+from core.platform_compat import IS_WINDOWS
 from core.worker.continuous_schedule import ScheduleRule, next_runs
 
 
 @pytest.mark.windows
+@pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")
 @pytest.mark.parametrize(
     ("zone", "hour"),
     [("Asia/Jerusalem", 7), ("Europe/Berlin", 8), ("America/New_York", 14)],
