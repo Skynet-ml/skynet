@@ -47,20 +47,20 @@ upstream Stripe customer or OpenRouter runtime key is left to a follow-up.
 
 from __future__ import annotations
 
-import hashlib
 import json
-import secrets
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
-from sqlalchemy import case, delete, or_, select, update
+from sqlalchemy import Engine, case, delete, func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from ..billing.budgets import BudgetService
-from ..billing.service import LOCAL_CUSTOMER_PREFIX, local_customer_id
+from ..billing.service import LOCAL_CUSTOMER_PREFIX, deletion_tombstone, local_customer_id
 from ..notifications.preferences import settings_from_row
 from ..sandbox.image_build import codebuild_client, stop_unfinished_builds
 from ..sandbox.image_registry import ImageRegistry, image_owner, image_registry
@@ -180,39 +180,6 @@ def _iso(value: datetime | None) -> str | None:
         The ISO-8601 rendering, or ``None`` when the input was ``None``.
     """
     return value.isoformat() if value is not None else None
-
-
-def _anonymized_username(username: str) -> str:
-    """Derive the stable, PII-free tombstone prefix for a deleted identity.
-
-    The token is a truncated SHA-256 of the username, so every deletion of the
-    same person shares this prefix while carrying no recoverable email.
-
-    Args:
-        username: The account's lowercased-email identity.
-
-    Returns:
-        A ``deleted-user-<hash>`` token with no personal data.
-    """
-    digest = hashlib.sha256(username.encode("utf-8")).hexdigest()[:16]
-    return f"deleted-user-{digest}"
-
-
-def _deletion_tombstone(username: str) -> str:
-    """Build the tombstone for one deletion of ``username``.
-
-    One email can be deleted, signed up again and deleted again. The wallet
-    keeps its tombstone as its primary key, so each deletion needs its own
-    name (SKY-602). The random part makes it unique; the hash part still
-    links every deletion of one email.
-
-    Args:
-        username: The account's lowercased-email identity.
-
-    Returns:
-        A ``deleted-user-<hash>-<random>`` token with no personal data.
-    """
-    return f"{_anonymized_username(username)}-{secrets.token_hex(4)}"
 
 
 def export_account(session: Session, username: str) -> dict[str, Any]:
@@ -790,6 +757,32 @@ class AccountImageActiveError(Exception):
     """
 
 
+def ensure_wallet(engine: Engine, username: str) -> None:
+    """Commit an empty wallet for an account that has none, before its deletion starts.
+
+    ``delete_account`` must lock the wallet before the user row. It cannot lock a
+    wallet that another transaction makes later, and a payment that locks that
+    wallet first then deadlocks with the deletion (SKY-1455).
+
+    Args:
+        engine: The store's engine; the insert needs its own short transaction.
+        username: The caller's lowercased-email identity.
+    """
+    with Session(engine) as session:
+        if session.get(BillingCustomerModel, username) is not None:
+            return
+        # A deletion that is already open holds this row. After it, the account is gone and gets no wallet.
+        if session.get(UserModel, username, with_for_update={"read": True, "key_share": True}) is None:
+            return
+        insert = postgresql_insert if engine.dialect.name == "postgresql" else sqlite_insert
+        session.execute(
+            insert(BillingCustomerModel)
+            .values(username=username, stripe_customer_id=local_customer_id(username), balance_cents=0)
+            .on_conflict_do_nothing()
+        )
+        session.commit()
+
+
 def delete_account(
     session: Session, username: str, *, registry_for: Callable[[], ImageRegistry | None] | None = None
 ) -> AccountDeletionSummary:
@@ -800,14 +793,22 @@ def delete_account(
     are hard-deleted; financial, audit, and telemetry rows are anonymized in
     place. See the module docstring for why those three survive.
 
-    Lock order: the jobs in key order, their run rows, the wallet and the
+    Two deletions of one account run one after the other. An advisory lock comes
+    before every row lock, and only this function takes it. A second deletion
+    that waits for the wallet row instead keeps a lock on the closed wallet, and
+    can deadlock with a payment that locks a new wallet first (SKY-1455).
+
+    Lock order after it: the jobs in key order, their run rows, the wallet and the
     budgets, the tree packs, then the user row. A run delete and a resume lock
     the job before the wallet, so the jobs come first. The chats, their
     schedules and the continuous plans come after the wallet, so no other path
     may wait for a wallet while it holds one of them, also not on a second
-    connection: PostgreSQL does not see that deadlock. No writer locks the
-    user row and then a wallet or budget, so the wallet can come before the
-    user row; a writer that does would deadlock with this delete (SKY-733).
+    connection: PostgreSQL does not see that deadlock. The wallet comes at
+    this place also when the account has no run budget, because the payment
+    webhook locks the wallet and then the user row (SKY-1455). Call
+    ``ensure_wallet`` first, so that there is a wallet to lock. No writer locks
+    the user row and then an open wallet or a budget; a writer that does would
+    deadlock with this delete (SKY-733).
 
     Args:
         session: An open session on the store's engine; the caller commits.
@@ -865,10 +866,17 @@ def delete_account(
         anonymized += result.rowcount or 0
 
     registry = (registry_for or (lambda: image_registry(pull=False)))()
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(f"account-deletion:{username}", 0))))
     job_ids = list(session.scalars(select(JobModel.optimization_id).where(JobModel.username == username)))
     # The job locks, then the run rows and budgets, in the same order as a run delete and a resume;
     # another order deadlocks with a concurrent delete or resume of one of these runs (SKY-733).
     deleted += tree_purge.delete_run_rows(session, job_ids, JobEmbeddingModel.user_id == username)
+    # The call above locks the wallet only when a run has a budget. The payment webhook locks the wallet
+    # and then the user row, so without this lock the two deadlock (SKY-1455).
+    session.execute(
+        select(BillingCustomerModel.username).where(BillingCustomerModel.username == username).with_for_update()
+    )
     # Read after the job locks, so a worker that changes a status commits first. Nothing
     # cancels the runs here: a running build could push again after the repository delete.
     # A cancel marks the run first and its worker stops the build later, so a run whose worker
@@ -1075,7 +1083,7 @@ def delete_account(
     )
     _run_delete(delete(ChatEnvironmentModel).where(ChatEnvironmentModel.username == username))
 
-    tombstone = _deletion_tombstone(username)
+    tombstone = deletion_tombstone(username)
     _run_anonymize(update(TelemetryEventModel).where(TelemetryEventModel.username == username).values(username=None))
     # SKY-567: close the wallet instead of deleting it. The row keeps its
     # Stripe customer id so a later refund or dispute webhook still finds it.

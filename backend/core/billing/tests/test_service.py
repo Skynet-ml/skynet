@@ -1632,7 +1632,9 @@ def test_webhook_clawback_drains_grant_before_recording_debt(engine: object, web
     """A clawback exceeding the paid balance takes the grant next so it cannot be spent on top of the reversal."""
     with Session(engine) as session:
         session.add(
-            BillingCustomerModel(username="u@x.com", stripe_customer_id="cus_u", balance_cents=0, grant_remaining=50)
+            BillingCustomerModel(
+                username="u@x.com", stripe_customer_id="cus_u@x.com", balance_cents=0, grant_remaining=50
+            )
         )
         session.commit()
     service = StripeBillingService(engine=engine)
@@ -1739,7 +1741,7 @@ def test_webhook_refund_is_idempotent_on_redelivery(engine: object, webhook_read
 
 
 def test_webhook_refund_for_unknown_payment_intent_is_noop(engine: object, webhook_ready: None) -> None:
-    """A refund for a charge Skynet never credited touches no balance and writes no row."""
+    """A refund for a charge Skynet never credited touches no balance and writes no row for an account."""
     _seed_customer(engine, "u@x.com")
     service = StripeBillingService(engine=engine)
 

@@ -36,16 +36,19 @@ from core.billing.openrouter_float import (
 )
 from core.billing.service import StripeBillingService
 from core.config import settings
-from core.storage.models import Base, BillingCustomerModel
+from core.storage.models import Base, BillingCustomerModel, UserModel
 
 _MONITOR_LOGGER = "app.billing.openrouter_float"
 
 
 @pytest.fixture
 def engine() -> Iterator[object]:
-    """Yield an in-memory SQLite engine with the billing tables created."""
+    """Yield an in-memory SQLite engine with the billing tables and the buyer's account."""
     eng = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(eng)
+    with Session(eng) as session:
+        session.add(UserModel(email="u@x.com", name="", password_hash=""))
+        session.commit()
     yield eng
     Base.metadata.drop_all(eng)
 
