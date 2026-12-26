@@ -179,7 +179,7 @@ export function WorkspaceChip({
   const ChipIcon = value ? WORKSPACE_ICONS[value.provider] : PlaceIcon;
 
   const sectionLabel = (text: string) => (
-    <div className="px-3 pb-1 pt-2 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+    <div className="px-3 pb-1 pt-2 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
       {text}
     </div>
   );
@@ -234,7 +234,7 @@ export function WorkspaceChip({
               side="top"
               sideOffset={6}
               collisionPadding={8}
-              className={cn(COMPACT_POPOVER_PANEL_CLASS, "min-w-56 max-w-[min(18rem,90vw)]")}
+              className={cn(COMPACT_POPOVER_PANEL_CLASS, "min-w-56 max-w-[min(18rem,90vw)] [&>.uppercase]:text-muted-foreground")}
             >
               <SlidingHighlight />
               {/* The place with no project is the first choice, checked when it is the current one. */}

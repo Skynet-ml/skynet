@@ -82,7 +82,9 @@ export function ExportTableMenu({
     }
   }
 
-  const extCls = "ms-auto font-mono text-[0.625rem] text-muted-foreground";
+  // The muted color is 4.3:1 on the dark lit row.
+  const extCls =
+    "ms-auto font-mono text-[0.625rem] text-muted-foreground in-[.bui-menu-row:is(:hover,:focus-visible)]:text-foreground/70";
 
   return (
     <PopoverPrimitive.Root>

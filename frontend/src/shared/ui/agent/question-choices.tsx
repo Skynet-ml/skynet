@@ -513,7 +513,7 @@ export function AskQuestions({
           id={panelId}
           role={several ? "tabpanel" : undefined}
           aria-labelledby={several ? `${id}-tab-${step}` : undefined}
-          className="flex flex-col gap-1.5"
+          className="flex flex-col gap-1.5 [&>p.text-xs]:text-muted-foreground"
         >
           <p
             id={questionId}
@@ -588,7 +588,7 @@ export function AskQuestions({
             />
           )}
           {hintText && (
-            <p className="px-0.5 pt-0.5 text-xs text-muted-foreground">{hintText}</p>
+            <p className="px-0.5 pt-0.5 text-xs text-muted-foreground/70">{hintText}</p>
           )}
           {question.multiSelect && (
             <Button

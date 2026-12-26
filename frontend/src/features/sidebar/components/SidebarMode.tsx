@@ -941,7 +941,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
             aria-label={msg("sidebar.mode.chats")}
             tabIndex={0}
             onKeyDown={openMenuByKey}
-            className="min-h-full rounded-lg pb-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            className="min-h-full rounded-lg pb-12 [&_.swap-in_div.uppercase]:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           >
             {groups && rows.length > 0 && !store.swapping ? (
               groups.map((group, index, shown) => renderGroup(group, index, shown))

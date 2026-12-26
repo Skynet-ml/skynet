@@ -436,7 +436,11 @@ export function GlobalSearch() {
                 const groupItems = filteredItems.filter((item) => item.group === group);
                 if (groupItems.length === 0) return null;
                 return (
-                  <section key={group}>
+                  <section
+                    key={group}
+                    // The muted color is 4.3:1 on the dark lit row.
+                    className="[&_button>.text-xs]:text-muted-foreground [&_[aria-selected=true]>.text-xs]:text-foreground/70"
+                  >
                     {group !== "ask" && (
                       <p className="px-2 pb-1 pt-2.5 text-xs text-muted-foreground">
                         {groupLabels[group]}
@@ -471,11 +475,7 @@ export function GlobalSearch() {
                           {item.description && (
                             <span
                               dir="auto"
-                              className={cn(
-                                "min-w-0 flex-1 basis-0 truncate text-start text-xs",
-                                // The muted color is 4.3:1 on the dark lit row.
-                                selected ? "text-foreground/70" : "text-muted-foreground",
-                              )}
+                              className="min-w-0 flex-1 basis-0 truncate text-start text-xs text-muted-foreground/70"
                             >
                               {item.description}
                             </span>

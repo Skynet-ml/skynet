@@ -419,7 +419,8 @@ export function PrivacyTab() {
                       >
                         <Icon className={COMPACT_POPOVER_ICON_CLASS} />
                         <span className="flex-1 text-start">{label}</span>
-                        <span className="ms-auto font-mono text-[0.625rem] text-muted-foreground">
+                        {/* The muted color is 4.3:1 on the dark lit row. */}
+                        <span className="ms-auto font-mono text-[0.625rem] text-muted-foreground in-[.bui-menu-row:is(:hover,:focus-visible)]:text-foreground/70">
                           {ext}
                         </span>
                       </button>

@@ -639,7 +639,13 @@ function FacetField({
                 {displayName(row.value)}
               </span>
               {row.count !== null && (
-                <span className="shrink-0 text-[12px] tabular-nums text-muted-foreground">
+                <span
+                  className={cn(
+                    "shrink-0 text-[12px] tabular-nums",
+                    // The muted color is 4.3:1 on the dark lit row.
+                    index === activeIndex ? "text-foreground/70" : "text-muted-foreground",
+                  )}
+                >
                   {numberFormat.format(row.count)}
                 </span>
               )}

@@ -47,10 +47,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/
 import { useByokKeys, type ByokKey } from "../providers/byok-provider";
 import { BYOK_PROVIDERS, type ByokProviderInfo } from "../lib/byok";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
+import { SETTINGS_DESCRIPTION_CLASS } from "@/shared/ui/settings-row";
 import { ByokJsonImport } from "./ByokJsonImport";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
 import { KeyFormActions } from "@/shared/ui/key-form-actions";
-import { SETTINGS_DESCRIPTION_CLASS } from "@/shared/ui/settings-row";
 import { cn } from "@/shared/lib/utils";
 
 /**
