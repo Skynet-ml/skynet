@@ -44,16 +44,18 @@ export interface OnboardingState {
 }
 
 export interface Inputs {
-  runtime: RuntimeStatus;
+  /** Null on Windows: the app opens there with no container runtime. */
+  runtime: RuntimeStatus | null;
 }
 
 /**
- * Decide which onboarding screen to show. Only the container runtime gates
- * startup (Postgres and every sandbox run in its VMs).
+ * Decide which onboarding screen to show. On a Mac only the container runtime
+ * gates startup (Postgres and every sandbox run in its VMs).
  */
 export function computeOnboardingState(input: Inputs): OnboardingState {
   const { runtime } = input;
   const base = { runtime };
+  if (!runtime) return { ...base, kind: "starting" };
   if (!runtime.macosOk) return { ...base, kind: "macos_too_old" };
   if (!runtime.path || !runtime.running) return { ...base, kind: "runtime_stopped" };
   return { ...base, kind: "starting" };

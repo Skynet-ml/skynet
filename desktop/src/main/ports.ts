@@ -11,6 +11,9 @@ export const PORT_RANGES = {
   frontend: { start: 48120, end: 48139 },
 } as const satisfies Record<string, PortRange>;
 
+/** Only the Windows app uses it: on a Mac, Postgres listens on a socket file and takes no port. */
+export const POSTGRES_PORT_RANGE: PortRange = { start: 48140, end: 48156 };
+
 export type PortProbe = (port: number, host: string) => Promise<boolean>;
 
 /** True when nothing listens on host:port and we can bind it. */

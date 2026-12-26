@@ -1,5 +1,5 @@
 {
-  "checking.title": "Checking this Mac",
+  "checking.title": "Checking this {computer}",
   "macos_too_old.title": "Update macOS",
   "macos_too_old.body": "Skynet runs its database and every job sandbox in a lightweight Linux VM. This needs macOS 26 or newer. Update macOS, then check again.",
   "runtime_stopped.title": "Start the container runtime",
@@ -31,7 +31,8 @@
   "sign_in.failed": "The sign-in did not finish.",
   "sign_in.declined": "You did not sign in. Sign in to use Skynet.",
   "offline.title": "No connection",
-  "offline.body": "This Mac cannot reach skynetml.com. Check your network connection, then try again.",
+  "offline.body": "This {computer} cannot reach skynetml.com. Check your network connection, then try again.",
+  "welcome.for_system": "for {system}",
   "welcome.description": "Pursue your dreams from first principles.",
   "welcome.start": "Get started",
   "signin.continue": "Continue in browser",
