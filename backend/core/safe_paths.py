@@ -991,8 +991,6 @@ def _libraries() -> tuple[Any, Any]:
         wintypes.HANDLE,
     ]
     kernel32.CreateFileW.restype = wintypes.HANDLE
-    kernel32.ReOpenFile.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD]
-    kernel32.ReOpenFile.restype = wintypes.HANDLE
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.GetFinalPathNameByHandleW.argtypes = [
         wintypes.HANDLE,
@@ -1101,7 +1099,9 @@ def _open_path(path: str, access: int, share: int) -> int:
     return _descriptor(handle, os.O_RDONLY)
 
 
-def _open_at(folder: int, name: str, access: int, share: int, disposition: int, options: int) -> int:
+def _open_at(
+    folder: int, name: str, access: int, share: int, disposition: int, options: int, *, follow: bool = False
+) -> int:
     """Open or make an entry from an open folder, and do not follow a reparse point.
 
     Args:
@@ -1111,6 +1111,7 @@ def _open_at(folder: int, name: str, access: int, share: int, disposition: int, 
         share: The share mode.
         disposition: ``_OPEN`` or ``_CREATE``.
         options: More create options.
+        follow: Open in the normal way, for an entry that is checked and is not a link.
 
     Returns:
         The descriptor.
@@ -1139,7 +1140,7 @@ def _open_at(folder: int, name: str, access: int, share: int, disposition: int, 
         0,
         share,
         disposition,
-        options | _SYNCHRONOUS | _BACKUP_INTENT | _OPEN_REPARSE_POINT,
+        options | _SYNCHRONOUS | _BACKUP_INTENT | (0 if follow else _OPEN_REPARSE_POINT),
         None,
         0,
     )
@@ -1163,10 +1164,8 @@ def _reopen(descriptor: int, access: int, share: int) -> int:
     Raises:
         OSError: When Windows cannot open it.
     """
-    handle = _libraries()[0].ReOpenFile(_handle(descriptor), access, share, _FLAG_BACKUP_SEMANTICS)
-    if handle is None or handle == ctypes.c_void_p(-1).value:
-        raise _error()
-    return _descriptor(handle, os.O_RDONLY)
+    # An empty name opens the open entry itself. ``ReOpenFile`` refuses every folder.
+    return _open_at(descriptor, "", access, share, _OPEN, 0, follow=True)
 
 
 def _tag(descriptor: int) -> int:
