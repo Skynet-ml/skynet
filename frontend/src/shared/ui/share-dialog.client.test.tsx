@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -63,6 +63,9 @@ let answerSearch: ((prefix: string) => Promise<string[]>) | null = null;
 let statusFails = false;
 let sharingFails = false;
 let sharingHangs = false;
+let removalFails = false;
+/** The members of every object; the default is one friend per object. */
+let people: string[] | null = null;
 globalThis.fetch = ((input: string, init?: RequestInit) => {
   const path = input.replace("http://localhost:8000", "");
   calls.push(`${init?.method ?? "GET"} ${path}`);
@@ -83,13 +86,22 @@ globalThis.fetch = ((input: string, init?: RequestInit) => {
   if (!id) return json({});
   if (sharingFails) return json({ detail: "down" }, 502);
   if (sharingHangs) return new Promise<Response>(() => {});
+  if (people && init?.method === "DELETE") {
+    if (removalFails) return json({ detail: "down" }, 500);
+    const name = decodeURIComponent(path.split("/").at(-1)!);
+    people = people.filter((each) => each !== name);
+  }
+  if (people && init?.method === "POST") {
+    const { username } = JSON.parse(String(init.body)) as { username: string };
+    people = [...people.filter((each) => each !== username), username];
+  }
   return json({
     is_private: true,
     general_access: "anyone",
     general_role: "viewer",
     token: `tok-${id}`,
     owner: "me@x.test",
-    members: [{ username: `friend-of-${id}`, role: "viewer" }],
+    members: (people ?? [`friend-of-${id}`]).map((username) => ({ username, role: "viewer" })),
   });
 }) as typeof fetch;
 
@@ -99,6 +111,8 @@ const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { ObjectShareDialog } = await import("./share-dialog");
 const { ChatShareDialog } = await import("@/features/agent-panel/components/ChatShareDialog");
 const { ShareDialog } = await import("@/features/optimizations/components/ShareDialog");
+const { ToastContainer, toast } = await import("react-toastify");
+const { cancelHeldDeletes } = await import("@/shared/ui/undo-delete");
 const api = await import("@/shared/lib/api");
 
 after(() => dom.window.close());
@@ -469,5 +483,166 @@ void test("each copy of the share link is announced", async () => {
   await copy();
   assert.equal(region.textContent, "Link copied");
   assert.notEqual(region.firstChild, first, "a second copy adds a new node");
+  await unmount();
+});
+
+let start = Date.now();
+const settle = () =>
+  React.act(async () => {
+    for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+  });
+/** Open the dialog of a run with three members, next to the messages, and remove the second. */
+async function mountRemoved() {
+  people = ["ana@x.test", "ben@x.test", "cat@x.test"];
+  removalFails = false;
+  toast.dismiss();
+  mock.timers.enable({ apis: ["setInterval", "Date"], now: (start += 3_600_000) });
+  const view = mount();
+  await view.show(
+    <>
+      <ToastContainer />
+      <ShareDialog optimizationId="r7" source="hosted" open onOpenChange={noop} hideTrigger />
+    </>,
+  );
+  calls = [];
+  const names = () =>
+    [...document.querySelectorAll('[role="dialog"] span[title]')]
+      .filter((el) => !el.closest("[data-leaving]"))
+      .map((el) => el.getAttribute("title"));
+  assert.deepEqual(names(), ["me@x.test", "ana@x.test", "ben@x.test", "cat@x.test"]);
+  await React.act(async () => {
+    [...document.querySelectorAll('[role="dialog"] [aria-label="Remove access"]')][1]!.dispatchEvent(
+      new dom.window.MouseEvent("click", { bubbles: true, detail: 1 }),
+    );
+  });
+  await settle();
+  const message = () => document.querySelector<HTMLElement>('.Toastify__toast[data-in="true"]');
+  return {
+    names,
+    message,
+    sent: () => calls.filter((call) => /^(DELETE|POST)/.test(call)),
+    timeEnds: async () => {
+      await React.act(async () => {
+        for (let i = 0; i < 40; i += 1) mock.timers.tick(200);
+      });
+      await settle();
+    },
+    invite: async (name: string) => {
+      const input = document.querySelector<HTMLInputElement>(
+        '[role="dialog"] input[role="combobox"]',
+      )!;
+      await React.act(async () => {
+        Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          name,
+        );
+        input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      });
+      await React.act(async () => {
+        input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+      await settle();
+    },
+    end: async () => {
+      await React.act(async () => {
+        cancelHeldDeletes();
+        toast.dismiss();
+      });
+      await view.unmount();
+      mock.timers.reset();
+      people = null;
+    },
+  };
+}
+const DELETE_BEN = "DELETE /local/hosted/optimizations/r7/sharing/members/ben%40x.test";
+
+void test("a removed member leaves at once, keeps access until the message closes, and Undo takes it back", async () => {
+  const view = await mountRemoved();
+  try {
+    assert.deepEqual(view.names(), ["me@x.test", "ana@x.test", "cat@x.test"]);
+    assert.match(dialogText(), /access3/, "the count is without the member");
+    assert.match(view.message()!.textContent!, /ben@x\.test.*keep access until this message closes/);
+    assert.deepEqual(view.sent(), []);
+    await React.act(async () => view.message()!.querySelector("button")!.click());
+    assert.deepEqual(view.names(), ["me@x.test", "ana@x.test", "ben@x.test", "cat@x.test"]);
+    await view.timeEnds();
+    assert.deepEqual(view.sent(), []);
+  } finally {
+    await view.end();
+  }
+});
+
+void test("the removal goes out when the message closes, and a new invite shows the person again", async () => {
+  const view = await mountRemoved();
+  try {
+    await view.timeEnds();
+    assert.deepEqual(view.sent(), [DELETE_BEN]);
+    assert.deepEqual(view.names(), ["me@x.test", "ana@x.test", "cat@x.test"]);
+    await view.invite("ben@x.test");
+    assert.deepEqual(view.names(), ["me@x.test", "ana@x.test", "cat@x.test", "ben@x.test"]);
+  } finally {
+    await view.end();
+  }
+});
+
+void test("a refused removal shows the member again and says that the access stays", async () => {
+  const view = await mountRemoved();
+  try {
+    removalFails = true;
+    await view.timeEnds();
+    assert.deepEqual(view.names(), ["me@x.test", "ana@x.test", "ben@x.test", "cat@x.test"]);
+    assert.match(view.message()!.textContent!, /ben@x\.test.* still has access/);
+  } finally {
+    await view.end();
+  }
+});
+
+void test("an invite in the Undo time takes the removal back", async () => {
+  const view = await mountRemoved();
+  try {
+    await view.invite("ben@x.test");
+    assert.equal(view.names().filter((name) => name === "ben@x.test").length, 1);
+    await view.timeEnds();
+    assert.deepEqual(view.sent(), ["POST /local/hosted/optimizations/r7/sharing/members"]);
+  } finally {
+    await view.end();
+  }
+});
+
+void test("the first Escape closes only the open invite list", async () => {
+  const { show, unmount } = mount();
+  let closed = 0;
+  await show(
+    <ShareDialog
+      optimizationId="r9"
+      source="hosted"
+      open
+      onOpenChange={() => (closed += 1)}
+      hideTrigger
+    />,
+  );
+  const input = document.querySelector<HTMLInputElement>('[role="dialog"] input[role="combobox"]')!;
+  await React.act(async () => {
+    input.focus();
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(
+      input,
+      "n",
+    );
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  });
+  const escape = () =>
+    React.act(async () => {
+      input.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+  assert.ok(document.querySelector('[role="listbox"]'));
+  await escape();
+  assert.equal(document.querySelector('[role="listbox"]'), null);
+  assert.equal(closed, 0);
+  assert.equal(input.value, "n");
+  await escape();
+  assert.equal(closed, 1);
   await unmount();
 });
