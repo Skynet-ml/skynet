@@ -11,12 +11,13 @@ import {
   Tooltip,
   XAxis,
   YAxis,
+  type BarRectangleItem,
 } from "recharts";
 import { ChartEmptyState } from "@/shared/charts/chart-utils";
 import { getStatusLabel } from "@/shared/constants/job-status";
 import type { DashboardAnalyticsGranularity } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
-import { getActiveDir } from "@/shared/lib/runtime-locale";
+import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { STATUS_COLORS } from "../constants";
 import { formatCount } from "./AnalyticsParts";
 import type { HistogramBar, TimelinePoint } from "../lib/transform-chart-data";
@@ -44,6 +45,26 @@ function axisTitle(value: string, position: AxisTitlePosition) {
   };
 }
 const CURSOR_FILL = { fill: "var(--color-chart-5)", fillOpacity: 0.12 };
+
+// "100K" takes the room of "10000". Some languages write out the short form ("1,75 Mio.").
+const SHORT_FROM = 100_000;
+
+/** A count axis for values up to `max`: large numbers get their short form and more room. */
+function countAxis(max: number) {
+  const short = new Intl.NumberFormat(getActiveIntlLocale(), {
+    notation: "compact",
+    maximumFractionDigits: 2,
+  });
+  return {
+    tickLine: AXIS_LINE,
+    axisLine: AXIS_LINE,
+    tick: AXIS_TICK,
+    tickFormatter: (value: number) => (value >= SHORT_FROM ? short.format(value) : String(value)),
+    allowDecimals: false,
+    width: max >= SHORT_FROM ? 60 : 44,
+    className: "fill-muted-foreground",
+  };
+}
 
 type TooltipRow = { label: string; value: string; color?: string };
 
@@ -122,10 +143,8 @@ export function RangeHistogram({
 
   const clickable = onBucketClick != null;
   const handleClick = clickable
-    ? (_: unknown, index: number) => {
-        const bar = data[index];
-        if (bar) onBucketClick(bar);
-      }
+    ? // Not by index: Recharts counts only the bars it draws, without the empty ones.
+      (bar: BarRectangleItem) => onBucketClick(bar.payload as HistogramBar)
     : undefined;
 
   const tooltip = (
@@ -156,12 +175,7 @@ export function RangeHistogram({
       />
       <YAxis
         yAxisId="count"
-        tickLine={AXIS_LINE}
-        axisLine={AXIS_LINE}
-        tick={AXIS_TICK}
-        allowDecimals={false}
-        width={44}
-        className="fill-muted-foreground"
+        {...countAxis(Math.max(...data.map((bar) => bar.count)))}
         label={axisTitle(runsLabel, "insideLeft")}
       />
     </>
@@ -231,10 +245,7 @@ export function StackedTimeline({
   if (data.length === 0) return <ChartEmptyState />;
 
   const handleClick = clickable
-    ? (_: unknown, index: number) => {
-        const point = data[index];
-        if (point) select(point);
-      }
+    ? (bar: BarRectangleItem) => select(bar.payload as TimelinePoint)
     : undefined;
 
   const series = [
@@ -266,12 +277,7 @@ export function StackedTimeline({
               label={axisTitle(dateLabel, "insideBottom")}
             />
             <YAxis
-              tickLine={AXIS_LINE}
-              axisLine={AXIS_LINE}
-              tick={AXIS_TICK}
-              allowDecimals={false}
-              width={44}
-              className="fill-muted-foreground"
+              {...countAxis(Math.max(...data.map((point) => point.total)))}
               label={axisTitle(totalLabel, "insideLeft")}
             />
             <Tooltip
@@ -359,12 +365,7 @@ export function DailyLines({
               label={axisTitle(dateLabel, "insideBottom")}
             />
             <YAxis
-              tickLine={AXIS_LINE}
-              axisLine={AXIS_LINE}
-              tick={AXIS_TICK}
-              allowDecimals={false}
-              width={44}
-              className="fill-muted-foreground"
+              {...countAxis(Math.max(...data.flatMap((day) => series.map((s) => Number(day[s.key])))))}
               label={axisTitle(yLabel, "insideLeft")}
             />
             <Tooltip
