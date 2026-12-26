@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import json
 import os
+import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -203,6 +204,45 @@ def test_an_npm_install_updates_with_the_npm_of_its_prefix(
         os.path.realpath(npm), "install", "-g", *flags, "--prefix", root, f"{package}@latest",
     )  # fmt: skip
     assert plan.source == f"https://registry.npmjs.org/{package}/latest"
+
+
+@pytest.mark.parametrize(
+    ("real", "command"),
+    [
+        (
+            r"C:\Users\a\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js",
+            r"npm install -g --prefix C:\Users\a\AppData\Roaming\npm @openai/codex@latest",
+        ),
+        (
+            r"C:\Program Files\nodejs\node_modules\@openai\codex\bin\codex.js",
+            r'npm install -g --prefix "C:\Program Files\nodejs" @openai/codex@latest',
+        ),
+        (r"C:\Users\a\AppData\Local\pnpm\codex.CMD", "pnpm add -g @openai/codex@latest"),
+        (r"C:\Users\a\.bun\bin\codex.exe", "bun add -g @openai/codex@latest"),
+        (r"C:\work\node_modules\.bin\codex.cmd", None),
+        (r"C:\tools\codex.cmd", None),
+    ],
+)
+def test_a_windows_node_install_shows_its_command(
+    monkeypatch: pytest.MonkeyPatch, real: str, command: str | None
+) -> None:
+    """Windows has backslashes and no ``lib`` folder, and its shells need double quotes."""
+    monkeypatch.setattr(cli_update, "IS_WINDOWS", True)
+    plan = cli_update._node_plan(cli_update._CLIS["codex-cli"], real)
+    assert (plan and plan.manual) == command
+    assert plan is None or plan.argv is None
+
+
+def test_a_windows_npm_cmd_file_names_the_package_beside_it(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The ``.cmd`` file on PATH is not in the package, so the ``node_modules`` folder beside it shows the owner."""
+    monkeypatch.setattr(cli_update, "IS_WINDOWS", True)
+    (tmp_path / "node_modules/opencode-ai").mkdir(parents=True)
+    plan = cli_update._node_plan(cli_update._CLIS["opencode"], str(tmp_path / "opencode.CMD"))
+    assert plan is not None
+    assert plan.source == "https://registry.npmjs.org/opencode-ai/latest"
+    assert plan.manual == subprocess.list2cmdline(
+        ["npm", "install", "-g", "--prefix", str(tmp_path), "opencode-ai@latest"]
+    )
 
 
 def test_an_npm_install_without_npm_shows_the_command(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

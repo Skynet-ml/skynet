@@ -1682,6 +1682,80 @@ def test_windows_opens_only_web_addresses(opened: list[str], url: str) -> None:
     assert opened == []
 
 
+def test_a_windows_sign_in_waits_when_no_browser_opens(
+    tmp_path: Path,
+    security: FakeSecurity,
+    opened: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The user can open the shown address by hand, as on a Mac, and the log does not hold the address."""
+    tried = threading.Event()
+
+    def no_browser(url: str) -> None:
+        """Fail like Windows when no app opens web addresses.
+
+        Args:
+            url: The address.
+
+        Raises:
+            OSError: Always.
+        """
+        tried.set()
+        raise OSError(1155, "No application is associated", url)
+
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(os, "startfile", no_browser, raising=False)
+    auth = FakeAuthServer()
+    manager = _manager(tmp_path, security, auth, browser=local_mcp._open_in_browser)
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
+    url = manager.connect("docs")["authorization_url"]
+    assert tried.wait(5)
+    manager.wait_for_login("docs", timeout=0.3)
+    view = manager.server_view("docs")
+    assert (view["status"], view["authorization_url"]) == (local_mcp.STATUS_NEEDS_AUTH, url)
+    assert "did not open" in caplog.text
+    assert url not in caplog.text
+
+    auth.browser()(url)
+    manager.wait_for_login("docs", timeout=10)
+    assert manager.server_view("docs")["status"] == local_mcp.STATUS_CONNECTED
+
+
+@pytest.mark.parametrize("error", [McpOAuthError("mcp_connection.invalid_request", 400), OSError("no browser")])
+def test_a_sign_in_that_cannot_start_the_browser_frees_its_port(
+    tmp_path: Path, security: FakeSecurity, error: Exception
+) -> None:
+    """The listener closes with the failed sign-in, so the next one can use the same fixed port."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+
+    def refuse(_url: str) -> None:
+        """Fail in place of the browser.
+
+        Args:
+            _url: Unused.
+
+        Raises:
+            Exception: Always.
+        """
+        raise error
+
+    auth = FakeAuthServer()
+    manager = _manager(tmp_path, security, auth, browser=refuse)
+    manager.add_server(
+        {"name": "docs", "type": "http", "url": MCP_URL, "oauth": {"client_id": "pre", "callback_port": port}}
+    )
+    assert _sign_in(manager)["status"] == local_mcp.STATUS_FAILED
+    assert manager._listeners == {}
+    with socket.socket() as probe:
+        assert probe.connect_ex(("127.0.0.1", port)) != 0
+
+    manager.open_browser = auth.browser()
+    assert _sign_in(manager)["status"] == local_mcp.STATUS_CONNECTED
+
+
 class _FakeHelper:
     """Stand in for the ``cmd.exe`` process of a header helper."""
 
@@ -1745,6 +1819,7 @@ def test_windows_runs_the_header_helper_with_cmd(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv("SYSTEMROOT", r"D:\Win")
     monkeypatch.setattr(subprocess, "Popen", popen)
     monkeypatch.setattr(local_mcp, "kill_tree", lambda process: process.ended.append("kill"))
+    monkeypatch.setattr(local_mcp, "new_group_kwargs", lambda: {"creationflags": 7})
     command = r'"C:\My Tools\token.exe" --for "a & b"'
     if slow:
         with pytest.raises(subprocess.TimeoutExpired):
@@ -1755,6 +1830,8 @@ def test_windows_runs_the_header_helper_with_cmd(monkeypatch: pytest.MonkeyPatch
     [process] = started
     assert process.line == rf'"D:\Win\System32\cmd.exe" /d /s /c "{command}"'
     assert process.options["env"] == {"A": "1"}
+    assert process.options["creationflags"] == 7
+    assert (process.options["stdin"], process.options["stderr"]) == (subprocess.DEVNULL, subprocess.DEVNULL)
     assert process.ended == (["kill", "wait"] if slow else [])
 
 
