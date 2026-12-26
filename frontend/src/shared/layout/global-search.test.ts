@@ -119,10 +119,12 @@ for (const [name, element] of [
       const html = renderToString(app);
       const dom = new JSDOM(`<div id="root">${html}</div>`, { url: "https://example.test/" });
       dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+      dom.window.HTMLElement.prototype.scrollTo = () => {};
       const globals = {
         window: Object.assign(dom.window, { __APP_MESSAGES__: messages }),
         document: dom.window.document,
         navigator: { userAgent: USER_AGENTS[system] },
+        MutationObserver: dom.window.MutationObserver,
         IS_REACT_ACT_ENVIRONMENT: true,
       };
       const before = Object.keys(globals).map(

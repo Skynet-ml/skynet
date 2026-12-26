@@ -27,7 +27,7 @@ export const LIST_TOOLBAR_BUTTON_CLASS =
  * line the search field takes almost all of the free width.
  */
 export const LIST_TOOLBAR_CLASS = "flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center";
-export const LIST_TOOLBAR_SEARCH_CLASS = "flex-1 sm:min-w-56 sm:grow-[999]";
+export const LIST_TOOLBAR_SEARCH_CLASS = "sm:min-w-56 sm:flex-1 sm:grow-[999]";
 export const LIST_TOOLBAR_ACTIONS_CLASS = "flex flex-col gap-2.5 sm:grow sm:flex-row";
 
 interface ListPageSkeletonProps {
