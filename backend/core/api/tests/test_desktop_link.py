@@ -1225,7 +1225,7 @@ def test_new_link_sends_a_notice(harness: Any, mailbox: Mailbox) -> None:
     assert len(mailbox) == 1
     to, subject, body, html_body = mailbox[0]
     assert to == "alice@example.test"
-    assert "linked" in subject.lower()
+    assert subject == "A computer was linked to your Skynet account"
     assert body == (
         'The computer "Alice\'s MacBook Pro" is now linked to your Skynet account.\n\n'
         "If you did not link this computer, open Settings > Security on the Skynet website and remove it."
@@ -1251,7 +1251,7 @@ def test_reuse_revocation_sends_a_notice(harness: Any, mailbox: Mailbox) -> None
     assert len(mailbox) == 1
     to, subject, body, html_body = mailbox[0]
     assert to == "alice@example.test"
-    assert "removed" in subject.lower()
+    assert subject == "Skynet removed a linked computer"
     assert body == (
         'Skynet removed the link to the computer "Alice\'s MacBook Pro". '
         "An old sign-in token of this computer was used again. Someone can have a copy of it.\n\n"
