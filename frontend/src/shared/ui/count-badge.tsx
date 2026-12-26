@@ -21,17 +21,13 @@ export function PulseOnChange({ className, children, ...props }: ComponentProps<
 /** Numeric badge on an icon/button corner (`overlay`) or inline beside it. */
 export function CountBadge({
   overlay = false,
-  tone = "primary",
   className,
   ...props
-}: ComponentProps<"span"> & { overlay?: boolean; tone?: "primary" | "danger" }) {
+}: ComponentProps<"span"> & { overlay?: boolean }) {
   return (
     <PulseOnChange
       className={cn(
-        "grid min-w-4 place-items-center rounded-full px-1 text-[0.5625rem] font-bold leading-4 tabular-nums",
-        tone === "danger"
-          ? "bg-destructive text-white dark:text-primary-foreground"
-          : "bg-primary-fill text-primary-foreground",
+        "grid min-w-4 place-items-center rounded-full bg-primary-fill px-1 text-[0.5625rem] font-bold leading-4 text-primary-foreground tabular-nums",
         overlay && "absolute -end-0.5 -top-0.5",
         className,
       )}
