@@ -50,6 +50,7 @@ import {
   type TotpSetup,
 } from "@/shared/lib/api";
 import { TOUCH_FIELD, TOUCH_FIELD_SM } from "@/shared/ui/touch";
+import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { cn } from "@/shared/lib/utils";
 import { ConnectedAccounts } from "./ConnectedAccounts";
 import { LinkedMacsSection, prefetchLinkedMacs } from "./LinkedMacsSection";
@@ -292,9 +293,9 @@ export function SecurityTab() {
       </SettingsRow>
 
       {status.passkeys.length > 0 && (
-        <ul className="flex flex-col gap-2.5 ps-7">
+        <RowList className="flex flex-col gap-2.5 ps-7">
           {status.passkeys.map((passkey) => (
-            <li
+            <RemovableRow
               key={passkey.credential_id}
               className="flex flex-col items-stretch gap-3 rounded-lg border border-border/50 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
             >
@@ -382,9 +383,9 @@ export function SecurityTab() {
                   {deleting === passkey.credential_id ? <Spinner /> : <Trash className="size-4" />}
                 </Button>
               </div>
-            </li>
+            </RemovableRow>
           ))}
-        </ul>
+        </RowList>
       )}
 
       <ConnectedAccounts identities={status.identities ?? []} onChange={refresh} />

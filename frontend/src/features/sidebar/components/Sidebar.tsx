@@ -123,7 +123,7 @@ import {
   streamActive,
   type RunView,
 } from "../lib/run-view";
-import { ROW_MOTION, rowTransition } from "../lib/row-motion";
+import { ROW_MOTION, rowTransition } from "@/shared/ui/list-motion";
 import {
   RUN_GROUPS_COLLAPSED_KEY,
   readCollapsedGroups,
@@ -604,6 +604,19 @@ export function Sidebar() {
     />
   );
 
+  const renderRow = (job: SidebarJobItem, idx: number) => (
+    <motion.div
+      key={runKey(job)}
+      layout="position"
+      initial={ROW_MOTION.initial}
+      animate={ROW_MOTION.animate}
+      exit={ROW_MOTION.exit}
+      transition={rowTransition(idx)}
+    >
+      {renderJob(job, sharedKeys.has(runKey(job)))}
+    </motion.div>
+  );
+
   // The first page lands into an empty list; remembering its groups lets that
   // first load draw the same date headings and rows instead of three bare bones.
   const runGroupsHint = useLayoutHint<number[]>(SIDEBAR_RUNS_LAYOUT_KEY);
@@ -780,8 +793,11 @@ export function Sidebar() {
                               open={open}
                               onToggle={() => toggleGroup(key)}
                             />
-                            {open &&
-                              group.items.map((job) => renderJob(job, sharedKeys.has(runKey(job))))}
+                            {open && (
+                              <AnimatePresence initial={false}>
+                                {group.items.map(renderRow)}
+                              </AnimatePresence>
+                            )}
                           </div>
                         );
                       })}
@@ -807,18 +823,7 @@ export function Sidebar() {
                               {group.jobs.length}
                             </span>
                           </motion.p>,
-                          ...group.jobs.map((job, idx) => (
-                            <motion.div
-                              key={runKey(job)}
-                              layout="position"
-                              initial={ROW_MOTION.initial}
-                              animate={ROW_MOTION.animate}
-                              exit={ROW_MOTION.exit}
-                              transition={rowTransition(idx)}
-                            >
-                              {renderJob(job, sharedKeys.has(runKey(job)))}
-                            </motion.div>
-                          )),
+                          ...group.jobs.map(renderRow),
                         ])}
                       </AnimatePresence>
                     )}

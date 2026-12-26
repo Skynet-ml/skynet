@@ -25,6 +25,7 @@ import {
 } from "./media-attachments";
 import type { AttachedFile } from "./pasted-text";
 import { TextPreviewDialog } from "./pasted-text-card";
+import { rowKey, RowPresence } from "@/shared/ui/list-motion";
 
 /** The file types that get their own icon; everything else is a plain file. */
 export type FileIconKind = "pdf" | "sheet" | "doc" | "code" | "archive" | "file";
@@ -214,6 +215,12 @@ export function previewCache(preview = fileTilePreview) {
 // A draft original plays from its own object URL, as the draft's media do.
 const draftUrl = (media: MediaAttachment) => Promise.resolve(media.url);
 
+const fileKey = (files: readonly AttachedFile[], i: number) =>
+  `file-${rowKey(
+    files.map((file) => file.id ?? file.name),
+    i,
+  )}`;
+
 const NO_MEDIA: readonly MediaAttachment[] = [];
 
 /**
@@ -249,14 +256,16 @@ export function DraftAttachments({
   return (
     <>
       {media.length > 0 && <MediaTiles media={media} onRemove={onRemoveMedia} bare />}
-      {files.map((file, i) => (
-        <FileTile
-          key={`file-${i}`}
-          name={file.name}
-          text={file.text}
-          onRemove={() => onRemove(i)}
-        />
-      ))}
+      <RowPresence>
+        {files.map((file, i) => (
+          <FileTile
+            key={fileKey(files, i)}
+            name={file.name}
+            text={file.text}
+            onRemove={() => onRemove(i)}
+          />
+        ))}
+      </RowPresence>
     </>
   );
 }
@@ -298,27 +307,29 @@ function SharedDraftViewer({
   if (open !== null && openIndex < 0) setOpen(null);
   return (
     <>
-      {media.map((m) => (
-        <DraftTile
-          key={m.id}
-          media={m}
-          onOpen={(e) => openAt(m.id, e)}
-          onRemove={onRemoveMedia && (() => onRemoveMedia(m.id))}
-        />
-      ))}
-      {files.map((file, i) => {
-        const slide = byFile[i];
-        return (
-          <FileTile
-            key={`file-${i}`}
-            name={file.name}
-            text={file.text}
-            preview={slide?.preview ?? null}
-            onRemove={() => onRemove(i)}
-            onOpen={slide ? (e) => openAt(slide.id, e) : undefined}
+      <RowPresence>
+        {media.map((m) => (
+          <DraftTile
+            key={m.id}
+            media={m}
+            onOpen={(e) => openAt(m.id, e)}
+            onRemove={onRemoveMedia && (() => onRemoveMedia(m.id))}
           />
-        );
-      })}
+        ))}
+        {files.map((file, i) => {
+          const slide = byFile[i];
+          return (
+            <FileTile
+              key={fileKey(files, i)}
+              name={file.name}
+              text={file.text}
+              preview={slide?.preview ?? null}
+              onRemove={() => onRemove(i)}
+              onOpen={slide ? (e) => openAt(slide.id, e) : undefined}
+            />
+          );
+        })}
+      </RowPresence>
       <MediaUrlContext.Provider value={resolve}>
         <MediaViewer
           media={slides}

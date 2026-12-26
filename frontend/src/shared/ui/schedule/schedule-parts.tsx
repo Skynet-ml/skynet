@@ -317,6 +317,7 @@ export function DeleteButton({
   note,
   onDelete,
   iconOnly = false,
+  onAsk,
 }: {
   busy: boolean;
   /** What goes away with the schedule and what stays, said before the second click. */
@@ -324,11 +325,17 @@ export function DeleteButton({
   onDelete: () => void;
   /** For a one-line row: the first button shows only its icon. */
   iconOnly?: boolean;
+  /** Tells the row when the question opens and closes, so the row can make room for it. */
+  onAsk?: (asking: boolean) => void;
 }) {
   const [confirming, setConfirming] = React.useState(false);
+  const show = (asking: boolean) => {
+    setConfirming(asking);
+    onAsk?.(asking);
+  };
   if (!confirming) {
     const label = msg("continuous_tab.delete");
-    const ask = () => setConfirming(true);
+    const ask = () => show(true);
     return iconOnly ? (
       <Button variant="ghost" size="icon-xs" disabled={busy} aria-label={label} onClick={ask}>
         <Trash aria-hidden />
@@ -342,13 +349,20 @@ export function DeleteButton({
   }
   const size = iconOnly ? "xs" : "sm";
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <p className={cn("text-muted-foreground", iconOnly ? "text-xs" : "text-sm")}>{note}</p>
+    <div className={cn("flex items-center gap-2", iconOnly ? "w-full" : "flex-wrap")}>
+      <p
+        className={cn(
+          "text-muted-foreground",
+          iconOnly ? "min-w-0 flex-1 text-xs" : "text-sm",
+        )}
+      >
+        {note}
+      </p>
       <Button variant="destructive" size={size} disabled={busy} onClick={onDelete}>
         <Trash className={iconOnly ? undefined : "size-4"} aria-hidden />
         {msg("continuous_tab.delete.confirm")}
       </Button>
-      <Button variant="ghost" size={size} disabled={busy} onClick={() => setConfirming(false)}>
+      <Button variant="ghost" size={size} disabled={busy} onClick={() => show(false)}>
         {msg("continuous_tab.schedule.cancel")}
       </Button>
     </div>

@@ -34,6 +34,7 @@ import {
 import { Input } from "@/shared/ui/primitives/input";
 import { SETTINGS_DESCRIPTION_CLASS, SettingsHeading } from "@/shared/ui/settings-row";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import {
   accountLogin,
   addCliAccount,
@@ -221,7 +222,7 @@ function AccountRow({
   ].filter(Boolean);
 
   return (
-    <li ref={rowRef} className="flex flex-col gap-2 py-2" data-account={account.id}>
+    <RemovableRow ref={rowRef} className="flex flex-col gap-2 py-2" data-account={account.id}>
       <div className="flex min-w-0 items-center gap-2.5">
         {mode === "rename" ? (
           <NameForm
@@ -375,7 +376,7 @@ function AccountRow({
           })
         }
       />
-    </li>
+    </RemovableRow>
   );
 }
 
@@ -418,7 +419,7 @@ function CliAccountGroup({
           </TooltipButton>
         )}
       </div>
-      <ul className="flex flex-col divide-y divide-border/60 ps-7">
+      <RowList className="flex flex-col divide-y divide-border/60 ps-7">
         {accounts.map((account) => (
           <AccountRow
             key={account.id}
@@ -431,7 +432,7 @@ function CliAccountGroup({
           />
         ))}
         {adding && (
-          <li className="flex py-2">
+          <li key="add" className="flex py-2">
             <NameForm
               note={msg("cli_accounts.add_note")}
               submitLabel={msg("cli_accounts.add")}
@@ -447,7 +448,7 @@ function CliAccountGroup({
             />
           </li>
         )}
-      </ul>
+      </RowList>
     </div>
   );
 }

@@ -50,6 +50,7 @@ import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { ByokJsonImport } from "./ByokJsonImport";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
 import { KeyFormActions } from "@/shared/ui/key-form-actions";
+import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { cn } from "@/shared/lib/utils";
 
 /**
@@ -457,7 +458,7 @@ function SavedKeyCard({
   };
 
   return (
-    <li
+    <RemovableRow
       data-key-id={saved.id}
       className={cn(
         "space-y-1 rounded-md border border-border/50 px-3 py-2 text-xs transition-opacity",
@@ -506,7 +507,7 @@ function SavedKeyCard({
           className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
         />
       </KeyDetail>
-    </li>
+    </RemovableRow>
   );
 }
 
@@ -615,11 +616,11 @@ function ProviderKeyRow({
       </div>
 
       {hasKeys && (
-        <ul className="mt-2.5 flex flex-col gap-2 ps-8">
+        <RowList className="mt-2.5 flex flex-col gap-2 ps-8">
           {saved.map((key) => (
             <SavedKeyCard key={key.id} saved={key} onRemoved={() => addRef.current?.focus()} />
           ))}
-        </ul>
+        </RowList>
       )}
 
       <AddKeyDialog

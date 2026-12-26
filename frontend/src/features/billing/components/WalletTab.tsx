@@ -41,6 +41,7 @@ import { Label } from "@/shared/ui/primitives/label";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
+import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import {
   ApiError,
   createBillingPortalSession,
@@ -849,9 +850,9 @@ function BillingDetails() {
             className="border-y border-border/40"
           />
         ) : (
-          <ul className="divide-y divide-border/40 border-y border-border/40">
+          <RowList className="divide-y divide-border/40 border-y border-border/40">
             {profile.payment_methods.map((method) => (
-              <li key={method.id} className="flex items-center gap-3 py-3">
+              <RemovableRow key={method.id} className="flex items-center gap-3 py-3">
                 <CreditCard className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="flex flex-wrap items-center gap-2 text-sm font-medium text-foreground">
@@ -895,9 +896,9 @@ function BillingDetails() {
                     <Trash className="size-4" aria-hidden="true" />
                   </Button>
                 </span>
-              </li>
+              </RemovableRow>
             ))}
-          </ul>
+          </RowList>
         )}
       </section>
       <EditPaymentMethodDialog

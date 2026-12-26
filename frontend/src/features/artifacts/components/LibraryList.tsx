@@ -7,6 +7,7 @@ import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/primitives/button";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/shared/ui/primitives/context-menu";
 import { PANE_ROW_CLASS } from "@/shared/ui/list-row";
+import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 
 import { openArtifact } from "../hooks/use-artifacts";
 import {
@@ -116,7 +117,7 @@ function EntryRow({
     }
   };
   return (
-    <li data-entry={entry.id} className="flex flex-col gap-1.5">
+    <RemovableRow data-entry={entry.id} className="flex flex-col gap-1.5">
       <Row actions={actions} disabled={pending || !conversationId} onClick={() => void open()}>
         <RowTitle title={entry.title} kind={entry.kind} />
       </Row>
@@ -125,7 +126,7 @@ function EntryRow({
           {status}
         </p>
       )}
-    </li>
+    </RemovableRow>
   );
 }
 
@@ -147,14 +148,14 @@ function ArtifactRow({ artifact }: { artifact: ArtifactSummary }) {
     deleteDescription: msg("artifacts.delete_description"),
   });
   return (
-    <li data-artifact={artifact.id}>
+    <RemovableRow data-artifact={artifact.id}>
       <Row
         actions={actions}
         onClick={() => openArtifact({ id: artifact.id, title: artifact.title, kind: artifact.kind })}
       >
         <RowTitle title={title} kind={artifact.kind} />
       </Row>
-    </li>
+    </RemovableRow>
   );
 }
 
@@ -182,18 +183,18 @@ export function LibraryList({
     <div className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-3">
       {notices}
       {artifacts.length > 0 && (
-        <ul aria-label={msg("artifacts.library.workspace_label")} className="space-y-2">
+        <RowList aria-label={msg("artifacts.library.workspace_label")} className="space-y-2">
           {artifacts.map((artifact) => (
             <ArtifactRow key={artifact.id} artifact={artifact} />
           ))}
-        </ul>
+        </RowList>
       )}
       {entries.length > 0 && (
-        <ul aria-label={msg("artifacts.library.label")} className="space-y-2">
+        <RowList aria-label={msg("artifacts.library.label")} className="space-y-2">
           {entries.map((entry) => (
             <EntryRow key={entry.id} entry={entry} conversationId={conversationId} />
           ))}
-        </ul>
+        </RowList>
       )}
     </div>
   );

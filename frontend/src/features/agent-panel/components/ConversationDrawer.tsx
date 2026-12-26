@@ -53,6 +53,7 @@ import type { ConversationSummary } from "../lib/conversation-api";
 import type { ChatWorkspace } from "../lib/chat-workspace";
 import { workspaceFullName, workspaceShortName } from "../lib/chat-workspace";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
+import { MovableRow, RemovableRow, RowList, RowPresence } from "@/shared/ui/list-motion";
 
 /** The date field a chat list sorts by. */
 export type ConversationSortField = "updatedAt" | "createdAt";
@@ -189,6 +190,9 @@ export function ConversationList({
   const [moveStatus, setMoveStatus] = React.useState("");
   const [renaming, setRenaming] = React.useState<ConversationSummary | null>(null);
   const [deleting, setDeleting] = React.useState<ConversationSummary | null>(null);
+  // Only a deleted chat fades out: a search, a pin or a new date moves rows at once.
+  const [removed, setRemoved] = React.useState<string | null>(null);
+  const gone = (id: string | undefined) => id !== undefined && id === removed;
 
   const groups = React.useMemo(
     () => groupConversationsByRecency(conversations, sortBy, Boolean(onReorder) || flat),
@@ -240,44 +244,52 @@ export function ConversationList({
   }
   return (
     <div className="swap-in">
-      {groups.map((group) => {
-        const ids = group.rows.map((row) => row.id);
-        const rows = group.rows.map((row) => (
-          <ConversationRow
-            key={row.id}
-            row={row}
-            active={row.id === activeId}
-            unread={unreadIds.has(row.id)}
-            busy={busyIds.has(row.id)}
-            waiting={waitingIds?.has(row.id) ?? false}
-            hideWorkspace={hideWorkspace}
-            movable={Boolean(onReorder)}
-            renaming={renaming?.id === row.id}
-            actions={actions}
-          />
-        ));
-        return (
-          <div key={group.key} className="mt-2 first:mt-0">
-            {group.label && !flat && (
-              <div className="flex items-center gap-1.5 px-2 py-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
-                {group.key === "pinned" ? (
-                  <PushPin className="size-3 shrink-0" aria-hidden="true" />
-                ) : (
-                  <CalendarDots className="size-3 shrink-0" aria-hidden="true" />
-                )}
-                {group.label}
-              </div>
-            )}
-            {onReorder ? (
-              <Reorder.Group axis="y" values={ids} onReorder={onReorder}>
-                {rows}
-              </Reorder.Group>
-            ) : (
-              <ul>{rows}</ul>
-            )}
-          </div>
-        );
-      })}
+      <RowPresence gone={gone}>
+        {groups.map((group) => {
+          const ids = group.rows.map((row) => row.id);
+          const rows = group.rows.map((row) => (
+            <ConversationRow
+              key={row.id}
+              row={row}
+              active={row.id === activeId}
+              unread={unreadIds.has(row.id)}
+              busy={busyIds.has(row.id)}
+              waiting={waitingIds?.has(row.id) ?? false}
+              hideWorkspace={hideWorkspace}
+              movable={Boolean(onReorder)}
+              renaming={renaming?.id === row.id}
+              actions={actions}
+            />
+          ));
+          return (
+            <RemovableRow
+              as="div"
+              key={group.key}
+              // The last row of a date takes the heading with it.
+              rowId={ids.length === 1 ? ids[0] : undefined}
+              className="mt-2 first:mt-0"
+            >
+              {group.label && !flat && (
+                <div className="flex items-center gap-1.5 px-2 py-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
+                  {group.key === "pinned" ? (
+                    <PushPin className="size-3 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <CalendarDots className="size-3 shrink-0" aria-hidden="true" />
+                  )}
+                  {group.label}
+                </div>
+              )}
+              {onReorder ? (
+                <Reorder.Group axis="y" values={ids} onReorder={onReorder}>
+                  <RowPresence gone={gone}>{rows}</RowPresence>
+                </Reorder.Group>
+              ) : (
+                <RowList gone={gone}>{rows}</RowList>
+              )}
+            </RemovableRow>
+          );
+        })}
+      </RowPresence>
       {onReorder && (
         <div role="status" aria-live="polite" className="sr-only">
           {moveStatus}
@@ -292,7 +304,10 @@ export function ConversationList({
         confirmLabel={msg("auto.features.agent.panel.components.conversationdrawer.delete")}
         cancelLabel={msg("auto.features.agent.panel.components.conversationdrawer.cancel")}
         onConfirm={() => {
-          if (deleting) onDelete(deleting.id);
+          if (deleting) {
+            setRemoved(deleting.id);
+            onDelete(deleting.id);
+          }
           setDeleting(null);
         }}
       />
@@ -674,12 +689,17 @@ const ConversationRow = React.memo(function ConversationRow({
   );
   if (!onMove)
     return (
-      <li className="group/row relative" onPointerDown={keepLongPress}>
+      <RemovableRow
+        rowId={row.id}
+        className="group/row relative"
+        onPointerDown={keepLongPress}
+      >
         {body}
-      </li>
+      </RemovableRow>
     );
   return (
-    <Reorder.Item
+    <MovableRow
+      rowId={row.id}
       value={row.id}
       dragListener={false}
       dragControls={controls}
@@ -695,6 +715,6 @@ const ConversationRow = React.memo(function ConversationRow({
       className="group/row relative select-none"
     >
       {body}
-    </Reorder.Item>
+    </MovableRow>
   );
 });

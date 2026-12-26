@@ -271,11 +271,18 @@ export function ScheduleDelete({
   busy,
   run,
   iconOnly,
-}: { schedule: ChatSchedule; source: ApiSource; iconOnly?: boolean } & ScheduleWrite) {
+  onAsk,
+}: {
+  schedule: ChatSchedule;
+  source: ApiSource;
+  iconOnly?: boolean;
+  onAsk?: (asking: boolean) => void;
+} & ScheduleWrite) {
   return (
     <DeleteButton
       busy={busy}
       iconOnly={iconOnly}
+      onAsk={onAsk}
       note={msg("chat_schedule.delete_note")}
       onDelete={() =>
         run(() => deleteSchedule(source, schedule.id), "continuous_tab.toast.deleted")

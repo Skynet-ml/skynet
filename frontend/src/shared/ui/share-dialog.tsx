@@ -54,6 +54,7 @@ import { hostedAppUrl, shareLinkUrl } from "@/shared/lib/share-link";
 import { shareDialogPlan, type ShareDialogKind } from "@/shared/lib/share-dialog-plan";
 import { LocalShareNotice, LocalVisibilityStatus } from "@/shared/ui/local-share-notice";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
+import { RemovableRow, RowPresence } from "@/shared/ui/list-motion";
 
 const ROLE_OPTIONS: MemberRole[] = ["viewer", "editor"];
 const LINK_ROLE_OPTIONS: LinkRole[] = ["viewer", "editor"];
@@ -430,88 +431,94 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                     </SettingsRow>
                   )}
 
-                  {state.members.map((member) =>
-                    member.username === me ? (
-                      // The viewer's own row is read-only — you can't change or
-                      // remove your own access (that's the owner's call).
-                      <SettingsRow
+                  <RowPresence>
+                    {state.members.map((member) => (
+                      <RemovableRow
+                        as="div"
                         key={member.username}
-                        icon={User}
-                        label={
-                          <span
-                            dir="ltr"
-                            title={member.username}
-                            className="inline-block max-w-[200px] truncate align-bottom font-semibold text-foreground"
-                          >
-                            {member.username}
-                          </span>
-                        }
-                        description={msg("share.you")}
+                        className="border-b border-border/40 last:border-b-0"
                       >
-                        <span className="text-[0.6875rem] font-semibold uppercase tracking-widest text-muted-foreground">
-                          {roleLabel(member.role)}
-                        </span>
-                      </SettingsRow>
-                    ) : (
-                      <SettingsRow
-                        key={member.username}
-                        icon={User}
-                        label={
-                          <span
-                            dir="ltr"
-                            title={member.username}
-                            className="inline-block max-w-[200px] truncate align-bottom font-semibold text-foreground"
-                          >
-                            {member.username}
+                      {member.username === me ? (
+                        // The viewer's own row is read-only — you can't change or
+                        // remove your own access (that's the owner's call).
+                        <SettingsRow
+                          icon={User}
+                          label={
+                            <span
+                              dir="ltr"
+                              title={member.username}
+                              className="inline-block max-w-[200px] truncate align-bottom font-semibold text-foreground"
+                            >
+                              {member.username}
+                            </span>
+                          }
+                          description={msg("share.you")}
+                        >
+                          <span className="text-[0.6875rem] font-semibold uppercase tracking-widest text-muted-foreground">
+                            {roleLabel(member.role)}
                           </span>
-                        }
-                      >
-                        <Select
-                          value={member.role}
-                          onValueChange={(next) => {
-                            if (next === TRANSFER_VALUE) {
-                              setTransferTarget(member.username);
-                            } else {
-                              void handleRoleChange(member.username, next as MemberRole);
-                            }
-                          }}
+                        </SettingsRow>
+                      ) : (
+                        <SettingsRow
+                          icon={User}
+                          label={
+                            <span
+                              dir="ltr"
+                              title={member.username}
+                              className="inline-block max-w-[200px] truncate align-bottom font-semibold text-foreground"
+                            >
+                              {member.username}
+                            </span>
+                          }
                         >
-                          <SelectTrigger
-                            size="sm"
-                            className={cn(TOUCH_FIELD_SM, "min-w-[120px]")}
-                            aria-label={msg("share.role.change_aria")}
+                          <Select
+                            value={member.role}
+                            onValueChange={(next) => {
+                              if (next === TRANSFER_VALUE) {
+                                setTransferTarget(member.username);
+                              } else {
+                                void handleRoleChange(member.username, next as MemberRole);
+                              }
+                            }}
                           >
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {ROLE_OPTIONS.map((option) => (
-                              <SelectItem key={option} value={option}>
-                                <OptionLabel icon={ROLE_ICONS[option]}>
-                                  {roleLabel(option)}
-                                </OptionLabel>
-                              </SelectItem>
-                            ))}
-                            {isOwner && (
-                              <SelectItem value={TRANSFER_VALUE}>
-                                <OptionLabel icon={Crown}>
-                                  {msg("share.transfer.action")}
-                                </OptionLabel>
-                              </SelectItem>
-                            )}
-                          </SelectContent>
-                        </Select>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                          onClick={() => handleRemove(member.username)}
-                          aria-label={msg("share.remove_member_aria")}
-                        >
-                          <X className="size-3.5" />
-                        </Button>
-                      </SettingsRow>
-                    ),
-                  )}
+                            <SelectTrigger
+                              size="sm"
+                              className={cn(TOUCH_FIELD_SM, "min-w-[120px]")}
+                              aria-label={msg("share.role.change_aria")}
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {ROLE_OPTIONS.map((option) => (
+                                <SelectItem key={option} value={option}>
+                                  <OptionLabel icon={ROLE_ICONS[option]}>
+                                    {roleLabel(option)}
+                                  </OptionLabel>
+                                </SelectItem>
+                              ))}
+                              {isOwner && (
+                                <SelectItem value={TRANSFER_VALUE}>
+                                  <OptionLabel icon={Crown}>
+                                    {msg("share.transfer.action")}
+                                  </OptionLabel>
+                                </SelectItem>
+                              )}
+                            </SelectContent>
+                          </Select>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                            onClick={() => handleRemove(member.username)}
+                            aria-label={msg("share.remove_member_aria")}
+                          >
+                            <X className="size-3.5" />
+                          </Button>
+                        </SettingsRow>
+                      )}
+                      </RemovableRow>
+                    ))}
+                  </RowPresence>
                 </div>
 
                 <div className="shrink-0 space-y-3 border-t border-border/40 px-4 py-4 sm:px-6">

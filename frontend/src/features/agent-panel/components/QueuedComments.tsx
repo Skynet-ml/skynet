@@ -8,6 +8,7 @@ import { lineCommentId, type LineComment } from "@/shared/ui/agent/line-comments
 import { FileTypeIcon } from "@/shared/ui/file-tree";
 import { PencilSimple, Trash } from "@/shared/ui/icons";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 
 type Props = {
   comments: readonly LineComment[];
@@ -62,7 +63,7 @@ function Row({ c, onOpen, onRemove, onEdit }: { c: LineComment } & Omit<Props, "
   };
   const goTo = msg("agent.line_comments.go_to");
   return (
-    <li className="group flex h-7 items-center gap-2 ps-2.5 pe-1.5 text-xs transition-colors hover:bg-foreground/[0.03]">
+    <RemovableRow className="group flex h-7 items-center gap-2 ps-2.5 pe-1.5 text-xs transition-colors hover:bg-foreground/[0.03]">
       <TooltipButton tooltip={goTo}>
         <button
           type="button"
@@ -139,7 +140,7 @@ function Row({ c, onOpen, onRemove, onEdit }: { c: LineComment } & Omit<Props, "
           )}
         </span>
       )}
-    </li>
+    </RemovableRow>
   );
 }
 
@@ -151,13 +152,13 @@ function Row({ c, onOpen, onRemove, onEdit }: { c: LineComment } & Omit<Props, "
 export function QueuedComments({ comments, ...actions }: Props) {
   const rows = [...comments].sort((a, b) => Number(!!b.changed) - Number(!!a.changed));
   return (
-    <ul
+    <RowList
       aria-label={msg("agent.line_comments.queued")}
       className="max-h-[calc(2*1.75rem+0.25rem)] w-full overflow-y-auto overscroll-contain rounded-lg border border-border bg-muted/40 py-0.5"
     >
       {rows.map((c) => (
         <Row key={lineCommentId(c)} c={c} {...actions} />
       ))}
-    </ul>
+    </RowList>
   );
 }

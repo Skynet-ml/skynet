@@ -56,6 +56,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
 import { Switch } from "@/shared/ui/primitives/switch";
+import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { SpotlightMask } from "@/features/experience/spotlight";
 import {
   CONNECTORS_CHANGED_EVENT,
@@ -504,7 +505,7 @@ function McpConnectionRow({
   };
 
   return (
-    <li
+    <RemovableRow
       ref={rowRef}
       data-mcp-connection={connection.id}
       className={cn(
@@ -614,7 +615,7 @@ function McpConnectionRow({
         onConfirm={() => void remove()}
         pending={removing}
       />
-    </li>
+    </RemovableRow>
   );
 }
 
@@ -671,7 +672,7 @@ function DatasetLinkRow({
   };
 
   return (
-    <li
+    <RemovableRow
       ref={rowRef}
       data-dataset-link={meta.id}
       className={cn(
@@ -729,7 +730,7 @@ function DatasetLinkRow({
         onConfirm={() => void remove()}
         pending={removing}
       />
-    </li>
+    </RemovableRow>
   );
 }
 
@@ -1565,7 +1566,7 @@ export function McpConnectionsList({
           />
         )
       ) : (
-        <ul className="flex flex-col gap-2.5">
+        <RowList className="flex flex-col gap-2.5">
           {shown.map((connection) => {
             const provider = datasetProvider(connection);
             const dataset = provider ? providerMeta(provider) : null;
@@ -1637,7 +1638,7 @@ export function McpConnectionsList({
               onRemoved={() => mac.update(server.name, null)}
             />
           ))}
-        </ul>
+        </RowList>
       )}
 
       {adding ? (
