@@ -984,7 +984,7 @@ export function AgenticIde({
         rootRef.current = el;
         setRoot(el);
       }}
-      className="flex h-full min-h-0 flex-col [@media(any-pointer:coarse)]:[&>[role=tablist]]:h-[46px]"
+      className="flex h-full min-h-0 flex-col"
     >
       {tabs && (
         <div
