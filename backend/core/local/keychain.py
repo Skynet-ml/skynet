@@ -343,4 +343,4 @@ class SecretStore:
                     os.fsync(handle.fileno())
                 wait_while_busy(lambda: Path(temp_name).replace(self.path))
             finally:
-                Path(temp_name).unlink(missing_ok=True)
+                wait_while_busy(lambda: Path(temp_name).unlink(missing_ok=True))
