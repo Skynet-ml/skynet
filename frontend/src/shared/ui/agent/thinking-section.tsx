@@ -158,7 +158,7 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
         {reasoning && (
           <CaretRight
             className={cn(
-              "mt-1 size-3 shrink-0 transition-[transform,opacity] duration-200",
+              "mt-1 size-3 shrink-0 transition-[rotate,opacity] duration-200 motion-reduce:transition-none",
               expanded
                 ? "rotate-90"
                 : "rtl:-scale-x-100 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 [@media(hover:none)]:opacity-100",

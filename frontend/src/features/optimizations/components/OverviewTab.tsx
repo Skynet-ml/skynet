@@ -6,7 +6,13 @@ import { memo, useMemo } from "react";
 import dynamic from "next/dynamic";
 import { TrendUp } from "@/shared/ui/icons";
 import { Card, CardContent, CardHeader, CardTitle } from "@/shared/ui/primitives/card";
-import { FadeIn, StaggerContainer, StaggerItem, TiltCard } from "@/shared/ui/motion";
+import {
+  AnimatedNumber,
+  FadeIn,
+  StaggerContainer,
+  StaggerItem,
+  TiltCard,
+} from "@/shared/ui/motion";
 import { HelpTip } from "@/shared/ui/help-tip";
 import { blackboxBaselineScore, blackboxBestScore } from "@/shared/lib/blackbox-scores";
 import type {
@@ -220,11 +226,19 @@ function OverviewTabImpl({
                   count={
                     tqdmPercent != null ? (
                       <>
-                        <span>{tqdmPercent.toFixed(0)}%</span>{" "}
-                        <span className="text-muted-foreground">{`${tqdmN ?? 0}/${tqdmTotal ?? "?"}`}</span>
+                        <AnimatedNumber
+                          value={tqdmPercent}
+                          format={(value) => `${value.toFixed(0)}%`}
+                        />{" "}
+                        <span className="text-muted-foreground">
+                          <AnimatedNumber value={tqdmN ?? 0} format={(value) => value.toFixed(0)} />
+                          {`/${tqdmTotal ?? "?"}`}
+                        </span>
                       </>
                     ) : (
-                      tqdmN
+                      tqdmN != null && (
+                        <AnimatedNumber value={tqdmN} format={(value) => value.toFixed(0)} />
+                      )
                     )
                   }
                 />

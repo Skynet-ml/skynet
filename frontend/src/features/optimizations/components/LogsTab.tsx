@@ -4,6 +4,7 @@ import { clipText } from "@/shared/lib/clip-text";
 import { notifyCopied } from "@/shared/lib/notify";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useTableSort } from "@/shared/hooks/use-table-sort";
+import { PulseOnChange } from "@/shared/ui/count-badge";
 import { ArrowDown, CaretRight, Scroll } from "@/shared/ui/icons";
 import { Card, CardContent } from "@/shared/ui/primitives/card";
 import { EmptyState } from "@/shared/ui/empty-state";
@@ -261,7 +262,7 @@ export function LogsTab({
           </div>
           <div className="flex shrink-0 items-center justify-between gap-2 sm:justify-end">
             <span className="text-xs text-muted-foreground">
-              {filtered.length}
+              <PulseOnChange className="tabular-nums">{filtered.length}</PulseOnChange>
               {msg("auto.features.optimizations.components.logstab.1")}
             </span>
             <ExportTableMenu

@@ -19,7 +19,9 @@ import type {
   HardeningView,
 } from "@/shared/types/hardening";
 import { hardeningSurvived } from "@/shared/types/hardening";
-import { ArrowLeft, Check, ShieldCheck, XCircle } from "@/shared/ui/icons";
+import { DrawnCheck, IconSwap } from "@/shared/ui/icon-swap";
+import { AnimatedNumber } from "@/shared/ui/motion";
+import { ArrowLeft, ShieldCheck, XCircle } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { NumberInput } from "@/shared/ui/number-input";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
@@ -67,14 +69,17 @@ const STOPPABLE: ReadonlySet<HardeningStatus> = new Set(["waiting_review", "wait
 const NOTE_MAX = 4000;
 
 function CheckLine({ name, result, t }: { name: string; result: HardeningCheckResult; t: T }) {
-  const Icon = result === "pass" ? Check : XCircle;
   return (
     <li className="flex items-center gap-2 text-sm">
-      {result === "pending" ? (
-        <Spinner className="size-4 text-muted-foreground" />
-      ) : (
-        <Icon className="size-4" aria-hidden />
-      )}
+      <IconSwap id={result}>
+        {result === "pending" ? (
+          <Spinner className="size-4 text-muted-foreground" />
+        ) : result === "pass" ? (
+          <DrawnCheck className="size-4" />
+        ) : (
+          <XCircle className="size-4" aria-hidden />
+        )}
+      </IconSwap>
       <span>{t(`submit.v2.harden.check.${name}`)}</span>
       <span className="ms-auto text-xs text-muted-foreground">
         {t(`submit.v2.harden.check.result.${result}`)}
@@ -183,10 +188,15 @@ function LiveBar({
   t: T;
   usd: (n: number) => string;
 }) {
+  // The amount rolls inside a translated sentence, so the sentence splits where its place is.
+  const [beforeSpent, afterSpent] = t("submit.v2.harden.spend", {
+    spent: "\u0000",
+    reserved: usd(job.reserved_usd),
+  }).split("\u0000");
   const share = job.reserved_usd > 0 ? Math.min(1, job.spent_usd / job.reserved_usd) : 0;
   return (
     <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl border border-border/60 bg-card/60 px-4 py-3 text-sm">
-      <span className="font-medium">
+      <span className="font-medium tabular-nums">
         {t("submit.v2.harden.round", { k: liveRoundIndex(job), n: job.rounds })}
       </span>
       {job.place === "local" ? (
@@ -206,11 +216,11 @@ function LiveBar({
               style={{ width: `${share * 100}%` }}
             />
           </span>
-          <span className="shrink-0 text-muted-foreground">
-            {t("submit.v2.harden.spend", {
-              spent: usd(job.spent_usd),
-              reserved: usd(job.reserved_usd),
-            })}
+          <span className="shrink-0 tabular-nums text-muted-foreground">
+            {beforeSpent}
+            {/* As long as the bar's own move, so the two arrive together. */}
+            <AnimatedNumber value={job.spent_usd} duration={0.5} format={usd} />
+            {afterSpent}
           </span>
         </span>
       )}

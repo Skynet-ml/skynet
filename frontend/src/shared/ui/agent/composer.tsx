@@ -1,7 +1,9 @@
 "use client";
 
 import * as React from "react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { toast } from "react-toastify";
+import { SWAP_OUT, SWAP_TRANSITION } from "@/shared/ui/icon-swap";
 import {
   ArrowUp,
   CaretLeft,
@@ -544,6 +546,7 @@ export function Composer({
     // The chat page mounts a new composer on a chat change.
     outlives: Boolean(onUpdate),
   });
+  const reduceMotion = useReducedMotion();
   const dictating = dictation.state.kind !== "idle";
   const recording = dictation.state.kind === "rec";
   // The mic unmounts when a take starts, so a keyboard start hands its focus to Stop.
@@ -1925,7 +1928,7 @@ export function Composer({
                 />
               </div>
             )}
-            <div className="ms-auto flex min-w-0 items-center justify-end gap-1.5">
+            <div className="relative ms-auto flex min-w-0 items-center justify-end gap-1.5">
               {showMic && !recording && (
                 <TooltipButton tooltip={msg("agent.composer.record")} side="top">
                   <Button
@@ -1951,72 +1954,94 @@ export function Composer({
                   </Button>
                 </TooltipButton>
               )}
-              {stop && (
-                <TooltipButton tooltip={stop.label} side="top">
-                  <Button
-                    type="button"
-                    size={null}
-                    variant="ghost"
-                    onClick={stop.onClick}
-                    ref={(el) => {
-                      if (!el || !recording || !keyboardStart.current) return;
-                      keyboardStart.current = false;
-                      el.focus();
+              {/* Send and Stop trade places in one slot with the shared icon swap: the leaving one keeps its place while it fades. */}
+              <AnimatePresence mode="popLayout" initial={false} custom={showSend}>
+                {stop && (
+                  <motion.div
+                    key="stop"
+                    className="flex shrink-0"
+                    variants={{
+                      // Stop fades out only where Send takes its place; else the mic moves there at once.
+                      exit: (swaps: boolean) =>
+                        swaps && !reduceMotion
+                          ? { ...SWAP_OUT, pointerEvents: "none", transition: SWAP_TRANSITION }
+                          : { opacity: 0, transition: { duration: 0 } },
                     }}
-                    className={cn(
-                      COMPOSER_ACTION,
-                      // Stop wears the ink fill where the Claude app uses gray, so it reads as Skynet's own (Gilad, 2026-12-22).
-                      "bg-ink-fill text-on-ink-fill animate-in fade-in-0 [--tw-animation-duration:120ms] hover:bg-ink-fill-hover hover:text-on-ink-fill",
-                    )}
-                    aria-label={stop.label}
+                    exit="exit"
                   >
-                    <Square weight="fill" className="size-5" aria-hidden="true" />
-                  </Button>
-                </TooltipButton>
-              )}
-              {/* While an agent chat answers, a draft keeps Send: Send queues or steers as Settings says, Escape stops. */}
-              {/* Send appears only once there is something to send: it slides in and moves the mic left. */}
-              {/* During a take Send sits at the inline end of Stop, as in the Claude app. */}
-              {(!stop || sendsTake) && (
-                <div
-                  inert={!showSend}
-                  className={cn(
-                    "flex shrink-0 justify-end transition-[width,margin,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
-                    showSend
-                      ? "w-7 opacity-100 [@media(hover:none)_and_(pointer:coarse)]:w-11"
-                      : "-ms-1.5 w-0 overflow-hidden opacity-0",
-                  )}
-                >
-                  <TooltipButton
-                    side="top"
-                    tooltip={
-                      !streaming && sendBlocked
-                        ? sendBlocked
-                        : streaming && midTurn
-                          ? midTurnLabel
-                          : sendAriaLabel
+                    <TooltipButton tooltip={stop.label} side="top">
+                      <Button
+                        type="button"
+                        size={null}
+                        variant="ghost"
+                        onClick={stop.onClick}
+                        ref={(el) => {
+                          if (!el || !recording || !keyboardStart.current) return;
+                          keyboardStart.current = false;
+                          el.focus();
+                        }}
+                        className={cn(
+                          COMPOSER_ACTION,
+                          // Stop wears the ink fill where the Claude app uses gray, so it reads as Skynet's own (Gilad, 2026-12-22).
+                          "bg-ink-fill text-on-ink-fill animate-in fade-in-0 zoom-in-50 blur-in-[2px] [--tw-animation-duration:120ms] motion-reduce:animate-none hover:bg-ink-fill-hover hover:text-on-ink-fill",
+                        )}
+                        aria-label={stop.label}
+                      >
+                        <Square weight="fill" className="size-5" aria-hidden="true" />
+                      </Button>
+                    </TooltipButton>
+                  </motion.div>
+                )}
+                {/* While an agent chat answers, a draft keeps Send: Send queues or steers as Settings says, Escape stops. */}
+                {/* Send appears only once there is something to send: it slides in and moves the mic left. */}
+                {/* During a take Send sits at the inline end of Stop, as in the Claude app. */}
+                {(!stop || sendsTake) && (
+                  <motion.div
+                    key="send"
+                    exit={
+                      reduceMotion
+                        ? undefined
+                        : { ...SWAP_OUT, pointerEvents: "none", transition: SWAP_TRANSITION }
                     }
+                    inert={!showSend}
+                    className={cn(
+                      "flex shrink-0 justify-end transition-[width,margin,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+                      showSend
+                        ? "w-7 opacity-100 [@media(hover:none)_and_(pointer:coarse)]:w-[44px]"
+                        : "-ms-1.5 w-0 overflow-hidden opacity-0",
+                    )}
                   >
-                    <Button
-                      type="submit"
-                      size={null}
-                      autoTooltip={false}
-                      // A blocked Send stays hoverable and focusable, so its tooltip can say why.
-                      className={cn(
-                        COMPOSER_ACTION,
-                        "transition-[box-shadow,transform] duration-200 motion-reduce:transition-none",
-                        !showSend && "scale-75",
-                        "bg-composer-send text-white hover:bg-composer-send-hover disabled:bg-transparent disabled:text-foreground/40 disabled:opacity-100 aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
-                      )}
-                      aria-disabled={(!streaming && !!sendBlocked) || undefined}
-                      disabled={disabled || (dictating ? !sendsTake : !canSend)}
-                      aria-label={streaming && midTurn ? midTurnLabel : sendAriaLabel}
+                    <TooltipButton
+                      side="top"
+                      tooltip={
+                        !streaming && sendBlocked
+                          ? sendBlocked
+                          : streaming && midTurn
+                            ? midTurnLabel
+                            : sendAriaLabel
+                      }
                     >
-                      <ArrowUp className="size-5" aria-hidden="true" />
-                    </Button>
-                  </TooltipButton>
-                </div>
-              )}
+                      <Button
+                        type="submit"
+                        size={null}
+                        autoTooltip={false}
+                        // A blocked Send stays hoverable and focusable, so its tooltip can say why.
+                        className={cn(
+                          COMPOSER_ACTION,
+                          "transition-[box-shadow,scale] duration-200 motion-reduce:transition-none",
+                          !showSend && "scale-75",
+                          "bg-composer-send text-white hover:bg-composer-send-hover disabled:bg-transparent disabled:text-foreground/40 disabled:opacity-100 aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
+                        )}
+                        aria-disabled={(!streaming && !!sendBlocked) || undefined}
+                        disabled={disabled || (dictating ? !sendsTake : !canSend)}
+                        aria-label={streaming && midTurn ? midTurnLabel : sendAriaLabel}
+                      >
+                        <ArrowUp className="size-5" aria-hidden="true" />
+                      </Button>
+                    </TooltipButton>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
           </div>
         </div>

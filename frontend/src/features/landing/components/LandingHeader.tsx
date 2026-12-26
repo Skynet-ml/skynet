@@ -7,6 +7,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { IconSwap } from "@/shared/ui/icon-swap";
 import { List, Moon, Sun, X } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { AnimatedWordmark } from "@/shared/ui/animated-wordmark";
@@ -130,12 +131,24 @@ export function LandingHeader() {
             ref={buttonRef}
             variant="ghost"
             size="sm"
+            // The icon sits in its swap cell, so the button's own `has-[>svg]` padding does not apply.
+            className="px-2.5"
             aria-expanded={open}
             aria-controls="landing-menu"
             onClick={() => setOpen((v) => !v)}
           >
-            {open ? <X aria-hidden="true" /> : <List aria-hidden="true" />}
-            {msg(open ? "landing.menu_close" : "landing.menu")}
+            <IconSwap id={open ? "close" : "open"}>
+              {open ? <X aria-hidden="true" /> : <List aria-hidden="true" />}
+            </IconSwap>
+            {/* Both labels share one cell, so the longer one keeps the width. */}
+            <span className="grid justify-items-start">
+              <span className={cn("col-start-1 row-start-1", open && "invisible")}>
+                {msg("landing.menu")}
+              </span>
+              <span className={cn("col-start-1 row-start-1", !open && "invisible")}>
+                {msg("landing.menu_close")}
+              </span>
+            </span>
           </Button>
         </div>
       </header>

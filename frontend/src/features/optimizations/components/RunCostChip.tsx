@@ -1,5 +1,6 @@
 "use client";
 
+import { AnimatedNumber } from "@/shared/ui/motion";
 import { Coins } from "@/shared/ui/icons";
 import { useLocale } from "@/shared/providers";
 import { useSettingsActions } from "@/features/settings";
@@ -35,12 +36,14 @@ export function RunCostChip({
   const cents = runCostCents(details, budget, running);
   if (cents == null) return null;
 
+  const cost = <AnimatedNumber value={cents} format={(value) => formatCentsUsd(value, locale)} />;
+
   // An unlinked Mac app has no wallet tab to open, so the cost is plain text there.
   if (!onOpen && !hostedAvailable) {
     return (
       <span dir="ltr" className="flex items-center gap-1.5 tabular-nums">
         <Coins className="size-3.5" aria-hidden="true" />
-        {formatCentsUsd(cents, locale)}
+        {cost}
       </span>
     );
   }
@@ -55,7 +58,7 @@ export function RunCostChip({
       className="flex min-h-[44px] items-center gap-1.5 tabular-nums transition-colors hover:text-foreground sm:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]"
     >
       <Coins className="size-3.5" aria-hidden="true" />
-      {formatCentsUsd(cents, locale)}
+      {cost}
     </button>
   );
 }

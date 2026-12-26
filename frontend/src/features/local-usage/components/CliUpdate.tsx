@@ -5,7 +5,8 @@ import { useEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject
 import { msg } from "@/shared/lib/messages";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
-import { Check, DownloadSimple, Warning } from "@/shared/ui/icons";
+import { DrawnCheck, IconSwap } from "@/shared/ui/icon-swap";
+import { DownloadSimple, Warning } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { formatPercent } from "../lib/cli-usage";
@@ -109,16 +110,15 @@ export function CliUpdateButton({
           )}
           onClick={running || done ? undefined : onUpdate}
         >
-          {running ? (
-            <ProgressRing fraction={fraction} />
-          ) : done ? (
-            <Check
-              className="size-4 text-[var(--success)] animate-in fade-in zoom-in-75 duration-150 motion-reduce:animate-none"
-              aria-hidden="true"
-            />
-          ) : (
-            <DownloadSimple className="size-4 group-hover/btn:scale-110" aria-hidden="true" />
-          )}
+          <IconSwap id={running ? "running" : done ? "done" : "update"}>
+            {running ? (
+              <ProgressRing fraction={fraction} />
+            ) : done ? (
+              <DrawnCheck className="size-4 text-[var(--success)]" />
+            ) : (
+              <DownloadSimple className="size-4 group-hover/btn:scale-110" aria-hidden="true" />
+            )}
+          </IconSwap>
         </Button>
       </TooltipTrigger>
       <TooltipContent side="top" dir={getActiveDir()} className="max-w-none whitespace-nowrap">

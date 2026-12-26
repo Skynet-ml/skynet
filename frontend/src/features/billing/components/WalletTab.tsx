@@ -1,5 +1,6 @@
 "use client";
 
+import { AnimatedNumber } from "@/shared/ui/motion";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { EmptyState } from "@/shared/ui/empty-state";
 import * as React from "react";
@@ -959,7 +960,14 @@ export function WalletTab() {
                 syncing && "animate-pulse text-muted-foreground",
               )}
             >
-              {available ? formatCentsUsd(totalCents, locale) : "—"}
+              {available ? (
+                <AnimatedNumber
+                  value={totalCents}
+                  format={(value) => formatCentsUsd(value, locale)}
+                />
+              ) : (
+                "—"
+              )}
             </span>
           </div>
           {linkNeeded && <LinkAccountPrompt />}

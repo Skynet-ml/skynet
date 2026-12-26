@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { cn } from "@/shared/lib/utils";
+import { IconSwap } from "@/shared/ui/icon-swap";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 const CANVAS_FOCUS_RING =
@@ -56,7 +57,9 @@ export function CanvasControlButton({
             : "text-muted-foreground hover:bg-accent hover:text-foreground",
         )}
       >
-        <Icon className="size-4" />
+        <IconSwap id={Icon.displayName ?? ""}>
+          <Icon className="size-4" />
+        </IconSwap>
       </button>
     </TooltipButton>
   );

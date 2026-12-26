@@ -10,6 +10,7 @@ import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
+import { DrawnCheck } from "@/shared/ui/icon-swap";
 import { CliLogo } from "@/shared/ui/cli-logo";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { cn } from "@/shared/lib/utils";
@@ -17,7 +18,6 @@ import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { EmptyState } from "@/shared/ui/empty-state";
 import {
   ArrowCounterClockwise,
-  Check,
   Coins,
   Gauge,
   Gift,
@@ -241,7 +241,7 @@ function CodexCredits({
             )}
           >
             {success ? (
-              <Check className="size-4 shrink-0" aria-hidden="true" />
+              <DrawnCheck className="size-4 shrink-0" />
             ) : outcome === "error" ? (
               <Warning className="size-4 shrink-0" aria-hidden="true" />
             ) : null}

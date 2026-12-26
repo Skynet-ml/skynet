@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { IconSwap } from "@/shared/ui/icon-swap";
 import { ArrowsOut, BookOpenText, Code, Eye, Play, TextAlignLeft } from "@/shared/ui/icons";
 import {
   defaultUrlTransform,
@@ -310,11 +311,13 @@ function CodeBlock({
               aria-label={viewLabel}
               onClick={() => setShowSource(!showSource)}
             >
-              {showSource ? (
-                <Eye className="size-3.5" aria-hidden="true" />
-              ) : (
-                <Code className="size-3.5" aria-hidden="true" />
-              )}
+              <IconSwap id={showSource ? "eye" : "code"}>
+                {showSource ? (
+                  <Eye className="size-3.5" aria-hidden="true" />
+                ) : (
+                  <Code className="size-3.5" aria-hidden="true" />
+                )}
+              </IconSwap>
             </Button>
           )}
           {!previewing && !plain && (

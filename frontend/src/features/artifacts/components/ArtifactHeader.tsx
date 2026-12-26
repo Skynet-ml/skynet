@@ -3,7 +3,8 @@
 import * as React from "react";
 
 import { msg } from "@/shared/lib/messages";
-import { ArrowLeft, Check, Code, Copy, DownloadSimple, Eye } from "@/shared/ui/icons";
+import { CopyButton } from "@/shared/ui/copy-button";
+import { ArrowLeft, Code, DownloadSimple, Eye } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Segmented } from "@/shared/ui/segmented";
 
@@ -66,20 +67,6 @@ export function ArtifactHeader({
   /** The phone view's way back to the chat. */
   onBack?: () => void;
 }) {
-  const [copied, setCopied] = React.useState(false);
-  React.useEffect(() => {
-    if (!copied) return;
-    const id = window.setTimeout(() => setCopied(false), 1500);
-    return () => window.clearTimeout(id);
-  }, [copied]);
-
-  const copy = () => {
-    if (content === null) return;
-    void navigator.clipboard?.writeText(content).then(
-      () => setCopied(true),
-      () => {},
-    );
-  };
   const download = () => {
     if (content === null) return;
     const url = URL.createObjectURL(new Blob([content], { type: "text/plain;charset=utf-8" }));
@@ -137,15 +124,14 @@ export function ArtifactHeader({
             ]}
           />
           {actions}
-          <Button
-            variant="ghost"
+          <CopyButton
             size="icon-sm"
-            aria-label={copied ? msg("artifacts.copied") : msg("artifacts.copy")}
+            iconClassName="size-4"
+            text={content ?? ""}
+            ariaLabel={msg("artifacts.copy")}
+            copiedAriaLabel={msg("artifacts.copied")}
             disabled={content === null}
-            onClick={copy}
-          >
-            {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
-          </Button>
+          />
           <Button
             variant="ghost"
             size="icon-sm"

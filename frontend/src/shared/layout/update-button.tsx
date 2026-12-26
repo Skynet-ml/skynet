@@ -4,6 +4,7 @@ import * as React from "react";
 import { msg } from "@/shared/lib/messages";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
+import { IconSwap } from "@/shared/ui/icon-swap";
 import { Clock, DownloadSimple } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import {
@@ -173,38 +174,14 @@ export function UpdateButton({ tooltipSide = "top" }: { tooltipSide?: "top" | "r
 
   if (!bridge || status === "none") return null;
 
-  if (status !== "ready") {
-    const label = msg(
-      status === "downloading" ? "app.update.downloading" : "app.update.installing",
-    );
-    const downloading = status === "downloading";
-    const detail = downloading ? updateProgressLabel(progress, getActiveIntlLocale()) : null;
-    return (
-      <Tooltip>
-        <TooltipTrigger asChild>
-          {/* Not `disabled`: a disabled button gets no hover, so its tooltip would not open. */}
-          <Button
-            size="icon-sm"
-            variant="outline"
-            aria-label={label}
-            aria-disabled="true"
-            className="shrink-0 cursor-default"
-          >
-            <ProgressRing fraction={downloading ? updateFraction(progress) : null} />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent
-          side={tooltipSide}
-          dir={getActiveDir()}
-          className="max-w-none whitespace-nowrap"
-        >
-          {detail ?? label}
-        </TooltipContent>
-      </Tooltip>
-    );
-  }
+  const ready = status === "ready";
+  if (ready && remindAt > now) return null;
 
-  if (remindAt > now) return null;
+  const label = ready
+    ? msg("app.update.label")
+    : msg(status === "downloading" ? "app.update.downloading" : "app.update.installing");
+  const downloading = status === "downloading";
+  const detail = downloading ? updateProgressLabel(progress, getActiveIntlLocale()) : null;
 
   const remindLater = () => {
     const at = Date.now() + REMIND_AFTER_MS;
@@ -220,20 +197,34 @@ export function UpdateButton({ tooltipSide = "top" }: { tooltipSide?: "top" | "r
   return (
     <ContextMenu>
       <Tooltip>
-        <ContextMenuTrigger asChild>
+        <ContextMenuTrigger asChild disabled={!ready}>
           <TooltipTrigger asChild>
+            {/* Not `disabled`: a disabled button gets no hover, so its tooltip would not open. */}
             <Button
               size="icon-sm"
               variant="outline"
-              aria-label={msg("app.update.label")}
-              onClick={() => void bridge.installUpdate()}
-              className="shrink-0"
+              aria-label={label}
+              aria-disabled={!ready || undefined}
+              onClick={ready ? () => void bridge.installUpdate() : undefined}
+              className={cn("shrink-0", !ready && "cursor-default")}
             >
-              <DownloadSimple className="size-4" aria-hidden="true" />
+              <IconSwap id={ready ? "ready" : "busy"}>
+                {ready ? (
+                  <DownloadSimple className="size-4" aria-hidden="true" />
+                ) : (
+                  <ProgressRing fraction={downloading ? updateFraction(progress) : null} />
+                )}
+              </IconSwap>
             </Button>
           </TooltipTrigger>
         </ContextMenuTrigger>
-        <TooltipContent side={tooltipSide}>{msg("app.update.tooltip")}</TooltipContent>
+        <TooltipContent
+          side={tooltipSide}
+          dir={ready ? undefined : getActiveDir()}
+          className={ready ? undefined : "max-w-none whitespace-nowrap"}
+        >
+          {ready ? msg("app.update.tooltip") : (detail ?? label)}
+        </TooltipContent>
       </Tooltip>
       <ContextMenuContent>
         <ContextMenuItem onSelect={remindLater}>
