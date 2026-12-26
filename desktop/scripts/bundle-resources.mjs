@@ -16,6 +16,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -187,7 +188,10 @@ async function start() {
 }
 
 function electronBinary() {
-  return process.platform === "darwin" ? devAppBinary() : path.join(desktopDir, "node_modules/.bin/electron");
+  if (process.platform === "darwin") return devAppBinary();
+  // The electron package gives the path of its program (dist/electron.exe on Windows), and downloads it when it is missing.
+  // Windows cannot start node_modules/.bin/electron, because that file is a shell script.
+  return createRequire(import.meta.url)("electron");
 }
 
 /**
