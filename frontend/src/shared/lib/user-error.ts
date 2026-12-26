@@ -52,6 +52,11 @@ function statusKey(status: number): MessageKey | undefined {
   return STATUS_KEYS[status];
 }
 
+/** Whether the server refused the value the user sent; a fault of the server or network is not one. */
+export function isRefusedValue(err: unknown): boolean {
+  return err instanceof ApiError && [400, 409, 422].includes(err.status);
+}
+
 /**
  * Pick user-facing copy for a caught error and log the raw error.
  *

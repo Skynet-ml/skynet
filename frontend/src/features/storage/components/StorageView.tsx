@@ -26,6 +26,7 @@ export function StorageView() {
   const [usage, setUsage] = React.useState<StorageUsageResponse | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState(false);
+  const [attempt, retry] = React.useReducer((n: number) => n + 1, 0);
   const [openCategory, setOpenCategory] = React.useState<string | null>(null);
 
   const OpenIcon = getActiveDir() === "rtl" ? CaretLeft : CaretRight;
@@ -67,7 +68,7 @@ export function StorageView() {
     return () => {
       cancelled = true;
     };
-  }, [source]);
+  }, [source, attempt]);
 
   // Every category is listed, so the user sees each kind of data the app keeps
   // even before it holds anything; the biggest come first, empty ones last.
@@ -86,7 +87,11 @@ export function StorageView() {
     return (
       <div className="pb-16">
         <div className="mt-8">
-          <EmptyState icon={HardDrive} title={msg("storage.page.error")} />
+          <EmptyState
+            icon={HardDrive}
+            title={msg("storage.page.error")}
+            action={{ label: msg("settings.retry"), onClick: retry }}
+          />
         </div>
       </div>
     );

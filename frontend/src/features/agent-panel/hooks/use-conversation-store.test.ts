@@ -63,6 +63,36 @@ test("a chat list reply from the side the user left does not replace the current
   }
 });
 
+test("a failed list read says so and keeps the rows; the next good read clears it", async () => {
+  const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  let answer: Array<{ id: string }> | null = null;
+  Object.assign(globalThis, { storeTestWeb: true, storeTestList: async () => answer });
+  let current: ReturnType<typeof useConversationStore>;
+  function Probe() {
+    current = useConversationStore({ enabled: true });
+    return null;
+  }
+  const root = createRoot(document.getElementById("root")!);
+  try {
+    await React.act(async () => root.render(React.createElement(Probe)));
+    assert.equal(current!.loadFailed, true);
+    answer = [{ id: "c1" }];
+    await React.act(async () => current!.refresh());
+    assert.equal(current!.loadFailed, false);
+    answer = null;
+    await React.act(async () => current!.refresh());
+    assert.equal(current!.loadFailed, true);
+    assert.deepEqual(current!.conversations.map((row) => row.id), ["c1"]);
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});
+
 test("a model title renames only a listed row that still shows the cut title", async () => {
   const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
   Object.assign(globalThis, {

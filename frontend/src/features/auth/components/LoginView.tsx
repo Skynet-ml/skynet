@@ -19,6 +19,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Card, CardContent } from "@/shared/ui/primitives/card";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
+import { FieldMessage, useFieldError } from "@/shared/ui/field-error";
 import { Separator } from "@/shared/ui/primitives/separator";
 import { AnimatedWordmark } from "@/shared/ui/animated-wordmark";
 import { LanguageSwitcher } from "@/shared/ui/language-switcher";
@@ -106,7 +107,9 @@ export function LoginView() {
   const [code, setCode] = useState("");
   const [twoFactorCode, setTwoFactorCode] = useState("");
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  const fieldError = useFieldError();
+  const { report: setError, clear: clearError } = fieldError;
+  const error = fieldError.message;
   const [passkeyLoading, setPasskeyLoading] = useState(false);
   const [passkeySupported, setPasskeySupported] = useState(false);
   const [passkeyOffer, setPasskeyOffer] = useState<"offer" | "saving" | null>(null);
@@ -224,7 +227,7 @@ export function LoginView() {
   async function requestCode(): Promise<void> {
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail) return;
-    setError("");
+    const isCurrent = fieldError.begin();
     setLoading(true);
     try {
       const res = await fetch("/api/email-signin/start", {
@@ -234,7 +237,9 @@ export function LoginView() {
       });
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(describeError(data.error ?? ""));
+        const refused = data.error === "accounts.invalid_email" && isCurrent();
+        const show = refused ? fieldError.refuse : setError;
+        show(describeError(data.error ?? ""));
         return;
       }
       setEmail(cleanEmail);
@@ -258,7 +263,7 @@ export function LoginView() {
    * ``result.code``, so the card moves to the step that can fix it.
    */
   async function submitCode(factor: { totpCode?: string; recoveryCode?: string }) {
-    setError("");
+    const isCurrent = fieldError.begin();
     setLoading(true);
     try {
       const result = await signIn("email-code", {
@@ -277,14 +282,17 @@ export function LoginView() {
         }
         track(TelemetryEvent.LoginFailed, { method: "email_code" });
         if (signal === "2fa_invalid") {
-          setError(msg("auth.login.twofa_invalid"));
+          const show = isCurrent() ? fieldError.refuse : setError;
+          show(msg("auth.login.twofa_invalid"));
           return;
         }
         // A wrong, expired or spent email code: the second factor can't help,
         // so go back to the code step.
         if (signal === "code_invalid") {
           setStep("code");
-          setError(msg("auth.login.twofa_invalid"));
+          // From the second factor step, the code field still holds the refused code.
+          const show = step !== "code" || isCurrent() ? fieldError.refuse : setError;
+          show(msg("auth.login.twofa_invalid"));
           return;
         }
         setError(describeError(signal));
@@ -314,11 +322,11 @@ export function LoginView() {
   function goToStep(next: Step) {
     setStep(next);
     setTwoFactorCode("");
-    setError("");
+    clearError();
   }
 
   function handleOAuth(provider: "google" | "github") {
-    setError("");
+    clearError();
     void signIn(provider, { callbackUrl: oauthReturnUrl() });
   }
 
@@ -382,7 +390,7 @@ export function LoginView() {
    * silently continuing. Revert to the friendly message once the cause is known.
    */
   async function enrollPasskey() {
-    setError("");
+    clearError();
     setPasskeyOffer("saving");
     try {
       const options = await getPasskeyRegistrationOptions();
@@ -401,7 +409,7 @@ export function LoginView() {
   }
 
   async function handlePasskey() {
-    setError("");
+    clearError();
     setPasskeyLoading(true);
     WebAuthnAbortService.cancelCeremony();
     try {
@@ -553,7 +561,7 @@ export function LoginView() {
                         ? msg("auth.login.twofa_totp_hint")
                         : msg("auth.login.twofa_recovery_hint")}
                     </p>
-                    <form onSubmit={handleTwoFactorSubmit} className="mt-4 space-y-3.5">
+                    <form onSubmit={handleTwoFactorSubmit} className="mt-4 space-y-2">
                       <div>
                         <Label
                           htmlFor="twofa-code"
@@ -563,8 +571,12 @@ export function LoginView() {
                         </Label>
                         <Input
                           id="twofa-code"
+                          {...fieldError.field}
                           value={twoFactorCode}
-                          onChange={(e) => setTwoFactorCode(e.target.value)}
+                          onChange={(e) => {
+                            setTwoFactorCode(e.target.value);
+                            clearError();
+                          }}
                           placeholder={step === "recovery" ? "XXXX-XXXX" : "123456"}
                           autoFocus
                           autoComplete="one-time-code"
@@ -572,21 +584,8 @@ export function LoginView() {
                           dir="ltr"
                           className="h-[44px] text-left"
                         />
+                        <FieldMessage id={fieldError.messageId} message={error} className="mt-1" />
                       </div>
-                      <AnimatePresence>
-                        {error && (
-                          <motion.p
-                            initial={{ opacity: 0, height: 0 }}
-                            animate={{ opacity: 1, height: "auto" }}
-                            exit={{ opacity: 0, height: 0 }}
-                            transition={{ duration: 0.2 }}
-                            className="text-xs leading-snug text-destructive"
-                            role="alert"
-                          >
-                            {error}
-                          </motion.p>
-                        )}
-                      </AnimatePresence>
                       <Button
                         type="submit"
                         size="lg"
@@ -625,7 +624,7 @@ export function LoginView() {
                     <p className="mt-1 text-xs text-muted-foreground">
                       {msg("auth.login.code_hint", { email })}
                     </p>
-                    <form onSubmit={handleCodeSubmit} className="mt-4 space-y-3.5">
+                    <form onSubmit={handleCodeSubmit} className="mt-4 space-y-2">
                       <div>
                         <Label
                           htmlFor="login-code"
@@ -635,8 +634,12 @@ export function LoginView() {
                         </Label>
                         <Input
                           id="login-code"
+                          {...fieldError.field}
                           value={code}
-                          onChange={(e) => setCode(e.target.value)}
+                          onChange={(e) => {
+                            setCode(e.target.value);
+                            clearError();
+                          }}
                           placeholder="123456"
                           autoFocus
                           autoComplete="one-time-code"
@@ -644,21 +647,8 @@ export function LoginView() {
                           dir="ltr"
                           className="h-[44px] text-left"
                         />
+                        <FieldMessage id={fieldError.messageId} message={error} className="mt-1" />
                       </div>
-                      <AnimatePresence>
-                        {error && (
-                          <motion.p
-                            initial={{ opacity: 0, height: 0 }}
-                            animate={{ opacity: 1, height: "auto" }}
-                            exit={{ opacity: 0, height: 0 }}
-                            transition={{ duration: 0.2 }}
-                            className="text-xs leading-snug text-destructive"
-                            role="alert"
-                          >
-                            {error}
-                          </motion.p>
-                        )}
-                      </AnimatePresence>
                       <Button
                         type="submit"
                         size="lg"
@@ -672,7 +662,7 @@ export function LoginView() {
                         type="button"
                         onClick={() => void requestCode()}
                         disabled={loading}
-                        className={TWOFA_LINK_CLASS}
+                        className={cn(TWOFA_LINK_CLASS, "mt-2.5")}
                       >
                         {msg("auth.login.twofa_resend")}
                       </button>
@@ -735,7 +725,7 @@ export function LoginView() {
                       </>
                     )}
 
-                    <form onSubmit={handleEmailSubmit} className="space-y-3.5">
+                    <form onSubmit={handleEmailSubmit} className="space-y-2">
                       <div>
                         <Label
                           htmlFor="login-email"
@@ -745,30 +735,21 @@ export function LoginView() {
                         </Label>
                         <Input
                           id="login-email"
+                          {...fieldError.field}
                           type="email"
                           value={email}
-                          onChange={(e) => setEmail(e.target.value)}
+                          onChange={(e) => {
+                            setEmail(e.target.value);
+                            clearError();
+                          }}
                           placeholder={msg("auth.login.email_placeholder")}
                           autoFocus
                           autoComplete="username webauthn"
                           dir="ltr"
                           className="h-[44px] text-left"
                         />
+                        <FieldMessage id={fieldError.messageId} message={error} className="mt-1" />
                       </div>
-                      <AnimatePresence>
-                        {error && (
-                          <motion.p
-                            initial={{ opacity: 0, height: 0 }}
-                            animate={{ opacity: 1, height: "auto" }}
-                            exit={{ opacity: 0, height: 0 }}
-                            transition={{ duration: 0.2 }}
-                            className="text-xs leading-snug text-destructive"
-                            role="alert"
-                          >
-                            {error}
-                          </motion.p>
-                        )}
-                      </AnimatePresence>
                       <Button
                         type="submit"
                         size="lg"

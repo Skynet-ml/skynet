@@ -8,7 +8,8 @@ import { Input } from "@/shared/ui/primitives/input";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { renameDataset, type DatasetSummary } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
-import { userErrorMessage } from "@/shared/lib/user-error";
+import { isRefusedValue, userErrorMessage } from "@/shared/lib/user-error";
+import { FieldMessage, useFieldError } from "@/shared/ui/field-error";
 import { Spinner } from "@/shared/ui/spinner";
 
 /**
@@ -28,14 +29,18 @@ export function DatasetRenameDialog({
 }) {
   const [value, setValue] = React.useState(dataset.name);
   const [renaming, setRenaming] = React.useState(false);
+  const { message, messageId, refuse, report, clear, begin, field } = useFieldError();
 
   React.useEffect(() => {
-    if (open) setValue(dataset.name);
-  }, [open, dataset.name]);
+    if (!open) return;
+    setValue(dataset.name);
+    clear();
+  }, [open, dataset.name, clear]);
 
   const handleRename = async () => {
     const name = value.trim();
     if (!name || renaming) return;
+    const isCurrent = begin();
     setRenaming(true);
     try {
       await renameDataset(dataset.id, name);
@@ -43,7 +48,10 @@ export function DatasetRenameDialog({
       onOpenChange(false);
       onRenamed();
     } catch (err) {
-      toast.error(userErrorMessage(err, msg("datasets.toast.rename_failed")));
+      const text = userErrorMessage(err, msg("datasets.toast.rename_failed"));
+      if (!isCurrent()) toast.error(text);
+      else if (isRefusedValue(err)) refuse(text);
+      else report(text);
     } finally {
       setRenaming(false);
     }
@@ -53,18 +61,25 @@ export function DatasetRenameDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="w-[min(28rem,92vw)] max-w-[min(28rem,92vw)] sm:max-w-md">
         <DialogTitleRow title={msg("datasets.rename.title")} />
-        <Input
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              void handleRename();
-            }
-          }}
-          aria-label={msg("datasets.rename.label")}
-          autoFocus
-        />
+        <div>
+          <Input
+            {...field}
+            value={value}
+            onChange={(e) => {
+              setValue(e.target.value);
+              clear();
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void handleRename();
+              }
+            }}
+            aria-label={msg("datasets.rename.label")}
+            autoFocus
+          />
+          <FieldMessage id={messageId} message={message} className="mt-1" />
+        </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={renaming}>
             {msg("datasets.rename.cancel")}

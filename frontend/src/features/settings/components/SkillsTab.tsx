@@ -15,6 +15,7 @@ import { useCachedResource } from "@/shared/hooks/use-cached-resource";
 import { ACCOUNT_SKILLS_KEY } from "@/shared/lib/account-skills";
 import { tI18n } from "@/shared/lib/i18n";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { EmptyState } from "@/shared/ui/empty-state";
@@ -27,6 +28,30 @@ import { Switch } from "@/shared/ui/primitives/switch";
 import { SettingsHeading } from "@/shared/ui/settings-row";
 import { skillUpload } from "../lib/skill-upload";
 
+/** The list while it loads: bones in the shape of a row. */
+function SkillsSkeleton() {
+  const rows = useSkeletonRows(ACCOUNT_SKILLS_KEY, 53, 1);
+  return (
+    <div role="status">
+      <span className="sr-only">{msg("share.loading")}</span>
+      <ul
+        aria-hidden="true"
+        className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50 empty:hidden"
+      >
+        {Array.from({ length: rows }, (_, row) => (
+          <li key={row} className="flex items-center justify-between gap-3 px-3 py-2">
+            <div className="flex min-w-0 flex-1 flex-col">
+              <Skeleton width="40%" height={14} containerClassName="flex h-5 items-center" />
+              <Skeleton width="65%" height={12} containerClassName="flex h-4 items-center" />
+            </div>
+            <Skeleton width={32} height={18} borderRadius={9} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /**
  * Settings → Skills: the skills of the hosted account, which the web chat's
  * agent can load. The user adds a skill from its folder or its SKILL.md.
@@ -37,6 +62,7 @@ export function SkillsTab() {
     listAccountSkills,
   );
   const skills = data?.skills;
+  useRememberedCount(ACCOUNT_SKILLS_KEY, skills && !failed ? skills.length : null);
   // One action at a time, so two uploads cannot race for one name.
   const [busy, setBusy] = React.useState(false);
   const [confirm, setConfirm] = React.useState<AccountSkill | null>(null);
@@ -113,10 +139,7 @@ export function SkillsTab() {
           }
         />
       ) : !skills ? (
-        <div role="status">
-          <span className="sr-only">{msg("share.loading")}</span>
-          <Skeleton height={52} borderRadius={8} />
-        </div>
+        <SkillsSkeleton />
       ) : skills.length === 0 ? (
         <EmptyState
           variant="compact"

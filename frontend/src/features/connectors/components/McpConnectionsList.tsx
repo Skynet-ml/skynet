@@ -53,6 +53,7 @@ import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Segmented } from "@/shared/ui/segmented";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { Button } from "@/shared/ui/primitives/button";
+import { refuseInvalidFields } from "@/shared/ui/field-error";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
 import { Switch } from "@/shared/ui/primitives/switch";
@@ -777,9 +778,13 @@ function CustomServerForm({
       : null;
   const keyOk = !server || key.trim() !== "";
 
+  const formRef = React.useRef<HTMLDivElement>(null);
   const submit = () => {
     setTouched(true);
-    if (nameError || !urlOk || !keyOk) return;
+    if (nameError || !urlOk || !keyOk) {
+      refuseInvalidFields(formRef.current);
+      return;
+    }
     onSubmit(trimmedName, trimmedUrl, onMac ? "" : key.trim(), onMac);
   };
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -822,7 +827,7 @@ function CustomServerForm({
   );
 
   return (
-    <div className={cn("flex flex-col gap-2.5", server && "mt-2.5")}>
+    <div ref={formRef} className={cn("flex flex-col gap-2.5", server && "mt-2.5")}>
       {!server &&
         field(
           "mcp-custom-url",

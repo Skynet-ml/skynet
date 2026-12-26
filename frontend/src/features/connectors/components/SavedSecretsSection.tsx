@@ -22,6 +22,9 @@ import {
   useHeldDeletes,
 } from "@/shared/ui/undo-delete";
 import { EmptyState } from "@/shared/ui/empty-state";
+import { FieldMessage } from "@/shared/ui/field-error";
+import { InlineErrorRow } from "@/shared/ui/inline-error-row";
+import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { Info, Key, PencilSimple, Plus, Trash } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -80,6 +83,7 @@ export function SavedSecretsSection() {
   const {
     data,
     failed: loadFailed,
+    loading,
     reload: load,
   } = useCachedResource(SECRETS_KEY, listSavedSecrets);
   const held = useHeldDeletes();
@@ -125,6 +129,20 @@ export function SavedSecretsSection() {
   // The hosts are optional (SKY-994): a secret with no host reaches a run only
   // as an environment variable.
   const validHost = hosts.length <= MAX_SECRET_HOSTS && hosts.every(isSecretHost);
+  // The reason waits until the user leaves the field, so it does not move the form at each key.
+  const [hostLeft, setHostLeft] = React.useState(false);
+  const showHostReason = hostLeft && !validHost;
+  const leaveHost = () => {
+    // A press on Cancel also leaves the field. The reason waits for the end of the click, or it
+    // moves the button away from the pointer and the click is lost.
+    if (!document.querySelector(":active")) setHostLeft(true);
+    else {
+      window.addEventListener("mouseup", () => setTimeout(() => setHostLeft(true)), {
+        once: true,
+        capture: true,
+      });
+    }
+  };
   // Saving again keeps the header of the name; an edit showed it in the form.
   const sentHeader =
     header.trim() ||
@@ -225,7 +243,11 @@ export function SavedSecretsSection() {
       <SettingsHeading icon={Key}>{msg("settings.secrets.title")}</SettingsHeading>
 
       {loadFailed ? (
-        <p className="text-sm text-muted-foreground">{msg("settings.secrets.load_failed")}</p>
+        <InlineErrorRow
+          message={msg("settings.secrets.load_failed")}
+          className="items-center py-2"
+          action={<RetryIconButton label={msg("settings.retry")} onClick={load} loading={loading} />}
+        />
       ) : secrets === null ? (
         <SecretsSkeleton />
       ) : secrets.length === 0 ? (
@@ -384,15 +406,23 @@ export function SavedSecretsSection() {
               dir="ltr"
               spellCheck={false}
               value={host}
-              onChange={(event) => setHost(event.target.value)}
+              onChange={(event) => {
+                setHost(event.target.value);
+                if (validHost) setHostLeft(false);
+              }}
+              onBlur={leaveHost}
               aria-invalid={(host !== "" && !validHost) || undefined}
               aria-describedby="saved-secret-host-hint"
               placeholder="maps.googleapis.com"
               className="font-mono"
             />
-            <span id="saved-secret-host-hint" className="sr-only">
-              {msg("settings.secrets.host_hint")}
-            </span>
+            {showHostReason ? (
+              <FieldMessage id="saved-secret-host-hint" message={msg("settings.secrets.host_hint")} />
+            ) : (
+              <span id="saved-secret-host-hint" className="sr-only">
+                {msg("settings.secrets.host_hint")}
+              </span>
+            )}
           </div>
           <div className="flex flex-col gap-1">
             <Label htmlFor="saved-secret-header">{msg("settings.secrets.header_label")}</Label>

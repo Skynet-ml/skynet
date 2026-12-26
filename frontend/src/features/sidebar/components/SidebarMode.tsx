@@ -115,6 +115,7 @@ import {
   menuSubmenu,
   SidebarGroupHeader,
   SidebarListEmpty,
+  SidebarListError,
   VIEW_MENU_CLASS,
   WorkspaceGroupHeader,
   type GroupFilter,
@@ -746,7 +747,9 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
   const sawLoading = React.useRef(false);
   React.useEffect(() => {
     if (store.loading) sawLoading.current = true;
-    if (store.loading || store.swapping || (rows.length === 0 && !sawLoading.current)) return;
+    // A failed read has no count to remember.
+    if (store.loading || store.loadFailed || store.swapping) return;
+    if (rows.length === 0 && !sawLoading.current) return;
     const dates = showsDates && view.sort !== "manual";
     const shape: ChatListShape = groups
       ? {
@@ -767,6 +770,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     rememberLayout(CHATS_LAYOUT_KEY, shape);
   }, [
     store.loading,
+    store.loadFailed,
     store.swapping,
     rows,
     groups,
@@ -946,6 +950,12 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
           >
             {groups && rows.length > 0 && !store.swapping ? (
               groups.map((group, index, shown) => renderGroup(group, index, shown))
+            ) : rows.length === 0 && store.loadFailed && !store.swapping ? (
+              <SidebarListError
+                message={msg("sidebar.chats.load_failed")}
+                onRetry={() => void store.refresh()}
+                retrying={store.loading}
+              />
             ) : rows.length === 0 && !store.loading && !store.swapping ? (
               <SidebarListEmpty icon={ChatsCircle} title={emptyTitle} />
             ) : (

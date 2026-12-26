@@ -40,7 +40,11 @@ import { Button } from "@/shared/ui/primitives/button";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 import { AgentThread, CHAT_COLUMN } from "@/shared/ui/agent/agent-thread";
-import { CHAT_ERROR_ICON_BUTTON_CLASS, ChatErrorBanner } from "@/shared/ui/agent/chat-error-banner";
+import {
+  CHAT_ERROR_ICON_BUTTON_CLASS,
+  ChatErrorBanner,
+  useErrorIsNew,
+} from "@/shared/ui/agent/chat-error-banner";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { CAPACITY_ERROR_CODE, capacityRetryDelay } from "@/shared/ui/agent/capacity-retry";
 import { ReconnectingNotice } from "@/shared/ui/agent/reconnecting-notice";
@@ -865,6 +869,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     const sameChat = chatView.id === null && streaming;
     setChatView({ id: agent.conversationId, key: sameChat ? chatView.key : chatView.key + 1 });
   }
+  const errorIsNew = useErrorIsNew(chatView.key, agent.error);
   // A layout effect, so the old chat's files are freed before the new chat's tiles fetch theirs.
   React.useLayoutEffect(() => freeChatMediaUrls, [chatView.key]);
   // Any conversation still streaming or waiting its turn keeps the user's
@@ -893,8 +898,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       // in memory) re-attaches instantly — its stream was never interrupted.
       // Only session-less conversations need a server round-trip.
       if (!agent.activateConversation(id)) {
-        const detail = await getConversation(id);
-        if (!detail) return;
+        const { detail, missing } = await loadConversation(id);
+        if (!detail) {
+          if (missing) toast.error(msg("agent.tool.chat_tab.error.chat_not_found"));
+          return;
+        }
         agent.openConversation(id, hideKickoffs(detail.messages), { savedAt: detail.updatedAt });
         setWorkspaceOverride({ id, workspace: detail.workspace ?? null });
         rememberEnvironment(id, detail.environmentId ?? null);
@@ -3097,6 +3105,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                 // A new key for each capacity failure starts its countdown again.
                                 key={agent.capacityFailures}
                                 message={agent.error}
+                                // The chat's own retries fail in silence.
+                                shake={errorIsNew && agent.capacityFailures <= 1}
                                 retryInSeconds={
                                   agent.errorCode === CAPACITY_ERROR_CODE &&
                                   agent.capacityFailures > 0

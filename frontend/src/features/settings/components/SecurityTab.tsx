@@ -38,6 +38,7 @@ import { msg, formatMsg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import {
+  ApiError,
   deletePasskey,
   disableTotp,
   enableTotp,
@@ -49,10 +50,16 @@ import {
   type SecurityStatus,
   type TotpSetup,
 } from "@/shared/lib/api";
+import { FieldMessage, useFieldError } from "@/shared/ui/field-error";
 import { TOUCH_FIELD, TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { cn } from "@/shared/lib/utils";
 import { ConnectedAccounts } from "./ConnectedAccounts";
 import { LinkedMacsSection, prefetchLinkedMacs } from "./LinkedMacsSection";
+
+/** Whether the server refused the typed authenticator or recovery code itself. */
+function isWrongCode(err: unknown): boolean {
+  return err instanceof ApiError && err.code === "accounts.invalid_second_factor";
+}
 
 /** Localize a security API failure: semantic backend codes when present. */
 function describeError(err: unknown): string {
@@ -91,6 +98,8 @@ export function SecurityTab() {
   const [recoveryCodes, setRecoveryCodes] = React.useState<string[] | null>(null);
   const [disableOpen, setDisableOpen] = React.useState(false);
   const [disableCode, setDisableCode] = React.useState("");
+  const totpError = useFieldError();
+  const disableError = useFieldError();
   // Two fixed rows (the authenticator app and passkeys), then one row for each passkey.
   const passkeyRows = useSkeletonRows("settings:passkeys", 56, 1);
   const skeletonRows = 2 + passkeyRows;
@@ -109,6 +118,7 @@ export function SecurityTab() {
     try {
       const setup = await setupTotp();
       setTotpCode("");
+      totpError.clear();
       setRecoveryCodes(null);
       setTotpSetup(setup);
     } catch (err) {
@@ -121,6 +131,7 @@ export function SecurityTab() {
   async function confirmTotp(e: React.FormEvent) {
     e.preventDefault();
     if (!totpCode.trim()) return;
+    const isCurrent = totpError.begin();
     setBusy(true);
     try {
       const result = await enableTotp(totpCode.trim());
@@ -128,7 +139,8 @@ export function SecurityTab() {
       toast.success(msg("settings.security.totp_enabled_toast"));
       refresh();
     } catch (err) {
-      toast.error(describeError(err));
+      if (isWrongCode(err) && isCurrent()) totpError.refuse(describeError(err));
+      else toast.error(describeError(err));
     } finally {
       setBusy(false);
     }
@@ -137,6 +149,7 @@ export function SecurityTab() {
   async function confirmDisable(e: React.FormEvent) {
     e.preventDefault();
     if (!disableCode.trim()) return;
+    const isCurrent = disableError.begin();
     setBusy(true);
     try {
       await disableTotp(disableCode.trim());
@@ -145,7 +158,8 @@ export function SecurityTab() {
       setDisableCode("");
       refresh();
     } catch (err) {
-      toast.error(describeError(err));
+      if (isWrongCode(err) && isCurrent()) disableError.refuse(describeError(err));
+      else toast.error(describeError(err));
     } finally {
       setBusy(false);
     }
@@ -245,6 +259,7 @@ export function SecurityTab() {
               size="icon-sm"
               onClick={() => {
                 setDisableCode("");
+                disableError.clear();
                 setDisableOpen(true);
               }}
               className="text-destructive hover:text-destructive"
@@ -447,7 +462,7 @@ export function SecurityTab() {
                     />
                   </div>
                 </div>
-                <form onSubmit={confirmTotp} className="space-y-3">
+                <form onSubmit={confirmTotp} className="space-y-1">
                   <div>
                     <Label
                       htmlFor="totp-confirm-code"
@@ -457,14 +472,23 @@ export function SecurityTab() {
                     </Label>
                     <Input
                       id="totp-confirm-code"
+                      {...totpError.field}
                       value={totpCode}
-                      onChange={(e) => setTotpCode(e.target.value)}
+                      onChange={(e) => {
+                        setTotpCode(e.target.value);
+                        totpError.clear();
+                      }}
                       placeholder="123456"
                       autoFocus
                       autoComplete="one-time-code"
                       inputMode="numeric"
                       dir="ltr"
                       className={cn(TOUCH_FIELD, "text-left")}
+                    />
+                    <FieldMessage
+                      id={totpError.messageId}
+                      message={totpError.message}
+                      className="mt-1"
                     />
                   </div>
                   <Button
@@ -491,10 +515,14 @@ export function SecurityTab() {
             <DialogTitle>{msg("settings.security.disable_dialog.title")}</DialogTitle>
             <DialogDescription>{msg("settings.security.disable_dialog.hint")}</DialogDescription>
           </DialogHeader>
-          <form onSubmit={confirmDisable} className="space-y-3">
+          <form onSubmit={confirmDisable} className="space-y-1">
             <Input
+              {...disableError.field}
               value={disableCode}
-              onChange={(e) => setDisableCode(e.target.value)}
+              onChange={(e) => {
+                setDisableCode(e.target.value);
+                disableError.clear();
+              }}
               placeholder="123456"
               autoFocus
               autoComplete="one-time-code"
@@ -502,6 +530,7 @@ export function SecurityTab() {
               className={cn(TOUCH_FIELD, "text-left")}
               aria-label={msg("settings.security.totp_dialog.code_label")}
             />
+            <FieldMessage id={disableError.messageId} message={disableError.message} />
             <Button
               type="submit"
               variant="destructive"
