@@ -60,10 +60,12 @@ import {
   type Message,
 } from "@/shared/ui/agent/model-parts";
 import { splitPastes, withFilePaths } from "@/shared/ui/agent/pasted-text";
+import { preloadMessageMarkdown } from "@/shared/ui/agent/lazy-message-markdown";
 import { LineCommentLinkContext } from "@/shared/ui/agent/user-bubble";
 import { MediaUrlContext } from "@/shared/ui/agent/media-attachments";
 import { SkillsContext } from "@/shared/ui/agent/skill-names";
 import { ChatFileLinks } from "./chat-file-links";
+import { ChatThreadSkeleton } from "./ChatThreadSkeleton";
 import {
   joinLineComments,
   lineCommentId,
@@ -222,7 +224,8 @@ import {
   type UseGeneralistAgentArgs,
 } from "../hooks/use-generalist-agent";
 import { useGeneralistPanelState } from "../hooks/use-panel-state";
-import { useChatDeepLinks } from "../hooks/use-chat-deep-links";
+import { CHAT_PATH, useChatDeepLinks } from "../hooks/use-chat-deep-links";
+import { useLoadingChat } from "../hooks/use-loading-chat";
 import {
   useFollowStartSteps,
   useOneReadAtATime,
@@ -875,33 +878,42 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // cancels the queued run before it ever reaches the server.
   const activeBusy = streaming || agent.status === "queued";
 
+  const { loadingChat, startLoad, finishLoad, dropLoad } = useLoadingChat(setupChat);
+  // The link names the chat before the load starts, and the thread must not greet the user in between.
+  const linkedChat = !setupChat && pathname === CHAT_PATH ? searchParams.get("chat") : null;
+  const openingChat = (loadingChat ?? linkedChat) !== null && agent.messages.length === 0;
+
   const handlePickConversation = React.useCallback(
     async (id: string) => {
       // A conversation with a live session (streaming, queued, or just kept
       // in memory) re-attaches instantly — its stream was never interrupted.
       // Only session-less conversations need a server round-trip.
       if (!agent.activateConversation(id)) {
+        startLoad(id);
+        preloadMessageMarkdown();
         const detail = await getConversation(id);
-        if (!detail) return;
+        if (!finishLoad(id) || !detail) return;
         agent.openConversation(id, hideKickoffs(detail.messages), { savedAt: detail.updatedAt });
         setWorkspaceOverride({ id, workspace: detail.workspace ?? null });
         rememberEnvironment(id, detail.environmentId ?? null);
       } else {
+        dropLoad();
         // The server may have run a turn of the kept chat while another chat showed.
         noteMissedReply(id);
       }
       store.setActiveId(id);
       store.markSeen(id);
     },
-    [agent, store, noteMissedReply, rememberEnvironment],
+    [agent, store, noteMissedReply, rememberEnvironment, startLoad, finishLoad, dropLoad],
   );
 
   const handleNewConversation = React.useCallback(() => {
+    dropLoad();
     agent.newSession();
     store.setActiveId(null);
     setDraftWorkspace(null);
     resetEnvironment();
-  }, [agent, store, resetEnvironment]);
+  }, [agent, store, resetEnvironment, dropLoad]);
   const newChatFromLink = React.useCallback(
     (workspace: ChatWorkspace | null) => {
       handleNewConversation();
@@ -1691,6 +1703,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const railItems = React.useMemo(() => railItemsOf(shownMessages), [shownMessages]);
   const { editAndResend } = agent;
   const handleSubmit = React.useCallback(() => {
+    // The message would start a new chat, not go to the one that loads. The draft stays.
+    if (openingChat) return;
     const turn = composeTurn({
       draft,
       chatMedia,
@@ -1753,6 +1767,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     emptyComposer();
   }, [
     agent,
+    openingChat,
     rewoundTo,
     editAndResend,
     finishRewind,
@@ -2839,7 +2854,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     };
   }, [slashCommands, runSlash, cliProvider, cliCommandList, cliCaps, rewoundText]);
 
-  const emptyState = (
+  const emptyState = openingChat ? (
+    <ChatThreadSkeleton />
+  ) : (
     <ChatGreeting
       name={
         isLocalMode() ? (linkedAccount?.linked ? linkedAccount.name : null) : session?.user?.name
@@ -3187,7 +3204,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
             ? formatMsg("agent.line_comments.send_with", { count: lineComments.length })
             : msg(
                 // Hidden wizard kickoff turns run before the user types, so they do not count.
-                !agent.messages.some((m) => m.role === "user" && !m.hidden)
+                !openingChat && !agent.messages.some((m) => m.role === "user" && !m.hidden)
                   ? "agent.generalist.first_placeholder"
                   : "auto.features.agent.panel.components.generalistpanel.literal.5",
               )

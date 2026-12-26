@@ -1,16 +1,12 @@
 "use client";
 
 import * as React from "react";
-import dynamic from "next/dynamic";
 
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 
 import { fenceCode, type FilePreview, type PreviewTable } from "./file-preview";
-
-const MessageMarkdown = dynamic(() => import("./message-markdown").then((m) => m.MessageMarkdown), {
-  ssr: false,
-});
+import { MessageMarkdown } from "./lazy-message-markdown";
 
 /** A sheet or CSV file as a table; the first row is the header. */
 function PreviewTableView({ rows }: { rows: string[][] }) {
