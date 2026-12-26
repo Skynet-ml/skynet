@@ -164,23 +164,26 @@ def test_chats_on_three_models_that_end_together_all_get_their_count(
         helper._process.kill()
 
 
-# Runs the real helper as on Windows. Its counter never ends the text "long", and holds the interpreter lock.
-# "held" holds the lock too, but ends after 40 seconds, so a test that fails leaves no process.
+# Runs the real helper as on Windows. Its counter holds the interpreter lock for 40 seconds on the text "held". That is
+# longer than each test waits, but it ends, so a test that fails leaves no process.
 _ON_WINDOWS = """
-import os, pathlib, re, signal, sys, time
+import faulthandler, os, pathlib, signal, sys, time
 from core.service_gateway.agents import tokenizer_process as module
 module.IS_WINDOWS = True
 for owner, name in ((os, "fork"), (signal, "SIGALRM"), (signal, "setitimer")):
     if hasattr(owner, name):
         delattr(owner, name)
-real = module.open_tokenizer
+if "no-own-end" in sys.argv:
+    faulthandler.dump_traceback_later = lambda *args, **kwargs: None
+real, names = module.open_tokenizer, set()
 def open_tokenizer(source):
+    if "slow-load" in sys.argv and source.name not in names:
+        time.sleep(1.5)
+    names.add(source.name)
     with pathlib.Path(sys.argv[1]).open("a") as opened:
         print(source.name, file=opened)
     count = real(source)
     def count_or_fail(text):
-        if text == "long":
-            re.match("(a*)*b", "a" * 60)
         if text == "held":
             pathlib.Path(sys.argv[1] + ".held").touch()
             sys.setswitchinterval(1000)
@@ -240,9 +243,11 @@ def test_windows_counts_the_same(windows_helper: tokenizer_process.TokenizerProc
 
 
 def test_windows_ends_a_count_at_its_deadline(
-    windows_helper: tokenizer_process.TokenizerProcess, tmp_path: Path
+    windows_helper: tokenizer_process.TokenizerProcess, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The stuck helper ends, and the next one loads the tokenizer before a turn asks for it."""
+    """The server ends the stuck helper, and the next one loads the tokenizer before a turn asks for it."""
+    # Else the helper's own timer would hide a server that does not end it.
+    monkeypatch.setattr(tokenizer_process, "_COMMAND", [*tokenizer_process._COMMAND, "no-own-end"])
     source = source_for("glm-5")
     assert source is not None
     assert windows_helper.count(source, [["hello"]], 60) == [1]
@@ -250,9 +255,9 @@ def test_windows_ends_a_count_at_its_deadline(
     assert stuck is not None
     started = time.monotonic()
     with pytest.raises(TimeoutError):
-        windows_helper.count(source, [["long"]], 1)
+        windows_helper.count(source, [["held"]], 1)
     assert time.monotonic() - started < 5
-    stuck.wait(30)
+    stuck.wait(20)
 
     # Not a turn: wait only until the worker has finished with the late request.
     while windows_helper._unanswered:
@@ -264,6 +269,34 @@ def test_windows_ends_a_count_at_its_deadline(
     assert windows_helper.count(source, [["hello"]], 60, ready) == [1]
     assert ready.is_set()
     assert windows_helper._process is not stuck
+
+
+def test_windows_keeps_the_helper_after_a_count(windows_helper: tokenizer_process.TokenizerProcess) -> None:
+    """The timer that ends the helper stops with its count. Else most turns would load the tokenizer again."""
+    source = source_for("glm-5")
+    assert source is not None
+    assert windows_helper.count(source, [["hello"]], 60) == [1]
+    process = windows_helper._process
+    assert process is not None
+    assert windows_helper.count(source, [["hello"]], 2) == [1]
+    with pytest.raises(subprocess.TimeoutExpired):
+        process.wait(4)
+
+
+def test_windows_finishes_a_load_after_the_deadline(
+    windows_helper: tokenizer_process.TokenizerProcess, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a count ends its helper. Else a computer that loads slowly would never count."""
+    monkeypatch.setattr(tokenizer_process, "_COMMAND", [*tokenizer_process._COMMAND, "slow-load"])
+    first, second = source_for("deepseek-v4-pro"), source_for("glm-5")
+    assert first is not None
+    assert second is not None
+    assert windows_helper.count(first, [["hello"]], 60) == [1]
+    process = windows_helper._process
+    with pytest.raises(TimeoutError):
+        windows_helper.count(second, [["hello"]], 0.5)
+    assert windows_helper.count(second, [["hello"]], 60) == [1]
+    assert windows_helper._process is process
 
 
 # A server that crashes in a count of three seconds. The helper gets its standard error.
