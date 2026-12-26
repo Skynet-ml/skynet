@@ -32,7 +32,6 @@ import {
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { SettingsRow } from "@/shared/ui/settings-row";
-import { SettingsRowsSkeleton } from "@/shared/ui/settings-rows-skeleton";
 import { Skeleton } from "@/shared/ui/skeleton";
 import {
   searchUsers,
@@ -174,7 +173,28 @@ function ShareSkeleton({
         <p className="text-sm font-medium text-foreground">{msg("share.people_with_access")}</p>
       </div>
       <div className={PEOPLE_LIST_CLASS}>
-        <SettingsRowsSkeleton rows={people} />
+        <span role="status" className="sr-only">
+          {msg("share.loading")}
+        </span>
+        <div aria-hidden="true">
+          {/* The owner comes first, with no select. */}
+          {Array.from({ length: people }, (_, row) => (
+            <SettingsRow
+              key={row}
+              icon={User}
+              label={<Skeleton width={140} />}
+              description={row === 0 ? <Skeleton width={40} /> : undefined}
+            >
+              {row === 0 ? (
+                <span className="text-[0.6875rem]">
+                  <Skeleton width={44} />
+                </span>
+              ) : (
+                <SelectBone width={120} />
+              )}
+            </SettingsRow>
+          ))}
+        </div>
       </div>
       <div
         aria-hidden="true"
