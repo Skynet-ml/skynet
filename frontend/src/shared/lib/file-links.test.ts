@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-import { baseName, parseFileHref, resolveFileLink } from "./file-links.ts";
+import { baseName, isDriveHref, parseFileHref, resolveFileLink } from "./file-links.ts";
 
 const known = new Set(["src/a.ts", "docs/plan.md", "docs/img/x.png", "README.md"]);
 const has = (path: string) => known.has(path);
@@ -208,4 +208,11 @@ test("a file name is the part after the last / or backslash", () => {
     [String.raw`C:\Users\me/src\קובץ שלי.md`, "קובץ שלי.md"],
   ] as const)
     assert.equal(baseName(path), name, path);
+});
+
+test("isDriveHref knows a drive path from a web address", () => {
+  for (const href of ["C:/app/a.ts", String.raw`c:\app\a.ts`, "C:%5Capp%5Ca.ts"])
+    assert.equal(isDriveHref(href), true, href);
+  for (const href of ["x://host/a.ts", "C:main.py", "file:///C:/a.ts", "/C:/a.ts"])
+    assert.equal(isDriveHref(href), false, href);
 });

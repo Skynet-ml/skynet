@@ -10,7 +10,7 @@ import {
   type UrlTransform,
 } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { Processor } from "unified";
+import type { Data, Processor } from "unified";
 
 import {
   codePalette,
@@ -20,7 +20,7 @@ import {
 } from "@/shared/lib/code-appearance";
 import { setCodeWrap, useCodeWrap } from "@/shared/lib/code-wrap";
 import { readDevicePrefs } from "@/shared/lib/device-prefs";
-import { parseFileHref } from "@/shared/lib/file-links";
+import { isDriveHref, parseFileHref } from "@/shared/lib/file-links";
 import { openInApp } from "@/shared/lib/in-app-links";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
@@ -569,10 +569,31 @@ function remarkBreakTags() {
   return (tree: MdNode) => walk(tree);
 }
 
+type MdExtension = Exclude<NonNullable<Data["fromMarkdownExtensions"]>[number], unknown[]>;
+type ExitHandle = NonNullable<NonNullable<MdExtension["exit"]>[string]>;
+
+/**
+ * Keep a `C:\` link target as written. Markdown drops a backslash before
+ * punctuation, so `C:\repo\.github` would name another file.
+ */
+function remarkDrivePaths(this: Processor) {
+  const data = this.data();
+  const read: ExitHandle = function (token) {
+    const url = this.resume();
+    const written = this.sliceSerialize(token);
+    const node = this.stack[this.stack.length - 1] as { url?: string };
+    node.url = /^[a-z]:\\/i.test(written) ? written : url;
+  };
+  (data.fromMarkdownExtensions ??= []).push({
+    exit: { resourceDestinationString: read, definitionDestinationString: read },
+  });
+}
+
 // As in Claude and Codex, only `~~x~~` strikes text through; a single `~` stays text.
 const REMARK_PLUGINS: Options["remarkPlugins"] = [
   [remarkGfm, { singleTilde: false }],
   remarkBreakTags,
+  remarkDrivePaths,
 ];
 
 /** Read four spaces at the start of a line as spaces, as the composer does. */
@@ -842,15 +863,12 @@ function SkillToken({ name }: { name: string }) {
   );
 }
 
-/** A link target that starts with a Windows drive. Markdown encodes its backslash. */
-const DRIVE_HREF = /^[a-z]:(?:[\\/]|%5C)/i;
-
 /** A Markdown link; one whose target is a project file opens that file where the chat can. */
 function MarkdownLink({ children, href, ...rest }: React.ComponentProps<"a">) {
   const links = React.useContext(FileLinkContext);
   const file = links && href ? parseFileHref(href) : null;
   // The browser reads a drive letter as a scheme, so a drive path never becomes an address.
-  const drive = href !== undefined && DRIVE_HREF.test(href);
+  const drive = href !== undefined && isDriveHref(href);
   if (links && file && links.canOpen(file.path))
     return (
       <FileLinkMenu target={() => links.target(file.path)}>
@@ -929,8 +947,7 @@ const urlTransform: UrlTransform = (url, key, node) => {
   // `setup.py:` reads as an unknown scheme, which the default blocks; `./` makes it a path.
   if (key === "href" && FILE_LINE_HREF.test(url)) return `./${url}`;
   // `C:` reads as a scheme too. MarkdownLink opens this path as a file and never as an address.
-  if (key === "href" && node.tagName === "a" && DRIVE_HREF.test(url) && parseFileHref(url))
-    return url;
+  if (key === "href" && node.tagName === "a" && isDriveHref(url) && parseFileHref(url)) return url;
   return defaultUrlTransform(url);
 };
 

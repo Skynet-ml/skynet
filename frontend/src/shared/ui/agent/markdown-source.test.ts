@@ -160,7 +160,10 @@ test("parseFilePath reads a Windows drive path", () => {
     [String.raw`c:\a.py:3:7`, String.raw`c:\a.py`, 3],
     [String.raw`C:\\Users\\me\\a.py:4-9`, String.raw`C:\\Users\\me\\a.py`, 4],
     [String.raw`C:\My Files\my app\main.py:3`, String.raw`C:\My Files\my app\main.py`, 3],
-    [String.raw`C:\Users\דנה\תיקייה\קובץ שלי.md:2`, String.raw`C:\Users\דנה\תיקייה\קובץ שלי.md`, 2],
+    [String.raw`C:\Users\Some One\a.py`, String.raw`C:\Users\Some One\a.py`, null],
+    [String.raw`C:\My - Files (x86)\a.py`, String.raw`C:\My - Files (x86)\a.py`, null],
+    [String.raw`C:\repo\.github\ci.yml`, String.raw`C:\repo\.github\ci.yml`, null],
+    [String.raw`C:\Users\דנה\תיקייה שלי\קובץ.md:2`, String.raw`C:\Users\דנה\תיקייה שלי\קובץ.md`, 2],
   ] as const)
     assert.deepEqual(parseFilePath(text), { path, line }, text);
 });
@@ -179,8 +182,27 @@ test("parseFilePath reads no other text with a colon as a drive path", () => {
     String.raw`C:\src\*.ts`,
     String.raw`C:\Python\python.exe main.py`,
     String.raw`C:\bin\tool C:\app\main.py`,
+    // A command with arguments. So a file name with a space is no link here.
+    String.raw`C:\Python\python main.py`,
+    String.raw`C:\Python\python src/main.py`,
+    String.raw`C:\app\run.py --out d.json`,
+    String.raw`C:\app\run.py --out x\d.json`,
+    String.raw`C:\app\run -o x\d.json`,
+    String.raw`C:\a.py --flag=x.json`,
+    String.raw`C:\Program Files\app\run.sh --config a.yml`,
+    String.raw`C:\a.py, b.py`,
+    String.raw`C:\a.py, x\b.py`,
   ])
     assert.equal(parseFilePath(text), null, text);
+});
+
+test("prepareMath leaves a Windows link target as written", () => {
+  for (const target of [String.raw`<C:\app\(a)\b.ts>`, String.raw`C:\app\(a)\b.ts`])
+    for (const link of [`[m](${target})`, `[m]: ${target}`])
+      assert.equal(
+        prepareMath(`${link} and \\(x\\)`),
+        `${link} and \`\` ${INLINE_MATH_MARK}x \`\``,
+      );
 });
 
 test("repairStreamingMarkdown looks only at prose after the last code fence", () => {

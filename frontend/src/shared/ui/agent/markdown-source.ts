@@ -47,7 +47,9 @@ function splitFences(text: string): Array<{ code: boolean; text: string; open?: 
 }
 
 // Code spans come first in the alternation so math inside them stays code.
-const MATH = /(`+)[\s\S]*?\1|\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)/g;
+// The second branch skips a `C:\` link target, where `\(` starts a folder name.
+const MATH =
+  /(`+)[\s\S]*?\1|\](?:\(|: *)(?:<[A-Za-z]:\\[^\n>]*>|[A-Za-z]:\\\S*)|\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)/g;
 
 /**
  * Turn `$$…$$`, `\[…\]` and `\(…\)` into nodes the renderer draws as math:
@@ -65,7 +67,7 @@ export function prepareMath(text: string): string {
             MATH,
             (match, ticks, dollars, bracket, paren, offset: number, all: string) => {
               if (ticks) return match;
-              const tex = String(dollars ?? bracket ?? paren).trim();
+              const tex = String(dollars ?? bracket ?? paren ?? "").trim();
               if (!tex) return match;
               const before = all.slice(0, offset);
               const after = all.slice(offset + match.length);
@@ -446,10 +448,10 @@ export function isHexColor(text: string): boolean {
 const FILE_PATH =
   /^((?:~?\/)?(?:[\w@~+%.()[\]-]+\/)+[\w@~+%.()[\]-]*\.\w[\w.-]*)(?::(\d+)(?:-\d+|:\d+)?)?$/;
 
-// The same for a Windows drive path, whose names can hold spaces and any letter. `x://` is a web address,
-// and a name after a program and a space is a command.
+// The same for a Windows drive path, whose names can hold any letter and whose folders can hold spaces.
+// `x://` is a web address. A space in the file name, a flag, or a space after a file ending is a command.
 const DRIVE_FILE_PATH =
-  /^(?!.*\.(?:exe|cmd|bat|ps1)\s)([a-z]:(?:\\+|\/(?!\/))(?:[^\\/:*?"<>|\n]+[\\/]+)*[^\\/:*?"<>|\n]*\.\w[\w.-]*)(?::(\d+)(?:-\d+|:\d+)?)?$/i;
+  /^(?!.*(?:\.[a-z]\w*[,;]?\s|\s--?\w)|[a-z]:\\.*\s[^\\]*\/)([a-z]:(?:\\+|\/(?!\/))(?:[^\\/:*?"<>|\n]+[\\/]+)*[^\\/:*?"<>|\s]*\.\w[\w.-]*)(?::(\d+)(?:-\d+|:\d+)?)?$/i;
 
 /** Read inline code as a file path with an optional line, or null when it is not one. */
 export function parseFilePath(text: string): { path: string; line: number | null } | null {

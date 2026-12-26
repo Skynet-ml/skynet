@@ -21,6 +21,9 @@ export interface FileLinkPath {
 // A drive and its separator. `x://` stays a web address.
 const DRIVE = /^[a-z]:(?=\\|\/(?!\/))/i;
 
+/** Whether a link target starts at a Windows drive. Markdown encodes a backslash in it. */
+export const isDriveHref = (href: string) => DRIVE.test(href.replace(/^([a-z]:)%5C/i, "$1\\"));
+
 /** Write a Windows path with `/`. A run of backslashes is one separator. */
 const withSlashes = (path: string) => path.replace(/\\[\\/]*/g, "/");
 
@@ -112,8 +115,7 @@ export function resolveFileLink(raw: string, base: FileLinkBase): FileLinkPath {
  */
 export function parseFileHref(href: string): { path: string; line: number | null } | null {
   if (!href || href.startsWith("#") || href.startsWith("//")) return null;
-  // Markdown encodes a backslash in a link target.
-  const drive = DRIVE.test(href.replace(/^([a-z]:)%5C/i, "$1\\"));
+  const drive = isDriveHref(href);
   if (!drive && /^[a-z][a-z\d+.-]*:\D/i.test(href)) return null;
   const m =
     /^([^?#]+?)(?::(\d+)(?:[-:]\d+)?)?(?:#(?:L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?|.*))?$/.exec(href);

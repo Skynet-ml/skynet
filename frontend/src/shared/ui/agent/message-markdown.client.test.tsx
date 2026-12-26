@@ -122,6 +122,7 @@ createRequire(import.meta.url).cache[RUNTIME] = {
 
 const { createRoot } = await import("react-dom/client");
 const { MessageMarkdown } = await import("./message-markdown");
+const { drawnType } = await import("./file-actions");
 const { FileLinkContext } = await import("./markdown-media");
 const { UiActionsContext } = await import("./ui-block-view");
 const { usercontentUrl } = await import("./usercontent");
@@ -279,6 +280,44 @@ const DRIVE_LINKS = [
   [String.raw`C:\My Files\main.py:3`, String.raw`C:\My Files\main.py`, 3],
   [HEBREW_PATH, HEBREW_PATH, null],
 ] as const;
+
+void test("a Windows link target keeps each backslash before punctuation", async () => {
+  for (const path of [
+    String.raw`C:\repo\.github\ci.yml`,
+    String.raw`C:\repo\_app\a.ts`,
+    String.raw`C:\repo\-x\a.ts`,
+    String.raw`C:\repo\(a)\a.ts`,
+    String.raw`C:\repo\@scope\a.ts`,
+  ])
+    for (const content of [
+      `[m](<${path}:3>)`,
+      // Without `<>`, Markdown ends the target at the `)` of `\(a)`.
+      ...(path.includes("(") ? [] : [`[m](${path}:3 "title")`]),
+      `> - **[m](<${path}:3>)**`,
+      `[m][r]\n\n[r]: <${path}:3>`,
+    ])
+      for (const streaming of [false, true]) {
+        const { opened, wrap } = fileLinks(true);
+        const { container, unmount } = await mount(content, undefined, wrap, streaming);
+        const link = container.querySelector<HTMLAnchorElement>("a");
+        assert.ok(link, container.innerHTML);
+        assert.equal(link.hasAttribute("href"), false, container.innerHTML);
+        await React.act(async () => link.click());
+        assert.deepEqual(opened, [[path, 3, false]], content);
+        await unmount();
+      }
+});
+
+void test("a link target with no drive still drops its escapes", async () => {
+  const { container, unmount } = await mount(String.raw`[m](https://x.dev/a\_b)`);
+  assert.equal(container.querySelector("a")?.getAttribute("href"), "https://x.dev/a_b");
+  await unmount();
+});
+
+void test("the type of a drawn file comes from the name in a Windows path", () => {
+  assert.equal(drawnType(String.raw`C:\Users\me.dir\shot.PNG`), "image/png");
+  assert.equal(drawnType(String.raw`C:\Users\me.png\notes`), null);
+});
 
 void test("opens a Windows path in a Markdown link as a file, with no address to follow", async () => {
   for (const [target, path, line] of DRIVE_LINKS) {
