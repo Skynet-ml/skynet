@@ -746,7 +746,9 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
   const sawLoading = React.useRef(false);
   React.useEffect(() => {
     if (store.loading) sawLoading.current = true;
-    if (store.loading || store.loadFailed || store.swapping || (rows.length === 0 && !sawLoading.current)) return;
+    // A failed read has no count to remember.
+    if (store.loading || store.loadFailed || store.swapping) return;
+    if (rows.length === 0 && !sawLoading.current) return;
     const dates = showsDates && view.sort !== "manual";
     const shape: ChatListShape = groups
       ? {
@@ -767,6 +769,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     rememberLayout(CHATS_LAYOUT_KEY, shape);
   }, [
     store.loading,
+    store.loadFailed,
     store.swapping,
     rows,
     groups,
