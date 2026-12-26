@@ -239,7 +239,8 @@ export function StackedTimeline({
   const series = [
     { key: "success", label: successLabel, fill: STATUS_COLORS.success },
     { key: "failed", label: failedLabel, fill: STATUS_COLORS.failed },
-    { key: "other", label: otherLabel, fill: "var(--color-chart-4)" },
+    // Neutral: chart-4 is the exact blue of "success" in the dark theme.
+    { key: "other", label: otherLabel, fill: STATUS_COLORS.cancelled },
   ] as const;
 
   return (

@@ -60,8 +60,8 @@ export function KpiCard({
       {/* Two lines are kept free in a narrow card, so a label that wraps moves no value. */}
       <div
         className={cn(
-          "flex min-w-0 items-start gap-2 text-[0.625rem]",
-          !compact && "min-h-[2lh] @min-[15rem]/kpi:min-h-0",
+          "flex min-h-[2lh] min-w-0 items-start gap-2 text-[0.625rem]",
+          compact ? "@min-[10rem]/kpi:min-h-0" : "@min-[15rem]/kpi:min-h-0",
         )}
       >
         <span className="flex h-[1lh] shrink-0 items-center" aria-hidden>
@@ -77,7 +77,7 @@ export function KpiCard({
           className={cn(
             "text-center font-bold leading-[0.9] tracking-tight tabular-nums",
             compact
-              ? "text-2xl"
+              ? "text-xl @min-[7rem]/kpi:text-2xl"
               : "text-2xl @min-[8rem]/kpi:text-[1.75rem] @min-[9rem]/kpi:text-[2rem] @min-[13.5rem]/kpi:text-[3rem]",
             ACCENT_TEXT[accent],
           )}

@@ -440,7 +440,7 @@ function TransactionHistory() {
                     // The receipt's place stays, so every amount ends on one line.
                     <span
                       aria-hidden="true"
-                      className="size-8 shrink-0 any-pointer-coarse:size-[44px]"
+                      className="w-8 shrink-0 any-pointer-coarse:w-[44px]"
                     />
                   )}
                 </span>

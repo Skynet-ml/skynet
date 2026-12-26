@@ -127,7 +127,7 @@ function SectionSkeleton({ children }: { children: ReactNode }) {
   return (
     <div aria-hidden="true" className="min-w-0 p-4 sm:p-5 lg:flex-1">
       <div className={cn("flex items-center gap-2 text-xs", TAP_ROW_CLASS)}>
-        <Skeleton width={24} height={24} borderRadius={6} />
+        <Skeleton width={14} height={14} borderRadius={4} />
         <Skeleton width={104} height={12} />
         <Skeleton width={16} height={12} />
       </div>

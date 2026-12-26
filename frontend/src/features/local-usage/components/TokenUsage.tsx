@@ -427,7 +427,7 @@ function ModelTable({
       </caption>
       <thead className="text-xs text-muted-foreground">
         <tr className="border-b border-border/60">
-          <th scope="col" className="w-8 py-1.5 text-start font-normal">
+          <th scope="col" className="w-8 py-1.5 pe-3 text-start font-normal">
             #
           </th>
           <th scope="col" className="py-1.5 text-start font-normal">
@@ -453,7 +453,9 @@ function ModelTable({
               key={row.model}
               className="usage-swap border-b border-border/40 transition-colors duration-150 last:border-0 hover:bg-muted/40"
             >
-              <td className="py-2 align-middle text-muted-foreground tabular-nums">{index + 1}</td>
+              <td className="py-2 pe-3 align-middle text-muted-foreground tabular-nums">
+                {index + 1}
+              </td>
               <td className="py-2 @max-sm:w-full @max-sm:max-w-0">
                 <span className="flex min-w-0 items-center gap-2">
                   <ProviderLogo slug={modelLogoSlug(row.model)} size={16} />
