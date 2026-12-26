@@ -259,7 +259,7 @@ export function ConversationList({
         return (
           <div key={group.key} className="mt-2 first:mt-0">
             {group.label && !flat && (
-              <div className="flex items-center gap-1.5 px-2 py-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
+              <div className="flex items-center gap-1.5 px-2 py-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
                 {group.key === "pinned" ? (
                   <PushPin className="size-3 shrink-0" aria-hidden="true" />
                 ) : (
@@ -531,7 +531,7 @@ const ConversationRow = React.memo(function ConversationRow({
         </ClippedTitle>
         {row.workspace && !hideWorkspace && (
           <span
-            className="min-w-0 max-w-[40%] shrink truncate text-[0.625rem] text-muted-foreground/70"
+            className="min-w-0 max-w-[40%] shrink truncate text-[0.625rem] text-muted-foreground"
             title={workspaceFullName(row.workspace)}
             dir="auto"
           >

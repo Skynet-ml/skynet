@@ -1374,7 +1374,7 @@ export function SettingsModal() {
                 tabs.some((tab) => SETTINGS_TABS[tab].group === group.key),
               ).map((group) => (
                 <div key={group.key} className="contents md:block">
-                  <p className="hidden px-3 pb-1 pt-3 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60 first:pt-1 md:block">
+                  <p className="hidden px-3 pb-1 pt-3 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground first:pt-1 md:block">
                     {msg(group.labelKey)}
                   </p>
                   {tabs

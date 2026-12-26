@@ -332,7 +332,7 @@ export function DocsSearch({
                     )}
                   >
                     {!isAsk && (
-                      <p className="px-2 pb-1.5 pt-2 text-[0.65rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/65">
+                      <p className="px-2 pb-1.5 pt-2 text-[0.65rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
                         {group}
                       </p>
                     )}
@@ -373,7 +373,7 @@ export function DocsSearch({
                               </span>
                               <span
                                 dir="auto"
-                                className="mt-0.5 block truncate text-start text-xs text-muted-foreground/75"
+                                className="mt-0.5 block truncate text-start text-xs text-muted-foreground"
                               >
                                 {item.description}
                               </span>

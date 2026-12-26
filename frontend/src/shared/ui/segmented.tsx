@@ -131,7 +131,7 @@ export function Segmented<T extends string>({
               "lg:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]",
               selected
                 ? "text-primary-foreground"
-                : "text-foreground/60 hover:text-foreground disabled:hover:text-foreground/60",
+                : "text-foreground/70 hover:text-foreground disabled:hover:text-foreground/70",
               segmentClassName,
             )}
           >
@@ -145,7 +145,7 @@ export function Segmented<T extends string>({
                 <span
                   className={cn(
                     "mt-0.5 block text-[0.6875rem] font-normal transition-colors duration-200",
-                    selected ? "text-primary-foreground/75" : "text-foreground/40",
+                    selected ? "text-primary-foreground" : "text-foreground/70",
                   )}
                 >
                   {o.desc}

@@ -814,7 +814,7 @@ export function RichMarkdownEditor({
         <div
           aria-hidden
           className={cn(
-            "rich-md pointer-events-none absolute inset-0 overflow-hidden text-muted-foreground/40",
+            "rich-md pointer-events-none absolute inset-0 overflow-hidden text-muted-foreground",
             className,
           )}
         >

@@ -158,7 +158,7 @@ export function QuestionChoices({
           );
         })}
       </div>
-      {hint && <p className="px-0.5 pt-0.5 text-xs text-muted-foreground/70">{hint}</p>}
+      {hint && <p className="px-0.5 pt-0.5 text-xs text-muted-foreground">{hint}</p>}
     </div>
   );
 }
@@ -588,7 +588,7 @@ export function AskQuestions({
             />
           )}
           {hintText && (
-            <p className="px-0.5 pt-0.5 text-xs text-muted-foreground/70">{hintText}</p>
+            <p className="px-0.5 pt-0.5 text-xs text-muted-foreground">{hintText}</p>
           )}
           {question.multiSelect && (
             <Button

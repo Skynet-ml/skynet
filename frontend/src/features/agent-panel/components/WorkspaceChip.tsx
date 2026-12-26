@@ -179,7 +179,7 @@ export function WorkspaceChip({
   const ChipIcon = value ? WORKSPACE_ICONS[value.provider] : PlaceIcon;
 
   const sectionLabel = (text: string) => (
-    <div className="px-3 pb-1 pt-2 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
+    <div className="px-3 pb-1 pt-2 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
       {text}
     </div>
   );

@@ -824,7 +824,7 @@ function InvitePeople({
         )}
       </div>
       {role !== TRANSFER_VALUE && roleDesc(role) ? (
-        <p className="text-xs text-muted-foreground/80">{roleDesc(role)}</p>
+        <p className="text-xs text-muted-foreground">{roleDesc(role)}</p>
       ) : null}
     </div>
   );

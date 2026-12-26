@@ -358,7 +358,7 @@ function CliMenu({
           </span>
           <span id="cli-terminal-ask">{msg("localUsage.terminal.ask")}</span>
         </span>
-        <span className="text-xs text-muted-foreground/80">{msg("localUsage.terminal.keys")}</span>
+        <span className="text-xs text-muted-foreground">{msg("localUsage.terminal.keys")}</span>
       </div>
       <ul
         role="listbox"

@@ -684,8 +684,8 @@ function EmptyHint({ text }: { text: string }) {
 }
 
 const TONE_COLORS = {
-  accepted: { text: "#4a5a23", bg: "rgba(124, 139, 90, 0.14)" },
-  rejected: { text: "#6e2e16", bg: "rgba(178, 107, 74, 0.16)" },
+  accepted: { text: "var(--success)", bg: "rgba(124, 139, 90, 0.14)" },
+  rejected: { text: "var(--danger)", bg: "rgba(178, 107, 74, 0.16)" },
   muted: { text: "color-mix(in srgb, var(--foreground) 62%, transparent)", bg: "color-mix(in srgb, var(--foreground) 5%, transparent)" },
 } as const;
 

@@ -420,7 +420,7 @@ export function GlobalSearch() {
               autoComplete="off"
               spellCheck={false}
               dir={dir}
-              className="h-full min-w-0 flex-1 bg-transparent text-start text-[0.9rem] text-foreground outline-none placeholder:text-start placeholder:text-muted-foreground/80"
+              className="h-full min-w-0 flex-1 bg-transparent text-start text-[0.9rem] text-foreground outline-none placeholder:text-start placeholder:text-muted-foreground"
             />
             {chatsLoading && <Spinner size="xs" className="shrink-0 text-muted-foreground" />}
           </div>
@@ -438,7 +438,7 @@ export function GlobalSearch() {
                 return (
                   <section key={group}>
                     {group !== "ask" && (
-                      <p className="px-2 pb-1 pt-2.5 text-xs text-muted-foreground/80">
+                      <p className="px-2 pb-1 pt-2.5 text-xs text-muted-foreground">
                         {groupLabels[group]}
                       </p>
                     )}
@@ -471,7 +471,11 @@ export function GlobalSearch() {
                           {item.description && (
                             <span
                               dir="auto"
-                              className="min-w-0 flex-1 basis-0 truncate text-start text-xs text-muted-foreground/70"
+                              className={cn(
+                                "min-w-0 flex-1 basis-0 truncate text-start text-xs",
+                                // The muted color is 4.3:1 on the dark lit row.
+                                selected ? "text-foreground/70" : "text-muted-foreground",
+                              )}
                             >
                               {item.description}
                             </span>

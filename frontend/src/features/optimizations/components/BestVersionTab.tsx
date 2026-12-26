@@ -303,7 +303,7 @@ function ViewToggle({
             onClick={() => onChange(o.value)}
             className={cn(
               "relative inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 lg:min-h-0 lg:min-w-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]",
-              active ? "text-foreground" : "text-foreground/60 hover:text-foreground",
+              active ? "text-foreground" : "text-foreground/70 hover:text-foreground",
             )}
           >
             {active && (

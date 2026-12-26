@@ -1044,7 +1044,7 @@ function SharedChats({ active, onNavigate }: { active: boolean; onNavigate?: () 
                 >
                   {title}
                 </span>
-                <span className="min-w-0 max-w-[40%] shrink truncate text-[0.625rem] text-muted-foreground/70">
+                <span className="min-w-0 max-w-[40%] shrink truncate text-[0.625rem] text-muted-foreground">
                   {item.owner}
                 </span>
               </button>

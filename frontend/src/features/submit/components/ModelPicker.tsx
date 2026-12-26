@@ -123,7 +123,7 @@ function RankScore({ model, ranking }: { model: CatalogModel; ranking: ModelRank
 /** The sticky column header: rank, model, the active tab's score with its meaning in a tooltip, and links. */
 function ColumnHeader({ ranking }: { ranking: ModelRanking }) {
   return (
-    <div className="sticky top-0 z-10 flex items-center bg-background text-[0.625rem] font-semibold text-muted-foreground/70">
+    <div className="sticky top-0 z-10 flex items-center bg-background text-[0.625rem] font-semibold text-muted-foreground">
       <div className="flex min-w-0 flex-1 items-center gap-2 px-3 py-1">
         <span className="w-5 shrink-0 text-center">{msg("submit.modelpicker.col.rank")}</span>
         <span className="min-w-0 flex-1 truncate text-start">
@@ -138,7 +138,7 @@ function ColumnHeader({ ranking }: { ranking: ModelRanking }) {
                 <Info className="size-3 shrink-0" aria-hidden="true" />
               </>
             }
-            className="w-auto max-w-full gap-1 px-0 text-muted-foreground/70 lg:size-auto"
+            className="w-auto max-w-full gap-1 px-0 text-muted-foreground lg:size-auto"
             contentClassName="max-w-60 px-2.5 py-2 text-start leading-snug text-pretty"
           >
             <span className="block text-center">{msg(COLUMN_HELP_KEYS[ranking][0])}</span>
@@ -171,7 +171,7 @@ function RankBadge({ rank }: { rank: number }) {
   const medal = MEDALS[rank - 1];
   if (!medal) {
     return (
-      <span className="flex w-5 shrink-0 justify-center text-[0.625rem] font-semibold tabular-nums text-muted-foreground/70">
+      <span className="flex w-5 shrink-0 justify-center text-[0.625rem] font-semibold tabular-nums text-muted-foreground">
         {rank}
       </span>
     );
