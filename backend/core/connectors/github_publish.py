@@ -17,8 +17,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
-import subprocess
 import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -39,11 +37,16 @@ from .github_repo import (
     failure_text,
     fetch_trees,
     git_auth_env,
+    git_command,
+    git_environment,
     git_host,
     limited_git,
     rate_limit_message,
+    remove_tree,
+    run_program,
+    write_drafts,
 )
-from .repo_drafts import DraftFileError, write_to_checkout
+from .repo_drafts import DraftFileError
 from .transport import get_json, request
 
 COMMIT_AUTHOR = ["-c", f"user.name={APP_NAME}", "-c", "user.email=noreply@skynetml.com", "-c", "commit.gpgsign=false"]
@@ -267,15 +270,7 @@ def push_version(
         _git(["fetch", "--quiet", "--depth", "1", "origin", commit], workdir, environment)
         _git([*_NO_LFS, "-c", "advice.detachedHead=false", "checkout", "--quiet", "FETCH_HEAD"], workdir, environment)
         _stage_drafts(workdir, drafts, readonly_paths, environment)
-        applied = subprocess.run(
-            ["git", "apply", "--index", "--binary", "--whitespace=nowarn", "-"],
-            cwd=workdir,
-            input=patch,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if applied.returncode != 0:
+        if not _applies(workdir, patch):
             raise RepoPublishError("The best version no longer applies to the commit the run started from.")
         _git([*COMMIT_AUTHOR, *_NO_LFS, "commit", "--quiet", "--no-verify", "-m", message], workdir, environment)
         head = _git(["rev-parse", "HEAD"], workdir, environment).strip()
@@ -289,7 +284,7 @@ def push_version(
     except RepoFetchError as error:
         raise RepoPublishError(f"Could not push the branch: {error}") from error
     finally:
-        shutil.rmtree(workdir, ignore_errors=True)
+        remove_tree(workdir)
 
 
 def _push_failure(error: RepoFetchError) -> str:
@@ -596,7 +591,7 @@ def push_candidates(
     except RepoFetchError as error:
         raise RepoPublishError(f"Could not push the candidate branches: {error}") from error
     finally:
-        shutil.rmtree(workdir, ignore_errors=True)
+        remove_tree(workdir)
 
 
 def _stage_drafts(
@@ -617,7 +612,7 @@ def _stage_drafts(
         RepoPublishError: When a draft file cannot be written.
     """
     try:
-        paths = write_to_checkout(workdir, drafts, readonly_paths)
+        paths = write_drafts(workdir, drafts, readonly_paths, environment)
     except DraftFileError as error:
         raise RepoPublishError(f"A draft file of the run cannot be written: {error}") from None
     if not paths:
@@ -625,8 +620,28 @@ def _stage_drafts(
     # A draft path is a file name, never a pattern: "a*.py" must not also add "ab.py".
     # --force: the user chose each draft, so a path the repo's .gitignore ignores is still published.
     _git([*_NO_LFS, "--literal-pathspecs", "add", "--force", "--", *paths], workdir, environment)
-    changed = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=workdir, capture_output=True, check=False)
+    changed = run_program([*git_command(), "diff", "--cached", "--quiet"], cwd=workdir, env=git_environment(os.environ))
     return changed.returncode != 0
+
+
+def _applies(workdir: Path, patch: str) -> bool:
+    """Apply a patch to the index and working tree.
+
+    Args:
+        workdir: Checkout of the pinned commit.
+        patch: ``git diff --binary`` output.
+
+    Returns:
+        Whether it applied.
+    """
+    applied = run_program(
+        [*git_command(), "apply", "--index", "--binary", "--whitespace=nowarn", "-"],
+        cwd=workdir,
+        env=git_environment(os.environ),
+        # Bytes, because text mode would write CRLF line ends on Windows.
+        input=patch.encode("utf-8"),
+    )
+    return applied.returncode == 0
 
 
 def _apply(workdir: Path, patch: str, version_id: str) -> None:
@@ -640,15 +655,7 @@ def _apply(workdir: Path, patch: str, version_id: str) -> None:
     Raises:
         RepoPublishError: When the patch does not apply.
     """
-    applied = subprocess.run(
-        ["git", "apply", "--index", "--binary", "--whitespace=nowarn", "-"],
-        cwd=workdir,
-        input=patch if patch.endswith("\n") else patch + "\n",
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if applied.returncode != 0:
+    if not _applies(workdir, patch if patch.endswith("\n") else patch + "\n"):
         raise RepoPublishError(f"Version {version_id} does not apply to the commit the run started from.")
 
 

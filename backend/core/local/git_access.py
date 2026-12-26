@@ -30,24 +30,23 @@ downloads the whole commit before it packs it.
 from __future__ import annotations
 
 import atexit
-import contextlib
 import json
 import os
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Literal, get_args
+from typing import Any, Literal, cast, get_args
 
 from ..config import settings
 from ..connectors.github import BRANCH_LIMIT, PROVIDER, REPO_LIMIT, REPO_NAME, _matches, _repo_summary
 from ..connectors.github_publish import HardeningSummary, PublishedChange, hardening_line
-from ..connectors.github_repo import RepoFetchError
+from ..connectors.github_repo import RepoFetchError, git_command, git_environment, remove_tree, run_program
+from ..platform_compat import IS_WINDOWS, is_link, kill_tree, new_group_kwargs
 from .clones import local_clone
 
 GitMethod = Literal["gh", "credential_helper", "ssh"]
@@ -94,6 +93,10 @@ def _gh_path() -> str | None:
     Returns:
         Its path, or ``None`` when the GitHub CLI is not installed.
     """
+    if IS_WINDOWS:
+        # ``which`` also looks in the current folder, and a gh.exe there is not the user's gh.
+        gh = shutil.which("gh")
+        return gh if gh is not None and Path(gh).is_absolute() else None
     return shutil.which("gh", path=os.pathsep.join([os.environ.get("PATH", ""), *_EXTRA_PATH]))
 
 
@@ -112,6 +115,21 @@ def _require_gh() -> str:
     return gh
 
 
+def gh_helper() -> str:
+    """Give the git credential helper that signs in with ``gh``; it names a program and holds no token.
+
+    Returns:
+        The helper, for the ``sh`` that git runs it with.
+
+    Raises:
+        RepoFetchError: When the GitHub CLI is not installed.
+    """
+    gh = _require_gh()
+    if IS_WINDOWS:
+        gh = gh.replace("\\", "/")
+    return f"!{shlex.quote(gh)} auth git-credential"
+
+
 def _run(
     argv: list[str], timeout: float, environment: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
@@ -127,16 +145,17 @@ def _run(
 
     Raises:
         OSError: When the program cannot start.
+        RepoFetchError: When Windows has no git.
         subprocess.TimeoutExpired: When the command runs out of time.
     """
-    return subprocess.run(
-        argv,
-        env={**os.environ, **_NO_PROMPT, **(environment or {})},
+    return run_program(
+        [*git_command(), *argv[1:]] if argv[0] == "git" else argv,
+        env=git_environment({**os.environ, **_NO_PROMPT, **(environment or {})}),
         stdin=subprocess.DEVNULL,
-        capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout,
-        check=False,
     )
 
 
@@ -251,10 +270,9 @@ def remote_and_env(method: GitMethod, repository: str) -> tuple[str, dict[str, s
     }
     config: list[tuple[str, str]] = []
     if method == "gh":
-        gh = _require_gh()
         key = f"credential.{GITHUB_HTTPS}.helper"
         # An empty helper entry first clears the helpers from the user's git config, as `gh auth setup-git` does.
-        config += [(key, ""), (key, f"!{shlex.quote(gh)} auth git-credential")]
+        config += [(key, ""), (key, gh_helper())]
     # A submodule on the other transport would reach the SSH key or the HTTPS helper that
     # Skynet did not pick; git refuses that transport for the whole clone.
     config.append(("protocol.https.allow" if method == "ssh" else "protocol.ssh.allow", "never"))
@@ -306,13 +324,13 @@ def _check_clone(clone: Path) -> None:
     # A symlink in any of these folders would move the alternates check below to another folder than
     # the one git reads. A missing objects/info folder holds no alternates file, so git reads none.
     for folder, required in ((git_dir, True), (git_dir / "objects", True), (git_dir / "objects/info", False)):
-        if folder.is_symlink() or ((required or folder.exists()) and not folder.is_dir()):
+        if is_link(folder) or ((required or folder.exists()) and not folder.is_dir()):
             raise RepoFetchError(
                 f"The local clone at {clone} has a .git folder that is a link or not a folder ({folder.name}). "
                 "Skynet does not run from it. Clone the repository again."
             )
     for link in ("objects/info/alternates", "commondir"):
-        if (git_dir / link).exists() or (git_dir / link).is_symlink():
+        if (git_dir / link).exists() or is_link(git_dir / link):
             raise RepoFetchError(
                 f"The local clone at {clone} reads git objects from another folder (.git/{link}). "
                 "Skynet does not run from it. Remove that file, or clone the repository again."
@@ -428,7 +446,7 @@ def _lookup(argv: list[str], method: GitMethod, environment: dict[str, str] | No
     Raises:
         RepoFetchError: When the program is missing, runs out of time, or fails.
     """
-    program = Path(argv[0]).name
+    program = Path(argv[0]).stem
     command = f"{program} {argv[1]}"
     try:
         result = _run(argv, _LOOKUP_TIMEOUT_SECONDS, environment)
@@ -533,15 +551,13 @@ def _git_bytes(arguments: list[str], folder: Path, environment: dict[str, str]) 
         RepoFetchError: When git is missing, runs out of time, or fails.
     """
     # Paths are file names, never patterns, so a ``*`` in a name matches only that name.
-    argv = ["git", "--literal-pathspecs", "-C", str(folder), *arguments]
+    argv = [*git_command(), "--literal-pathspecs", "-C", str(folder), *arguments]
     try:
-        result = subprocess.run(
+        result = run_program(
             argv,
-            env={**os.environ, **_NO_PROMPT, **environment},
+            env=git_environment({**os.environ, **_NO_PROMPT, **environment}),
             stdin=subprocess.DEVNULL,
-            capture_output=True,
             timeout=_LOOKUP_TIMEOUT_SECONDS,
-            check=False,
         )
     except subprocess.TimeoutExpired as error:
         raise RepoFetchError(f"git {arguments[0]} ran out of time.") from error
@@ -551,17 +567,6 @@ def _git_bytes(arguments: list[str], folder: Path, environment: dict[str, str]) 
         detail = (result.stderr or result.stdout).decode("utf-8", errors="replace").strip().splitlines()
         raise RepoFetchError(f"git {arguments[0]} failed: {detail[-1] if detail else 'no output'}")
     return result.stdout
-
-
-def _stop_group(process: subprocess.Popen[bytes]) -> None:
-    """Kill git and every program it started, such as the fetch behind a lazy blob read.
-
-    Args:
-        process: A git process started in its own session.
-    """
-    # macOS gives EPERM, not ESRCH, when the group has only exited processes left.
-    with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.killpg(process.pid, signal.SIGKILL)
 
 
 def _git_capped(arguments: list[str], folder: Path, environment: dict[str, str], limit: int) -> tuple[bytes, bool]:
@@ -582,26 +587,29 @@ def _git_capped(arguments: list[str], folder: Path, environment: dict[str, str],
     Raises:
         RepoFetchError: When git is missing, runs out of time, or fails.
     """
-    argv = ["git", "--literal-pathspecs", "-C", str(folder), *arguments]
+    argv = [*git_command(), "--literal-pathspecs", "-C", str(folder), *arguments]
     timed_out = threading.Event()
     chunks: list[bytes] = []
     total = 0
     # A file, not a pipe, takes stderr, so git never blocks on a full stderr pipe.
     with tempfile.TemporaryFile() as errors:
         try:
-            process = subprocess.Popen(
-                argv,
-                env={**os.environ, **_NO_PROMPT, **environment},
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=errors,
-                # A lazy blob read makes git start a fetch that shares its output.
-                # Only a kill of the whole group ends that read (SKY-1262).
-                start_new_session=True,
+            process = cast(
+                "subprocess.Popen[bytes]",
+                subprocess.Popen(
+                    argv,
+                    env=git_environment({**os.environ, **_NO_PROMPT, **environment}),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=errors,
+                    # A lazy blob read makes git start a fetch that shares its output.
+                    # Only a kill of the whole group ends that read (SKY-1262).
+                    **new_group_kwargs(),
+                ),
             )
         except OSError as error:
             raise RepoFetchError("git is not installed on this Mac.") from error
-        timer = threading.Timer(_LOOKUP_TIMEOUT_SECONDS, lambda: (timed_out.set(), _stop_group(process)))
+        timer = threading.Timer(_LOOKUP_TIMEOUT_SECONDS, lambda: (timed_out.set(), kill_tree(process)))
         timer.start()
         finished = False
         try:
@@ -613,7 +621,7 @@ def _git_capped(arguments: list[str], folder: Path, environment: dict[str, str],
         finally:
             timer.cancel()
             if not finished:
-                _stop_group(process)
+                kill_tree(process)
             if process.stdout is not None:
                 process.stdout.close()
             returncode = process.wait()
@@ -636,7 +644,7 @@ def _copies_root() -> Path:
     """
     if not _COPIES_ROOT:
         root = Path(tempfile.mkdtemp(prefix="skynet-mac-git-"))
-        atexit.register(shutil.rmtree, root, ignore_errors=True)
+        atexit.register(remove_tree, root)
         _COPIES_ROOT.append(root)
     return _COPIES_ROOT[0]
 
@@ -670,7 +678,7 @@ def _copy(method: GitMethod, repository: str, commit: str) -> tuple[Path, dict[s
     with lock:
         # The copy is ready only after both steps; a failure in either sets it up again next time.
         if not (folder / ".skynet-ready").exists():
-            shutil.rmtree(folder, ignore_errors=True)
+            remove_tree(folder)
             try:
                 folder.mkdir()
             except OSError as error:
@@ -848,7 +856,7 @@ def checkout_archive(method: GitMethod, repository: str, commit: str, max_bytes:
             ["archive", "--format=tar.gz", "--prefix=repo/", commit], folder, environment, max_bytes
         )
     finally:
-        shutil.rmtree(folder, ignore_errors=True)
+        remove_tree(folder)
     if too_large:
         raise RepoTooLargeError(f"{repository} is larger than {max_bytes // 1024**2} MB compressed.")
     return data

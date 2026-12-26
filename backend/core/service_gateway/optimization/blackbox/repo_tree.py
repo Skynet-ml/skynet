@@ -9,9 +9,13 @@ from __future__ import annotations
 
 import base64
 import logging
+import ntpath
+import os
 import posixpath
 import re
+import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unicodedata
@@ -39,6 +43,16 @@ _GIT_IDENTITY = ["-c", "user.name=app", "-c", "user.email=app@localhost", "-c", 
 # ``safe.bareRepository`` only from protected config, so a repository's own
 # config cannot turn it off (SKY-812).
 SAFE_GIT = ("-c", "safe.bareRepository=explicit")
+# This file ships alone into sandboxes, so it keeps its own copy of what ``core`` has for Windows.
+_WINDOWS = sys.platform == "win32"
+# A Windows disk has no executable bit and no git links, and Git for Windows changes line endings by default.
+_WINDOWS_SETTINGS = (
+    "core.autocrlf=false",
+    "core.eol=lf",
+    "core.longpaths=true",
+    "core.symlinks=false",
+    "core.fileMode=false",
+)
 
 # A run with a constraints file answers every refused action with this fixed
 # text, both in the sandbox and in the parent, and logs the reason as a
@@ -95,6 +109,10 @@ _INDEX_MODE = re.compile(r"^index [0-9a-f]+\.\.[0-9a-f]+(?: (100644|100755|12000
 # ``git apply`` still reads the old ``rename old``/``rename new`` spelling, so
 # a hand-written patch could move a file past every path rule (SKY-906).
 _PATH_PREFIXES = ("rename from ", "rename to ", "rename old ", "rename new ", "copy from ", "copy to ")
+# A name that Windows can read as another one, such as ``git~1`` for ``.git``. Git runs programs that .git/config names.
+_WINDOWS_ALIAS = re.compile(r".*:.*|.*[. ]|git~\d+", re.IGNORECASE | re.DOTALL)
+# A line that leaves a link at a path. A line of a hunk never starts with these words.
+_PATCH_LINK = re.compile(r"(?m)^(?:new file mode|new mode|index \S+) 120000\s*$")
 _HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 # Git decodes only these escapes in a quoted name (quote.c, unquote_c_style).
 _GIT_QUOTED = re.compile(r'"(?:[^"\\]|\\[abfnrtv"\\]|\\[0-3][0-7]{2})*"')
@@ -735,12 +753,50 @@ def archive_chunks(archive: Path) -> Iterator[str]:
             yield base64.b64encode(block).decode("ascii")
 
 
-def _git(arguments: Sequence[str], cwd: Path) -> str:
+def _run_git(arguments: Sequence[str], cwd: Path, text: str | None = None) -> subprocess.CompletedProcess[str]:
+    """Run git with the options that every checkout here needs.
+
+    Args:
+        arguments: Arguments after ``git``.
+        cwd: Checkout root.
+        text: Text for standard input.
+
+    Returns:
+        The finished command.
+
+    Raises:
+        RuntimeError: When Windows has no git.
+    """
+    if not _WINDOWS:
+        return subprocess.run(
+            ["git", *SAFE_GIT, *arguments], cwd=cwd, input=text, capture_output=True, encoding="utf-8", check=False
+        )
+    program = shutil.which("git")
+    # ``which`` also looks in the current folder, and a git.exe there is not the user's git.
+    if program is None or not Path(program).is_absolute():
+        raise RuntimeError("Git is not installed on this computer. Install Git for Windows from https://git-scm.com.")
+    settings = [part for setting in _WINDOWS_SETTINGS for part in ("-c", setting)]
+    # Bytes, because Python's text mode on Windows changes the line endings of a patch.
+    done = subprocess.run(
+        [program, *SAFE_GIT, *settings, *arguments],
+        cwd=cwd,
+        input=None if text is None else text.encode("utf-8"),
+        capture_output=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        check=False,
+    )
+    return subprocess.CompletedProcess(
+        done.args, done.returncode, done.stdout.decode("utf-8"), done.stderr.decode("utf-8", "replace")
+    )
+
+
+def _git(arguments: Sequence[str], cwd: Path, text: str | None = None) -> str:
     """Run git in a checkout and return its output.
 
     Args:
         arguments: Arguments after ``git``.
         cwd: Checkout root.
+        text: Text for standard input.
 
     Returns:
         Standard output.
@@ -748,12 +804,118 @@ def _git(arguments: Sequence[str], cwd: Path) -> str:
     Raises:
         RuntimeError: When git fails.
     """
-    result = subprocess.run(
-        ["git", *SAFE_GIT, *_GIT_IDENTITY, *arguments], cwd=cwd, capture_output=True, text=True, check=False
-    )
+    result = _run_git([*_GIT_IDENTITY, *arguments], cwd, text)
     if result.returncode != 0:
         raise RuntimeError(f"git {arguments[0]} failed: {(result.stderr or result.stdout).strip()[-2000:]}")
     return result.stdout
+
+
+def _index_entries(checkout: Path) -> dict[str, tuple[str, str]]:
+    """Read the mode and the object that git's index has for each file.
+
+    Args:
+        checkout: Checkout root.
+
+    Returns:
+        The mode and the object id for each repository-relative path.
+    """
+    entries: dict[str, tuple[str, str]] = {}
+    for entry in _git(["ls-files", "--stage", "-z"], checkout).split("\0"):
+        if entry:
+            fields, path = entry.split("\t", 1)
+            mode, oid, _stage = fields.split(" ")
+            entries[path] = (mode, oid)
+    return entries
+
+
+def _extended_path(path: str) -> str:
+    """Write a Windows path in the extended form, which has no 260-character limit.
+
+    Args:
+        path: The path.
+
+    Returns:
+        The absolute path with no ``.``, ``..`` or ``/``, because Windows resolves none of them in this form.
+        A network path stays in the usual form.
+    """
+    full = ntpath.abspath(path)
+    return full if full.startswith("\\\\") else f"\\\\?\\{full}"
+
+
+def _extract_on_windows(tree: tarfile.TarFile, destination: Path) -> dict[str, str]:
+    """Unpack a tree where the disk holds no git links: each link becomes a text file with its target.
+
+    Git for Windows writes a link the same way with ``core.symlinks=false``.
+
+    Args:
+        tree: The open archive.
+        destination: Folder the tree goes in.
+
+    Returns:
+        The git mode for each file of the archive.
+    """
+    root = Path(_extended_path(str(destination))) if sys.platform == "win32" else destination.absolute()
+    modes: dict[str, str] = {}
+    links: dict[str, str] = {}
+
+    def keep(member: tarfile.TarInfo, folder: str) -> tarfile.TarInfo | None:
+        """Check one entry as usual, and leave each link for later.
+
+        Args:
+            member: The entry.
+            folder: Folder the tree goes in.
+
+        Returns:
+            The entry to write under its plain path, or ``None`` for a link and for the folder itself.
+
+        Raises:
+            RuntimeError: When Windows would write the entry to another file.
+        """
+        checked = tarfile.data_filter(member, folder)
+        path = _member_path(member.name)
+        if path == ".":
+            return None
+        if any(_WINDOWS_ALIAS.fullmatch(part) for part in path.split("/")):
+            raise RuntimeError(f"Windows cannot hold the file name {path!r} of this repository.")
+        if member.issym():
+            links[path] = member.linkname
+            modes[path] = _SYMLINK_MODE
+            return None
+        if not member.isdir():
+            links.pop(path, None)
+            modes[path] = "100755" if member.mode & 0o100 else "100644"
+        # The extended form of the root takes a "." or a "/" in a name as it is.
+        target = os.path.normpath(checked.linkname) if checked.islnk() else checked.linkname
+        return checked.replace(name=path, linkname=target, deep=False)
+
+    tree.extractall(root, filter=keep)
+    for path, target in links.items():
+        file = root.joinpath(*path.split("/"))
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(target.encode("utf-8"))
+    return modes
+
+
+def _stage_modes(checkout: Path, modes: dict[str, str]) -> None:
+    """Give git's index the modes that a Windows disk cannot hold.
+
+    Args:
+        checkout: Checkout root, with every file in the index.
+        modes: The git mode for each file of the shipped tree.
+
+    Raises:
+        RuntimeError: When Windows did not keep a file under its own name.
+    """
+    entries = _index_entries(checkout)
+    nested = [path for path, (mode, _oid) in entries.items() if mode == _GITLINK_MODE]
+    lines: list[str] = []
+    for path, mode in modes.items():
+        if path in entries:
+            lines.append(f"{mode} {entries[path][1]}\t{path}\0")
+        elif ".git" not in path.split("/") and not inside(path, nested):
+            # Two names that differ only in case, or a name such as "a:b", would lose a file without an error.
+            raise RuntimeError(f"Windows cannot hold the file name {path!r} of this repository.")
+    _git(["update-index", "-z", "--index-info"], checkout, "".join(lines))
 
 
 def unpack_tree(chunks: Iterable[str | Path], destination: Path) -> Path:
@@ -771,11 +933,21 @@ def unpack_tree(chunks: Iterable[str | Path], destination: Path) -> Path:
     with archive.open("wb") as packed:
         for chunk in chunks:
             packed.write(base64.b64decode(Path(chunk).read_text(encoding="ascii")))
+    modes: dict[str, str] = {}
     with tarfile.open(archive) as tree:
-        tree.extractall(destination, filter="data")
+        if _WINDOWS:
+            modes = _extract_on_windows(tree, destination)
+        else:
+            tree.extractall(destination, filter="data")
     archive.unlink()
     _git(["init", "--quiet"], destination)
+    if _WINDOWS:
+        # The agent runs its own git commands here, and they must see no change that nobody made.
+        for setting in _WINDOWS_SETTINGS:
+            _git(["config", *setting.split("=")], destination)
     _git(["add", "--all", "--force"], destination)
+    if _WINDOWS:
+        _stage_modes(destination, modes)
     _git(["commit", "--quiet", "--allow-empty", "--no-verify", "-m", "base"], destination)
     _git(["update-ref", BASE_REF, "HEAD"], destination)
     return destination
@@ -851,6 +1023,36 @@ def forget_file_stats(checkout: Path) -> None:
     _git(["read-tree", BASE_REF], checkout)
 
 
+def fill_checkout(checkout: Path, tree: tarfile.TarFile) -> None:
+    """Unpack another tree into an emptied checkout, so ``version_patch`` gives the difference.
+
+    Args:
+        checkout: Folder made by :func:`unpack_tree`, with only its ``.git`` left.
+        tree: The open archive of the other tree.
+
+    Raises:
+        RuntimeError: When Windows cannot hold a file name of the tree.
+    """
+    if not _WINDOWS:
+        tree.extractall(checkout, filter="data")
+        # Both trees carry the same mtime, so git's cached stats can hide edits (SKY-843).
+        forget_file_stats(checkout)
+        return
+    modes = _extract_on_windows(tree, checkout)
+    forget_file_stats(checkout)
+    # ``version_patch`` leaves bytecode out, so its base entry stays as it is.
+    modes = {path: mode for path, mode in modes.items() if not is_bytecode_cache(path)}
+    # Git keeps the old name of a file when only the case changes, so a name that is gone leaves the index first.
+    gone = "".join(
+        f"{path}\0" for path in _index_entries(checkout) if path not in modes and not is_bytecode_cache(path)
+    )
+    _git(["update-index", "--force-remove", "-z", "--stdin"], checkout, gone)
+    _git(["add", "--all", "--", ".", _BYTECODE_CACHE_EXCLUDE], checkout)
+    # What is still not in the index is what ``version_patch`` leaves out.
+    left_out = set(_git(["ls-files", "--others", "-z"], checkout).split("\0"))
+    _stage_modes(checkout, {path: mode for path, mode in modes.items() if path not in left_out})
+
+
 def reset_tree(checkout: Path) -> None:
     """Throw away every change in a checkout made by :func:`unpack_tree`.
 
@@ -884,20 +1086,25 @@ def apply_patch(checkout: Path, patch: str) -> None:
         raise RuntimeError("The change has a file header Skynet cannot read.") from error
     if _unreadable(patch) or any(map(_misread, paths)):
         raise RuntimeError("The change has a file header Skynet cannot read.")
-    result = subprocess.run(
-        ["git", *SAFE_GIT, "apply", "--binary", "--whitespace=nowarn", "-"],
-        cwd=checkout,
-        input=patch,
-        capture_output=True,
-        text=True,
-        check=False,
+    indexed = _WINDOWS and (checkout / ".git").exists()
+    if indexed:
+        # Only the index knows the modes and links on Windows. --index refuses a file with old stats.
+        _run_git(["update-index", "-q", "--refresh"], checkout)
+    elif _WINDOWS and _PATCH_LINK.search(patch):
+        raise RuntimeError("Symlinks are not allowed; the change has one.")
+    result = _run_git(
+        ["apply", *(["--index"] if indexed else []), "--binary", "--whitespace=nowarn", "-"], checkout, patch
     )
     if result.returncode != 0:
         raise RuntimeError(f"{NOT_CLEAN}: {(result.stderr or result.stdout).strip()[-2000:]}")
     # A section with no mode takes the mode from the checkout, so a plain hunk
     # or rename can retarget or move a link the shipped tree already has. Only
     # the applied tree shows that (SKY-906).
-    linked = [path for path in paths if (checkout / path).is_symlink()]
+    if indexed:
+        entries = _index_entries(checkout)
+        linked = [path for path in paths if entries.get(path, ("", ""))[0] == _SYMLINK_MODE]
+    else:
+        linked = [path for path in paths if (checkout / path).is_symlink()]
     for path in linked:
         (checkout / path).unlink()
     if linked:
