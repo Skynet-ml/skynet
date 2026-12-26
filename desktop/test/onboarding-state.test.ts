@@ -26,6 +26,10 @@ describe("computeOnboardingState", () => {
   it("starts when the container runtime runs", () => {
     expect(state({}).kind).toBe("starting");
   });
+
+  it("starts on Windows, which has no container runtime", () => {
+    expect(state({ runtime: null }).kind).toBe("starting");
+  });
 });
 
 describe("onboarding locale keys", () => {

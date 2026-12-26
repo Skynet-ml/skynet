@@ -3,12 +3,16 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  NativePostgres,
   nativeDatabaseUrl,
+  parseProcessInfo,
   PG_BIN_ENV,
   postgresBinDir,
+  runPostgresProgram,
   scramVerifier,
   startNativePostgres,
   stopNativePostgres,
+  windowsProcessInfo,
   type NativePostgresDeps,
   type RunOptions,
 } from "../src/main/postgres-native";
@@ -33,7 +37,7 @@ let busyPorts: Set<number>;
 let initMajor: string;
 let passwordFileText: string;
 /** Replaces the fake answer of one program call. */
-let intercept: (call: Call) => { code: number; stdout: string; stderr: string } | null;
+let intercept: (call: Call) => { code: number; stdout: string; stderr: string } | null | Promise<null>;
 let nextPid: number;
 
 const pidFile = () => path.join(dataDir, "postmaster.pid");
@@ -51,7 +55,7 @@ const deps = (): NativePostgresDeps => ({
   run: async (file, args, opts) => {
     const call = { program: path.basename(file).replace(/\.exe$/, ""), args, opts };
     calls.push(call);
-    const answer = intercept(call);
+    const answer = await intercept(call);
     if (answer) return answer;
     if (call.program === "initdb") {
       const dir = args[args.indexOf("-D") + 1];
@@ -99,7 +103,7 @@ describe("first start", () => {
     expect(url).toBe(`postgresql://skynet:${PASSWORD}@127.0.0.1:48140/postgres`);
     // Only these programs run: the app opens with no Docker.
     expect(calls.map((c) => c.program)).toEqual(["initdb", "pg_ctl"]);
-    expect(calls[0].args).toEqual(expect.arrayContaining(["--auth=scram-sha-256", "--encoding=UTF8", "--locale=C"]));
+    expect(calls[0].args).toEqual(expect.arrayContaining(["--auth=scram-sha-256", "--encoding=UTF8", "--locale=C", "--locale-provider=icu", "--icu-locale=und"]));
     expect(passwordFileText).toBe(`${PASSWORD}\n`);
     expect(fs.readdirSync(state).sort()).toEqual(["postgres", "postgres-password.sha256"]);
   });
@@ -113,7 +117,22 @@ describe("first start", () => {
   it("starts the server with no output pipe and without the user's own Postgres settings", async () => {
     await startNativePostgres(deps(), state, PASSWORD);
     expect(ran("pg_ctl", "start")[0].opts.ignoreOutput).toBe(true);
-    for (const call of calls) expect(call.opts.env).toEqual({ PATH: "/usr/bin" });
+    expect(ran("initdb")[0].opts.env).toEqual({ PATH: "/usr/bin", LC_ALL: "C" });
+    for (const call of ran("pg_ctl")) expect(call.opts.env).toEqual({ PATH: "/usr/bin" });
+  });
+
+  it("uses the C locale when these Postgres programs have no ICU", async () => {
+    intercept = (c) => {
+      if (!c.args.includes("--locale-provider=icu")) return null;
+      fs.mkdirSync(path.join(state, "postgres.new"));
+      return { code: 1, stdout: "", stderr: "initdb: error: ICU is not supported in this build\n" };
+    };
+    await startNativePostgres(deps(), state, PASSWORD);
+    expect(ran("initdb")).toHaveLength(2);
+    expect(ran("initdb")[1].args).toContain("--locale=C");
+    expect(ran("initdb")[1].args.join(" ")).not.toContain("icu");
+    expect(passwordFileText).toBe(`${PASSWORD}\n`);
+    expect(fs.readdirSync(state).sort()).toEqual(["postgres", "postgres-password.sha256"]);
   });
 
   it("keeps the password out of the arguments, the environment and the log", async () => {
@@ -137,6 +156,8 @@ describe("first start", () => {
   it("deletes the password file and leaves no cluster when initdb fails", async () => {
     intercept = (c) => (c.program === "initdb" ? { code: 1, stdout: "", stderr: "initdb: error: no space\n" } : null);
     await expect(startNativePostgres(deps(), state, PASSWORD)).rejects.toThrow(/could not create its database: initdb: error: no space/);
+    // Only a build without ICU gets a second try.
+    expect(ran("initdb")).toHaveLength(1);
     expect(fs.readdirSync(state)).toEqual([]);
   });
 
@@ -269,6 +290,156 @@ describe("a server from an earlier session", () => {
     fs.writeFileSync(pidFile(), "77\n");
     await expect(stopNativePostgres(deps(), state)).rejects.toThrow(/cannot read .*postmaster\.pid/);
     expect(calls).toEqual([]);
+  });
+});
+
+describe("a password change that a crash interrupted", () => {
+  // The single-user mode writes a negative pid, and `pg_ctl stop` cannot stop it.
+  it("starts again when that program is gone", async () => {
+    await usedCluster();
+    writePid(-77, dataDir);
+    await startNativePostgres(deps(), state, PASSWORD);
+    expect(calls.map((c) => c.args[0])).toEqual(["start"]);
+  });
+
+  it("asks the user to wait while that program still runs", async () => {
+    await usedCluster();
+    writePid(-77, dataDir);
+    live.set(77, { name: "postgres.exe", startedAtMs: NOW_S * 1000 - 300 });
+    await expect(startNativePostgres(deps(), state, PASSWORD)).rejects.toThrow(/still busy/);
+    expect(calls).toEqual([]);
+    expect(fs.existsSync(pidFile())).toBe(true);
+  });
+});
+
+describe("a quit during the start", () => {
+  const settled = (start: Promise<string>) => start.then(() => "started", (err: Error) => err.message);
+
+  it("ends initdb and starts no server", async () => {
+    const pg = new NativePostgres(deps(), state);
+    let reached = () => {};
+    const inInit = new Promise<void>((r) => (reached = r));
+    intercept = (c) =>
+      c.program !== "initdb"
+        ? null
+        : new Promise((r) => {
+            c.opts.signal?.addEventListener("abort", () => r(null));
+            reached();
+          });
+    const start = settled(pg.start(PASSWORD));
+    await inInit;
+    await pg.stop();
+    expect(await start).toBe("Skynet quits.");
+    expect(calls.map((c) => c.program)).toEqual(["initdb"]);
+  });
+
+  it("waits for pg_ctl start, which it never ends, and then stops the server", async () => {
+    const pg = new NativePostgres(deps(), state);
+    let reached = () => {};
+    let go = () => {};
+    const inStart = new Promise<void>((r) => (reached = r));
+    intercept = (c) =>
+      c.args[0] !== "start"
+        ? null
+        : new Promise((r) => {
+            go = () => r(null);
+            reached();
+          });
+    const start = settled(pg.start(PASSWORD));
+    await inStart;
+    const stop = pg.stop();
+    go();
+    await Promise.all([start, stop]);
+    expect(ran("pg_ctl", "start")[0].opts.signal).toBeUndefined();
+    expect(ran("pg_ctl").map((c) => c.args[0])).toEqual(["start", "stop"]);
+    expect(live.size).toBe(0);
+  });
+
+  it("does not try another port after the quit", async () => {
+    const pg = new NativePostgres(deps(), state);
+    let stop = Promise.resolve();
+    intercept = (c) => {
+      if (c.args[0] !== "start") return null;
+      stop = pg.stop();
+      busyPorts.add(48140);
+      return { code: 1, stdout: "", stderr: "" };
+    };
+    expect(await settled(pg.start(PASSWORD))).toBe("Skynet quits.");
+    await stop;
+    expect(ran("pg_ctl", "start")).toHaveLength(1);
+  });
+});
+
+describe("the real program runner", () => {
+  const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined));
+  const node = (script: string, opts: Partial<RunOptions> = {}) =>
+    runPostgresProgram(process.execPath, ["-e", script], { env, timeoutMs: 20_000, ...opts });
+
+  it("gives the exit code and the output, and passes the input", async () => {
+    const script = "process.stdin.on('data', d => process.stdout.write(d)).on('end', () => { console.error('bad'); process.exitCode = 3 })";
+    expect(await node(script, { input: "שלום" })).toEqual({ code: 3, stdout: "שלום", stderr: "bad\n" });
+  });
+
+  it("does not throw for a program that is missing, late or ended early", async () => {
+    expect((await runPostgresProgram(path.join(state, "missing"), [], { env, timeoutMs: 1000, input: "x" })).code).not.toBe(0);
+    expect((await node("setInterval(() => {}, 1000)", { timeoutMs: 200 })).code).not.toBe(0);
+    const quit = new AbortController();
+    const long = node("setInterval(() => {}, 1000)", { signal: quit.signal });
+    quit.abort();
+    expect((await long).code).not.toBe(0);
+  });
+
+  it("ends when pg_ctl ends, and the server lives on", async () => {
+    const out = path.join(state, "server.pid");
+    // The parent plays pg_ctl: it starts a server that inherits its output, writes the pid and ends.
+    const script = `const c = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], { stdio: 'inherit', detached: true });
+      require('fs').writeFileSync(${JSON.stringify(out)}, String(c.pid)); c.unref()`;
+    expect((await node(script, { ignoreOutput: true })).code).toBe(0);
+    const pid = Number(fs.readFileSync(out, "utf8"));
+    // Signal 0 only asks if the process lives.
+    expect(process.kill(pid, 0)).toBe(true);
+    process.kill(pid);
+  });
+});
+
+describe("process information", () => {
+  it("reads the start time and the name, and refuses an unclear answer", () => {
+    // .NET: DateTime(2027, 1, 15, 8, 0, 0).Ticks
+    expect(parseProcessInfo("639355968000000000 postgres\r\n")).toEqual({ name: "postgres", startedAtMs: NOW_S * 1000 });
+    expect(parseProcessInfo("none\r\n")).toBeNull();
+    for (const text of ["", "postgres", "error 5"]) expect(() => parseProcessInfo(text)).toThrow(/unclear/);
+  });
+
+  it.runIf(process.platform === "win32")("asks the real Windows", { timeout: 60_000 }, async () => {
+    expect((await windowsProcessInfo(process.pid))?.name).toMatch(/^node/i);
+    // Windows pids are multiples of four, so no process has this one.
+    expect(await windowsProcessInfo(2_000_000_001)).toBeNull();
+  });
+});
+
+// Needs the real programs: set SKYNET_POSTGRES_BIN_DIR to their folder.
+describe.runIf(process.platform === "win32" && process.env[PG_BIN_ENV])("real Postgres on Windows", () => {
+  it("starts, survives pg_ctl, takes a new password, and stops", { timeout: 300_000 }, async () => {
+    const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined));
+    const real: NativePostgresDeps = {
+      binDir: process.env[PG_BIN_ENV] as string,
+      env,
+      logFile: path.join(state, "postgres.log"),
+      run: runPostgresProgram,
+      processInfo: windowsProcessInfo,
+      log: (line) => logs.push(line),
+    };
+    const serverPid = () => Number(fs.readFileSync(pidFile(), "utf8").split(/\r?\n/)[0]);
+    expect(await startNativePostgres(real, state, PASSWORD)).toMatch(/@127\.0\.0\.1:481\d\d\/postgres$/);
+    const first = serverPid();
+    expect((await windowsProcessInfo(first))?.name).toBe("postgres");
+    // The second start finds the server of a crashed session, stops it and sets the new password.
+    await startNativePostgres(real, state, "f".repeat(48));
+    expect(serverPid()).not.toBe(first);
+    expect(await windowsProcessInfo(first)).toBeNull();
+    await stopNativePostgres(real, state);
+    expect(fs.existsSync(pidFile())).toBe(false);
+    console.log(`ICU in use: ${!logs.some((line) => line.includes("no ICU"))}`);
   });
 });
 

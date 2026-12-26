@@ -1,6 +1,9 @@
+import { execFile, spawn } from "node:child_process";
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { executableName, isWindows, systemProgram } from "./platform";
+import { startOptions } from "./platform/process-control";
 import { canBind, findFreePort, POSTGRES_PORT_RANGE, type PortProbe } from "./ports";
 
 /**
@@ -27,6 +30,8 @@ export const PG_BIN_ENV = "SKYNET_POSTGRES_BIN_DIR";
 
 const START_SECONDS = 120;
 const STOP_SECONDS = 30;
+/** How long a quit waits for a start that still runs, before it stops the server. */
+const QUIT_WAIT_MS = 5_000;
 /** The server writes its start time some moments after the system makes the process. */
 const START_TIME_BEFORE_MS = 2_000;
 const START_TIME_AFTER_MS = 60_000;
@@ -41,6 +46,19 @@ export interface RunOptions {
    * on Windows, so a pipe would stay open and the call would never end.
    */
   ignoreOutput?: boolean;
+  /** Ends the program early. */
+  signal?: AbortSignal;
+}
+
+export interface RunResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+export interface ProcessInfo {
+  name: string;
+  startedAtMs: number;
 }
 
 export interface NativePostgresDeps {
@@ -50,13 +68,15 @@ export interface NativePostgresDeps {
   /** The server's own log file. */
   logFile: string;
   /** Run a program to its end. It gives the exit code and does not throw. */
-  run(file: string, args: string[], opts: RunOptions): Promise<{ code: number; stdout: string; stderr: string }>;
+  run(file: string, args: string[], opts: RunOptions): Promise<RunResult>;
   /**
    * The program name and start time of a live process, or null when no process
    * has this pid. It must throw when the system gives no clear answer.
    */
-  processInfo(pid: number): Promise<{ name: string; startedAtMs: number } | null>;
+  processInfo(pid: number): Promise<ProcessInfo | null>;
   log(line: string): void;
+  /** The app quits: a start must not go on to its next step. */
+  signal?: AbortSignal;
   probe?: PortProbe;
 }
 
@@ -68,6 +88,31 @@ export function postgresBinDir(resourcesDir: string, packaged: boolean, env: Rec
 
 export function nativeDatabaseUrl(password: string, port: number): string {
   return `postgresql://${PG_USER}:${encodeURIComponent(password)}@127.0.0.1:${port}/${PG_DB}`;
+}
+
+/** The app's own server, with a stop that is also safe while the start still runs. */
+export class NativePostgres {
+  private readonly quit = new AbortController();
+  private starting: Promise<unknown> = Promise.resolve();
+
+  constructor(
+    private readonly deps: Omit<NativePostgresDeps, "signal">,
+    private readonly stateDir: string,
+  ) {}
+
+  start(password: string): Promise<string> {
+    const start = startNativePostgres({ ...this.deps, signal: this.quit.signal }, this.stateDir, password);
+    this.starting = start.catch(() => undefined);
+    return start;
+  }
+
+  async stop(): Promise<void> {
+    this.quit.abort(new Error("Skynet quits."));
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([this.starting, new Promise((r) => (timer = setTimeout(r, QUIT_WAIT_MS)))]);
+    clearTimeout(timer);
+    await stopNativePostgres(this.deps, this.stateDir);
+  }
 }
 
 /**
@@ -86,6 +131,7 @@ export async function startNativePostgres(deps: NativePostgresDeps, stateDir: st
   const probe = deps.probe ?? canBind;
   for (;;) {
     const port = await findFreePort(POSTGRES_PORT_RANGE, { taken, probe });
+    deps.signal?.throwIfAborted();
     // The command line wins over each config file, so no file can open the server to the network.
     const options = `-p ${port} -c listen_addresses=127.0.0.1 -c unix_socket_directories=`;
     const start = await run(deps, "pg_ctl", ["start", "-D", dataDir, "-l", deps.logFile, "-w", "-t", String(START_SECONDS), "-o", options], {
@@ -95,6 +141,7 @@ export async function startNativePostgres(deps: NativePostgresDeps, stateDir: st
     if (start.code === 0) return nativeDatabaseUrl(password, port);
     // `pg_ctl` can stop waiting for a server that still starts.
     await stopNativePostgres(deps, stateDir);
+    deps.signal?.throwIfAborted();
     if (await probe(port, "127.0.0.1")) throw new Error(`Postgres did not start. Its log is ${deps.logFile}.`);
     // Another program took the port after the check.
     taken.push(port);
@@ -137,7 +184,9 @@ async function ownsRunningServer(deps: NativePostgresDeps, dataDir: string): Pro
     return false;
   }
   const [pidLine, folder = "", startLine = ""] = text.split(/\r?\n/);
-  const pid = Number(pidLine);
+  // The single-user mode of `matchPassword` writes its pid as a negative number.
+  const singleUser = pidLine.trim().startsWith("-");
+  const pid = Math.abs(Number(pidLine));
   const startedAtMs = Number(startLine) * 1000;
   if (!Number.isInteger(pid) || pid <= 1 || !folder || !(startedAtMs > 0)) throw new Error(`Skynet cannot read ${file}.`);
   const info = await deps.processInfo(pid);
@@ -154,6 +203,8 @@ async function ownsRunningServer(deps: NativePostgresDeps, dataDir: string): Pro
     deps.log(`postmaster.pid names pid ${pid}, which is not this app's Postgres; removing the old file`);
     fs.rmSync(file, { force: true });
   }
+  // `pg_ctl stop` cannot stop this mode. It ends by itself when its input ends.
+  if (ours && singleUser) throw new Error("The Skynet database is still busy. Wait a minute, then open Skynet again.");
   return ours;
 }
 
@@ -166,7 +217,7 @@ function sameFolder(a: string, b: string): boolean {
     } catch {
       // The folder is gone; compare the names.
     }
-    return process.platform === "win32" ? full.toLowerCase() : full;
+    return isWindows() ? full.toLowerCase() : full;
   };
   return real(a) === real(b);
 }
@@ -203,12 +254,23 @@ async function createCluster(deps: NativePostgresDeps, stateDir: string, passwor
   try {
     // `initdb` reads the password from a file, so the process list never shows it.
     fs.writeFileSync(passwordFile, `${password}\n`, { flag: "wx", mode: 0o600 });
-    const init = await run(
-      deps,
-      "initdb",
-      ["-D", fresh, "-U", PG_USER, `--pwfile=${passwordFile}`, "--auth=scram-sha-256", "--encoding=UTF8", "--locale=C"],
-      { timeoutMs: 5 * 60_000 },
-    );
+    const initdb = (...locale: string[]) =>
+      run(
+        deps,
+        "initdb",
+        ["-D", fresh, "-U", PG_USER, `--pwfile=${passwordFile}`, "--auth=scram-sha-256", "--encoding=UTF8", "--locale=C", ...locale],
+        { timeoutMs: 5 * 60_000, signal: deps.signal },
+        // The check below needs the message in English.
+        { LC_ALL: "C" },
+      );
+    // ICU sorts text of every language. With only the C locale, Postgres sorts by byte.
+    let init = await initdb("--locale-provider=icu", "--icu-locale=und");
+    if (init.code !== 0 && /ICU is not supported in this build/.test(init.stderr)) {
+      deps.log("this Postgres has no ICU; the database uses the C locale");
+      fs.rmSync(fresh, { recursive: true, force: true, maxRetries: 5 });
+      init = await initdb();
+    }
+    deps.signal?.throwIfAborted();
     if (init.code !== 0) throw new Error(`Skynet could not create its database: ${lastLine(init.stderr || init.stdout)}`);
   } finally {
     fs.rmSync(passwordFile, { force: true });
@@ -266,13 +328,74 @@ export function scramVerifier(password: string, salt: Buffer = randomBytes(16)):
   return `SCRAM-SHA-256$${iterations}:${salt.toString("base64")}$${stored}:${hmac("Server Key").toString("base64")}`;
 }
 
-function run(deps: NativePostgresDeps, program: string, args: string[], opts: Omit<RunOptions, "env">) {
-  const file = path.join(deps.binDir, process.platform === "win32" ? `${program}.exe` : program);
+function run(deps: NativePostgresDeps, program: string, args: string[], opts: Omit<RunOptions, "env">, extraEnv: Record<string, string> = {}) {
+  const file = path.join(deps.binDir, executableName(program));
   // A PGPORT or PGOPTIONS of the user's own Postgres must not change this server.
   const env = Object.fromEntries(Object.entries(deps.env).filter(([name]) => !/^PG/i.test(name)));
-  return deps.run(file, args, { ...opts, env });
+  return deps.run(file, args, { ...opts, env: { ...env, ...extraEnv } });
 }
 
 function lastLine(text: string): string {
   return text.trim().split(/\r?\n/).filter(Boolean).pop() ?? "unknown error";
+}
+
+/** The real `NativePostgresDeps.run`. */
+export function runPostgresProgram(file: string, args: string[], opts: RunOptions): Promise<RunResult> {
+  return new Promise((resolve) => {
+    let stdout = "";
+    let stderr = "";
+    const output = opts.ignoreOutput ? "ignore" : "pipe";
+    const child = spawn(file, args, {
+      ...startOptions(),
+      env: opts.env,
+      stdio: [opts.input === undefined ? "ignore" : "pipe", output, output],
+    });
+    // Only this program, never its tree: the server is a child of `pg_ctl` and must live on.
+    const end = () => void child.kill("SIGKILL");
+    const timer = setTimeout(end, opts.timeoutMs);
+    const finish = (code: number) => {
+      clearTimeout(timer);
+      opts.signal?.removeEventListener("abort", end);
+      resolve({ code, stdout, stderr });
+    };
+    opts.signal?.addEventListener("abort", end);
+    if (opts.signal?.aborted) end();
+    child.stdout?.setEncoding("utf8").on("data", (text: string) => (stdout += text));
+    child.stderr?.setEncoding("utf8").on("data", (text: string) => (stderr += text));
+    child.on("error", (err) => {
+      stderr += err.message;
+      finish(127);
+    });
+    child.on(opts.ignoreOutput ? "exit" : "close", (code) => finish(code ?? 1));
+    // The program can end before it reads its input; the exit code tells that.
+    child.stdin?.on("error", () => undefined);
+    child.stdin?.end(opts.input);
+  });
+}
+
+/** The real `NativePostgresDeps.processInfo`. Only Windows uses this server, so only Windows has it. */
+export async function windowsProcessInfo(pid: number): Promise<ProcessInfo | null> {
+  // The start time of a system process is not readable, so the script asks for it only when the name fits.
+  const script = `$ErrorActionPreference = 'Stop'
+$p = Get-Process | Where-Object { $_.Id -eq ${pid} }
+if (-not $p) { 'none' } elseif ($p.ProcessName -ne 'postgres') { "0 $($p.ProcessName)" } else { "$($p.StartTime.ToUniversalTime().Ticks) postgres" }`;
+  const answer = await new Promise<string>((resolve, reject) => {
+    execFile(
+      systemProgram("WindowsPowerShell", "v1.0", "powershell.exe"),
+      ["-NoProfile", "-NonInteractive", "-Command", script],
+      { encoding: "utf8", timeout: 30_000, windowsHide: true },
+      (err, stdout) => (err ? reject(new Error(`Windows gave no information about process ${pid}.`)) : resolve(stdout)),
+    );
+  });
+  return parseProcessInfo(answer);
+}
+
+/** Read "none", or the start time in .NET ticks and the program name. */
+export function parseProcessInfo(answer: string): ProcessInfo | null {
+  const text = answer.trim();
+  if (text === "none") return null;
+  const match = /^(\d+) (\S.*)$/.exec(text);
+  if (!match) throw new Error("Windows gave unclear information about a process.");
+  // A tick is 100 ns, and .NET counts from the year 1.
+  return { startedAtMs: Number((BigInt(match[1]) - 621355968000000000n) / 10000n), name: match[2] };
 }

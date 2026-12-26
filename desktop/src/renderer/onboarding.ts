@@ -56,6 +56,11 @@ function systemWords(platform: string): Record<string, string> {
   return platform === "Win32" ? { system: "Windows", computer: "PC" } : { system: "Mac", computer: "Mac" };
 }
 
+/** On Windows the API loads the sandbox image when a run starts, so startup has no such step. */
+function startupSteps(platform: string): string[] {
+  return STARTUP_STEPS.filter((name) => platform !== "Win32" || name !== "sandbox");
+}
+
 const SYSTEM_WORDS = systemWords(navigator.platform);
 
 function t(key: string, vars: Record<string, string> = {}): string {
@@ -841,7 +846,7 @@ function show(state: State): void {
   document.body.toggleAttribute("data-failed", failed);
   const timeline: Timeline | null =
     isProgress(state) || failed
-      ? (state.timeline ?? { steps: STARTUP_STEPS.map((name) => ({ name })), firstLaunch: false })
+      ? (state.timeline ?? { steps: startupSteps(navigator.platform).map((name) => ({ name })), firstLaunch: false })
       : null;
   // The startup timeline fills the whole window, edge to edge.
   document.body.toggleAttribute("data-starting", timeline !== null);
