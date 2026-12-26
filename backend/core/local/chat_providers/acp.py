@@ -25,7 +25,6 @@ import difflib
 import json
 import os
 import re
-import signal
 import sys
 import tempfile
 import threading
@@ -74,10 +73,11 @@ from core.local.chat_providers.base import (
     UsageUpdated,
     UserInputRequested,
 )
-from core.local.chat_providers.kept_clis import record_cli
-from core.local.claude_code import find_cli, search_path
+from core.local.chat_providers.kept_clis import record_cli, stop_cli
+from core.local.claude_code import cli_argv, find_cli, search_path, windows_env
 from core.local.cli_commands import CliCommand, LiveCommands, acp_command_rows, command_word
 from core.local.cli_probe import cli_env
+from core.platform_compat import kill_tree, new_group_kwargs
 
 Disposition = Literal["allow", "ask", "deny"]
 
@@ -1538,14 +1538,14 @@ class AcpChatProvider:
         if binary is None:
             raise AcpError(f"the {self.binary} CLI is not installed")
         self._proc = await asyncio.create_subprocess_exec(
-            binary,
+            *cli_argv(binary),
             *self.launch_args(),
             cwd=str(cwd),
-            env={**self.launch_env(), **env},
+            env={**windows_env(), **self.launch_env(), **env},
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
+            **new_group_kwargs(),
             limit=_STDOUT_LIMIT,
         )
         record_cli(self._proc)
@@ -2478,19 +2478,10 @@ class AcpChatProvider:
     async def close(self) -> None:
         """Kill the CLI's process group. Safe to call twice."""
         proc, self._proc = self._proc, None
-        if proc is not None and proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGTERM)
-            try:
-                await asyncio.wait_for(proc.wait(), _STOP_GRACE_SECONDS)
-            except TimeoutError:
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                await proc.wait()
         if proc is not None:
+            await stop_cli(proc, _STOP_GRACE_SECONDS)
             # Some CLIs relaunch themselves; the group can outlive its leader.
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGKILL)
+            kill_tree(proc)
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)

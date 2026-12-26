@@ -13,25 +13,33 @@ and never touches the commands of a backend that still runs.
 A second file names the chat's calls whose work the process runs. The sweep
 keeps it: it proves that the app ended under that work (:func:`crashed_calls`).
 It stays until no stored reply needs it (``background_calls.clear_crash_records``).
+
+Windows has no process sessions. There, :func:`remember` puts the process into a job object, which holds everything
+that the process starts from then on. Windows ends the processes of a job when the backend that holds it ends, so a
+crash leaves none.
 """
 
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import logging
+import ntpath
 import os
 import re
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 import uuid
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 from ...config import settings
-from ...platform_compat import IS_WINDOWS, lock_file
+from ...platform_compat import IS_WINDOWS, lock_file, new_group_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +61,154 @@ _own_folder: tuple[Path, int] | None = None
 _own_lock = threading.Lock()
 # The damaged crash records that the log names already. Each read of a chat reads all records.
 _told_damaged: set[Path] = set()
+
+_PROCESS_TERMINATE_AND_SET_QUOTA = 0x0001 | 0x0100
+_PROCESS_QUERY_AND_SYNCHRONIZE = 0x1000 | 0x0010_0000
+_ERROR_ACCESS_DENIED = 5
+_WAIT_TIMEOUT = 0x102
+_JOB_ACCOUNTING = 1
+_JOB_EXTENDED_LIMITS = 9
+_JOB_KILL_ON_CLOSE = 0x2000
+
+
+class _JobAccounting(ctypes.Structure):
+    """``JOBOBJECT_BASIC_ACCOUNTING_INFORMATION``."""
+
+    _fields_ = [
+        ("times", ctypes.c_int64 * 4),
+        ("page_faults", ctypes.c_uint32),
+        ("total", ctypes.c_uint32),
+        ("active", ctypes.c_uint32),
+        ("terminated", ctypes.c_uint32),
+    ]
+
+
+class _JobLimits(ctypes.Structure):
+    """``JOBOBJECT_EXTENDED_LIMIT_INFORMATION``."""
+
+    _fields_ = [
+        ("times", ctypes.c_int64 * 2),
+        ("flags", ctypes.c_uint32),
+        ("working_set", ctypes.c_size_t * 2),
+        ("active_processes", ctypes.c_uint32),
+        ("affinity", ctypes.c_size_t),
+        ("priority_class", ctypes.c_uint32),
+        ("scheduling_class", ctypes.c_uint32),
+        ("io_counters", ctypes.c_uint64 * 6),
+        ("memory", ctypes.c_size_t * 4),
+    ]
+
+
+def _load_kernel32() -> Any:
+    """Load the Windows calls for jobs and processes.
+
+    Returns:
+        The library, or None on another system.
+    """
+    # Not IS_WINDOWS: a test can simulate that, but only real Windows has the library.
+    if sys.platform != "win32":
+        return None
+    library = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle, number, flag = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int
+    # Without these, ctypes cuts a 64-bit handle to 32 bits.
+    for name, result, arguments in (
+        ("OpenProcess", handle, (number, flag, number)),
+        ("CloseHandle", flag, (handle,)),
+        ("WaitForSingleObject", number, (handle, number)),
+        ("CreateJobObjectW", handle, (handle, ctypes.c_wchar_p)),
+        ("SetInformationJobObject", flag, (handle, flag, handle, number)),
+        ("QueryInformationJobObject", flag, (handle, flag, handle, number, handle)),
+        ("AssignProcessToJobObject", flag, (handle, handle)),
+        ("TerminateJobObject", flag, (handle, number)),
+    ):
+        function = getattr(library, name)
+        function.restype, function.argtypes = result, arguments
+    return library
+
+
+_kernel32 = _load_kernel32()
+# The open job of each remembered process, by its pid.
+_jobs: dict[int, int] = {}
+_jobs_lock = threading.Lock()
+
+
+def _job_active(job: int) -> int:
+    """Count the live processes of a job.
+
+    Args:
+        job: The job's handle.
+
+    Returns:
+        The count; 1 when Windows cannot tell, so that no caller takes the job for empty.
+    """
+    about = _JobAccounting()
+    if not _kernel32.QueryInformationJobObject(job, _JOB_ACCOUNTING, ctypes.byref(about), ctypes.sizeof(about), None):
+        return 1
+    return about.active
+
+
+def _drop_empty_jobs() -> None:
+    """Close the jobs that have no process left. The caller holds the lock."""
+    for pid, job in list(_jobs.items()):
+        if _job_active(job) == 0:
+            del _jobs[pid]
+            _kernel32.CloseHandle(job)
+
+
+def _hold_in_job(pid: int) -> None:
+    """Put a new process into a job of its own.
+
+    Args:
+        pid: The process.
+    """
+    if _kernel32 is None:
+        return
+    with _jobs_lock:
+        _drop_empty_jobs()
+        process = _kernel32.OpenProcess(_PROCESS_TERMINATE_AND_SET_QUOTA, False, pid)
+        if not process:
+            # It ended already.
+            return
+        try:
+            job = _kernel32.CreateJobObjectW(None, None)
+            limits = _JobLimits(flags=_JOB_KILL_ON_CLOSE)
+            if not job:
+                logger.warning("Windows made no job for process %s", pid)
+            elif _kernel32.SetInformationJobObject(
+                job, _JOB_EXTENDED_LIMITS, ctypes.byref(limits), ctypes.sizeof(limits)
+            ) and _kernel32.AssignProcessToJobObject(job, process):
+                # A process that has this pid now proves that the one before it ended, so its job can close.
+                if (old := _jobs.pop(pid, None)) is not None:
+                    _kernel32.CloseHandle(old)
+                _jobs[pid] = job
+            else:
+                _kernel32.CloseHandle(job)
+                logger.warning("Windows did not put process %s into a job", pid)
+        finally:
+            _kernel32.CloseHandle(process)
+
+
+def _end_job(pid: int, *, leader_reaped: bool) -> None:
+    """End a process's job, and the processes that it started before it was in the job.
+
+    Args:
+        pid: The process.
+        leader_reaped: Whether another process can have the pid now.
+    """
+    if not leader_reaped:
+        taskkill = ntpath.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "taskkill.exe")
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(
+                [taskkill, "/T", "/F", "/PID", str(pid)],
+                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+                **new_group_kwargs(),
+            )
+    with _jobs_lock:
+        if (job := _jobs.get(pid)) is not None:
+            _kernel32.TerminateJobObject(job, 1)
 
 
 def _process_table() -> list[tuple[int, int, float]] | None:
@@ -112,10 +268,15 @@ def session_lives(session_id: int) -> bool:
         session_id: The session, which is its leader's pid.
 
     Returns:
-        False only when no process of the session runs; True also when ``ps`` cannot tell.
+        False only when no process of the session runs; True also when ``ps`` cannot tell. On Windows, False also for
+        a process that :func:`remember` did not get.
     """
+    if IS_WINDOWS:
+        with _jobs_lock:
+            job = _jobs.get(session_id)
+            return job is not None and _job_active(job) > 0
     # The kernel reuses no pid while its session or group has a process, so a new leader means that all ended.
-    return not _pid_exists(session_id) and _members(session_id) != []
+    return not process_alive(session_id) and _members(session_id) != []
 
 
 def end_session(session_id: int, *, leader_reaped: bool) -> None:
@@ -125,7 +286,10 @@ def end_session(session_id: int, *, leader_reaped: bool) -> None:
         session_id: The session, which is its leader's pid.
         leader_reaped: Whether the leader's exit code was read, so another process can have its pid now.
     """
-    if leader_reaped and _pid_exists(session_id):
+    if IS_WINDOWS:
+        _end_job(session_id, leader_reaped=leader_reaped)
+        return
+    if leader_reaped and process_alive(session_id):
         return
     for group in {session_id, *(group for _, group, _ in _members(session_id) or [])}:
         with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -139,8 +303,10 @@ def started_groups(pid: int) -> set[int]:
         pid: The process.
 
     Returns:
-        The groups, or none when ``ps`` fails.
+        The groups, or none when ``ps`` fails. None on Windows, which has no such groups.
     """
+    if IS_WINDOWS:
+        return set()
     try:
         listed = subprocess.run(
             ["/bin/ps", "-axo", "pid=,ppid=,pgid="], capture_output=True, text=True, timeout=10, check=False
@@ -160,8 +326,8 @@ def started_groups(pid: int) -> set[int]:
     return groups
 
 
-def _pid_exists(pid: int) -> bool:
-    """Tell whether a process has a pid.
+def process_alive(pid: int) -> bool:
+    """Tell whether a process has a pid, and never disturb that process.
 
     Args:
         pid: The pid.
@@ -169,6 +335,15 @@ def _pid_exists(pid: int) -> bool:
     Returns:
         True when a process has it, also another user's.
     """
+    if IS_WINDOWS:
+        # ``os.kill(pid, 0)`` sends Ctrl+C there.
+        handle = _kernel32.OpenProcess(_PROCESS_QUERY_AND_SYNCHRONIZE, False, pid)
+        if not handle:
+            return ctypes.get_last_error() == _ERROR_ACCESS_DENIED
+        try:
+            return _kernel32.WaitForSingleObject(handle, 0) == _WAIT_TIMEOUT
+        finally:
+            _kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -235,6 +410,8 @@ def remember(session_id: int) -> None:
     Args:
         session_id: The command's session.
     """
+    if IS_WINDOWS:
+        _hold_in_job(session_id)
     try:
         path = _record_file(session_id)
         if path is not None:
@@ -375,6 +552,9 @@ def _end_left(session_id: int, recorded: float) -> bool:
     Returns:
         Whether the command is known to be gone.
     """
+    if IS_WINDOWS:
+        # Its job ended with the backend.
+        return True
     table = _process_table()
     booted = next((started for pid, _, started in table or [] if pid == 1), None)
     if booted is None:

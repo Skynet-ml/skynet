@@ -75,6 +75,13 @@ from core.local.chat_providers.base import (
     UserInputRequested,
 )
 from core.local.cli_commands import remember, version_stamp
+from core.platform_compat import IS_WINDOWS, is_link
+
+try:
+    import _winapi
+except ImportError:
+    # Only Windows has this module.
+    _winapi: Any = None
 
 logger = logging.getLogger(__name__)
 
@@ -238,6 +245,18 @@ def _profile_dir(method: antigravity_sign_in.Method) -> Path:
     return profile
 
 
+def _link_target(link: Path) -> Path:
+    """Read where a link points.
+
+    Args:
+        link: A symbolic link or a Windows junction.
+
+    Returns:
+        The path, without the prefix that Windows adds to it.
+    """
+    return Path(str(link.readlink()).removeprefix("\\\\?\\"))
+
+
 def _link(source: Path, target: Path, directory: bool) -> None:
     """Point ``target`` at ``source``, or remove the link when the source is gone (T3 ``linkAntigravityUserConfig``).
 
@@ -247,12 +266,12 @@ def _link(source: Path, target: Path, directory: bool) -> None:
         directory: Whether the entry is a folder.
     """
     # Behind a linked folder, the entry is the user's own.
-    if target.parent.is_symlink():
+    if is_link(target.parent):
         return
     try:
         exists = source.is_dir() if directory else source.is_file()
-        if target.is_symlink():
-            if exists and target.readlink() == source:
+        if is_link(target):
+            if exists and _link_target(target) == source:
                 return
             target.unlink()
         elif target.is_dir() and not any(target.iterdir()):
@@ -261,7 +280,11 @@ def _link(source: Path, target: Path, directory: bool) -> None:
             target.unlink()
         if exists and not target.exists():
             target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            target.symlink_to(source, target_is_directory=directory)
+            if IS_WINDOWS and directory:
+                # A symbolic link needs a special right there; a junction does not (T3 does the same).
+                _winapi.CreateJunction(str(source), str(target))
+            else:
+                target.symlink_to(source, target_is_directory=directory)
     except OSError as exc:
         logger.warning("could not link the agy profile entry %s: %s", target.name, exc.strerror)
 
@@ -297,11 +320,11 @@ def _sync_skills(user: Path, profile: Path) -> bool:
     known = [user / _SKILLS_FILE, *folders]
     try:
         # Through a linked folder or an unknown link, a write would change a file that is not Skynet's.
-        if target.parent.is_symlink():
+        if is_link(target.parent):
             return False
         # Earlier versions linked the user's own file here.
-        old_link = target.is_symlink()
-        if old_link and target.readlink() != known[0]:
+        old_link = is_link(target)
+        if old_link and _link_target(target) != known[0]:
             return False
         wanted = _skills_json(user, [path for path in known if (path.is_dir() if path in folders else path.is_file())])
         if not old_link and target.exists():
@@ -336,7 +359,7 @@ def _link_user_config(profile: Path) -> None:
             continue
         # The folder link of an earlier version would load each skill twice.
         with contextlib.suppress(OSError):
-            if target.is_symlink() and target.readlink() == source:
+            if is_link(target) and _link_target(target) == source:
                 target.unlink()
     for entry in _LINKED_DIRECTORIES:
         _link(user / entry, profile / entry, True)

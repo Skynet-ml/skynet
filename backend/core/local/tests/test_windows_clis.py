@@ -1,0 +1,399 @@
+"""Tests for the chat CLIs on Windows: find them, start them with exact arguments, stop them, refuse the rest."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+import json
+import os
+import runpy
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from core.local import (
+    claude_chrome,
+    claude_code,
+    cli_login_folders,
+    cli_model_route,
+    cli_quota,
+    cli_sandbox,
+    cli_turn_runner,
+    codex_cli,
+)
+from core.local.chat_providers import acp_registry, claude, kept_clis, pi, provider_choices
+from core.platform_compat import IS_WINDOWS, new_group_kwargs
+from core.service_gateway.agents.command_groups import process_alive
+
+_real_windows = pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")
+# What cmd.exe would change, and a Hebrew text.
+_ARGUMENTS = ['a "b" & c %PATH%', "שלום עולם", "", "back\\slash\\"]
+_NPM_SHIM = r"""@ECHO off
+GOTO start
+:find_dp0
+SET dp0=%~dp0
+EXIT /b
+:start
+SETLOCAL
+CALL :find_dp0
+
+IF EXIST "%dp0%\node.exe" (
+  SET "_prog=%dp0%\node.exe"
+) ELSE (
+  SET "_prog=node"
+  SET PATHEXT=%PATHEXT:;.JS;=;%
+)
+
+endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_modules\fake\cli.js" %*
+"""
+_NPM_EXE_SHIM = r"""@ECHO off
+GOTO start
+:find_dp0
+SET dp0=%~dp0
+EXIT /b
+:start
+SETLOCAL
+CALL :find_dp0
+"%dp0%\node_modules\fake\bin\fake.exe"   %*
+"""
+_PNPM_SHIM = r"""@SETLOCAL
+@IF EXIST "%~dp0\node.exe" (
+  "%~dp0\node.exe"  "%~dp0\node_modules\fake\cli.js" %*
+) ELSE (
+  @SET PATHEXT=%PATHEXT:;.JS;=;%
+  node  "%~dp0\node_modules\fake\cli.js" %*
+)
+"""
+# Prints what it got, then starts a child and stays when it is told to.
+_FAKE_PYTHON = """
+import json, os, subprocess, sys, time
+print(json.dumps([sys.argv[1:], os.environ.get("PYTHONUTF8")], ensure_ascii=False), flush=True)
+if sys.stdin.readline().strip() == "stay":
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"], stdout=subprocess.DEVNULL)
+    print(child.pid, flush=True)
+    time.sleep(300)
+"""
+
+
+@pytest.fixture
+def windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Simulate Windows in the finder, with the user's folders in the test's folder.
+
+    Args:
+        tmp_path: The test's folder.
+        monkeypatch: Sets the simulation.
+
+    Returns:
+        The folder of the npm commands.
+    """
+    monkeypatch.setattr(claude_code, "IS_WINDOWS", True)
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "roaming"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    npm = tmp_path / "roaming" / "npm"
+    npm.mkdir(parents=True)
+    return npm
+
+
+def _install(npm: Path, shim: str = _NPM_SHIM, script: str = "") -> Path:
+    """Install the fake CLI as npm does on Windows.
+
+    Args:
+        npm: The folder of the npm commands.
+        shim: The text of its ``.cmd`` file.
+        script: The text of its script.
+
+    Returns:
+        The ``.cmd`` file.
+    """
+    package = npm / "node_modules" / "fake"
+    (package / "bin").mkdir(parents=True)
+    (package / "cli.js").write_text(script, encoding="utf-8")
+    (package / "bin" / "fake.exe").touch()
+    file = npm / "fake.cmd"
+    file.write_text(shim, encoding="utf-8")
+    return file
+
+
+def test_the_finder_looks_in_the_windows_folders_and_starts_no_shell(
+    windows: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each documented folder counts, a missing CLI gives None, and no login shell runs."""
+
+    def refuse(*_args: Any, **_options: Any) -> None:
+        """Fail the test.
+
+        Args:
+            _args: The command.
+            _options: Its options.
+        """
+        raise AssertionError("a shell ran")
+
+    monkeypatch.setattr(subprocess, "run", refuse)
+    assert claude_code.find_cli("claude") is None
+    native = tmp_path / "home" / ".local" / "bin" / "claude.exe"
+    native.parent.mkdir(parents=True)
+    native.touch()
+    assert claude_code.find_cli("claude") == str(native)
+    assert str(tmp_path / "local" / "Programs") in claude_code.search_path()
+    (windows / "node.exe").touch()
+    assert claude_code.find_cli("fake") is None
+    _install(windows)
+    assert claude_code.find_cli("fake") == str(windows / "fake.cmd")
+
+
+def test_a_program_in_the_current_folder_is_not_a_cli(
+    windows: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A repository with its own ``claude.exe`` cannot take the place of the user's CLI."""
+    (tmp_path / "claude.exe").touch()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", ".")
+    assert claude_code.find_cli("claude") is None
+
+
+@pytest.mark.parametrize("shim", [_NPM_SHIM, _PNPM_SHIM], ids=["npm", "pnpm"])
+def test_a_script_shim_gives_node_and_the_script(windows: Path, shim: str) -> None:
+    """The command is Node and the package's script, not the ``.cmd`` file."""
+    (windows / "node.exe").touch()
+    file = _install(windows, shim)
+    script = windows / "node_modules" / "fake" / "cli.js"
+    assert claude_code.cli_argv(str(file)) == [str(windows / "node.exe"), str(script)]
+
+
+def test_a_program_shim_gives_the_program(windows: Path) -> None:
+    """A package that ships an ``.exe`` starts with no Node."""
+    file = _install(windows, _NPM_EXE_SHIM)
+    program = str(windows / "node_modules" / "fake" / "bin" / "fake.exe")
+    assert claude_code.cli_argv(str(file)) == [program]
+    assert claude_code.find_cli("fake") == program
+
+
+@pytest.mark.parametrize("shim", ["@echo hello %*", _NPM_SHIM.replace("cli.js", "gone.js")], ids=["unknown", "broken"])
+def test_an_unknown_shim_never_starts(windows: Path, shim: str) -> None:
+    """A batch file with no known target is refused, because ``cmd.exe`` would read the user's text."""
+    (windows / "node.exe").touch()
+    file = _install(windows, shim)
+    with pytest.raises(OSError):
+        claude_code.cli_argv(str(file))
+    assert claude_code.find_cli("fake") is None
+
+
+def test_the_cli_environment_has_utf8_and_the_home_folder(
+    windows: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The CLIs find their data in the Windows home folder, and no secret of Skynet goes along."""
+    monkeypatch.setenv("SKYNET_TEST_SECRET", "x")
+    for env in (claude_code.claude_env(), codex_cli.codex_env()):
+        assert env["PYTHONUTF8"] == "1"
+        assert env["USERPROFILE"] == str(tmp_path / "home")
+        assert "SKYNET_TEST_SECRET" not in env
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="the values of Mac and Linux")
+def test_nothing_changes_on_mac_and_linux() -> None:
+    """The command is the binary, and the environment gets nothing new."""
+    assert claude_code.cli_argv("/x/fake.cmd") == ["/x/fake.cmd"]
+    assert claude_code.windows_env() == {}
+
+
+@pytest.mark.parametrize("cli", ["claude-code", "copilot"])
+def test_an_optimization_step_is_refused_before_any_process(
+    cli: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user reads why, and no guard, CLI or Unix call starts before the refusal."""
+
+    def refuse(*_args: Any, **_options: Any) -> None:
+        """Fail the test.
+
+        Args:
+            _args: The call.
+            _options: Its options.
+        """
+        raise AssertionError("something ran before the refusal")
+
+    monkeypatch.setattr(cli_sandbox, "IS_WINDOWS", True)
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", refuse)
+    monkeypatch.setattr(os, "confstr", refuse, raising=False)
+    for name in ("_guard", "find_cli"):
+        monkeypatch.setattr(cli_turn_runner, name, refuse)
+    reply = cli_turn_runner.run_turn(cli, "fake-model", "hi", workdir=tmp_path, tools=True, timeout=5)
+    assert "not available on Windows yet" in (reply.error or "")
+    assert list(tmp_path.iterdir()) == []
+    needs_model = next(iter(cli_turn_runner._NEEDS_MODEL))
+    with pytest.raises(ValueError, match="not available on Windows yet"):
+        cli_turn_runner.default_model(needs_model)
+
+
+def test_each_cli_has_its_windows_install_command_and_fx_is_hidden(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No command needs a Unix shell, and the CLI with no Windows version is not offered."""
+    monkeypatch.setattr("core.platform_compat.IS_WINDOWS", True)
+    commands = runpy.run_path(provider_choices.__file__)["INSTALL_COMMANDS"]
+    assert set(provider_choices.INSTALL_URLS) - set(commands) == {"fx"}
+    assert not any("curl" in command or "bash" in command for command in commands.values())
+
+
+def test_the_claude_task_folder_needs_no_user_number(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Windows has no ``os.getuid``."""
+    monkeypatch.setattr(claude, "IS_WINDOWS", True)
+    monkeypatch.delattr(os, "getuid", raising=False)
+    assert claude._task_output_root({"TEMP": str(tmp_path)}) == tmp_path / "claude"
+
+
+def test_the_model_slots_need_no_user_number(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The slot folder is in the user's own temporary folder on Windows."""
+    monkeypatch.setattr(cli_model_route, "IS_WINDOWS", True)
+    monkeypatch.setattr(cli_model_route.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.delattr(os, "getuid", raising=False)
+    with cli_model_route._slot("claude-code", lambda: None):
+        assert (tmp_path / "skynet-cli-slots").is_dir()
+
+
+def test_a_login_folder_stays_closed_on_windows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Windows has no open that refuses links on the way, so nothing opens."""
+    monkeypatch.setattr(cli_login_folders, "IS_WINDOWS", True)
+    with pytest.raises(OSError, match="Windows"):
+        cli_login_folders._open_parent(tmp_path, "token")
+
+
+def test_a_registry_package_is_found_where_npm_puts_it_on_windows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The npm prefix itself holds the commands, and a failed install does not count."""
+    monkeypatch.setattr(acp_registry, "IS_WINDOWS", True)
+    catalog = acp_registry.Catalog.__new__(acp_registry.Catalog)
+    catalog.tools_dir = tmp_path
+    agent = {"id": "fake", "version": "1.0.0"}
+    root = catalog._package_root(agent, "npx")
+    package = root / "node_modules" / "fake"
+    package.mkdir(parents=True)
+    (package / "package.json").write_text(json.dumps({"name": "fake", "version": "1.0.0", "bin": {"fake": "cli.js"}}))
+    assert catalog._installed_package(agent, "npx", "fake@1.0.0") is None
+    assert catalog.installed_versions(agent) == set()
+    (root / "fake.cmd").touch()
+    assert catalog._installed_package(agent, "npx", "fake@1.0.0") == root / "fake.cmd"
+    assert catalog.installed_versions(agent) == {"1.0.0"}
+
+
+def test_pi_starts_through_its_shim(windows: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The npm install of pi starts as Node with its script."""
+    monkeypatch.setattr(pi, "IS_WINDOWS", True)
+    monkeypatch.setattr(pi, "_pi_node", lambda: None)
+    (windows / "node.exe").touch()
+    script = str(windows / "node_modules" / "fake" / "cli.js")
+    assert pi._pi_command(str(_install(windows))) == [str(windows / "node.exe"), script]
+
+
+def test_the_chrome_extension_is_found_in_the_windows_profile(
+    windows: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The browser folders are under ``%LOCALAPPDATA%`` there."""
+    monkeypatch.setattr(claude_chrome, "IS_WINDOWS", True)
+    assert not claude_chrome.extension_installed()
+    profile = tmp_path / "local" / "Google" / "Chrome" / "User Data" / "Default"
+    (profile / "Extensions" / claude_chrome._EXTENSION_ID).mkdir(parents=True)
+    assert claude_chrome.extension_installed()
+
+
+async def _start(npm: Path, monkeypatch: pytest.MonkeyPatch) -> asyncio.subprocess.Process:
+    """Start the fake CLI as a provider does. Python stands in for Node.
+
+    Args:
+        npm: The folder of the npm commands.
+        monkeypatch: Gives Python in place of Node.
+
+    Returns:
+        The process, in its own group.
+    """
+    find = claude_code._windows_program
+    monkeypatch.setattr(claude_code, "_windows_program", lambda name: sys.executable if name == "node" else find(name))
+    _install(npm, script=_FAKE_PYTHON)
+    binary = claude_code.find_cli("fake")
+    assert binary is not None
+    assert binary.endswith("fake.cmd")
+    return await asyncio.create_subprocess_exec(
+        *claude_code.cli_argv(binary),
+        *_ARGUMENTS,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        env={**os.environ, **claude_code.windows_env()},
+        **new_group_kwargs(),
+    )
+
+
+@pytest.mark.windows
+@_real_windows
+async def test_a_cmd_cli_gets_exact_arguments_and_stops_with_its_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Quotes, ``&``, ``%PATH%`` and Hebrew arrive unchanged; a stop leaves no process."""
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    (tmp_path / "npm").mkdir()
+    proc = await _start(tmp_path / "npm", monkeypatch)
+    assert proc.stdin is not None
+    assert proc.stdout is not None
+    got, utf8 = json.loads((await proc.stdout.readline()).decode("utf-8"))
+    assert got == _ARGUMENTS
+    assert utf8 == "1"
+    proc.stdin.write(b"stay\n")
+    await proc.stdin.drain()
+    child = int(await proc.stdout.readline())
+    assert process_alive(child)
+    await kept_clis.stop_cli(proc, 5)
+    assert proc.returncode is not None
+    for _ in range(200):
+        if not process_alive(child):
+            break
+        await asyncio.sleep(0.05)
+    assert not process_alive(child)
+
+
+@pytest.mark.windows
+@_real_windows
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js")
+def test_real_node_gets_exact_arguments(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same with the real Node behind the shim."""
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    (tmp_path / "npm").mkdir()
+    file = _install(tmp_path / "npm", script="console.log(JSON.stringify(process.argv.slice(2)))")
+    done = subprocess.run(
+        [*claude_code.cli_argv(str(file)), *_ARGUMENTS], capture_output=True, encoding="utf-8", check=True, timeout=60
+    )
+    assert json.loads(done.stdout) == _ARGUMENTS
+
+
+@pytest.mark.windows
+@_real_windows
+def test_a_folder_link_needs_no_special_right(tmp_path: Path) -> None:
+    """The Antigravity profile links the user's folders with junctions, and a second pass keeps them."""
+    antigravity = importlib.import_module("core.local.chat_providers.antigravity")
+    source, target = tmp_path / "source", tmp_path / "profile" / "target"
+    source.mkdir()
+    (source / "file").write_text("mine")
+    for _ in range(2):
+        antigravity._link(source, target, True)
+        assert (target / "file").read_text() == "mine"
+        assert antigravity._link_target(target) == source
+    shutil.rmtree(source)
+    antigravity._link(source, target, True)
+    assert not os.path.lexists(target)
+
+
+def test_a_sign_out_marks_the_read_that_it_stops() -> None:
+    """A killed process has exit code 1 on Windows, so the code alone cannot tell a stop from a failure."""
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"], text=True, **new_group_kwargs())
+    key = cli_quota._account_key("claude-code", "work")
+    cli_quota._account_processes[key] = process
+    try:
+        cli_quota._forget_account("claude-code", "work")
+        process.wait(30)
+        assert process in cli_quota._stopped_reads
+    finally:
+        cli_quota._account_processes.pop(key)
+        process.kill()

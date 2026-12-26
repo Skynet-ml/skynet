@@ -32,14 +32,13 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
-import os
 import re
-import signal
 import subprocess
 import tempfile
 import threading
 import time
 import uuid
+import weakref
 from collections.abc import Callable, Generator
 from concurrent.futures import Future, wait
 from datetime import UTC, datetime, timedelta
@@ -49,8 +48,9 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from ..config import Settings
+from ..platform_compat import kill_tree, new_group_kwargs
 from . import cli_accounts, cli_settings
-from .claude_code import search_path
+from .claude_code import cli_argv, search_path, windows_env
 from .cli_accounts import AccountError, CliAccount
 from .cli_login_folders import (
     LoginFolderError,
@@ -133,6 +133,8 @@ _WAIT_SECONDS = 0.2
 _reads: dict[str, Future[dict[str, Any]]] = {}
 # The CLI that reads an added account now, so a sign-out can stop it before the login goes.
 _account_processes: dict[str, subprocess.Popen[str]] = {}
+# The reads that a sign-out stopped. A killed process has no negative exit code on Windows.
+_stopped_reads: weakref.WeakSet[subprocess.Popen[str]] = weakref.WeakSet()
 
 
 def _quota(
@@ -488,10 +490,9 @@ def _kill_group(process: subprocess.Popen[str]) -> None:
     """Kill a process that leads its own process group, with its children.
 
     Args:
-        process: A process started with ``start_new_session=True``.
+        process: A process started with ``new_group_kwargs``.
     """
-    with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.killpg(process.pid, signal.SIGKILL)
+    kill_tree(process)
 
 
 def _account_key(provider_id: str, account_id: str) -> str:
@@ -526,6 +527,7 @@ def _account_process(account: CliAccount | None, process: subprocess.Popen[str])
         _account_processes[key] = process
     # A sign-out that began before the line above did not see this process.
     if cli_accounts.is_leaving(account.provider_id, account.id):
+        _stopped_reads.add(process)
         _kill_group(process)
     try:
         yield
@@ -558,13 +560,15 @@ def _host_codex_requests(
     answers: dict[Any, dict[str, Any]] = {}
     try:
         process = subprocess.Popen(
-            [binary, "app-server"],
+            [*cli_argv(binary), "app-server"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env={**codex_env(), **folder},
-            start_new_session=True,
+            **new_group_kwargs(),
         )
     except OSError:
         return answers
@@ -904,6 +908,7 @@ def _read_claude_account(account: CliAccount) -> dict[str, Any]:
         return _quota("unavailable")
     env = {
         **cli_env(),
+        **windows_env(),
         **cli_settings.user_env(account.provider_id),
         "PATH": search_path(),
         "DISABLE_AUTOUPDATER": "1",
@@ -913,14 +918,16 @@ def _read_claude_account(account: CliAccount) -> dict[str, Any]:
     with tempfile.TemporaryDirectory() as folder:
         try:
             process = subprocess.Popen(
-                [binary, *_CLAUDE_ACCOUNT_READ],
+                [*cli_argv(binary), *_CLAUDE_ACCOUNT_READ],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 cwd=folder,
                 env=env,
-                start_new_session=True,
+                **new_group_kwargs(),
             )
         except OSError:
             return _quota("unavailable")
@@ -935,7 +942,7 @@ def _read_claude_account(account: CliAccount) -> dict[str, Any]:
     if parsed["status"] == "ok":
         return _quota("ok", parsed["windows"], models=parsed["models"])
     # A sign-out stopped this read, so no other command may touch the folder now.
-    if process.returncode < 0:
+    if process.returncode < 0 or process in _stopped_reads:
         return _quota("unavailable")
     # ``/usage`` of a signed-out CLI can print only the cost of its empty session.
     if parsed["status"] == "reconnect" or cli_accounts.signed_in(account.provider_id, account.id) is False:
@@ -1215,6 +1222,7 @@ def _forget_account(provider_id: str, account_id: str) -> None:
             kept.pop(key, None)
         process = _account_processes.get(key)
         if process is not None and process.returncode is None:
+            _stopped_reads.add(process)
             _kill_group(process)
 
 

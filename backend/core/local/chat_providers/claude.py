@@ -24,7 +24,6 @@ import os
 import re
 import secrets
 import shutil
-import signal
 import sys
 import tempfile
 import time
@@ -90,10 +89,12 @@ from core.local.chat_providers.kept_clis import (
     LOST_TOO_MANY,
     LOST_TURN_ENDED,
     KeptCli,
+    kill_cli,
     open_calls,
+    stop_cli,
 )
 from core.local.claude_chrome import mac_signed_in
-from core.local.claude_code import claude_env, find_claude
+from core.local.claude_code import claude_env, cli_argv, find_claude
 from core.local.cli_catalog import (
     CLAUDE_EFFORTS,
     CLAUDE_INITIALIZE,
@@ -107,6 +108,7 @@ from core.local.cli_catalog import (
 )
 from core.local.cli_commands import CliCommand, clean
 from core.local.cli_login_folders import claude_login_token
+from core.platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -1148,8 +1150,10 @@ def _task_output_root(env: dict[str, str]) -> Path:
         env: The CLI's environment.
 
     Returns:
-        ``<tmp>/claude-<uid>``.
+        ``<tmp>/claude-<uid>``; ``<tmp>/claude`` on Windows, which has no user number.
     """
+    if IS_WINDOWS:
+        return Path(env.get("CLAUDE_CODE_TMPDIR") or env.get("TEMP") or tempfile.gettempdir()) / "claude"
     base = env.get("CLAUDE_CODE_TMPDIR") or (
         "/tmp" if sys.platform == "darwin" else env.get("TMPDIR") or env.get("TMP") or env.get("TEMP") or "/tmp"
     )
@@ -1411,8 +1415,7 @@ async def _drop_spare(spare: _Spare) -> None:
         spare: The spare.
     """
     if spare.proc.returncode is None:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(spare.proc.pid, signal.SIGKILL)
+        kill_tree(spare.proc)
         if spare.loop is asyncio.get_running_loop():
             await spare.proc.wait()
     _remove_home(spare.home)
@@ -1428,8 +1431,7 @@ def _expire_spare(spare: _Spare) -> None:
     if _spare is spare:
         _spare = None
         # The loop's child watcher reaps the killed process.
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(spare.proc.pid, signal.SIGKILL)
+        kill_tree(spare.proc)
         _remove_home(spare.home)
 
 
@@ -1471,13 +1473,14 @@ async def prewarm(config: SessionConfig) -> bool:
         home = tempfile.TemporaryDirectory(prefix="skynet-claude-spare-")
         try:
             proc = await asyncio.create_subprocess_exec(
-                *key[0],
+                *cli_argv(binary),
+                *key[0][1:],
                 cwd=home.name,
                 env=env | {"CLAUDE_CODE_AWAIT_FIRST_MESSAGE": "1", "CLAUDE_CODE_SPARE_DEFER_ALL_MCP": "1"},
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,
+                **new_group_kwargs(),
                 limit=_LINE_LIMIT,
             )
         except OSError:
@@ -2025,8 +2028,7 @@ async def _take_live(session_id: str, key: tuple[Any, ...] | None) -> _Live | No
 def _kill_spare() -> None:
     """Kill the spare at interpreter exit, so no ``claude`` outlives the backend."""
     if _spare is not None:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(_spare.proc.pid, signal.SIGKILL)
+        kill_tree(_spare.proc)
 
 
 atexit.register(_kill_spare)
@@ -2815,15 +2817,8 @@ class ClaudeCodeSession:
     async def _stop_process(self) -> None:
         """Stop the CLI's process group, and remove its folder, so a cold start can follow."""
         proc = self._proc
-        if proc is not None and proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGTERM)
-            try:
-                await asyncio.wait_for(proc.wait(), _TERM_GRACE_SECONDS)
-            except TimeoutError:
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                await proc.wait()
+        if proc is not None:
+            await stop_cli(proc, _TERM_GRACE_SECONDS)
         for task in (self._stderr_task, self._reader):
             if task is not None:
                 task.cancel()
@@ -2863,13 +2858,14 @@ class ClaudeCodeSession:
         with os.fdopen(fd, "w") as handle:
             json.dump(mcp_config(config), handle)
         self._proc = await asyncio.create_subprocess_exec(
-            *claude_argv(binary, config, path, resume_id, resume_at),
+            *cli_argv(binary),
+            *claude_argv(binary, config, path, resume_id, resume_at)[1:],
             cwd=str(config.cwd),
             env=env,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
+            **new_group_kwargs(),
             limit=_LINE_LIMIT,
         )
         kept_clis.record_cli(self._proc)
@@ -3822,7 +3818,7 @@ async def _signed_out(folder: Mapping[str, str]) -> bool:
         return False
     try:
         proc = await asyncio.create_subprocess_exec(
-            binary,
+            *cli_argv(binary),
             "auth",
             "status",
             "--json",
@@ -3830,7 +3826,7 @@ async def _signed_out(folder: Mapping[str, str]) -> bool:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
-            start_new_session=True,
+            **new_group_kwargs(),
         )
     except OSError:
         return False
@@ -3840,9 +3836,7 @@ async def _signed_out(folder: Mapping[str, str]) -> bool:
     except (TimeoutError, ValueError):
         return False
     finally:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        await proc.wait()
+        await kill_cli(proc)
     return isinstance(status, dict) and status.get("loggedIn") is False
 
 
@@ -3865,14 +3859,14 @@ async def _ask_models(binary: str, token: str | None, folder: Mapping[str, str])
     with tempfile.TemporaryDirectory(prefix="skynet-claude-models-", ignore_cleanup_errors=True) as cwd:
         try:
             proc = await asyncio.create_subprocess_exec(
-                binary,
+                *cli_argv(binary),
                 *CLAUDE_LIST_ARGS,
                 cwd=cwd,
                 env=env,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
-                start_new_session=True,
+                **new_group_kwargs(),
                 limit=_LINE_LIMIT,
             )
         except OSError:
@@ -3889,9 +3883,7 @@ async def _ask_models(binary: str, token: str | None, folder: Mapping[str, str])
         except (TimeoutError, OSError, ValueError):
             return []
         finally:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            await proc.wait()
+            await kill_cli(proc)
     return []
 
 
@@ -4035,14 +4027,14 @@ async def _list_commands(folder: Path, env: Mapping[str, str]) -> list[CliComman
     if binary is None:
         raise OSError("claude is not installed")
     proc = await asyncio.create_subprocess_exec(
-        binary,
+        *cli_argv(binary),
         *CLAUDE_LIST_ARGS,
         cwd=folder,
         env={**claude_env(), **env},
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
-        start_new_session=True,
+        **new_group_kwargs(),
         limit=_LINE_LIMIT,
     )
     assert proc.stdin is not None
@@ -4065,9 +4057,7 @@ async def _list_commands(folder: Path, env: Mapping[str, str]) -> list[CliComman
             )
         raise OSError("claude gave no command list")
     finally:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        await proc.wait()
+        await kill_cli(proc)
 
 
 class ClaudeCodeProviderFactory:
