@@ -165,6 +165,13 @@ function SetupDraftBar() {
   return null;
 }
 
+/**
+ * A phone on its side: the frame takes most of the page's padding and closer
+ * gaps, so the card keeps room for its content above the buttons and the tab bar.
+ */
+const SHORT_PHONE =
+  "[@media(max-width:767px)_and_(max-height:480px)]:-my-4 [@media(max-width:767px)_and_(max-height:480px)]:h-[calc(100dvh-var(--header-height)-var(--tabbar-height,0px)-1rem)] [@media(max-width:767px)_and_(max-height:480px)]:gap-2";
+
 function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   const w = useWizardV2Shell();
   // In a chat, the fields wait while the draft loads, the agent or another tab holds it, or a newer one waits.
@@ -621,7 +628,7 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
       className={
         pane
           ? "flex h-full min-h-0 w-full min-w-0 flex-col gap-3 p-3"
-          : `mx-auto flex h-[calc(100dvh-var(--header-height)-var(--tabbar-height,0px)-3rem)] w-full min-w-0 flex-col gap-4 max-md:min-h-80 md:-mt-4 md:gap-5 ${
+          : `mx-auto flex h-[calc(100dvh-var(--header-height)-var(--tabbar-height,0px)-3rem)] w-full min-w-0 flex-col gap-4 md:-mt-4 md:gap-5 ${SHORT_PHONE} ${
               current === "metric" ? "max-w-screen-2xl" : "max-w-6xl"
             }`
       }

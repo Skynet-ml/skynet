@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ComponentType } from "react";
+import { useEffect, useRef, useState, type ComponentType, type MouseEvent } from "react";
 
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
@@ -171,6 +171,13 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
   const startingLimit = startingLimitCents(floorCents ?? 0, minimum);
   const suggested = centsToBudgetText(startingLimit, locale);
 
+  const amountRef = useRef<HTMLInputElement>(null);
+  const focusAmount = (event: MouseEvent) => {
+    // The default action of a press would take the focus away again.
+    event.preventDefault();
+    amountRef.current?.focus();
+  };
+
   const parsed = parseBudgetInput(text, locale);
   // The +/- nudge the limit by a dollar and never below one cent; an empty
   // field steps from the suggested limit rather than from zero.
@@ -285,15 +292,20 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
                 </button>
               </TooltipButton>
               {/* As wide as the unit after the field, so the amount stays centered. A long
-                  amount on a narrow phone needs the room, so this gives way first. */}
+                  amount on a narrow phone needs the room, so this gives way first. It looks
+                  like a part of the field, so a press on it focuses the field; iOS sends the
+                  press only to an element with a click handler. */}
               <span
                 aria-hidden="true"
-                className="invisible min-w-0 shrink-[9999] overflow-hidden whitespace-nowrap"
+                className="flex h-full min-w-0 shrink-[9999] cursor-text select-none items-center overflow-hidden whitespace-nowrap"
                 dir="auto"
+                onMouseDown={focusAmount}
+                onClick={focusAmount}
               >
-                <span className="pe-1">{unit}</span>
+                <span className="invisible pe-1">{unit}</span>
               </span>
               <Input
+                ref={amountRef}
                 id="totalBudgetInput"
                 inputMode="numeric"
                 autoComplete="off"

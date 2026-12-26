@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
+import { JSDOM } from "jsdom";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -149,4 +150,58 @@ void test("a This Mac run shows a usage limit at API value with no balance check
   // With no limit, the note says who pays and nothing about a limit.
   assert.ok(uncapped.includes(msg("submit.budget.local_note").replace(/'/g, "&#x27;")));
   assert.ok(!uncapped.includes(msg("submit.budget.local_note_limit")));
+});
+
+void test("a press on the space before the amount focuses the field and adds no name", async () => {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+    url: "https://example.test/",
+    pretendToBeVisual: true,
+  });
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    HTMLElement: dom.window.HTMLElement,
+    Element: dom.window.Element,
+    Node: dom.window.Node,
+    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  Object.assign(dom.window, {
+    __APP_MESSAGES__: buildActiveCatalog("en"),
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(dom.window.document.body.appendChild(dom.window.document.createElement("div")));
+  await React.act(async () =>
+    root.render(
+      <TooltipProvider>
+        <ExecutionBudgetProvider>
+          <TotalBudgetCard
+            mode="managed"
+            w={{
+              runFloor: null,
+              maxCostCents: 100,
+              setMaxCostCents: () => {},
+              budgetUncapped: false,
+              setBudgetUncapped: () => {},
+              localRun: true,
+            }}
+          />
+        </ExecutionBudgetProvider>
+      </TooltipProvider>,
+    ),
+  );
+  const input = dom.window.document.querySelector<HTMLInputElement>("#totalBudgetInput")!;
+  const space = input.previousElementSibling!;
+  assert.equal(space.getAttribute("aria-hidden"), "true");
+  assert.equal(input.labels?.length, 1);
+  for (const type of ["mousedown", "click"]) {
+    input.blur();
+    const press = new dom.window.MouseEvent(type, { bubbles: true, cancelable: true });
+    await React.act(async () => space.dispatchEvent(press));
+    assert.equal(dom.window.document.activeElement, input, type);
+    assert.equal(press.defaultPrevented, true);
+  }
+  await React.act(async () => root.unmount());
+  dom.window.close();
 });
