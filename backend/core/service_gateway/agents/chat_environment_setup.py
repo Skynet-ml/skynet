@@ -32,7 +32,7 @@ from ...sandbox import sync_bridge
 from ...sandbox.environment import ExecResult, NetworkPolicy, SandboxEnvironment
 from ...sandbox.errors import program_refused, sandbox_api_error
 from ...storage.models import ChatEnvironmentModel
-from .chat_box_hold import BoxHold, change_network, in_thread
+from .chat_box_hold import BoxHold, BoxUnpaidError, change_network, in_thread
 from .chat_box_image import BoxImage, ChatBoxImages, image_start_errors
 from .chat_environment import ChatEnvironment, loaded_environment
 from .chat_network import removes_access
@@ -113,6 +113,8 @@ class _LiveBox:
     stale: bool = False
     # Whether the script still runs, so the box can be read and an unpaid one must end.
     runs_script: bool = True
+    # Whether the wallet refused to pay for the save, so nobody asks it again.
+    refused: bool = False
     # The seconds that the box lived, once it is stopped; the count of its last traffic can take longer.
     lived: float | None = None
 
@@ -498,10 +500,11 @@ class EnvironmentSetup:
                     )
             if box.hold.due(live):
                 box.hold.cover(live)
-        elif sign and box.hold.due(live):
+        elif sign and not box.refused and box.hold.due(live):
             try:
                 box.hold.cover(live)
             except Exception as error:
+                box.refused = isinstance(error, BoxUnpaidError)
                 # The script is done, so its copy is still made; the end takes what the balance can pay.
                 logger.warning("The save of a setup was not covered: %s", type(error).__name__)
 
