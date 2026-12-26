@@ -347,11 +347,11 @@ def test_the_gzip_level_changes_no_content_of_a_packed_folder(tmp_path: Path, mo
     assert gzip.decompress(now) == gzip.decompress(before)
 
 
-@pytest.mark.parametrize("name", ["a.", "a ", "a:b"])
+@pytest.mark.parametrize("name", ["a.", "a ", "a:b", "nul", "aux.txt"])
 def test_a_tree_with_a_name_that_windows_reads_as_another_is_not_unpacked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    """Windows writes ``a.`` over ``a``, so the unpack stops before the CLI works on wrong content (SKY-1466).
+    """Windows writes ``a.`` over ``a`` and loses ``nul``, so the unpack stops before the CLI works (SKY-1466).
 
     Args:
         tmp_path: Scratch folder.
