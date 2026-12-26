@@ -10,7 +10,7 @@ import pytest
 from pydantic import ValidationError
 
 from ...models.blackbox import DRAFT_FILE_BYTES, BlackboxRepoSource
-from ...tests.windows_paths import make_junction, on_windows
+from ...tests.windows_paths import act_as_junction, make_junction, on_windows
 from ..repo_drafts import DraftFileError, apply_to_archive, clean_drafts, write_to_checkout
 
 
@@ -310,3 +310,39 @@ def test_windows_writes_no_draft_through_a_trick_path(tmp_path: Path) -> None:
     assert list(outside.iterdir()) == []
     name = "\u05e9\u05dc\u05d5\u05dd.txt"
     assert write_to_checkout(checkout, {name: "1"}) == [name]
+
+
+def test_no_draft_or_delete_goes_through_a_simulated_junction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse a write and a delete below a junction, which ``is_symlink`` does not see.
+
+    Args:
+        tmp_path: The scratch folder.
+        monkeypatch: Pytest's patcher.
+    """
+    door = tmp_path / "door"
+    door.mkdir()
+    (door / "x.py").write_text("1")
+    act_as_junction(monkeypatch, door)
+    assert not door.is_symlink()
+    with pytest.raises(DraftFileError, match="under a link"):
+        write_to_checkout(tmp_path, {"door/x.py": "2"})
+    with pytest.raises(DraftFileError, match="a link"):
+        write_to_checkout(tmp_path, {}, deleted=["door/x.py"])
+    assert (door / "x.py").read_text() == "1"
+
+
+@on_windows
+def test_windows_deletes_no_file_through_a_junction(tmp_path: Path) -> None:
+    """Refuse a delete below a real junction.
+
+    Args:
+        tmp_path: The scratch folder.
+    """
+    outside, checkout = tmp_path / "outside", tmp_path / "checkout"
+    outside.mkdir()
+    checkout.mkdir()
+    (outside / "x.py").write_text("1")
+    make_junction(checkout / "door", outside)
+    with pytest.raises(DraftFileError, match="a link"):
+        write_to_checkout(checkout, {}, deleted=["door/x.py"])
+    assert (outside / "x.py").read_text() == "1"

@@ -13,6 +13,7 @@ from ... import safe_paths
 from ...config import settings
 from ...connectors.github_publish import RepoPublishError, push_candidates
 from ...connectors.github_repo import RepoFetchError, clone_snapshot
+from ...tests.windows_paths import act_as_junction, make_junction, on_windows
 from .. import clones, git_access
 
 
@@ -414,3 +415,35 @@ def test_a_repository_name_that_windows_cannot_keep_gets_no_folder(
         clones.clone_folder(str(tmp_path), repository)
     monkeypatch.setattr(safe_paths, "IS_WINDOWS", False)
     assert clones.clone_folder(str(tmp_path), repository).name == repository.lower().split("/")[1]
+
+
+def test_a_clone_folder_that_is_a_simulated_junction_is_not_a_clone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refuse a junction, which ``is_symlink`` does not see.
+
+    Args:
+        tmp_path: The state folder.
+        monkeypatch: Pytest's patcher.
+    """
+    folder = clones.clone_folder(str(tmp_path), "acme/app")
+    (folder / ".git").mkdir(parents=True)
+    assert clones.existing_clone(str(tmp_path), "acme/app") == folder
+    act_as_junction(monkeypatch, folder)
+    assert not folder.is_symlink()
+    assert clones.existing_clone(str(tmp_path), "acme/app") is None
+
+
+@on_windows
+def test_windows_takes_no_junction_as_a_clone(tmp_path: Path) -> None:
+    """Refuse a real junction to a repository in another place.
+
+    Args:
+        tmp_path: The state folder.
+    """
+    other = tmp_path / "other"
+    (other / ".git").mkdir(parents=True)
+    folder = clones.clone_folder(str(tmp_path), "acme/app")
+    folder.parent.mkdir(parents=True)
+    make_junction(folder, other)
+    assert clones.existing_clone(str(tmp_path), "acme/app") is None

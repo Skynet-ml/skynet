@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Literal
 
 from ..config import settings
-from ..connectors.github_repo import RepoFetchError, RepoSnapshot
+from ..connectors.github_repo import RepoFetchError, RepoSnapshot, git_command, git_environment, run_program
 from ..connectors.repo_drafts import MAX_ARCHIVE_BYTES, DraftFileError, write_to_checkout
 from ..local.folder_tree import (
     EXEC_MARKER,
@@ -741,9 +741,9 @@ def _apply_in_index(checkout: Path, patch: str) -> bool:
         Whether the patch applied; ``False`` leaves the checkout as it was.
 
     Raises:
-        RuntimeError: When the result has a link or another special file.
+        RuntimeError: When the result has a link or another special file, or Windows has no git.
     """
-    git = ["git", *SAFE_GIT, "-c", "core.ignorecase=false", f"--git-dir={checkout.parent / 'index.git'}"]
+    git = [*git_command(), *SAFE_GIT, "-c", "core.ignorecase=false", f"--git-dir={checkout.parent / 'index.git'}"]
 
     def run(*arguments: str, data: bytes = b"") -> subprocess.CompletedProcess[bytes]:
         """Run one git command on the scratch index.
@@ -755,7 +755,7 @@ def _apply_in_index(checkout: Path, patch: str) -> bool:
         Returns:
             The finished command.
         """
-        return subprocess.run([*git, *arguments], input=data, capture_output=True, check=False)
+        return run_program([*git, *arguments], input=data, env=git_environment(os.environ))
 
     if run("init", "--quiet", "--bare").returncode:
         return False

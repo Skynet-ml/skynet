@@ -16,12 +16,15 @@ import unicodedata
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
 from core import safe_paths
 from core.config import settings
+from core.connectors import github_repo
+from core.connectors.github_repo import RepoFetchError
 from core.local import folder_tree
 from core.models.blackbox import BlackboxRunRequest
 from core.service_gateway.optimization.blackbox.repo_tree import NOT_CLEAN, apply_patch, case_insensitive
@@ -1779,6 +1782,45 @@ def test_the_index_path_gives_back_git_applys_error_when_a_git_step_fails(
     assert _listed(root) == ["a.txt"]
     assert _fingerprint(root) == before
     assert not local_folder.is_applied("case")
+
+
+@pytest.mark.parametrize("planted", [False, True], ids=["installed-git", "git-in-the-current-folder"])
+def test_the_index_path_on_windows_uses_the_exact_file_settings_and_no_planted_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, planted: bool
+) -> None:
+    """Each git command has the Windows settings, and a git.exe of the current folder never runs."""
+    checkout = tmp_path / "checkout"
+    _write(checkout, {"a.txt": "a\r\n"})
+    program = shutil.which("git")
+    assert program
+    commands: list[list[str]] = []
+
+    def run(argv: list[str], **options: Any) -> subprocess.CompletedProcess[bytes]:
+        """Record a command and run it.
+
+        Args:
+            argv: The command.
+            **options: The ``run_program`` options.
+
+        Returns:
+            The finished command.
+        """
+        commands.append(argv)
+        return subprocess.run(argv, capture_output=True, check=False, **options)
+
+    monkeypatch.setattr(github_repo, "IS_WINDOWS", True)
+    monkeypatch.setattr(github_repo.shutil, "which", lambda name: ".\\git.exe" if planted else program)
+    monkeypatch.setattr(local_folder, "run_program", run)
+    if planted:
+        with pytest.raises(RepoFetchError, match="Git is not installed"):
+            local_folder._apply_in_index(checkout, _CASE_RENAME_PATCHES["rename"])
+        assert commands == []
+        return
+    assert local_folder._apply_in_index(checkout, _CASE_RENAME_PATCHES["rename"])
+    assert [path.name for path in checkout.iterdir()] == ["A.txt"]
+    assert (checkout / "A.txt").read_bytes() == b"a\r\n"
+    wanted = {"core.autocrlf=false", "core.longpaths=true", "core.symlinks=false", "core.fileMode=false"}
+    assert all(argv[0] == program and wanted <= set(argv) for argv in commands)
 
 
 @pytest.mark.parametrize(
