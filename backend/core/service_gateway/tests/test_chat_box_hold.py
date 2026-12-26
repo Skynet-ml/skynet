@@ -781,39 +781,48 @@ def test_a_background_process_is_paid_between_turns(chat: RepoChat) -> None:
     assert sum(chat.charges) == box_cents(1800)
 
 
-@pytest.mark.parametrize(("error", "asked"), [(BoxUnpaidError("no funds"), 1), (ConnectionError("no database"), 3)])
+@pytest.mark.parametrize("outage", [False, True])
 def test_a_refused_hold_is_not_asked_again_while_an_image_is_made(
-    chat: RepoChat, monkeypatch: pytest.MonkeyPatch, error: Exception, asked: int
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch, outage: bool
 ) -> None:
-    """Check that a refusal ends the wallet calls, that an outage does not, and that the image is still made."""
+    """Check that a wallet with no funds is asked once, that an outage is tried again, and that the image is made."""
     monkeypatch.setattr(attachment_sandbox, "_SAVE_LOOK_SECONDS", 0.01)
     chat.run("true")
     hold = chat.runner._hold
     assert hold is not None
+    # The hold took its part of the balance before, so nothing is free now.
+    fund(chat.engine, 0)
     work: Future[None] = Future()
-    calls: list[float] = []
+    errors: list[Exception] = []
+    cover = hold.cover
 
-    def refuse(live: float) -> None:
-        """Count the call and fail; the image is ready after the last expected call.
+    def watched(live: float) -> None:
+        """Keep what the wallet answers.
 
         Args:
             live: The box's live time.
 
         Raises:
-            Exception: Always.
+            ConnectionError: During an outage.
+            BoxUnpaidError: When the wallet has no funds.
         """
-        calls.append(live)
-        if len(calls) == asked:
-            threading.Timer(0.2 if asked == 1 else 0, work.set_result, [None]).start()
-        if len(calls) >= asked and asked > 1:
-            work.exception(timeout=5)
-        raise error
+        try:
+            if outage:
+                raise ConnectionError("no database")
+            cover(live)
+        except Exception as error:
+            errors.append(error)
+            raise
 
-    monkeypatch.setattr(hold, "cover", refuse)
+    monkeypatch.setattr(hold, "cover", watched)
+    threading.Timer(0.5, work.set_result, [None]).start()
     chat.runner._pay_while(work, hold, lambda: hold.covered)
 
     assert work.done()
-    assert len(calls) == asked
+    if outage:
+        assert len(errors) > 1
+    else:
+        assert [type(error) for error in errors] == [BoxUnpaidError]
 
 
 def test_a_settle_that_fails_is_done_again(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
