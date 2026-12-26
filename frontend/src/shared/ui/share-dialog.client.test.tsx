@@ -278,3 +278,36 @@ void test("a failed load of a hosted item offers a retry", async () => {
     await unmount();
   }
 });
+
+void test("each copy of the share link is announced", async () => {
+  Object.defineProperty(dom.window.navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: async () => undefined },
+  });
+  if (navigator !== dom.window.navigator)
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: dom.window.navigator.clipboard,
+    });
+  const { show, unmount } = mount();
+  await show(
+    <ShareDialog optimizationId="r1" source="hosted" open onOpenChange={noop} hideTrigger />,
+  );
+  const button = document.querySelector<HTMLElement>('[role="dialog"] [aria-label="Copy link"]');
+  const region = button?.parentElement?.querySelector('[role="status"]');
+  assert.ok(button && region, dialogText());
+  assert.equal(region.textContent, "", "the empty region is there before the copy");
+  const copy = () =>
+    React.act(async () => {
+      button.click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+  await copy();
+  assert.equal(region.textContent, "Link copied");
+  assert.equal(button.getAttribute("aria-label"), "Copy link", "the name is not read as well");
+  const first = region.firstChild;
+  await copy();
+  assert.equal(region.textContent, "Link copied");
+  assert.notEqual(region.firstChild, first, "a second copy adds a new node");
+  await unmount();
+});
