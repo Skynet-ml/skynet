@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { execFileSync, spawn } from "node:child_process";
-import { DEV_SECRETS_FILE, ensurePrivateDir, LEGACY_SECRETS_FILE, loadDevSecrets, loadOrCreateSecrets, SECRETS_FILE, STACK_SECRETS_FILE, writeStackSecrets } from "../src/main/secrets";
+import { DEV_SECRETS_FILE, ensurePrivateDir, LEGACY_SECRETS_FILE, loadDevSecrets, loadOrCreateSecrets, SECRETS_FILE, type SecretsCipher, STACK_SECRETS_FILE, writeStackSecrets } from "../src/main/secrets";
 import { buildChildEnv } from "../src/main/shell-env";
 import { PG_PASSWORD_VAR, PG_VOLUME, pgContainer, pgVolume, setPasswordArgs, usePostgresNames } from "../src/main/postgres";
 
@@ -17,17 +17,20 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-const mode = (file: string) => fs.statSync(file).mode & 0o777;
+/** Windows has no such modes; the profile folder is private there. */
+const expectMode = (file: string, mode: number) => {
+  if (process.platform !== "win32") expect(fs.statSync(file).mode & 0o777).toBe(mode);
+};
 
-describe("loadOrCreateSecrets", () => {
+describe.skipIf(process.platform === "win32")("loadOrCreateSecrets", () => {
   it("creates a 0600 JSON file and reuses it on the next launch", () => {
     const data = path.join(dir, "Skynet");
     const first = loadOrCreateSecrets(data);
     expect(first.created).toBe(true);
     expect(first.replacedLegacy).toBe(false);
     const file = path.join(data, SECRETS_FILE);
-    expect(mode(file)).toBe(0o600);
-    expect(mode(data)).toBe(0o700);
+    expectMode(file, 0o600);
+    expectMode(data, 0o700);
     expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(first.secrets);
     for (const value of Object.values(first.secrets)) expect(value.length).toBeGreaterThanOrEqual(32);
 
@@ -56,7 +59,7 @@ describe("loadOrCreateSecrets", () => {
     const file = path.join(dir, SECRETS_FILE);
     fs.chmodSync(file, 0o644);
     loadOrCreateSecrets(dir);
-    expect(mode(file)).toBe(0o600);
+    expectMode(file, 0o600);
   });
 
   it("refuses an incomplete file and keeps it", () => {
@@ -88,7 +91,7 @@ describe("loadOrCreateSecrets", () => {
     fs.mkdirSync(data, { mode: 0o755 });
     fs.chmodSync(data, 0o755);
     loadOrCreateSecrets(data);
-    expect(mode(data)).toBe(0o700);
+    expectMode(data, 0o700);
   });
 
   it("ignores a stale temp file from a crashed write", () => {
@@ -98,14 +101,54 @@ describe("loadOrCreateSecrets", () => {
   });
 });
 
+describe("loadOrCreateSecrets on Windows", () => {
+  // Stands in for Electron's safeStorage (DPAPI), which needs a running app.
+  const cipher: SecretsCipher = {
+    encryptString: (text) => Buffer.from(Buffer.from(`v10${text}`).map((byte) => byte ^ 0x5a)),
+    decryptString: (data) => {
+      const text = Buffer.from(data.map((byte) => byte ^ 0x5a)).toString("utf8");
+      if (!text.startsWith("v10")) throw new Error("cannot decrypt");
+      return text.slice(3);
+    },
+  };
+
+  it("keeps no secret in plain text and reads the file again", () => {
+    const first = loadOrCreateSecrets(dir, cipher, "win32");
+    expect(first.created).toBe(true);
+    const text = fs.readFileSync(path.join(dir, SECRETS_FILE), "utf8");
+    expect(Object.keys(JSON.parse(text))).toEqual(["dpapi"]);
+    for (const value of Object.values(first.secrets)) {
+      expect(text).not.toContain(value);
+      expect(Buffer.from(JSON.parse(text).dpapi, "base64").toString("latin1")).not.toContain(value);
+    }
+    expect(loadOrCreateSecrets(dir, cipher, "win32")).toEqual({ secrets: first.secrets, created: false, replacedLegacy: false });
+  });
+
+  it("writes nothing without a cipher or when the encryption fails", () => {
+    expect(() => loadOrCreateSecrets(dir, null, "win32")).toThrow(/cannot encrypt/);
+    const broken = { ...cipher, encryptString: () => { throw new Error("no DPAPI"); } };
+    expect(() => loadOrCreateSecrets(dir, broken, "win32")).toThrow(/no DPAPI/);
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it("refuses and keeps a file that it cannot decrypt, also one in plain text", () => {
+    const file = path.join(dir, SECRETS_FILE);
+    for (const content of ['{"dpapi":"AAAA"}', '{"pgPassword":"plain"}']) {
+      fs.writeFileSync(file, content);
+      expect(() => loadOrCreateSecrets(dir, cipher, "win32")).toThrow(/cannot be read/);
+      expect(fs.readFileSync(file, "utf8")).toBe(content);
+    }
+  });
+});
+
 describe("ensurePrivateDir", () => {
   it("creates a missing folder as 0700 and narrows a wider one", () => {
     const fresh = path.join(dir, "a", "b");
     ensurePrivateDir(fresh);
-    expect(mode(fresh)).toBe(0o700);
+    expectMode(fresh, 0o700);
     fs.chmodSync(fresh, 0o775);
     ensurePrivateDir(fresh);
-    expect(mode(fresh)).toBe(0o700);
+    expectMode(fresh, 0o700);
   });
 
   it("is called for the data folder before any other folder is made in it", () => {
@@ -168,8 +211,8 @@ describe("writeStackSecrets", () => {
     const data = path.join(dir, "Skynet");
     const file = writeStackSecrets(data, values);
     expect(file).toBe(path.join(data, STACK_SECRETS_FILE));
-    expect(mode(file)).toBe(0o600);
-    expect(mode(data)).toBe(0o700);
+    expectMode(file, 0o600);
+    expectMode(data, 0o700);
     expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(values);
     writeStackSecrets(data, { ...values, AUTH_SECRET: "c".repeat(64) });
     expect(JSON.parse(fs.readFileSync(file, "utf8")).AUTH_SECRET).toBe("c".repeat(64));

@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { app, BrowserWindow, nativeTheme, shell } from "electron";
+import { isWindows, type Platform } from "./platform";
+import { pickTheme, titleBarOptions } from "./theme";
 
 const SUPPORT_EMAIL = "support@skynetml.com";
 
@@ -25,10 +27,10 @@ export function readBuildInfo(bundleIdFile: string, version: string): BuildInfo 
 }
 
 /** What a link of the About page opens outside the app, or null for any other URL. */
-export function aboutTarget(url: string, build: BuildInfo, docsUrl: string): string | null {
+export function aboutTarget(url: string, build: BuildInfo, docsUrl: string, platform?: Platform): string | null {
   if (url === "skynet-about:help") return docsUrl;
   if (url === "skynet-about:support") {
-    const subject = `Skynet for Mac support (version ${build.version}${build.commit ? ` ${build.commit}` : ""})`;
+    const subject = `Skynet for ${isWindows(platform) ? "Windows" : "Mac"} support (version ${build.version}${build.commit ? ` ${build.commit}` : ""})`;
     return `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(subject)}`;
   }
   return null;
@@ -37,7 +39,7 @@ export function aboutTarget(url: string, build: BuildInfo, docsUrl: string): str
 let aboutWin: BrowserWindow | null = null;
 
 /** Open the About window, or bring the open one to the front. */
-export function showAbout(build: BuildInfo, docsUrl: string): void {
+export function showAbout(build: BuildInfo, docsUrl: string, platform?: Platform): void {
   if (aboutWin) {
     aboutWin.focus();
     return;
@@ -51,7 +53,7 @@ export function showAbout(build: BuildInfo, docsUrl: string): void {
     fullscreenable: false,
     show: false,
     title: `About ${app.name}`,
-    titleBarStyle: "hiddenInset",
+    ...titleBarOptions(pickTheme(null, nativeTheme.shouldUseDarkColors), platform),
     // Matches --bg in about.css, so no light flash shows in dark mode.
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#1d1b1b" : "#ffffff",
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
@@ -66,13 +68,14 @@ export function showAbout(build: BuildInfo, docsUrl: string): void {
   // The page has no preload: its two buttons are plain links, handled here.
   win.webContents.on("will-navigate", (event, url) => {
     event.preventDefault();
-    const target = aboutTarget(url, build, docsUrl);
+    const target = aboutTarget(url, build, docsUrl, platform);
     if (target !== null) void shell.openExternal(target);
   });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  // about.css shows "for Windows" when #windows is the target of the URL.
   const query: Record<string, string> = { version: build.version, commit: build.commit };
   if (build.builtAt !== null) query.builtAt = String(build.builtAt);
-  void win.loadFile(path.join(__dirname, "..", "renderer", "about.html"), { query });
+  void win.loadFile(path.join(__dirname, "..", "renderer", "about.html"), isWindows(platform) ? { query, hash: "windows" } : { query });
 }
 
 /** Close the About window, if it is open. */

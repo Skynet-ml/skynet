@@ -31,6 +31,7 @@ function fakeProcs(table: Record<number, string>, ignoresTerm: number[] = []) {
     sleep: async () => {},
     log: () => {},
     graceMs: 20,
+    platform: "darwin",
   };
   return { deps, signals };
 }
@@ -85,6 +86,15 @@ describe("sweepOrphans", () => {
     expect(signals.map(([, s]) => s)).toEqual(["SIGTERM", "SIGKILL", "SIGKILL"]);
   });
 
+  it("kills each recorded tree exactly once on Windows, where the number can be used again", async () => {
+    recordPid(dir, { role: "api", pgid: 100, started: API });
+    recordPid(dir, { role: "frontend", pgid: 200, started: WEB });
+    const { deps, signals } = fakeProcs({ 100: API, 200: "Wed Oct 21 03:15:00 2026" });
+    expect(await sweepOrphans(dir, { ...deps, platform: "win32" })).toBe(1);
+    expect(signals).toEqual([[-100, "SIGKILL"]]);
+    expect(readPids(dir)).toEqual([]);
+  });
+
   it("does nothing without a pid file", async () => {
     const { deps, signals } = fakeProcs({ 100: API });
     expect(await sweepOrphans(dir, deps)).toBe(0);
@@ -97,9 +107,10 @@ describe("psStartOf", () => {
     const first = psStartOf(process.pid);
     expect(first).toMatch(/\d{4}$/);
     expect(psStartOf(process.pid)).toBe(first);
-  });
+    // PowerShell can need seconds for its first start.
+  }, 60_000);
 
   it("returns null for a pid that does not exist", () => {
     expect(psStartOf(2 ** 22 + 7)).toBeNull();
-  });
+  }, 60_000);
 });

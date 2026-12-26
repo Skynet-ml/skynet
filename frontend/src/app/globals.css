@@ -3102,6 +3102,47 @@ html[data-desktop-titlebar="inset"]:not([dir="rtl"]) {
   --titlebar-inset: 68px;
 }
 
+/* Skynet for Windows draws its window buttons over the page, at the top right
+   in both text directions. The preload script puts
+   data-desktop-titlebar="overlay" on <html>, and Chromium gives the free area
+   in env(titlebar-area-*). In full screen the buttons go away and the
+   fallbacks apply. */
+html[data-desktop-titlebar="overlay"] {
+  --window-buttons-width: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
+  --window-buttons-height: env(titlebar-area-height, 0px);
+}
+html[data-desktop-titlebar="overlay"] .app-shell-header {
+  padding-right: calc(var(--window-buttons-width) + 16px);
+  -webkit-app-region: drag;
+}
+/* In RTL the Back and Forward buttons sit at the right end of the header, after the window buttons. */
+html[data-desktop-titlebar="overlay"][dir="rtl"] {
+  --titlebar-inset: var(--window-buttons-width);
+}
+/* Panels as high as the window start below the window buttons: side sheets,
+   full dialogs and the docs assistant. Their background still fills the strip. */
+html[data-desktop-titlebar="overlay"]
+  :is(
+    [data-slot="sheet-content"][style*="height: 100dvh"],
+    [role="dialog"].fixed.inset-0,
+    .fixed.end-0.inset-y-0.h-dvh
+  ) {
+  border-top: var(--window-buttons-height) solid transparent;
+}
+/* A maximized chart reads the pointer from its own box, so the box itself
+   moves down and a shadow fills the strip. */
+html[data-desktop-titlebar="overlay"] .fixed.inset-0.h-dvh.w-screen {
+  top: var(--window-buttons-height);
+  height: auto;
+  box-shadow: 0 calc(-1 * var(--window-buttons-height)) 0 var(--background);
+}
+/* The header's drag region also takes the presses on a panel above it. */
+html[data-desktop-titlebar="overlay"]
+  :is(.app-shell-header, .fixed.inset-0, .fixed.inset-y-0, [data-slot="sheet-content"])
+  :is(button, a, input, [role="button"]) {
+  -webkit-app-region: no-drag;
+}
+
 /* A chat title changes as in the session list of the Claude desktop app:
    the old title fades out into a blur in 200 ms, then the new one shows
    one grapheme after the other, each from a blur. The values are Claude's. */
