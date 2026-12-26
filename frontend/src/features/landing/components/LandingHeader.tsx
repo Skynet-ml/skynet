@@ -89,21 +89,23 @@ export function LandingHeader() {
           href="/"
           aria-label={msg("legal.chrome.home_aria")}
           className={cn(
-            "-ms-2.5 inline-flex min-h-11 w-fit items-center rounded-xl border border-transparent pe-3.5 ps-2.5 transition-[background-color,border-color] duration-[400ms] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary max-[860px]:ms-0 max-[860px]:min-h-10 max-[860px]:px-2.5",
+            "-ms-2.5 inline-flex min-h-11 w-fit items-center rounded-lg border border-transparent pe-3.5 ps-2.5 transition-[background-color,border-color] duration-[400ms] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary max-[860px]:ms-0 max-[860px]:min-h-10 max-[860px]:px-2.5",
             EASE,
             "group-data-[scrolled=true]/hdr:border-border group-data-[scrolled=true]/hdr:bg-background/85 group-data-[scrolled=true]/hdr:backdrop-blur-[14px]",
           )}
         >
           <AnimatedWordmark size={22} withMark className="max-[860px]:[&_svg]:h-[22px] max-[860px]:[&_svg]:w-auto" />
         </Link>
-        <div className={cn("flex min-h-11 items-center gap-1 rounded-xl border border-border p-1 max-[860px]:min-h-10", GLASS)}>
+        <div className={cn("flex min-h-11 items-center gap-1 rounded-lg border border-border p-1 max-[860px]:min-h-10", GLASS)}>
           <div role="radiogroup" aria-label={msg("landing.theme_label")} className="relative flex">
             <span
               aria-hidden="true"
               className={cn(
-                "absolute start-0 top-0 h-full w-1/2 rounded-md bg-muted transition-transform duration-[450ms]",
+                "absolute start-0 top-0 size-8 rounded-md bg-muted transition-transform duration-[450ms] max-[860px]:size-7",
                 EASE,
                 dark && "translate-x-full rtl:-translate-x-full",
+                // Touch screens make the buttons 44px, so the pill takes their size.
+                "any-pointer-coarse:h-full any-pointer-coarse:w-1/2",
               )}
             />
             {(["light", "dark"] as const).map((mode) => (
