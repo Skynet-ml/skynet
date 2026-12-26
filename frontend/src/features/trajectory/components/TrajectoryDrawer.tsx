@@ -513,7 +513,7 @@ function NodeBody({
 
   const evaluation = (
     <>
-        <div className="flex items-stretch rounded-md border border-border/40 bg-background/50 overflow-hidden">
+        <div className="grid auto-cols-fr grid-flow-col grid-rows-[repeat(3,auto)] rounded-md border border-border/40 bg-background/50 overflow-hidden">
           {view.iteration !== null ? (
             <StatTile
               label={msg("trajectory.node.header.label.iteration")}
@@ -708,10 +708,14 @@ function StatTile({
 }) {
   const palette = TONE_COLORS[tone];
   return (
-    <div className="flex-1 min-w-0 px-2.5 py-1.5 border-s border-border/30 first:border-s-0">
-      <div className="flex items-center gap-1 text-[0.625rem] font-semibold uppercase tracking-wider text-muted-foreground">
-        {Icon !== undefined ? <Icon className="size-2.5 opacity-70" aria-hidden={true} /> : null}
-        <span className="truncate">{label}</span>
+    // The label, value and note rows are shared by all tiles, so a label with two lines
+    // keeps the values on one line.
+    <div className="row-span-3 grid min-w-0 grid-rows-subgrid px-2.5 py-1.5 border-s border-border/30 first:border-s-0">
+      <div className="flex items-start gap-1 text-[0.625rem] font-semibold uppercase tracking-wider text-muted-foreground">
+        {Icon !== undefined ? (
+          <Icon className="h-[1lh] w-2.5 shrink-0 opacity-70" aria-hidden={true} />
+        ) : null}
+        <span className="min-w-0 break-words">{label}</span>
       </div>
       <div
         className={cn(
@@ -722,18 +726,20 @@ function StatTile({
       >
         {value}
       </div>
-      {sub !== undefined ? (
-        <div className="mt-0.5 truncate text-[9px] tabular-nums text-muted-foreground/70">
-          {sub}
-        </div>
-      ) : null}
-      {emphasis ? (
-        <div
-          aria-hidden="true"
-          className="mt-1 h-px w-6 rounded-full"
-          style={{ background: palette.bg }}
-        />
-      ) : null}
+      <div>
+        {sub !== undefined ? (
+          <div className="mt-0.5 truncate text-[9px] tabular-nums text-muted-foreground/70">
+            {sub}
+          </div>
+        ) : null}
+        {emphasis ? (
+          <div
+            aria-hidden="true"
+            className="mt-1 h-px w-6 rounded-full"
+            style={{ background: palette.bg }}
+          />
+        ) : null}
+      </div>
     </div>
   );
 }

@@ -197,10 +197,16 @@ function SkeletonRows({ layoutKey }: { layoutKey: string }) {
     <ul className="flex h-full flex-col overflow-hidden" aria-busy="true">
       {Array.from({ length: rows }, (_, i) => (
         <li key={i} className="flex items-start gap-3 px-4 py-3">
-          <Skeleton width={16} height={16} borderRadius={4} />
-          <span className="flex flex-1 flex-col gap-1.5">
-            <Skeleton height={14} width="75%" />
-            <Skeleton height={11} width="45%" />
+          <Skeleton
+            width={16}
+            height={16}
+            borderRadius={4}
+            containerClassName="mt-0.5 leading-none"
+          />
+          {/* The two line heights and the gap of ItemRow. */}
+          <span className="flex flex-1 flex-col gap-0.5">
+            <Skeleton height={14} width="75%" containerClassName="flex h-5 items-center" />
+            <Skeleton height={11} width="45%" containerClassName="flex h-4 items-center" />
           </span>
         </li>
       ))}

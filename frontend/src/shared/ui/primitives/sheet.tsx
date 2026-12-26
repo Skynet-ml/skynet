@@ -6,6 +6,7 @@ import { Dialog as SheetPrimitive } from "radix-ui";
 
 import { cn } from "@/shared/lib/utils";
 import { msg } from "@/shared/lib/messages";
+import { modalScrimClass } from "./modal-scrim";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./tooltip";
 
 function Sheet({ ...props }: React.ComponentProps<typeof SheetPrimitive.Root>) {
@@ -28,7 +29,8 @@ function SheetOverlay({
     <SheetPrimitive.Overlay
       data-slot="sheet-overlay"
       className={cn(
-        "fixed inset-0 bg-black/50 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:duration-(--duration-sheet-out) data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:duration-(--duration-sheet-in)",
+        modalScrimClass,
+        "data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:duration-(--duration-sheet-out) data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:duration-(--duration-sheet-in)",
         className,
       )}
       style={{ zIndex: 50 }}
@@ -83,6 +85,8 @@ function SheetContent({
         {showCloseButton && (
           <TooltipProvider>
             <Tooltip>
+              {/* The X stands on the middle of the title line: the p-4 header plus half a line of
+                the h2, which is smaller on a phone. */}
               {/* The tooltip repeats the label, so screen readers must not read it twice. It opens
                 only on hover: the dialog can focus this button on open, and a focus tooltip
                 would then catch the first Escape. */}
@@ -93,7 +97,7 @@ function SheetContent({
               >
                 <SheetPrimitive.Close
                   data-slot="sheet-close"
-                  className="close-button absolute top-4 end-4 [@media(any-pointer:coarse)]:top-2 [@media(any-pointer:coarse)]:end-2"
+                  className="close-button absolute top-[2.2rem] end-4 -translate-y-1/2 max-sm:top-8 [@media(any-pointer:coarse)]:end-2"
                 >
                   <X />
                   <span className="sr-only">{msg("shared.dialog.close")}</span>

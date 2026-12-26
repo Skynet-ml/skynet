@@ -173,6 +173,14 @@
     @slot;
   }
 }
+/* A screen too short to pin a dialog's top and bottom rows around a list. A phone
+   stacks those rows, so it runs out of height sooner. */
+@custom-variant short-dialog {
+  @media (max-height: 560px), ((max-width: 639px) and (max-height: 720px)) {
+    @slot;
+  }
+}
+
 /* Screens where the opening figure does not fit above centred letters: at full
    size the pair needs 568px of height. */
 @custom-variant splash-phone {
@@ -1164,6 +1172,22 @@ main {
   animation: fadeIn var(--duration-base) ease-out;
   /* Keep the same protection for routes that constrain <main> into the scroller. */
   scrollbar-gutter: stable;
+}
+
+/* The page steps back a little while a modal dialog is open; one or many open
+   dialogs make the same single step. Radix draws the overlay only for a modal
+   dialog, as a child of <body>. Sheets, menus and popovers do not match.
+   `scale` makes the page the containing block of its fixed children, so a page
+   that shows one (a selection bar, a full-screen graph) stays still.
+   page-step-back.ts sets the fixed point. */
+@media (prefers-reduced-motion: no-preference) {
+  .page-step-back {
+    transition: scale var(--duration-dialog-out) ease-in;
+  }
+  body:has(> [data-slot="dialog-overlay"][data-state="open"]) .page-step-back:not(:has(.fixed)) {
+    scale: 0.985;
+    transition: scale var(--duration-dialog-in) cubic-bezier(0.16, 1, 0.3, 1);
+  }
 }
 
 /* The desktop sidebar is position:fixed (a locked rail), so it's out of flow and

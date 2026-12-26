@@ -60,6 +60,7 @@ for (const name of Object.getOwnPropertyNames(dom.window)) {
 let calls: string[] = [];
 let statusFails = false;
 let sharingFails = false;
+let sharingHangs = false;
 globalThis.fetch = ((input: string, init?: RequestInit) => {
   const path = input.replace("http://localhost:8000", "");
   calls.push(`${init?.method ?? "GET"} ${path}`);
@@ -73,6 +74,7 @@ globalThis.fetch = ((input: string, init?: RequestInit) => {
   const id = /\/(?:conversations|optimizations)\/([^/]+)\/(?:sharing|visibility)/.exec(path)?.[1];
   if (!id) return json({});
   if (sharingFails) return json({ detail: "down" }, 502);
+  if (sharingHangs) return new Promise<Response>(() => {});
   return json({
     is_private: true,
     general_access: "anyone",
@@ -183,6 +185,25 @@ void test("a hosted run shares through the hosted proxy with a hosted link", asy
   assert.ok(calls.includes("GET /local/hosted/optimizations/r9/sharing"), calls.join("\n"));
   assert.match(dialogText(), /https:\/\/app\.test\/share\/tok-r9/);
   await unmount();
+});
+
+void test("the loading dialog draws the rows that the loaded dialog had", async () => {
+  const rows = () => document.querySelectorAll('[role="dialog"] .space-y-3 > *').length;
+  const run = (id: string) => (
+    <ShareDialog optimizationId={id} source="hosted" open onOpenChange={noop} hideTrigger />
+  );
+  const loaded = mount();
+  await loaded.show(run("r1"));
+  assert.match(dialogText(), /tok-r1/);
+  const loadedRows = rows();
+  await loaded.unmount();
+  sharingHangs = true;
+  const loading = mount();
+  await loading.show(run("r2"));
+  assert.doesNotMatch(dialogText(), /tok-r2/);
+  assert.equal(rows(), loadedRows);
+  sharingHangs = false;
+  await loading.unmount();
 });
 
 void test("a run on this Mac keeps only its Explore row", async () => {
