@@ -22,7 +22,7 @@ from tokenizers import Tokenizer
 try:
     import resource
 except ImportError:
-    # Windows does not have this module. There, ``main`` fails before it opens the file, so no file passes.
+    # Windows does not have this module. There, ``main`` stops before it opens the file, so no file passes.
     resource: Any = None
 
 # Python's own failures use 1 and 2.
@@ -150,7 +150,12 @@ def main(path: str, config_path: str) -> int:
 
     Returns:
         ``0``, or the exit code for what is wrong.
+
+    Raises:
+        SystemExit: On Windows, which cannot limit this process.
     """
+    if resource is None:
+        sys.exit("This check needs the process limits of Linux or macOS. It does not run on Windows.")
     resource.setrlimit(resource.RLIMIT_CPU, (_CPU_SECONDS, _CPU_SECONDS))
     resource.setrlimit(resource.RLIMIT_FSIZE, (_FILE_BYTES, _FILE_BYTES))
     if sys.platform == "linux":

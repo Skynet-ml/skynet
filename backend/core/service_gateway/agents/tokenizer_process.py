@@ -4,17 +4,23 @@ The load of such a tokenizer holds the interpreter lock for up to a second, so
 in a thread of the server it would stop every open chat. The helper runs this
 module as a script and not with ``multiprocessing``, which would run the
 server's main file again, and with it the whole app. It ends when the server
-does, also after a crash, because its input then ends. Its error output is
-dropped, because an error can hold the text of a prompt.
+does, also after a crash, because its input then ends. Only a load or a count
+that runs at that time goes on first, and a count has its deadline. Its error
+output is dropped, because an error can hold the text of a prompt.
 
 Nothing can stop a tokenizer inside a long text, and no cut of a text keeps the
 count of every vendor's tokenizer. So the helper counts in a fork of itself,
 which has the loaded tokenizer and ends at the deadline.
+
+Windows has no fork. There the helper counts in itself, and the server ends the
+helper at the deadline and starts the next one. When the server crashed, the
+helper ends itself one second after the deadline.
 """
 
 from __future__ import annotations
 
 import contextlib
+import faulthandler
 import json
 import logging
 import os
@@ -30,7 +36,7 @@ from pathlib import Path
 from queue import SimpleQueue
 from typing import Any
 
-from ...platform_compat import resource
+from ...platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs, resource
 from .open_tokenizers import _LOADED_TOKENIZERS, Source, open_tokenizer
 
 logger = logging.getLogger(__name__)
@@ -55,11 +61,17 @@ def serve(requests: Iterable[bytes], answers: Any) -> None:
         request = json.loads(line)
         try:
             source = Source(*request["source"])
+            if IS_WINDOWS and source.kind == "stored":
+                # No memory limit exists here for a file that nobody at Skynet read. Only the hosted servers store them.
+                raise NotImplementedError
             count = open_tokenizer(source)
             # Every process of a computer reads the same monotonic clock.
             seconds = request["deadline"] - time.monotonic()
             memory = _STORED_COUNT_BYTES if source.kind == "stored" else None
-            answer = _count_in_fork(count, request["parts"], seconds, memory)
+            if IS_WINDOWS:
+                answer = _count_here(count, request["parts"], seconds)
+            else:
+                answer = _count_in_fork(count, request["parts"], seconds, memory)
         except Exception as error:  # one bad file or text must not end the helper
             answer = {"error": type(error).__name__}
         answers.write(json.dumps(answer).encode() + b"\n")
@@ -76,6 +88,32 @@ def _limit_memory(added: int) -> None:
         pages = int(Path("/proc/self/statm").read_text(encoding="ascii").split()[0])
         limit = pages * os.sysconf("SC_PAGE_SIZE") + added
         resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+
+
+def _count_here(count: Callable[[str], int], parts: list[list[str]], seconds: float) -> dict[str, Any]:
+    """Count the parts in this process, for Windows. The server ends the process when the time is over.
+
+    A panic of the tokenizer library is not an ``Exception``. It must not end the helper, which has no fork here.
+
+    Args:
+        count: The counter of a loaded tokenizer.
+        parts: The texts of each part.
+        seconds: The time for the count.
+
+    Returns:
+        The ``tokens`` of each part, or an ``error``, which is ``TimeoutError`` when no time is left.
+    """
+    if seconds <= 0:
+        return {"error": TimeoutError.__name__}
+    # A server that crashed cannot end this process. This timer needs no interpreter lock, so no count can block it.
+    # It is a second late, so that a server that still runs acts first.
+    faulthandler.dump_traceback_later(seconds + 1, exit=True)
+    try:
+        return {"tokens": [sum(count(text) for text in texts) for texts in parts]}
+    except BaseException as error:
+        return {"error": type(error).__name__}
+    finally:
+        faulthandler.cancel_dump_traceback_later()
 
 
 def _count_in_fork(
@@ -211,6 +249,50 @@ class TokenizerProcess:
             else:
                 request.answer.set_result(tokens)
 
+    def _start(self) -> subprocess.Popen[bytes]:
+        """Start a helper, which has no tokenizer yet.
+
+        Returns:
+            The helper.
+        """
+        self._loaded = {}
+        group: dict[str, Any] = new_group_kwargs() if IS_WINDOWS else {}
+        # A type checker cannot see through the extra arguments that this Popen gives bytes.
+        process: subprocess.Popen[Any] = subprocess.Popen(
+            _COMMAND,
+            cwd=_BACKEND,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            **group,
+        )
+        return process
+
+    def _ask_on_windows(
+        self, process: subprocess.Popen[bytes], request: _Request, parts: list[list[str]]
+    ) -> dict[str, Any]:
+        """Send one request to a helper that cannot stop its own count.
+
+        Args:
+            process: The helper.
+            request: The request.
+            parts: The texts to count, or an empty list for only the load.
+
+        Returns:
+            The answer.
+        """
+        # The load is a request of its own, because it goes on after the deadline and only the count must end.
+        load = _line(request, [])
+        answer = _exchange(process, load)
+        if not parts or "tokens" not in answer:
+            return answer
+        with contextlib.suppress(TimeoutError):
+            return _exchange_in_time(process, _line(request, parts), request.deadline)
+        # Load the tokenizer again now. Else a load that uses most of a turn's time would do so in every turn.
+        self._process = self._start()
+        _exchange(self._process, load)
+        return {"error": TimeoutError.__name__}
+
     def _ask(self, request: _Request) -> list[int]:
         """Send one request to the helper, and start the helper again when it died.
 
@@ -225,14 +307,7 @@ class TokenizerProcess:
             RuntimeError: If the tokenizer failed.
         """
         if self._process is None or not self._alive():
-            self._loaded = {}
-            self._process = subprocess.Popen(
-                _COMMAND,
-                cwd=_BACKEND,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-            )
+            self._process = self._start()
         source = request.source
         parts = request.parts
         if time.monotonic() >= request.deadline:
@@ -242,9 +317,11 @@ class TokenizerProcess:
             if source not in self._loaded and full and not next(iter(self._loaded.values())):
                 raise TimeoutError
             parts = []
-        line = json.dumps({"source": source, "parts": parts, "deadline": request.deadline}).encode() + b"\n"
         try:
-            answer = _exchange(self._process, line)
+            if IS_WINDOWS:
+                answer = self._ask_on_windows(self._process, request, parts)
+            else:
+                answer = _exchange(self._process, _line(request, parts))
         except Exception:
             self._process.kill()
             logger.warning("The tokenizer process ended with code %s", self._process.wait())
@@ -258,6 +335,19 @@ class TokenizerProcess:
         if answer.get("error") == TimeoutError.__name__:
             raise TimeoutError
         raise RuntimeError(f"The tokenizer failed: {answer.get('error')}")
+
+
+def _line(request: _Request, parts: list[list[str]]) -> bytes:
+    """Write a request for the helper.
+
+    Args:
+        request: The request.
+        parts: The texts to count.
+
+    Returns:
+        One JSON line.
+    """
+    return json.dumps({"source": request.source, "parts": parts, "deadline": request.deadline}).encode() + b"\n"
 
 
 def _exchange(process: subprocess.Popen[bytes], line: bytes) -> dict[str, Any]:
@@ -287,6 +377,42 @@ def _exchange(process: subprocess.Popen[bytes], line: bytes) -> dict[str, Any]:
             process.stdin.close()
         raise ConnectionError("The tokenizer process ended")
     return json.loads(answer)
+
+
+def _exchange_in_time(process: subprocess.Popen[bytes], line: bytes, deadline: float) -> dict[str, Any]:
+    """Send one request to the helper, and end the helper when it does not answer in time.
+
+    Args:
+        process: The helper, from :func:`new_group_kwargs`.
+        line: The request.
+        deadline: The end of the time, on the monotonic clock.
+
+    Returns:
+        The answer.
+
+    Raises:
+        TimeoutError: If the time is over. The helper has ended then.
+        ConnectionError: If the helper died before that.
+    """
+    late = threading.Event()
+
+    def stop() -> None:
+        """End the helper, which also ends the wait for its answer."""
+        late.set()
+        kill_tree(process)
+
+    timer = threading.Timer(max(0, deadline - time.monotonic()), stop)
+    timer.daemon = True
+    timer.start()
+    try:
+        return _exchange(process, line)
+    finally:
+        timer.cancel()
+        timer.join()
+        # Also when the answer came just as the time ended, because the helper is lost then too.
+        if late.is_set():
+            process.wait()
+            raise TimeoutError
 
 
 tokenizer_process = TokenizerProcess()
