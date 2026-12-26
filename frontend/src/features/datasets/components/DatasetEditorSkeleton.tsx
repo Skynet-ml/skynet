@@ -18,19 +18,27 @@ import { msg } from "@/shared/lib/messages";
 /** Rows the editor shows per page. */
 export const EDITOR_PAGE_SIZE = 100;
 
+/** The line of the back link and the autosave state. It is higher than each of its texts. */
+export const EDITOR_BACK_CLASS =
+  "flex min-h-8 items-center justify-between gap-2 any-pointer-coarse:min-h-[44px]";
 /**
  * The title row of the editor and of its skeleton. The width of the page decides if the actions go
- * below the title, not the width of the actions: they change with the language, and the usage count
- * loads after the page. The actions are wider on touch.
+ * below the title, not the width of the actions, which are wider on touch.
  */
 export const EDITOR_HEADER_CLASS =
   "flex flex-wrap items-center gap-2 lg:gap-3 not-any-pointer-coarse:@min-[500px]:flex-nowrap any-pointer-coarse:@min-[580px]:flex-nowrap";
 export const EDITOR_TITLE_CLASS =
   "min-w-0 basis-full not-any-pointer-coarse:@min-[500px]:flex-1 any-pointer-coarse:@min-[580px]:flex-1";
-export const EDITOR_ACTIONS_CLASS = "flex flex-wrap items-center gap-2 lg:gap-3";
-/** Undo and redo. On touch phones too narrow for all actions and the count, they have their own line. */
+// The 44px touch boxes already hold the icons apart; without a gap the line fits a 320px phone.
+export const EDITOR_ACTIONS_CLASS =
+  "flex flex-wrap items-center gap-2 lg:gap-3 any-pointer-coarse:@max-[280px]:gap-x-0";
+/**
+ * Undo and redo. On touch they have their own line on each page that is too narrow for the widest
+ * actions (Russian, with a count of three digits: 370px). With a lower limit, the usage count,
+ * which loads after the page, wraps the actions in some languages and moves the table.
+ */
 export const EDITOR_HISTORY_CLASS =
-  "flex items-center gap-0.5 any-pointer-coarse:@max-[310px]:basis-full";
+  "flex items-center gap-0.5 any-pointer-coarse:@max-[380px]:basis-full";
 
 /** What the editor last rendered for a dataset: its columns, rows on the page, and pager. */
 interface EditorLayout {
@@ -75,7 +83,7 @@ export function DatasetEditorSkeleton({ datasetId }: { datasetId?: string } = {}
   return (
     <AppSkeletonTheme>
       <div className="@container flex flex-col gap-4 pb-12" aria-hidden="true">
-        <div className={`flex h-7 items-center self-start ${COARSE_44}`}>
+        <div className={EDITOR_BACK_CLASS}>
           <Skeleton width={110} height={12} containerClassName="flex leading-none" />
         </div>
 
@@ -94,7 +102,7 @@ export function DatasetEditorSkeleton({ datasetId }: { datasetId?: string } = {}
               <IconBone />
               <IconBone />
             </div>
-            <div className="relative">
+            <div className="relative flex">
               {/* The usage button's own label, not visible, gives the bone its width in each language. */}
               <Button variant="ghost" size="sm" className="invisible gap-1.5">
                 <ChartLineUp className="size-4" />

@@ -61,6 +61,7 @@ import { cn } from "@/shared/lib/utils";
 import {
   DatasetEditorSkeleton,
   EDITOR_ACTIONS_CLASS,
+  EDITOR_BACK_CLASS,
   EDITOR_HEADER_CLASS,
   EDITOR_HISTORY_CLASS,
   EDITOR_PAGE_SIZE,
@@ -993,7 +994,7 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
 
   return (
     <div ref={rootRef} className="@container flex flex-col gap-4 pb-12">
-      <div className="flex min-h-7 items-center justify-between gap-2">
+      <div className={EDITOR_BACK_CLASS}>
         <div className="shrink-0">
           {onBack ? (
             <BackLink onClick={onBack} label={msg("datasets.editor.back")} />
