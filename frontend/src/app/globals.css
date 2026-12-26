@@ -652,9 +652,10 @@ body {
   overflow-x: hidden; /* Prevent decorative orbs and wide content from causing horizontal scroll */
 }
 
-/* Hidden makes body a scroll box of its own, and sticky headers then scroll away with it. */
+/* Hidden makes body a scroll box of its own, and sticky headers then scroll away with it.
+   Clip both axes: out-of-flow text inside an inner scroller must not make the page longer. */
 body {
-  overflow-x: clip;
+  overflow: clip;
 }
 
 /* Per-locale UI font, keyed off <html lang>. Onest (Latin + Cyrillic) and Heebo
@@ -1273,7 +1274,7 @@ html body[data-scroll-locked] {
   padding-right: 0 !important;
   padding-left: 0 !important;
   /* Its overflow: hidden would make body a scroll box, and sticky headers would jump away. */
-  overflow: clip visible !important;
+  overflow: clip !important;
   --removed-body-scroll-bar-size: 0px;
 }
 
