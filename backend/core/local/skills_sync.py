@@ -1277,7 +1277,7 @@ def _is_special(path: Path) -> bool:
     if stat.S_ISLNK(info.st_mode):
         return False
     # A junction has the mode of a folder, so a copy would take the files of its target.
-    return stat_redirects(info) or not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode))
+    return is_redirect(path) or not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode))
 
 
 def _copy_tree(source: Path, folder: Path) -> None:

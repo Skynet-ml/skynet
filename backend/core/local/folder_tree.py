@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..safe_paths import is_redirect, stat_redirects
+from ..safe_paths import is_redirect
 from ..safe_paths import open_below as open_no_follow
 
 # Always left out, with or without a .gitignore: tool state and installed
@@ -329,7 +329,7 @@ def is_listed_file(root: str | os.PathLike[str], rel: str) -> bool:
             info = child.lstat()
         except OSError:
             return False
-        if stat_redirects(info) or not _name_kept(name):
+        if is_redirect(child) or not _name_kept(name):
             return False
         is_dir, is_file = stat.S_ISDIR(info.st_mode), stat.S_ISREG(info.st_mode)
         if not _kind_kept(child, child_rel, is_dir, is_file, rules):

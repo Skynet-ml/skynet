@@ -7,9 +7,13 @@ On Unix this is ``dir_fd`` with ``O_NOFOLLOW``. Python has neither on Windows, s
 which also opens a name from an open folder, and it adds the checks that only Windows needs:
 
 - A name that Windows can read as another name, a stream or a device is refused (:func:`check_name`).
-- A symbolic link, a junction and every other reparse point is refused. A user makes a junction without admin rights.
+- A symbolic link, a junction and every other reparse point that stands for another path is refused, and so is one of
+  an unknown kind. A user makes a junction without admin rights. A OneDrive file or folder is a reparse point too, but
+  it stands for itself, so it passes.
 - After each open, Windows gives the real path of the open file. It must be the asked name in the open folder. This
   refuses a short name such as ``GIT~1``, which is a second name for ``.git``.
+- An open that follows no link may not give the content of a OneDrive file that is only in the cloud. So after the link
+  check, a read opens the same file again from its handle, and Windows gives the content or an error.
 
 A folder is an ``int`` descriptor on both systems, so ``os.close``, ``os.dup`` and ``os.fstat`` work on it. File modes
 have no effect on Windows: there, the access list of the user's profile folder limits who can read a file.
@@ -83,6 +87,7 @@ _DELETE_NOW = 0x1 | 0x2 | 0x10
 # A disk such as FAT, or an old Windows, gives one of these for ``_DISPOSITION_INFO_EX`` or its flags.
 _NOT_SUPPORTED = (1, 50, 87)
 _BASIC_INFO = 0
+_ATTRIBUTE_TAG_INFO = 9
 _FULL_DIRECTORY_INFO = 14
 _FULL_DIRECTORY_RESTART_INFO = 15
 _ERROR_NO_MORE_FILES = 18
@@ -134,6 +139,12 @@ class _BasicInfo(ctypes.Structure):
         ("ChangeTime", ctypes.c_int64),
         ("FileAttributes", wintypes.DWORD),
     ]
+
+
+class _TagInfo(ctypes.Structure):
+    """``FILE_ATTRIBUTE_TAG_INFO``: the attributes and the reparse tag of an open file."""
+
+    _fields_ = [("FileAttributes", wintypes.DWORD), ("ReparseTag", wintypes.DWORD)]
 
 
 class _RenameHeader(ctypes.Structure):
@@ -236,7 +247,7 @@ def check_links(path: StrPath) -> None:
             info = os.lstat(step)
         except (FileNotFoundError, NotADirectoryError):
             return
-        if not (stat_redirects(info) and getattr(info, "st_reparse_tag", _NAME_SURROGATE) & _NAME_SURROGATE):
+        if not _path_redirects(step, info):
             done = step
             continue
         links += 1
@@ -270,10 +281,10 @@ def _split(path: str) -> tuple[str, list[str]]:
 
 
 def is_redirect(path: StrPath) -> bool:
-    """Tell whether a path is a symbolic link or, on Windows, any reparse point.
+    """Tell whether a path is a symbolic link or, on Windows, any reparse point that stands for another path.
 
     :func:`.platform_compat.is_link` answers only for symbolic links and junctions. This one is for a folder that a
-    program may not leave, so it also answers yes for the kinds that it does not know.
+    program may not leave, so it also answers yes for the other kinds, and when Windows does not tell the kind.
 
     Args:
         path: The path. The function does not follow it.
@@ -285,19 +296,77 @@ def is_redirect(path: StrPath) -> bool:
         info = os.lstat(path)
     except (OSError, ValueError):
         return False
-    return stat_redirects(info)
+    return _path_redirects(path, info)
 
 
 def stat_redirects(info: os.stat_result) -> bool:
-    """Tell the same as :func:`is_redirect` from an ``lstat`` result.
+    """Tell the same as :func:`is_redirect` from the entry of a folder listing.
 
     Args:
-        info: The result of ``lstat``, or of ``DirEntry.stat(follow_symlinks=False)``.
+        info: The result of ``DirEntry.stat(follow_symlinks=False)``. ``lstat`` gives no tag for a cloud file, so this
+            function takes such a result for a link. Use :func:`is_redirect` for a path.
 
     Returns:
-        Whether the entry is a link or a reparse point.
+        Whether the entry is a link, or a reparse point that stands for another path or has no known tag.
     """
-    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & _REPARSE_POINT)
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    is_reparse_point = bool(getattr(info, "st_file_attributes", 0) & _REPARSE_POINT)
+    return is_reparse_point and _is_link_tag(getattr(info, "st_reparse_tag", 0))
+
+
+def _path_redirects(path: StrPath, info: os.stat_result) -> bool:
+    """Do the work of :func:`is_redirect` for a path with its ``lstat`` result.
+
+    Args:
+        path: The path.
+        info: The result of ``lstat``.
+
+    Returns:
+        Whether the path is a link. True also when Windows does not tell the kind of a reparse point.
+    """
+    if not stat_redirects(info):
+        return False
+    if not IS_WINDOWS or stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0):
+        return True
+    # Python follows a cloud file in ``lstat`` and then gives the tag 0, so read the tag from the entry itself.
+    try:
+        descriptor = _open_path(os.fspath(path), _READ_ATTRIBUTES | _SYNCHRONIZE, _SHARE_ALL)
+    except OSError:
+        return True
+    try:
+        return _is_link(descriptor)
+    except OSError:
+        return True
+    finally:
+        os.close(descriptor)
+
+
+def _is_link_tag(tag: int) -> bool:
+    """Tell whether a reparse tag is of a link. This is the one rule of the module for all reparse points.
+
+    Args:
+        tag: The tag; 0 when Windows did not give it.
+
+    Returns:
+        True for a tag that stands for another path, and for no tag. False for a cloud file.
+    """
+    return not tag or bool(tag & _NAME_SURROGATE)
+
+
+def _is_link(descriptor: int) -> bool:
+    """Tell whether an open entry is a link.
+
+    Args:
+        descriptor: The entry, opened without following it.
+
+    Returns:
+        The answer of :func:`_is_link_tag` for a reparse point; False for another entry.
+
+    Raises:
+        OSError: When Windows cannot read the attributes or the tag.
+    """
+    return bool(_attributes(descriptor) & _REPARSE_POINT) and _is_link_tag(_tag(descriptor))
 
 
 def open_root(root: StrPath) -> int:
@@ -316,7 +385,8 @@ def open_root(root: StrPath) -> int:
     if not IS_WINDOWS:
         return os.open(root, _FOLDER_FLAGS)
     check_root(root)
-    return _checked(_open_path(os.path.normpath(root)), folder=True)
+    descriptor = _checked(_open_path(os.path.normpath(root), _GENERIC_READ, _SHARE_READ_WRITE), folder=True)
+    return _with_content(descriptor, _SHARE_READ_WRITE)
 
 
 def open_folder(folder: int, name: str) -> int:
@@ -413,7 +483,7 @@ def entry_mode(folder: int, name: str) -> int:
         name: The name in it.
 
     Returns:
-        The mode. A reparse point of any kind has the mode of a symbolic link.
+        The mode. A junction, or another reparse point that stands for another path, has the mode of a symbolic link.
 
     Raises:
         FileNotFoundError: When nothing has this name.
@@ -437,7 +507,7 @@ def _listed_mode(folder: int, name: str) -> int:
     descriptor = _open_at(folder, name, _READ_ATTRIBUTES | _SYNCHRONIZE, _SHARE_ALL, _OPEN, 0)
     try:
         _check_place(folder, name, descriptor)
-        if _attributes(descriptor) & _REPARSE_POINT:
+        if _is_link(descriptor):
             return stat.S_IFLNK
         return os.fstat(descriptor).st_mode
     finally:
@@ -792,11 +862,13 @@ def _open_child(
         The descriptor.
 
     Raises:
-        OSError: When the name is refused, the entry is a reparse point, or its real path is not ``name`` in ``folder``.
+        OSError: When the name is refused, the entry is a link, or its real path is not ``name`` in ``folder``.
     """
     if not listed:
         check_name(name)
     descriptor = _checked(_open_at(folder, name, access, share, disposition, options), folder=bool(is_folder))
+    if access == _GENERIC_READ:
+        descriptor = _with_content(descriptor, share)
     try:
         _check_place(folder, name, descriptor)
     except BaseException:
@@ -806,7 +878,7 @@ def _open_child(
 
 
 def _checked(descriptor: int, *, folder: bool) -> int:
-    """Refuse an open entry that is a reparse point, and close it.
+    """Refuse an open entry that is a link, and close it.
 
     Args:
         descriptor: The open entry.
@@ -816,10 +888,10 @@ def _checked(descriptor: int, *, folder: bool) -> int:
         ``descriptor``.
 
     Raises:
-        OSError: With ``ELOOP`` for a reparse point, or ``ENOTDIR`` for an entry that must be a folder and is not.
+        OSError: With ``ELOOP`` for a link, or ``ENOTDIR`` for an entry that must be a folder and is not.
     """
     try:
-        if _attributes(descriptor) & _REPARSE_POINT:
+        if _is_link(descriptor):
             raise OSError(errno.ELOOP, "The path is a link")
         if folder and not stat.S_ISDIR(os.fstat(descriptor).st_mode):
             raise NotADirectoryError(errno.ENOTDIR, "Not a folder")
@@ -827,6 +899,35 @@ def _checked(descriptor: int, *, folder: bool) -> int:
         os.close(descriptor)
         raise
     return descriptor
+
+
+def _with_content(descriptor: int, share: int) -> int:
+    """Open a checked entry again, so that a read gives the content of a file that is only in the cloud.
+
+    This is for every entry, because Windows can hide from a program that a file is in the cloud. The new open starts
+    from the open entry and not from its name, so another entry cannot take its place.
+
+    Args:
+        descriptor: The entry, open for reading and not a link. It is closed.
+        share: The share mode of the first open.
+
+    Returns:
+        The new descriptor.
+
+    Raises:
+        OSError: When Windows cannot open the content, or it is of another entry.
+    """
+    try:
+        content = _reopen(descriptor, _GENERIC_READ, share)
+        try:
+            if not os.path.samestat(os.fstat(descriptor), os.fstat(content)):
+                raise OSError(errno.ELOOP, "The path leads to another place")
+        except BaseException:
+            os.close(content)
+            raise
+    finally:
+        os.close(descriptor)
+    return content
 
 
 def _check_place(folder: int, name: str, descriptor: int) -> None:
@@ -859,8 +960,7 @@ def _delete(folder: int, name: str, *, is_folder: bool) -> None:
     descriptor = _open_at(folder, name, _DELETE | _READ_ATTRIBUTES | _SYNCHRONIZE, _SHARE_ALL, _OPEN, 0)
     try:
         _check_place(folder, name, descriptor)
-        linked = bool(_attributes(descriptor) & _REPARSE_POINT)
-        if is_folder != (stat.S_ISDIR(os.fstat(descriptor).st_mode) and not linked):
+        if is_folder != (stat.S_ISDIR(os.fstat(descriptor).st_mode) and not _is_link(descriptor)):
             raise OSError(errno.ENOTDIR if is_folder else errno.EISDIR, "The path has another kind", name)
         _mark_deleted(descriptor)
     finally:
@@ -891,6 +991,8 @@ def _libraries() -> tuple[Any, Any]:
         wintypes.HANDLE,
     ]
     kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.ReOpenFile.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD]
+    kernel32.ReOpenFile.restype = wintypes.HANDLE
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.GetFinalPathNameByHandleW.argtypes = [
         wintypes.HANDLE,
@@ -971,8 +1073,8 @@ def _handle(descriptor: int) -> int:
     return msvcrt.get_osfhandle(descriptor)  # ty: ignore[missing-union-attribute]
 
 
-def _open_path(path: str, access: int = _GENERIC_READ, share: int = _SHARE_READ_WRITE) -> int:
-    """Open a folder by its full path, and do not follow a reparse point at the last part.
+def _open_path(path: str, access: int, share: int) -> int:
+    """Open a file or folder by its full path, and do not follow a reparse point at the last part.
 
     Args:
         path: The path.
@@ -1045,6 +1147,46 @@ def _open_at(folder: int, name: str, access: int, share: int, disposition: int, 
         raise _error(ntdll.RtlNtStatusToDosError(status))
     writes = access & _GENERIC_WRITE == _GENERIC_WRITE
     return _descriptor(handle.value or 0, os.O_WRONLY if writes else os.O_RDONLY)
+
+
+def _reopen(descriptor: int, access: int, share: int) -> int:
+    """Open an open file or folder again, in the normal way that gives the content of a cloud file.
+
+    Args:
+        descriptor: The open entry.
+        access: The access mask.
+        share: The share mode.
+
+    Returns:
+        The new descriptor.
+
+    Raises:
+        OSError: When Windows cannot open it.
+    """
+    handle = _libraries()[0].ReOpenFile(_handle(descriptor), access, share, _FLAG_BACKUP_SEMANTICS)
+    if handle is None or handle == ctypes.c_void_p(-1).value:
+        raise _error()
+    return _descriptor(handle, os.O_RDONLY)
+
+
+def _tag(descriptor: int) -> int:
+    """Read the reparse tag of an open file or folder.
+
+    Args:
+        descriptor: The entry, opened without following it.
+
+    Returns:
+        The tag; 0 when it is not a reparse point.
+
+    Raises:
+        OSError: When Windows cannot read it.
+    """
+    info = _TagInfo()
+    if not _libraries()[0].GetFileInformationByHandleEx(
+        _handle(descriptor), _ATTRIBUTE_TAG_INFO, ctypes.byref(info), ctypes.sizeof(info)
+    ):
+        raise _error()
+    return info.ReparseTag
 
 
 def _attributes(descriptor: int) -> int:

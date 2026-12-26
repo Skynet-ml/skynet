@@ -15,12 +15,20 @@ import struct
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
 from core import safe_paths
 from core.platform_compat import IS_WINDOWS
-from core.tests.windows_paths import make_junction, make_server_link, on_windows, short_name
+from core.tests.windows_paths import (
+    cloud_folder,
+    make_junction,
+    make_server_link,
+    on_windows,
+    placeholder_mode,
+    short_name,
+)
 
 _BAD_NAMES = [
     "",
@@ -79,6 +87,10 @@ _BAD_ROOTS = [
     "C:\\work \\sub",
     "C:\\NUL",
 ]
+_JUNCTION = 0xA000_0003
+_CLOUD_TAGS = [0x9000_001A, 0x9000_101A, 0x9000_601A, 0x9000_F01A]
+# A junction, a symbolic link, a link of WSL, an unknown kind that stands for another path, no tag, a failed read.
+_LINK_TAGS = [_JUNCTION, 0xA000_000C, 0xA000_001D, 0x2000_0099, 0, None]
 on_unix = pytest.mark.skipif(IS_WINDOWS, reason="needs real Unix")
 
 
@@ -87,6 +99,10 @@ class _Disk:
 
     A symbolic link on the scratch folder is a junction on this disk. Names compare without case, and ``short`` holds
     the short names. ``before_open`` runs once before a name is opened, so a test can change the disk at that moment.
+    ``tags`` makes an entry a reparse point with this tag; None is a tag that cannot be read. A file whose name is in
+    ``offline`` is only in the cloud, and the cloud program does not run.
+
+    The first open of a file gives no content, because Windows does not promise it there for a cloud file.
     """
 
     def __init__(self, base: Path) -> None:
@@ -100,6 +116,8 @@ class _Disk:
         self.short: dict[str, str] = {}
         self.before_open: dict[str, Callable[[], object]] = {}
         self.blocked = 0
+        self.tags: dict[str, int | None] = {}
+        self.offline: set[str] = set()
 
     def _open(self, path: Path) -> int:
         """Open a real path, and a link as itself.
@@ -110,7 +128,8 @@ class _Disk:
         Returns:
             The descriptor.
         """
-        descriptor = os.open(os.devnull if path.is_symlink() else path, os.O_RDONLY)
+        flags = os.O_WRONLY if path.is_file() else os.O_RDONLY
+        descriptor = os.open(os.devnull if path.is_symlink() else path, flags)
         self.opened[descriptor] = path
         return descriptor
 
@@ -159,6 +178,27 @@ class _Disk:
         self.opened[descriptor] = parent / name
         return descriptor
 
+    def reopen(self, descriptor: int, access: int, share: int) -> int:
+        """Stand in for ``_reopen``.
+
+        Args:
+            descriptor: The open entry.
+            access: Ignored.
+            share: Ignored.
+
+        Returns:
+            The descriptor that gives the content.
+
+        Raises:
+            OSError: For a file that is only in the cloud.
+        """
+        path = self.opened[descriptor]
+        if path.name in self.offline:
+            raise OSError(errno.EIO, "The cloud file provider is not running")
+        content = os.open(path, os.O_RDONLY)
+        self.opened[content] = path
+        return content
+
     def attributes(self, descriptor: int) -> int:
         """Stand in for ``_attributes``.
 
@@ -166,9 +206,27 @@ class _Disk:
             descriptor: The open entry.
 
         Returns:
-            The reparse bit for a link.
+            The reparse bit for a link and for an entry with a tag.
         """
-        return safe_paths._REPARSE_POINT if self.opened[descriptor].is_symlink() else 0
+        path = self.opened[descriptor]
+        return safe_paths._REPARSE_POINT if path.is_symlink() or path.name in self.tags else 0
+
+    def tag(self, descriptor: int) -> int:
+        """Stand in for ``_tag``.
+
+        Args:
+            descriptor: The open entry.
+
+        Returns:
+            The tag.
+
+        Raises:
+            OSError: When the tag cannot be read.
+        """
+        tag = self.tags.get(self.opened[descriptor].name, _JUNCTION)
+        if tag is None:
+            raise OSError(errno.EIO, "The tag cannot be read")
+        return tag
 
     def final_path(self, descriptor: int) -> str:
         """Stand in for ``_final_path``.
@@ -234,7 +292,8 @@ def _simulate(monkeypatch: pytest.MonkeyPatch, base: Path) -> _Disk:
     disk = _Disk(base)
     monkeypatch.setattr(safe_paths, "IS_WINDOWS", True)
     monkeypatch.setattr(safe_paths, "_REPLACE_WAITS", (0, 0, 0))
-    for name in ("open_path", "open_at", "attributes", "final_path", "names", "rename", "mark_deleted"):
+    calls = ("open_path", "open_at", "reopen", "attributes", "tag", "final_path", "names", "rename", "mark_deleted")
+    for name in calls:
         monkeypatch.setattr(safe_paths, f"_{name}", getattr(disk, name))
     return disk
 
@@ -524,6 +583,210 @@ def test_a_short_name_is_refused(disk: _Disk) -> None:
     assert _read("C:\\work", ".GIT/CONFIG") == b"x"
     with pytest.raises(OSError, match="another place"):
         _read("C:\\work", "GIT~1/config")
+
+
+@on_unix
+@pytest.mark.parametrize("tag", _LINK_TAGS)
+def test_a_reparse_point_that_can_be_a_link_is_refused(disk: _Disk, tag: int | None) -> None:
+    """Refuse a file, a folder and a root whose tag stands for another path or is unknown.
+
+    Args:
+        disk: The simulated drive.
+        tag: The tag.
+    """
+    work = disk.base / "work"
+    (work / "door").mkdir()
+    (work / "door" / "a.txt").write_text("a")
+    (work / "file.txt").write_text("kept")
+    disk.tags = {"door": tag, "file.txt": tag}
+    for rel in ("door/a.txt", "file.txt"):
+        with pytest.raises(OSError):
+            _read("C:\\work", rel)
+    with pytest.raises(OSError):
+        safe_paths.write_below("C:\\work", "door/new.txt", b"x", 0o644)
+    with pytest.raises(OSError):
+        safe_paths.open_root("C:\\work\\door")
+    with safe_paths.parent_of("C:\\work", "door") as (folder, name), pytest.raises(OSError):
+        safe_paths.remove_folder(folder, name)
+    assert [entry.name for entry in (work / "door").iterdir()] == ["a.txt"]
+
+
+@on_unix
+@pytest.mark.parametrize("tag", _CLOUD_TAGS)
+def test_a_cloud_folder_works_as_a_normal_folder(disk: _Disk, tag: int) -> None:
+    """Read, list, replace and delete in a OneDrive folder.
+
+    Args:
+        disk: The simulated drive.
+        tag: The tag.
+    """
+    documents = disk.base / "work" / "Documents"
+    documents.mkdir()
+    (documents / "a.txt").write_text("cloud")
+    disk.tags = {"work": tag, "Documents": tag, "a.txt": tag}
+    assert _read("C:\\work", "Documents/a.txt") == b"cloud"
+    assert _read("C:\\work\\Documents", "a.txt") == b"cloud"
+    with safe_paths.parent_of("C:\\work", "Documents/a.txt") as (folder, name):
+        assert safe_paths.list_names(folder) == ["a.txt"]
+        assert stat.S_ISREG(safe_paths.entry_mode(folder, name))
+    safe_paths.write_below("C:\\work", "Documents/a.txt", b"new", 0o644)
+    assert (documents / "a.txt").read_bytes() == b"new"
+    with safe_paths.parent_of("C:\\work", "Documents") as (folder, name):
+        assert stat.S_ISDIR(safe_paths.entry_mode(folder, name))
+        safe_paths.remove_tree(folder, name)
+    assert not documents.exists()
+
+
+@on_unix
+def test_a_file_that_the_cloud_does_not_give_is_an_error(disk: _Disk) -> None:
+    """Raise for a file that is only in the cloud, and never give empty content.
+
+    Args:
+        disk: The simulated drive.
+    """
+    (disk.base / "work" / "a.txt").write_text("cloud")
+    disk.tags = {"a.txt": _CLOUD_TAGS[0]}
+    disk.offline = {"a.txt"}
+    with pytest.raises(OSError, match="provider is not running"):
+        _read("C:\\work", "a.txt")
+    assert (disk.base / "work" / "a.txt").read_text() == "cloud"
+
+
+@on_unix
+def test_the_second_open_must_give_the_same_file(disk: _Disk, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse a read when the open for the content gives another file.
+
+    Args:
+        disk: The simulated drive.
+        monkeypatch: Pytest's patcher.
+    """
+    (disk.base / "work" / "a.txt").write_text("a")
+    with safe_paths.parent_of("C:\\work", "a.txt") as (folder, name):
+        secret = disk.base / "outside" / "secret.txt"
+        monkeypatch.setattr(safe_paths, "_reopen", lambda *_rest: os.open(secret, os.O_RDONLY))
+        with pytest.raises(OSError, match="another place"):
+            safe_paths.open_file(folder, name)
+
+
+@on_unix
+@pytest.mark.parametrize(
+    ("listed", "real", "linked"),
+    [
+        *((tag, tag, True) for tag in _LINK_TAGS if tag),
+        *((tag, tag, False) for tag in _CLOUD_TAGS),
+        # Python gives the tag 0 for a cloud file, so the entry itself decides.
+        *((0, tag, True) for tag in _LINK_TAGS),
+        *((0, tag, False) for tag in _CLOUD_TAGS),
+    ],
+)
+def test_a_look_at_a_path_takes_only_a_link_for_a_link(
+    disk: _Disk, monkeypatch: pytest.MonkeyPatch, listed: int, real: int | None, linked: bool
+) -> None:
+    """Tell a junction from a cloud folder for a path, a listed entry and the walk to a path.
+
+    Args:
+        disk: The simulated drive.
+        monkeypatch: Pytest's patcher.
+        listed: The tag in the result of ``lstat``.
+        real: The tag that the entry itself gives.
+        linked: Whether the entry is a link.
+    """
+    (disk.base / "work" / "door").mkdir()
+    disk.tags = {"door": real}
+    door = SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0x410, st_reparse_tag=listed)
+    plain = SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0x10, st_reparse_tag=0)
+
+    def readlink(path: str) -> str:
+        """Fail as Windows does for a kind that it cannot read.
+
+        Args:
+            path: The path.
+
+        Raises:
+            ValueError: Always.
+        """
+        raise ValueError(path)
+
+    fake = {**vars(os), "lstat": lambda path: door if path.endswith("door") else plain, "readlink": readlink}
+    monkeypatch.setattr(safe_paths, "os", SimpleNamespace(**fake))
+    assert safe_paths.is_redirect("C:\\work\\door") is linked
+    # A listing always gives the real tag. Without a tag the entry counts as a link.
+    assert safe_paths.stat_redirects(cast(os.stat_result, door)) is (linked or not listed)
+    if linked:
+        with pytest.raises(OSError, match="unknown kind"):
+            safe_paths.check_links("C:\\work\\door\\a.txt")
+    else:
+        safe_paths.check_links("C:\\work\\door\\a.txt")
+
+
+@on_unix
+def test_a_path_whose_kind_cannot_be_read_counts_as_a_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stay closed when Windows does not open the entry for its tag.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+    """
+
+    def refuse(*_rest: object) -> int:
+        """Fail as a locked entry does.
+
+        Args:
+            *_rest: Ignored.
+
+        Raises:
+            PermissionError: Always.
+        """
+        raise PermissionError(errno.EACCES, "Access is denied")
+
+    door = SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0x410, st_reparse_tag=0)
+    monkeypatch.setattr(safe_paths, "IS_WINDOWS", True)
+    monkeypatch.setattr(safe_paths, "_open_path", refuse)
+    monkeypatch.setattr(safe_paths, "os", SimpleNamespace(**{**vars(os), "lstat": lambda _path: door}))
+    assert safe_paths.is_redirect("C:\\work\\door")
+
+
+@on_windows
+@pytest.mark.parametrize("mode", [1, 2], ids=["hidden", "shown"])
+def test_windows_uses_a_real_cloud_folder(tmp_path: Path, mode: int) -> None:
+    """Use a real cloud folder, and get an error for a file whose content is only in the cloud.
+
+    Args:
+        tmp_path: The scratch folder.
+        mode: Whether Windows hides from Python that an entry is in the cloud.
+    """
+    root = tmp_path / "OneDrive"
+    documents = root / "Documents"
+    documents.mkdir(parents=True)
+    data = b"cloud\r\n" * 20_000
+    here, away = documents / "here.txt", documents / "away.txt"
+    here.write_bytes(data)
+    away.write_bytes(data)
+    with cloud_folder(root, [here, documents], [away]), placeholder_mode(mode):
+        if mode == 2:
+            for path in (documents, here, away):
+                opened = safe_paths._open_path(str(path), safe_paths._READ_ATTRIBUTES, safe_paths._SHARE_ALL)
+                try:
+                    assert safe_paths._attributes(opened) & safe_paths._REPARSE_POINT
+                    assert safe_paths._tag(opened) & 0xFFFF_0FFF == 0x9000_001A
+                finally:
+                    os.close(opened)
+        for path in (root, documents, here, away):
+            assert not safe_paths.is_redirect(path)
+            safe_paths.check_links(path)
+        with os.scandir(documents) as entries:
+            assert not any(safe_paths.stat_redirects(entry.stat(follow_symlinks=False)) for entry in entries)
+        assert _read(str(root), "Documents/here.txt") == data
+        assert _read(str(documents), "here.txt") == data
+        with pytest.raises(OSError):
+            _read(str(root), "Documents/away.txt")
+        with safe_paths.parent_of(root, "Documents/here.txt") as (folder, name):
+            assert sorted(safe_paths.list_names(folder)) == ["away.txt", "here.txt"]
+            assert stat.S_ISREG(safe_paths.entry_mode(folder, name))
+        safe_paths.write_below(root, "Documents/here.txt", b"new", 0o644)
+        assert _read(str(root), "Documents/here.txt") == b"new"
+        with safe_paths.parent_of(root, "Documents") as (folder, name):
+            safe_paths.remove_tree(folder, name)
+        assert not documents.exists()
 
 
 @on_unix
