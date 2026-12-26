@@ -1,14 +1,15 @@
 """Count the tokens of prompt texts, to share a turn's input among its context rows (SKY-1333).
 
 The provider's own total stays the total. An open-weight model counts with its
-own tokenizer, from ``open_tokenizers``. Two tokenizers that the installed
+own tokenizer, from ``open_tokenizers``, in the helper process of
+``tokenizer_process``. Two tokenizers that the installed
 ``litellm`` package bundles serve every other model. Claude models use the
 tokenizer that Anthropic published for its old models. All others use OpenAI's
 ``o200k_base``. :func:`exact_tokenizer` names the models that read their text
 with the tokenizer they get here, and their rows show the counted tokens. For
 the rest only the ratio between the parts matters. The files are on the disk
 in the servers and in the desktop app, so nothing downloads and no prompt text
-leaves the process.
+leaves the machine.
 """
 
 from __future__ import annotations
@@ -18,17 +19,15 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterable
-from functools import cache, lru_cache
+from functools import cache
 from importlib import resources
 
 import litellm
 import tiktoken
 from tokenizers import Tokenizer
 
-try:
-    from .open_tokenizers import open_tokenizer  # ty: ignore[import-not-found]
-except ImportError:
-    open_tokenizer = None
+from .open_tokenizers import _source_for
+from .tokenizer_process import tokenizer_process
 
 # tiktoken's time grows with the square of a run with no break (base64, "=====", Hebrew with no
 # spaces). Short pieces keep it linear. No ``o200k_base`` word goes on from a visible character
@@ -42,7 +41,7 @@ _O200K_MODELS = frozenset({"o1", "o3", "o4-mini", "gpt-4.1", "gpt-4o"})
 _O200K_PREFIXES = ("gpt-5", "o1-", "o3-", "o4-mini-", "gpt-4.5-", "gpt-4.1-", "gpt-4o-", "chatgpt-4o-")
 
 # How the rows are split. It changes when the models get other tokenizers, so a stored chat measures its rows again.
-SPLIT_VERSION = f"items open_tokenizers={open_tokenizer is not None}"
+SPLIT_VERSION = "items open_tokenizers"
 
 # ``cache`` does not stop parallel first calls from each loading the file, which is slow and takes much memory.
 _LOAD_LOCK = threading.Lock()
@@ -75,10 +74,20 @@ def tokenizer_name(model: str) -> str:
     return "claude" if "claude" in model.lower() else "o200k_base"
 
 
+def is_open_weight(model: str) -> bool:
+    """Tell whether a model counts with its own tokenizer in the helper process. This loads nothing.
+
+    Args:
+        model: The model id, with or without its provider prefix.
+
+    Returns:
+        ``True`` when this server has the tokenizer that the model's vendor published.
+    """
+    return _source_for(model) is not None
+
+
 def exact_tokenizer(model: str) -> bool:
     """Tell whether :func:`token_counter` counts a model's text as the model itself reads it.
-
-    This can load a tokenizer, so call it in a worker thread.
 
     Args:
         model: The model id with its provider prefix.
@@ -87,9 +96,8 @@ def exact_tokenizer(model: str) -> bool:
         ``True`` only for an open-weight model with its own tokenizer here, and
         for the models that OpenAI's published list gives ``o200k_base``.
     """
-    with _LOAD_LOCK:
-        if _open_encoder(model) is not None:
-            return True
+    if is_open_weight(model):
+        return True
     maker, _, name = model.removeprefix("litellm_proxy/").removeprefix("openrouter/").partition("/")
     name = name.partition(":")[0]
     return maker == "openai" and (name in _O200K_MODELS or name.startswith(_O200K_PREFIXES))
@@ -111,19 +119,6 @@ def text_in_prompt(system: str, text: str) -> str | None:
     lines = [re.escape(line.strip()) for line in text.splitlines() if line.strip()]
     found = re.search(r"\s+".join(lines), system)
     return found[0] if found else None
-
-
-@lru_cache(maxsize=4)
-def _open_encoder(model: str) -> Callable[[str], int] | None:
-    """Load the own tokenizer of an open-weight model.
-
-    Args:
-        model: The model id with its provider prefix.
-
-    Returns:
-        A function that counts the tokens of a text, or ``None`` when this server has no such tokenizer.
-    """
-    return open_tokenizer(model) if open_tokenizer is not None else None
 
 
 @cache
@@ -156,11 +151,15 @@ def token_counter(model: str, seconds: float) -> Callable[[Iterable[str]], int]:
 
     Returns:
         A function that counts the tokens of some texts. It raises
-        ``TimeoutError`` when the time is over, so its thread ends too.
+        ``TimeoutError`` when the time is over, so its thread ends too. For an
+        open-weight model, this function itself can raise it.
     """
     deadline = time.monotonic() + seconds
+    if is_open_weight(model):
+        tokenizer_process.load(model, seconds)
+        return lambda texts: tokenizer_process.count(model, list(texts), deadline - time.monotonic())
     with _LOAD_LOCK:
-        encode = _open_encoder(model) or _encoder(tokenizer_name(model))
+        encode = _encoder(tokenizer_name(model))
 
     def count(texts: Iterable[str]) -> int:
         """Count the tokens of the texts.

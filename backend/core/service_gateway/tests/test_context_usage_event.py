@@ -36,7 +36,7 @@ from core.local.chat_providers.base import (
     TurnOptions,
     UsageUpdated,
 )
-from core.service_gateway.agents import cli_turn, compaction, generalist, pi_bridge, token_count
+from core.service_gateway.agents import cli_turn, compaction, generalist, pi_bridge, token_count, tokenizer_process
 from core.service_gateway.agents.generalist import ApprovalRegistry, WizardState
 from core.service_gateway.tests.test_pi_react import _ScriptedLM, _Session
 
@@ -782,25 +782,20 @@ def test_the_rows_follow_the_tokens_of_each_part_not_its_length(model: str) -> N
         ("litellm_proxy/openai/o3", True),
         ("openrouter/openai/gpt-6-astra", False),
         ("openai/gpt-4-turbo", False),
-        ("openrouter/openai/gpt-oss-120b", False),
+        ("openrouter/openai/gpt-oss", False),
         ("openrouter/anthropic/claude-opus-5.5", False),
         ("openrouter/google/gemini-3.8-flash", False),
         ("openrouter/x-ai/grok-4.7", False),
         ("someone/gpt-5-clone", False),
     ],
 )
-def test_only_openais_own_list_is_exact_with_the_bundled_files(
-    monkeypatch: pytest.MonkeyPatch, model: str, exact: bool
-) -> None:
+def test_only_openais_own_list_is_exact_with_the_bundled_files(model: str, exact: bool) -> None:
     """A model with no published tokenizer keeps the estimate.
 
     Args:
-        monkeypatch: Takes the open-weight tokenizers away.
         model: The turn's model id.
         exact: Whether the bundled tokenizer is the model's own.
     """
-    token_count._open_encoder.cache_clear()
-    monkeypatch.setattr(token_count, "open_tokenizer", None)
     assert token_count.exact_tokenizer(model) == exact
     data, state = _usage([_call(10_000, system=_ENGLISH, chat=_HEBREW)], model=model, skill_texts=[])
     assert data["count_method"] == state["count_method"] == ("tokenizer" if exact else "estimate")
@@ -809,21 +804,54 @@ def test_only_openais_own_list_is_exact_with_the_bundled_files(
     assert sum(_rows(data).values()) == 10_000
 
 
-def test_an_open_weight_model_counts_with_its_own_tokenizer(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The rows are the counts of the model's tokenizer, and the rest of the total goes to the messages.
+# Counts words. Its first process waits for the file "go", or dies at the first request.
+_WORD_COUNTER = """
+import json, pathlib, sys, time
+folder, problem = pathlib.Path(sys.argv[1]), sys.argv[2]
+first = not (folder / "started").exists()
+(folder / "started").touch()
+for line in sys.stdin:
+    if first and problem == "dies":
+        sys.exit(1)
+    while not (folder / "go").exists():
+        time.sleep(0.01)
+    print(json.dumps({"tokens": [len(text.split()) for text in json.loads(line)["texts"]]}), flush=True)
+"""
+
+
+@pytest.mark.parametrize("problem", ["slow", "dies"])
+async def test_a_chat_on_an_open_weight_model_counts_on_a_later_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, problem: str
+) -> None:
+    """A tokenizer that is not ready gives one turn an estimate, and the same chat then gets the real count.
 
     Args:
-        monkeypatch: Gives one model a tokenizer of one token for each word.
+        monkeypatch: Puts a fake helper process in place.
+        tmp_path: Tells the helper when its load ends.
+        problem: What goes wrong on the first turn.
     """
-    own = {"openrouter/z-ai/glm-5.3": lambda text: len(text.split())}
-    token_count._open_encoder.cache_clear()
-    monkeypatch.setattr(token_count, "open_tokenizer", own.get)
+    command = [sys.executable, "-c", _WORD_COUNTER, str(tmp_path), problem]
+    monkeypatch.setattr(tokenizer_process, "_COMMAND", command)
+    monkeypatch.setattr(token_count, "tokenizer_process", tokenizer_process.TokenizerProcess())
+    monkeypatch.setattr(generalist, "_TOKEN_COUNT_SECONDS", 0.1 if problem == "slow" else 30)
+    options: dict[str, Any] = {
+        "model": "openrouter/z-ai/glm-5.3",
+        "connector_names": set(),
+        "skill_names": [],
+        "skill_texts": [],
+        "window": None,
+        "max_output": None,
+    }
     call = _call(10_000, system=_ENGLISH, chat="go")
-    data, _ = _usage([call], model="openrouter/z-ai/glm-5.3", skill_texts=[])
-    assert data["count_method"] == "tokenizer"
-    assert _rows(data)["system_prompt"] == len(_ENGLISH.split())
-    assert _usage([call], model="openrouter/z-ai/glm-5", skill_texts=[])[0]["count_method"] == "estimate"
-    token_count._open_encoder.cache_clear()
+    events: list[dict[str, Any]] = []
+    report = partial(generalist._report_context_usage, [call], emit=events.append, todo_counts={}, **options)
+    await report(previous=None)
+    assert events[0]["data"]["count_method"] == "estimate"
+    (tmp_path / "go").touch()
+    monkeypatch.setattr(generalist, "_TOKEN_COUNT_SECONDS", 30)
+    await report(previous=events[1]["data"])
+    assert events[2]["data"]["count_method"] == "tokenizer"
+    assert _rows(events[2]["data"])["system_prompt"] == len(_ENGLISH.split())
 
 
 def test_an_exact_count_never_gives_the_tools_more_than_the_call_has() -> None:

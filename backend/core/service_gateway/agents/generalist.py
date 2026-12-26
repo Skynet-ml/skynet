@@ -294,7 +294,14 @@ from .subagents import (
 )
 from .tagged_models import TaggedModels
 from .todo_tools import TODO_WRITE_TOOL, TodoState, todo_tool
-from .token_count import SPLIT_VERSION, exact_tokenizer, text_in_prompt, token_counter, tokenizer_name
+from .token_count import (
+    SPLIT_VERSION,
+    exact_tokenizer,
+    is_open_weight,
+    text_in_prompt,
+    token_counter,
+    tokenizer_name,
+)
 from .tool_output import ToolOutputStream, tool_stream
 from .vendor_token_count import OWN_KEY_MAKERS, vendor_token_sizes
 from .web_skills import SKILL_WORKSPACE_PROMPT, WEB_SKILLS_PROMPT, chat_skills, has_skill_files, repo_skills_note
@@ -6725,7 +6732,9 @@ async def _report_context_usage(
             # Only the type: the message of a tokenizer error can hold prompt text.
             logger.warning("Could not count the context by tokens: %s", type(error).__name__)
         if report is None:
-            report = turn_context_usage(calls, **options, by_tokens=False, too_slow=isinstance(error, TimeoutError))
+            # An open-weight model mostly waited for its tokenizer, which is ready on a later turn. So that turn counts.
+            too_slow = isinstance(error, TimeoutError) and not is_open_weight(options["model"])
+            report = turn_context_usage(calls, **options, by_tokens=False, too_slow=too_slow)
     if report is not None:
         emit({"event": "context_usage", "data": report[0]})
         emit({"event": "context_state", "data": {**report[1], "todo": todo_counts}})
