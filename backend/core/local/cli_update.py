@@ -283,6 +283,30 @@ def _brew_plan(cli: _Cli, real: str) -> _Plan | None:
     )
 
 
+def _windows_npm_plan(cli: _Cli, real: str, package: str | None) -> _Plan | None:
+    """Plan the update of an npm install on Windows, which has no ``lib`` folder.
+
+    Args:
+        cli: The CLI.
+        real: The real path of its binary.
+        package: The npm package that the path names, if any.
+
+    Returns:
+        The plan with only a manual command, or ``None`` when npm does not own the binary.
+    """
+    if package:
+        prefix = real[: real.replace("\\", "/").index(f"/node_modules/{package}/")]
+    else:
+        # npm puts a ``.cmd`` file on PATH, whose path does not name the package.
+        prefix = str(Path(real).parent)
+        beside = (name for name in cli.npm if Path(prefix, "node_modules", name).is_dir())
+        package = next(beside, None) if real.lower().endswith(".cmd") else None
+    if package is None:
+        return None
+    command = ("npm", "install", "-g", *cli.npm_flags, "--prefix", prefix, f"{package}@latest")
+    return _Plan(_NPM_LATEST.format(name=package), "version", manual=subprocess.list2cmdline(command))
+
+
 def _node_plan(cli: _Cli, real: str) -> _Plan | None:
     """Plan the update of an npm, pnpm or Bun install.
 
@@ -295,12 +319,17 @@ def _node_plan(cli: _Cli, real: str) -> _Plan | None:
     """
     if not cli.npm:
         return None
+    native = real
+    if IS_WINDOWS:
+        real = real.replace("\\", "/")
     package = next((name for name in cli.npm if f"/node_modules/{name}/" in real), None)
     for marker, tool in (("/pnpm/", "pnpm"), ("/.bun/", "bun")):
         # pnpm puts a small script on PATH, whose path does not name the package.
         name = package or (cli.npm[0] if len(cli.npm) == 1 else None)
         if marker in real and name:
             return _Plan(_NPM_LATEST.format(name=name), "version", manual=f"{tool} add -g {name}@latest")
+    if IS_WINDOWS:
+        return _windows_npm_plan(cli, native, package)
     prefix = real.partition(f"/lib/node_modules/{package}/")[0]
     if package is None or prefix == real:
         return None
