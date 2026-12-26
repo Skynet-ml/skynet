@@ -27,6 +27,11 @@ export function DocsToc({ headings, title }: { headings: TocHeading[]; title: st
         if (el.getBoundingClientRect().top <= 120) id = el.id;
         else break;
       }
+      // Short last sections cannot reach that line, so the end of the page marks the last one.
+      const root = document.documentElement;
+      if (window.scrollY > 0 && window.scrollY + window.innerHeight >= root.scrollHeight - 2) {
+        id = elements[elements.length - 1]?.id ?? id;
+      }
       setCurrent(id);
     };
     update();

@@ -652,6 +652,11 @@ body {
   overflow-x: hidden; /* Prevent decorative orbs and wide content from causing horizontal scroll */
 }
 
+/* Hidden makes body a scroll box of its own, and sticky headers then scroll away with it. */
+body {
+  overflow-x: clip;
+}
+
 /* Per-locale UI font, keyed off <html lang>. Onest (Latin + Cyrillic) and Heebo
    (Hebrew) cover most locales; scripts Onest can't draw get a script-matched
    variable face prepended, with Onest kept after it so embedded English/code in
@@ -1267,6 +1272,8 @@ html body[data-scroll-locked] {
   margin-left: 0 !important;
   padding-right: 0 !important;
   padding-left: 0 !important;
+  /* Its overflow: hidden would make body a scroll box, and sticky headers would jump away. */
+  overflow: clip visible !important;
   --removed-body-scroll-bar-size: 0px;
 }
 
@@ -2575,6 +2582,14 @@ table {
   margin-right: 0;
 }
 
+/* Outside the layer, so they beat the global h2 and h3 rules. */
+.docs-prose h2 {
+  font-size: 1.5rem;
+}
+.docs-prose h3 {
+  font-size: 1.125rem;
+}
+
 /* Public docs (/docs) body text. Components outside the prose (code blocks,
    callouts, tabs, tables) carry their own Tailwind classes. */
 @layer components {
@@ -2593,19 +2608,12 @@ table {
   .docs-prose h2 {
     margin-top: 2.5rem;
     margin-bottom: 0.75rem;
-    font-family: var(--font-display);
-    font-size: 1.5rem;
-    font-weight: 600;
-    line-height: 1.3;
     letter-spacing: -0.01em;
     scroll-margin-top: 5rem;
   }
   .docs-prose h3 {
     margin-top: 2rem;
     margin-bottom: 0.5rem;
-    font-size: 1.125rem;
-    font-weight: 600;
-    line-height: 1.4;
     scroll-margin-top: 5rem;
   }
   .docs-prose ul {

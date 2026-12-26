@@ -456,15 +456,16 @@ export function LoginView() {
       {/* Clear the full-height centre column so the wordmark and the (taller)
           form never collide with a halo chip. A centered radial can't
           keep both the top logo and a long form clean at once, so this is a
-          vertical band: opaque only across the form's column (30–70%), going
-          fully clear by ~24%/76% so the wing chips that hug the form on either
-          side read crisply instead of dissolving into the mask. */}
+          vertical band: opaque across the wordmark (min(90vw, 520px), plus 16px
+          on each side) and at least 30–70%, then clear 6% further out, so the
+          wing chips read crisply instead of dissolving into the mask. Phones
+          need no band: their cards already sit above and below the form. */}
       <div
         aria-hidden
-        className="pointer-events-none absolute inset-0 z-[1]"
+        className="pointer-events-none absolute inset-0 z-[1] hidden [--half:max(20%,min(45vw,260px)+16px)] md:block"
         style={{
           background:
-            "linear-gradient(90deg, transparent 0%, transparent 24%, var(--background) 30%, var(--background) 70%, transparent 76%, transparent 100%)",
+            "linear-gradient(90deg, transparent calc(44% - var(--half)), var(--bg) calc(50% - var(--half)), var(--bg) calc(50% + var(--half)), transparent calc(56% + var(--half)))",
         }}
       />
 

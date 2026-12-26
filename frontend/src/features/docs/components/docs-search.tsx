@@ -208,6 +208,11 @@ export function DocsSearch({
     setActiveIndex(defaultIndex);
   }, [defaultIndex, query]);
 
+  const activeId = filteredItems[activeIndex] ? `docs-search-${activeIndex}` : undefined;
+  React.useEffect(() => {
+    if (activeId) document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
+  }, [activeId]);
+
   const selectItem = (item: SearchItem) => {
     setOpen(false);
     if (item.id === ASK_ID) {
@@ -301,9 +306,7 @@ export function DocsSearch({
               placeholder={labels.searchPlaceholder}
               aria-label={labels.searchPlaceholder}
               aria-controls="docs-search-results"
-              aria-activedescendant={
-                filteredItems[activeIndex] ? `docs-search-${activeIndex}` : undefined
-              }
+              aria-activedescendant={activeId}
               role="combobox"
               aria-expanded="true"
               autoComplete="off"
@@ -351,7 +354,7 @@ export function DocsSearch({
                             onMouseEnter={() => setActiveIndex(position)}
                             onClick={() => selectItem(item)}
                             className={cn(
-                              "group/item flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-start outline-none transition-[background-color,color] duration-100",
+                              "group/item flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-start outline-none transition-[background-color,color] duration-100",
                               selected
                                 ? "bg-primary-fill/[0.09] text-foreground"
                                 : "text-foreground/80 hover:bg-accent/55",
@@ -359,7 +362,7 @@ export function DocsSearch({
                           >
                             <span
                               className={cn(
-                                "flex size-9 shrink-0 items-center justify-center rounded-xl transition-colors duration-100",
+                                "flex size-9 shrink-0 items-center justify-center rounded-lg transition-colors duration-100",
                                 selected
                                   ? "bg-primary-fill/[0.12] text-primary"
                                   : "bg-muted/70 text-muted-foreground group-hover/item:text-primary",

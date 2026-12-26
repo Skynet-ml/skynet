@@ -123,7 +123,7 @@ function LeverHeading({ levers }: { levers: number[] }) {
             </span>
             <h3
               id={`lever-${n}`}
-              className="m-0 flex scroll-mt-6 items-center gap-3 font-display text-lg leading-tight font-semibold tracking-[-0.01em] text-foreground after:h-px after:flex-1 after:bg-linear-to-r after:from-border after:to-transparent"
+              className="m-0 flex scroll-mt-6 items-center gap-3 font-display text-lg! leading-tight! font-semibold tracking-[-0.01em] text-foreground after:h-px after:flex-1 after:bg-linear-to-r after:from-border after:to-transparent"
             >
               {lever.name}
             </h3>
@@ -148,7 +148,7 @@ export function BlogPostView({ post }: { post: BlogPost }) {
       </Link>
       <article lang="en" dir="ltr" className="mt-8">
         <header className="mb-10">
-          <h1 className="font-display text-3xl font-semibold tracking-tight text-balance sm:text-5xl bg-none! [-webkit-text-fill-color:currentColor]!">
+          <h1 className="font-display text-3xl! font-semibold tracking-tight text-balance sm:text-5xl! bg-none! [-webkit-text-fill-color:currentColor]!">
             {post.title}
           </h1>
           <div className="mt-4">

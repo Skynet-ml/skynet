@@ -47,7 +47,7 @@ export function DocsTabs({
         role="tablist"
         aria-label={ariaLabel}
         onKeyDown={onKeyDown}
-        className="relative flex gap-1 overflow-x-auto border-b border-border [scrollbar-width:none]"
+        className="relative flex gap-1 overflow-x-auto shadow-[inset_0_-1px_0_var(--border)] [scrollbar-width:none]"
       >
         {labels.map((label, i) => (
           <button
@@ -67,7 +67,7 @@ export function DocsTabs({
               setActive(i);
             }}
             className={cn(
-              "-mb-px shrink-0 cursor-pointer border-b-2 border-transparent px-3 py-2 text-sm font-medium transition-colors duration-200",
+              "shrink-0 cursor-pointer border-b-2 border-transparent px-3 py-2 text-sm font-medium transition-colors duration-200",
               i === active ? "text-foreground" : "text-muted-foreground hover:text-foreground",
             )}
           >
