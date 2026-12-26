@@ -470,7 +470,13 @@ def test_the_exit_code_of_the_status_tells_the_sign_in(
 
 @pytest.mark.parametrize("on_windows", [False, True])
 def test_claudes_status_updates_the_email(calls: Path, monkeypatch: pytest.MonkeyPatch, on_windows: bool) -> None:
-    """The email comes from the CLI's output on each system, stays without an answer, and goes at a sign-out."""
+    """The email comes from the CLI's output on each system, stays without an answer, and goes at a sign-out.
+
+    Args:
+        calls: The folder of the fake CLI.
+        monkeypatch: The patcher.
+        on_windows: Whether the system is Windows.
+    """
     monkeypatch.setattr(cli_accounts, "IS_WINDOWS", on_windows)
     work = cli_accounts.add("claude-code").id
     folder = cli_accounts.folder("claude-code", work)
@@ -544,7 +550,15 @@ def _status_answers(
 def test_a_sign_in_that_changes_during_the_check_is_asked_again(
     calls: Path, monkeypatch: pytest.MonkeyPatch, before: tuple[int, str], after: tuple[int, str], email: str
 ) -> None:
-    """A sign-out or a new sign-in during the check leaves the answer and the email of the present sign-in."""
+    """A sign-out or a new sign-in during the check leaves the answer and the email of the present sign-in.
+
+    Args:
+        calls: The folder of the fake CLI.
+        monkeypatch: The patcher.
+        before: The exit code and the email of the first answer.
+        after: The exit code and the email of the second answer.
+        email: The email that stays saved.
+    """
     account = cli_accounts.add("claude-code").id
     asked = _status_answers(monkeypatch, account, [before, after])
     assert cli_accounts.signed_in("claude-code", account) is (after[0] == 0)

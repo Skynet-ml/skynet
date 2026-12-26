@@ -283,7 +283,13 @@ async def test_a_sign_out_stops_each_of_two_reads(calls: Path) -> None:
 
 @pytest.mark.parametrize("ended", [False, True])
 def test_a_cli_that_registers_late_stops(calls: Path, monkeypatch: pytest.MonkeyPatch, ended: bool) -> None:
-    """A CLI that started before a sign-out stops, also when it registers after the sign-out began or ended."""
+    """A CLI that started before a sign-out stops, also when it registers after the sign-out began or ended.
+
+    Args:
+        calls: The folder of the fake CLI.
+        monkeypatch: The patcher.
+        ended: Whether the sign-out ended before the CLI registers.
+    """
     account, _ = _add("codex-cli", "Work", 40)
     row = cli_accounts.find("codex-cli", account)
     stopped: list[object] = []
@@ -305,7 +311,13 @@ def test_a_cli_that_registers_late_stops(calls: Path, monkeypatch: pytest.Monkey
 def test_codex_saves_no_email_from_before_a_sign_out(
     calls: Path, monkeypatch: pytest.MonkeyPatch, read: Callable[[cli_accounts.CliAccount], Any]
 ) -> None:
-    """The answer of the old sign-in comes after a whole sign-out, and the email stays forgotten."""
+    """The answer of the old sign-in comes after a whole sign-out, and the email stays forgotten.
+
+    Args:
+        calls: The folder of the fake CLI.
+        monkeypatch: The patcher.
+        read: The read that gets the old answer.
+    """
     account, _ = _add("codex-cli", "", 40)
     row = cli_accounts.find("codex-cli", account)
     emails = ["old@example.com"]
@@ -337,6 +349,30 @@ def test_the_usage_panel_and_settings_name_the_first_account_alike(calls: Path) 
     shown = local_accounts._rows(cli_accounts.accounts("claude-code"))[0]["name"]
     assert shown == "me@example.com"
     assert cli_quota.read_account_quotas(wait_seconds=30)["claude"]["account_name"] == shown
+
+
+@_BOTH
+@pytest.mark.parametrize("email", ["new@example.com", ""], ids=["email", "no_email"])
+def test_a_new_sign_in_on_the_first_account_forgets_the_old_limits(
+    calls: Path, provider: str, cli: str, email: str
+) -> None:
+    """The email and the plan of the old sign-in go too, also when the new sign-in has no email.
+
+    Args:
+        calls: The folder of the fake CLI.
+        provider: The provider.
+        cli: The CLI id.
+        email: The email of the new sign-in.
+    """
+    old = (time.monotonic(), cli_quota._quota("ok", account={"email": "old@example.com", "plan": "pro"}))
+    cli_quota._cache[cli] = cli_quota._last_good[cli] = old
+    cli_accounts.keep_email(provider, cli_accounts.FIRST, "old@example.com")
+    cli_accounts.login_changed(provider, cli_accounts.FIRST)
+    cli_accounts.keep_email(provider, cli_accounts.FIRST, email)
+    assert cli not in cli_quota._cache
+    assert cli not in cli_quota._last_good
+    assert cli_quota.cached_account(provider, cli_accounts.FIRST) is None
+    assert cli_quota.account_name(cli_accounts.find(provider, cli_accounts.FIRST)) == email
 
 
 @_BOTH
@@ -402,7 +438,13 @@ def test_the_fake_answers_are_valid_json() -> None:
 
 @pytest.mark.parametrize("first", [False, True])
 def test_codex_gives_the_email_of_the_asked_account(calls: Path, monkeypatch: pytest.MonkeyPatch, first: bool) -> None:
-    """The first account is asked on its own folder, and an added one on its separate folder."""
+    """The first account is asked on its own folder, and an added one on its separate folder.
+
+    Args:
+        calls: The folder of the fake CLI.
+        monkeypatch: The patcher.
+        first: Whether the first account is asked.
+    """
     asked: list[str | None] = []
 
     def answer(_binary: str, requests: list[dict[str, Any]], account: Any = None) -> dict[Any, dict[str, Any]]:
@@ -440,7 +482,14 @@ def test_codex_gives_the_email_of_the_asked_account(calls: Path, monkeypatch: py
 def test_codex_forgets_an_email_only_on_an_answer_without_one(
     calls: Path, monkeypatch: pytest.MonkeyPatch, answers: dict[Any, dict[str, Any]], email: str
 ) -> None:
-    """A read that failed keeps the saved email; an account that has none loses it."""
+    """A read that failed keeps the saved email; an account that has none loses it.
+
+    Args:
+        calls: The folder of the fake CLI.
+        monkeypatch: The patcher.
+        answers: The answers of Codex.
+        email: The email that stays saved.
+    """
     work = cli_accounts.add("codex-cli").id
     cli_accounts.keep_email("codex-cli", work, "old@example.com")
     monkeypatch.setattr(cli_quota, "_host_codex_requests", lambda *_args: answers)

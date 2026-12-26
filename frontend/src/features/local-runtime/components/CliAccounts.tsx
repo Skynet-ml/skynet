@@ -86,6 +86,14 @@ function AccountRow({
   const running = React.useRef(false);
   const rowRef = React.useRef<HTMLLIElement>(null);
   const triggerRef = React.useRef<HTMLButtonElement>(null);
+  // The menu can go away while it has the focus. Its cleanup runs before the DOM removal, so the row
+  // takes the focus. When the whole row goes away, `rowRef` is already empty.
+  const menuRef = React.useCallback(
+    (menu: HTMLDivElement) => () => {
+      if (menu.contains(document.activeElement)) rowRef.current?.focus();
+    },
+    [],
+  );
   // A sign-in that just ended in this row, whose email is not known yet.
   const justSignedIn = React.useRef(false);
   // An account that signed in once in this view stays when a later sign-in is cancelled.
@@ -184,7 +192,7 @@ function AccountRow({
   ].filter(Boolean);
 
   return (
-    <li ref={rowRef} className="flex flex-col gap-2 py-2" data-account={account.id}>
+    <li ref={rowRef} tabIndex={-1} className="flex flex-col gap-2 py-2" data-account={account.id}>
       <div className="flex min-w-0 items-center gap-2.5">
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm rtl:text-right" dir="auto" title={name}>
@@ -211,73 +219,79 @@ function AccountRow({
         )}
         {/* The CLI's own account can have no action left: signed in, and the default. */}
         {hasActions && (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              {/* Not disabled during a change: a disabled button loses the keyboard focus. */}
-              <Button
-                ref={triggerRef}
-                variant="ghost"
-                size="icon-sm"
-                className="text-muted-foreground hover:text-foreground"
-                aria-label={msg("cli_accounts.actions", { name })}
+          <div ref={menuRef} className="shrink-0">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                {/* Not disabled during a change: a disabled button loses the keyboard focus. */}
+                <Button
+                  ref={triggerRef}
+                  variant="ghost"
+                  size="icon-sm"
+                  className="text-muted-foreground hover:text-foreground"
+                  aria-label={msg("cli_accounts.actions", { name })}
+                >
+                  <DotsThree aria-hidden />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="end"
+                onCloseAutoFocus={(event) => {
+                  // The sign-in takes the focus; the menu must not take it back.
+                  if (mode !== "view") return event.preventDefault();
+                  // The open menu went away together with its button.
+                  if (triggerRef.current) return;
+                  event.preventDefault();
+                  rowRef.current?.focus();
+                }}
               >
-                <DotsThree aria-hidden />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="end"
-              onCloseAutoFocus={(event) => {
-                // The sign-in takes the focus; the menu must not take it back.
-                if (mode !== "view") event.preventDefault();
-              }}
-            >
-              {!account.default && !account.paused && (
-                <DropdownMenuItem
-                  onSelect={() => void run(() => updateCliAccount(provider.id, account.id, { default: true }))}
-                >
-                  <Star aria-hidden />
-                  {msg("cli_accounts.make_default")}
-                </DropdownMenuItem>
-              )}
-              {!account.default && (
-                <DropdownMenuItem
-                  onSelect={() => void run(() => updateCliAccount(provider.id, account.id, { paused: !account.paused }))}
-                >
-                  {account.paused ? <Play aria-hidden /> : <Pause aria-hidden />}
-                  {msg(account.paused ? "optimization.resume" : "optimization.pause")}
-                </DropdownMenuItem>
-              )}
-              {signedIn !== true && (
-                <DropdownMenuItem onSelect={() => setMode("sign-in")}>
-                  <SignIn aria-hidden />
-                  {msg("local_providers.wizard.step.sign_in")}
-                </DropdownMenuItem>
-              )}
-              {/* The CLI providers tab signs the CLI's own account out. */}
-              {!first && signedIn !== false && (
-                <DropdownMenuItem
-                  onSelect={() =>
-                    void run(async () => {
-                      await signOutCliAccount(provider.id, account.id);
-                      setSignedIn(false);
-                    })
-                  }
-                >
-                  <SignOut aria-hidden />
-                  {msg("localUsage.signOut")}
-                </DropdownMenuItem>
-              )}
-              {!first && !account.default && (
-                <DropdownMenuItem
-                  className="text-destructive data-[highlighted]:bg-destructive/10"
-                  onSelect={() => setRemoving(true)}
-                >
-                  <Trash aria-hidden />
-                  {msg("local_providers.remove")}
-                </DropdownMenuItem>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
+                {!account.default && !account.paused && (
+                  <DropdownMenuItem
+                    onSelect={() => void run(() => updateCliAccount(provider.id, account.id, { default: true }))}
+                  >
+                    <Star aria-hidden />
+                    {msg("cli_accounts.make_default")}
+                  </DropdownMenuItem>
+                )}
+                {!account.default && (
+                  <DropdownMenuItem
+                    onSelect={() => void run(() => updateCliAccount(provider.id, account.id, { paused: !account.paused }))}
+                  >
+                    {account.paused ? <Play aria-hidden /> : <Pause aria-hidden />}
+                    {msg(account.paused ? "optimization.resume" : "optimization.pause")}
+                  </DropdownMenuItem>
+                )}
+                {signedIn !== true && (
+                  <DropdownMenuItem onSelect={() => setMode("sign-in")}>
+                    <SignIn aria-hidden />
+                    {msg("local_providers.wizard.step.sign_in")}
+                  </DropdownMenuItem>
+                )}
+                {/* The CLI providers tab signs the CLI's own account out. */}
+                {!first && signedIn !== false && (
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      void run(async () => {
+                        await signOutCliAccount(provider.id, account.id);
+                        setSignedIn(false);
+                      })
+                    }
+                  >
+                    <SignOut aria-hidden />
+                    {msg("localUsage.signOut")}
+                  </DropdownMenuItem>
+                )}
+                {!first && !account.default && (
+                  <DropdownMenuItem
+                    className="text-destructive data-[highlighted]:bg-destructive/10"
+                    onSelect={() => setRemoving(true)}
+                  >
+                    <Trash aria-hidden />
+                    {msg("local_providers.remove")}
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         )}
       </div>
       {mode === "sign-in" && (

@@ -496,15 +496,17 @@ def _kill_group(process: subprocess.Popen[str]) -> None:
 
 
 def _account_key(provider_id: str, account_id: str) -> str:
-    """Name an added account in the caches of this module.
+    """Name an account in the caches of this module.
 
     Args:
         provider_id: The provider, such as ``codex-cli``.
-        account_id: The added account.
+        account_id: The account.
 
     Returns:
-        The key.
+        The CLI id for the first account, such as ``codex``, else ``<provider id>@<account id>``.
     """
+    if account_id == cli_accounts.FIRST:
+        return next((cli for cli, provider in _ACCOUNT_PROVIDERS.items() if provider == provider_id), provider_id)
     return f"{provider_id}@{account_id}"
 
 
@@ -1203,9 +1205,7 @@ def cached_account(provider_id: str, account_id: str) -> dict[str, str | None] |
     Returns:
         ``{email, plan}``, or ``None`` when no read gave them.
     """
-    first_keys = {provider: cli for cli, provider in _ACCOUNT_PROVIDERS.items()}
-    first = account_id == cli_accounts.FIRST
-    key = first_keys.get(provider_id, provider_id) if first else _account_key(provider_id, account_id)
+    key = _account_key(provider_id, account_id)
     with _cache_lock:
         for cache in (_cache, _last_good):
             kept = cache.get(key)
@@ -1265,11 +1265,11 @@ login_change_listeners.append(clear_quota_cache)
 
 
 def _forget_account(provider_id: str, account_id: str) -> None:
-    """Stop each read of an added account and forget its quota, because its sign-in changes.
+    """Forget an account's quota and stop each read of an added account, because the sign-in changes.
 
     Args:
         provider_id: The provider.
-        account_id: The added account.
+        account_id: The account.
     """
     global _cache_generation
     key = _account_key(provider_id, account_id)
