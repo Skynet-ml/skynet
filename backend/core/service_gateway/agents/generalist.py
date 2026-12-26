@@ -7917,9 +7917,14 @@ async def _drive_generalist_agent(
                             memory_text=standing,
                             sole_author=sole_author,
                             own_key=own_count_key,
-                            # Both cases can put a user's text in a part that looks shared: a text that
-                            # ``add_block`` did not add, and the follow-up tool, which names the repository.
-                            blocks=blocks if follow_up is None and signature.instructions == built else None,
+                            # Each case can put a user's text in a part that looks shared: a text that
+                            # ``add_block`` did not add, the follow-up tool, which names the repository, and
+                            # a screen name from the request that we do not know, which the prompt repeats.
+                            blocks=blocks
+                            if follow_up is None
+                            and signature.instructions == built
+                            and (screen is None or screen in _NAV_SCREENS)
+                            else None,
                             shared_connector_names=account_connectors.shared_names,
                             window=context_window,
                             max_output=max_output_tokens,

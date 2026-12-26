@@ -186,7 +186,8 @@ def save_counts(vendor: str, model: str, counts: Mapping[str, int]) -> None:
     if _engine is None or not counts:
         return
     name = _column_model(model)
-    # One order for all servers, so two saves cannot wait for each other.
+    # One order for all servers, so two upserts cannot deadlock. The delete below has no such order:
+    # PostgreSQL can end a save that deadlocks with it, and the next chat counts and saves again.
     rows = [
         {"key": key, "vendor": vendor, "model": name, "tokens": counts[key], "counted_at": _now()}
         for key in sorted(counts)

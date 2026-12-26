@@ -3309,14 +3309,18 @@ async def test_the_shared_prompt_parts_and_tools_are_equal_for_all_users(
     monkeypatch.setattr(generalist_module, "_report_context_usage", report)
 
     shared, tools = [], []
-    for user in ("ann", "zoe"):
+    # The app sends the name of the screen, and the prompt repeats a name that it does not know.
+    for user, screen in (("ann", None), ("zoe", None), ("bob", "harden"), ("eve", "eve private words")):
         with Session(engine) as session:
             session.add(AgentConversationModel(id=f"{user}-chat", username=user, title="t"))
             session.commit()
-        lm = _ScriptedLM([("submit", {"assistant_message": "Done."})])
+        state = WizardState(repo_provider="github", repository=f"{user}/repo")
+        if screen is not None:
+            state["wizard_screen"] = screen
+        lm = _ScriptedLM([("submit", {"assistant_message": "What next?"})])
         await generalist_module._drive_generalist_agent(
             mcp_url="http://unused/mcp/",
-            wizard_state=WizardState(repo_provider="github", repository=f"{user}/repo"),
+            wizard_state=state,
             chat_history=[],
             user_message=f"{user} asks",
             trust_mode="supervised",
@@ -3331,6 +3335,9 @@ async def test_the_shared_prompt_parts_and_tools_are_equal_for_all_users(
             command_variables=True,
         )
         blocks = reports[-1]["blocks"]
+        if screen is not None:
+            assert (blocks is not None) == (screen == "harden")
+            continue
         private = [block.text for block in blocks if block.kind != "shared"]
         assert [block.kind for block in blocks if block.kind != "shared"] == ["note", "skill", "memory"]
         assert all(user in text for text in private)
