@@ -2385,7 +2385,7 @@ async def test_the_rules_file_guard_reads_the_ascent_toml_of_a_local_folder(
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file with no read permission")
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root reads a file with no read permission")
 async def test_an_unreadable_ascent_toml_in_a_local_folder_names_no_host(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -17,7 +17,7 @@ from core.local.picked_folders import (
     is_picked,
     record_picked,
 )
-from core.tests.windows_paths import make_junction, make_server_link, on_windows
+from core.tests.windows_paths import make_junction, make_server_link, on_windows, short_name
 
 # These roots exist only on a Mac; elsewhere the path is refused as not a folder.
 _MAC_ROOTS = ("/Users", "/users/", "/Volumes", "/System", "/Library", "/private/etc")
@@ -363,6 +363,20 @@ def test_real_windows_refuses_a_closed_folder(windows_home: Path, tmp_path: Path
     with pytest.raises(ValueError):
         record_picked(folder, str(tmp_path / "state"))
     assert not (tmp_path / "state").exists()
+
+
+@on_windows
+def test_real_windows_refuses_the_short_name_of_a_closed_folder(windows_home: Path, tmp_path: Path) -> None:
+    """Compare the full path, so ``SSH~1`` is no way around the check.
+
+    Args:
+        windows_home: The home folder.
+        tmp_path: Pytest's temporary directory.
+    """
+    short = windows_home / short_name(windows_home / ".ssh")
+    assert folder_refusal(str(short))
+    with pytest.raises(ValueError):
+        record_picked(short, str(tmp_path / "state"))
 
 
 @on_windows

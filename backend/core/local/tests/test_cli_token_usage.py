@@ -483,7 +483,7 @@ def test_out_of_range_numbers_do_not_stop_the_report(tmp_path: Path) -> None:
         assert bucket["totals"]["output_tokens"] == 3
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every folder")
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root reads every folder")
 @pytest.mark.parametrize("locked", [".local/share/opencode", ".local/share", ".claude"])
 def test_an_unreadable_folder_does_not_stop_the_report(tmp_path: Path, locked: str) -> None:
     """A folder with no read permission loses only its own CLI."""
@@ -576,7 +576,7 @@ def test_a_past_day_reuses_one_opencode_read_within_the_hour(tmp_path: Path, mon
     assert sum(bucket["totals"]["output_tokens"] for bucket in _report(tmp_path)["buckets"]) == 11111
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root reads every file")
 def test_an_unreadable_transcript_is_read_again_after_a_permission_change(tmp_path: Path) -> None:
     """A failed file read is not cached, because a permission change does not change the stamp."""
     path = tmp_path / ".claude" / "projects" / "p" / "a.jsonl"
