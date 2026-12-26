@@ -1415,26 +1415,28 @@ class MuseChatSession:
         models: list[ProviderModel] = []
         seen: set[str] = set()
         try:
-            with tempfile.TemporaryDirectory(prefix="skynet-muse-") as folder:
-                args = ["serve", "--disable-shell", "--disable-write", "--no-session-log"]
-                await self._start(args, Path(folder), _env(), [])
-                result = await self._request("model/list", {})
-                for row in result.get("models") or []:
-                    model_id = str(row["modelId"])
-                    if row.get("providerId") != _META or model_id in seen:
-                        continue
-                    seen.add(model_id)
-                    label = str(row.get("displayLabel") or "").strip() or model_id
-                    if label == model_id and label.startswith("muse-"):
-                        label = " ".join(word[:1].upper() + word[1:] for word in label.split("-"))
-                    variants = row.get("variants")
-                    reported = variants if isinstance(variants, list) else _FALLBACK_EFFORTS
-                    efforts = tuple(level for level in reported if level in _EFFORTS)
-                    models.append(ProviderModel(model_id, label, efforts, modes=_MODES))
+            with tempfile.TemporaryDirectory(prefix="skynet-muse-", ignore_cleanup_errors=True) as folder:
+                try:
+                    args = ["serve", "--disable-shell", "--disable-write", "--no-session-log"]
+                    await self._start(args, Path(folder), _env(), [])
+                    result = await self._request("model/list", {})
+                    for row in result.get("models") or []:
+                        model_id = str(row["modelId"])
+                        if row.get("providerId") != _META or model_id in seen:
+                            continue
+                        seen.add(model_id)
+                        label = str(row.get("displayLabel") or "").strip() or model_id
+                        if label == model_id and label.startswith("muse-"):
+                            label = " ".join(word[:1].upper() + word[1:] for word in label.split("-"))
+                        variants = row.get("variants")
+                        reported = variants if isinstance(variants, list) else _FALLBACK_EFFORTS
+                        efforts = tuple(level for level in reported if level in _EFFORTS)
+                        models.append(ProviderModel(model_id, label, efforts, modes=_MODES))
+                finally:
+                    # Windows removes no folder that a live process works in.
+                    await self.close()
         except (MuseRpcError, OSError, KeyError, TypeError, AttributeError):
             return []
-        finally:
-            await self.close()
         return models
 
     async def list_commands(self, folder: Path) -> list[CliCommand]:
@@ -1490,7 +1492,7 @@ class _MuseFactory:
         Returns:
             The commands.
         """
-        with tempfile.TemporaryDirectory(prefix="skynet-muse-") as empty:
+        with tempfile.TemporaryDirectory(prefix="skynet-muse-", ignore_cleanup_errors=True) as empty:
             return await MuseChatSession().list_commands(Path(empty))
 
     def create(self) -> MuseChatSession:

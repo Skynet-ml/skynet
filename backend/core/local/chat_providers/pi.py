@@ -2635,20 +2635,22 @@ class PiChatSession:
         models = [ProviderModel(DEFAULT_MODEL, "Pi default", _PI_EFFORTS, modes=_MODES)]
         seen: set[str] = set()
         try:
-            with tempfile.TemporaryDirectory(prefix="skynet-pi-") as folder:
-                flags = cli_settings.launch_flags(PROVIDER_ID)
-                await self._start([*flags, "--mode", "rpc", "--no-session", "--offline"], Path(folder), _env())
-                data = await self._request({"type": "get_available_models"})
-                for row in data.get("models") or []:
-                    slug = f"{row['provider']}/{row['id']}"
-                    if slug not in seen:
-                        seen.add(slug)
-                        name = str(row.get("name") or slug)
-                        models.append(ProviderModel(slug, name, pi_efforts(row), pi_fast(row), _MODES))
+            with tempfile.TemporaryDirectory(prefix="skynet-pi-", ignore_cleanup_errors=True) as folder:
+                try:
+                    flags = cli_settings.launch_flags(PROVIDER_ID)
+                    await self._start([*flags, "--mode", "rpc", "--no-session", "--offline"], Path(folder), _env())
+                    data = await self._request({"type": "get_available_models"})
+                    for row in data.get("models") or []:
+                        slug = f"{row['provider']}/{row['id']}"
+                        if slug not in seen:
+                            seen.add(slug)
+                            name = str(row.get("name") or slug)
+                            models.append(ProviderModel(slug, name, pi_efforts(row), pi_fast(row), _MODES))
+                finally:
+                    # Windows removes no folder that a live process works in.
+                    await self.close()
         except (PiRpcError, OSError, KeyError, TypeError, AttributeError):
             return []
-        finally:
-            await self.close()
         # Pi lists only models it has a sign-in or a key for (T3 ``ProviderRegistry.ts``).
         return models if seen else SignedOutModels(models)
 
@@ -2714,7 +2716,7 @@ class _PiFactory:
         Returns:
             The commands.
         """
-        with tempfile.TemporaryDirectory(prefix="skynet-pi-") as empty:
+        with tempfile.TemporaryDirectory(prefix="skynet-pi-", ignore_cleanup_errors=True) as empty:
             return await PiChatSession().list_commands(Path(empty))
 
     def create(self) -> PiChatSession:

@@ -2600,12 +2600,13 @@ class CodexChatSession:
         Returns:
             The hooks.
         """
-        try:
-            with tempfile.TemporaryDirectory(prefix="skynet-codex-") as empty:
+        with tempfile.TemporaryDirectory(prefix="skynet-codex-", ignore_cleanup_errors=True) as empty:
+            try:
                 await self._start(Path(empty), {**codex_env(), **env})
                 return clean_hooks(_hook_rows(await self._request("hooks/list", {"cwds": [str(folder)]})))
-        finally:
-            await self.close()
+            finally:
+                # Windows removes no folder that a live process works in.
+                await self.close()
 
     async def list_models(self, account: str | None = None) -> list[ProviderModel]:
         """Read the CLI's models with ``model/list``, page by page (T3 ``CodexProvider.ts``).
@@ -2620,32 +2621,34 @@ class CodexChatSession:
         signed_out = False
         try:
             env = {**codex_env(), **listing_env(PROVIDER_ID, account)}
-            with tempfile.TemporaryDirectory(prefix="skynet-codex-") as folder:
-                await self._start(Path(folder), env)
-                cursor: str | None = None
-                while True:
-                    result = await self._request("model/list", {"cursor": cursor} if cursor else {})
-                    models.extend(
-                        ProviderModel(
-                            str(row["model"]),
-                            str(row.get("displayName") or row["model"]),
-                            _model_efforts(row),
-                            _model_fast(row),
-                            default=row.get("isDefault") is True,
+            with tempfile.TemporaryDirectory(prefix="skynet-codex-", ignore_cleanup_errors=True) as folder:
+                try:
+                    await self._start(Path(folder), env)
+                    cursor: str | None = None
+                    while True:
+                        result = await self._request("model/list", {"cursor": cursor} if cursor else {})
+                        models.extend(
+                            ProviderModel(
+                                str(row["model"]),
+                                str(row.get("displayName") or row["model"]),
+                                _model_efforts(row),
+                                _model_fast(row),
+                                default=row.get("isDefault") is True,
+                            )
+                            for row in result.get("data") or []
                         )
-                        for row in result.get("data") or []
-                    )
-                    cursor = result.get("nextCursor")
-                    if not cursor:
-                        break
-                # An older codex answers with an error, which must not lose the models.
-                with contextlib.suppress(CodexRpcError):
-                    read = await self._request("account/read", {}, _ACCOUNT_READ_SECONDS)
-                    signed_out = read.get("account") is None and read.get("requiresOpenaiAuth") is True
+                        cursor = result.get("nextCursor")
+                        if not cursor:
+                            break
+                    # An older codex answers with an error, which must not lose the models.
+                    with contextlib.suppress(CodexRpcError):
+                        read = await self._request("account/read", {}, _ACCOUNT_READ_SECONDS)
+                        signed_out = read.get("account") is None and read.get("requiresOpenaiAuth") is True
+                finally:
+                    # Windows removes no folder that a live process works in.
+                    await self.close()
         except (AccountError, CodexRpcError, OSError, KeyError, TypeError, AttributeError):
             return []
-        finally:
-            await self.close()
         return SignedOutModels(models) if signed_out else models
 
 
@@ -2732,7 +2735,7 @@ class _CodexFactory:
         Returns:
             The commands.
         """
-        with tempfile.TemporaryDirectory(prefix="skynet-codex-") as empty:
+        with tempfile.TemporaryDirectory(prefix="skynet-codex-", ignore_cleanup_errors=True) as empty:
             return await CodexChatSession().list_commands(Path(empty), env)
 
     async def list_hooks(self, folder: Path, env: Mapping[str, str]) -> list[CliHook]:
