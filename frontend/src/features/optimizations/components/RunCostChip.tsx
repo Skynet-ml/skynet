@@ -5,9 +5,14 @@ import { useLocale } from "@/shared/providers";
 import { useSettingsActions } from "@/features/settings";
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
 import { msg } from "@/shared/lib/messages";
-import { formatCentsUsd } from "@/features/billing";
+import { formatCentsUsd as formatAmount } from "@/features/billing";
 import type { JobExecutionBudget } from "@/shared/types/execution-budget";
 import { runCostCents } from "../lib/run-billing";
+
+/** The amount in its own direction: the chip is left to right for its icon, also in Hebrew. */
+function formatCentsUsd(cents: number, locale: string): string {
+  return `\u2068${formatAmount(cents, locale)}\u2069`;
+}
 
 /**
  * Compact per-run cost affordance for the detail header.
@@ -38,7 +43,7 @@ export function RunCostChip({
   // An unlinked Mac app has no wallet tab to open, so the cost is plain text there.
   if (!onOpen && !hostedAvailable) {
     return (
-      <span className="flex rtl:flex-row-reverse items-center gap-1.5 tabular-nums">
+      <span dir="ltr" className="flex items-center gap-1.5 tabular-nums">
         <Coins className="size-3.5" aria-hidden="true" />
         {formatCentsUsd(cents, locale)}
       </span>
@@ -51,7 +56,8 @@ export function RunCostChip({
       onClick={onOpen ?? (() => openTo("billing"))}
       title={onOpen ? msg("usage_tab.open") : msg("billing.action.view_wallet")}
       aria-label={onOpen ? msg("usage_tab.open") : msg("billing.action.view_wallet")}
-      className="flex rtl:flex-row-reverse min-h-[44px] items-center gap-1.5 tabular-nums transition-colors hover:text-foreground sm:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]"
+      dir="ltr"
+      className="flex min-h-[44px] items-center gap-1.5 tabular-nums transition-colors hover:text-foreground sm:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]"
     >
       <Coins className="size-3.5" aria-hidden="true" />
       {formatCentsUsd(cents, locale)}
