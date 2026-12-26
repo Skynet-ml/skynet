@@ -349,6 +349,8 @@ export interface ClimbLayout {
   edges: Array<{ from: ClimbPoint; to: ClimbPoint }>;
   ticks: Array<{ value: number; y: number }>;
   domain: { min: number; max: number; unit: boolean };
+  /** Width of one version slot: the distance between neighboring nodes. */
+  step: number;
   width: number;
   height: number;
 }
@@ -450,6 +452,7 @@ export function layoutClimb(
     edges,
     ticks,
     domain,
+    step,
     width: L.padStart + Math.max(1, columns) * step + L.padEnd,
     height: L.padTop + plotHeight + L.padBottom,
   };

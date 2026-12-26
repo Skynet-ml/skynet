@@ -129,3 +129,33 @@ void test("a node with only a ring has a click area as large as the node, and a 
   await React.act(async () => root.unmount());
   container.remove();
 });
+
+void test("a climb shrunk to fit gets wider click areas that do not overlap", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const count = 40;
+  await React.act(async () =>
+    root.render(
+      <TooltipProvider>
+        <ClimbChart
+          model={buildClimb(
+            Array.from({ length: count }, (_, id) => seed(id)),
+            [],
+          )}
+          live={false}
+          selectedId={null}
+          newestId={null}
+          onSelect={() => {}}
+        />
+      </TooltipProvider>,
+    ),
+  );
+  const areas = [...container.querySelectorAll("[data-node-hit]")];
+  assert.equal(areas.length, count);
+  for (const area of areas) {
+    assert.equal(Number(area.getAttribute("r")), CLIMB_LAYOUT.stepMin / 2);
+  }
+  await React.act(async () => root.unmount());
+  container.remove();
+});

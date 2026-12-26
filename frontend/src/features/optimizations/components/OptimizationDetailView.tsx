@@ -983,7 +983,7 @@ export function OptimizationDetailView({
               )}
               <button
                 type="button"
-                className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-muted-foreground/60 transition-colors hover:text-primary focus-visible:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
+                className="-my-1 inline-flex min-h-[24px] max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-muted-foreground/60 any-pointer-coarse:my-0 transition-colors hover:text-primary focus-visible:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
                 aria-label={formatMsg("auto.app.optimizations.id.page.template.3", {
                   p1: TERMS.optimization,
                 })}

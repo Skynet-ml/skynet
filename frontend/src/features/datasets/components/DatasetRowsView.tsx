@@ -245,10 +245,11 @@ export function DatasetRowsView({
                   {/* Per-column width floor: on narrow viewports the
                             fixed-layout table scrolls sideways (the Table
                             container is overflow-x-auto) instead of crushing
-                            every column to an unreadable sliver. */}
+                            every column to an unreadable sliver. The two
+                            44px header buttons of a touch screen need more. */}
                   <Table
-                    className="table-fixed max-lg:[&_thead_th]:py-0 max-lg:[&_thead_th_div]:min-h-[44px] max-lg:[&_thead_button]:min-h-[44px] max-lg:[&_thead_button]:min-w-[44px]"
-                    style={{ minWidth: `${columns.length * 6}rem` }}
+                    className="table-fixed [--column-floor:6rem] max-lg:[--column-floor:9rem] any-pointer-coarse:[--column-floor:9rem] max-lg:[&_thead_th]:py-0 max-lg:[&_thead_th_div]:min-h-[44px] max-lg:[&_thead_button]:min-h-[44px] max-lg:[&_thead_button]:min-w-[44px]"
+                    style={{ minWidth: `calc(${columns.length} * var(--column-floor))` }}
                   >
                     <TableHeader>
                       <TableRow>
@@ -268,6 +269,7 @@ export function DatasetRowsView({
                             setOpenFilter={colFilters.setOpenFilter}
                             width={colResize.widths[col]}
                             onResize={colResize.setColumnWidth}
+                            align="start"
                           />
                         ))}
                       </TableRow>
@@ -317,7 +319,7 @@ export function DatasetRowsView({
                               ) : (
                                 <span
                                   dir="auto"
-                                  className="line-clamp-2 break-words whitespace-normal hover:underline underline-offset-2 decoration-foreground/40"
+                                  className="line-clamp-2 break-words whitespace-normal rtl:text-right hover:underline underline-offset-2 decoration-foreground/40"
                                 >
                                   {clipText(cellText(row[col]))}
                                 </span>
