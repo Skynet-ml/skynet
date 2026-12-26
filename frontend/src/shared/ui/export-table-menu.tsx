@@ -17,6 +17,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/
 import { cn } from "@/shared/lib/utils";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import {
   COMPACT_POPOVER_ICON_CLASS,
   COMPACT_POPOVER_ITEM_CLASS,
@@ -73,7 +74,8 @@ export function ExportTableMenu({
     try {
       const data = getData();
       await exportTable(data, format);
-      toast.success(formatMsg("export.table.done", { count: data.rows.length }));
+      const count = data.rows.length.toLocaleString(getActiveIntlLocale());
+      toast.success(formatMsg("export.table.done", { count }));
     } catch (err) {
       if (err instanceof EmptyTableExportError) {
         toast.info(msg("export.table.empty"));
