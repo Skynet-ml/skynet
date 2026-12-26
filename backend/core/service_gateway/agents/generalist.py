@@ -6582,7 +6582,7 @@ async def _report_context_usage(
     *,
     emit: Callable[[dict], None],
     todo_counts: Any,
-    exact_for: Collection[str] = (),
+    sole_author: Callable[[], str | None] | None = None,
     skill_texts: Collection[str] = (),
     **options: Any,
 ) -> None:
@@ -6597,8 +6597,8 @@ async def _report_context_usage(
         calls: The turn's recorded model calls.
         emit: The turn's emitter.
         todo_counts: The to-do counts that the stored state keeps.
-        exact_for: The users of a chat whose vendor may count it, when each
-            one's data policy allows that; empty keeps the count on this server.
+        sole_author: Looks up the one person who wrote the chat, for
+            :func:`vendor_token_sizes`; ``None`` keeps the count on this server.
         skill_texts: The texts that ``skill_text`` joins.
         **options: The other arguments of :func:`turn_context_usage`.
 
@@ -6611,7 +6611,7 @@ async def _report_context_usage(
         async with asyncio.timeout(_TOKEN_COUNT_SECONDS):
             report = await asyncio.to_thread(turn_context_usage, calls, **options)
             stored = options["previous"] or {}
-            if exact_for and report is not None and report[1]["fingerprint"] != stored.get("fingerprint"):
+            if sole_author is not None and report is not None and report[1]["fingerprint"] != stored.get("fingerprint"):
                 first = next(call for call in calls if _usage_field(call["usage"], "prompt_tokens") > 0)
                 sizes = await vendor_token_sizes(
                     first,
@@ -6619,11 +6619,11 @@ async def _report_context_usage(
                     input_tokens=_usage_field(first["usage"], "prompt_tokens"),
                     connector_names=options["connector_names"],
                     skill_texts=skill_texts,
-                    usernames=exact_for,
+                    sole_author=sole_author,
                 )
                 if sizes is not None:
                     exact: dict[str, Any] = {**options, "previous": None, "sizes": sizes}
-                    report = turn_context_usage(calls, **exact)
+                    report = await asyncio.to_thread(turn_context_usage, calls, **exact)
     except (asyncio.CancelledError, Exception) as error:
         stop = error if isinstance(error, asyncio.CancelledError) else None
         if stop is None:
@@ -6681,7 +6681,7 @@ async def _drive_generalist_agent(
     todos: dict[str, Any] | None = None,
     todo_counts: dict[str, Any] | None = None,
     follow_up: FollowedPull | None = None,
-    exact_count: bool = False,
+    sole_author: Callable[[], str | None] | None = None,
     command_variables: bool,
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
@@ -6758,8 +6758,9 @@ async def _drive_generalist_agent(
         todo_counts: How long the last turn left that list untouched, or ``None``.
         follow_up: The pull request whose events started this turn, or None
             for a turn that a message started.
-        exact_count: Whether the vendor that serves the turn may count its
-            context parts (:func:`_vendor_may_count`).
+        sole_author: Looks up the one person who wrote the chat, when the
+            vendor that serves the turn may count its context parts
+            (:func:`_vendor_may_count`).
         command_variables: Whether the turn's commands get the saved
             variables of the chat's environment.
 
@@ -7770,13 +7771,7 @@ async def _drive_generalist_agent(
                             named_skills=[skill.name for skill in picked],
                             skill_text=(listing_text or "") + (picked_text or ""),
                             skill_texts=[text for text in (listing_text, picked_text) if text],
-                            exact_for={
-                                name
-                                for name in (approval_owner, feedback_target.username if feedback_target else None)
-                                if name
-                            }
-                            if exact_count
-                            else (),
+                            sole_author=sole_author,
                             window=context_window,
                             max_output=max_output_tokens,
                         )
@@ -8100,6 +8095,7 @@ async def run_generalist_agent(
     todos: dict[str, Any] | None = None,
     todo_counts: dict[str, Any] | None = None,
     follow_up: FollowedPull | None = None,
+    sole_author: Callable[[], str | None] | None = None,
     command_variables: bool,
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
@@ -8205,6 +8201,9 @@ async def run_generalist_agent(
         todos: The chat's latest saved to-do list, or ``None``.
         todo_counts: How long the last turn left that list untouched, or ``None``.
         follow_up: The pull request whose events started this turn, or None.
+        sole_author: Looks up the one person who wrote all the text of the
+            chat, or ``None`` when there is no such person. Only that person's
+            data policy can let a vendor count the context parts (SKY-1333).
         command_variables: Whether the turn's commands get the saved variables
             of the chat's environment. The caller also builds ``file_tools``
             by it.
@@ -8343,7 +8342,7 @@ async def run_generalist_agent(
             hand_over=hand_over,
             asks_user=events.asks_user,
             follow_up=follow_up,
-            exact_count=cli_model is None and _vendor_may_count(model_config),
+            sole_author=sole_author if cli_model is None and _vendor_may_count(model_config) else None,
             command_variables=command_variables,
         )
     )

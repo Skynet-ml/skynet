@@ -9,7 +9,7 @@ from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import anyio
 import dspy
@@ -18,15 +18,22 @@ import pytest
 from anyio import to_thread
 from dspy.signatures import make_signature
 from pydantic import SecretStr
+from sqlalchemy import update
+from sqlalchemy.orm import Session
 
+from core.api.routers import generalist_agent as agent_route
+from core.api.routers.late_subagents import AUTHOR_KEY, author_mark
+from core.api.tests.test_chat_share_router import _ALICE, _BOB, _agent_client, _chat, _client, _MemStore
+from core.billing import data_policy
 from core.config import settings
 from core.local.managed_models import HOSTED_INFERENCE_KEY
 from core.models import ModelConfig
 from core.service_gateway.agents import generalist, vendor_token_count
-from core.service_gateway.agents.generalist import ApprovalRegistry, WizardState
+from core.service_gateway.agents.generalist import WizardState
 from core.service_gateway.agents.vendor_token_count import CountMismatchError, UncountableRequestError
 from core.service_gateway.language_models import MeteredLM, install_openrouter_provider_patch
 from core.service_gateway.tests.test_pi_react import _ScriptedLM, _Session
+from core.storage.models import AgentMessageModel, ModelPrivacyPreferenceModel
 
 _SECRET = "count-key-for-tests"
 _CHAT_TEXT = "please read the private report"
@@ -227,7 +234,7 @@ async def _report(call: dict[str, Any], **options: Any) -> tuple[dict[str, int],
         The rows, the stored state and the total.
     """
     events: list[dict[str, Any]] = []
-    report = {"exact_for": {"ann"}, "skill_texts": [_LISTING, _PICKED], **options}
+    report = {"sole_author": lambda: "ann", "skill_texts": [_LISTING, _PICKED], **options}
     await generalist._report_context_usage([call], emit=events.append, todo_counts={}, **report)
     usage, state = (event["data"] for event in events)
     return {row["id"]: row["tokens"] for row in usage["rows"]}, state, usage["used_tokens"]
@@ -347,7 +354,7 @@ async def test_the_vendors_get_the_tool_call_and_its_result_in_their_own_format(
 
 @pytest.mark.parametrize(
     "case",
-    ["no key", "blank key", "other host", "unknown host", "other maker", "deny", "zdr", "one user denies", "no user"],
+    ["no key", "blank key", "other host", "unknown host", "other maker", "deny", "zdr", "no sole author"],
 )
 async def test_nothing_leaves_when_a_condition_does_not_hold(
     server: _Server, monkeypatch: pytest.MonkeyPatch, case: str
@@ -370,11 +377,8 @@ async def test_nothing_leaves_when_a_condition_does_not_hold(
         options["model"] = "litellm_proxy/qwen/claude-sonnet-5.5"
     elif case in ("deny", "zdr"):
         monkeypatch.setattr(vendor_token_count, "data_policy_for", lambda _name: case)
-    elif case == "one user denies":
-        monkeypatch.setattr(vendor_token_count, "data_policy_for", lambda name: "deny" if name == "owner" else "allow")
-        report["exact_for"] = {"ann", "owner"}
     else:
-        report["exact_for"] = set()
+        report["sole_author"] = lambda: None
 
     rows, _, _ = await _report(call, **options, **report)
 
@@ -434,6 +438,37 @@ async def test_a_count_that_fails_keeps_the_local_split(
     assert not server.requests
 
 
+async def test_the_search_for_the_skills_does_not_run_on_the_event_loop(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search in a large prompt takes most of a second, and other chats share the loop.
+
+    Args:
+        server: The fake endpoints.
+        monkeypatch: Records the thread of each search.
+    """
+    search, threads = vendor_token_count._without, []
+
+    def record(system: str, text: str) -> str:
+        """Record the thread, then search.
+
+        Args:
+            system: The system prompt.
+            text: The skill text.
+
+        Returns:
+            The rest of the prompt.
+        """
+        threads.append(threading.get_ident())
+        return search(system, text)
+
+    monkeypatch.setattr(vendor_token_count, "_without", record)
+    await _report(_call(), **_options())
+    assert server.requests
+    assert len(threads) == 2
+    assert threading.get_ident() not in threads
+
+
 async def test_a_stop_during_the_vendor_count_still_reports_the_local_split(server: _Server) -> None:
     """Stop ends the wait at once, both events go out, and the stop goes on.
 
@@ -445,7 +480,7 @@ async def test_a_stop_during_the_vendor_count_still_reports_the_local_split(serv
     call = _call()
     task = asyncio.create_task(
         generalist._report_context_usage(
-            [call], emit=events.append, todo_counts={}, exact_for={"ann"}, skill_texts=[_LISTING], **_options()
+            [call], emit=events.append, todo_counts={}, sole_author=lambda: "ann", skill_texts=[_LISTING], **_options()
         )
     )
     assert await asyncio.to_thread(server.waiting.wait, 5)
@@ -457,16 +492,35 @@ async def test_a_stop_during_the_vendor_count_still_reports_the_local_split(serv
     assert {row["id"]: row["tokens"] for row in events[0]["data"]["rows"]} == _local(call, **_options())
 
 
-@pytest.mark.parametrize("owner_policy", ["allow", "deny"])
-async def test_a_pi_turn_asks_for_both_the_sender_and_the_chat_owner(
-    server: _Server, monkeypatch: pytest.MonkeyPatch, owner_policy: str
+@pytest.mark.parametrize(
+    ("case", "counted"),
+    [
+        ("own chat", True),
+        ("new chat", True),
+        ("owner denies", False),
+        ("no policy", False),
+        ("editor sends, owner denies", False),
+        ("editor sends, all allow", False),
+        ("chat has an editor", False),
+        ("chat had an editor", False),
+        ("editor before the marks", False),
+        ("message with no author", False),
+        ("quoted comment", False),
+        ("history with no chat", False),
+        ("unsaved chat", False),
+        ("failed lookup", False),
+    ],
+)
+def test_a_chat_goes_to_the_vendor_only_when_its_sole_author_allows_it(
+    server: _Server, monkeypatch: pytest.MonkeyPatch, case: str, counted: bool
 ) -> None:
-    """A whole turn counts at the vendor, but not when the owner of a shared chat does not allow it.
+    """A turn sent through the chat route counts at the vendor only in the chat of one person who allows it.
 
     Args:
         server: The fake endpoints.
-        monkeypatch: Fakes the MCP session, the Pi turn and the policies.
-        owner_policy: The data policy of the chat's owner.
+        monkeypatch: Fakes the MCP session and the Pi turn, and reads the real policies from the test's store.
+        case: Who wrote in the chat, who sends the turn, and what they allow.
+        counted: Whether the vendor may get the chat.
     """
 
     @asynccontextmanager
@@ -497,35 +551,77 @@ async def test_a_pi_turn_asks_for_both_the_sender_and_the_chat_owner(
         lm.update_history({"messages": messages, "kwargs": {}, "usage": {"prompt_tokens": total}, "response": response})
         return "done"
 
+    def refuse(*_args: Any) -> bool:
+        """Fail as a lost database connection does.
+
+        Args:
+            *_args: Ignored.
+
+        Raises:
+            ConnectionError: Always.
+        """
+        raise ConnectionError
+
     lm = _ScriptedLM([""])
     lm.model = "litellm_proxy/anthropic/claude-sonnet-5.5"
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(settings, "generalist_agent_base_url", None)
     monkeypatch.setattr(generalist, "_mcp_session", session)
     monkeypatch.setattr(generalist, "run_react_turn_on_pi", turn)
-    monkeypatch.setattr(
-        vendor_token_count, "data_policy_for", lambda name: owner_policy if name == "owner" else "allow"
-    )
-    events: list[dict[str, Any]] = []
-    await generalist._drive_generalist_agent(
-        mcp_url="http://unused/mcp/",
-        wizard_state=WizardState(),
-        chat_history=[],
-        user_message="go",
-        trust_mode="full_access",
-        registry=ApprovalRegistry(),
-        emit=events.append,
-        lm=lm,
-        reply_language="English",
-        approval_owner="ann",
-        feedback_target=generalist.FeedbackTarget(
-            engine=cast(Any, None), username="owner", conversation_id="c", user_message_id=None
-        ),
-        exact_count=True,
-        command_variables=True,
-    )
-    usage = next(event["data"] for event in events if event["event"] == "context_usage")
+    monkeypatch.setattr(generalist, "build_turn_lm", lambda _config: lm)
+    for name in ("queue_conversation_embed", "enforce_llm_balance", "_start_title_task"):
+        monkeypatch.setattr(agent_route, name, lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(agent_route, "chat_command_tools", lambda *_args, **_kwargs: (None, []))
+    store = _MemStore()
+    monkeypatch.setattr(data_policy, "_engine", store.engine)
+    monkeypatch.setattr(vendor_token_count, "data_policy_for", data_policy.data_policy_for)
+    chat_id = _chat(store)
+    policies = {"alice": "deny" if "owner denies" in case else "allow", "bob": "allow"}
+    if case == "no policy":
+        del policies["alice"]
+    with Session(store.engine) as db:
+        db.add_all(ModelPrivacyPreferenceModel(username=name, data_policy=value) for name, value in policies.items())
+        if case != "message with no author":
+            writer = "bob" if case == "editor before the marks" else "alice"
+            db.execute(
+                update(AgentMessageModel)
+                .where(AgentMessageModel.role == "user")
+                .values(router_metadata={AUTHOR_KEY: author_mark(writer)})
+            )
+        db.commit()
+    if case.startswith("editor sends") or case in ("chat has an editor", "chat had an editor"):
+        owner = _client(store, _ALICE)
+        members = f"/agent/conversations/{chat_id}/sharing/members"
+        assert owner.post(members, json={"username": "bob", "role": "editor"}).status_code == 200
+        if case == "chat had an editor":
+            assert owner.delete(f"{members}/bob").status_code == 200
+    if case == "failed lookup":
+        monkeypatch.setattr(agent_route, "others_could_write", refuse)
+    quote = "<quoted-0123456789abcdef>\nprivate\n</quoted-0123456789abcdef>"
+    body = {
+        "user_message": "go",
+        "chat_history": [
+            {"role": "user", "content": quote if case == "quoted comment" else "hi"},
+            {"role": "assistant", "content": "hello"},
+        ],
+        "wizard_state": {},
+        "conversation_id": chat_id,
+        "persist": case != "unsaved chat",
+    }
+    if case in ("new chat", "history with no chat"):
+        del body["conversation_id"]
+    if case == "new chat":
+        body["chat_history"] = []
+
+    sender = _BOB if case.startswith("editor sends") else _ALICE
+    reply = _agent_client(store, sender).post("/optimizations/generalist-agent", json=body)
+
+    assert reply.status_code == 200, reply.text
+    events = [part.split("\ndata: ", 1) for part in reply.text.replace("\r", "").split("\n\n") if "\ndata: " in part]
+    usage = next(json.loads(data) for name, data in events if name == "event: context_usage")
     rows = {row["id"]: row["tokens"] for row in usage["rows"]}
-    assert bool(server.requests) == (owner_policy == "allow")
-    assert (rows["system_prompt"] == 400) == (owner_policy == "allow")
+    assert bool(server.requests) == counted
+    assert (rows["system_prompt"] == 400) == counted
     assert sum(rows.values()) == usage["used_tokens"]
 
 
@@ -565,7 +661,7 @@ async def test_only_a_managed_turn_may_be_counted(
         Returns:
             The reply.
         """
-        seen.append(kwargs["exact_count"])
+        seen.append(kwargs["sole_author"] is not None)
         return "done"
 
     for name, value in changes.items():
@@ -577,6 +673,7 @@ async def test_only_a_managed_turn_may_be_counted(
         chat_history=[],
         user_message="go",
         model_config=config,
+        sole_author=lambda: "ann",
         command_variables=True,
     ):
         pass

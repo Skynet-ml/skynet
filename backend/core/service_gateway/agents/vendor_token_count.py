@@ -11,9 +11,11 @@ come here, and this module sends it only when all of these hold:
 
 - Skynet has its own count key for the vendor (``*_COUNT_API_KEY``).
 - That same vendor served the call that is counted, not another host of the model.
-- Each user of the chat allows every provider in "Model data privacy". The
-  default promises that prompts go only to providers that do not keep them, and
-  this second, direct route has no such agreement.
+- One person wrote the whole chat. The caller knows who, and an unknown author
+  or a shared chat counts nothing.
+- That person allows every provider in "Model data privacy". The default
+  promises that prompts go only to providers that do not keep them, and this
+  second, direct route has no such agreement.
 """
 
 from __future__ import annotations
@@ -331,7 +333,7 @@ async def vendor_token_sizes(
     input_tokens: int,
     connector_names: Collection[str],
     skill_texts: Collection[str],
-    usernames: Collection[str],
+    sole_author: Callable[[], str | None],
 ) -> dict[str, int] | None:
     """Count each context part of a call at the vendor that served it.
 
@@ -343,7 +345,8 @@ async def vendor_token_sizes(
         input_tokens: The input tokens that the provider reported for the call.
         connector_names: The names of the account's connector tools.
         skill_texts: The texts of the skills in the system prompt.
-        usernames: The users of the chat, whose data policies all must allow the count.
+        sole_author: Looks up the one person who wrote the chat, whose data policy must
+            allow the count, or ``None`` when others wrote in it or that is not known.
 
     Returns:
         The tokens of the ``system_prompt``, ``skills``, ``builtin_tools``,
@@ -355,17 +358,18 @@ async def vendor_token_sizes(
         CountMismatchError: If the counts do not fit ``input_tokens``.
     """
     route = _route(model, call.get("provider"))
-    if route is None or not usernames:
+    if route is None:
         return None
-    policies = await asyncio.gather(*(asyncio.to_thread(data_policy_for, name) for name in usernames))
-    if any(policy != "allow" for policy in policies):
+    author = await asyncio.to_thread(sole_author)
+    if not author or await asyncio.to_thread(data_policy_for, author) != "allow":
         return None
     vendor, key, name = route
     messages = [m for m in call.get("messages") or [] if m["role"] != "system"]
     system = "\n".join(_text(m.get("content")) for m in call.get("messages") or [] if m["role"] == "system")
     bare = system
     for text in skill_texts:
-        bare = _without(bare, text)
+        # The search takes most of a second in a prompt of a megabyte.
+        bare = await asyncio.to_thread(_without, bare, text)
     tools = [spec["function"] for spec in call.get("tools") or []]
     builtin = [tool for tool in tools if tool["name"] not in connector_names]
     # Each variant adds one part to an earlier one, so equal variants need one request.
