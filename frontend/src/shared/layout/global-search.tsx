@@ -84,8 +84,17 @@ export function mergeChatRows(local: ChatRow[], server: ChatRow[]): ChatRow[] {
   return [...local, ...server.filter((row) => !seen.has(row.id))];
 }
 
+// The system does not change while the page is open.
+const noSubscription = () => () => {};
+
 /** Render the global navigation/search trigger and its command palette. */
 export function GlobalSearch() {
+  // The server does not know the system, so the first render shows ⌘ on both sides.
+  const modKey = React.useSyncExternalStore(
+    noSubscription,
+    () => (/Mac|iPhone|iPad/.test(navigator.userAgent) ? msg("app.shell.search.command_key") : "Ctrl"),
+    () => msg("app.shell.search.command_key"),
+  );
   const router = useRouter();
   const { locale } = useLocale();
   const dir = dirForLocale(locale);
@@ -386,7 +395,7 @@ export function GlobalSearch() {
           </span>
         </span>
         <span dir="ltr" className="hidden shrink-0 items-center gap-1 lg:flex" aria-hidden="true">
-          <Kbd>{msg("app.shell.search.command_key")}</Kbd>
+          <Kbd>{modKey}</Kbd>
           <Kbd>{msg("app.shell.search.k_key")}</Kbd>
         </span>
       </button>

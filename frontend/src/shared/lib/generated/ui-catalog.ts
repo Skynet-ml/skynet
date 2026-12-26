@@ -4435,6 +4435,7 @@ export type MessageKey =
   | "sidebar.chats.reset_defaults"
   | "sidebar.chats.shared_with_me"
   | "sidebar.chats.show"
+  | "sidebar.chats.show_in_folder"
   | "sidebar.chats.sort_a_z"
   | "sidebar.chats.sort_asc"
   | "sidebar.chats.sort_date_created"

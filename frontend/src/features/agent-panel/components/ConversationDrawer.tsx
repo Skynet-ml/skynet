@@ -348,7 +348,11 @@ function openTarget(
     const folder = workspace.path;
     if (!reveal || !folder) return null;
     return {
-      label: msg("sidebar.chats.open_in_finder"),
+      label: msg(
+        /Mac|iPhone|iPad/.test(navigator.userAgent)
+          ? "sidebar.chats.open_in_finder"
+          : "sidebar.chats.show_in_folder",
+      ),
       icon: FolderOpen,
       open: () =>
         void reveal(folder)
