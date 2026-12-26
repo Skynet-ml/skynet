@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import base64
 import contextlib
-import fcntl
 import gzip
 import hashlib
 import io
@@ -50,6 +49,7 @@ from ..local.folder_tree import (
     source_id,
 )
 from ..models.blackbox import LOCAL_FOLDER_ONLY_HERE, LOCAL_REPO_PROVIDER, REPO_COMMIT_PATTERN
+from ..platform_compat import lock_file
 from ..service_gateway.optimization.blackbox.repo_tree import (
     NOT_CLEAN,
     SAFE_GIT,
@@ -188,7 +188,7 @@ def _kept_lock(kept: Path) -> Iterator[None]:
     kept.parent.mkdir(parents=True, exist_ok=True)
     # Path.open, not os.open: tests swap this module's os for a fake one.
     with (kept.parent / ".lock").open("a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        lock_file(handle)
         yield
 
 
