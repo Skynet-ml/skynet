@@ -923,6 +923,19 @@ def _step_resume_at(session: Session, run_id: str) -> datetime | None:
     return session.query(func.min(newest_per_agent.c.newest)).scalar()
 
 
+def _stored_step_ids(session: Session, run_id: str) -> set[str]:
+    """Return the ids of the run's stored steps, which a resume replays.
+
+    Args:
+        session: A session on the run's step log shard.
+        run_id: The job id.
+
+    Returns:
+        The step ids.
+    """
+    return {step_id for (step_id,) in session.query(AgentStepModel.step_id).filter(AgentStepModel.run_id == run_id)}
+
+
 class ImageBuildStore:
     """Store the builds of users' Dockerfiles, for runs and for chat sandboxes."""
 
@@ -2310,7 +2323,8 @@ class RemoteDBJobStore(ImageBuildStore):
                 and job.recovery.get("interrupted_budget_generation") is not None
             )
             # Each agent keeps its steps up to its own newest one, so the agent whose
-            # newest step is the oldest bounds the work that the run keeps. The
+            # newest step is the oldest bounds the work that the run keeps. An agent's
+            # lease names its steps, so the waiver matches it by step id. The other
             # operations carry no agent id, so the bound is the same for all agents:
             # - An agent with no committed step is not seen. Its work before the
             #   bound stays billed, though it runs again.
@@ -2328,9 +2342,11 @@ class RemoteDBJobStore(ImageBuildStore):
                 )
             if shard == MAIN:
                 step_resume_at = _step_resume_at(session, optimization_id)
+                kept_steps = _stored_step_ids(session, optimization_id)
             else:
                 with Session(self.step_log_shards.engine(shard)) as shard_session:
                     step_resume_at = _step_resume_at(shard_session, optimization_id)
+                    kept_steps = _stored_step_ids(shard_session, optimization_id)
             fresh_restart = (automatic or resumes_interrupted) and not checkpoints and step_resume_at is None
             if not checkpoints and step_resume_at is None and not fresh_restart:
                 raise CheckpointCompatibilityError("No completed compatible checkpoint is available.")
@@ -2446,6 +2462,7 @@ class RemoteDBJobStore(ImageBuildStore):
                         job.username,
                         generation=interrupted,
                         settled_after=resumed_from,
+                        kept_steps=kept_steps,
                     )
                     budget = budget_service.get(job.execution_budget_id, job.username)
                 if budget.state == "closed" and budget.available_cents > 0:

@@ -77,11 +77,11 @@ from core.storage.models import (
     JobModel,
 )
 from core.storage.object_store import LocalObjectStore
-from core.storage.step_log_store import StepLogStore
+from core.storage.step_log_store import StepLogStore, step_id_for
 from core.storage.tree_store import TreeStore
 from core.storage.workspace_store import WorkspaceStore
 from core.worker import loop_host
-from core.worker.actors import LEASE_COST_KIND, Agent, User
+from core.worker.actors import LEASE_COST_KIND, Run, StepResult, User
 from core.worker.engine import BackgroundWorker, reset_worker_for_tests
 from core.worker.engine_loop import (
     ROOT_AGENT_ID,
@@ -105,7 +105,7 @@ from core.worker.loop_host import (
 from core.worker.tests import test_engine_process_job as process_job_tests
 from core.worker.tests.conftest import FakeJobStore
 from core.worker.tests.mocks import make_mp_context, make_result_event
-from core.worker.tests.test_step_recovery import StepJobStore, _claim, _funded_run, _kill, make_sqlite_store
+from core.worker.tests.test_step_recovery import StepJobStore, _budget, _claim, _funded_run, _kill, make_sqlite_store
 
 RUN_ID = "run-1"
 _SPEC = SandboxSpec(lifetime_seconds=60, allowed_hosts=(), operation_key="op")
@@ -2814,6 +2814,37 @@ def test_the_worker_starts_a_loop_routed_run_on_the_host_with_its_trusted_fields
     assert host["reflection_model"]["name"] == "gpt-4o"
 
 
+def _claimed_run(
+    store: StepJobStore, tmp_path: Path, *, chunk_cents: int = 10, lease_slices: int = 1
+) -> tuple[Run, StepLogStore]:
+    """Claim a funded run and start it, as a worker does.
+
+    Args:
+        store: The job store.
+        tmp_path: Pytest's temporary folder.
+        chunk_cents: The size of one lease.
+        lease_slices: How many leases the run reserves together.
+
+    Returns:
+        The run and its step log.
+    """
+    _funded_run(store)
+    generation = _claim(store, "pod-a")
+    user = User("owner", engine=store.engine, budgets=BudgetService(engine=store.engine))
+    WorkspaceStore(store.engine).set_budget(user.workspace().id, store.get_job(RUN_ID)["execution_budget_id"])
+    step_log = StepLogStore(store.engine, LocalObjectStore(tmp_path / "objects"), "pod-a", flush_window_seconds=0.02)
+    run = user.workspace().start_run(
+        RUN_ID,
+        step_log=step_log,
+        execution_generation=generation,
+        budget_generation=0,
+        grant_list_id="grants-1",
+        chunk_cents=chunk_cents,
+        lease_slices=lease_slices,
+    )
+    return run, step_log
+
+
 def _crashed_run(tmp_path: Path, *, close: bool) -> StepJobStore:
     """Make two paid model calls on a claimed run's loop, then let the worker die.
 
@@ -2825,21 +2856,7 @@ def _crashed_run(tmp_path: Path, *, close: bool) -> StepJobStore:
         The job store, with the run's lease run out.
     """
     store = make_sqlite_store(tmp_path)
-    _funded_run(store)
-    generation = _claim(store, "pod-a")
-    budgets = BudgetService(engine=store.engine)
-    user = User("owner", engine=store.engine, budgets=budgets)
-    WorkspaceStore(store.engine).set_budget(user.workspace().id, store.get_job(RUN_ID)["execution_budget_id"])
-    step_log = StepLogStore(store.engine, LocalObjectStore(tmp_path / "objects"), "pod-a", flush_window_seconds=0.02)
-    run = user.workspace().start_run(
-        RUN_ID,
-        step_log=step_log,
-        execution_generation=generation,
-        budget_generation=0,
-        grant_list_id="grants-1",
-        chunk_cents=10,
-        lease_slices=1,
-    )
+    run, step_log = _claimed_run(store, tmp_path)
     loop = EngineLoop(
         run,
         engine=store.engine,
@@ -2852,26 +2869,8 @@ def _crashed_run(tmp_path: Path, *, close: bool) -> StepJobStore:
     )
     call_model = loop.context().call_model
     assert call_model is not None
-    # A step is stored on the flusher's thread, and the caller settles it. The recovery refunds a settle that is
-    # newer than the last stored step, so each flush here waits for the settle of the step that it stores (SKY-1427).
-    settled = threading.RLock()
-    step, flush = Agent.step, step_log.flush
-
-    def locked_step(*args: Any) -> str:
-        """Run a step and its settle with no flush between them."""
-        with settled:
-            return step(*args)
-
-    def locked_flush() -> None:
-        """Flush when no step waits for its settle."""
-        with settled:
-            flush()
-
-    with pytest.MonkeyPatch.context() as ordered:
-        ordered.setattr(Agent, "step", locked_step)
-        ordered.setattr(step_log, "flush", locked_flush)
-        call_model("write app")
-        call_model("write more")
+    call_model("write app")
+    call_model("write more")
     if close:
         loop.close()
     else:
@@ -2901,6 +2900,96 @@ def test_a_crashed_loop_requeues_and_bills_only_the_steps_that_the_resume_keeps(
     assert (budget.billed_cents, budget.pending_operations, budget.reserved_cents) == (2, 0, 0)
     with Session(store.engine) as session:
         assert session.get(BillingCustomerModel, "owner").balance_cents == 48
+
+
+def test_a_kept_step_that_settles_after_it_is_stored_stays_billed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The flusher can store a step before the worker settles it; the resume keeps the step, so its charge stays.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Pytest's patch helper.
+    """
+    commit = StepLogStore.commit
+
+    def stored_commit(self: StepLogStore, **step: Any) -> str:
+        """Store the step before its caller can settle it."""
+        step_id = commit(self, **step)
+        self.flush()
+        return step_id
+
+    monkeypatch.setattr(StepLogStore, "commit", stored_commit)
+    store = _crashed_run(tmp_path, close=False)
+
+    assert store.recover_orphaned_jobs() == 1
+
+    assert _budget(store).billed_cents == 2
+
+
+def test_a_recovery_refunds_only_the_step_that_was_not_stored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each agent keeps its own stored steps, whatever the order of the agents' settles and flushes.
+
+    The lost step settles before all stored steps, and the second agent's step settles after the first agent's step
+    is stored. The resume repeats only the lost step.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Pytest's patch helper.
+    """
+    commit = StepLogStore.commit
+
+    def lossy_commit(self: StepLogStore, **step: Any) -> str:
+        """Drop the lost agent's step, as a worker does that dies before the flush."""
+        if step["agent_id"] == "lost":
+            return step_id_for(step["run_id"], step["agent_id"], step["seq"])
+        return commit(self, **step)
+
+    monkeypatch.setattr(StepLogStore, "commit", lossy_commit)
+    store = make_sqlite_store(tmp_path)
+    run, step_log = _claimed_run(store, tmp_path, chunk_cents=5, lease_slices=3)
+    for agent, cents in (("lost", 4), ("first", 1), ("second", 2)):
+        run.spawn(agent).step("model", 5, functools.partial(StepResult, body={}, cost_cents=Decimal(cents)))
+        step_log.flush()
+        time.sleep(0.02)
+    step_log.close()
+    _kill(store)
+
+    assert store.recover_orphaned_jobs() == 1
+
+    budget = _budget(store)
+    assert (budget.billed_cents, budget.reserved_cents) == (3, 0)
+
+
+def test_a_kept_step_whose_own_settle_failed_stays_billed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A database error stops the settle of a stored step; the lease close bills it, and the recovery keeps that.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Pytest's patch helper.
+    """
+    store = make_sqlite_store(tmp_path)
+    run, step_log = _claimed_run(store, tmp_path)
+    agent = run.spawn("agent")
+    work = functools.partial(StepResult, body={}, cost_cents=Decimal(1))
+    agent.step("model", 2, work)
+
+    def failed_settle(*_args: Any, **_kwargs: Any) -> None:
+        """Fail like a lost database connection."""
+        raise ConnectionError("the database is away")
+
+    with monkeypatch.context() as outage:
+        outage.setattr(BudgetService, "settle", failed_settle)
+        with pytest.raises(ConnectionError):
+            agent.step("model", 2, work)
+    run.close()
+    step_log.close()
+    _kill(store)
+
+    assert store.recover_orphaned_jobs() == 1
+
+    budget = _budget(store)
+    assert (budget.billed_cents, budget.reserved_cents) == (2, 0)
 
 
 def _lease_id(store: StepJobStore) -> str:

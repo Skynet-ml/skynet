@@ -527,13 +527,11 @@ def test_fence_settles_a_dead_workers_lease_slice_on_postgres(database: Engine) 
 @pytest.mark.parametrize(
     "zone", [UTC, timezone(timedelta(hours=-8))], ids=["checkpoint-in-utc", "checkpoint-in-another-zone"]
 )
-def test_lease_waiver_keeps_the_usage_that_settled_before_the_checkpoint_on_postgres(
-    database: Engine, zone: timezone
-) -> None:
-    """Credit only a lease's usage after the checkpoint, with aware times in any zone (SKY-829).
+def test_restart_waiver_compares_the_checkpoint_time_in_any_zone_on_postgres(database: Engine, zone: timezone) -> None:
+    """Credit only the calls after the checkpoint, with aware times in any zone (SKY-829).
 
     The session time zone is neither UTC nor the machine's zone, so a naive time on either side of the
-    ``created_at <= settled_after`` compare moves by hours and keeps the wrong record.
+    ``updated_at > settled_after`` compare moves by hours and waives the wrong calls.
     """
     database.dispose()
 
@@ -546,10 +544,25 @@ def test_lease_waiver_keeps_the_usage_that_settled_before_the_checkpoint_on_post
     service = BudgetService(engine=database)
     budget = service.create("alice", 40, idempotency_key="restart")
     service.attach_to_job(budget.id, "alice", "restart-job", expected_revision=budget.revision)
-    lease = _agent_lease(service, budget.id)
-    service.settle(lease, "alice", evidence_key="kept", actual_cents=2, evidence={"step": "kept"}, final=False)
+    kept, lost = (
+        service.reserve(
+            budget.id,
+            "alice",
+            operation_key=key,
+            generation=0,
+            phase="run",
+            cost_kind="model",
+            request_fingerprint=key,
+            price_snapshot={"version": "fixture-v1"},
+            max_cents=3,
+        ).id
+        for key in ("kept", "lost")
+    )
+    service.mark_dispatched(kept, "alice")
+    service.mark_dispatched(lost, "alice")
+    service.settle(kept, "alice", evidence_key="kept", actual_cents=2, evidence={"usage": "kept"})
     checkpoint = datetime.now(UTC).astimezone(zone)
-    service.settle(lease, "alice", evidence_key="lost", actual_cents=5, evidence={"step": "lost"}, final=False)
+    service.settle(lost, "alice", evidence_key="lost", actual_cents=3, evidence={"usage": "lost"})
     service.fence_generation(budget.id, "alice", expected_generation=0)
 
     waived = service.waive_interrupted_work(budget.id, "alice", generation=0, settled_after=checkpoint)
@@ -720,12 +733,11 @@ def test_lease_waiver_returns_only_the_grant_that_the_lost_settle_drew_on_postgr
     service.attach_to_job(budget.id, "alice", "restart-job", expected_revision=budget.revision)
     lease = _agent_lease(service, budget.id)
     service.settle(lease, "alice", evidence_key="kept", actual_cents=2, evidence={"step": "kept"}, final=False)
-    checkpoint = datetime.now(UTC)
     # The lost settle draws the last 2 grant cents and 1 paid cent.
     service.settle(lease, "alice", evidence_key="lost", actual_cents=5, evidence={"step": "lost"}, final=False)
     service.fence_generation(budget.id, "alice", expected_generation=0)
 
-    waived = service.waive_interrupted_work(budget.id, "alice", generation=0, settled_after=checkpoint)
+    waived = service.waive_interrupted_work(budget.id, "alice", generation=0, settled_after=None, kept_steps={"kept"})
 
     assert waived.billed_cents == 2
     with Session(database) as session:
@@ -733,28 +745,23 @@ def test_lease_waiver_returns_only_the_grant_that_the_lost_settle_drew_on_postgr
         assert (wallet.grant_remaining, wallet.balance_cents) == (2, 50)
 
 
-def test_lease_waiver_keeps_a_settle_saved_at_the_checkpoint_time_on_postgres(database: Engine) -> None:
-    """A settle at the exact checkpoint time is part of the kept work (SKY-829)."""
+def test_lease_waiver_never_charges_a_kept_step_that_settled_after_the_fence_on_postgres(database: Engine) -> None:
+    """A late settle of a kept step is evidence only, so the waiver refunds nothing and adds no charge (SKY-1427)."""
     service = BudgetService(engine=database)
-    budget = service.create("alice", 40, idempotency_key="restart")
-    service.attach_to_job(budget.id, "alice", "restart-job", expected_revision=budget.revision)
-    lease = _agent_lease(service, budget.id)
-    service.settle(lease, "alice", evidence_key="kept", actual_cents=2, evidence={"step": "kept"}, final=False)
-    with Session(database) as session:
-        checkpoint = session.scalars(
-            select(ExecutionUsageEvidenceModel.created_at).where(ExecutionUsageEvidenceModel.evidence_key == "kept")
-        ).one()
-    service.settle(lease, "alice", evidence_key="lost", actual_cents=5, evidence={"step": "lost"}, final=False)
-    service.fence_generation(budget.id, "alice", expected_generation=0)
+    budget_id, lease = _fenced_lease(service)
+    service.settle(lease, "alice", evidence_key="late", actual_cents=4, evidence={"step": 2}, final=True)
 
-    waived = service.waive_interrupted_work(budget.id, "alice", generation=0, settled_after=checkpoint)
+    waived = service.waive_interrupted_work(
+        budget_id, "alice", generation=0, settled_after=None, kept_steps={"step-1", "late"}
+    )
 
     assert waived.billed_cents == 2
+    assert _budget_units(database, budget_id) == (0, 2 * CENT_SCALE)
+    with Session(database) as session:
+        assert session.scalar(select(BillingCustomerModel.balance_cents)) == 48
 
 
-def test_lease_waiver_does_not_keep_a_refused_settle_from_before_the_checkpoint_on_postgres(
-    database: Engine,
-) -> None:
+def test_lease_waiver_does_not_keep_a_refused_settle_on_postgres(database: Engine) -> None:
     """A refused settle billed nothing, so it is no kept work, also when the lease settles later (SKY-829)."""
     service = BudgetService(engine=database)
     budget = service.create("alice", 40, idempotency_key="restart")
@@ -762,10 +769,11 @@ def test_lease_waiver_does_not_keep_a_refused_settle_from_before_the_checkpoint_
     lease = _agent_lease(service, budget.id)
     with pytest.raises(BudgetBoundExceededError):
         service.settle(lease, "alice", evidence_key="refused", actual_cents=15, evidence={"step": 1}, final=False)
-    checkpoint = datetime.now(UTC)
     service.settle(lease, "alice", evidence_key="lost", actual_cents=5, evidence={"step": 2}, final=True)
 
-    waived = service.waive_interrupted_work(budget.id, "alice", generation=0, settled_after=checkpoint)
+    waived = service.waive_interrupted_work(
+        budget.id, "alice", generation=0, settled_after=None, kept_steps={"refused"}
+    )
 
     assert waived.billed_cents == 0
     with Session(database) as session:
