@@ -5461,6 +5461,7 @@
   "sidebar.chats.mark_unread": "Отметить как непрочитанное",
   "sidebar.chats.mark_read": "Отметить как прочитанное",
   "sidebar.chats.open_in_finder": "Открыть в Finder",
+  "sidebar.chats.show_in_folder": "Показать в папке",
   "sidebar.chats.open_in_github": "Открыть в GitHub",
   "sidebar.chats.open_in_gitlab": "Открыть в GitLab",
   "agent.tool.todo_write.title": "Список задач обновлён",

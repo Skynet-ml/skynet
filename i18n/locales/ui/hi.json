@@ -5461,6 +5461,7 @@
   "sidebar.chats.mark_unread": "अपठित के रूप में चिह्नित करें",
   "sidebar.chats.mark_read": "पठित के रूप में चिह्नित करें",
   "sidebar.chats.open_in_finder": "Finder में खोलें",
+  "sidebar.chats.show_in_folder": "फ़ोल्डर में दिखाएँ",
   "sidebar.chats.open_in_github": "GitHub में खोलें",
   "sidebar.chats.open_in_gitlab": "GitLab में खोलें",
   "agent.tool.todo_write.title": "कार्य सूची अपडेट की गई",

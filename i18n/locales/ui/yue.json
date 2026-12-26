@@ -5461,6 +5461,7 @@
   "sidebar.chats.mark_unread": "標記為未讀",
   "sidebar.chats.mark_read": "標記為已讀",
   "sidebar.chats.open_in_finder": "喺 Finder 打開",
+  "sidebar.chats.show_in_folder": "喺資料夾顯示",
   "sidebar.chats.open_in_github": "喺 GitHub 打開",
   "sidebar.chats.open_in_gitlab": "喺 GitLab 打開",
   "agent.tool.todo_write.title": "更新咗待辦清單",

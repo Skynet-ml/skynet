@@ -5461,6 +5461,7 @@
   "sidebar.chats.mark_unread": "Marquer comme non lu",
   "sidebar.chats.mark_read": "Marquer comme lu",
   "sidebar.chats.open_in_finder": "Ouvrir dans le Finder",
+  "sidebar.chats.show_in_folder": "Afficher dans le dossier",
   "sidebar.chats.open_in_github": "Ouvrir dans GitHub",
   "sidebar.chats.open_in_gitlab": "Ouvrir dans GitLab",
   "agent.tool.todo_write.title": "Liste de tâches mise à jour",

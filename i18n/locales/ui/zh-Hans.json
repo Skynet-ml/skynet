@@ -5461,6 +5461,7 @@
   "sidebar.chats.mark_unread": "标记为未读",
   "sidebar.chats.mark_read": "标记为已读",
   "sidebar.chats.open_in_finder": "在 Finder 中打开",
+  "sidebar.chats.show_in_folder": "在文件夹中显示",
   "sidebar.chats.open_in_github": "在 GitHub 中打开",
   "sidebar.chats.open_in_gitlab": "在 GitLab 中打开",
   "agent.tool.todo_write.title": "已更新待办事项",

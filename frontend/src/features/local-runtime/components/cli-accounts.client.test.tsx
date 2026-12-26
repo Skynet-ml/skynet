@@ -190,7 +190,7 @@ const work: CliAccount = { id: "work", name: "Work", default: false, paused: fal
 void test("each account shows its own state, and a CLI that is not installed is left out", async () => {
   const m = await mount([first, { ...work, paused: true }], { first: true, work: false });
   try {
-    assert.match(m.row("first")?.textContent ?? "", /This Mac.*Default · Signed in/);
+    assert.match(m.row("first")?.textContent ?? "", /This computer.*Default · Signed in/);
     assert.match(m.row("work")?.textContent ?? "", /Work.*Paused · Not signed in/);
     assert.equal(m.host.querySelectorAll('[role="group"]').length, 1);
   } finally {
@@ -201,7 +201,7 @@ void test("each account shows its own state, and a CLI that is not installed is 
 void test("the CLI's own account can only be renamed here", async () => {
   const m = await mount([first, work], { first: true, work: true });
   try {
-    assert.deepEqual(await m.openMenu("This Mac"), ["Rename"]);
+    assert.deepEqual(await m.openMenu("This computer"), ["Rename"]);
   } finally {
     await m.unmount();
   }

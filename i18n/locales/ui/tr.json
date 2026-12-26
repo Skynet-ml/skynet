@@ -5461,6 +5461,7 @@
   "sidebar.chats.mark_unread": "Okunmadı olarak işaretle",
   "sidebar.chats.mark_read": "Okundu olarak işaretle",
   "sidebar.chats.open_in_finder": "Finder'da aç",
+  "sidebar.chats.show_in_folder": "Klasörde göster",
   "sidebar.chats.open_in_github": "GitHub'da aç",
   "sidebar.chats.open_in_gitlab": "GitLab'de aç",
   "agent.tool.todo_write.title": "Yapılacaklar listesi güncellendi",

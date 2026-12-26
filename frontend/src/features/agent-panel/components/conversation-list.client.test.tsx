@@ -355,6 +355,8 @@ void test("Open in Finder shows an error only when the folder does not open", as
     return "";
   }) as typeof toast.error;
   let reveal = async () => true;
+  // Finder is the label on a Mac only, and the jsdom user agent names no Mac.
+  Object.defineProperty(navigator, "userAgent", { configurable: true, value: "Macintosh" });
   Object.assign(window, { skynetDesktop: { revealFolder: () => reveal() } });
   const { container, root, show } = await mount();
   try {
@@ -371,6 +373,27 @@ void test("Open in Finder shows an error only when the folder does not open", as
     assert.deepEqual(errors, [`Could not open ${path}`, `Could not open ${path}`]);
   } finally {
     toast.error = realError;
+    Reflect.deleteProperty(navigator, "userAgent");
+    Reflect.deleteProperty(window, "skynetDesktop");
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+void test("off a Mac, the folder action says Show in folder and opens the chat's folder", async () => {
+  const opened: string[] = [];
+  Object.defineProperty(navigator, "userAgent", { configurable: true, value: "Windows NT 10.0" });
+  Object.assign(window, {
+    skynetDesktop: { revealFolder: async (path: string) => opened.push(path) > 0 },
+  });
+  const { container, root, show } = await mount();
+  try {
+    const workspace = { provider: "local", repository: "app", path: "/tmp/app" };
+    await show([{ ...ROWS[0]!, workspace }] as never);
+    await pickAction(container, 0, "Show in folder");
+    assert.deepEqual(opened, ["/tmp/app"]);
+  } finally {
+    Reflect.deleteProperty(navigator, "userAgent");
     Reflect.deleteProperty(window, "skynetDesktop");
     await React.act(async () => root.unmount());
     container.remove();

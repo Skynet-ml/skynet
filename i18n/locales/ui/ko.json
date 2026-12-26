@@ -5461,6 +5461,7 @@
   "sidebar.chats.mark_unread": "읽지 않음으로 표시",
   "sidebar.chats.mark_read": "읽음으로 표시",
   "sidebar.chats.open_in_finder": "Finder에서 열기",
+  "sidebar.chats.show_in_folder": "폴더에서 보기",
   "sidebar.chats.open_in_github": "GitHub에서 열기",
   "sidebar.chats.open_in_gitlab": "GitLab에서 열기",
   "agent.tool.todo_write.title": "할 일 목록 업데이트됨",

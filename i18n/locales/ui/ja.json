@@ -5461,6 +5461,7 @@
   "sidebar.chats.mark_unread": "未読にする",
   "sidebar.chats.mark_read": "既読にする",
   "sidebar.chats.open_in_finder": "Finderで開く",
+  "sidebar.chats.show_in_folder": "フォルダーに表示",
   "sidebar.chats.open_in_github": "GitHubで開く",
   "sidebar.chats.open_in_gitlab": "GitLabで開く",
   "agent.tool.todo_write.title": "ToDo リストを更新しました",

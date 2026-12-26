@@ -5461,6 +5461,7 @@
   "sidebar.chats.mark_unread": "وضع علامة كغير مقروء",
   "sidebar.chats.mark_read": "وضع علامة كمقروء",
   "sidebar.chats.open_in_finder": "فتح في Finder",
+  "sidebar.chats.show_in_folder": "إظهار في المجلد",
   "sidebar.chats.open_in_github": "فتح في GitHub",
   "sidebar.chats.open_in_gitlab": "فتح في GitLab",
   "agent.tool.todo_write.title": "تم تحديث قائمة المهام",
