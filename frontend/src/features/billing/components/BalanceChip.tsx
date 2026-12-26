@@ -63,7 +63,10 @@ export function BalanceChip({ className }: { className?: string }) {
           )}
         >
           {empty && <Plus className="size-3.5" aria-hidden="true" />}
-          <span className={cn("tabular-nums", syncing && "animate-pulse text-muted-foreground")}>
+          <span
+            dir="auto"
+            className={cn("tabular-nums", syncing && "animate-pulse text-muted-foreground")}
+          >
             {label}
           </span>
         </button>

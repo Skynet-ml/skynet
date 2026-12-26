@@ -11,7 +11,7 @@ import type { DashboardAnalyticsJob } from "@/shared/lib/api";
 import { AnalyticsSection } from "./AnalyticsSection";
 import {
   heightWithLegend,
-  KPI_GRID_CLASS,
+  KPI_PANEL_CLASS,
   KpiCard,
   kpiLabels,
   RangeControl,
@@ -182,8 +182,8 @@ export function AnalyticsTabSkeleton() {
       <div>
         <div className="pointer-events-none space-y-6">
           {shape.kpis && (
-            <div className="@container">
-              <div className={KPI_GRID_CLASS}>
+            <div className={KPI_PANEL_CLASS}>
+              <div className="grid auto-rows-fr">
                 {kpiLabels().map((label, i) => (
                   <KpiCard
                     key={i}

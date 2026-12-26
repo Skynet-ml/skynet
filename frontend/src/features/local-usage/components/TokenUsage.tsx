@@ -451,7 +451,7 @@ function ModelTable({
           return (
             <tr
               key={row.model}
-              className="usage-swap border-b border-border/40 transition-colors duration-150 last:border-0 hover:bg-muted/40"
+              className="usage-swap border-b border-border/40 transition-colors duration-150 last:border-0 hover:bg-muted/40 [&>td:last-child]:ps-4 [&>td:last-child]:whitespace-nowrap"
             >
               <td className="py-2 pe-3 align-middle text-muted-foreground tabular-nums">
                 {index + 1}
@@ -486,7 +486,7 @@ function ModelTable({
                   </span>
                 )}
               </td>
-              <td className="py-2 ps-4 text-end align-middle whitespace-nowrap tabular-nums">
+              <td className="py-2 text-end align-middle tabular-nums">
                 <Rolling value={row.tokens} format={(value) => formatTokens(value, locale)} />
               </td>
             </tr>

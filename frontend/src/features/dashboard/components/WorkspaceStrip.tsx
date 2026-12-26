@@ -256,7 +256,10 @@ export function WorkspaceStrip() {
           <LinkAccountPrompt />
         ) : (
           <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-1">
-            <span className="text-xl font-bold leading-none tracking-tight text-foreground tabular-nums">
+            <span
+              dir="auto"
+              className="text-xl font-bold leading-none tracking-tight text-foreground tabular-nums"
+            >
               {shown.hosted && !shown.available ? "—" : formatCentsUsd(shown.totalCents, locale)}
             </span>
           </div>

@@ -16,7 +16,7 @@ import { AnalyticsEmpty } from "./AnalyticsEmpty";
 import { AnalyticsFilterChips } from "./AnalyticsFilterChips";
 import {
   heightWithLegend,
-  KPI_GRID_CLASS,
+  KPI_PANEL_CLASS,
   KpiCard,
   kpiLabels,
   ModelBars,
@@ -143,7 +143,7 @@ function AnalyticsTabImpl({
   const noSuccessMessage = msg("dashboard.analytics.no_successful_runs");
 
   return (
-    <div className="swap-in space-y-6">
+    <div className={`swap-in space-y-6 ${KPI_PANEL_CLASS}`}>
       {toolbar}
 
       {chartData.truncated && <InlineWarningRow message={msg("dashboard.analytics.truncated")} />}
@@ -161,8 +161,8 @@ function AnalyticsTabImpl({
         >
           <StaggerContainer className="space-y-6" staggerDelay={0.03}>
             {kpis && (
-              <StaggerItem className="@container">
-                <div className={KPI_GRID_CLASS}>
+              <StaggerItem>
+                <div className="grid auto-rows-fr grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 xl:grid-cols-5">
                   <KpiCard
                     label={labels[0]}
                     accent="default"
@@ -183,7 +183,6 @@ function AnalyticsTabImpl({
                   <KpiCard
                     label={labels[2]}
                     accent={pointsAccent(kpis.avgImprovement)}
-                    valueDir="ltr"
                     value={pointsValue(kpis.avgImprovement)}
                   />
                   <KpiCard
@@ -197,7 +196,6 @@ function AnalyticsTabImpl({
                   <KpiCard
                     label={labels[4]}
                     accent={kpis.bestImprovement == null ? "default" : "warning"}
-                    valueDir="ltr"
                     value={pointsValue(kpis.bestImprovement)}
                   />
                 </div>

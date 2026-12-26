@@ -50,6 +50,10 @@ function formatDay(day: string): string {
   });
 }
 
+function formatMoney(cents: number): string {
+  return formatCentsUsd(cents, getActiveIntlLocale());
+}
+
 /** A KPI label with its definition on hover. */
 function Defined({ label, help }: { label: string; help: string }) {
   return (
@@ -213,9 +217,9 @@ function DashboardBody({ data, compact }: { data: AdminDashboardResponse; compac
     {
       label: msg("dashboard.admin.kpi.revenue"),
       help: msg("dashboard.admin.kpi.revenue_help"),
-      value: formatCentsUsd(totals.revenue_cents, getActiveIntlLocale()),
+      value: formatMoney(totals.revenue_cents),
       detail: msg("dashboard.admin.kpi.revenue_detail", {
-        usage: formatCentsUsd(totals.usage_cents, getActiveIntlLocale()),
+        usage: formatMoney(totals.usage_cents),
       }),
       accent: "default",
     },

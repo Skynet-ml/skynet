@@ -42,9 +42,9 @@ export function formatCount(value: number): string {
   return new Intl.NumberFormat(getActiveIntlLocale()).format(value);
 }
 
-/** The KPI cards' grid. Its parent is the @container: the columns follow the panel, not the window. */
-export const KPI_GRID_CLASS =
-  "grid auto-rows-fr grid-cols-2 gap-3 @min-[38rem]:grid-cols-3 @min-[38rem]:gap-4 @min-[65rem]:grid-cols-5";
+/** For the panel around the KPI cards' grid: the columns follow the panel, not the window. */
+export const KPI_PANEL_CLASS =
+  "@container [&_.auto-rows-fr]:grid-cols-2 [&_.auto-rows-fr]:gap-3 @min-[38rem]:[&_.auto-rows-fr]:grid-cols-3 @min-[38rem]:[&_.auto-rows-fr]:gap-4 @min-[65rem]:[&_.auto-rows-fr]:grid-cols-5";
 
 export function KpiCard({
   label,
@@ -89,7 +89,7 @@ export function KpiCard({
       </div>
       <div className="flex flex-1 flex-col items-center justify-center gap-2">
         <p
-          dir={valueDir}
+          dir={valueDir ?? "auto"}
           className={cn(
             "text-center font-bold leading-[0.9] tracking-tight tabular-nums",
             compact
