@@ -158,6 +158,7 @@ export function ConnectorDirectory({
         type="search"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
+        onClear={() => setQuery("")}
         placeholder={msg("connectors.mcp.search")}
         aria-label={msg("connectors.mcp.search")}
       />

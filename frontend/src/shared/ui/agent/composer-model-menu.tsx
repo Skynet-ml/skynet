@@ -38,7 +38,6 @@ import { liveEffort } from "@/shared/lib/effort-slider";
 import { effortLabel, effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { Segmented } from "@/shared/ui/segmented";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { ModelDetailsTip } from "@/shared/ui/model-details-tip";

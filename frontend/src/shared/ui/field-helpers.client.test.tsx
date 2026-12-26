@@ -116,8 +116,13 @@ void test("the find bar of the code editor has a red border for a bad pattern, a
   await draw(<EditorFind />);
   const find = () => container.querySelector<HTMLInputElement>("input[main-field]")!;
   const borders = () =>
-    [...find().parentElement!.classList].filter((name) => /^(hover:)?border-/.test(name)).sort();
-  assert.deepEqual(borders(), ["border-border/70", "hover:border-border"]);
+    [...find().parentElement!.classList].filter((name) => /^(\S+:)?border-/.test(name)).sort();
+  // Tailwind puts has-[] after hover, but focus-within before it: only has-[] keeps the focus border on hover.
+  assert.deepEqual(borders(), [
+    "border-border/70",
+    "has-[input:focus]:border-primary/50",
+    "hover:border-border",
+  ]);
 
   const regex = container.querySelector<HTMLButtonElement>('button[aria-label="Use regular expression"]')!;
   await React.act(async () => regex.click());

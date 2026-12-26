@@ -303,7 +303,7 @@ export function DatasetsView({
             value={search}
             onValueChange={setSearch}
             placeholder={msg("datasets.search.placeholder")}
-            className="flex-1"
+            className="sm:flex-1"
           />
           <ImportFromMenu
             onImported={handleImported}
