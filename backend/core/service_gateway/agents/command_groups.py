@@ -318,6 +318,12 @@ def sweep_crashed() -> None:
     if root is None or not root.is_dir():
         return
     for folder in root.iterdir():
+        if IS_WINDOWS and folder.suffix == f".{_LOCK_FILE}":
+            # A crash can leave the lock file without its folder. A new backend makes its hidden folder first.
+            if not (root / f".{folder.stem}").exists() and not (root / folder.stem).exists():
+                with contextlib.suppress(OSError):
+                    folder.unlink()
+            continue
         lock = _lock_path(folder, folder.name)
         try:
             fd = os.open(lock, os.O_RDWR)
@@ -325,6 +331,9 @@ def sweep_crashed() -> None:
             continue
         try:
             lock_file(fd, blocking=False)
+            if not folder.exists():
+                # Another start of the app swept it between the open and the lock.
+                continue
             records = [record for record in folder.iterdir() if record.name.isdecimal()]
             for record in records:
                 calls = record.with_suffix(_CALLS_SUFFIX)

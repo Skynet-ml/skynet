@@ -387,8 +387,48 @@ def test_windows_keeps_and_sweeps_the_records_of_commands(
     finally:
         # A crash closes the lock file.
         os.close(own[1])
+    # A crash between the removal of the folder and of its lock file leaves only the lock file.
+    (root / "gone.lock").touch()
+    # A backend that starts now has its hidden folder and its lock file, but not the lock.
+    (root / ".new").mkdir()
+    (root / "new.lock").touch()
     command_groups.sweep_crashed()
 
     assert ended == [42]
-    assert [path.name for path in root.iterdir()] == ["crashed-calls"]
+    assert {path.name for path in root.iterdir()} == {"crashed-calls", ".new", "new.lock"}
     assert command_groups.crashed_calls() == {"call"}
+
+
+def test_sweep_is_silent_when_another_start_swept_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Skip a folder that another start removed between the open and the lock of its lock file.
+
+    Args:
+        tmp_path: Holds the records.
+        monkeypatch: Sets the settings and the lock that comes too late.
+        caplog: Holds the warnings.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    folder = tmp_path / "command-groups" / "other"
+    folder.mkdir(parents=True)
+    command_groups._lock_path(folder, folder.name).touch()
+    locked: list[int] = []
+
+    def late_lock(fd: int, *, blocking: bool) -> None:
+        """Remove the folder first, as the other start does.
+
+        Args:
+            fd: The open lock file.
+            blocking: Always false here.
+        """
+        assert not blocking
+        locked.append(fd)
+        shutil.rmtree(folder)
+
+    monkeypatch.setattr(command_groups, "lock_file", late_lock)
+    command_groups.sweep_crashed()
+
+    assert len(locked) == 1
+    assert caplog.records == []
