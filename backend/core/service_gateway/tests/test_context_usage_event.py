@@ -40,7 +40,7 @@ from core.service_gateway.agents import cli_turn, compaction, generalist, pi_bri
 from core.service_gateway.agents.generalist import ApprovalRegistry, WizardState
 from core.service_gateway.tests.test_pi_react import _ScriptedLM, _Session
 
-# The Skynet route has no connector instructions or memory files, so it sends no rows for them.
+# The Skynet route has no connector instructions or custom agents, and no memory files without standing instructions.
 _PARTS = ["system_prompt", "builtin_tools", "connector_tools", "skills", compaction.MESSAGES_ROW]
 
 
@@ -102,7 +102,7 @@ def _usage(calls: list[dict[str, Any]], previous: dict[str, Any] | None = None, 
         "model": "openrouter/m1",
         "connector_names": {"linear_search"},
         "skill_names": ["review"],
-        "skill_text": "k" * 1_000,
+        "skill_texts": ["k" * 1_000],
         "window": 200_000,
         "max_output": 8_192,
     }
@@ -664,7 +664,7 @@ def test_the_first_call_counts_a_replayed_tool_call_and_reasoning_as_messages() 
             "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "submit", "arguments": arguments}}],
         }
     )
-    _, state = _usage([call], skill_text="")
+    _, state = _usage([call], skill_texts=[])
     system, *messages = _tokens("s" * 2_000, "u" * 1_000, "r" * 1_000, "submit", arguments)
     assert state["system_and_tools"] == 5_000 - round(sum(messages) * 5_000 / (system + sum(messages)))
     assert generalist._message_texts({"role": "user", "content": [{"type": "image_url", "image_url": {}}]}) == []
@@ -759,19 +759,156 @@ _HEBREW = "הסוכן קורא את הקבצים ומריץ את הבדיקות 
 _ENGLISH = "The agent reads the files and runs the tests before it answers. " * 40
 
 
-@pytest.mark.parametrize("model", ["openrouter/openai/gpt-5.6", "openrouter/anthropic/claude-opus-5.5"])
+@pytest.mark.parametrize("model", ["openrouter/openai/gpt-6-astra", "openrouter/anthropic/claude-opus-5.5"])
 def test_the_rows_follow_the_tokens_of_each_part_not_its_length(model: str) -> None:
     """A Hebrew chat takes more of the total than its share of the characters.
 
     Args:
         model: The turn's model id.
     """
-    data, _ = _usage([_call(10_000, system=_ENGLISH, chat=_HEBREW)], model=model, skill_text="")
+    data, _ = _usage([_call(10_000, system=_ENGLISH, chat=_HEBREW)], model=model, skill_texts=[])
     english, hebrew = _tokens(_ENGLISH, _HEBREW, model=model)
     rows = _rows(data)
     assert rows["messages"] == round(10_000 * hebrew / (english + hebrew))
     assert rows["messages"] > 1.2 * 10_000 * len(_HEBREW) / len(_ENGLISH + _HEBREW)
     assert sum(rows.values()) == 10_000
+
+
+@pytest.mark.parametrize(
+    ("model", "exact"),
+    [
+        ("openrouter/openai/gpt-5.6-sol", True),
+        ("openai/gpt-4.1-mini", True),
+        ("litellm_proxy/openai/o3", True),
+        ("openrouter/openai/gpt-6-astra", False),
+        ("openai/gpt-4-turbo", False),
+        ("openrouter/openai/gpt-oss-120b", False),
+        ("openrouter/anthropic/claude-opus-5.5", False),
+        ("openrouter/google/gemini-3.8-flash", False),
+        ("openrouter/x-ai/grok-4.7", False),
+        ("someone/gpt-5-clone", False),
+    ],
+)
+def test_only_openais_own_list_is_exact_with_the_bundled_files(
+    monkeypatch: pytest.MonkeyPatch, model: str, exact: bool
+) -> None:
+    """A model with no published tokenizer keeps the estimate.
+
+    Args:
+        monkeypatch: Takes the open-weight tokenizers away.
+        model: The turn's model id.
+        exact: Whether the bundled tokenizer is the model's own.
+    """
+    token_count._open_encoder.cache_clear()
+    monkeypatch.setattr(token_count, "open_tokenizer", None)
+    assert token_count.exact_tokenizer(model) == exact
+    data, state = _usage([_call(10_000, system=_ENGLISH, chat=_HEBREW)], model=model, skill_texts=[])
+    assert data["count_method"] == state["count_method"] == ("tokenizer" if exact else "estimate")
+    counted = _tokens(_ENGLISH, model=model)[0]
+    assert (_rows(data)["system_prompt"] == counted) == exact
+    assert sum(_rows(data).values()) == 10_000
+
+
+def test_an_open_weight_model_counts_with_its_own_tokenizer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rows are the counts of the model's tokenizer, and the rest of the total goes to the messages.
+
+    Args:
+        monkeypatch: Gives one model a tokenizer of one token for each word.
+    """
+    own = {"openrouter/z-ai/glm-5.3": lambda text: len(text.split())}
+    token_count._open_encoder.cache_clear()
+    monkeypatch.setattr(token_count, "open_tokenizer", own.get)
+    call = _call(10_000, system=_ENGLISH, chat="go")
+    data, _ = _usage([call], model="openrouter/z-ai/glm-5.3", skill_texts=[])
+    assert data["count_method"] == "tokenizer"
+    assert _rows(data)["system_prompt"] == len(_ENGLISH.split())
+    assert _usage([call], model="openrouter/z-ai/glm-5", skill_texts=[])[0]["count_method"] == "estimate"
+    token_count._open_encoder.cache_clear()
+
+
+def test_an_exact_count_never_gives_the_tools_more_than_the_call_has() -> None:
+    """OpenAI can write a schema shorter than its JSON, so the tools take only what the other parts leave."""
+    model = "openai/gpt-5.6"
+    system, chat = _tokens(_ENGLISH, _HEBREW, model=model)
+    call = _call(system + chat + 30, system=_ENGLISH, chat=_HEBREW, tools=[_tool("read_file", 900)])
+    rows = _rows(_usage([call], model=model, skill_texts=[])[0])
+    assert (rows["system_prompt"], rows["builtin_tools"], rows["messages"]) == (system, 30, chat)
+
+
+def test_standing_instructions_have_their_own_row() -> None:
+    """The user's instructions leave the system prompt row, also when DSPy gave them other white space."""
+    memory = "Answer in short sentences.\n\nNever use a table."
+    call = _call(10_000, system=f"{_ENGLISH}\n        {memory.replace(chr(10), chr(10) + '        ')}\nEnd.", chat="go")
+    with_memory = _rows(_usage([call], model="openai/gpt-5.6", skill_texts=[], memory_text=memory)[0])
+    without = _rows(_usage([call], model="openai/gpt-5.6", skill_texts=[])[0])
+    assert "memory_files" not in without
+    assert with_memory["memory_files"] > 0
+    assert with_memory["system_prompt"] + with_memory["memory_files"] == without["system_prompt"]
+
+
+@pytest.mark.parametrize("model", ["openai/gpt-5.6", "openrouter/anthropic/claude-opus-5.5"])
+def test_the_rows_name_the_tools_and_skills_they_hold(model: str) -> None:
+    """Each item has its share of its row, the largest first, and no item holds the text of a prompt.
+
+    Args:
+        model: The turn's model id.
+    """
+    listing = "Skills:\n- review: Reads a diff.\n- team:deploy: Ships it.\n- unknown: Not a skill."
+    picked = '<skill name="review">\n- team:deploy: a line of the skill\nstep one\n</skill>'
+    call = _call(
+        20_000,
+        system=f"{_ENGLISH}\n{listing}\n{picked}",
+        chat="go",
+        tools=[_tool("bash", 50), _tool("read_file", 900), _tool("linear__search", 90), _tool("notion_import", 40)],
+    )
+    options: dict[str, Any] = {
+        "model": model,
+        "connector_names": {"linear__search", "notion_import"},
+        "skill_names": ["review", "team:deploy"],
+        "named_skills": ["review"],
+        "skill_texts": [listing, picked],
+    }
+    data, state = _usage([call], **options)
+    items = {row["id"]: row.get("items") for row in data["rows"]}
+    names = {part: [(item["name"], item.get("source")) for item in held] for part, held in items.items() if held}
+    assert names == {
+        "builtin_tools": [("read_file", None), ("bash", None)],
+        "connector_tools": [("search", "linear"), ("notion_import", "notion")],
+        "skills": [("review", None), ("team:deploy", None)],
+    }
+    for part, held in items.items():
+        assert sum(item["tokens"] for item in held or []) <= _rows(data)[part]
+    assert sum(item["tokens"] for item in items["builtin_tools"]) == _rows(data)["builtin_tools"]
+    # The next turn has the same items, and a lower total shrinks them with their row.
+    assert _usage([call], previous=state, **options)[0]["rows"] == data["rows"]
+    small = _usage([{**call, "usage": {"prompt_tokens": 101}}], previous=state, **options)[0]
+    for row in small["rows"]:
+        assert sum(item["tokens"] for item in row.get("items", [])) <= row["tokens"]
+
+
+def test_a_row_names_at_most_50_items_and_the_last_holds_the_rest() -> None:
+    """The rest has no name and stays last, also when it is the largest and the row shrinks later."""
+    tools = [_tool(f"tool_{index}", 10 + index) for index in range(120)]
+    call = _call(50_000, system=_ENGLISH, chat="go", tools=tools)
+    data, state = _usage([call])
+    later, _ = _usage([{**call, "usage": {"prompt_tokens": 3_000}}], previous=state)
+    for event in (data, later):
+        row = next(row for row in event["rows"] if row["id"] == "builtin_tools")
+        assert len(row["items"]) == 50
+        assert [item["name"] for item in row["items"]].index("") == 49
+        assert row["items"][-1]["tokens"] > row["items"][0]["tokens"]
+        assert sum(item["tokens"] for item in row["items"]) == row["tokens"]
+
+
+def test_the_state_of_an_older_version_still_gives_its_rows() -> None:
+    """A stored state without items or a count method stays valid while no tokenizer can count."""
+    call = _call(10_000, system=_ENGLISH, chat="go", tools=[_tool("read_file", 90)])
+    _, state = _usage([call], by_tokens=False)
+    old = {key: value for key, value in state.items() if key not in ("items", "count_method")}
+    data, _ = _usage([call], previous=old, by_tokens=False)
+    assert data["count_method"] == "estimate"
+    assert all("items" not in row for row in data["rows"])
+    assert _rows(data) == _rows(_usage([call], previous=state, by_tokens=False)[0])
 
 
 def test_claude_models_use_anthropics_tokenizer_on_every_route() -> None:
@@ -846,7 +983,7 @@ async def test_a_count_that_does_not_end_well_reports_by_text_length(
         "model": "openrouter/m1",
         "connector_names": set(),
         "skill_names": [],
-        "skill_text": "",
+        "skill_texts": [],
         "window": None,
         "max_output": None,
     }
