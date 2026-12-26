@@ -1,4 +1,6 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -114,7 +116,9 @@ describe("first start", () => {
   it("listens only on 127.0.0.1", async () => {
     await startNativePostgres(deps(), state, PASSWORD);
     const args = ran("pg_ctl", "start")[0].args;
-    expect(args[args.indexOf("-o") + 1]).toBe("-p 48140 -c listen_addresses=127.0.0.1 -c unix_socket_directories=");
+    expect(args[args.indexOf("-o") + 1]).toBe(
+      "-p 48140 -c listen_addresses=127.0.0.1 -c unix_socket_directories= -c log_min_messages=log -c log_error_verbosity=terse -c log_min_error_statement=panic",
+    );
   });
 
   it("starts the server with no output pipe and without the user's own Postgres settings", async () => {
@@ -507,6 +511,19 @@ describe("the real program runner", () => {
     expect(process.kill(pid, 0)).toBe(true);
     process.kill(pid);
   });
+
+  it("lets the server live on when pg_ctl does not end in time", async () => {
+    const out = path.join(state, "server.pid");
+    // The server is in the process group of its parent, as a kill of the tree needs on a Mac.
+    const script = `const c = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], { stdio: 'ignore' });
+      require('fs').writeFileSync(${JSON.stringify(out)}, String(c.pid))`;
+    expect((await node(script, { ignoreOutput: true, timeoutMs: 2000 })).code).not.toBe(0);
+    const pid = Number(fs.readFileSync(out, "utf8"));
+    // A killed process can stay visible for a moment.
+    await new Promise((r) => setTimeout(r, 300));
+    expect(process.kill(pid, 0)).toBe(true);
+    process.kill(pid);
+  });
 });
 
 describe("process information", () => {
@@ -521,10 +538,36 @@ describe("process information", () => {
     expect((await windowsProcessInfo(process.pid))?.name).toMatch(/^node/i);
     // Windows pids are multiples of four, so no process has this one.
     expect(await windowsProcessInfo(2_000_000_001)).toBeNull();
+    // A process of another account: Get-Process cannot read its start time.
+    const pid = Number(execFileSync("powershell.exe", ["-NoProfile", "-Command", "(Get-Process services).Id"], { encoding: "utf8" }));
+    const service = await windowsProcessInfo(pid);
+    expect(service?.name).toBe("services.exe");
+    expect(service?.startedAtMs).toBeGreaterThan(Date.UTC(2020));
   });
 });
 
 // Needs the real programs: set SKYNET_POSTGRES_BIN_DIR to their folder.
+/** Run SQL on a server that asks for no password, and return its raw answer. The Postgres of the app has no psql. */
+function query(port: number, sql: string): Promise<string> {
+  const packet = (type: string, body: Buffer) => {
+    const size = Buffer.alloc(4);
+    size.writeInt32BE(body.length + 4);
+    return Buffer.concat([Buffer.from(type), size, body]);
+  };
+  return new Promise((resolve, reject) => {
+    // Protocol 3.0.
+    const hello = Buffer.concat([Buffer.from([0, 3, 0, 0]), Buffer.from("user\0postgres\0database\0postgres\0\0")]);
+    const socket = net.connect(port, "127.0.0.1", () => {
+      // The server answers the query and then the end of the session.
+      socket.write(Buffer.concat([packet("", hello), packet("Q", Buffer.from(`${sql}\0`)), packet("X", Buffer.alloc(0))]));
+    });
+    let answer = "";
+    socket.setEncoding("utf8").on("data", (text: string) => (answer += text));
+    socket.on("error", reject);
+    socket.on("close", () => resolve(answer));
+  });
+}
+
 describe.runIf(process.platform === "win32" && process.env[PG_BIN_ENV])("real Postgres on Windows", () => {
   const realDeps = (): NativePostgresDeps => ({
     binDir: process.env[PG_BIN_ENV] as string,
@@ -544,7 +587,7 @@ describe.runIf(process.platform === "win32" && process.env[PG_BIN_ENV])("real Po
     const serverPid = () => Number(fs.readFileSync(pidFile(), "utf8").split(/\r?\n/)[0]);
     expect(await startNativePostgres(real, state, PASSWORD)).toMatch(/@127\.0\.0\.1:481\d\d\/postgres$/);
     const first = serverPid();
-    expect((await windowsProcessInfo(first))?.name).toBe("postgres");
+    expect((await windowsProcessInfo(first))?.name).toBe("postgres.exe");
     // The second start finds the server of a crashed session, stops it and sets the new password.
     await startNativePostgres(real, state, "f".repeat(48));
     expect(serverPid()).not.toBe(first);
@@ -554,6 +597,23 @@ describe.runIf(process.platform === "win32" && process.env[PG_BIN_ENV])("real Po
     expect(await windowsProcessInfo(second)).toBeNull();
     expect(fs.existsSync(pidFile())).toBe(false);
     console.log(`ICU in use: ${!logs.some((line) => line.includes("no ICU"))}`);
+  });
+
+  it("keeps the user's data out of the log when a statement fails", { timeout: 300_000 }, async () => {
+    const real = realDeps();
+    await startNativePostgres(real, state, PASSWORD);
+    fs.writeFileSync(path.join(dataDir, "pg_hba.conf"), "host all all 127.0.0.1/32 trust\n");
+    const port = Number(new URL(await startNativePostgres(real, state, PASSWORD)).port);
+    try {
+      await query(port, "CREATE TABLE t (v text PRIMARY KEY); INSERT INTO t VALUES ('private-row')");
+      expect(await query(port, "INSERT INTO t VALUES ('private-row')")).toContain("(v)=(private-row) already exists");
+      expect(await query(port, "SELECT 'private-row'::int")).toContain('type integer: "private-row"');
+    } finally {
+      await stopNativePostgres(real, state);
+    }
+    const log = fs.readFileSync(real.logFile, "utf8");
+    expect(log).toContain("database system is ready");
+    expect(log).not.toContain("private-row");
   });
 
   it("ends the real initdb at a quit", { timeout: 60_000 }, async () => {

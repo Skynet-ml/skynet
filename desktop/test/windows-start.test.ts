@@ -185,10 +185,10 @@ beforeAll(async () => {
       return "";
     }
     if (nameOf(file) !== "powershell.exe") throw new Error(`unexpected program ${file}`);
-    const asked = Number(/-eq (\d+) }/.exec(args.at(-1) as string)?.[1]);
+    const asked = Number(/ProcessId=(\d+)/.exec(args.at(-1) as string)?.[1]);
     // The other question is the start time of the API and the web server; every answer is good.
     if (!asked) return "1";
-    return asked === serverPid ? `${BigInt(serverStartedAt) * 10_000n + TICKS_1970} postgres\r\n` : "none\r\n";
+    return asked === serverPid ? `${BigInt(serverStartedAt) * 10_000n + TICKS_1970} postgres.exe\r\n` : "none\r\n";
   };
   await import("../src/main/index");
 });

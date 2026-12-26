@@ -91,7 +91,9 @@ export function buildLogReport(input: ReportInput): string {
   const stepLog = input.step === "postgres" && isWindows() ? "postgres.log" : input.step ? STEP_LOGS[input.step] : undefined;
   if (stepLog) logs.push(stepLog);
   const sections = logs.map((name) => {
-    const lines = tailLines(path.join(input.logsDir, name));
+    let lines = tailLines(path.join(input.logsDir, name));
+    // A PANIC always writes its statement, which can hold the user's data. A tab starts each further line of an entry.
+    if (name === "postgres.log") lines = lines.filter((line) => !/^\t|\bSTATEMENT: /.test(line));
     const body = lines.length ? lines.join("\n") : "(empty or missing)";
     return `--- ${name} (last ${lines.length} lines) ---\n${body}`;
   });

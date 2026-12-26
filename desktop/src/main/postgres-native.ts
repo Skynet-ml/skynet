@@ -29,6 +29,13 @@ const PG_PASSWORD_MARK = "postgres-password.sha256";
 /** The development folder of the Postgres programs. An installed app ignores it. */
 export const PG_BIN_ENV = "SKYNET_POSTGRES_BIN_DIR";
 
+/**
+ * "Copy logs" shows the server log, so it must not hold the user's data. The
+ * message, the details and the text of a failed statement can hold it. A start
+ * that fails is still in the log: its messages are FATAL or LOG.
+ */
+const LOG_WITHOUT_DATA = "-c log_min_messages=log -c log_error_verbosity=terse -c log_min_error_statement=panic";
+
 const START_SECONDS = 120;
 const STOP_SECONDS = 30;
 /** How long a quit waits for a start that still runs, before it stops the server. */
@@ -136,7 +143,7 @@ export async function startNativePostgres(deps: NativePostgresDeps, stateDir: st
     const port = await findFreePort(POSTGRES_PORT_RANGE, { taken, probe });
     deps.signal?.throwIfAborted();
     // The command line wins over each config file, so no file can open the server to the network.
-    const options = `-p ${port} -c listen_addresses=127.0.0.1 -c unix_socket_directories=`;
+    const options = `-p ${port} -c listen_addresses=127.0.0.1 -c unix_socket_directories= ${LOG_WITHOUT_DATA}`;
     const start = await run(deps, "pg_ctl", ["start", "-D", dataDir, "-l", deps.logFile, "-w", "-t", String(START_SECONDS), "-o", options], {
       timeoutMs: (START_SECONDS + 10) * 1000,
       ignoreOutput: true,
@@ -408,10 +415,11 @@ export function runPostgresProgram(file: string, args: string[], opts: RunOption
 
 /** The real `NativePostgresDeps.processInfo`. Only Windows uses this server, so only Windows has it. */
 export async function windowsProcessInfo(pid: number): Promise<ProcessInfo | null> {
-  // The start time of a system process is not readable, so the script asks for it only when the name fits.
+  // Get-Process cannot read the start time of another account's process, for example of a Postgres service.
+  // A postgres.exe with no start time must stay an error: it can be our server.
   const script = `$ErrorActionPreference = 'Stop'
-$p = Get-Process | Where-Object { $_.Id -eq ${pid} }
-if (-not $p) { 'none' } elseif ($p.ProcessName -ne 'postgres') { "0 $($p.ProcessName)" } else { "$($p.StartTime.ToUniversalTime().Ticks) postgres" }`;
+$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'
+if (-not $p) { 'none' } elseif (-not $p.CreationDate -and $p.Name -ne 'postgres.exe') { "0 $($p.Name)" } else { "$($p.CreationDate.ToUniversalTime().Ticks) $($p.Name)" }`;
   const answer = await new Promise<string>((resolve, reject) => {
     execFile(
       systemProgram("WindowsPowerShell", "v1.0", "powershell.exe"),
