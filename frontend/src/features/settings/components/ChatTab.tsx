@@ -4,6 +4,7 @@ import * as React from "react";
 import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
 
+import { isMac } from "@/shared/hooks/use-is-mac";
 import { getAgentInstructions, updateAgentInstructions } from "@/shared/lib/api";
 import {
   CHAT_SIZE_MAX,
@@ -229,7 +230,7 @@ export function ChatTab() {
   const prefs = useDevicePrefs();
   const { data: session } = useSession();
   const owner = session?.user?.email ?? "";
-  const mod = /Mac|iPhone|iPad/.test(navigator.userAgent) ? "⌘" : "Ctrl";
+  const mod = isMac() ? "⌘" : "Ctrl";
 
   return (
     <div className="flex flex-col">

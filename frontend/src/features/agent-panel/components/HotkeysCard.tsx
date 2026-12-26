@@ -4,6 +4,7 @@ import * as React from "react";
 import { motion, useReducedMotion } from "motion/react";
 
 import { Keyboard, X } from "@/shared/ui/icons";
+import { isMac } from "@/shared/hooks/use-is-mac";
 import { useDevicePrefs, type DevicePrefs } from "@/shared/lib/device-prefs";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { Button } from "@/shared/ui/primitives/button";
@@ -47,7 +48,7 @@ export function HotkeysCard({ onClose }: { onClose: () => void }) {
       if (lost && opener?.isConnected && opener !== card) opener.focus();
     };
   }, []);
-  const mod = /Mac|iPhone|iPad/.test(navigator.userAgent) ? "⌘" : "Ctrl";
+  const mod = isMac() ? "⌘" : "Ctrl";
   return (
     <motion.section
       ref={ref}

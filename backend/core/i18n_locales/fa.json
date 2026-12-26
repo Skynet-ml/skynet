@@ -493,7 +493,7 @@
     "local.not_available": "این قابلیت فقط در برنامهٔ دسکتاپ {term.appName} در دسترس است.",
     "local.folder_not_picked": "{term.appName} فقط پوشه‌ای را می‌خواند که در برنامه انتخاب کرده‌اید. پوشه را دوباره انتخاب کنید.",
     "models.managed_unavailable_local": "برنامهٔ دسکتاپ نمی‌تواند از مدل‌های مدیریت‌شده استفاده کند. یک مدل اشتراکی یا کلید ارائه‌دهندهٔ خودتان را انتخاب کنید.",
-    "sync.import_local_only_disabled": "وارد کردن فقط در حساب میزبانی‌شده {term.appName} کار می‌کند، نه در برنامه دسکتاپ.",
+    "sync.import_local_only_disabled": "وارد کردن فقط در حساب میزبانی‌شده {term.appName} کار می‌کند، نه در برنامهٔ دسکتاپ.",
     "sync.unsupported_schema": "این فایل خروجی از قالبی پشتیبانی‌نشده استفاده می‌کند ({schema}).",
     "sync.invalid_bundle": "این فایل خروجی خراب یا ناقص است.",
     "sync.bundle_too_large": "فایل خروجی بزرگ‌تر از {max_mb} مگابایت است.",
