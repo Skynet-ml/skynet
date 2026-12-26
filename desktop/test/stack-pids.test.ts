@@ -21,10 +21,10 @@ const WEB = "Wed Oct 21 02:01:59 2026";
 function fakeProcs(table: Record<number, string>, ignoresTerm: number[] = []) {
   const signals: [number, NodeJS.Signals][] = [];
   const deps: SweepDeps = {
-    startOf: (pid) => table[pid] ?? null,
-    kill: (target, sig) => {
-      signals.push([target, sig]);
-      const pid = -target;
+    startOf: async (pid) => table[pid] ?? null,
+    // The group of a leader is shown as the negative number that a Mac signals.
+    kill: (pid, sig) => {
+      signals.push([-pid, sig]);
       if (!(pid in table)) throw new Error("ESRCH");
       if (sig === "SIGKILL" || !ignoresTerm.includes(pid)) delete table[pid];
     },
@@ -103,14 +103,15 @@ describe("sweepOrphans", () => {
 });
 
 describe("psStartOf", () => {
-  it("reads a live process start time that stays the same", () => {
-    const first = psStartOf(process.pid);
-    expect(first).toMatch(/\d{4}$/);
-    expect(psStartOf(process.pid)).toBe(first);
+  it("reads a live process start time that stays the same", async () => {
+    const first = await psStartOf(process.pid);
+    // Windows gives ticks. A process id has fewer digits.
+    expect(first).toMatch(process.platform === "win32" ? /^\d{18}$/ : /\d{4}$/);
+    expect(await psStartOf(process.pid)).toBe(first);
     // PowerShell can need seconds for its first start.
   }, 60_000);
 
-  it("returns null for a pid that does not exist", () => {
-    expect(psStartOf(2 ** 22 + 7)).toBeNull();
+  it("returns null for a pid that does not exist", async () => {
+    expect(await psStartOf(2 ** 22 + 7)).toBeNull();
   }, 60_000);
 });

@@ -45,7 +45,7 @@ describe("loginShellPath", () => {
       await loginShellPath({
         shell: "/bin/zsh",
         home: "/Users/x",
-      platform: "darwin",
+        platform: "darwin",
         exec: async (_file, _args, options) => {
           env = options.env ?? {};
           return { stdout: "PATH=/usr/bin\0" };

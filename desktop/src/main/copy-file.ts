@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { IpcMain, IpcMainInvokeEvent } from "electron";
 import { resolveWithPickedRoot } from "./folders";
-import { isWindows, type Platform } from "./platform";
+import { isWindows, pathOf, type Platform } from "./platform";
 import { isReservedName, WINDOWS_FORBIDDEN_CHARS } from "./platform/paths";
 
 /** RAW_FILE_MAX_BYTES in connectors.py is the same limit for the download. */
@@ -38,14 +38,20 @@ export async function copyPickedFile(
   folder: unknown,
   file: unknown,
   copy: FileClipboard,
+  platform?: Platform,
 ): Promise<boolean> {
-  const found = resolveWithPickedRoot(stateDir, folder, file);
+  const found = resolveWithPickedRoot(stateDir, folder, file, platform);
   if (!found) return false;
   try {
     // Real paths, from the folder the user picked: neither a link with a plain name nor a page that
     // names `<picked>/.git` as the chat's folder can hide a private part.
-    const inside = path.relative(fs.realpathSync(found.pickedRoot), found.target);
-    if (inside.split(path.sep).some(isPrivatePart)) return false;
+    const { relative, isAbsolute, sep } = pathOf(platform);
+    const isPrivate = (inside: string) => inside.split(sep).some(isPrivatePart);
+    // Windows can give `.git` a second name (GIT~1), and only the native call returns the name on the disk.
+    if (isWindows(platform)) {
+      const inside = relative(fs.realpathSync.native(found.pickedRoot), fs.realpathSync.native(found.target));
+      if (isAbsolute(inside) || inside.split(sep)[0] === ".." || isPrivate(inside)) return false;
+    } else if (isPrivate(relative(fs.realpathSync(found.pickedRoot), found.target))) return false;
     await copy(found.target);
     return true;
   } catch {
@@ -65,7 +71,8 @@ export function safeCopyName(raw: unknown, platform?: Platform): string | null {
   let stem = clean.slice(0, clean.length - ext.length);
   if (Buffer.byteLength(ext) > NAME_MAX_BYTES / 2) return null;
   while (Buffer.byteLength(stem + ext) > NAME_MAX_BYTES) stem = [...stem].slice(0, -1).join("");
-  return stem + ext;
+  // The cut can leave a space or a dot at the end, which Windows does not store.
+  return isWindows(platform) ? (stem + ext).replace(/[. ]+$/, "") : stem + ext;
 }
 
 /**

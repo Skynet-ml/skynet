@@ -92,6 +92,19 @@ describe("installPiLauncher", () => {
     dir = path.dirname(dir);
   }, 30_000);
 
+  it("installs no launcher on Windows in a folder that cmd.exe would split", () => {
+    const { resources, node } = stage();
+    for (const user of ["R&D", "a^b", "a,b", "a;b", "a=b"]) {
+      const bin = path.join(dir, user, "bin");
+      fs.mkdirSync(bin, { recursive: true });
+      fs.writeFileSync(path.join(bin, "pi.cmd"), "old");
+      expect(installPiLauncher(resources, bin, node, "win32"), user).toBeNull();
+      expect(fs.readdirSync(bin), user).toEqual([]);
+    }
+    expect(installPiLauncher(resources, path.join(dir, "a b", "bin"), node, "win32")).toBe(path.join(dir, "a b", "bin", "pi.cmd"));
+    expect(installPiLauncher(resources, path.join(dir, "R&D", "bin"), node, "darwin")).toBe(path.join(dir, "R&D", "bin", "pi"));
+  });
+
   it("deletes an old launcher and returns null when the app has no bundled Pi", () => {
     const bin = path.join(dir, "bin");
     fs.mkdirSync(bin);

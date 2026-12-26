@@ -1,5 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 import { isWindows, systemProgram, type Platform } from "./index";
+
+const run = promisify(execFile);
 
 /**
  * Spawn options of a child that `killTree` can stop with its children: its own
@@ -27,21 +30,25 @@ export function killTree(pid: number, signal: NodeJS.Signals, platform: Platform
   });
 }
 
-/** The start time of a process as text, or null when no such process exists. Only compare it with an earlier value. */
-export function startTimeOf(pid: number, platform: Platform = process.platform): string | null {
+/**
+ * The start time of a process as text, or null when no such process exists. Only
+ * compare it with an earlier value. PowerShell can need seconds, so it must not
+ * block the app window.
+ */
+export async function startTimeOf(pid: number, platform: Platform = process.platform): Promise<string | null> {
   try {
-    const out = isWindows(platform)
-      ? execFileSync(
+    const { stdout } = isWindows(platform)
+      ? await run(
           systemProgram("WindowsPowerShell", "v1.0", "powershell.exe"),
           ["-NoProfile", "-NonInteractive", "-Command", `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().Ticks`],
-          { encoding: "utf8", timeout: 15_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] },
+          { encoding: "utf8", timeout: 15_000, windowsHide: true },
         )
-      : execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], {
+      : await run("/bin/ps", ["-o", "lstart=", "-p", String(pid)], {
           encoding: "utf8",
           timeout: 5_000,
           env: { ...process.env, LC_ALL: "C" },
         });
-    return out.trim() || null;
+    return stdout.trim() || null;
   } catch {
     return null;
   }
@@ -49,7 +56,8 @@ export function startTimeOf(pid: number, platform: Platform = process.platform):
 
 // Windows has no signal that a program without a console can catch, so a closed
 // stdin is the stop request. It also arrives when the app crashes. The script
-// then gets the KeyboardInterrupt or the SIGINT handler call of a Ctrl+C.
+// then gets the call of its SIGTERM handler, as on a Mac. Without a handler it
+// ends at once: a normal exit would wait for its worker threads.
 //
 // The script's own children get an empty stdin: a program that starts with a
 // pipe that another thread reads can hang on Windows. The job object ends
@@ -57,7 +65,7 @@ export function startTimeOf(pid: number, platform: Platform = process.platform):
 // 9 is JobObjectExtendedLimitInformation, a struct of 144 bytes on 64-bit Windows, with
 // LimitFlags at byte 16; 0x2000 is JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.
 const STOP_ON_CLOSED_STDIN = `
-import _thread, os, runpy, sys, threading
+import _thread, os, runpy, signal, sys, threading
 if os.name == 'nt':
     import ctypes
     from ctypes import wintypes
@@ -78,7 +86,8 @@ os.close(empty)
 def wait():
     while os.read(stop, 1):
         pass
-    _thread.interrupt_main()
+    _thread.interrupt_main(signal.SIGTERM)
+signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
 threading.Thread(target=wait, daemon=True).start()
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name='__main__')
