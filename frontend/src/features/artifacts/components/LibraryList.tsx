@@ -24,9 +24,9 @@ import { kindLabel, titleDir } from "./ArtifactHeader";
 export { libraryErrorText };
 
 // The whole box opens the artifact: no Open button, a hover tint shows it is a target.
-// The end padding keeps the title clear of the action buttons.
+// The end padding keeps the title clear of the action buttons, which are 44px wide on touch.
 const ROW_BUTTON_CLASS = cn(
-  "flex w-full flex-col gap-1.5 pe-36 text-start transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default disabled:hover:bg-transparent",
+  "flex w-full flex-col justify-center gap-1.5 pe-36 any-pointer-coarse:pe-[calc(4*44px+1.25rem)] text-start transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default disabled:hover:bg-transparent",
   PANE_ROW_CLASS,
 );
 
@@ -61,8 +61,10 @@ function Row({
 
 function RowTitle({ title, kind }: { title: string; kind: ArtifactKind }) {
   return (
-    <div dir={titleDir(title)} className="flex w-full min-w-0 items-baseline gap-2">
-      <span className="truncate text-sm font-medium text-foreground">{title}</span>
+    <div className="flex w-full min-w-0 items-baseline gap-2">
+      <span dir={titleDir(title)} className="truncate text-sm font-medium text-foreground">
+        {title}
+      </span>
       {kindLabel(kind) && (
         <span dir="auto" className="shrink-0 text-xs text-muted-foreground">
           {kindLabel(kind)}

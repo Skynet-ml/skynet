@@ -54,7 +54,7 @@ export function DatasetEditorSkeleton({ datasetId }: { datasetId?: string } = {}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 lg:gap-3">
-          <div className="min-w-0 flex-1">
+          <div className="min-w-[min(100%,14rem)] flex-1">
             {/* The real tags: the global h2 size wins over the text-* classes. */}
             <h2 className="truncate text-lg sm:text-xl font-bold tracking-tight">
               <Skeleton width="40%" />
@@ -63,19 +63,21 @@ export function DatasetEditorSkeleton({ datasetId }: { datasetId?: string } = {}
               <Skeleton width={120} />
             </p>
           </div>
-          {Array.from({ length: 4 }).map((_, i) => (
-            <div
-              key={i}
-              className="flex size-8 items-center justify-center any-pointer-coarse:size-[44px]"
-            >
-              <Skeleton
-                width={16}
-                height={16}
-                borderRadius={4}
-                containerClassName="flex leading-none"
-              />
-            </div>
-          ))}
+          <div className="flex items-center gap-2 lg:gap-3">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div
+                key={i}
+                className="flex size-8 items-center justify-center any-pointer-coarse:size-[44px]"
+              >
+                <Skeleton
+                  width={16}
+                  height={16}
+                  borderRadius={4}
+                  containerClassName="flex leading-none"
+                />
+              </div>
+            ))}
+          </div>
         </div>
 
         <div className="overflow-hidden rounded-2xl border border-border/40 bg-card/60">

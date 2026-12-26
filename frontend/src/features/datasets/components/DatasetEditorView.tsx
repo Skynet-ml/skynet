@@ -992,9 +992,11 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
         )}
       </div>
       <div className="flex flex-wrap items-center gap-2 lg:gap-3">
-        <div className="min-w-0 flex-1">
+        {/* The minimum width makes the actions wrap below the title before the title is cut. */}
+        <div className="min-w-[min(100%,14rem)] flex-1">
+          {/* As wide as its text, so a title in the other direction stays at the page's start edge. */}
           <h2
-            className="truncate text-lg sm:text-xl font-bold tracking-tight text-foreground"
+            className="w-fit max-w-full truncate text-lg sm:text-xl font-bold tracking-tight text-foreground"
             dir="auto"
           >
             {name || msg("datasets.editor.title_fallback")}
@@ -1035,53 +1037,58 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
             )}
           </div>
         )}
-        {!readOnly && (
-          <div className="flex items-center gap-0.5">
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  onClick={undo}
-                  disabled={history.current.past.length === 0}
-                  aria-label={msg("datasets.editor.undo")}
-                >
-                  <ArrowCounterClockwise className="size-4" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>
-                {msg("datasets.editor.undo")}
-              </TooltipContent>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  onClick={redo}
-                  disabled={history.current.future.length === 0}
-                  aria-label={msg("datasets.editor.redo")}
-                >
-                  <ArrowClockwise className="size-4" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>
-                {msg("datasets.editor.redo")}
-              </TooltipContent>
-            </Tooltip>
-          </div>
-        )}
-        <DatasetUsageButton optimizations={optimizations} />
-        <ExportTableMenu
-          iconOnly
-          disabled={rows.length === 0}
-          getData={() => ({
-            columns,
-            rows: rows.map((row) => Object.fromEntries(columns.map((col) => [col, row[col]]))),
-            filename: name || "dataset",
-          })}
-        />
-        {summary?.role === "owner" && <DatasetShareDialog datasetId={id} />}
+        <div className="flex items-center gap-2 lg:gap-3">
+          {!readOnly && (
+            <div className="flex items-center gap-0.5">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={undo}
+                    disabled={history.current.past.length === 0}
+                    aria-label={msg("datasets.editor.undo")}
+                  >
+                    <ArrowCounterClockwise className="size-4" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {msg("datasets.editor.undo")}
+                </TooltipContent>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={redo}
+                    disabled={history.current.future.length === 0}
+                    aria-label={msg("datasets.editor.redo")}
+                  >
+                    <ArrowClockwise className="size-4" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {msg("datasets.editor.redo")}
+                </TooltipContent>
+              </Tooltip>
+            </div>
+          )}
+          <DatasetUsageButton optimizations={optimizations} />
+          {/* The read-only table below has its own export button. */}
+          {!readOnly && (
+            <ExportTableMenu
+              iconOnly
+              disabled={rows.length === 0}
+              getData={() => ({
+                columns,
+                rows: rows.map((row) => Object.fromEntries(columns.map((col) => [col, row[col]]))),
+                filename: name || "dataset",
+              })}
+            />
+          )}
+          {summary?.role === "owner" && <DatasetShareDialog datasetId={id} />}
+        </div>
       </div>
 
       {readOnly ? (
@@ -1200,9 +1207,14 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
                           at the start of the row instead of a trailing column that
                           drifts off-screen on wide datasets. Below the `sm` viewport
                           width the button is always visible, so it sits next to the
-                          number instead of on top of it (SKY-1161). */}
+                          number instead of on top of it (SKY-1161). The number
+                          keeps the width of the last row's number, so the buttons
+                          share one line. */}
                           <TableCell className="relative px-2 py-1 text-xs text-muted-foreground tabular-nums">
-                            <span className="align-middle transition-opacity sm:group-hover:opacity-0">
+                            <span
+                              className="inline-block align-middle transition-opacity sm:group-hover:opacity-0"
+                              style={{ minWidth: `${String(rows.length).length}ch` }}
+                            >
                               {rowIdx + 1}
                             </span>
                             <Button

@@ -911,9 +911,11 @@ export function AgenticIde({
     setChatShare(clampShare(share + (grow ? 0.02 : -0.02), range));
   };
 
-  const tabClass = (active: boolean) =>
+  // The button grows to 44px on touch; its fill stays 28px high, inside the bar.
+  const tabButtonClass = "flex h-7 cursor-pointer items-center rounded-md";
+  const tabFillClass = (active: boolean) =>
     cn(
-      "flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors",
+      "flex h-7 items-center rounded-md px-2.5 text-xs font-medium transition-colors",
       active ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground",
     );
   const showPane = tabs ? tab === "pane" : paneOpen;
@@ -985,7 +987,7 @@ export function AgenticIde({
     >
       {tabs && (
         <div
-          className="flex h-10 shrink-0 items-center gap-1 border-b border-border/60 px-2"
+          className="flex h-10 shrink-0 items-center gap-1 border-b border-border/60 px-2 any-pointer-coarse:h-[45px]"
           role="tablist"
         >
           <button
@@ -993,19 +995,19 @@ export function AgenticIde({
             type="button"
             role="tab"
             aria-selected={tab === "chat"}
-            className={tabClass(tab === "chat")}
+            className={tabButtonClass}
             onClick={() => setTab("chat")}
           >
-            {msg("submit.agentic_ide.chat_tab")}
+            <span className={tabFillClass(tab === "chat")}>{msg("submit.agentic_ide.chat_tab")}</span>
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={tab === "pane"}
-            className={tabClass(tab === "pane")}
+            className={tabButtonClass}
             onClick={() => setTab("pane")}
           >
-            {msg("submit.agentic_ide.pane_tab")}
+            <span className={tabFillClass(tab === "pane")}>{msg("submit.agentic_ide.pane_tab")}</span>
           </button>
         </div>
       )}

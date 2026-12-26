@@ -67,7 +67,11 @@ export function ScheduleStrip({
       {rows.length > 0 && (
         <section
           aria-label={msg("chat_schedule.strip")}
-          className="mb-1.5 flex items-start gap-1 rounded-lg border border-border/60 bg-background px-3 py-1.5"
+          className={cn(
+            "mb-1.5 flex gap-1 rounded-lg border border-border/60 bg-background px-3 py-1.5",
+            // With more rows the list button stays beside the first one.
+            rows.length === 1 ? "items-center" : "items-start",
+          )}
           data-testid="schedule-strip"
         >
           <ul className="min-w-0 flex-1">

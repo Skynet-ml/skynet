@@ -38,6 +38,12 @@ Object.assign(globalThis, {
   CSS: { escape: (value: string) => value },
   // An open channel would keep the test process alive.
   BroadcastChannel: undefined,
+  // The motion package asks for it when the read-only table mounts.
+  IntersectionObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
   ResizeObserver: class {
     observe() {}
     unobserve() {}
@@ -68,6 +74,7 @@ const { SessionProvider } = await import("@/shared/providers/session-provider");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { DatasetEditorView } = await import("./DatasetEditorView");
+const { msg } = await import("@/shared/lib/messages");
 
 const sessionWith = (token: string, email = "user@example.test") => ({
   user: { email, name: "User" },
@@ -83,6 +90,7 @@ let holdSave: Promise<void> | null = null;
 let saveStatus = 200;
 let rowsFail = false;
 let holdRows: Promise<void> | null = null;
+let library: Array<{ id: string; name: string; role: string }> = [];
 let loads: string[] = [];
 let saves: Array<{ url: string; auth: string | null; cell: unknown }> = [];
 globalThis.fetch = async (input, init) => {
@@ -108,7 +116,7 @@ globalThis.fetch = async (input, init) => {
     });
   }
   if (url.includes("/optimizations")) return Response.json({ optimizations: [] });
-  return Response.json({ datasets: [] });
+  return Response.json({ datasets: library });
 };
 
 const wait = (ms: number) =>
@@ -125,6 +133,7 @@ beforeEach(() => {
   saveStatus = 200;
   rowsFail = false;
   holdRows = null;
+  library = [];
   loads = [];
   saves = [];
   const container = document.createElement("div");
@@ -332,3 +341,13 @@ void test("a failed refresh keeps the rows, and lost access closes them", async 
   await rotate("newer");
   assert.equal(cell()?.value, undefined);
 });
+
+for (const role of ["owner", "viewer"])
+  void test(`the ${role}'s page has one export button`, async () => {
+    library = [{ id: "a", name: "Tickets", role }];
+    await show("a");
+    // A viewer has no cells to edit, and the read-only table brings its own export button.
+    assert.equal(cell() === null, role === "viewer");
+    const label = `[aria-label="${msg("export.table.aria")}"]`;
+    assert.equal(document.querySelectorAll(label).length, 1);
+  });

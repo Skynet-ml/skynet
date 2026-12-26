@@ -322,6 +322,18 @@ void it("lists each entry with its name, kind and last change, and a dot for a w
   await view.unmount();
 });
 
+void it("gives a name's direction to the name only, so each row starts at the page's start edge", async () => {
+  entries = [entry("e1", { title: "Labeler" })];
+  const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
+  await act(async () => libraryTab(view.host)!.click());
+  await flush();
+  const row = view.host.querySelector<HTMLElement>('[data-entry="e1"]')!;
+  const name = [...row.querySelectorAll("span")].find((s) => s.textContent === entries[0]!.title)!;
+  assert.equal(name.dir, "auto");
+  for (let el = name.parentElement; el && el !== row; el = el.parentElement) assert.equal(el.dir, "");
+  await view.unmount();
+});
+
 void it("keeps the Artifacts tab selected when the library becomes empty", async () => {
   entries = [entry("e1")];
   const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
