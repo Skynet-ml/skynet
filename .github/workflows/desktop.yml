@@ -145,7 +145,7 @@ jobs:
 
   sandbox-image-amd64:
     # The Windows app loads this image into Docker (SKY-1477). There is no arm64 image:
-    # the installer is for x64, and two images are larger than the NSIS limit of about 2 GB.
+    # the installer is for x64, and by our estimate two images pass the NSIS limit of about 2 GB.
     name: desktop · amd64 sandbox image
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -295,6 +295,7 @@ jobs:
           while ((Test-Path "$env:APP_DIR\Skynet.exe") -and (Get-Date) -lt $end) { Start-Sleep 2 }
           if (Test-Path "$env:APP_DIR\Skynet.exe") { throw "the uninstaller left the program files" }
           if (-not (Test-Path "$env:APPDATA\Skynet\logs\desktop.log")) { throw "the uninstaller deleted the user data" }
+          if (Test-Path HKCU:\Software\Classes\skynet) { throw "the uninstaller left the skynet:// key" }
       - name: Show the app logs
         if: failure()
         run: Get-ChildItem "$env:APPDATA\Skynet\logs" -Filter *.log -ErrorAction SilentlyContinue | ForEach-Object { "== $($_.Name)"; Get-Content $_ -Tail 200 }
