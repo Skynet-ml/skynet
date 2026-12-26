@@ -1,15 +1,17 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { Platform } from "./platform";
+import { isNetworkPath, isStorableName } from "./platform/paths";
 
 /**
  * True for a folder name the web app may create: one plain path segment.
  * No separators, no "..", no NUL, no surrounding spaces, and at most 255 bytes
- * (the macOS name limit).
+ * (the macOS name limit). On Windows also no reserved name or character.
  */
-export function isValidFolderName(name: unknown): name is string {
+export function isValidFolderName(name: unknown, platform?: Platform): name is string {
   if (typeof name !== "string" || name.length === 0 || name !== name.trim()) return false;
-  if (name === "." || name.includes("..") || /[/\\\0]/.test(name)) return false;
+  if (name === "." || name.includes("..") || /[/\\\0]/.test(name) || !isStorableName(name, platform)) return false;
   return Buffer.byteLength(name, "utf8") <= 255;
 }
 
@@ -122,6 +124,12 @@ export function resolvePickedFile(stateDir: string, folder: unknown, file: unkno
   return resolveWithPickedRoot(stateDir, folder, file)?.target ?? null;
 }
 
+/** True for a path on another computer that the user did not pick. Check it before realpath, which already contacts that computer. */
+function isUnpickedNetworkPath(name: string, picked: string[], platform?: Platform): boolean {
+  const full = path.normalize(name);
+  return isNetworkPath(name, platform) && !picked.some((entry) => full === entry || full.startsWith(entry + path.sep));
+}
+
 /**
  * As `resolvePickedFile`, and also return the picked folder that allows the
  * read. Check a file's parts from that folder: the page names `folder`, so
@@ -131,6 +139,7 @@ export function resolveWithPickedRoot(
   stateDir: string,
   folder: unknown,
   file: unknown,
+  platform?: Platform,
 ): { target: string; pickedRoot: string } | null {
   if (typeof folder !== "string" || typeof file !== "string" || !path.isAbsolute(folder) || !file) return null;
   if (file.includes("\0") || folder.includes("\0")) return null;
@@ -142,6 +151,7 @@ export function resolveWithPickedRoot(
     return null;
   }
   const inside = (child: string, parent: string) => child === parent || child.startsWith(parent + path.sep);
+  if ([folder, file].some((name) => isUnpickedNetworkPath(name, picked, platform))) return null;
   try {
     const root = fs.realpathSync(folder);
     // The outermost entry, so a second pick below it cannot hide a part either.
@@ -170,6 +180,7 @@ export async function revealPickedFolder(
   try {
     const parsed: unknown = JSON.parse(fs.readFileSync(path.join(stateDir, PICKED_FOLDERS_FILE), "utf8"));
     if (Array.isArray(parsed)) picked = parsed.filter((entry): entry is string => typeof entry === "string");
+    if (isUnpickedNetworkPath(folder, picked)) return false;
     const root = fs.realpathSync(folder);
     const inside = (entry: string) => root === entry || root.startsWith(entry + path.sep);
     if (!picked.some(inside) || !fs.statSync(root).isDirectory()) return false;

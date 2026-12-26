@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeTheme, screen, session, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeTheme, safeStorage, screen, session, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
 import { appScheme, appUrlFromArgv, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, parseConnectorsCallback, parseLinkCallback, hostedDocsUrl, useAppScheme } from "./app-url";
 import { clearCopiedFiles, fileClipboardData, handleCopyIpc } from "./copy-file";
 import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder, revealPickedFolder } from "./folders";
@@ -30,6 +30,10 @@ import {
   type CopyChoice,
 } from "./postgres";
 import { setupMicrophone } from "./microphone";
+import { NativePostgres, postgresBinDir, runPostgresProgram, windowsProcessInfo } from "./postgres-native";
+import { executableName, installedNames, isWindows } from "./platform";
+import { cliFolders, dataFolder, runtimeFolder } from "./platform/paths";
+import { killTree, pythonCommand } from "./platform/process-control";
 import { ensureSandboxImage, ImageMissingError, sandboxImageDir } from "./sandbox-image";
 import { ensurePrivateDir, loadDevSecrets, loadOrCreateSecrets, writeStackSecrets } from "./secrets";
 import { finishSteps, loadStepTimes, newTimeline, saveStepTimes, startStep, type Timeline } from "./step-timing";
@@ -55,13 +59,15 @@ import {
 } from "./updater";
 import { closeAbout, readBuildInfo, showAbout } from "./about";
 
-const dataDir = process.env.SKYNET_DESKTOP_DATA_DIR || app.getPath("userData");
+const dataDir = dataFolder(app.getPath("userData"));
+const runtimeDir = runtimeFolder(dataDir);
 const logsDir = path.join(dataDir, "logs");
 const localStateDir = path.join(dataDir, "local");
 const copiedFilesDir = path.join(dataDir, "copied-files");
 ensurePrivateDir(dataDir);
 // Before the secrets step creates secrets.json, which would make a failed first start look like an earlier (Docker) install.
-settleFirstInstall(dataDir);
+// Windows never had a Docker install.
+if (!isWindows()) settleFirstInstall(dataDir);
 fs.mkdirSync(logsDir, { recursive: true });
 fs.mkdirSync(localStateDir, { recursive: true });
 const desktopLog = fs.createWriteStream(path.join(logsDir, "desktop.log"), { flags: "a" });
@@ -78,7 +84,7 @@ const resourcesDir = app.isPackaged ? process.resourcesPath : path.join(__dirnam
 const buildStamp = readStamp(resourcesDir);
 usePostgresNames(buildStamp?.trim().toLowerCase() === "staging");
 useAppScheme(buildStamp);
-const uvBin = path.join(resourcesDir, "uv", "uv");
+const uvBin = path.join(resourcesDir, "uv", executableName("uv"));
 
 if (process.env.SKYNET_DESKTOP_THEME === "light" || process.env.SKYNET_DESKTOP_THEME === "dark") {
   nativeTheme.themeSource = process.env.SKYNET_DESKTOP_THEME;
@@ -107,6 +113,8 @@ let api: ManagedProcess | null = null;
 let frontend: ManagedProcess | null = null;
 let usercontentHost: ManagedProcess | null = null;
 let postgresStarted = false;
+// Only on Windows, where Postgres is a normal program and not a container.
+let nativePostgres: NativePostgres | null = null;
 let frontendUrl: string | null = null;
 // The hosted app for this build; replaced from the stamp when the stack starts.
 let hostedOrigin: string = HOSTED_APP_ORIGINS.production;
@@ -299,7 +307,7 @@ function showOnboarding(next?: OnboardingState): void {
  */
 function stageRuntime(): { backendDir: string; frontendDir: string; bundleId: string } {
   const bundleId = fs.readFileSync(path.join(resourcesDir, "bundle-id.txt"), "utf8").trim();
-  const runtimeRoot = path.join(dataDir, "runtime");
+  const runtimeRoot = path.join(runtimeDir, "runtime");
   const target = path.join(runtimeRoot, bundleId);
   const marker = path.join(target, ".complete");
   if (!fs.existsSync(marker)) {
@@ -326,7 +334,7 @@ async function check(): Promise<void> {
       sweptOrphans = true;
       await sweepOrphans(dataDir, {
         startOf: psStartOf,
-        kill: (target, sig) => process.kill(target, sig),
+        kill: (target, sig) => killTree(-target, sig),
         sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
         log,
       });
@@ -336,6 +344,13 @@ async function check(): Promise<void> {
     setState({ kind: "checking", runtime: null });
     const login = await loginShellPath();
     const loginPath = childPath(login.path);
+    if (isWindows()) {
+      // Only a run needs Docker, so the app opens without it. The API checks Docker when a run starts.
+      const next = computeOnboardingState({ runtime: null });
+      setState(next);
+      await startStack(next, loginPath, choice);
+      return;
+    }
     const env = buildChildEnv(process.env, { PATH: loginPath });
     const dirs = searchDirs(login.path);
     const bin = containerBin(bundledContainerBin(resourcesDir));
@@ -372,18 +387,16 @@ async function check(): Promise<void> {
 
 async function startStack(base: OnboardingState, loginPath: string, choice: CopyChoice | null): Promise<void> {
   let timeline: Timeline = newTimeline(loadStepTimes(dataDir));
+  if (isWindows()) timeline = { ...timeline, steps: timeline.steps.filter((s) => s.name !== "sandbox") };
   const step = (name: string) => {
     // A quit during first-launch setup must not start the next service after shutdown ran.
     if (quitting) throw new Error("Skynet is quitting");
     timeline = startStep(timeline, name, Date.now());
     setState({ ...base, kind: "starting", step: name, timeline });
   };
-  const ctx = runtimeCtx as RuntimeCtx;
-  // The backend finds the user's own CLIs on the Mac itself, so no CLI path goes to it.
-  const binEnv: Record<string, string> = { APP_LOCAL_SANDBOX_PROVIDER: "apple_container", APP_CONTAINER_BIN: ctx.bin };
 
   step("secrets");
-  const { secrets, created, replacedLegacy } = loadOrCreateSecrets(dataDir);
+  const { secrets, created, replacedLegacy } = loadOrCreateSecrets(dataDir, isWindows() ? safeStorage : null);
   log(created ? "created new local secrets" : "reused local secrets");
   if (replacedLegacy) log("replaced the keychain-encrypted secrets.bin; Postgres gets the new password");
   const ports: PortPlan = await allocatePorts();
@@ -413,19 +426,41 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   log(`hosted app ${hostedOrigin}`);
 
   step("postgres");
-  const socketDir = pgSocketDir(dataDir);
-  ensurePrivateDir(socketDir);
-  postgresStarted = true;
-  await startPostgresWithMigration(ctx, { status: dockerStatus, env: ctx.env }, dataDir, socketDir, secrets.pgPassword, choice);
+  let dbUrl: string;
+  // The backend finds the user's own CLIs itself, so no CLI path goes to it.
+  let sandboxEnv: Record<string, string>;
+  if (isWindows()) {
+    nativePostgres = new NativePostgres(
+      {
+        binDir: postgresBinDir(resourcesDir, app.isPackaged, process.env),
+        env: buildChildEnv(process.env, { PATH: loginPath }),
+        logFile: path.join(logsDir, "postgres.log"),
+        run: runPostgresProgram,
+        processInfo: windowsProcessInfo,
+        log,
+      },
+      dataDir,
+    );
+    dbUrl = await nativePostgres.start(secrets.pgPassword);
+    sandboxEnv = { APP_LOCAL_SANDBOX_PROVIDER: "docker", APP_LOCAL_SANDBOX_IMAGE_DIR: sandboxImageDir(resourcesDir) };
+  } else {
+    const ctx = runtimeCtx as RuntimeCtx;
+    const socketDir = pgSocketDir(dataDir);
+    ensurePrivateDir(socketDir);
+    postgresStarted = true;
+    await startPostgresWithMigration(ctx, { status: dockerStatus, env: ctx.env }, dataDir, socketDir, secrets.pgPassword, choice);
+    dbUrl = databaseUrl(secrets.pgPassword, socketDir);
 
-  step("sandbox");
-  const sandboxImage = await ensureSandboxImage(ctx, sandboxImageDir(resourcesDir), path.join(logsDir, "sandbox-build.log"));
+    step("sandbox");
+    const sandboxImage = await ensureSandboxImage(ctx, sandboxImageDir(resourcesDir), path.join(logsDir, "sandbox-build.log"));
+    sandboxEnv = { APP_LOCAL_SANDBOX_PROVIDER: "apple_container", APP_CONTAINER_BIN: ctx.bin, APP_LOCAL_SANDBOX_IMAGE: sandboxImage };
+  }
 
   const feOrigin = `http://127.0.0.1:${ports.frontend}`;
   const apiOrigin = `http://127.0.0.1:${ports.api}`;
   agentBrowserBlocked = [feOrigin, apiOrigin];
   const secretsFile = writeStackSecrets(dataDir, {
-    REMOTE_DB_URL: databaseUrl(secrets.pgPassword, socketDir),
+    REMOTE_DB_URL: dbUrl,
     BACKEND_AUTH_SECRET: secrets.backendAuthSecret,
     AUTH_SECRET: secrets.authSecret,
     ...(sourceMode ? loadDevSecrets(dataDir) : {}),
@@ -437,9 +472,9 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   const uvEnv = buildChildEnv(process.env, {
     ...piEnv(piBin, loginPath),
     APP_SANDBOX_RUNTIME: sandboxBin ?? undefined,
-    UV_PROJECT_ENVIRONMENT: path.join(dataDir, "venv"),
+    UV_PROJECT_ENVIRONMENT: path.join(runtimeDir, "venv"),
     UV_NO_PROGRESS: "1",
-    PYTHONPYCACHEPREFIX: path.join(dataDir, "pycache"),
+    PYTHONPYCACHEPREFIX: path.join(runtimeDir, "pycache"),
     APP_LOCAL_MODE: "1",
     // The checkout has no stamp of its own, so in dev mode the API gets the
     // same hosted target as the desktop.
@@ -457,8 +492,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
     // /mcp/authorize consent page, so outside agents connect as on the web.
     APP_PUBLIC_URL: feOrigin,
     APP_LOCAL_STATE_DIR: localStateDir,
-    APP_LOCAL_SANDBOX_IMAGE: sandboxImage,
-    ...binEnv,
+    ...sandboxEnv,
   });
 
   step("python");
@@ -482,7 +516,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   const apiArgs = sourceMode
     ? // A reload drops every open chat stream, so test edits must not trigger one.
       ["run", "--frozen", "uvicorn", "main:app", "--reload", "--reload-exclude", "tests/*", "--reload-exclude", "test_*.py", "--host", "127.0.0.1", "--port", String(ports.api)]
-    : ["run", "--frozen", "python", "main.py"];
+    : ["run", "--frozen", ...pythonCommand("main.py")];
   api = new ManagedProcess("api", uvBin, apiArgs, {
     env: uvEnv,
     cwd: backendDir,
@@ -814,8 +848,8 @@ function recordStarted(role: string, pid: number | undefined): void {
   if (pid && started) recordPid(dataDir, { role, pgid: pid, started });
 }
 
-// The web server keeps no state, so it gets a short grace period.
-const FRONTEND_STOP_GRACE_MS = 2_000;
+// The web server keeps no state, so it gets a short grace period. On Windows it cannot see the stop request.
+const FRONTEND_STOP_GRACE_MS = isWindows() ? 0 : 2_000;
 
 /** Stop the web server and the API, then Postgres and the sandbox VMs. The container system keeps running. */
 async function stopStack(): Promise<void> {
@@ -830,6 +864,8 @@ async function stopStack(): Promise<void> {
   const host = usercontentHost;
   usercontentHost = null;
   const ctx = postgresStarted ? runtimeCtx : null;
+  const native = nativePostgres;
+  nativePostgres = null;
   frontend = null;
   api = null;
   frontendUrl = null;
@@ -840,6 +876,8 @@ async function stopStack(): Promise<void> {
     api: async () => be?.stop(),
     postgres: async () => {
       if (ctx) await stopPostgres(ctx);
+      // A server that stays is stopped by the next start, so the quit goes on.
+      await native?.stop().catch((err: unknown) => log(`could not stop Postgres: ${err instanceof Error ? err.message : String(err)}`));
     },
     sandboxes: async () => {
       if (ctx) await removeSandboxes(ctx);
@@ -1064,10 +1102,10 @@ ipcMain.handle("account:signed-out", async (event) => {
 // Only whether each binary exists, so the sign-in can say the user has the CLI. Nothing runs and no login is read.
 ipcMain.handle("clis:on-host", (event) => {
   if (!fromAppPage(event)) return [];
-  const dirs = [path.join(app.getPath("home"), ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"];
+  const dirs = cliFolders(app.getPath("home"));
   const binaries = { claude: "claude", codex: "codex", antigravity: "agy" };
   return Object.entries(binaries)
-    .filter(([, binary]) => dirs.some((dir) => fs.existsSync(path.join(dir, binary))))
+    .filter(([, binary]) => installedNames(binary).some((name) => dirs.some((dir) => fs.existsSync(path.join(dir, name)))))
     .map(([cli]) => cli);
 });
 handleUpdateIpc(ipcMain, fromAppPage);
