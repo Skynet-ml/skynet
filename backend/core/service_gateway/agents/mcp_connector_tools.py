@@ -182,6 +182,9 @@ class ConnectorToolset:
     approvals: dict[str, str] = field(default_factory=dict)
     # The brokers of this Mac's own servers; each may hold a process that must stop with the turn.
     local_brokers: list[LocalStdioBroker | LocalHttpBroker] = field(default_factory=list)
+    # The tools whose names come from our directory, so their token counts are saved for every
+    # account (SKY-1456). A name that the user typed must never be here.
+    shared_names: set[str] = field(default_factory=set)
 
     def close(self) -> None:
         """Stop the processes of this Mac's own servers, without a wait: a stop can wait for a slow start."""
@@ -1257,7 +1260,7 @@ def _vault_tools(
 
     tools.append(_import_tool(provider, tool_name(provider, BROWSE_TOOL), run))
     approvals[provider + IMPORT_SUFFIX] = modes[READ_TOOL]
-    return ConnectorToolset(tools, approvals)
+    return ConnectorToolset(tools, approvals, shared_names={str(tool.name) for tool in tools})
 
 
 def _authenticate_tool(connection: Connection) -> dspy.Tool:
@@ -1506,9 +1509,13 @@ async def account_connector_tools(engine: Any, username: str, conversation_id: s
         if (error := listing.exception()) is not None:
             logger.warning("The chat skips the connector %s", connection.name, exc_info=error)
             continue
-        parts.append(listing.result())
+        part = listing.result()
+        if connection.preset in PRESETS and connection.name == connection.preset:
+            part.shared_names.update(str(tool.name) for tool in part.tools)
+        parts.append(part)
     tools: list[dspy.Tool] = []
     seen: set[str] = set()
+    shared: set[str] = set()
     for part in parts:
         for tool in part.tools:
             name = str(tool.name)
@@ -1517,9 +1524,13 @@ async def account_connector_tools(engine: Any, username: str, conversation_id: s
                 continue
             seen.add(name)
             tools.append(tool)
+            if name in part.shared_names:
+                shared.add(name)
             if name in part.approvals:
                 approvals[name] = part.approvals[name]
     # A turn with only sign-in tools has no tool result to save.
     if any(not str(tool.name).endswith(f"__{AUTHENTICATE}") for tool in tools):
-        tools.append(_save_tool(engine, username))
-    return ConnectorToolset(tools, approvals, local_brokers)
+        save = _save_tool(engine, username)
+        tools.append(save)
+        shared.add(str(save.name))
+    return ConnectorToolset(tools, approvals, local_brokers, shared)

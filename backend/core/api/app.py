@@ -81,6 +81,8 @@ from ..service_gateway.agents.chat_stop import lose_turns
 from ..service_gateway.agents.command_groups import sweep_crashed
 from ..service_gateway.agents.folder_workspace import sweep_stale_copies
 from ..service_gateway.agents.local_command_runner import allow_commands, quit_commands
+from ..service_gateway.agents.tokenizer_job import start_tokenizer_job
+from ..service_gateway.agents.vendor_count_store import configure_vendor_counts
 from ..service_gateway.embedding_pipeline import (
     backfill_missing_conversation_embeddings,
     purge_orphan_conversation_embeddings,
@@ -929,6 +931,7 @@ def create_app(
     job_store = get_job_store()
     configure_notification_preferences(job_store.engine)
     configure_data_policy(job_store.engine)
+    configure_vendor_counts(getattr(job_store, "engine", None))
     configure_mcp_connections(job_store.engine)
 
     worker: BackgroundWorker | None = None
@@ -936,6 +939,7 @@ def create_app(
     orphan_sweeper = None
     stale_conversation_sweeper = None
     staged_dataset_sweeper = None
+    tokenizer_job = None
     openrouter_float_sweeper = None
     issuing_funding_sweeper = None
     embedding_sweeper = None
@@ -963,6 +967,7 @@ def create_app(
             orphan_sweeper, \
             queue_metrics_refresher, \
             staged_dataset_sweeper, \
+            tokenizer_job, \
             stale_conversation_sweeper, \
             openrouter_float_sweeper, \
             issuing_funding_sweeper, \
@@ -1011,6 +1016,8 @@ def create_app(
         orphan_sweeper = start_orphan_recovery_sweeper(job_store)
         stale_conversation_sweeper = start_stale_conversation_sweeper(getattr(job_store, "engine", None))
         staged_dataset_sweeper = start_staged_dataset_sweeper(getattr(job_store, "engine", None))
+        if not settings.local_mode:
+            tokenizer_job = start_tokenizer_job(getattr(job_store, "engine", None))
         # The Stripe webhook only checks the OpenRouter float when someone tops
         # up; this loop catches a declined Auto Top-Up card on a quiet day.
         openrouter_float_sweeper = start_openrouter_float_sweeper(
@@ -1142,6 +1149,7 @@ def create_app(
                 orphan_sweeper,
                 stale_conversation_sweeper,
                 staged_dataset_sweeper,
+                tokenizer_job,
                 openrouter_float_sweeper,
                 issuing_funding_sweeper,
                 embedding_sweeper,

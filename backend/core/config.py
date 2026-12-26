@@ -850,6 +850,16 @@ class Settings(BaseSettings):
         alias="XAI_COUNT_API_KEY",
         description="Skynet-owned xAI API key, used only to count the tokens of each context part of a managed chat that xAI itself served. Unset keeps the local estimate.",
     )
+    vendor_count_limits: dict[str, int] = Field(
+        default_factory=dict,
+        alias="VENDOR_COUNT_LIMITS",
+        description='Token count requests that all servers together may send to a vendor in one minute with Skynet\'s keys, as JSON, for example {"openai": 1000}. The names are anthropic, openai, google, meta and x-ai. A missing name keeps the built-in limit; 0 stops the counts at that vendor.',
+    )
+    hugging_face_token: SecretStr | None = Field(
+        default=None,
+        alias="HUGGING_FACE_TOKEN",
+        description="Read-only Hugging Face token of an account that accepted the terms of gated models. The hosted API uses it only to download the tokenizer files of those models from huggingface.co. Unset leaves gated models on the local estimate.",
+    )
     # Every *_CENTS variable still reads its pre-rename *_CREDITS name so existing deployments keep their values.
     openrouter_balance_floor_cents: int = Field(
         default=1000,

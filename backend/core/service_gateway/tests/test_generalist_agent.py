@@ -123,6 +123,7 @@ from core.service_gateway.agents.subagents import (
     subagent_tool,
 )
 from core.service_gateway.agents.tool_output import FLUSH_SECONDS, TOOL_OUTPUT_EVENT, ToolOutputStream, tool_stream
+from core.service_gateway.agents.vendor_token_count import _prompt, _prompt_parts
 from core.service_gateway.agents.workspace_tools import FOLDER_SHELL_TOOLS
 from core.service_gateway.artifacts import runtime as artifact_runtime
 from core.storage.artifacts import MAX_CONTENT_BYTES, ArtifactJobStore, ArtifactStore
@@ -3249,6 +3250,104 @@ async def test_only_the_users_own_skill_name_loads_a_skill(
 
     sent = seen[0] if lm is None else json.dumps(lm.requests[0]["messages"])
     assert ("RUN DEPLOY NOW" in sent) is loads
+
+
+async def test_the_shared_prompt_parts_and_tools_are_equal_for_all_users(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The token counts of these parts are saved for all users, so no part may hold a user's own text.
+
+    A new text in the prompt or in a built-in tool that differs between users must fail here.
+
+    Args:
+        monkeypatch: Replaces the MCP session, the repository, the skills and the report.
+        tmp_path: The folder of the skills.
+    """
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    reports: list[dict[str, Any]] = []
+    user = ""
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield the fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(["list_models_for_agent"])
+
+    async def report(calls: list[dict[str, Any]], **kwargs: Any) -> None:
+        """Keep what the turn reports.
+
+        Args:
+            calls: The turn's calls.
+            **kwargs: The report's options.
+        """
+        reports.append(kwargs)
+
+    def skills(*_args: Any) -> list[Skill]:
+        """List one skill of the user.
+
+        Args:
+            *_args: Ignored.
+
+        Returns:
+            The skill.
+        """
+        return [Skill(name=f"{user}-skill", description=f"{user} text", path=tmp_path / "SKILL.md", body="b")]
+
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name)))
+    monkeypatch.setattr(
+        generalist_module, "choose_chat_repo", lambda *_args: SimpleNamespace(selected_repo=lambda: None)
+    )
+    monkeypatch.setattr(generalist_module, "chat_repo_prompt", lambda *_args: f"The repository is {user}/repo.")
+    monkeypatch.setattr(generalist_module, "chat_skills", skills)
+    monkeypatch.setattr(generalist_module, "_report_context_usage", report)
+
+    shared, tools = [], []
+    # The app sends the name of the screen, and the prompt repeats a name that it does not know.
+    for user, screen in (("ann", None), ("zoe", None), ("bob", "harden"), ("eve", "eve private words")):
+        with Session(engine) as session:
+            session.add(AgentConversationModel(id=f"{user}-chat", username=user, title="t"))
+            session.commit()
+        state = WizardState(repo_provider="github", repository=f"{user}/repo")
+        if screen is not None:
+            state["wizard_screen"] = screen
+        lm = _ScriptedLM([("submit", {"assistant_message": "What next?"})])
+        await generalist_module._drive_generalist_agent(
+            mcp_url="http://unused/mcp/",
+            wizard_state=state,
+            chat_history=[],
+            user_message=f"{user} asks",
+            trust_mode="supervised",
+            registry=ApprovalRegistry(),
+            emit=lambda _event: None,
+            lm=lm,
+            reply_language="English",
+            feedback_target=FeedbackTarget(
+                engine=engine, username=user, conversation_id=f"{user}-chat", user_message_id=1
+            ),
+            custom_instructions=f"Call me {user}.",
+            command_variables=True,
+        )
+        blocks = reports[-1]["blocks"]
+        if screen is not None:
+            assert (blocks is not None) == (screen == "harden")
+            continue
+        private = [block.text for block in blocks if block.kind != "shared"]
+        assert [block.kind for block in blocks if block.kind != "shared"] == ["note", "skill", "memory"]
+        assert all(user in text for text in private)
+        parts = _prompt_parts(lm.requests[0]["messages"][0]["content"], blocks)
+        assert parts is not None
+        shared.append(_prompt(parts, {"shared"}, ()))
+        tools.append(lm.requests[0]["tools"])
+
+    assert shared[0] == shared[1]
+    assert tools[0] == tools[1]
 
 
 _REPO_ROOT = Path(__file__).parents[4]

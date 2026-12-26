@@ -465,6 +465,37 @@ resource "aws_cloudwatch_metric_alarm" "log_errors" {
   alarm_actions       = local.alarm_actions
 }
 
+resource "aws_cloudwatch_log_metric_filter" "vendor_count_limit" {
+  for_each = toset(["backend", "worker"])
+
+  name           = "${local.name}-${each.key}-vendor-count-limit"
+  log_group_name = aws_cloudwatch_log_group.service[each.key].name
+  pattern        = "{ $.message = \"Vendor count limit*\" }"
+
+  metric_transformation {
+    name          = "${each.key}-vendor-count-limit-lines"
+    namespace     = "Skynet/${var.environment}"
+    value         = "1"
+    default_value = "0"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "vendor_count_limit" {
+  for_each = aws_cloudwatch_log_metric_filter.vendor_count_limit
+
+  alarm_name          = "${local.name}-${each.key}-vendor-count-limit"
+  alarm_description   = "${each.key} is near the limit of a vendor's token count requests, or the vendor answered 429. Chats show estimated context sizes past the limit."
+  namespace           = "Skynet/${var.environment}"
+  metric_name         = each.value.metric_transformation[0].name
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = local.alarm_actions
+}
+
 # ---------------------------------------------------------------- backups
 # RDS sends no "backup failed" event, so the check is freshness: every
 # automated backup ends with RDS-EVENT-0002, and no such event for 30 hours

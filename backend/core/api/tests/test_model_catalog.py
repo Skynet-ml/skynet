@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import time
 from unittest.mock import patch
 
 import litellm
 import pytest
 
 from ...config import settings
+from ...service_gateway.agents import stored_tokenizers
 from .. import model_catalog as mc
 from ..errors import DomainError
 from ..model_catalog import (  # type: ignore[attr-defined]
@@ -1106,3 +1108,115 @@ def test_free_list_holds_runnable_openrouter_free_models_only(monkeypatch: pytes
     assert catalog.free[0].byok_provider == "openrouter"
     assert catalog.free[0].intelligence_index == 60
     assert [m.value for m in catalog.models] == ["openrouter/acme/opus-5.5"]
+
+
+_REGISTRY_ENTRY = {
+    "mode": "chat",
+    "litellm_provider": "openrouter",
+    "max_input_tokens": 8192,
+    "input_cost_per_token": 1e-6,
+    "output_cost_per_token": 1e-6,
+}
+
+
+@pytest.fixture
+def listed_models(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict]:
+    """Serve one live OpenRouter listing, with ``maker/gone`` also in LiteLLM's registry.
+
+    Returns:
+        The listing, for the test to change.
+    """
+    listing = {
+        "maker/gone": _listed(_NOW, score=60, hugging_face_id="Maker/Gone"),
+        "maker/gone:free": _listed(_NOW, hugging_face_id="Maker/Gone"),
+        "maker/open": _listed(_NOW, score=60, hugging_face_id="Maker/Open"),
+        "maker/closed": _listed(_NOW, score=60, hugging_face_id=""),
+    }
+    monkeypatch.setattr(litellm, "model_cost", {"openrouter/maker/gone": _REGISTRY_ENTRY})
+    monkeypatch.setattr(litellm, "get_valid_models", lambda: ["openrouter/maker/gone"])
+    monkeypatch.setattr(mc, "_probe_all_providers", lambda: {("openrouter", None): dict(listing)})
+    monkeypatch.setattr(mc, "_cached_response", None)
+    monkeypatch.setattr(mc, "_byok_cached", None)
+    monkeypatch.setattr(mc, "_byok_enriched", None)
+    monkeypatch.setattr(stored_tokenizers, "_hidden", {})
+    return listing
+
+
+def test_a_model_with_no_usable_tokenizer_is_in_no_list(
+    listed_models: dict[str, dict], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The picker, the own-key lists and the check of a request all leave it out, and it comes back by itself."""
+    own_key = patch.object(mc, "_fetch_models_index", side_effect=lambda *_args: dict(listed_models))
+    stored_tokenizers.hide_models({"maker/gone": "Maker/Gone", "maker/closed": "Maker/Closed"})
+    hidden = get_catalog()
+    assert {model.value for model in hidden.models} == {"openrouter/maker/open", "openrouter/maker/closed"}
+    assert hidden.free == []
+    with own_key:
+        assert set(mc.probe_byok_provider_models("openrouter", "sk-user") or {}) == {"maker/open", "maker/closed"}
+    assert mc.get_byok_catalog_cached().models == []
+    monkeypatch.setattr(mc, "_cached_response", hidden)
+    monkeypatch.setattr(mc, "_cached_at_monotonic", time.monotonic())
+    with pytest.raises(DomainError) as refused:
+        mc.require_known_model("openrouter/maker/gone")
+    assert (refused.value.code, refused.value.status_code) == ("models.unknown_model", 422)
+
+    stored_tokenizers.hide_models({})
+    refreshes: list[bool] = []
+    monkeypatch.setattr(mc, "_refresh_in_flight", False)
+    monkeypatch.setattr(mc, "_refresh_catalog_in_background", lambda: refreshes.append(True))
+    mc.get_catalog_cached()
+    for _ in range(100):
+        if refreshes:
+            break
+        time.sleep(0.01)
+    assert refreshes == [True]
+    assert "openrouter/maker/gone" in {model.value for model in get_catalog().models}
+    with own_key:
+        assert "maker/gone" in (mc.probe_byok_provider_models("openrouter", "sk-user") or {})
+    assert [model.value for model in mc.get_byok_catalog_cached().models] == ["openrouter/maker/gone"]
+
+
+def test_a_hidden_model_stays_out_while_openrouter_does_not_answer(
+    listed_models: dict[str, dict], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a live listing the registry fills the list, and it holds the model too."""
+    monkeypatch.setattr(mc, "_probe_all_providers", lambda: {("openrouter", None): None})
+    assert [model.value for model in get_catalog().models] == ["openrouter/maker/gone"]
+    stored_tokenizers.hide_models({"maker/gone": "Maker/Gone"})
+    assert get_catalog().models == []
+
+
+def test_a_model_that_moved_to_another_repository_is_listed(listed_models: dict[str, dict]) -> None:
+    """Nobody looked at the new repository yet."""
+    stored_tokenizers.hide_models({"maker/gone": "Maker/Gone"})
+    listed_models["maker/gone"]["hugging_face_id"] = "Maker/New"
+    assert "openrouter/maker/gone" in {model.value for model in get_catalog().models}
+
+
+def test_the_mac_app_takes_the_hidden_models_of_the_hosted_app(
+    listed_models: dict[str, dict], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Mac app has no table of its own. A hosted app that does not answer changes nothing."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "hosted_api_url", "https://api.example.test")
+    monkeypatch.setattr(mc, "_fetch_models_index", lambda *_args: dict(listed_models))
+    answers = iter([{"without_tokenizer": {"maker/gone": "Maker/Gone"}}, None, {"models": []}])
+    asked: list[tuple] = []
+
+    def answer(*args: object) -> object:
+        """Give the hosted app's next answer.
+
+        Args:
+            *args: The request.
+
+        Returns:
+            The answer.
+        """
+        asked.append(args)
+        return next(answers)
+
+    monkeypatch.setattr(mc, "_fetch_json", answer)
+    for _ in range(3):
+        assert set(mc.probe_byok_provider_models("openrouter", "sk-user") or {}) == {"maker/open", "maker/closed"}
+    # The user's key never goes to the hosted app.
+    assert asked == [("skynet", "https://api.example.test/models", {})] * 3
