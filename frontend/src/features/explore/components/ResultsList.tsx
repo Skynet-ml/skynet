@@ -86,7 +86,7 @@ function ResultRow({
       onClick={onOpen}
       aria-label={formatMsg("explore.row.open_aria", { name: title })}
       data-active={active || undefined}
-      className={`group relative flex flex-col gap-2 rounded-lg px-3 py-4 transition-[background-color,transform] duration-150 ease-out cursor-pointer hover:bg-accent/30 focus-visible:outline-none focus-visible:bg-accent/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/45 ${
+      className={`group relative flex flex-col gap-2 rounded-lg px-3 py-4 transition-[background-color,transform] duration-150 ease-out cursor-pointer hover:bg-accent/30 focus-visible:outline-none focus-visible:bg-accent/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
         active ? "bg-accent/40 ring-2 ring-inset ring-primary/45" : ""
       }`}
     >

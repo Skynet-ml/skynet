@@ -1177,4 +1177,4 @@ const BODY_ENTER =
   "[&>*:not(:first-child)]:animate-in [&>*:not(:first-child)]:fade-in-0 [&>*:not(:first-child)]:duration-200 [&>*:not(:first-child)]:ease-(--ease-snappy) motion-safe:[&>*:not(:first-child)]:slide-in-from-bottom-1";
 
 const ROW =
-  "group flex h-10 w-full shrink-0 cursor-pointer items-center gap-2 rounded-lg px-2.5 text-start text-[15px] leading-[1.375rem] text-foreground transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
+  "group flex h-10 w-full shrink-0 cursor-pointer items-center gap-2 rounded-lg px-2.5 text-start text-[15px] leading-[1.375rem] text-foreground transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";

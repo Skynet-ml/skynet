@@ -33,7 +33,7 @@ export { libraryErrorText };
 // The whole box opens the artifact: no Open button, a hover tint shows it is a target.
 // The end padding keeps the title clear of the action buttons, which are 44px wide on touch.
 const ROW_BUTTON_CLASS = cn(
-  "flex w-full flex-col justify-center gap-1.5 pe-36 any-pointer-coarse:pe-[calc(4*44px+1.25rem)] text-start transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default disabled:hover:bg-transparent",
+  "flex w-full flex-col justify-center gap-1.5 pe-36 any-pointer-coarse:pe-[calc(4*44px+1.25rem)] text-start transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:hover:bg-transparent",
   PANE_ROW_CLASS,
 );
 

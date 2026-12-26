@@ -61,7 +61,7 @@ interface FiltersHostProps extends FiltersPanelProps {
   onOpenChange: (open: boolean) => void;
 }
 
-const FOCUS_RING = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45";
+const FOCUS_RING = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 const SEARCHABLE: ReadonlyArray<{
   dimension: FacetDimension;
