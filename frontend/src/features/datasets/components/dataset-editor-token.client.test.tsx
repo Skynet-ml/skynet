@@ -5,6 +5,7 @@
  * dataset-editor-token.render.test.ts runs this file through jiti.
  */
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { after, afterEach, beforeEach, test } from "node:test";
 import * as React from "react";
@@ -340,6 +341,45 @@ void test("a failed refresh keeps the rows, and lost access closes them", async 
   rowsStatus = 404;
   await rotate("newer");
   assert.equal(cell()?.value, undefined);
+});
+
+void test("the autosave state is announced, and its retry button saves again", async () => {
+  await show("a");
+  const live = () => document.querySelector('[aria-live="polite"]');
+  assert.equal(live()?.textContent, "", "the live region is there before its first message");
+  saveStatus = 500;
+  await type("typed");
+  await wait(900);
+  assert.equal(saves.length, 1);
+  assert.equal(live()?.textContent, msg("datasets.editor.autosave_error"));
+  saveStatus = 200;
+  await React.act(async () => live()!.querySelector("button")!.click());
+  await wait(20);
+  assert.equal(saves.length, 2);
+  assert.equal(live()?.textContent, "");
+});
+
+void test("a long row count has digit groups, in the count line and in the pager", async () => {
+  rows = Array.from({ length: 1200 }, (_, i) => ({ q: `row ${i}` }));
+  await show("a");
+  const text = document.body.textContent!;
+  assert.match(text, /1,200 rows/);
+  assert.match(text, /1–100 of 1,200/);
+});
+
+void test("no language has a plural rule in the messages that take a grouped count", () => {
+  const folder = `${process.cwd()}/../i18n/locales/ui`;
+  for (const file of readdirSync(folder)) {
+    const catalog = JSON.parse(readFileSync(`${folder}/${file}`, "utf8")) as Record<string, string>;
+    for (const key of [
+      "datasets.count.rows",
+      "datasets.count.columns",
+      "datasets.editor.rows_range",
+      "datasets.detail.rows_more",
+      "datasets.detail.row_reader.counter",
+    ])
+      assert.doesNotMatch(catalog[key] ?? "", /plural/, `${file} ${key}`);
+  }
 });
 
 for (const role of ["owner", "viewer"])

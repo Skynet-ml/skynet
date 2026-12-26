@@ -58,11 +58,20 @@ import {
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { sessionIdentity } from "@/shared/lib/session-identity";
 import { cn } from "@/shared/lib/utils";
-import { DatasetEditorSkeleton, EDITOR_PAGE_SIZE, editorLayoutKey } from "./DatasetEditorSkeleton";
+import {
+  DatasetEditorSkeleton,
+  EDITOR_ACTIONS_CLASS,
+  EDITOR_HEADER_CLASS,
+  EDITOR_HISTORY_CLASS,
+  EDITOR_PAGE_SIZE,
+  EDITOR_TITLE_CLASS,
+  editorLayoutKey,
+} from "./DatasetEditorSkeleton";
 import { rememberLayout } from "@/shared/lib/layout-hint";
 import { DatasetRowsView } from "./DatasetRowsView";
 import { DatasetShareDialog } from "./DatasetShareDialog";
 import { DatasetUsageButton } from "./DatasetUsageButton";
+import { formatCount } from "./dataset-cells";
 
 const PAGE_SIZE = EDITOR_PAGE_SIZE;
 const SAVE_DEBOUNCE_MS = 800;
@@ -983,17 +992,48 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
   const blocked = saveState !== "saved" && rows.length === 0;
 
   return (
-    <div ref={rootRef} className="flex flex-col gap-4 pb-12">
-      <div className="self-start">
-        {onBack ? (
-          <BackLink onClick={onBack} label={msg("datasets.editor.back")} />
-        ) : (
-          <BackLink href="/datasets" label={msg("datasets.editor.back")} />
-        )}
+    <div ref={rootRef} className="@container flex flex-col gap-4 pb-12">
+      <div className="flex min-h-7 items-center justify-between gap-2">
+        <div className="shrink-0">
+          {onBack ? (
+            <BackLink onClick={onBack} label={msg("datasets.editor.back")} />
+          ) : (
+            <BackLink href="/datasets" label={msg("datasets.editor.back")} />
+          )}
+        </div>
+        {/* Autosave stays silent on success — only the states that need the
+            user's attention (empty, failed, in-flight) surface a chip. It is on
+            the back link's line, which is as high as the retry button, so it
+            does not move the title, the actions or the table. */}
+        <div
+          className="flex items-center gap-1.5 text-xs text-muted-foreground"
+          aria-live="polite"
+        >
+          {!touched || (!blocked && saveState === "saved") ? null : blocked ? (
+            <>
+              <Warning className="size-3.5 shrink-0" />
+              {msg("datasets.editor.autosave_empty")}
+            </>
+          ) : saveState === "error" ? (
+            <>
+              <XCircle className="size-3.5 shrink-0" />
+              <span className="text-destructive">{msg("datasets.editor.autosave_error")}</span>
+              <RetryIconButton
+                label={msg("shared.agent.regenerate")}
+                onClick={retrySave}
+                className="size-7 border-destructive/25 text-destructive shadow-none hover:bg-destructive/10 hover:text-destructive"
+              />
+            </>
+          ) : (
+            <>
+              <Spinner className="size-3.5" />
+              {msg("datasets.editor.autosave_saving")}
+            </>
+          )}
+        </div>
       </div>
-      <div className="flex flex-wrap items-center gap-2 lg:gap-3">
-        {/* The minimum width makes the actions wrap below the title before the title is cut. */}
-        <div className="min-w-[min(100%,14rem)] flex-1">
+      <div className={EDITOR_HEADER_CLASS}>
+        <div className={EDITOR_TITLE_CLASS}>
           {/* As wide as its text, so a title in the other direction stays at the page's start edge. */}
           <h2
             className="w-fit max-w-full truncate text-lg sm:text-xl font-bold tracking-tight text-foreground"
@@ -1002,44 +1042,14 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
             {name || msg("datasets.editor.title_fallback")}
           </h2>
           <p className="text-xs text-muted-foreground tabular-nums">
-            {formatMsg("datasets.count.rows", { count: rows.length })}
+            {formatMsg("datasets.count.rows", { count: formatCount(rows.length) })}
             {" · "}
-            {formatMsg("datasets.count.columns", { count: columns.length })}
+            {formatMsg("datasets.count.columns", { count: formatCount(columns.length) })}
           </p>
         </div>
-        {/* Autosave stays silent on success — only the states that need the
-            user's attention (empty, failed, in-flight) surface a chip. */}
-        {touched && (blocked || saveState !== "saved") && (
-          <div
-            className="flex items-center gap-1.5 text-xs text-muted-foreground"
-            aria-live="polite"
-          >
-            {blocked ? (
-              <>
-                <Warning className="size-3.5" />
-                {msg("datasets.editor.autosave_empty")}
-              </>
-            ) : saveState === "error" ? (
-              <>
-                <XCircle className="size-3.5" />
-                <span className="text-destructive">{msg("datasets.editor.autosave_error")}</span>
-                <RetryIconButton
-                  label={msg("shared.agent.regenerate")}
-                  onClick={retrySave}
-                  className="size-7 border-destructive/25 text-destructive shadow-none hover:bg-destructive/10 hover:text-destructive"
-                />
-              </>
-            ) : (
-              <>
-                <Spinner className="size-3.5" />
-                {msg("datasets.editor.autosave_saving")}
-              </>
-            )}
-          </div>
-        )}
-        <div className="flex items-center gap-2 lg:gap-3">
+        <div className={EDITOR_ACTIONS_CLASS}>
           {!readOnly && (
-            <div className="flex items-center gap-0.5">
+            <div className={EDITOR_HISTORY_CLASS}>
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button
@@ -1370,7 +1380,11 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
                 <CaretLeft className="size-4 rtl:rotate-180" />
               </Button>
               <span className="text-xs text-muted-foreground tabular-nums">
-                {formatMsg("datasets.editor.rows_range", { from, to, total: rows.length })}
+                {formatMsg("datasets.editor.rows_range", {
+                  from: formatCount(from),
+                  to: formatCount(to),
+                  total: formatCount(rows.length),
+                })}
               </span>
               <Button
                 variant="outline"

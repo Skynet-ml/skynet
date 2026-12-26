@@ -31,7 +31,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import type { ParsedDataset } from "@/shared/lib/parse-dataset";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { DatasetRowReader } from "./DatasetRowReader";
-import { cellText, isImageDataUri } from "./dataset-cells";
+import { cellText, formatCount, isImageDataUri } from "./dataset-cells";
 const RENDER_ROW_CAP = 200;
 
 export function DatasetRowsView({
@@ -333,8 +333,8 @@ export function DatasetRowsView({
               {filtered.length > RENDER_ROW_CAP && (
                 <p className="mt-2 text-center text-[0.625rem] text-muted-foreground">
                   {formatMsg("datasets.detail.rows_more", {
-                    shown: RENDER_ROW_CAP,
-                    total: filtered.length,
+                    shown: formatCount(RENDER_ROW_CAP),
+                    total: formatCount(filtered.length),
                   })}
                 </p>
               )}
