@@ -5,7 +5,7 @@ export const SETTINGS_ICON_CLASS = "size-4 shrink-0 text-muted-foreground";
 /** The title of every settings row and section. */
 export const SETTINGS_TITLE_CLASS = "text-sm font-medium text-foreground";
 /** The one-line help under a settings title. */
-export const SETTINGS_DESCRIPTION_CLASS = "text-xs text-muted-foreground/80";
+export const SETTINGS_DESCRIPTION_CLASS = "text-xs text-muted-foreground";
 
 interface SettingsRowProps {
   label: React.ReactNode;

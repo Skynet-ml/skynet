@@ -279,7 +279,7 @@ export function AppDatePicker({
         >
           <span
             dir={displayValue ? "ltr" : undefined}
-            className={`tabular-nums ${displayValue ? "" : "text-foreground/40"}`}
+            className={`tabular-nums ${displayValue ? "" : "text-muted-foreground"}`}
           >
             {displayValue ?? triggerPlaceholder}
           </span>
@@ -337,7 +337,7 @@ export function AppDatePicker({
                 <div
                   key={idx}
                   role="columnheader"
-                  className="inline-flex h-7 items-center justify-center text-[11px] font-medium text-foreground/45"
+                  className="inline-flex h-7 items-center justify-center text-[11px] font-medium text-muted-foreground"
                 >
                   {msg(k)}
                 </div>

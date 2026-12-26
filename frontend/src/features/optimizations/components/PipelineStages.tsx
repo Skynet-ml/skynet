@@ -102,7 +102,7 @@ const NODE_STYLES: Record<StageState, string> = {
   done: "bg-primary-fill text-primary-foreground",
   skipped: "border-2 border-dashed border-border bg-background text-muted-foreground",
   current: "bg-primary-fill text-primary-foreground ring-4 ring-primary/15",
-  stopped: "bg-destructive text-white dark:text-primary-foreground ring-4 ring-destructive/15",
+  stopped: "bg-destructive text-on-ink-fill ring-4 ring-destructive/15",
   pending: "border-2 border-border bg-background text-border",
 };
 

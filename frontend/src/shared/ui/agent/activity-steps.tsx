@@ -162,7 +162,7 @@ export function StepRow({
           <span
             ref={detailRef}
             // The wrapped text also uses the room below the chevron.
-            className="min-w-0 truncate opacity-70 group-data-wrapped:order-last group-data-wrapped:-me-5 group-data-wrapped:basis-[calc(100%+1.25rem)] group-data-wrapped:whitespace-normal group-data-wrapped:wrap-anywhere"
+            className="min-w-0 truncate group-data-wrapped:order-last group-data-wrapped:-me-5 group-data-wrapped:basis-[calc(100%+1.25rem)] group-data-wrapped:whitespace-normal group-data-wrapped:wrap-anywhere"
           >
             {detail}
           </span>

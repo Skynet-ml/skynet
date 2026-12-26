@@ -397,7 +397,7 @@ export function Leaderboard({
               }}
             >
               <TableCell
-                className="px-2 tabular-nums text-muted-foreground/70"
+                className="px-2 tabular-nums text-muted-foreground"
                 data-label={labels.rank}
               >
                 {row.rank}

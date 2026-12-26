@@ -429,7 +429,7 @@ export function NotificationBell({ className }: { className?: string }) {
       type="button"
       aria-label={bellLabel}
       onClick={isPhone ? () => setOpen(true) : undefined}
-      className={cn(ICON_BUTTON, className)}
+      className={cn(ICON_BUTTON, "[&_.bg-destructive]:text-on-ink-fill", className)}
     >
       <Bell className="size-[18px]" aria-hidden="true" />
       {unread > 0 && (

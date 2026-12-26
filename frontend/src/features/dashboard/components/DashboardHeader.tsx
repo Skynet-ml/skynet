@@ -42,7 +42,7 @@ function StatCell({
             aria-hidden
           />
         )}
-        <p className="truncate text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70">
+        <p className="truncate text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
           {label}
         </p>
       </div>

@@ -41,7 +41,7 @@ import {
 } from "@/shared/lib/api";
 import type { ModelDataPolicy } from "@/shared/types/api";
 import { isTelemetryOptedOut, setTelemetryOptOut } from "@/shared/lib/telemetry/client";
-import { SettingsRow } from "@/shared/ui/settings-row";
+import { SETTINGS_DESCRIPTION_CLASS, SettingsRow } from "@/shared/ui/settings-row";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { Button } from "@/shared/ui/primitives/button";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
@@ -316,7 +316,7 @@ export function PrivacyTab() {
               <span className="text-sm font-medium text-foreground">
                 {msg("settings.model_privacy.label")}
               </span>
-              <span className="text-xs text-muted-foreground/80">
+              <span className={SETTINGS_DESCRIPTION_CLASS}>
                 {msg("settings.model_privacy.description")}
               </span>
             </div>
@@ -407,7 +407,7 @@ export function PrivacyTab() {
                 {ACCOUNT_EXPORT_FORMATS.map(({ format, label, ext, Icon }) => (
                   <div key={format}>
                     {format === "parquet" && (
-                      <div className="mx-3.5 mt-1.5 mb-1 border-t border-border/40 pt-1.5 text-[0.625rem] font-medium uppercase tracking-wide text-muted-foreground/50">
+                      <div className="mx-3.5 mt-1.5 mb-1 border-t border-border/40 pt-1.5 text-[0.625rem] font-medium uppercase tracking-wide text-muted-foreground">
                         {msg("export.table.columnar")}
                       </div>
                     )}
@@ -419,7 +419,8 @@ export function PrivacyTab() {
                       >
                         <Icon className={COMPACT_POPOVER_ICON_CLASS} />
                         <span className="flex-1 text-start">{label}</span>
-                        <span className="ms-auto font-mono text-[0.625rem] text-muted-foreground/60">
+                        {/* The muted color is 4.3:1 on the dark lit row. */}
+                        <span className="ms-auto font-mono text-[0.625rem] text-muted-foreground in-[.bui-menu-row:is(:hover,:focus-visible)]:text-foreground/70">
                           {ext}
                         </span>
                       </button>

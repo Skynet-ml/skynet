@@ -26,6 +26,7 @@ import { track, TelemetryEvent } from "@/shared/lib/telemetry";
 import { cn } from "@/shared/lib/utils";
 import { useLocale } from "@/shared/providers";
 import {
+  SETTINGS_DESCRIPTION_CLASS,
   SETTINGS_ICON_CLASS,
   SETTINGS_TITLE_CLASS,
   SettingsHeading,
@@ -201,7 +202,7 @@ function AddFundsControls() {
               onClick={() => setSelection(p.id)}
               className={cn(
                 "relative rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
-                active ? "text-foreground" : "text-foreground/60 hover:text-foreground",
+                active ? "text-foreground" : "text-foreground/70 hover:text-foreground",
               )}
             >
               {/* Shared-layout pill slides between segments instead of the selected
@@ -969,7 +970,7 @@ export function WalletTab() {
           </div>
           {linkNeeded && <LinkAccountPrompt />}
           {available && status === "low" && (
-            <span className="text-xs text-muted-foreground/80">{msg("billing.chip.low_note")}</span>
+            <span className={SETTINGS_DESCRIPTION_CLASS}>{msg("billing.chip.low_note")}</span>
           )}
         </div>
 

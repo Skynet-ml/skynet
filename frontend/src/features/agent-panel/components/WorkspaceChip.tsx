@@ -234,7 +234,7 @@ export function WorkspaceChip({
               side="top"
               sideOffset={6}
               collisionPadding={8}
-              className={cn(COMPACT_POPOVER_PANEL_CLASS, "min-w-56 max-w-[min(18rem,90vw)]")}
+              className={cn(COMPACT_POPOVER_PANEL_CLASS, "min-w-56 max-w-[min(18rem,90vw)] [&>.uppercase]:text-muted-foreground")}
             >
               <SlidingHighlight />
               {/* The place with no project is the first choice, checked when it is the current one. */}

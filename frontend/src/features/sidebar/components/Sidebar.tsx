@@ -799,13 +799,13 @@ export function Sidebar() {
                             exit={ROW_MOTION.exit}
                             transition={rowTransition(0)}
                             className={cn(
-                              "flex items-center gap-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60 px-2 py-1.5",
+                              "flex items-center gap-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground px-2 py-1.5",
                               groupIdx > 0 && "mt-2",
                               "ps-2.5",
                             )}
                           >
                             <span>{group.label}</span>
-                            <span className="tabular-nums text-muted-foreground/40 font-normal">
+                            <span className="tabular-nums font-normal">
                               {group.jobs.length}
                             </span>
                           </motion.p>,
@@ -954,7 +954,7 @@ function NavItem({
             {badge != null && (
               <CountBadge
                 overlay
-                className={cn(active && "bg-primary-foreground text-primary-fill")}
+                className={cn(active && "bg-foreground text-background ring-2 ring-background")}
               >
                 {badge}
               </CountBadge>

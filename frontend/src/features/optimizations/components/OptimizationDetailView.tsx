@@ -969,14 +969,14 @@ export function OptimizationDetailView({
                 )}
               </div>
               {job.description && (
-                <p className="flex items-start gap-1.5 text-sm text-muted-foreground/70 leading-relaxed">
+                <p className="flex items-start gap-1.5 text-sm text-muted-foreground leading-relaxed">
                   <TextAlignLeft className="mt-1 size-3.5 shrink-0" aria-hidden="true" />
                   <span dir="auto">{job.description}</span>
                 </p>
               )}
               <button
                 type="button"
-                className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-muted-foreground/60 transition-colors hover:text-primary focus-visible:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
+                className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-muted-foreground transition-colors hover:text-primary focus-visible:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
                 aria-label={formatMsg("auto.app.optimizations.id.page.template.3", {
                   p1: TERMS.optimization,
                 })}

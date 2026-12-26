@@ -420,7 +420,7 @@ export function GlobalSearch() {
               autoComplete="off"
               spellCheck={false}
               dir={dir}
-              className="h-full min-w-0 flex-1 bg-transparent text-start text-[0.9rem] text-foreground outline-none placeholder:text-start placeholder:text-muted-foreground/80"
+              className="h-full min-w-0 flex-1 bg-transparent text-start text-[0.9rem] text-foreground outline-none placeholder:text-start placeholder:text-muted-foreground"
             />
             {chatsLoading && <Spinner size="xs" className="shrink-0 text-muted-foreground" />}
           </div>
@@ -436,9 +436,13 @@ export function GlobalSearch() {
                 const groupItems = filteredItems.filter((item) => item.group === group);
                 if (groupItems.length === 0) return null;
                 return (
-                  <section key={group}>
+                  <section
+                    key={group}
+                    // The muted color is 4.3:1 on the dark lit row.
+                    className="[&_button>.text-xs]:text-muted-foreground [&_[aria-selected=true]>.text-xs]:text-foreground/70"
+                  >
                     {group !== "ask" && (
-                      <p className="px-2 pb-1 pt-2.5 text-xs text-muted-foreground/80">
+                      <p className="px-2 pb-1 pt-2.5 text-xs text-muted-foreground">
                         {groupLabels[group]}
                       </p>
                     )}

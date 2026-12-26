@@ -141,7 +141,7 @@ function MetaItem({ icon: ItemIcon, label, value }: { icon: Icon; label: string;
         aria-hidden="true"
       />
       <div>
-        <dt className="text-xs uppercase tracking-[0.12em] text-primary-foreground/65 print:text-black/55">
+        <dt className="text-xs uppercase tracking-[0.12em] text-primary-foreground print:text-black/55">
           {label}
         </dt>
         <dd className="mt-1 font-semibold text-primary-foreground print:text-black">{value}</dd>
@@ -209,7 +209,7 @@ export function LegalDocumentBody({
             >
               {legalText(document.title)}
             </h1>
-            <p className="mt-6 max-w-[72ch] text-base leading-7 text-primary-foreground/85 sm:text-lg sm:leading-8 print:text-black/75">
+            <p className="mt-6 max-w-[72ch] text-base leading-7 text-primary-foreground sm:text-lg sm:leading-8 print:text-black/75">
               {legalText(document.intro)}
             </p>
           </div>
@@ -260,7 +260,7 @@ export function LegalDocumentBody({
                       href={`#${section.id}`}
                       className="group grid min-h-[44px] grid-cols-[1.75rem_minmax(0,1fr)] items-start gap-2 rounded-lg px-2 py-2 text-sm text-foreground/60 outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary/60"
                     >
-                      <span className="font-mono text-[0.6875rem] leading-5 text-[#9B8877] dark:text-[#cebaa8]">
+                      <span className="font-mono text-[0.6875rem] leading-5 text-muted-foreground">
                         {String(index + 1).padStart(2, "0")}
                       </span>
                       <span className="leading-5">{legalText(section.heading)}</span>
@@ -285,7 +285,7 @@ export function LegalDocumentBody({
                     <SectionIcon className="size-5" aria-hidden="true" />
                   </span>
                   <div className="pt-0.5">
-                    <p className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.14em] text-[#9B8877] dark:text-[#cebaa8]">
+                    <p className="font-mono text-[0.6875rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
                       {String(index + 1).padStart(2, "0")}
                     </p>
                     <h2 className="mt-1 !text-2xl !leading-tight font-bold tracking-[-0.025em] text-foreground sm:!text-[1.75rem]">

@@ -181,7 +181,7 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
             // against the clip box's reversed direction.
             <p
               data-live-reasoning
-              className="mb-1.5 ps-5.5 pe-2 text-[0.8125rem] leading-relaxed text-muted-foreground/80 ltr:text-left rtl:text-right"
+              className="mb-1.5 ps-5.5 pe-2 text-[0.8125rem] leading-relaxed text-muted-foreground ltr:text-left rtl:text-right"
             >
               <span
                 data-live-clip
@@ -199,7 +199,7 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
               ref={scrollRef}
               onScroll={handleScroll}
               dir="auto"
-              className="mb-1.5 max-h-48 overflow-y-auto ps-5.5 pe-2 text-[0.8125rem] leading-relaxed text-muted-foreground/80 break-words"
+              className="mb-1.5 max-h-48 overflow-y-auto ps-5.5 pe-2 text-[0.8125rem] leading-relaxed text-muted-foreground break-words"
             >
               {Markdown ? (
                 <Markdown content={reasoning} toolNames />

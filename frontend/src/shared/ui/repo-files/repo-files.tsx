@@ -111,7 +111,8 @@ const SPEC_STYLE: CSSProperties[] = CODE_HIGHLIGHT_SPECS.map((spec) => ({
   fontStyle: spec.fontStyle,
 }));
 
-/** The added and removed line counts of a change, in green and red. */
+/** The added and removed line counts of a change, in green and red. A selected row
+    is a tomato fill that hides both colors, so there they take the row's text color. */
 export function ChangeCounts({ added, removed }: { added: number; removed: number }) {
   if (!added && !removed) return null;
   return (
@@ -122,9 +123,9 @@ export function ChangeCounts({ added, removed }: { added: number; removed: numbe
         {formatMsg("optimization.blackbox.repo.browser.counts_aria", { added, removed })}
       </span>
       <span aria-hidden="true" dir="ltr">
-        {added > 0 && <span style={{ color: ADDED_FG }}>+{added}</span>}
+        {added > 0 && <span className="text-[var(--diff-added-text)] in-[.on-primary]:text-inherit">+{added}</span>}
         {added > 0 && removed > 0 && " "}
-        {removed > 0 && <span style={{ color: REMOVED_FG }}>−{removed}</span>}
+        {removed > 0 && <span className="text-[var(--diff-removed-text)] in-[.on-primary]:text-inherit">−{removed}</span>}
       </span>
     </span>
   );

@@ -316,7 +316,7 @@ export function FilterSummary({
   if (parts.length === 0) return null;
 
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-1 text-[12px] text-foreground/55">
+    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-1 text-[12px] text-muted-foreground">
       <button
         type="button"
         onClick={onOpen}
@@ -400,7 +400,7 @@ function FieldRow({
           <span
             className={cn(
               "min-w-0 flex-1 truncate text-[13.5px]",
-              summary === null ? "text-foreground/40" : "font-medium text-foreground",
+              summary === null ? "text-muted-foreground" : "font-medium text-foreground",
             )}
           >
             {summary ?? msg("explore.filters.field.any")}
@@ -591,7 +591,7 @@ function FacetField({
             }}
             onKeyDown={onKeyDown}
             placeholder={msg(`explore.filters.picker.placeholder.${dimension}`)}
-            className="h-full min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none placeholder:text-foreground/40"
+            className="h-full min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none placeholder:text-muted-foreground"
           />
           {searching && (
             <TooltipButton tooltip={msg("explore.filters.search.clear")}>
@@ -639,7 +639,13 @@ function FacetField({
                 {displayName(row.value)}
               </span>
               {row.count !== null && (
-                <span className="shrink-0 text-[12px] tabular-nums text-foreground/45">
+                <span
+                  className={cn(
+                    "shrink-0 text-[12px] tabular-nums",
+                    // The muted color is 4.3:1 on the dark lit row.
+                    index === activeIndex ? "text-foreground/70" : "text-muted-foreground",
+                  )}
+                >
                   {numberFormat.format(row.count)}
                 </span>
               )}
@@ -662,14 +668,14 @@ function FacetField({
                 </li>
               ))
             ) : (
-              <li className="px-3 py-4 text-center text-[12.5px] text-foreground/50">
+              <li className="px-3 py-4 text-center text-[12.5px] text-muted-foreground">
                 {emptyMessage}
               </li>
             ))}
         </ul>
 
         {meta !== null && (
-          <div className="flex h-8 items-center gap-2 text-[11.5px] text-foreground/50">
+          <div className="flex h-8 items-center gap-2 text-[11.5px] text-muted-foreground">
             <span className="tabular-nums">{meta}</span>
             {canShowMore && (
               <button
@@ -751,12 +757,12 @@ function DateField({
             );
           })}
         </div>
-        <span className="mt-3 mb-2 text-[11.5px] font-medium uppercase tracking-[0.08em] text-foreground/50">
+        <span className="mt-3 mb-2 text-[11.5px] font-medium uppercase tracking-[0.08em] text-muted-foreground">
           {msg("explore.filters.date.custom")}
         </span>
         <div className="flex flex-col gap-3">
           <label className="flex flex-col gap-1.5">
-            <span className="text-[11.5px] text-foreground/55">
+            <span className="text-[11.5px] text-muted-foreground">
               {msg("explore.filters.date.from")}
             </span>
             <AppDatePicker
@@ -767,7 +773,7 @@ function DateField({
             />
           </label>
           <label className="flex flex-col gap-1.5">
-            <span className="text-[11.5px] text-foreground/55">
+            <span className="text-[11.5px] text-muted-foreground">
               {msg("explore.filters.date.to")}
             </span>
             <AppDatePicker

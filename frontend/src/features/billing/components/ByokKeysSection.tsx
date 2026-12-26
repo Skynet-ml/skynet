@@ -47,6 +47,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/
 import { useByokKeys, type ByokKey } from "../providers/byok-provider";
 import { BYOK_PROVIDERS, type ByokProviderInfo } from "../lib/byok";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
+import { SETTINGS_DESCRIPTION_CLASS } from "@/shared/ui/settings-row";
 import { ByokJsonImport } from "./ByokJsonImport";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
 import { KeyFormActions } from "@/shared/ui/key-form-actions";
@@ -390,7 +391,7 @@ function KeyStatusRow({ saved, nameId }: { saved: ByokKey; nameId: string }) {
         className={cn(
           "rounded-sm px-1.5 py-0.5 font-medium",
           invalid
-            ? "bg-destructive/10 text-destructive"
+            ? "bg-destructive/[0.04] text-destructive ring-1 ring-inset ring-destructive/20"
             : "bg-amber-500/10 text-amber-700 dark:text-amber-300",
         )}
       >
@@ -459,10 +460,7 @@ function SavedKeyCard({
   return (
     <li
       data-key-id={saved.id}
-      className={cn(
-        "space-y-1 rounded-md border border-border/50 px-3 py-2 text-xs transition-opacity",
-        saved.disabled && "opacity-70",
-      )}
+      className="space-y-1 rounded-md border border-border/50 px-3 py-2 text-xs"
     >
       <KeyDetail label={msg("settings.keys.field.key")}>
         <code id={nameId} dir="ltr" className="truncate font-mono text-foreground">
@@ -560,7 +558,7 @@ function ProviderKeyRow({
           <div className="flex min-w-0 flex-col gap-0.5">
             <span className="text-sm font-medium text-foreground">{provider.label}</span>
             {saved.length > 1 && (
-              <span className="text-xs text-muted-foreground/80">
+              <span className={SETTINGS_DESCRIPTION_CLASS}>
                 {msg("settings.keys.order_hint")}
               </span>
             )}

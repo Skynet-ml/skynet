@@ -968,6 +968,8 @@ svg[data-still-icon] {
 }
 /* Chosen answers use the ink fill, where Claude uses its dark neutral fill (Gilad, 2026-12-22). */
 .on-ink-fill {
+  /* Muted text can fade here. On the tomato fill, full white is only 3.70:1, so there it cannot. */
+  --on-fill-muted: 80%;
   --primary-fill: var(--ink-fill);
   --primary-foreground: var(--on-ink-fill);
 }
@@ -983,7 +985,7 @@ svg[data-still-icon] {
     :is([data-slot="button"], [data-slot="number-input"], input, textarea, select, [role="menu"]) *,
     [data-slot="button"]
   ) {
-  color: color-mix(in srgb, var(--primary-foreground) 80%, transparent);
+  color: color-mix(in srgb, var(--primary-foreground) var(--on-fill-muted, 100%), transparent);
 }
 /* A number field paints its own light fill, so it keeps the normal text color on the solid surface. */
 .on-primary [data-slot="number-input"] {

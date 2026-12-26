@@ -515,7 +515,7 @@ const ConversationRow = React.memo(function ConversationRow({
         </ClippedTitle>
         {row.workspace && !hideWorkspace && (
           <span
-            className="min-w-0 max-w-[40%] shrink truncate text-[0.625rem] text-muted-foreground/70"
+            className="min-w-0 max-w-[40%] shrink truncate text-[0.625rem] text-muted-foreground"
             title={workspaceFullName(row.workspace)}
             dir="auto"
           >

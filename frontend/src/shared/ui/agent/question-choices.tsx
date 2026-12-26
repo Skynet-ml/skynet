@@ -158,7 +158,7 @@ export function QuestionChoices({
           );
         })}
       </div>
-      {hint && <p className="px-0.5 pt-0.5 text-xs text-muted-foreground/70">{hint}</p>}
+      {hint && <p className="px-0.5 pt-0.5 text-xs text-muted-foreground">{hint}</p>}
     </div>
   );
 }
@@ -513,7 +513,7 @@ export function AskQuestions({
           id={panelId}
           role={several ? "tabpanel" : undefined}
           aria-labelledby={several ? `${id}-tab-${step}` : undefined}
-          className="flex flex-col gap-1.5"
+          className="flex flex-col gap-1.5 [&>p.text-xs]:text-muted-foreground"
         >
           <p
             id={questionId}

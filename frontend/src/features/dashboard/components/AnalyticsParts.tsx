@@ -81,7 +81,7 @@ export function KpiCard({
           aria-hidden
         />
         <p
-          className="truncate text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70"
+          className="truncate text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground"
           title={typeof label === "string" ? label : undefined}
         >
           {label}
@@ -255,7 +255,7 @@ export function ModelBars({
           onKeyDown={(e) => activateOnKey(e, () => onSelect(m.name))}
         >
           <div className="flex items-center gap-2 text-sm" dir="ltr">
-            <span className="w-4 shrink-0 text-end tabular-nums text-[0.6875rem] text-muted-foreground/70">
+            <span className="w-4 shrink-0 text-end tabular-nums text-[0.6875rem] text-muted-foreground">
               {i + 1}
             </span>
             <span className="min-w-0 truncate font-mono" title={m.name}>

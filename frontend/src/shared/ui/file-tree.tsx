@@ -11,7 +11,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
@@ -51,7 +50,6 @@ export function FileTypeIcon({ name, className }: { name: string; className?: st
 /** How one row's name and end slot look; every field is optional. */
 export interface FileTreeRowLook {
   nameClassName?: string;
-  nameStyle?: CSSProperties;
   trailing?: ReactNode;
 }
 
@@ -111,7 +109,6 @@ function FileTreeItem<N extends FileTreeNode>({
           "min-w-0 flex-1 truncate font-mono rtl:text-right",
           look?.nameClassName,
         )}
-        style={look?.nameStyle}
         dir="ltr"
         title={node.path}
       >

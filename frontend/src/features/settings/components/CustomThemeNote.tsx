@@ -10,6 +10,7 @@ import { userErrorMessage } from "@/shared/lib/user-error";
 import { useColorTheme } from "@/shared/providers";
 import { Palette } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
+import { SETTINGS_DESCRIPTION_CLASS } from "@/shared/ui/settings-row";
 
 /**
  * Settings → Appearance note while the assistant's custom colors are on, with
@@ -43,7 +44,7 @@ export function CustomThemeNote() {
             ? msg("settings.account.custom_theme.named", { label: customTheme.label })
             : msg("settings.account.custom_theme.title")}
         </span>
-        <span className="text-xs text-muted-foreground/80">
+        <span className={SETTINGS_DESCRIPTION_CLASS}>
           {msg("settings.account.custom_theme.subtitle")}
         </span>
       </div>
