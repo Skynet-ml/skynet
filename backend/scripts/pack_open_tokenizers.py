@@ -5,7 +5,8 @@ Run it from ``backend`` after a change of ``SOURCES``::
     python -m scripts.pack_open_tokenizers <download folder>
 
 Each file is pinned to a commit and a SHA-256. A packed file is written only
-when it rebuilds every published file that it replaces.
+when it rebuilds every published file that it replaces, with the control tokens
+of ``_CONFIGS`` added.
 """
 
 from __future__ import annotations
@@ -185,6 +186,34 @@ SOURCES: tuple[tuple[str, str, str, str, str], ...] = (
         "b6c497a7469b33ced9c38afb1ad6e47f03f5e5dc05f15930799210ec050c5103",
     ),
     (
+        "kimi",
+        "moonshotai/Kimi-K2-Instruct",
+        "fd1984e2b7a3350dbf7305fe73a4ede25c14de50",
+        "tiktoken.model",
+        "b6c497a7469b33ced9c38afb1ad6e47f03f5e5dc05f15930799210ec050c5103",
+    ),
+    (
+        "kimi",
+        "moonshotai/Kimi-K2-Thinking",
+        "a51ccc050d73dab088bf7b0e2dd9b30ae85a4e55",
+        "tiktoken.model",
+        "b6c497a7469b33ced9c38afb1ad6e47f03f5e5dc05f15930799210ec050c5103",
+    ),
+    (
+        "kimi",
+        "moonshotai/Kimi-K2.7-Code",
+        "74797c9c62378b951a1f6fcf5c4631024e9b8bef",
+        "tiktoken.model",
+        "b6c497a7469b33ced9c38afb1ad6e47f03f5e5dc05f15930799210ec050c5103",
+    ),
+    (
+        "kimi",
+        "moonshotai/Kimi-Linear-48B-A3B-Instruct",
+        "e1df551a447157d4658b573f9a695d57658590e9",
+        "tiktoken.model",
+        "b6c497a7469b33ced9c38afb1ad6e47f03f5e5dc05f15930799210ec050c5103",
+    ),
+    (
         "minimax",
         "MiniMaxAI/MiniMax-M1-80k",
         "8d1494b1a260e22040d5b9b2eb332eb44500b34d",
@@ -192,32 +221,39 @@ SOURCES: tuple[tuple[str, str, str, str, str], ...] = (
         "369f547b736fad84af7c5bd8523ab1414b7116b5d167d84a10cf37c45dc79348",
     ),
     (
+        "minimax",
+        "MiniMaxAI/MiniMax-M2",
+        "2a6104622dd83ee7e424e7d218736021a56745bd",
+        "tokenizer.json",
+        "757622126525aeeb131756849d93298070ff3f0319c455ec8c5bb0f6b1cebbe8",
+    ),
+    (
         "mistral",
         "mistralai/Mistral-Small-4-119B-2603",
         "7ecb947bde3885a67436a956c76681660eb32456",
-        "tokenizer.json",
-        "2ba5b3330fd84d5376fcca797cfb3b42eee6241ce23e3271e6fb2a115a8751bd",
+        "tekken.json",
+        "b1272b956bd6edd2d2c674c76896c7661308c9e723997b0afb55ecb429cb5dc7",
     ),
     (
         "mistral",
         "mistralai/Ministral-3-14B-Instruct-2512",
         "d5c22c88d8d86ab6a1eb7a0a804720a111810dee",
-        "tokenizer.json",
-        "99cf274236c60277fcfad861a5a1007518687ad06ba8938760f50b55ffa0b1ef",
+        "tekken.json",
+        "600bb27946565481ecf51ba8aee252e49b9a68507866080ac9c30185bb312843",
     ),
     (
         "mistral",
         "mistralai/Mistral-Large-3-675B-Instruct-2512",
         "51330c9da67945183568346369a07be224e5e1b0",
-        "tokenizer.json",
-        "577575622324b2e099e2648be26bdeb5e5815ffe66d7004e9e3ddbf421db6bf1",
+        "tekken.json",
+        "e29d19ea32eb7e26e6c0572d57cb7f9eca0f4420e0e0fe6ae1cf3be94da1c0d6",
     ),
     (
         "mistral",
         "mistralai/Mistral-Small-3.1-24B-Instruct-2503",
         "6422280d08bb8453a133c022ef110d6fdef41559",
-        "tokenizer.json",
-        "b76085f9923309d873994d444989f7eb6ec074b06f25b58f1e8d7b7741070949",
+        "tekken.json",
+        "c604f35d1035f534519622c0ec83fed6184978d4fdee92a5bd2a50bc05438094",
     ),
     (
         "mistral",
@@ -237,8 +273,8 @@ SOURCES: tuple[tuple[str, str, str, str, str], ...] = (
         "mistral",
         "mistralai/Mistral-Nemo-Instruct-2407",
         "04d8a90549d23fc6bd7f642064003592df51e9b3",
-        "tokenizer.json",
-        "e11c71726323d33da7b8d6f6f269f1988931c0a52b7122bcdd8c05042974e0db",
+        "tekken.json",
+        "eccd1665d2e477697c33cb7f0daa6f6dfefc57a0a6bceb66d4be52952f827516",
     ),
     (
         "mistral",
@@ -319,10 +355,24 @@ SOURCES: tuple[tuple[str, str, str, str, str], ...] = (
     ),
 )
 
-# How the repository's own Python code cuts a text into words. A ``tiktoken.model`` file holds only the vocabulary.
+# Repositories whose ``tokenizer_config.json`` names control tokens that the file above does not hold, each with the
+# SHA-256 of that config and the number of ids that the repository's own code keeps for control tokens. That code gives
+# an id with no name a placeholder name, and it finds the placeholders in a text too.
+_CONFIGS = {
+    "Qwen/Qwen3.6-35B-A3B": ("a39230de929388c748904265340616449f3bdeeb324d99385c6243d0577f98ed", 0),
+    "moonshotai/Kimi-K2-Instruct": ("5ba77d5822137ac3cb9337d2b84561d10425562cf8b8f2c74c91a832516a778d", 256),
+    "moonshotai/Kimi-K2-Thinking": ("d0a17617078b53af4ff77546d8ef190d28efad6ef2ed0ee69e4b3c97a6f829fd", 256),
+    "moonshotai/Kimi-K2.7-Code": ("6dfafeacca3d44748fc4a2fcc6725be5ea616ecc5b95f5a8b4277077c06e7d9f", 256),
+    "moonshotai/Kimi-Linear-48B-A3B-Instruct": (
+        "5ba77d5822137ac3cb9337d2b84561d10425562cf8b8f2c74c91a832516a778d",
+        258,
+    ),
+}
+
+# How the vendor's own Python code cuts a text into words. A ``tiktoken.model`` file holds only the vocabulary.
 _WORDS = {
-    # tokenization_moonshot.py
-    "moonshotai/Moonlight-16B-A3B-Instruct": "|".join(
+    # tokenization_moonshot.py and tokenization_kimi.py
+    "kimi": "|".join(
         (
             r"[\p{Han}]+",
             r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}&&[^\p{Han}]]*[\p{Ll}\p{Lm}\p{Lo}\p{M}&&[^\p{Han}]]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?",
@@ -335,7 +385,7 @@ _WORDS = {
         )
     ),
     # The tokenizer code of the Qwen4 repository
-    "Qwen/Qwen4-35B-A3B": "|".join(
+    "qwen3.5": "|".join(
         (
             r"(?i:'s|'t|'re|'ve|'m|'ll|'d)",
             r"[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+",
@@ -383,11 +433,11 @@ def _from_ranks(tokens: list[bytes], words: str, first_id: int) -> dict[str, Any
     }
 
 
-def _read(repo: str, name: str, data: bytes) -> dict[str, Any]:
+def _read(vocabulary: str, name: str, data: bytes) -> dict[str, Any]:
     """Read a published file as ``tokenizer.json`` content.
 
     Args:
-        repo: The source repository.
+        vocabulary: The packed vocabulary that the file belongs to.
         name: The file name.
         data: The file.
 
@@ -396,12 +446,14 @@ def _read(repo: str, name: str, data: bytes) -> dict[str, Any]:
     """
     if name == "tiktoken.model":
         ranks = {base64.b64decode(token): int(rank) for token, rank in map(bytes.split, data.splitlines())}
-        return _from_ranks(sorted(ranks, key=ranks.__getitem__), _WORDS[repo], 0)
+        return _from_ranks(sorted(ranks, key=ranks.__getitem__), _WORDS[vocabulary], 0)
     content = json.loads(data)
     if name == "tekken.json":
         config = content["config"]
         first_id = config["default_num_special_tokens"]
-        # The file lists more tokens than the model has. Mistral's own code drops the rest.
+        # The file lists more tokens than the model has. Mistral's own code drops the rest. It also reads a control tag
+        # in message text as ordinary text, so its control tokens stay out. The ``tokenizer.json`` of the same model
+        # finds such tags.
         tokens = [base64.b64decode(item["token_bytes"]) for item in sorted(content["vocab"], key=lambda t: t["rank"])]
         return _from_ranks(tokens[: config["default_vocab_size"] - first_id], config["pattern"], first_id)
     model = content["model"]
@@ -433,6 +485,26 @@ def _fetch(folder: Path, repo: str, commit: str, name: str, sha256: str) -> byte
     if hashlib.sha256(data).hexdigest() != sha256:
         raise SystemExit(f"{repo}/{name} does not match its SHA-256")
     return data
+
+
+def _add_control_tokens(content: dict[str, Any], config: dict[str, Any], reserved: int) -> None:
+    """Add the control tokens that only the ``tokenizer_config.json`` of a repository names.
+
+    Args:
+        content: The ``tokenizer.json`` content, which this function changes.
+        config: The content of the ``tokenizer_config.json``.
+        reserved: The number of ids after the vocabulary that the vendor's code keeps for control tokens.
+    """
+    first_id = len(content["model"]["vocab"])
+    plain = {"single_word": False, "lstrip": False, "rstrip": False, "normalized": False, "special": True}
+    tokens = {
+        number: {"content": f"<|reserved_token_{number}|>"} | plain for number in range(first_id, first_id + reserved)
+    }
+    tokens |= {int(number): token for number, token in config["added_tokens_decoder"].items()}
+    known = {token["content"] for token in content["added_tokens"]}
+    content["added_tokens"] += [
+        {"id": number} | token for number, token in sorted(tokens.items()) if token["content"] not in known
+    ]
 
 
 def _pack(contents: dict[str, dict[str, Any]]) -> dict[str, Any]:
@@ -481,11 +553,15 @@ def main() -> None:
     folder = Path(sys.argv[1])
     folder.mkdir(parents=True, exist_ok=True)
     for vocabulary in dict.fromkeys(source[0] for source in SOURCES):
-        contents = {
-            repo: _read(repo, name, _fetch(folder, repo, commit, name, sha256))
-            for group, repo, commit, name, sha256 in SOURCES
-            if group == vocabulary
-        }
+        contents = {}
+        for group, repo, commit, name, sha256 in SOURCES:
+            if group != vocabulary:
+                continue
+            contents[repo] = _read(vocabulary, name, _fetch(folder, repo, commit, name, sha256))
+            if repo in _CONFIGS:
+                config_sha256, reserved = _CONFIGS[repo]
+                config = json.loads(_fetch(folder, repo, commit, "tokenizer_config.json", config_sha256))
+                _add_control_tokens(contents[repo], config, reserved)
         data = bz2.compress(json.dumps(_pack(contents), ensure_ascii=False).encode())
         (DATA_DIR / f"{vocabulary}.json.bz2").write_bytes(data)
         print(f"{vocabulary}: {len(contents)} tokenizers, {len(data):,} bytes")

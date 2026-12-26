@@ -31,7 +31,8 @@ _LOADED_TOKENIZERS = 2
 _LOAD_LOCK = threading.Lock()
 
 # (packed vocabulary, source repository on Hugging Face, the model names it counts for).
-# A name is here only when the vendor's file for that model is the source file, or has the same content.
+# A name is here only when the vendor's files for that model give the same vocabulary, word rules and control tokens as
+# the source files.
 _SOURCES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("o200k", "openai/gpt-oss-120b", ("gpt-oss-120b", "gpt-oss-20b", "gpt-oss-safeguard-20b")),
     ("o200k", "thinkingmachines/Inkling", ("inkling", "inkling-small")),
@@ -133,36 +134,14 @@ _SOURCES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("deepseek", "stepfun-ai/Step-3.7-Flash", ("step-3.7-flash",)),
     ("deepseek", "PrimeIntellect/INTELLECT-4", ("intellect-4",)),
     # Kimi's own code also cuts a run of more than 25,000 characters with no break, which can add a token per cut.
-    (
-        "kimi",
-        "moonshotai/Moonlight-16B-A3B-Instruct",
-        (
-            "kimi-k2",
-            "kimi-k2-thinking",
-            "kimi-k2.5",
-            "kimi-k2.6",
-            "kimi-k2.7-code",
-            "kimi-k3",
-            "kimi-k3.1-pro",
-            "kimi-linear-48b-a3b",
-        ),
-    ),
-    # The M2 and M3 licenses restrict commercial use, so their files are not here. Their vocabulary, merges and word
-    # rules equal those of M1. Only the names of the control tokens differ, so a text that quotes a newer control token
-    # counts it as ordinary text.
-    (
-        "minimax",
-        "MiniMaxAI/MiniMax-M1-80k",
-        (
-            "minimax-m1",
-            "minimax-m2",
-            "minimax-m2.1",
-            "minimax-m2.5",
-            "minimax-m2.7",
-            "minimax-m3",
-            "minimax-m3.1-flash",
-        ),
-    ),
+    # The chat code of Kimi K3 encodes the text of a message with no control tokens, so K3 uses a source without them.
+    ("kimi", "moonshotai/Moonlight-16B-A3B-Instruct", ("kimi-k3", "kimi-k3.1-pro")),
+    ("kimi", "moonshotai/Kimi-K2-Instruct", ("kimi-k2",)),
+    ("kimi", "moonshotai/Kimi-K2-Thinking", ("kimi-k2-thinking",)),
+    ("kimi", "moonshotai/Kimi-K2.7-Code", ("kimi-k2.5", "kimi-k2.6", "kimi-k2.7-code")),
+    ("kimi", "moonshotai/Kimi-Linear-48B-A3B-Instruct", ("kimi-linear-48b-a3b",)),
+    ("minimax", "MiniMaxAI/MiniMax-M1-80k", ("minimax-m1",)),
+    ("minimax", "MiniMaxAI/MiniMax-M2", ("minimax-m2", "minimax-m2.1", "minimax-m2.5", "minimax-m2.7")),
     (
         "mistral",
         "mistralai/Mistral-Small-4-119B-2603",
