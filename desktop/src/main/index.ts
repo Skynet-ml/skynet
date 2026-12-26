@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeTheme, safeStorage, screen, session, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
 import { appScheme, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, hostedDocsUrl, useAppScheme } from "./app-url";
-import { type AppLink, appUserModelId, receiveAppLinks } from "./deep-link";
+import { type AppLink, appUserModelId, receiveAppLinks, relaunchArgs } from "./deep-link";
 import { clearCopiedFiles, fileClipboardData, handleCopyIpc } from "./copy-file";
 import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder, revealPickedFolder } from "./folders";
 import { setupUsercontent } from "./usercontent";
@@ -1155,11 +1155,14 @@ if (!app.requestSingleInstanceLock()) {
     app,
     appWindow: () => win,
     onLink: (link) => void handleAppLink(link),
-    onSecondLaunch: () => {
+    onSecondLaunch: (secondArgv) => {
       // The window is already gone while the stack stops. Open a new app after
       // the exit instead of dropping the launch.
       if (!quitting) return false;
-      if (!relaunchAfterQuit) app.relaunch();
+      if (!relaunchAfterQuit) {
+        if (isWindows()) app.relaunch({ args: relaunchArgs(process.argv, secondArgv) });
+        else app.relaunch();
+      }
       relaunchAfterQuit = true;
       return true;
     },

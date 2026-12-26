@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAppScheme } from "../src/main/app-url";
-import { appUserModelId, parseAppLink, receiveAppLinks } from "../src/main/deep-link";
+import { appUserModelId, parseAppLink, receiveAppLinks, relaunchArgs } from "../src/main/deep-link";
 
 type Listener = (event: { preventDefault: () => void }, value: never) => void;
 
@@ -10,12 +10,11 @@ const EXE = "C:\\Program Files\\Skynet\\Skynet.exe";
 const SIGN_IN = "skynet://link/callback?code=secret-code&state=secret-state";
 const CODE = { kind: "code", code: "secret-code", state: "secret-state" };
 
-function setup(opts: { platform?: NodeJS.Platform; argv?: string[]; minimized?: boolean; visible?: boolean; noWindow?: boolean; quitting?: boolean } = {}) {
+function setup(opts: { platform?: NodeJS.Platform; argv?: string[]; minimized?: boolean; noWindow?: boolean; quitting?: boolean } = {}) {
   const calls: string[] = [];
   const handlers: Record<string, Listener> = {};
   const win = {
     isMinimized: () => opts.minimized ?? false,
-    isVisible: () => opts.visible ?? true,
     restore: () => void calls.push("restore"),
     show: () => void calls.push("show"),
     focus: () => void calls.push("focus"),
@@ -25,12 +24,13 @@ function setup(opts: { platform?: NodeJS.Platform; argv?: string[]; minimized?: 
     focus: (options: unknown) => void calls.push(`app.focus ${JSON.stringify(options)}`),
   };
   const onLink = vi.fn(() => void calls.push("link"));
+  const onSecondLaunch = vi.fn(() => opts.quitting ?? false);
   const log = vi.fn();
   receiveAppLinks({
     app: app as never,
     appWindow: () => (opts.noWindow ? null : win),
     onLink,
-    onSecondLaunch: () => opts.quitting ?? false,
+    onSecondLaunch,
     log,
     platform: opts.platform ?? "win32",
     argv: opts.argv ?? [EXE],
@@ -39,6 +39,7 @@ function setup(opts: { platform?: NodeJS.Platform; argv?: string[]; minimized?: 
   return {
     calls,
     onLink,
+    onSecondLaunch,
     log,
     event,
     openUrl: (url: string) => handlers["open-url"](event, url as never),
@@ -83,10 +84,24 @@ describe("the three link sources", () => {
   });
 
   it("leaves a second launch to the quit when the app quits", () => {
-    const { secondLaunch, onLink, calls } = setup({ quitting: true });
+    const { secondLaunch, onSecondLaunch, onLink, calls } = setup({ quitting: true });
     secondLaunch([EXE, SIGN_IN]);
+    expect(onSecondLaunch).toHaveBeenCalledExactlyOnceWith([EXE, SIGN_IN]);
     expect(onLink).not.toHaveBeenCalled();
     expect(calls).toEqual([]);
+  });
+});
+
+describe("relaunchArgs", () => {
+  const first = [EXE, "--some-flag", "skynet://connectors/callback?status=failed"];
+
+  it("drops the used link and keeps the other arguments", () => {
+    expect(relaunchArgs(first, [EXE])).toEqual(["--some-flag"]);
+  });
+
+  it("carries only the valid link of the second launch, as the last argument", () => {
+    expect(relaunchArgs(first, [EXE, "--other", SIGN_IN])).toEqual(["--some-flag", SIGN_IN]);
+    expect(relaunchArgs(first, [EXE, 'skynet://open" --other'])).toEqual(["--some-flag"]);
   });
 });
 
@@ -129,14 +144,20 @@ describe("validation", () => {
 });
 
 describe("the window after a link", () => {
-  it("is restored, shown and focused on Windows, before the link runs", () => {
-    const { openUrl, calls } = setup({ minimized: true, visible: false });
+  it("is restored and focused on Windows, before the link runs", () => {
+    const { openUrl, calls } = setup({ minimized: true });
     openUrl("skynet://open");
-    expect(calls).toEqual(["restore", "show", "focus", "link"]);
+    expect(calls).toEqual(["restore", "focus", "link"]);
+  });
+
+  it("is never shown here: a window that still loads shows itself when it is ready", () => {
+    const { secondLaunch, calls } = setup();
+    secondLaunch([EXE, "skynet://open"]);
+    expect(calls).not.toContain("show");
   });
 
   it("keeps the macOS steps", () => {
-    const { openUrl, calls } = setup({ platform: "darwin", minimized: true, visible: false });
+    const { openUrl, calls } = setup({ platform: "darwin", minimized: true });
     openUrl("skynet://open");
     openUrl(SIGN_IN);
     expect(calls).toEqual(["restore", "focus", "link", "restore", 'app.focus {"steal":true}', "focus", "link"]);

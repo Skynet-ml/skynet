@@ -305,10 +305,13 @@ export function appMenuTemplate(downloaded: boolean, check: () => void, onAbout:
   ];
 }
 
-/** The Windows menu. Windows has no automatic updates, so Help opens the download page. */
+/**
+ * The Windows menu. Windows has no automatic updates, so Help opens the download
+ * page. There is no Window menu, so File keeps Minimize and its Ctrl+M.
+ */
 export function windowsMenuTemplate(onDownload: () => void, onAbout: () => void): MenuItemConstructorOptions[] {
   return [
-    { role: "fileMenu" },
+    { role: "fileMenu", submenu: [{ role: "minimize" }, { role: "quit" }] },
     { role: "editMenu" },
     { role: "viewMenu" },
     {

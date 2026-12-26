@@ -56,7 +56,7 @@ describe("windowsMenuTemplate", () => {
     const menu = windowsMenuTemplate(vi.fn(), vi.fn()) as Item[];
     expect(menu.map((item) => item.role ?? item.label)).toEqual(["fileMenu", "editMenu", "viewMenu", "Help"]);
     expect(menu[3].submenu?.map((item) => item.label)).toEqual(["Download the Newest Version…", undefined, "About Skynet"]);
-    expect(menu.flatMap((item) => item.submenu ?? []).flatMap((item) => item.role ?? [])).toEqual([]);
+    expect(menu.flatMap((item) => item.submenu ?? []).flatMap((item) => item.role ?? [])).toEqual(["minimize", "quit"]);
   });
 });
 

@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import {
   BACK_FORWARD_GAP_CSS,
@@ -56,6 +57,27 @@ for (const viewport of [768, 1024, 1440]) {
       // the rest of the header.
       const room = viewport - HEADER_PAD_PX - end - 2 * SEARCH_GROUP_PAD_PX - END_GROUP_PX - HEADER_PAD_PX;
       assert.ok(room >= searchWidth(viewport), `room ${room}`);
+    });
+  }
+}
+
+// Skynet for Windows: its buttons are 138px wide at the header's right end, and
+// the header adds that to its padding.
+const WINDOW_BUTTONS_PX = 138;
+const css = readFileSync(new URL("../../app/globals.css", import.meta.url), "utf8");
+const searchMax = /\[aria-controls="global-search-dialog"\] \{\s*max-width: calc\(100vw - var\(--window-buttons-width\) - var\(--app-sidebar-width, (\d+)px\) - (\d+)px\);/.exec(css);
+
+for (const viewport of [960, 1024, 1063, 1190, 1440]) {
+  for (const sidebar of [64, 220, 291, 420]) {
+    void test(`${viewport}px, sidebar ${sidebar}px: the header stays clear of the Windows buttons`, () => {
+      assert.ok(searchMax);
+      assert.equal(Number(searchMax[1]), DEFAULT_SIDEBAR_PX);
+      const max = viewport - WINDOW_BUTTONS_PX - sidebar - Number(searchMax[2]);
+      // The search button is w-96 from 1024px.
+      const search = Math.min(viewport >= 1024 ? 384 : 44, max);
+      assert.ok(search >= 44, `search ${search}`);
+      const used = forwardEnd(sidebar) + 2 * SEARCH_GROUP_PAD_PX + search + END_GROUP_PX + HEADER_PAD_PX + WINDOW_BUTTONS_PX;
+      assert.ok(used <= viewport, `used ${used}`);
     });
   }
 }

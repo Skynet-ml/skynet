@@ -61,8 +61,21 @@ describe("the room for the window buttons", () => {
   const overlay = [...css.matchAll(/html\[data-desktop-titlebar="overlay"\][^{]*\{[^}]*\}/g)].map((match) => match[0]).join("\n");
 
   it("is at the physical right of the header in both text directions", () => {
-    expect(overlay).toMatch(/\.app-shell-header \{\s*padding-right: calc\(var\(--window-buttons-width\) \+ 16px\);/);
+    expect(overlay).toMatch(/:is\(\.app-shell-header, \.blog-header\) \{\s*padding-right: calc\(var\(--window-buttons-width\) \+ 16px\);/);
     expect(overlay).not.toMatch(/padding-(left|inline)/);
+  });
+
+  it("covers the blog header, which stays at the top", () => {
+    const blog = fs.readFileSync(path.join(__dirname, "..", "..", "frontend", "src", "features", "blog", "components", "blog-shell.tsx"), "utf8");
+    expect(blog).toContain('<header className="blog-header ');
+    expect(overlay).toMatch(/\.blog-header \{\s*position: sticky;\s*top: 0;/);
+  });
+
+  it("keeps the buttons of every panel and dialog above the header clickable", () => {
+    const rule = /([^}]*)\{\s*-webkit-app-region: no-drag;/.exec(overlay)?.[1];
+    for (const panel of [".app-shell-header", ".blog-header", ".fixed.inset-0", ".fixed.inset-y-0", '[data-slot="sheet-content"]', '[data-slot="dialog-content"]']) {
+      expect(rule).toContain(panel);
+    }
   });
 
   it("moves the Back and Forward gap only in RTL", () => {

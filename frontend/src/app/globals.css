@@ -3111,9 +3111,21 @@ html[data-desktop-titlebar="overlay"] {
   --window-buttons-width: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
   --window-buttons-height: env(titlebar-area-height, 0px);
 }
-html[data-desktop-titlebar="overlay"] .app-shell-header {
+html[data-desktop-titlebar="overlay"] :is(.app-shell-header, .blog-header) {
   padding-right: calc(var(--window-buttons-width) + 16px);
   -webkit-app-region: drag;
+}
+/* The blog text must not scroll under the window buttons. */
+html[data-desktop-titlebar="overlay"] .blog-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: var(--background);
+}
+/* The search gives up width before the header's end group goes under the window
+   buttons. 249px is the rest of the header; shell-nav-layout.test.ts adds it up. */
+html[data-desktop-titlebar="overlay"] .app-shell-header [aria-controls="global-search-dialog"] {
+  max-width: calc(100vw - var(--window-buttons-width) - var(--app-sidebar-width, 291px) - 249px);
 }
 /* In RTL the Back and Forward buttons sit at the right end of the header, after the window buttons. */
 html[data-desktop-titlebar="overlay"][dir="rtl"] {
@@ -3138,7 +3150,7 @@ html[data-desktop-titlebar="overlay"] .fixed.inset-0.h-dvh.w-screen {
 }
 /* The header's drag region also takes the presses on a panel above it. */
 html[data-desktop-titlebar="overlay"]
-  :is(.app-shell-header, .fixed.inset-0, .fixed.inset-y-0, [data-slot="sheet-content"])
+  :is(.app-shell-header, .blog-header, .fixed.inset-0, .fixed.inset-y-0, [data-slot="sheet-content"], [data-slot="dialog-content"])
   :is(button, a, input, [role="button"]) {
   -webkit-app-region: no-drag;
 }
