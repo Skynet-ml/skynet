@@ -355,20 +355,10 @@ describe("revealPickedFolder", () => {
 });
 
 describe("pickSettingsPath", () => {
-  let tmp: string;
-
-  beforeEach(() => {
-    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "skynet-paths-")));
-  });
-
-  afterEach(() => {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  });
-
   const dialog = (canceled: boolean, ...filePaths: string[]) => vi.fn(async () => ({ canceled, filePaths }));
 
   it("opens no dialog for a call that is not from the app page", async () => {
-    const show = dialog(false, tmp);
+    const show = dialog(false, "/picked/folder");
     const iframe = { fromAppWindow: true, fromMainFrame: false, frameUrl: "http://localhost:3000/" };
     expect(await pickSettingsPath(isAppPageSender(iframe, "http://localhost:3000"), "folder", show)).toBeNull();
     expect(show).not.toHaveBeenCalled();
