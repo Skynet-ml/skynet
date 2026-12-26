@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeTheme, safeStorage, screen, session, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
 import { appScheme, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, hostedDocsUrl, useAppScheme } from "./app-url";
-import { type AppLink, appUserModelId, receiveAppLinks } from "./deep-link";
+import { type AppLink, appUserModelId, receiveAppLinks, relaunchArgs } from "./deep-link";
 import { clearCopiedFiles, fileClipboardData, handleCopyIpc } from "./copy-file";
 import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder, revealPickedFolder } from "./folders";
 import { setupUsercontent } from "./usercontent";
@@ -107,7 +107,7 @@ let recheckQueued = false;
 // The finished startup timeline. It stays on the state while the stack runs, so a later screen does not show the steps as not started.
 let stackTimeline: Timeline | null = null;
 let quitting = false;
-let relaunchAfterQuit = false;
+const launchesInQuit: (readonly string[])[] = [];
 let runtimeCtx: RuntimeCtx | null = null;
 // Docker is only for the one-time copy of the database of earlier versions.
 let dockerStatus: DockerStatus = { path: null, running: false, error: null };
@@ -338,7 +338,7 @@ async function check(): Promise<void> {
       sweptOrphans = true;
       await sweepOrphans(dataDir, {
         startOf: psStartOf,
-        kill: (target, sig) => killTree(-target, sig),
+        kill: killTree,
         sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
         log,
       });
@@ -444,7 +444,8 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
         processInfo: windowsProcessInfo,
         log,
       },
-      dataDir,
+      // Not the roaming profile: Windows could copy the database there while the server changes it.
+      runtimeDir,
     );
     dbUrl = await nativePostgres.start(secrets.pgPassword);
     sandboxEnv = { APP_LOCAL_SANDBOX_PROVIDER: "docker", APP_LOCAL_SANDBOX_IMAGE_DIR: sandboxImageDir(resourcesDir) };
@@ -464,7 +465,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   const feOrigin = `http://127.0.0.1:${ports.frontend}`;
   const apiOrigin = `http://127.0.0.1:${ports.api}`;
   agentBrowserBlocked = [feOrigin, apiOrigin];
-  const secretsFile = writeStackSecrets(dataDir, {
+  const secretsFile = writeStackSecrets(runtimeDir, {
     REMOTE_DB_URL: dbUrl,
     BACKEND_AUTH_SECRET: secrets.backendAuthSecret,
     AUTH_SECRET: secrets.authSecret,
@@ -835,9 +836,15 @@ function watchForCrash(proc: ManagedProcess, label: string, step: string): void 
   }, 1_000);
 }
 
-function recordStarted(role: string, pid: number | undefined): void {
-  const started = pid ? psStartOf(pid) : null;
-  if (pid && started) recordPid(dataDir, { role, pgid: pid, started });
+async function recordStarted(role: string, pid: number | undefined): Promise<void> {
+  const started = pid ? await psStartOf(pid) : null;
+  // stopStack can run during the wait, and it clears the pid file.
+  if (!pid || !started || ![api, frontend, usercontentHost].some((proc) => proc?.pid === pid && !proc.exited)) return;
+  try {
+    recordPid(dataDir, { role, pgid: pid, started });
+  } catch (err) {
+    log(`could not record the ${role} process: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 // The web server keeps no state, so it gets a short grace period. On Windows it cannot see the stop request.
@@ -1156,12 +1163,11 @@ if (!app.requestSingleInstanceLock()) {
     app,
     appWindow: () => win,
     onLink: (link) => void handleAppLink(link),
-    onSecondLaunch: () => {
+    onSecondLaunch: (secondArgv) => {
       // The window is already gone while the stack stops. Open a new app after
       // the exit instead of dropping the launch.
       if (!quitting) return false;
-      if (!relaunchAfterQuit) app.relaunch();
-      relaunchAfterQuit = true;
+      launchesInQuit.push(secondArgv);
       return true;
     },
     log,
@@ -1225,7 +1231,14 @@ if (!app.requestSingleInstanceLock()) {
           .then(() => copiesStopped)
           .finally(() => {
             log(`stopped in ${Date.now() - started} ms`);
-            desktopLog.end(() => app.exit(0));
+            desktopLog.end(() => {
+              // As late as possible: a link can come after a launch without one.
+              if (launchesInQuit.length > 0) {
+                if (isWindows()) app.relaunch({ args: relaunchArgs(process.argv, launchesInQuit) });
+                else app.relaunch();
+              }
+              app.exit(0);
+            });
           });
       },
       hideForQuit,

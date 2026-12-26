@@ -3102,22 +3102,46 @@ html[data-desktop-titlebar="inset"]:not([dir="rtl"]) {
   --titlebar-inset: 68px;
 }
 
-/* Skynet for Windows draws its window buttons over the page, at the top right
-   in both text directions. The preload script puts
+/* Skynet for Windows draws its window buttons over the page. The app's own
+   language selects the side, not the page's text direction: at the top left
+   when the app starts in Hebrew, else at the top right. So the page keeps room
+   at each physical side, and one of the two is 0. The preload script puts
    data-desktop-titlebar="overlay" on <html>, and Chromium gives the free area
    in env(titlebar-area-*). In full screen the buttons go away and the
    fallbacks apply. */
 html[data-desktop-titlebar="overlay"] {
-  --window-buttons-width: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
+  --window-buttons-left: env(titlebar-area-x, 0px);
+  --window-buttons-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
   --window-buttons-height: env(titlebar-area-height, 0px);
 }
-html[data-desktop-titlebar="overlay"] .app-shell-header {
-  padding-right: calc(var(--window-buttons-width) + 16px);
+html[data-desktop-titlebar="overlay"] :is(.app-shell-header, .blog-header) {
+  padding-left: var(--window-buttons-left);
+  padding-right: calc(var(--window-buttons-right) + 16px);
   -webkit-app-region: drag;
 }
-/* In RTL the Back and Forward buttons sit at the right end of the header, after the window buttons. */
+/* The app header has a padding of its own. The docs, legal and blog headers
+   have theirs on an inner box. */
+html[data-desktop-titlebar="overlay"] .app-shell-header.fixed {
+  padding-left: calc(var(--window-buttons-left) + 16px);
+}
+/* The blog text must not scroll under the window buttons. */
+html[data-desktop-titlebar="overlay"] .blog-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: var(--background);
+}
+/* The search gives up width before the header's end group goes under the window
+   buttons. 249px is the rest of the header; shell-nav-layout.test.ts adds it up. */
+html[data-desktop-titlebar="overlay"] .app-shell-header [aria-controls="global-search-dialog"] {
+  max-width: calc(100vw - var(--window-buttons-left) - var(--window-buttons-right) - var(--app-sidebar-width, 291px) - 249px);
+}
+/* The Back and Forward buttons sit at the left end of the header, and in RTL at the right end. */
+html[data-desktop-titlebar="overlay"] {
+  --titlebar-inset: var(--window-buttons-left);
+}
 html[data-desktop-titlebar="overlay"][dir="rtl"] {
-  --titlebar-inset: var(--window-buttons-width);
+  --titlebar-inset: var(--window-buttons-right);
 }
 /* Panels as high as the window start below the window buttons: side sheets,
    full dialogs and the docs assistant. Their background still fills the strip. */
@@ -3138,7 +3162,7 @@ html[data-desktop-titlebar="overlay"] .fixed.inset-0.h-dvh.w-screen {
 }
 /* The header's drag region also takes the presses on a panel above it. */
 html[data-desktop-titlebar="overlay"]
-  :is(.app-shell-header, .fixed.inset-0, .fixed.inset-y-0, [data-slot="sheet-content"])
+  :is(.app-shell-header, .blog-header, .fixed.inset-0, .fixed.inset-y-0, [data-slot="sheet-content"], [data-slot="dialog-content"])
   :is(button, a, input, [role="button"]) {
   -webkit-app-region: no-drag;
 }

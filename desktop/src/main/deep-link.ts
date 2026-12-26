@@ -27,7 +27,18 @@ export function appUserModelId(): string {
   return appScheme() === APP_SCHEMES.staging ? "com.skynetml.desktop.staging" : "com.skynetml.desktop";
 }
 
-type LinkWindow = Pick<BrowserWindow, "isMinimized" | "restore" | "isVisible" | "show" | "focus">;
+/**
+ * The arguments for a relaunch on Windows. A cold start reads the link of its
+ * command line, so the used link of this launch must not come back. The latest
+ * valid link of the later launches goes to the new app instead, last.
+ */
+export function relaunchArgs(argv: readonly string[], launches: readonly (readonly string[])[]): string[] {
+  const args = argv.slice(1).filter((arg) => !arg.startsWith(`${appScheme()}://`));
+  const link = launches.map((launch) => appUrlFromArgv(launch)).findLast((url) => url && parseAppLink(url));
+  return link ? [...args, link] : args;
+}
+
+type LinkWindow = Pick<BrowserWindow, "isMinimized" | "restore" | "focus">;
 
 /**
  * Take the links of this app's scheme from every place the system puts them:
@@ -39,13 +50,13 @@ type LinkWindow = Pick<BrowserWindow, "isMinimized" | "restore" | "isVisible" | 
  *   app: the Electron app.
  *   appWindow: the app window, or null when there is none.
  *   onLink: gets each valid link, after the window comes to the front. On a cold start there is no window yet.
- *   onSecondLaunch: runs first on a second launch. True means that the app quits, so the launch ends there.
+ *   onSecondLaunch: runs first on a second launch, with its command line. True means that the app quits, so the launch ends there.
  */
 export function receiveAppLinks(opts: {
   app: Pick<App, "on" | "focus">;
   appWindow: () => LinkWindow | null;
   onLink: (link: AppLink) => void;
-  onSecondLaunch: () => boolean;
+  onSecondLaunch: (argv: readonly string[]) => boolean;
   log: (line: string) => void;
   platform?: Platform;
   argv?: readonly string[];
@@ -54,7 +65,6 @@ export function receiveAppLinks(opts: {
   const bringToFront = (steal: boolean): void => {
     const win = appWindow();
     if (win?.isMinimized()) win.restore();
-    if (isWindows(platform) && win && !win.isVisible()) win.show();
     // After a sign-in the browser is in front; macOS keeps a plain focus() behind it.
     if (steal) app.focus({ steal: true });
     win?.focus();
@@ -70,7 +80,7 @@ export function receiveAppLinks(opts: {
     receive(url);
   });
   app.on("second-instance", (_event, secondArgv) => {
-    if (onSecondLaunch()) return;
+    if (onSecondLaunch(secondArgv)) return;
     bringToFront(false);
     const url = appUrlFromArgv(secondArgv);
     if (url) receive(url);

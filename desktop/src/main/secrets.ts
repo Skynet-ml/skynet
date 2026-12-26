@@ -141,8 +141,9 @@ export function loadDevSecrets(dataDir: string): DevSecrets {
 }
 
 /**
- * Write the stack's secrets to a 0600 JSON file in the private data folder, and
- * return its path. The children get only the path, in APP_SECRETS_FILE.
+ * Write the stack's secrets to a 0600 JSON file in a private folder, and return
+ * its path. The text is plain, so on Windows the folder must not be in the
+ * roaming profile. The children get only the path, in APP_SECRETS_FILE.
  * The file is written again on every start, so it follows the current secrets.
  */
 export function writeStackSecrets(dataDir: string, values: StackSecrets): string {

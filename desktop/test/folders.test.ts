@@ -266,6 +266,70 @@ describe("resolvePickedFile", () => {
     }
   });
 
+  it("finds files in a picked drive or share root (Windows rules)", async () => {
+    const realpath = vi.spyOn(fs, "realpathSync").mockImplementation(((name: string) => name) as never);
+    const stat = vi.spyOn(fs, "statSync").mockReturnValue({ isFile: () => true, isDirectory: () => true } as never);
+    const shell = { showItemInFolder: () => {} };
+    try {
+      for (const [pick, folder, file, target] of [
+        ["D:\\", "D:\\", "a.md", "D:\\a.md"],
+        ["D:\\", "D:\\proj", "src/a.md", "D:\\proj\\src\\a.md"],
+        ["\\\\srv\\share\\", "\\\\srv\\share\\", "a.md", "\\\\srv\\share\\a.md"],
+        ["\\\\srv\\share\\", "\\\\srv\\share", "a.md", "\\\\srv\\share\\a.md"],
+        ["\\\\srv\\share\\", "\\\\srv\\share\\proj", "a.md", "\\\\srv\\share\\proj\\a.md"],
+        ["D:\\proj", "D:\\proj", "D:\\proj\\a.md", "D:\\proj\\a.md"],
+      ] as const) {
+        fs.writeFileSync(path.join(state, PICKED_FOLDERS_FILE), JSON.stringify([pick]));
+        expect(resolveWithPickedRoot(state, folder, file, "win32"), folder).toEqual({ target, pickedRoot: pick });
+        expect(await revealPickedFolder(state, folder, shell, "win32"), folder).toBe(true);
+      }
+      for (const [pick, folder, file] of [
+        ["D:\\proj", "D:\\proj2", "a.md"],
+        ["D:\\proj", "D:\\proj", "..\\proj2\\a.md"],
+        ["D:\\", "C:\\", "a.md"],
+        ["D:\\", "D:\\", "C:\\a.md"],
+        ["\\\\srv\\share\\", "\\\\srv\\share2\\", "a.md"],
+      ] as const) {
+        fs.writeFileSync(path.join(state, PICKED_FOLDERS_FILE), JSON.stringify([pick]));
+        expect(resolveWithPickedRoot(state, folder, file, "win32"), `${folder} ${file}`).toBeNull();
+      }
+    } finally {
+      realpath.mockRestore();
+      stat.mockRestore();
+    }
+  });
+
+  it("refuses a name with a stream, which is a second name of a file or folder on Windows", async () => {
+    const shell = { showItemInFolder: () => {} };
+    expect(resolveWithPickedRoot(state, root, "src/app.ts::$DATA", "win32")).toBeNull();
+    expect(resolveWithPickedRoot(state, `${root}\\src::$INDEX_ALLOCATION`, "app.ts", "win32")).toBeNull();
+    const realpath = vi.spyOn(fs, "realpathSync");
+    try {
+      expect(await revealPickedFolder(state, `${root}\\src::$INDEX_ALLOCATION`, shell, "win32")).toBe(false);
+      expect(realpath).not.toHaveBeenCalled();
+    } finally {
+      realpath.mockRestore();
+    }
+  });
+
+  it.runIf(process.platform === "win32")("[Windows] finds a file and shows a folder when the user picked the whole drive", async () => {
+    const drive = path.parse(root).root;
+    recordPickedFolder(state, drive);
+    const file = path.join(root, "src", "app.ts");
+    expect(resolveWithPickedRoot(state, drive, file)).toEqual({ target: file, pickedRoot: drive });
+    expect(resolveWithPickedRoot(state, root, "src/app.ts")).toEqual({ target: file, pickedRoot: drive });
+    expect(await revealPickedFolder(state, root, { showItemInFolder: () => {} })).toBe(true);
+  });
+
+  it.runIf(process.platform === "win32")("[Windows] finds a file when the user picked a share root", (ctx) => {
+    // The administrator share of this computer. An account without administrator rights cannot open it.
+    const share = `\\\\localhost\\${root[0]}$\\`;
+    if (!fs.existsSync(share)) ctx.skip(`${share} is not open to this account`);
+    recordPickedFolder(state, share);
+    const file = path.join(share, root.slice(3), "src", "app.ts");
+    expect(resolveWithPickedRoot(state, share, file)?.target).toBe(file);
+  });
+
   it("refuses an absolute file outside the folder, and a folder that links out", () => {
     expect(resolvePickedFile(state, root, path.join(path.dirname(root), "outside.txt"))).toBeNull();
     expect(resolvePickedFile(state, root, "/etc/hosts")).toBeNull();
@@ -368,6 +432,18 @@ describe("revealPickedFolder", () => {
     const folders = [root, path.join(root, "sub"), path.join(root, "Foo.app")];
     for (const folder of folders) expect(await revealPickedFolder(state, folder, shell)).toBe(true);
     expect(shown).toEqual(folders);
+  });
+
+  it("never looks at a folder on another computer that the user did not pick (Windows)", async () => {
+    const realpath = vi.spyOn(fs, "realpathSync");
+    try {
+      for (const folder of ["\\\\host\\share", "//host/share", "\\\\?\\C:\\repo"]) {
+        expect(await revealPickedFolder(state, folder, shell, "win32")).toBe(false);
+      }
+      expect(realpath).not.toHaveBeenCalled();
+    } finally {
+      realpath.mockRestore();
+    }
   });
 
   it("refuses a folder that is not picked, a file, a missing path and other values", async () => {

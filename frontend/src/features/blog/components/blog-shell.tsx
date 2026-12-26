@@ -17,7 +17,8 @@ import { blogHref } from "../lib/posts";
 export function BlogShell({ children }: { children: React.ReactNode }) {
   return (
     <div dir={dirForLocale(getActiveLocale())} className="min-h-dvh bg-background text-foreground">
-      <header className="border-b border-border">
+      {/* blog-header: in Skynet for Windows, stay clear of the window buttons and drag the window. */}
+      <header className="blog-header border-b border-border">
         <div className="mx-auto flex min-h-16 w-full max-w-5xl items-center justify-between gap-4 px-4 sm:px-8">
           <Link
             href="/"

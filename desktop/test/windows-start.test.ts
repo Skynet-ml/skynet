@@ -4,6 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
+import { nativeTheme } from "electron";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 /**
@@ -24,6 +25,10 @@ const fake = vi.hoisted(() => ({
   appUserModelId: "",
   windowOptions: {} as Record<string, unknown>,
   altMenus: 0,
+  overlays: [] as { symbolColor: string }[],
+  shown: 0,
+  themeUpdated: () => {},
+  relaunches: [] as unknown[],
   exited: () => {},
 }));
 
@@ -51,7 +56,14 @@ vi.mock("electron", () => {
     static getAllWindows = () => [];
     constructor(options: Record<string, unknown>) {
       fake.windowOptions = options;
-      return over({ webContents, isDestroyed: () => false, isMinimized: () => false }) as unknown as BrowserWindow;
+      return over({
+        webContents,
+        isDestroyed: () => false,
+        isMinimized: () => false,
+        isVisible: () => false,
+        show: () => fake.shown++,
+        setTitleBarOverlay: (overlay: { symbolColor: string }) => fake.overlays.push(overlay),
+      }) as unknown as BrowserWindow;
     }
   }
   return {
@@ -65,13 +77,14 @@ vi.mock("electron", () => {
       whenReady: async () => undefined,
       on: (event: string, run: (...args: unknown[]) => unknown) => fake.appEvents.set(event, run),
       exit: () => fake.exited(),
+      relaunch: (options: unknown) => fake.relaunches.push(options),
     }),
     BrowserWindow,
     ClipboardItem: class {},
     clipboard: anything,
     dialog: anything,
     ipcMain: over({ handle: (name: string, run: (...args: unknown[]) => unknown) => fake.handlers.set(name, run) }),
-    nativeTheme: over({ shouldUseDarkColors: false, themeSource: "system" }),
+    nativeTheme: over({ shouldUseDarkColors: false, themeSource: "system", on: (_event: string, run: () => void) => (fake.themeUpdated = run) }),
     safeStorage: { encryptString: (text: string) => Buffer.from(text), decryptString: (data: Buffer) => data.toString() },
     screen: anything,
     session: anything,
@@ -79,6 +92,10 @@ vi.mock("electron", () => {
     systemPreferences: anything,
   };
 });
+vi.mock("../src/main/platform/paths", async (original) => ({
+  ...(await original<typeof import("../src/main/platform/paths")>()),
+  runtimeFolder: () => path.join(fake.root, "local-profile"),
+}));
 vi.mock("../src/main/usercontent", () => ({ setupUsercontent: () => undefined }));
 vi.mock("../src/main/agent-browser-electron", () => ({ setupAgentBrowser: async () => async () => undefined }));
 vi.mock("../src/main/agent-computer-electron", () => ({ setupAgentComputer: async () => async () => undefined }));
@@ -187,10 +204,10 @@ beforeAll(async () => {
       return "";
     }
     if (nameOf(file) !== "powershell.exe") throw new Error(`unexpected program ${file}`);
-    const asked = Number(/-eq (\d+) }/.exec(args.at(-1) as string)?.[1]);
+    const asked = Number(/ProcessId=(\d+)/.exec(args.at(-1) as string)?.[1]);
     // The other question is the start time of the API and the web server; every answer is good.
     if (!asked) return "1";
-    return asked === serverPid ? `${BigInt(serverStartedAt) * 10_000n + TICKS_1970} postgres\r\n` : "none\r\n";
+    return asked === serverPid ? `${BigInt(serverStartedAt) * 10_000n + TICKS_1970} postgres.exe\r\n` : "none\r\n";
   };
   const argv = process.argv;
   process.argv = ["Skynet.exe", "--flag", "skynet://connectors/callback?status=failed"];
@@ -215,6 +232,16 @@ it("the Windows app sets its id, title bar and Alt menu, and reads the link of a
   await vi.waitFor(() => expect(ended()).toBe(1));
   fake.appEvents.get("second-instance")?.({}, ["Skynet.exe", "--flag", "skynet://connectors/callback?status=failed"]);
   await vi.waitFor(() => expect(ended()).toBe(2));
+  // The window did not send ready-to-show yet, so an empty window must not show.
+  expect(fake.shown).toBe(0);
+});
+
+it("the Windows app draws its window buttons in the color of a new theme", async () => {
+  await vi.waitFor(() => expect(fake.overlays.at(-1)).toMatchObject({ symbolColor: "#1d1b1b" }));
+  Object.assign(nativeTheme, { shouldUseDarkColors: true });
+  fake.themeUpdated();
+  Object.assign(nativeTheme, { shouldUseDarkColors: false });
+  expect(fake.overlays.at(-1)).toMatchObject({ symbolColor: "#f5ecea" });
 });
 
 it("the Windows app opens with no Docker, and a quit stops its Postgres after the API", { timeout: 30_000 }, async () => {
@@ -241,6 +268,10 @@ it("the Windows app opens with no Docker, and a quit stops its Postgres after th
   const stack = JSON.parse(fs.readFileSync(api?.env.APP_SECRETS_FILE as string, "utf8")) as { REMOTE_DB_URL: string };
   expect(stack.REMOTE_DB_URL).toMatch(/^postgresql:\/\/skynet:[^@]+@127\.0\.0\.1:481\d\d\/postgres$/);
 
+  // The database is in the local profile, not in the roaming one.
+  expect(fs.existsSync(path.join(fake.root, "local-profile", "postgres", "PG_VERSION"))).toBe(true);
+  expect(fs.existsSync(path.join(fake.root, "data", "postgres"))).toBe(false);
+
   let apiRanAtStop: boolean | null = null;
   const before = fake.spawn;
   fake.spawn = (file, args, opts) => {
@@ -249,7 +280,12 @@ it("the Windows app opens with no Docker, and a quit stops its Postgres after th
   };
   const exited = new Promise<void>((r) => (fake.exited = r));
   fake.appEvents.get("before-quit")?.({ preventDefault: () => undefined });
+  const argv = process.argv;
+  process.argv = ["Skynet.exe", "--flag", "skynet://connectors/callback?status=failed"];
+  for (const link of [[], ["skynet://open"], []]) fake.appEvents.get("second-instance")?.({}, ["Skynet.exe", ...link]);
   await exited;
+  process.argv = argv;
+  expect(fake.relaunches).toEqual([{ args: ["--flag", "skynet://open"] }]);
   expect(ran("pg_ctl.exe", "stop")).toHaveLength(1);
   expect(apiRanAtStop).toBe(false);
   expect(serverPid).toBeNull();

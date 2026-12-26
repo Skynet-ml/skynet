@@ -2,8 +2,9 @@ import { execFile, spawn } from "node:child_process";
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { executableName, isWindows, systemProgram } from "./platform";
-import { startOptions } from "./platform/process-control";
+import { killTree, startOptions } from "./platform/process-control";
 import { canBind, findFreePort, POSTGRES_PORT_RANGE, type PortProbe } from "./ports";
 
 /**
@@ -28,6 +29,13 @@ const PG_PASSWORD_MARK = "postgres-password.sha256";
 /** The development folder of the Postgres programs. An installed app ignores it. */
 export const PG_BIN_ENV = "SKYNET_POSTGRES_BIN_DIR";
 
+/**
+ * "Copy logs" shows the server log, so it must not hold the user's data. The
+ * message, the details and the text of a failed statement can hold it. A start
+ * that fails is still in the log: its messages are FATAL or LOG.
+ */
+const LOG_WITHOUT_DATA = "-c log_min_messages=log -c log_error_verbosity=terse -c log_min_error_statement=panic";
+
 const START_SECONDS = 120;
 const STOP_SECONDS = 30;
 /** How long a quit waits for a start that still runs, before it stops the server. */
@@ -46,7 +54,7 @@ export interface RunOptions {
    * on Windows, so a pipe would stay open and the call would never end.
    */
   ignoreOutput?: boolean;
-  /** Ends the program early. */
+  /** Ends the program and its children early. */
   signal?: AbortSignal;
 }
 
@@ -111,6 +119,8 @@ export class NativePostgres {
     let timer: NodeJS.Timeout | undefined;
     await Promise.race([this.starting, new Promise((r) => (timer = setTimeout(r, QUIT_WAIT_MS)))]);
     clearTimeout(timer);
+    // A start that did not end in time cannot delete it before the app exits.
+    fs.rmSync(path.join(this.stateDir, PG_PASSWORD_FILE), { force: true });
     await stopNativePostgres(this.deps, this.stateDir);
   }
 }
@@ -133,14 +143,12 @@ export async function startNativePostgres(deps: NativePostgresDeps, stateDir: st
     const port = await findFreePort(POSTGRES_PORT_RANGE, { taken, probe });
     deps.signal?.throwIfAborted();
     // The command line wins over each config file, so no file can open the server to the network.
-    const options = `-p ${port} -c listen_addresses=127.0.0.1 -c unix_socket_directories=`;
+    const options = `-p ${port} -c listen_addresses=127.0.0.1 -c unix_socket_directories= ${LOG_WITHOUT_DATA}`;
     const start = await run(deps, "pg_ctl", ["start", "-D", dataDir, "-l", deps.logFile, "-w", "-t", String(START_SECONDS), "-o", options], {
       timeoutMs: (START_SECONDS + 10) * 1000,
       ignoreOutput: true,
     });
-    if (start.code === 0) return nativeDatabaseUrl(password, port);
-    // `pg_ctl` can stop waiting for a server that still starts.
-    await stopNativePostgres(deps, stateDir);
+    if (start.code === 0 || (await becomesReady(deps, dataDir))) return nativeDatabaseUrl(password, port);
     deps.signal?.throwIfAborted();
     if (await probe(port, "127.0.0.1")) throw new Error(`Postgres did not start. Its log is ${deps.logFile}.`);
     // Another program took the port after the check.
@@ -148,10 +156,25 @@ export async function startNativePostgres(deps: NativePostgresDeps, stateDir: st
   }
 }
 
+/**
+ * Wait for a server that still starts after `pg_ctl` stopped its own wait: the
+ * recovery after a crash can take longer. False when the server ended, or when
+ * the app quits.
+ */
+async function becomesReady(deps: NativePostgresDeps, dataDir: string): Promise<boolean> {
+  while (!deps.signal?.aborted) {
+    const server = await runningServer(deps, dataDir);
+    if (!server) return false;
+    if (server.ready) return true;
+    await sleep(1000);
+  }
+  return false;
+}
+
 /** Stop the server of this data folder. It never signals another Postgres. */
 export async function stopNativePostgres(deps: NativePostgresDeps, stateDir: string): Promise<void> {
   const dataDir = path.join(stateDir, PG_DATA_DIR);
-  if (!(await ownsRunningServer(deps, dataDir))) return;
+  if (!(await runningServer(deps, dataDir))) return;
   for (const mode of ["fast", "immediate"]) {
     const stop = await run(deps, "pg_ctl", ["stop", "-D", dataDir, "-m", mode, "-w", "-t", String(STOP_SECONDS)], {
       timeoutMs: (STOP_SECONDS + 10) * 1000,
@@ -159,31 +182,33 @@ export async function stopNativePostgres(deps: NativePostgresDeps, stateDir: str
     if (stop.code === 0) return;
     deps.log(`pg_ctl stop -m ${mode} failed: ${lastLine(stop.stderr || stop.stdout)}`);
     // The server can end between the check and the stop, or just after the wait. A new check also keeps a reused pid safe.
-    if (!(await ownsRunningServer(deps, dataDir))) return;
+    if (!(await runningServer(deps, dataDir))) return;
   }
   throw new Error("Skynet could not stop its Postgres server.");
 }
 
 /**
- * True when `postmaster.pid` names a live server of this data folder. A crash
- * leaves the file, and the system can give its pid to another program. So the
- * folder, the program name and the start time must all match.
+ * The live server of this data folder that `postmaster.pid` names, or null. A
+ * crash leaves the file, and the system can give its pid to another program. So
+ * the program name and the start time must match. When they match, the file is
+ * never deleted: a server that loses this file stops without a clean shutdown.
  */
-async function ownsRunningServer(deps: NativePostgresDeps, dataDir: string): Promise<boolean> {
+async function runningServer(deps: NativePostgresDeps, dataDir: string): Promise<{ ready: boolean } | null> {
   const file = path.join(dataDir, "postmaster.pid");
   let text: string;
   try {
     text = fs.readFileSync(file, "utf8");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw err;
   }
   // A power loss can leave the file empty, and Postgres then refuses each start.
   if (!text.replace(/\0/g, "").trim()) {
     fs.rmSync(file, { force: true });
-    return false;
+    return null;
   }
-  const [pidLine, folder = "", startLine = ""] = text.split(/\r?\n/);
+  const lines = text.split(/\r?\n/);
+  const [pidLine, folder = "", startLine = ""] = lines;
   // The single-user mode of `matchPassword` writes its pid as a negative number.
   const singleUser = pidLine.trim().startsWith("-");
   const pid = Math.abs(Number(pidLine));
@@ -191,24 +216,23 @@ async function ownsRunningServer(deps: NativePostgresDeps, dataDir: string): Pro
   if (!Number.isInteger(pid) || pid <= 1 || !folder || !(startedAtMs > 0)) throw new Error(`Skynet cannot read ${file}.`);
   const info = await deps.processInfo(pid);
   // Postgres itself removes the file of a pid that is gone.
-  if (!info) return false;
+  if (!info) return null;
   const delay = startedAtMs - info.startedAtMs;
-  const ours =
-    sameFolder(folder, dataDir) &&
-    /^postgres(\.exe)?$/i.test(info.name) &&
-    delay >= -START_TIME_BEFORE_MS &&
-    delay <= START_TIME_AFTER_MS;
-  if (!ours) {
+  if (!/^postgres(\.exe)?$/i.test(info.name) || delay < -START_TIME_BEFORE_MS || delay > START_TIME_AFTER_MS) {
     // Postgres would take the other program for its own old server and refuse to start.
     deps.log(`postmaster.pid names pid ${pid}, which is not this app's Postgres; removing the old file`);
     fs.rmSync(file, { force: true });
+    return null;
   }
+  // For example, this folder is a copy of the folder that the server uses.
+  if (!sameFolder(folder, dataDir)) throw new Error(`A Postgres server of another folder uses the files of ${dataDir}. Skynet did not change them.`);
   // `pg_ctl stop` cannot stop this mode. It ends by itself when its input ends.
-  if (ours && singleUser) throw new Error("The Skynet database is still busy. Wait a minute, then open Skynet again.");
-  return ours;
+  if (singleUser) throw new Error("The Skynet database is still busy. Wait a minute, then open Skynet again.");
+  return { ready: lines[7]?.trim() === "ready" };
 }
 
-function sameFolder(a: string, b: string): boolean {
+/** True when `postmaster.pid` can mean this data folder with the text `written`. */
+function sameFolder(written: string, dataDir: string): boolean {
   const real = (dir: string) => {
     let full = path.resolve(dir);
     try {
@@ -219,7 +243,14 @@ function sameFolder(a: string, b: string): boolean {
     }
     return isWindows() ? full.toLowerCase() : full;
   };
-  return real(a) === real(b);
+  if (real(written) === real(dataDir)) return true;
+  // Postgres writes the path in the code page of the Windows system, so only its ASCII part is certain.
+  const slashes = (dir: string) => dir.replaceAll("\\", "/");
+  return [path.resolve(dataDir), real(dataDir)].some((dir) => {
+    if (!/[^\x00-\x7f]/.test(dir)) return false;
+    const pattern = slashes(dir).replace(/[.*+?^${}()|[\]]/g, "\\$&").replace(/[^\x00-\x7f]+/g, ".+");
+    return new RegExp(`^${pattern}$`, "i").test(slashes(written));
+  });
 }
 
 function hasFiles(dir: string): boolean {
@@ -291,7 +322,7 @@ async function renameFolder(from: string, to: string): Promise<void> {
       return;
     } catch (err) {
       if (tries === 20 || !["EPERM", "EACCES", "EBUSY"].includes((err as NodeJS.ErrnoException).code ?? "")) throw err;
-      await new Promise((r) => setTimeout(r, 250));
+      await sleep(250);
     }
   }
 }
@@ -350,8 +381,17 @@ export function runPostgresProgram(file: string, args: string[], opts: RunOption
       env: opts.env,
       stdio: [opts.input === undefined ? "ignore" : "pipe", output, output],
     });
-    // Only this program, never its tree: the server is a child of `pg_ctl` and must live on.
-    const end = () => void child.kill("SIGKILL");
+    const end = () => {
+      if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+      // Never the tree of `pg_ctl start`: the server is its child and must live on.
+      if (opts.ignoreOutput) return void child.kill("SIGKILL");
+      try {
+        // On Windows `initdb` does its work in a second `initdb`, which also holds the output pipes.
+        killTree(child.pid, "SIGKILL");
+      } catch {
+        child.kill("SIGKILL");
+      }
+    };
     const timer = setTimeout(end, opts.timeoutMs);
     const finish = (code: number) => {
       clearTimeout(timer);
@@ -375,10 +415,11 @@ export function runPostgresProgram(file: string, args: string[], opts: RunOption
 
 /** The real `NativePostgresDeps.processInfo`. Only Windows uses this server, so only Windows has it. */
 export async function windowsProcessInfo(pid: number): Promise<ProcessInfo | null> {
-  // The start time of a system process is not readable, so the script asks for it only when the name fits.
+  // Get-Process cannot read the start time of another account's process, for example of a Postgres service.
+  // A postgres.exe with no start time must stay an error: it can be our server.
   const script = `$ErrorActionPreference = 'Stop'
-$p = Get-Process | Where-Object { $_.Id -eq ${pid} }
-if (-not $p) { 'none' } elseif ($p.ProcessName -ne 'postgres') { "0 $($p.ProcessName)" } else { "$($p.StartTime.ToUniversalTime().Ticks) postgres" }`;
+$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'
+if (-not $p) { 'none' } elseif (-not $p.CreationDate -and $p.Name -ne 'postgres.exe') { "0 $($p.Name)" } else { "$($p.CreationDate.ToUniversalTime().Ticks) $($p.Name)" }`;
   const answer = await new Promise<string>((resolve, reject) => {
     execFile(
       systemProgram("WindowsPowerShell", "v1.0", "powershell.exe"),

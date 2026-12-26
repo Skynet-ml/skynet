@@ -161,6 +161,27 @@ describe("buildLogReport", () => {
     expect(report).toContain("--- api.log (last 2 lines) ---\nTraceback\nValueError: bad");
   });
 
+  it("includes the Postgres log on Windows, without the statement of a PANIC", () => {
+    fs.writeFileSync(
+      path.join(dir, "postgres.log"),
+      "\tcut statement\nFATAL:  could not map memory\n2027-01-15 08:00:00.000 UTC [77] STATEMENT:  INSERT INTO t VALUES ('private\n\tprompt')\n",
+    );
+    const platform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      const report = buildLogReport({ logsDir: dir, version: "0.1.0", platform: "win32", step: "postgres" });
+      expect(report).toContain("--- postgres.log (last 1 lines) ---\nFATAL:  could not map memory");
+      expect(report).not.toMatch(/cut|private|prompt/);
+    } finally {
+      Object.defineProperty(process, "platform", { value: platform });
+    }
+  });
+
+  it("has no Postgres log on a Mac", () => {
+    const report = buildLogReport({ logsDir: dir, version: "0.1.0", platform: "darwin", step: "postgres" });
+    expect(report).not.toContain("postgres.log");
+  });
+
   it("adds only desktop.log for a step without its own log", () => {
     const report = buildLogReport({
       logsDir: dir,
