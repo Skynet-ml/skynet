@@ -55,6 +55,9 @@ logger = logging.getLogger(__name__)
 HOLD_SECONDS = 300
 # The next interval is held this long before the last one ends, so a save still fits when the wallet cannot pay.
 HOLD_MARGIN_SECONDS = 60
+# Most boxes move far less than their limit, so the wallet holds this much transfer above the measured use. Skynet
+# pays what a box moves between two looks when the balance cannot pay for it.
+HOLD_NETWORK_BYTES = 250_000_000
 # Not "vercel": that provider's reconciler reads each session back, and a chat box is settled by its own clock.
 CHAT_BOX_PROVIDER = "vercel_chat"
 # A live box moves its hold each interval, so an older one belongs to a backend process that is gone.
@@ -142,9 +145,10 @@ class BoxHold:
         self._end: Decimal | None = None
         # The live seconds that the wallet covers now.
         self.covered = 0.0
-        # The transfer that is reserved for the box, in bytes; 0 for a box with no network. It never grows, so the
-        # user pays no more transfer than this, and the box closes when it is used up.
+        # The transfer that the wallet covers now, in bytes; 0 for a box with no network.
         self.network_covered = 0
+        # The most transfer that the user pays. It never grows, and the box closes when it is used up.
+        self._network_limit = 0
         # The provider's count, which the user pays. A provider can give it only after the box stopped.
         self._transferred = 0
         # The count from inside the running box, or None when nobody knows it. It only stops the box; nobody pays by it.
@@ -169,7 +173,7 @@ class BoxHold:
         live = min(seconds, self.covered)
         if live <= 0:
             return Decimal(0)
-        return min(self._price(live, min(self._transferred, self.network_covered)), self._bound)
+        return min(self._price(live, min(self._transferred, self._network_limit)), self._bound)
 
     def _price(self, seconds: float, transferred: int) -> Decimal:
         """Price live time and transfer at the rates of a run's box.
@@ -205,7 +209,21 @@ class BoxHold:
 
     def used_bytes(self) -> int:
         """Return the traffic of this box and of the boxes that it replaced, as far as it is known."""
-        return self.earlier + max(self._transferred, self._measured or 0)
+        return self.earlier + self._own_bytes()
+
+    def _own_bytes(self) -> int:
+        """Return the traffic of this box alone, as far as it is known."""
+        return max(self._transferred, self._measured or 0)
+
+    def _next_network(self, limit: int) -> int:
+        """Return the transfer to cover from now on, which never shrinks.
+
+        Args:
+            limit: The most transfer that the user pays, in bytes.
+        """
+        network = self._own_bytes() + HOLD_NETWORK_BYTES
+        # The wallet refuses a growth that is too small to price, so a small rest is held at once.
+        return max(self.network_covered, network if network + HOLD_NETWORK_BYTES // 2 < limit else limit)
 
     def due(self, seconds: float) -> bool:
         """Tell whether the box needs more funds soon.
@@ -214,13 +232,21 @@ class BoxHold:
             seconds: The box's live time.
 
         Returns:
-            True when the funded time is near its end.
+            True when the funded time or the funded transfer is near its end.
         """
+        # Half a step is left then, so the next funds come before the box needs them.
+        near = self._own_bytes() >= self.network_covered - HOLD_NETWORK_BYTES // 2
+        if near and self.network_covered < self._network_limit:
+            return True
         return self.covered < self._lifetime and seconds >= self.covered - HOLD_MARGIN_SECONDS
 
     def transfer_spent(self) -> bool:
-        """Tell whether the box used all the transfer that is reserved for it, or nobody can tell that it did not."""
-        return self.network_covered > 0 and (self._measured is None or self.used_bytes() >= self.network_covered)
+        """Tell whether the box used all the transfer that it may use, or nobody can tell that it did not."""
+        return self.network_covered > 0 and (self._measured is None or self.used_bytes() >= self._network_limit)
+
+    def transfer_unpaid(self) -> bool:
+        """Tell whether the box used all the transfer that the wallet covers now."""
+        return self.network_covered > 0 and self._own_bytes() >= self.network_covered
 
     def open(self, *, network: bool = False, builder: str = "") -> None:
         """Hold the first interval, before the box starts.
@@ -234,8 +260,9 @@ class BoxHold:
             BoxHoldError: When the wallet did not answer.
         """
         first = min(float(HOLD_SECONDS), self._lifetime)
-        self.network_covered = SANDBOX_NETWORK_BYTES_CAP if network else 0
-        whole = self._price(self._lifetime, self.network_covered)
+        self._network_limit = SANDBOX_NETWORK_BYTES_CAP if network else 0
+        self.network_covered = self._next_network(self._network_limit)
+        whole = self._price(self._lifetime, self._network_limit)
         key = uuid4().hex
         try:
             budget = self._service.create(
@@ -354,7 +381,8 @@ class BoxHold:
             BoxUnpaidError: When the balance cannot pay for it.
         """
         until = max(min(seconds + HOLD_SECONDS, self._lifetime), self.covered)
-        if until == self.covered:
+        network = self._next_network(self._network_limit)
+        if (until, network) == (self.covered, self.network_covered):
             return
         if not self._live():
             raise BoxUnpaidError(UNPAID_TEXT)
@@ -362,10 +390,10 @@ class BoxHold:
             self.settle(seconds)
         except (BudgetInsufficientError, BudgetInFlightError, BudgetFundingLostError, BudgetConflictError) as error:
             raise BoxUnpaidError(UNPAID_TEXT) from error
-        self._extend(until, self.network_covered)
+        self._extend(until, network)
 
     def open_network(self, seconds: float) -> None:
-        """Reserve the transfer, before the network of a running box opens.
+        """Hold the first transfer, before the network of a running box opens.
 
         Args:
             seconds: The box's live time.
@@ -378,7 +406,9 @@ class BoxHold:
         if not self._live():
             raise BoxUnpaidError(UNPAID_TEXT)
         until = max(min(seconds + HOLD_SECONDS, self._lifetime), self.covered)
-        self._extend(until, self._transferred + SANDBOX_NETWORK_BYTES_CAP)
+        limit = self._transferred + SANDBOX_NETWORK_BYTES_CAP
+        self._extend(until, self._next_network(limit))
+        self._network_limit = limit
 
     def _extend(self, until: float, network: int, *, up_to_funds: bool = False) -> None:
         """Grow the hold.
@@ -417,12 +447,14 @@ class BoxHold:
             return
         if self._end is None:
             seconds = min(seconds, self._lifetime)
-            if seconds > self.covered and self._live():
-                # The box lived longer than its funds cover, for example while the wallet did not answer. The user
-                # pays as far as the balance goes, and Skynet pays the rest. Skynet also pays all transfer above the
-                # reserve, which the provider can report late.
+            until = max(seconds, self.covered)
+            network = max(min(self._transferred, self._network_limit), self.network_covered)
+            if (until, network) != (self.covered, self.network_covered) and self._live():
+                # The box lived longer or moved more than its funds cover, for example while the wallet did not
+                # answer. The user pays as far as the balance goes, and Skynet pays the rest. Skynet also pays all
+                # transfer above the limit, which the provider can report late.
                 with contextlib.suppress(BoxUnpaidError):
-                    self._extend(seconds, self.network_covered, up_to_funds=True)
+                    self._extend(until, network, up_to_funds=True)
             # A retry sends the same amount, so an answer that was lost cannot make a second charge.
             self._end = self._cents(seconds)
         if self._live():
