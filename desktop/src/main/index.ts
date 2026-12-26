@@ -480,6 +480,8 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
     APP_SANDBOX_RUNTIME: sandboxBin ?? undefined,
     UV_PROJECT_ENVIRONMENT: path.join(runtimeDir, "venv"),
     UV_NO_PROGRESS: "1",
+    // The version of the server image and CI. Without it uv takes the newest Python, and some packages have no build for it.
+    UV_PYTHON: "3.12",
     PYTHONPYCACHEPREFIX: path.join(runtimeDir, "pycache"),
     APP_LOCAL_MODE: "1",
     // The checkout has no stamp of its own, so in dev mode the API gets the
