@@ -43,6 +43,7 @@ from core.local.chat_providers import kept_clis
 from core.local.claude_code import find_cli, search_path
 from core.local.cli_login_folders import claude_login_token
 from core.local.cli_probe import cli_env, cli_folder_env
+from core.platform_compat import IS_WINDOWS, is_link, new_group_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,25 @@ _STATUS_SECONDS = 20.0
 _LOGOUT_SECONDS = 30.0
 # macOS 15 and later; an older macOS gets a move into ~/.Trash.
 _TRASH_BINARY = "/usr/bin/trash"
+# A program on Windows needs these to start, to use the network and to find the user's folders. None holds a secret.
+_WINDOWS_ENV = frozenset(
+    {
+        "APPDATA",
+        "COMSPEC",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "LOCALAPPDATA",
+        "PATHEXT",
+        "PROGRAMDATA",
+        "SYSTEMDRIVE",
+        "SYSTEMROOT",
+        "TEMP",
+        "TMP",
+        "USERNAME",
+        "USERPROFILE",
+        "WINDIR",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -109,8 +129,8 @@ class AccountError(Exception):
         Args:
             reason: ``unknown_provider``, ``removed``, ``paused``, ``unreadable`` (the account list),
                 ``chat_unreadable`` (the account of this chat), ``signed_out``, ``bad_name``, ``too_many``,
-                ``first_account``, ``is_default``, ``in_use``, ``not_installed``, ``logout_failed`` or
-                ``trash_failed``.
+                ``first_account``, ``is_default``, ``in_use``, ``not_installed``, ``logout_failed``,
+                ``trash_failed`` or ``not_available`` (on Windows).
             name: The account's name, when it is known.
             account_id: The account's id, for ``signed_out``.
         """
@@ -236,9 +256,9 @@ def _private_dir(path: Path) -> None:
         path: The folder.
 
     Raises:
-        AccountError: ``unreadable`` for a symlink, as the change would go to a folder elsewhere.
+        AccountError: ``unreadable`` for a link, as the change would go to a folder elsewhere.
     """
-    if path.is_symlink():
+    if is_link(path):
         raise AccountError("unreadable")
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     path.chmod(0o700)
@@ -471,7 +491,8 @@ def folder(provider_id: str, account_id: str) -> Path:
             mode = part.lstat().st_mode
         except OSError as error:
             raise AccountError("removed") from error
-        if not stat.S_ISDIR(mode):
+        # Windows says that a junction is a folder.
+        if not stat.S_ISDIR(mode) or is_link(part):
             raise AccountError("removed")
     return path
 
@@ -795,15 +816,62 @@ def login_line(provider_id: str, account_id: str, binary: str, login: tuple[str,
         The command and its arguments.
 
     Raises:
+        AccountError: ``removed`` or ``unreadable``; on Windows ``not_available``, as it has no ``env`` and the bare
+            command could sign in to another account. :func:`login_command` works there.
+    """
+    env = _login_folder(provider_id, account_id)
+    if IS_WINDOWS:
+        raise AccountError("not_available")
+    vendor = VENDORS[provider_id]
+    pairs = [f"{name}={value}" for name, value in env.items()] or ["-u", vendor.folder_variable]
+    return ["/usr/bin/env", "-u", "CLAUDE_CODE_OAUTH_TOKEN", *pairs, binary, *(login or vendor.login)]
+
+
+def login_command(
+    provider_id: str, account_id: str, binary: str, env: Mapping[str, str], login: tuple[str, ...] | None = None
+) -> tuple[list[str], dict[str, str]]:
+    """Return the vendor's sign-in command for an account, to start directly and not through a shell.
+
+    It gives the same result as :func:`login_line`, but Python sets and removes the variables, as Windows has no ``env``.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account.
+        binary: The CLI's path.
+        env: The environment to start from.
+        login: The arguments of one sign-in method, or ``None`` for the vendor's default.
+
+    Returns:
+        The command with its arguments, and its whole environment.
+
+    Raises:
+        AccountError: ``removed`` or ``unreadable``.
+    """
+    folder_values = _login_folder(provider_id, account_id)
+    vendor = VENDORS[provider_id]
+    # Windows does not see the case of a variable's name.
+    dropped = {"CLAUDE_CODE_OAUTH_TOKEN", vendor.folder_variable}
+    kept = {name: value for name, value in env.items() if name.upper() not in dropped}
+    return [binary, *(login or vendor.login)], {**kept, **folder_values}
+
+
+def _login_folder(provider_id: str, account_id: str) -> dict[str, str]:
+    """Return the folder variable for the sign-in of an account.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account.
+
+    Returns:
+        One variable, or nothing when the CLI uses its usual folder.
+
+    Raises:
         AccountError: ``removed`` or ``unreadable``.
     """
     find(provider_id, account_id)
     if (provider_id, account_id) in _removing:
         raise AccountError("removed")
-    vendor = VENDORS[provider_id]
-    env = folder_env(provider_id, account_id) or cli_folder_env(vendor.folder_variable)
-    pairs = [f"{name}={value}" for name, value in env.items()] or ["-u", vendor.folder_variable]
-    return ["/usr/bin/env", "-u", "CLAUDE_CODE_OAUTH_TOKEN", *pairs, binary, *(login or vendor.login)]
+    return folder_env(provider_id, account_id) or cli_folder_env(VENDORS[provider_id].folder_variable)
 
 
 def _command(provider_id: str, account_id: str, args: tuple[str, ...], seconds: float) -> int | None:
@@ -826,6 +894,7 @@ def _command(provider_id: str, account_id: str, args: tuple[str, ...], seconds: 
     if binary is None:
         raise AccountError("not_installed")
     env = {
+        **({name: value for name, value in os.environ.items() if name.upper() in _WINDOWS_ENV} if IS_WINDOWS else {}),
         **cli_env(),
         **cli_settings.user_env(provider_id),
         **cli_folder_env(vendor.folder_variable),
@@ -841,6 +910,8 @@ def _command(provider_id: str, account_id: str, args: tuple[str, ...], seconds: 
             stderr=subprocess.DEVNULL,
             timeout=seconds,
             check=False,
+            # Without this a console window opens on Windows for each command.
+            **(new_group_kwargs() if IS_WINDOWS else {}),
         ).returncode
     except (OSError, subprocess.SubprocessError):
         return None
@@ -887,6 +958,8 @@ def own_sign_in(provider_id: str, account_id: str) -> bool | None:
 def _to_trash(path: Path) -> None:
     """Move a folder to the user's Trash, so a wrong click can be undone.
 
+    On Windows it goes to the ``trash`` folder in the app's own data folder.
+
     Args:
         path: The folder.
 
@@ -894,7 +967,12 @@ def _to_trash(path: Path) -> None:
         AccountError: ``trash_failed`` when the folder is still there.
     """
     try:
-        if Path(_TRASH_BINARY).exists():
+        if IS_WINDOWS:
+            trash = Path(settings.local_state_dir).absolute() / "trash"
+            _private_dir(trash)
+            # Not ``shutil.move``: when a program holds a file, it copies the folder and deletes only a part of it.
+            path.rename(trash / f"{path.name}-{uuid.uuid4().hex}")
+        elif Path(_TRASH_BINARY).exists():
             subprocess.run([_TRASH_BINARY, str(path)], capture_output=True, timeout=30, check=False)
         else:
             shutil.move(str(path), str(Path.home() / ".Trash" / path.name))
