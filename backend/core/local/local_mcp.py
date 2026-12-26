@@ -1475,13 +1475,14 @@ class LocalMcpManager:
                 origin = _origin(config.url)
                 if origin is None or _origin(old.url) != origin:
                     config.enabled = False
-            if self._client_account(old) != self._client_account(config):
-                self.secrets.delete(self._client_account(old))
             if has_secret:
                 if client_secret:
                     self.secrets.save(self._client_account(config), client_secret)
                 else:
                     self.secrets.delete(self._client_account(config))
+            # Only after the save: when it fails, the list keeps the old client, which needs its secret.
+            if self._client_account(old) != self._client_account(config):
+                self.secrets.delete(self._client_account(old))
             if not (config.oauth and config.oauth.client_id):
                 self.secrets.delete(self._client_account(config))
             moved = self._values_account(old) != self._values_account(config)
