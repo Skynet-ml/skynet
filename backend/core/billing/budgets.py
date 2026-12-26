@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
@@ -1744,6 +1744,7 @@ class BudgetService:
         *,
         generation: int,
         settled_after: datetime | None,
+        kept_steps: Collection[str] = (),
     ) -> BudgetSnapshot:
         """Stop charging the work an infrastructure interruption makes a resumed run repeat.
 
@@ -1751,7 +1752,8 @@ class BudgetService:
         checkpoint is lost, and the resumed run pays for it again. Its wallet
         charge is credited back, and its usage stops counting against the run's
         limit. The operations keep their evidence, so the provider cost stays
-        auditable.
+        auditable. An agent's lease does not follow the time: it keeps the usage
+        of the steps in ``kept_steps`` and loses the rest.
 
         Args:
             budget_id: Envelope of the interrupted run.
@@ -1759,6 +1761,7 @@ class BudgetService:
             generation: Budget generation the interruption ended.
             settled_after: Save time of the checkpoint the run resumes from, or
                 ``None`` when the run starts again and loses all of that work.
+            kept_steps: Ids of the run's stored steps, which the resume replays.
 
         Returns:
             Budget after the waiver.
@@ -1786,31 +1789,36 @@ class BudgetService:
                 func.coalesce(func.sum(ExecutionOperationModel.actual_wallet_units), 0),
             ).where(ExecutionOperationModel.id.in_(lost_operations))
             scope, charge = (int(value) for value in session.execute(lost).one())
-            # One lease slice pays for many steps, and its last settle can come after the steps that the resume
-            # keeps. So only a lease's usage that settled after the bound is lost: each settle is cumulative.
-            leases = select(ExecutionOperationModel.id).where(
-                *interrupted, ExecutionOperationModel.cost_kind == AGENT_LEASE_COST_KIND
-            )
-            lost_evidence = ExecutionUsageEvidenceModel.operation_id.in_(leases)
-            if settled_after is not None:
-                lost_evidence = lost_evidence & (ExecutionUsageEvidenceModel.created_at > settled_after)
-            for lease in session.scalars(select(ExecutionOperationModel).where(ExecutionOperationModel.id.in_(leases))):
-                kept = None
-                if settled_after is not None:
-                    kept = session.execute(
-                        select(
-                            ExecutionUsageEvidenceModel.actual_units, ExecutionUsageEvidenceModel.actual_wallet_units
-                        )
-                        .where(
-                            ExecutionUsageEvidenceModel.operation_id == lease.id,
-                            ExecutionUsageEvidenceModel.created_at <= settled_after,
-                            ExecutionUsageEvidenceModel.issue.is_(None),
-                        )
-                        .order_by(ExecutionUsageEvidenceModel.actual_units.desc())
-                        .limit(1)
-                    ).first()
-                scope += lease.actual_units - (kept.actual_units if kept else 0)
-                charge += lease.actual_wallet_units - (kept.actual_wallet_units if kept else 0)
+            # One lease slice pays for many steps, and each settle is cumulative under its step id. A step is stored
+            # on another thread than its settle, so their times do not tell which steps the resume keeps (SKY-1427).
+            leases: dict[str, list[Any]] = {}
+            for settle in session.execute(
+                select(
+                    ExecutionUsageEvidenceModel.operation_id,
+                    ExecutionUsageEvidenceModel.evidence_key,
+                    ExecutionUsageEvidenceModel.actual_units,
+                    ExecutionUsageEvidenceModel.actual_wallet_units,
+                    ExecutionUsageEvidenceModel.issue,
+                    ExecutionOperationModel.actual_units.label("lease_units"),
+                    ExecutionOperationModel.actual_wallet_units.label("lease_wallet_units"),
+                    WalletLedgerModel.from_grant_cents,
+                )
+                .join(ExecutionOperationModel, ExecutionOperationModel.id == ExecutionUsageEvidenceModel.operation_id)
+                .outerjoin(WalletLedgerModel, WalletLedgerModel.settlement_key == ExecutionUsageEvidenceModel.id)
+                .where(*interrupted, ExecutionOperationModel.cost_kind == AGENT_LEASE_COST_KIND)
+            ):
+                leases.setdefault(settle.operation_id, []).append(settle)
+            lost_lease_grant = 0
+            for settles in leases.values():
+                kept = [settle for settle in settles if settle.issue is None and settle.evidence_key in kept_steps]
+                kept_units = max((settle.actual_units for settle in kept), default=0)
+                kept_wallet_units = max((settle.actual_wallet_units for settle in kept), default=0)
+                # A settle after the fence is evidence only, so it can be above what the lease charged.
+                scope += max(0, settles[0].lease_units - kept_units)
+                charge += max(0, settles[0].lease_wallet_units - kept_wallet_units)
+                lost_lease_grant += sum(
+                    settle.from_grant_cents or 0 for settle in settles if settle.actual_units > kept_units
+                )
             if not scope:
                 return self._snapshot(session, budget, wallet)
             budget.settled_units -= scope
@@ -1829,7 +1837,7 @@ class BudgetService:
                     WalletLedgerModel.delta_cents < 0,
                     WalletLedgerModel.settlement_key.in_(
                         select(ExecutionUsageEvidenceModel.id).where(
-                            ExecutionUsageEvidenceModel.operation_id.in_(lost_operations) | lost_evidence
+                            ExecutionUsageEvidenceModel.operation_id.in_(lost_operations)
                         )
                     ),
                 )
@@ -1842,7 +1850,8 @@ class BudgetService:
                         0,
                     )
                 ).where(*run_rows)
-                to_grant = max(0, min(refund, int(session.scalar(lost_grant)), int(session.scalar(net_grant))))
+                lost_grant_cents = lost_lease_grant + int(session.scalar(lost_grant) or 0)
+                to_grant = max(0, min(refund, lost_grant_cents, int(session.scalar(net_grant) or 0)))
                 wallet.grant_remaining = int(wallet.grant_remaining or 0) + to_grant
                 wallet.balance_cents += refund - to_grant
                 wallet.updated_at = datetime.now(UTC)
