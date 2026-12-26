@@ -5,7 +5,6 @@ import * as React from "react";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { Books } from "@/shared/ui/icons";
-import { useListEntrance } from "@/shared/ui/list-motion";
 
 import { LibraryList } from "../components/LibraryList";
 import { ShareNotice } from "../components/ShareNotice";
@@ -59,8 +58,6 @@ export const libraryTab: TabView = {
     const none = entries.length === 0 && artifacts.length === 0 && shares.length === 0;
     const rows = useSkeletonRows(LIBRARY_LAYOUT_KEY, 46, 3);
     useRememberedCount(LIBRARY_LAYOUT_KEY, loaded ? entries.length + artifacts.length : null);
-    const list = React.useRef<HTMLDivElement>(null);
-    useListEntrance(list, none && !loaded, "li");
     // Empty lists before every read succeeds are unknown, not empty.
     if (none && !loaded) {
       return error ? (
@@ -80,7 +77,7 @@ export const libraryTab: TabView = {
       );
     }
     return (
-      <div ref={list} className="flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 flex-1 flex-col">
         <LibraryList
           entries={ctx.library.entries}
           artifacts={ctx.library.artifacts}
