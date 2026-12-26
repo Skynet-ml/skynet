@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   NativePostgres,
   nativeDatabaseUrl,
@@ -87,7 +87,10 @@ beforeEach(() => {
   nextPid = 4000;
 });
 
-afterEach(() => fs.rmSync(state, { recursive: true, force: true }));
+afterEach(() => {
+  vi.restoreAllMocks();
+  fs.rmSync(state, { recursive: true, force: true, maxRetries: 5 });
+});
 
 /** A cluster that ran before, with no server now. */
 async function usedCluster() {
@@ -165,6 +168,30 @@ describe("first start", () => {
     initMajor = "17";
     await expect(startNativePostgres(deps(), state, PASSWORD)).rejects.toThrow(/from Postgres 17/);
     expect(fs.existsSync(dataDir)).toBe(false);
+  });
+});
+
+describe("the move of the new cluster on Windows", () => {
+  const rename = fs.renameSync;
+
+  it("tries again while a virus scanner holds the files", async () => {
+    const spy = vi.spyOn(fs, "renameSync").mockImplementationOnce(() => {
+      throw Object.assign(new Error("busy"), { code: "EPERM" });
+    });
+    await startNativePostgres(deps(), state, PASSWORD);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(fs.existsSync(path.join(dataDir, "PG_VERSION"))).toBe(true);
+  });
+
+  it("removes an empty data folder first", async () => {
+    fs.mkdirSync(dataDir);
+    vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      // Windows, unlike a Mac, refuses to replace an empty folder.
+      if (fs.existsSync(to)) throw Object.assign(new Error("exists"), { code: "EEXIST" });
+      rename(from, to);
+    });
+    await startNativePostgres(deps(), state, PASSWORD);
+    expect(fs.existsSync(path.join(dataDir, "PG_VERSION"))).toBe(true);
   });
 });
 
@@ -258,19 +285,44 @@ describe("a server from an earlier session", () => {
   });
 
   it.each([
-    ["another program", { name: "chrome.exe", startedAtMs: NOW_S * 1000 - 300 }, null],
-    ["another Postgres that started later", { name: "postgres.exe", startedAtMs: NOW_S * 1000 + 3_600_000 }, null],
-    ["a Postgres that started long before", { name: "postgres.exe", startedAtMs: NOW_S * 1000 - 3_600_000 }, null],
-    ["a Postgres of another data folder", { name: "postgres.exe", startedAtMs: NOW_S * 1000 - 300 }, "other-data"],
-  ])("never signals %s that has the pid now", async (_what, info, folder) => {
+    ["another program", { name: "chrome.exe", startedAtMs: NOW_S * 1000 - 300 }],
+    ["another Postgres that started later", { name: "postgres.exe", startedAtMs: NOW_S * 1000 + 3_600_000 }],
+    ["a Postgres that started long before", { name: "postgres.exe", startedAtMs: NOW_S * 1000 - 3_600_000 }],
+  ])("never signals %s that has the pid now", async (_what, info) => {
     await usedCluster();
     live.set(77, info);
-    writePid(77, folder ? path.join(state, folder) : dataDir);
+    writePid(77, dataDir);
     await stopNativePostgres(deps(), state);
     expect(calls).toEqual([]);
     expect(live.has(77)).toBe(true);
     // The old file would stop the next start.
     expect(fs.existsSync(pidFile())).toBe(false);
+  });
+
+  it("neither signals a live server of another folder nor deletes its file", async () => {
+    await usedCluster();
+    live.set(77, postgres());
+    writePid(77, path.join(state, "other-data"));
+    await expect(stopNativePostgres(deps(), state)).rejects.toThrow(/of another folder/);
+    expect(calls).toEqual([]);
+    expect(fs.existsSync(pidFile())).toBe(true);
+  });
+
+  // Postgres writes its folder in the code page of the Windows system.
+  it.each([
+    ["José Núñez", Buffer.from("José Núñez", "latin1")],
+    ["שלום", Buffer.from([0xf9, 0xec, 0xe5, 0xed])],
+    ["表 (1)", Buffer.concat([Buffer.from([0x95, 0x5c]), Buffer.from(" (1)")])],
+  ])("stops its server in the user folder %s", async (user, bytes) => {
+    const home = path.join(state, user);
+    dataDir = path.join(home, "postgres");
+    await startNativePostgres(deps(), home, PASSWORD);
+    const [pid, , ...rest] = fs.readFileSync(pidFile(), "utf8").split("\n");
+    fs.writeFileSync(pidFile(), Buffer.concat([Buffer.from(`${pid}\n${state}/`), bytes, Buffer.from(`/postgres\n${rest.join("\n")}`)]));
+    calls = [];
+    await stopNativePostgres(deps(), home);
+    expect(calls.map((c) => c.args[0])).toEqual(["stop"]);
+    expect(live.size).toBe(0);
   });
 
   it("does nothing when the system cannot name the process", async () => {
@@ -290,6 +342,37 @@ describe("a server from an earlier session", () => {
     fs.writeFileSync(pidFile(), "77\n");
     await expect(stopNativePostgres(deps(), state)).rejects.toThrow(/cannot read .*postmaster\.pid/);
     expect(calls).toEqual([]);
+  });
+});
+
+describe("a recovery that is longer than the wait of pg_ctl", () => {
+  /** `pg_ctl start` gives up, but its server still runs. */
+  const slowStart = (c: Call) => {
+    if (c.args[0] !== "start") return null;
+    live.set(77, { name: "postgres.exe", startedAtMs: NOW_S * 1000 - 300 });
+    setStatus("starting");
+    return { code: 1, stdout: "", stderr: "" };
+  };
+  const setStatus = (status: string) => fs.writeFileSync(pidFile(), `77\n${dataDir}\n${NOW_S}\n48140\n\n127.0.0.1\n  1 2\n${status}\n`);
+
+  it("waits until the server is ready", async () => {
+    intercept = slowStart;
+    const start = startNativePostgres(deps(), state, PASSWORD);
+    setTimeout(() => setStatus("ready   "), 300);
+    expect(await start).toContain("127.0.0.1:48140/");
+    expect(ran("pg_ctl").map((c) => c.args[0])).toEqual(["start"]);
+    expect(live.has(77)).toBe(true);
+  });
+
+  it("stops the server when the app quits", async () => {
+    intercept = slowStart;
+    const pg = new NativePostgres(deps(), state);
+    const start = pg.start(PASSWORD).catch((err: Error) => err.message);
+    await vi.waitFor(() => expect(live.has(77)).toBe(true));
+    await pg.stop();
+    expect(await start).toBe("Skynet quits.");
+    expect(ran("pg_ctl").map((c) => c.args[0])).toEqual(["start", "stop"]);
+    expect(live.size).toBe(0);
   });
 });
 
@@ -331,6 +414,16 @@ describe("a quit during the start", () => {
     await pg.stop();
     expect(await start).toBe("Skynet quits.");
     expect(calls.map((c) => c.program)).toEqual(["initdb"]);
+  });
+
+  it("deletes the password file when initdb does not end in time", { timeout: 15_000 }, async () => {
+    const pg = new NativePostgres(deps(), state);
+    intercept = (c) => (c.program === "initdb" ? new Promise(() => undefined) : null);
+    void pg.start(PASSWORD);
+    const file = path.join(state, "postgres-init.pw");
+    await vi.waitFor(() => expect(fs.existsSync(file)).toBe(true));
+    await pg.stop();
+    expect(fs.existsSync(file)).toBe(false);
   });
 
   it("waits for pg_ctl start, which it never ends, and then stops the server", async () => {
@@ -389,6 +482,20 @@ describe("the real program runner", () => {
     expect((await long).code).not.toBe(0);
   });
 
+  it("ends a program together with its child that holds the output", async () => {
+    // `initdb` on Windows starts itself again and waits.
+    const script = "require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 8000)'], { stdio: 'inherit' }).on('spawn', () => console.log('up'))";
+    const quit = new AbortController();
+    const start = Date.now();
+    setTimeout(() => quit.abort(), 1000);
+    for (const opts of [{ signal: quit.signal }, { timeoutMs: 1000 }]) {
+      const res = await node(script, opts);
+      expect(res.stdout).toBe("up\n");
+      expect(res.code).not.toBe(0);
+    }
+    expect(Date.now() - start).toBeLessThan(6000);
+  });
+
   it("ends when pg_ctl ends, and the server lives on", async () => {
     const out = path.join(state, "server.pid");
     // The parent plays pg_ctl: it starts a server that inherits its output, writes the pid and ends.
@@ -419,16 +526,21 @@ describe("process information", () => {
 
 // Needs the real programs: set SKYNET_POSTGRES_BIN_DIR to their folder.
 describe.runIf(process.platform === "win32" && process.env[PG_BIN_ENV])("real Postgres on Windows", () => {
-  it("starts, survives pg_ctl, takes a new password, and stops", { timeout: 300_000 }, async () => {
-    const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined));
-    const real: NativePostgresDeps = {
-      binDir: process.env[PG_BIN_ENV] as string,
-      env,
-      logFile: path.join(state, "postgres.log"),
-      run: runPostgresProgram,
-      processInfo: windowsProcessInfo,
-      log: (line) => logs.push(line),
-    };
+  const realDeps = (): NativePostgresDeps => ({
+    binDir: process.env[PG_BIN_ENV] as string,
+    env: Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined)),
+    logFile: path.join(state, "postgres.log"),
+    run: runPostgresProgram,
+    processInfo: windowsProcessInfo,
+    log: (line) => logs.push(line),
+  });
+
+  // The second name needs a Windows code page that has its letters, for example 1252.
+  it.each(["plain", "José Núñez"])("starts, survives pg_ctl, takes a new password, and stops in the folder %s", { timeout: 300_000 }, async (user) => {
+    state = path.join(state, user);
+    fs.mkdirSync(state);
+    dataDir = path.join(state, "postgres");
+    const real = realDeps();
     const serverPid = () => Number(fs.readFileSync(pidFile(), "utf8").split(/\r?\n/)[0]);
     expect(await startNativePostgres(real, state, PASSWORD)).toMatch(/@127\.0\.0\.1:481\d\d\/postgres$/);
     const first = serverPid();
@@ -437,9 +549,28 @@ describe.runIf(process.platform === "win32" && process.env[PG_BIN_ENV])("real Po
     await startNativePostgres(real, state, "f".repeat(48));
     expect(serverPid()).not.toBe(first);
     expect(await windowsProcessInfo(first)).toBeNull();
+    const second = serverPid();
     await stopNativePostgres(real, state);
+    expect(await windowsProcessInfo(second)).toBeNull();
     expect(fs.existsSync(pidFile())).toBe(false);
     console.log(`ICU in use: ${!logs.some((line) => line.includes("no ICU"))}`);
+  });
+
+  it("ends the real initdb at a quit", { timeout: 60_000 }, async () => {
+    const pg = new NativePostgres(realDeps(), state);
+    const start = pg.start(PASSWORD).catch((err: Error) => err.message);
+    const fresh = path.join(state, "postgres.new");
+    // The second initdb makes this folder.
+    await vi.waitFor(() => expect(fs.existsSync(fresh)).toBe(true), { timeout: 30_000, interval: 10 });
+    const quitAt = Date.now();
+    await pg.stop();
+    expect(Date.now() - quitAt).toBeLessThan(4_500);
+    expect(await start).toBe("Skynet quits.");
+    expect(fs.existsSync(path.join(state, "postgres-init.pw"))).toBe(false);
+    // No program writes there after the quit.
+    fs.rmSync(fresh, { recursive: true, maxRetries: 5 });
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(fs.existsSync(fresh)).toBe(false);
   });
 });
 

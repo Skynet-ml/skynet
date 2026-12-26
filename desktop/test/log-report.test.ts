@@ -161,6 +161,18 @@ describe("buildLogReport", () => {
     expect(report).toContain("--- api.log (last 2 lines) ---\nTraceback\nValueError: bad");
   });
 
+  it("includes the Postgres log on Windows", () => {
+    fs.writeFileSync(path.join(dir, "postgres.log"), "FATAL:  could not map memory\n");
+    const platform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      const report = buildLogReport({ logsDir: dir, version: "0.1.0", platform: "win32", step: "postgres" });
+      expect(report).toContain("--- postgres.log (last 1 lines) ---\nFATAL:  could not map memory");
+    } finally {
+      Object.defineProperty(process, "platform", { value: platform });
+    }
+  });
+
   it("adds only desktop.log for a step without its own log", () => {
     const report = buildLogReport({
       logsDir: dir,

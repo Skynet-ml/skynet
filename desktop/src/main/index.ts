@@ -439,7 +439,8 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
         processInfo: windowsProcessInfo,
         log,
       },
-      dataDir,
+      // Not the roaming profile: Windows could copy the database there while the server changes it.
+      runtimeDir,
     );
     dbUrl = await nativePostgres.start(secrets.pgPassword);
     sandboxEnv = { APP_LOCAL_SANDBOX_PROVIDER: "docker", APP_LOCAL_SANDBOX_IMAGE_DIR: sandboxImageDir(resourcesDir) };
