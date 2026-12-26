@@ -37,7 +37,11 @@ def shown_path(path: str, cwd: Path) -> str:
         The path in the chat's folder, else from ``~/``, else only the file name.
     """
     target, home = Path(path), Path.home()
-    for root, prefix in ((cwd, ""), (cwd.resolve(), ""), (home, "~/"), (home.resolve(), "~/")):
+    roots = [(home, "~/"), (home.resolve(), "~/")]
+    # A chat folder above the home folder, such as /Users, would put the home folder name in the path.
+    if cwd.resolve() not in home.resolve().parents:
+        roots = [(cwd, ""), (cwd.resolve(), ""), *roots]
+    for root, prefix in roots:
         if target.is_relative_to(root):
             # Claude Code names a project's memory folder after the project's full path, with dashes.
             encoded = re.sub(r"[^A-Za-z0-9]", "-", str(root if prefix else home))
