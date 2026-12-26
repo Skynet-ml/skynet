@@ -23,7 +23,6 @@ import asyncio
 import base64
 import concurrent.futures
 import contextlib
-import fcntl
 import hashlib
 import json
 import logging
@@ -80,6 +79,7 @@ from ..billing.mcp_oauth_client import (
     serves_client_documents,
 )
 from ..config import settings
+from ..platform_compat import lock_file
 from . import cli_settings
 from .cli_mcp_import import CliServers, FoundServer, config_files, find_servers, place_mark
 from .keychain import SecretStore, secret_name, store_key
@@ -493,7 +493,7 @@ class _ConfigStore:
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd = os.open(self.directory / f"{CONFIG_FILE}.lock", os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            lock_file(fd)
             yield
         finally:
             os.close(fd)
