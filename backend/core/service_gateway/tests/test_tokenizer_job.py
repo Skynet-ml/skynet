@@ -516,13 +516,14 @@ def test_a_turn_with_reasoning_and_many_tool_calls_reports_only_a_wrong_count(sh
     model = "openrouter/openai/gpt-6-astra"
     source = source_for(model)
     ids = [f"call_{hashlib.sha256(bytes([n])).hexdigest()[:24]}" for n in range(40)]
-    calls = [{"id": one, "function": {"name": "run", "arguments": '{"code": "x"}'}} for one in ids]
+    function = {"name": "run", "arguments": '{"code": "x"}'}
+    calls = [{"id": one, "function": function} for one in ids]
     asked = {"role": "user", "content": "go"}
     thinking = "I read the file and then I run the code. " * 60
     answer = {"role": "assistant", "content": "", "reasoning_content": thinking, "tool_calls": calls}
     results = [{"role": "tool", "tool_call_id": one, "content": "one line of output " * 40} for one in ids]
     texts = [thinking, *ids, *ids]
-    texts += [text for call in calls for text in call["function"].values()]
+    texts += [*function.values()] * len(calls)
     texts += [result["content"] for result in results]
     marks = 10 * (1 + len(results))
     grown = sum(token_count.count_parts(model, [[text] for text in texts], 60, source=source)) + marks
