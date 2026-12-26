@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import codecs
+import contextlib
 import contextvars
 import itertools
 import logging
@@ -67,6 +68,8 @@ _LEFT_POLL_SECONDS = 1.0
 _CONSOLE_END_SECONDS = 2.0
 # The most input that one write on Windows holds, so little can still go out after the wait ends.
 _WINDOWS_INPUT_BYTES = 512
+# The PC's code page for programs that do not use UTF-8. Python has this codec only on Windows.
+_OLD_CODE_PAGE = "oem"
 # How often a command that a web worker left running looks for a Stop that reached another worker.
 _STOP_POLL_SECONDS = 1.0
 # How long a stopped command's output may take to close.
@@ -1107,6 +1110,10 @@ class LocalCommandRunner(SessionTable):
         process = session.process
         if process is not None:
             end_session(process.pid, leader_reaped=process.returncode is not None)
+            if IS_WINDOWS:
+                # Windows can refuse the job, and taskkill can fail; the shell must end also then.
+                with contextlib.suppress(OSError):
+                    process.kill()
             timer = threading.Timer(_END_GRACE_SECONDS, self._after_kill, args=(session, process))
             timer.daemon = True
             timer.start()
@@ -1141,8 +1148,6 @@ def _decode_old_code_page(error: UnicodeError) -> tuple[str, int]:
     return error.object[error.start : error.end].decode(_OLD_CODE_PAGE, "replace"), error.end
 
 
-# Python has this codec only on Windows.
-_OLD_CODE_PAGE = "oem"
 codecs.register_error("skynet-old-code-page", _decode_old_code_page)
 
 

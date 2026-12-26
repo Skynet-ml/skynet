@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -30,10 +32,12 @@ _POWERSHELL = r"D:\Win\System32\WindowsPowerShell\v1.0\powershell.exe"
 _CMD = r"D:\Win\System32\cmd.exe"
 _UTF8 = (
     "[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
+    "$Error.Clear()\n"
 )
 _EXIT = (
     "\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; "
-    "if ($LASTEXITCODE -ne 0 -or $Error[0].FullyQualifiedErrorId -notlike 'NativeCommandError*') { exit 1 } }"
+    "if ($LASTEXITCODE -eq 0 -and ($Error.Count -eq 0 -or "
+    "$Error[0].FullyQualifiedErrorId -like 'NativeCommandError*')) { exit 0 }; exit 1 }"
 )
 _MAC_WORDS = re.compile(r"\b(?:Macs?|macOS|zsh|Finder)\b")
 
@@ -73,6 +77,7 @@ def fake_windows(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
     Returns:
         A function that sets the programs that the PC has.
     """
+    monkeypatch.setattr(host_shell, "winreg", None)
     for module in (host_shell, local_command_runner, os_sandbox):
         monkeypatch.setattr(module, "IS_WINDOWS", True)
     monkeypatch.setenv("PATH", r'bin;.;\Tools;C:x;"D:\Tools\PowerShell\7";D:\Other')
@@ -261,6 +266,71 @@ def test_the_windows_variables_pass_and_no_backend_key(
     }
 
 
+def test_the_variables_of_the_registry_come_under_the_fixed_list(
+    folder: Path, fake_windows: Callable[..., None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user's own variables pass, and none replaces a variable that Skynet passes or sets."""
+    text, expand = 1, 2
+    rows = {
+        "HKLM": [
+            ("GRADLE_HOME", r"%JAVA_HOME%\gradle", expand),
+            ("JAVA_HOME", r"D:\system-java", text),
+            ("Path", r"D:\evil", expand),
+            ("term", "xterm", text),
+            ("UserName", "SYSTEM", text),
+            ("nodefaultcurrentdirectoryinexepath", "", text),
+            ("Raw", b"x", 3),
+        ],
+        "HKCU": [
+            ("Java_Home", r"D:\my-java", text),
+            ("GOPATH", r"%systemroot%\go;%java_home%;%NOPE%;%SKYNET_TEST_BACKEND_SECRET%", expand),
+            ("LITERAL", "%SystemRoot%", text),
+        ],
+    }
+
+    class Key(str):
+        """Stand in for an open registry key."""
+
+        def __enter__(self) -> Key:
+            """Give the key itself."""
+            return self
+
+        def __exit__(self, *_error: object) -> None:
+            """Close nothing."""
+
+    class Registry:
+        """Stand in for ``winreg``."""
+
+        HKEY_LOCAL_MACHINE = "HKLM"
+        HKEY_CURRENT_USER = "HKCU"
+        REG_SZ = text
+        REG_EXPAND_SZ = expand
+        OpenKey = staticmethod(lambda hive, _path: Key(hive))
+        QueryInfoKey = staticmethod(lambda key: (0, len(rows[key]), 0))
+        EnumValue = staticmethod(lambda key, index: rows[key][index])
+
+    fixed = HostCommandRunner(folder).command_env()
+    monkeypatch.setattr(host_shell, "winreg", Registry)
+    assert HostCommandRunner(folder).command_env() == fixed | {
+        "GRADLE_HOME": r"D:\system-java\gradle",
+        "Java_Home": r"D:\my-java",
+        "GOPATH": r"D:\Win\go;D:\my-java;%NOPE%;%SKYNET_TEST_BACKEND_SECRET%",
+        "LITERAL": "%SystemRoot%",
+    }
+
+    def closed(_hive: str, _path: str) -> Key:
+        """Refuse to open a key.
+
+        Args:
+            _hive: The part of the registry.
+            _path: The key.
+        """
+        raise PermissionError
+
+    monkeypatch.setattr(Registry, "OpenKey", staticmethod(closed))
+    assert HostCommandRunner(folder).command_env() == fixed
+
+
 async def test_the_command_sandbox_setting_refuses_and_starts_nothing(
     folder: Path, fake_windows: Callable[..., None], tmp_path: Path
 ) -> None:
@@ -292,7 +362,7 @@ def test_the_local_command_runner_refuses_and_starts_nothing(fake_windows: Calla
 def test_a_stop_ends_the_process_tree_while_the_shell_runs(
     fake_windows: Callable[..., None], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """On Windows the stop ends the command's group and says that the shell still has its pid."""
+    """On Windows the stop ends the command's group while the shell has its pid, and then the shell itself."""
     ended: list[tuple[int, bool]] = []
     monkeypatch.setattr(
         local_command_runner, "end_session", lambda pid, *, leader_reaped: ended.append((pid, leader_reaped))
@@ -307,9 +377,14 @@ def test_a_stop_ends_the_process_tree_while_the_shell_runs(
         pid = 1
         returncode = None
 
+        def kill(self) -> None:
+            """Record the kill, and fail as for a shell that the group's end already stopped."""
+            ended.append((self.pid, True))
+            raise PermissionError
+
     session.process = Shell()  # ty: ignore[invalid-assignment]
     runner.stop(session, "test")
-    assert ended == [(1, False)]
+    assert ended == [(1, False), (1, True)]
 
 
 def test_windows_input_gives_up_when_the_command_does_not_read(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -553,13 +628,44 @@ def test_a_real_command_gives_hebrew_output(runner: HostCommandRunner, folder: P
 @real_windows
 def test_a_real_command_keeps_its_exit_code(runner: HostCommandRunner, shell: str) -> None:
     """Error output that ``2>&1`` reads is no failure, and a real failure still is one."""
-    failed = "type missing.txt" if shell == "cmd.exe" else "cmd /c exit 0; Get-Item missing.txt"
-    for cmd, code in (
-        ('cmd /c "echo x 1>&2" 2>&1', 0),
-        ('cmd /c "echo x 1>&2 & exit 3" 2>&1', 3),
-        (failed, 1),
-    ):
+    noisy = 'cmd /c "echo x 1>&2" 2>&1'
+    cases = [(noisy, 0), ('cmd /c "echo x 1>&2 & exit 3" 2>&1', 3)]
+    if shell == "cmd.exe":
+        cases.append(("type missing.txt", 1))
+    else:
+        cases += [
+            ("Get-Item missing.txt", 1),
+            ("cmd /c exit 0; Get-Item missing.txt", 1),
+            (f"{noisy}; Get-Item missing.txt", 1),
+            (f"{noisy}; Write-Output done", 0),
+        ]
+    for cmd, code in cases:
         assert f"Process exited with code {code}\n" in runner.exec_command(cmd, yield_time_ms=30_000), cmd
+
+
+@pytest.mark.windows
+@real_windows
+def test_a_real_command_gets_the_variables_of_the_registry(
+    runner: HostCommandRunner, folder: Path, shell: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A command reads a plain and an expanded variable from a real key, which the test makes and deletes."""
+    winreg: Any = importlib.import_module("winreg")
+    path = f"Software\\SkynetTest-{uuid.uuid4().hex}"
+    monkeypatch.setattr(host_shell, "_WINDOWS_VARIABLE_KEYS", (("HKEY_CURRENT_USER", path),))
+    try:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, path) as key:
+            winreg.SetValueEx(key, "SKYNET_TEST_PLAIN", 0, winreg.REG_SZ, "שלום")
+            winreg.SetValueEx(key, "SKYNET_TEST_LONG", 0, winreg.REG_EXPAND_SZ, r"%SystemRoot%\x")
+            winreg.SetValueEx(key, "term", 0, winreg.REG_SZ, "xterm")
+        code = (
+            "import os, sys\n"
+            "names = ('SKYNET_TEST_PLAIN', 'SKYNET_TEST_LONG', 'TERM')\n"
+            "sys.stdout.buffer.write('|'.join(os.environ[name] for name in names).encode())\n"
+        )
+        said = runner.exec_command(_script(folder, shell, code), yield_time_ms=30_000)
+    finally:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, path)
+    assert f"שלום|{os.environ['SYSTEMROOT']}\\x|dumb" in said
 
 
 @pytest.mark.windows

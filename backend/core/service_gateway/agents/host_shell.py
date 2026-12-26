@@ -81,6 +81,11 @@ from .local_command_runner import (
 from .os_sandbox import bad_host, sandbox_problem, sandboxed_argv
 from .stop_command import STOP_COMMAND_PROMPT, stop_command_tool
 
+try:
+    import winreg
+except ImportError:
+    winreg: Any = None
+
 EXEC_COMMAND_TOOL = "exec_command"
 WRITE_STDIN_TOOL = "write_stdin"
 REQUEST_FOLDER_TOOL = "request_folder"
@@ -160,6 +165,18 @@ _WINDOWS_PASSED_ENV = (
     "DOCKER_CONTEXT",
 )
 
+# Where Windows keeps the system's and the user's variables; a value of the user replaces one of the system.
+_WINDOWS_VARIABLE_KEYS = (
+    ("HKEY_LOCAL_MACHINE", r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+    ("HKEY_CURRENT_USER", "Environment"),
+)
+# The variables that Skynet sets for each command on Windows.
+_WINDOWS_CONTROL_ENV = {
+    "TERM": "dumb",
+    # Without this, cmd.exe runs a git.bat of the picked repository when a command says "git".
+    "NoDefaultCurrentDirectoryInExePath": "1",
+}
+
 # The name of the user's computer in every text for the model and the user.
 SYSTEM_NAME = "Windows PC" if IS_WINDOWS else "Mac"
 
@@ -169,12 +186,16 @@ _CMD = "cmd.exe"
 # Without this, a program's Hebrew output comes in the PC's old code page.
 _POWERSHELL_UTF8 = (
     "[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
+    # The user's profile can leave errors, and _POWERSHELL_EXIT reads the last one.
+    "$Error.Clear()\n"
 )
 # PowerShell reports 1 for every failed program. This keeps the program's own exit code.
 # Windows PowerShell also counts a program as failed when 2>&1 reads its error output, although it exits with 0.
+# The script must say "exit 0" then, because PowerShell itself reports 1 when $? is false at the end.
 _POWERSHELL_EXIT = (
     "if (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; "
-    "if ($LASTEXITCODE -ne 0 -or $Error[0].FullyQualifiedErrorId -notlike 'NativeCommandError*') { exit 1 } }"
+    "if ($LASTEXITCODE -eq 0 -and ($Error.Count -eq 0 -or "
+    "$Error[0].FullyQualifiedErrorId -like 'NativeCommandError*')) { exit 0 }; exit 1 }"
 )
 
 _SHELL_RULES = (
@@ -202,7 +223,8 @@ folder, in {shell}, with the user's own network and tools (git, gcloud, npm \
 and others). Write each command in the syntax of {shell}, not of a Unix \
 shell. {syntax} Start a server or a watcher as its own command that keeps \
 running, never with Start-Process or start: you cannot read the output of a \
-program that they start. """
+program that they start. Write .\\name for a program in the current folder; a \
+batch file that calls another one by its bare name fails here. """
     + _SHELL_RULES
 )
 _POWERSHELL_POLICY = (
@@ -306,6 +328,48 @@ def _windows_variable(name: str) -> str | None:
         The value, or None when it is not set.
     """
     return next((value for key, value in os.environ.items() if key.upper() == name.upper()), None)
+
+
+def _registry_variables(known: dict[str, str]) -> dict[str, str]:
+    """Read the variables that the user and the system set in Windows, such as ``JAVA_HOME``.
+
+    A Mac login shell reads the user's own again, but no Windows shell does. They never come from ``os.environ``,
+    which also holds the backend's keys.
+
+    Args:
+        known: The variables that the command gets already. These names and the fixed list are left out, in any case.
+
+    Returns:
+        The other variables, with each ``%NAME%`` replaced as Windows does it.
+    """
+    # ty knows winreg only on Windows.
+    registry: Any = winreg
+    if registry is None:
+        return {}
+    values = {name.upper(): value for name, value in known.items()}
+    # The system key has the values of the SYSTEM account for some fixed names, such as USERNAME and TEMP.
+    taken = {name.upper() for name in (*known, *_WINDOWS_PASSED_ENV)}
+    found: dict[str, tuple[str, str]] = {}
+    for hive, path in _WINDOWS_VARIABLE_KEYS:
+        try:
+            with registry.OpenKey(getattr(registry, hive), path) as key:
+                rows = [registry.EnumValue(key, index) for index in range(registry.QueryInfoKey(key)[1])]
+        except OSError:
+            continue
+        # Windows sets the plain values first, so that the others can name them.
+        for name, value, kind in sorted(rows, key=lambda row: row[2] == registry.REG_EXPAND_SZ):
+            if (
+                kind not in (registry.REG_SZ, registry.REG_EXPAND_SZ)
+                or not name
+                or "=" in name
+                or name.upper() in taken
+            ):
+                continue
+            if kind == registry.REG_EXPAND_SZ:
+                value = re.sub("%([^%]+)%", lambda match: values.get(match[1].upper(), match[0]), value)
+            values[name.upper()] = value
+            found[name.upper()] = (name, value)
+    return dict(found.values())
 
 
 def _is_file(path: str) -> bool:
@@ -841,15 +905,13 @@ class HostCommandRunner(LocalCommandRunner):
 
         Returns:
             The passed variables that are set, ``TERM=dumb`` (output goes to the model, not a terminal),
-            and for a scratch chat its own ``TMPDIR``, no global git config and no Docker target.
+            and for a scratch chat its own ``TMPDIR``, no global git config and no Docker target. On Windows
+            also :func:`_registry_variables`.
         """
         if IS_WINDOWS:
             passed = {name: _windows_variable(name) for name in _WINDOWS_PASSED_ENV}
-            return {name: value for name, value in passed.items() if value is not None} | {
-                "TERM": "dumb",
-                # Without this, cmd.exe runs a git.bat of the picked repository when a command says "git".
-                "NoDefaultCurrentDirectoryInExePath": "1",
-            }
+            env = {name: value for name, value in passed.items() if value is not None} | _WINDOWS_CONTROL_ENV
+            return _registry_variables(env) | env
         env = {key: os.environ[key] for key in _PASSED_ENV if key in os.environ}
         env.setdefault("HOME", str(Path.home()))
         env["TERM"] = "dumb"
