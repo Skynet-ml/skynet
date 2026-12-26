@@ -166,7 +166,7 @@ def test_a_draft_in_another_letter_case_keeps_the_name_of_the_file(tmp_path: Pat
     (tmp_path / "foo.py").write_text("old\n")
     (tmp_path / "other.py").write_text("other\n")
     if not (tmp_path / "FOO.PY").exists():
-        pytest.skip("this disk does not ignore letter case")
+        pytest.skip("the file system is case-sensitive")
     write_to_checkout(tmp_path, {"Foo.py": "new\n"})
     assert sorted(path.name for path in tmp_path.iterdir()) == ["foo.py", "other.py"]
     assert (tmp_path / "foo.py").read_text() == "new\n"

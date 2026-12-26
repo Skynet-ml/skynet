@@ -187,7 +187,7 @@ def test_a_patch_applies_in_a_folder_with_no_repository(tmp_path: Path) -> None:
 def test_a_tree_with_names_that_windows_cannot_hold_stops(tmp_path: Path) -> None:
     """Two names that differ only in case would lose one file, so the unpack fails."""
     if not repo_tree.case_insensitive(tmp_path):
-        pytest.skip("this disk keeps both names")
+        pytest.skip("the file system is case-sensitive")
     chunk = _chunk(tmp_path, {"Readme": (0o644, b"a"), "README": (0o644, b"b")}, {})
     with pytest.raises(RuntimeError, match="Windows cannot hold the file name"):
         unpack_tree([chunk], tmp_path / "tree")
