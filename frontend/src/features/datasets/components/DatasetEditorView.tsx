@@ -385,7 +385,7 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
       .then(() => listDatasetEntries())
       .then((res) => !cancelled && setSummary(res.datasets.find((d) => d.id === id) ?? null))
       .catch(() => {});
-    listDatasetOptimizations(id)
+    void listDatasetOptimizations(id)
       .catch(() => ({ optimizations: [] }))
       // With the role: a viewer has fewer actions, so the count must not wrap the others for a moment.
       .then((res) => role.then(() => !cancelled && setOptimizations(res.optimizations)));
