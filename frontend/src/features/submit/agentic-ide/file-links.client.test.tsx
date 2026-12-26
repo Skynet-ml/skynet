@@ -254,7 +254,7 @@ async function chat(
     show,
     link: (text: string) =>
       [
-        ...container.querySelectorAll<HTMLElement>(".md-root .md-file-link button, .md-root a"),
+        ...container.querySelectorAll<HTMLElement>('.md-root .md-file-link [role="button"], .md-root a'),
       ].find((el) => el.textContent === text)!,
     unmount: async () => {
       await React.act(async () => root.unmount());

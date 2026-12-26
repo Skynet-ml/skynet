@@ -241,6 +241,26 @@ function ShareSkeleton({
   );
 }
 
+/** The copy button of the share link, with a hidden announcement of each copy. */
+function ShareLinkCopy({ url }: { url: string }) {
+  const [copies, setCopies] = useState(0);
+  return (
+    <>
+      <CopyButton
+        text={url}
+        ariaLabel={msg("share.copy_link")}
+        onCopied={() => setCopies((n) => n + 1)}
+        onCopyError={() => toast.error(msg("clipboard.copy_failed"))}
+        className="shrink-0 focus-visible:bg-accent focus-visible:ring-0"
+      />
+      {/* The key makes a new node, so a second copy is announced too. */}
+      <span className="sr-only" role="status" aria-live="polite">
+        {copies > 0 && <span key={copies}>{msg("share.link_copied")}</span>}
+      </span>
+    </>
+  );
+}
+
 /**
  * Drive-style sharing modal for any shareable object. Shares the Settings-modal
  * design language — a bordered ``DialogHeader`` over a padded, scrollable body
@@ -682,13 +702,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                         {shareUrl}
                       </code>
                       <div aria-hidden className="h-5 w-px shrink-0 bg-border/70" />
-                      <CopyButton
-                        text={shareUrl}
-                        ariaLabel={msg("share.copy_link")}
-                        onCopied={() => toast.success(msg("share.link_copied"))}
-                        onCopyError={() => toast.error(msg("clipboard.copy_failed"))}
-                        className="shrink-0 focus-visible:bg-accent focus-visible:ring-0"
-                      />
+                      <ShareLinkCopy url={shareUrl} />
                     </div>
                   )}
                 </div>

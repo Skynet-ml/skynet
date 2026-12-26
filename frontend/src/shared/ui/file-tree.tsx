@@ -80,7 +80,7 @@ function FileTreeItem<N extends FileTreeNode>({
       tabIndex={tabbable ? 0 : -1}
       onClick={onActivate}
       className={cn(
-        "group/row relative flex min-h-8 cursor-pointer select-none items-center gap-1.5 rounded-md pe-2 text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 lg:min-h-7 any-pointer-coarse:min-h-11",
+        "group/row relative flex min-h-8 cursor-pointer select-none items-center gap-1.5 rounded-md pe-2 text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 lg:min-h-7 any-pointer-coarse:min-h-[44px]",
         selected
           ? "on-primary font-medium before:absolute before:inset-y-1 before:start-0 before:w-0.5 before:rounded-full before:bg-primary-fill"
           : "text-foreground/80 hover:bg-muted/70",

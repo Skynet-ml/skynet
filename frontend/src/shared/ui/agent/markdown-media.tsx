@@ -183,21 +183,65 @@ export function FileLinkCode({
   line: number | null;
   links: FileLinks;
 }) {
+  const press = React.useRef<{ x: number; y: number; touch: boolean; up: boolean } | null>(null);
+  // An inline span, not a button: a button is one box, so a long path could not
+  // wrap inside its chip, and the touch rule for buttons made its row 44px high.
   return (
     <code dir="ltr" className="md-file-link">
       <FileLinkMenu target={() => links.target(path)}>
-        <button
-          type="button"
+        <span
+          role="button"
+          tabIndex={0}
+          className="rounded-sm focus-visible:ring-2 focus-visible:ring-ring"
           title={links.local ? msg("shared.agent.open_file_local_hint") : undefined}
           aria-label={msg("shared.agent.open_file", { path })}
+          onPointerDown={(e) => {
+            const touch = e.pointerType === "touch";
+            press.current = { x: e.clientX, y: e.clientY, touch, up: false };
+          }}
+          onPointerUp={() => {
+            if (press.current) press.current.up = true;
+          }}
+          onContextMenu={(e) => {
+            // A tap on selected text asks for the menu after the finger is up, and
+            // the menu would take the click. A long press asks while it is down.
+            if (press.current?.touch && press.current.up) e.preventDefault();
+          }}
           onClick={(e) => {
             // The path may sit in a Markdown link; one click must not also follow it.
             e.preventDefault();
+            const from = press.current;
+            press.current = null;
+            // The end of a drag that selects the name is not a click on it. A click
+            // from a script or assistive technology has detail 0. A finger moves a
+            // little in a normal tap, and a touch drag scrolls.
+            if (
+              from &&
+              !from.touch &&
+              e.detail > 0 &&
+              Math.hypot(e.clientX - from.x, e.clientY - from.y) > 4 &&
+              window.getSelection()?.isCollapsed === false
+            )
+              return;
             links.open(path, line, links.local && (e.metaKey || e.ctrlKey));
           }}
+          onKeyDown={(e) => {
+            if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+            e.preventDefault();
+            if (!e.repeat) links.open(path, line, links.local && (e.metaKey || e.ctrlKey));
+          }}
         >
-          {text}
-        </button>
+          {text.split("/").map((part, i) => (
+            <React.Fragment key={i}>
+              {i > 0 && (
+                <>
+                  /<wbr />
+                </>
+              )}
+              {part}
+            </React.Fragment>
+          ))}
+        </span>
       </FileLinkMenu>
     </code>
   );

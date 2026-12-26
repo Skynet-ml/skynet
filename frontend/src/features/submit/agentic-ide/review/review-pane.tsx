@@ -952,7 +952,7 @@ export function ReviewPane({
                         </span>
                         <Caret
                           open={!shut}
-                          className="text-muted-foreground opacity-0 transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-focus-within/diff-header:opacity-100 group-hover/diff-header:opacity-100"
+                          className="text-muted-foreground opacity-0 transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-focus-within/diff-header:opacity-100 group-hover/diff-header:opacity-100 any-pointer-coarse:opacity-100"
                         />
                       </button>
                       <FileCounts file={f} />

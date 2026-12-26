@@ -557,8 +557,8 @@ export function ResultBody({ result, isError }: { result: unknown; isError: bool
     const parsed = parseJsonText(trimmed) ?? parseTagText(trimmed);
     if (parsed) {
       return (
-        <div className="group/output relative">
-          <div className="pe-7">
+        <div className="group/output relative any-pointer-coarse:min-h-[44px]">
+          <div className="pe-7 any-pointer-coarse:pe-[48px]">
             <ResultBody result={parsed} isError={isError} />
           </div>
           <CopyButton
@@ -566,7 +566,7 @@ export function ResultBody({ result, isError }: { result: unknown; isError: bool
             ariaLabel={msg("auto.features.agent.panel.components.toolcallrow.literal.10")}
             copiedAriaLabel={msg("auto.features.agent.panel.components.toolcallrow.literal.9")}
             stopPropagation
-            className="absolute end-0 top-0 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/output:opacity-100 motion-reduce:transition-none"
+            className="absolute end-0 top-0 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/output:opacity-100 any-pointer-coarse:opacity-100 motion-reduce:transition-none"
           />
         </div>
       );
@@ -575,14 +575,14 @@ export function ResultBody({ result, isError }: { result: unknown; isError: bool
       return <ToolProse text={trimmed} />;
     }
     return (
-      <div className="group/output relative" dir="ltr">
-        <OutputBox text={trimmed} isError={isError} testId="tool-result-output" className="pe-9" />
+      <div className="group/output relative any-pointer-coarse:min-h-[44px]" dir="ltr">
+        <OutputBox text={trimmed} isError={isError} testId="tool-result-output" className="pe-9 any-pointer-coarse:py-[13px] any-pointer-coarse:pe-[48px]" />
         <CopyButton
           text={trimmed}
           ariaLabel={msg("auto.features.agent.panel.components.toolcallrow.literal.10")}
           copiedAriaLabel={msg("auto.features.agent.panel.components.toolcallrow.literal.9")}
           stopPropagation
-          className="absolute end-1.5 top-1.5 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/output:opacity-100 motion-reduce:transition-none"
+          className="absolute end-1.5 top-1.5 any-pointer-coarse:end-0 any-pointer-coarse:top-0 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/output:opacity-100 any-pointer-coarse:opacity-100 motion-reduce:transition-none"
         />
       </div>
     );
