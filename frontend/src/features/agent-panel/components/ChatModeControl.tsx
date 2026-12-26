@@ -6,6 +6,7 @@ import { FastForward, Pause, Play, PlayPause } from "@/shared/ui/icons";
 import { formatMsg } from "@/shared/lib/messages";
 
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
+import { FOCUS_RING } from "@/shared/lib/focus-ring";
 import { cn } from "@/shared/lib/utils";
 
 import { CHAT_MODES, CHAT_MODE_DESCRIPTION, CHAT_MODE_HUE, CHAT_MODE_LABEL } from "@/shared/lib/chat-mode";
@@ -48,6 +49,7 @@ export function ChatModeControl({ mode, onChange, modes = CHAT_MODES, className 
             }}
             aria-label={formatMsg("agent.mode.trigger", { mode: label })}
             className={cn(
+              FOCUS_RING,
               "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-7 shrink-0 items-center justify-center rounded-lg",
               "transition-[background-color,transform] duration-150 ease-out motion-reduce:transition-none hover:bg-accent/60 active:scale-[0.97] cursor-pointer [@media(hover:none)_and_(pointer:coarse)]:size-11",
               className,

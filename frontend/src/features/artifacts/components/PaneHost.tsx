@@ -6,6 +6,7 @@ import type { Message } from "@/shared/ui/agent/model-parts";
 import { DetachedFiles, FileTabsContext, type FileTabs } from "@/shared/lib/file-tabs";
 import { webPicked } from "@/shared/lib/api";
 import { registerLinkOpener } from "@/shared/lib/in-app-links";
+import { FOCUS_RING, FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
@@ -945,7 +946,7 @@ export function PaneHost({
                   <ContextMenuTrigger asChild>
                     <div
                       data-chip={tab.id}
-                      className={cn(tabClass(active), "ps-2.5 pe-1", tab.preview && "italic")}
+                      className={cn(tabClass(active), "gap-0 pe-1", tab.preview && "italic")}
                     >
                       <button
                         type="button"
@@ -955,7 +956,10 @@ export function PaneHost({
                             ? formatMsg("artifacts.preview_tab", { title: name })
                             : undefined
                         }
-                        className="flex min-w-0 items-center gap-1.5"
+                        className={cn(
+                          FOCUS_RING_INSET,
+                          "flex h-full min-w-0 items-center gap-1.5 rounded-md ps-2.5 pe-1.5",
+                        )}
                         onClick={() => select(tab)}
                         onDoubleClick={() => setOpened((s) => keepTab(s, tab.id))}
                         // The keyboard's way to keep a preview, as a double-click does.
@@ -970,7 +974,10 @@ export function PaneHost({
                         <button
                           type="button"
                           aria-label={formatMsg("artifacts.close_tab", { title: name })}
-                          className="flex size-5 shrink-0 items-center justify-center rounded transition-colors duration-150 ease-out hover:bg-accent motion-reduce:transition-none"
+                          className={cn(
+                            FOCUS_RING,
+                            "flex size-5 shrink-0 items-center justify-center rounded transition-colors duration-150 ease-out hover:bg-accent motion-reduce:transition-none",
+                          )}
                           onClick={(e) => {
                             // The last tab closes the pane, and the row then shows an Overview
                             // tab: a chip that already left would stay invisible there.
@@ -1017,7 +1024,10 @@ export function PaneHost({
             <button
               type="button"
               aria-label={msg("artifacts.new_tab")}
-              className="ms-1 me-1.5 flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-muted hover:text-foreground motion-reduce:transition-none"
+              className={cn(
+                FOCUS_RING,
+                "ms-1 me-1.5 flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-muted hover:text-foreground motion-reduce:transition-none",
+              )}
               onClick={addTab}
             >
               <Plus className="size-3.5" aria-hidden />
