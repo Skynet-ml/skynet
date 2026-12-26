@@ -480,6 +480,9 @@ def test_a_hidden_model_comes_back_and_a_failed_read_changes_nothing(
         (10_000, (500, 11_500, 0, 0), 0, 0.1),
         # Reasoning that the template can drop makes the range too wide to tell.
         (10_000, (0, 10_000, 0, 5_000), 0, None),
+        # Outside even that wide range, on each side, the count is wrong.
+        (10_000, (0, 12_000, 0, 5_000), 0, 0.2),
+        (10_000, (0, 4_000, 0, 5_000), 0, 0.1),
     ],
 )
 def test_the_gap_is_what_lies_outside_the_possible_growth(
@@ -487,6 +490,60 @@ def test_the_gap_is_what_lies_outside_the_possible_growth(
 ) -> None:
     """Only a growth that the messages cannot explain counts against the tokenizer."""
     assert generalist.growth_gap(grown, counts, added) == (None if gap is None else pytest.approx(gap))
+
+
+@pytest.mark.parametrize(
+    ("block", "compared"),
+    [
+        ({"type": "reasoning.text", "text": "thinking"}, True),
+        ({"type": "reasoning.summary", "summary": "thinking"}, True),
+        ({"type": "reasoning.encrypted", "data": "opaque"}, False),
+    ],
+)
+def test_a_growth_with_encrypted_reasoning_is_not_compared(block: dict[str, str], compared: bool) -> None:
+    """The provider counts the encrypted reasoning, so its growth says nothing about the tokenizer."""
+    summary = {"type": "reasoning.summary", "summary": "short"}
+    asked = {"role": "user", "content": "go"}
+    answer = {"role": "assistant", "content": "ok", "reasoning_details": [summary, block]}
+    first = {"provider": "Host", "messages": [asked], "usage": {"prompt_tokens": 1_000}}
+    last = {"provider": "Host", "messages": [asked, answer], "usage": {"prompt_tokens": 9_000}}
+    assert (generalist._growth_parts(first, last) is not None) == compared
+
+
+@pytest.mark.parametrize(("share", "bad"), [(1.0, False), (0.7, True), (1.6, True)])
+def test_a_turn_with_reasoning_and_many_tool_calls_reports_only_a_wrong_count(share: float, bad: bool) -> None:
+    """The template writes each call id twice, and that is no fault of the tokenizer."""
+    model = "openrouter/openai/gpt-6-astra"
+    source = source_for(model)
+    ids = [f"call_{hashlib.sha256(bytes([n])).hexdigest()[:24]}" for n in range(40)]
+    function = {"name": "run", "arguments": '{"code": "x"}'}
+    calls = [{"id": one, "function": function} for one in ids]
+    asked = {"role": "user", "content": "go"}
+    thinking = "I read the file and then I run the code. " * 60
+    answer = {"role": "assistant", "content": "", "reasoning_content": thinking, "tool_calls": calls}
+    results = [{"role": "tool", "tool_call_id": one, "content": "one line of output " * 40} for one in ids]
+    texts = [thinking, *ids, *ids]
+    texts += [*function.values()] * len(calls)
+    texts += [result["content"] for result in results]
+    marks = 10 * (1 + len(results))
+    grown = sum(token_count.count_parts(model, [[text] for text in texts], 60, source=source)) + marks
+    first = {"provider": "Host", "messages": [asked], "usage": {"prompt_tokens": 1_000}}
+    usage = {"prompt_tokens": 1_000 + round(grown * share)}
+    last = {"provider": "Host", "messages": [asked, answer, *results], "usage": usage}
+    gaps: list[float | None] = []
+    generalist.turn_context_usage(
+        [first, last],
+        model=model,
+        connector_names=set(),
+        skill_names=[],
+        skill_texts=[],
+        window=200_000,
+        max_output=8_192,
+        previous=None,
+        on_count=lambda _tokenizer, gap: gaps.append(gap),
+    )
+    assert len(gaps) == 1
+    assert ((gaps[0] or 0) > stored_tokenizers.MAX_GAP) == bad
 
 
 def test_a_tokenizer_that_misses_the_vendors_count_loses_its_place(

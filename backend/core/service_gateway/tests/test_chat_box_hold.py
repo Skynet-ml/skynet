@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Iterator
+from concurrent.futures import Future
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -20,6 +22,7 @@ from core.service_gateway.agents import attachment_sandbox
 from core.service_gateway.agents.attachment_sandbox import CUT_TRIES
 from core.service_gateway.agents.chat_box_hold import (
     HOLD_MARGIN_SECONDS,
+    HOLD_NETWORK_BYTES,
     HOLD_SECONDS,
     BoxHold,
     BoxHoldError,
@@ -232,11 +235,103 @@ def test_the_hold_covers_and_pays_the_transfer(engine: Engine, network: bool) ->
     assert open_holds(engine) == 0
 
 
-def test_the_reserved_transfer_never_grows(engine: Engine) -> None:
-    """Check that more time holds no more transfer, and that the reserve is the most that the user pays."""
+def test_two_dollars_pay_for_many_open_boxes(engine: Engine) -> None:
+    """Check that the first hold of a box with a network leaves most of a small balance free."""
+    fund(engine, 200)
+    for _ in range(8):
+        hold = BoxHold(engine, "alice", 2, LIFETIME)
+        hold.open(network=True)
+        assert not hold.due(DUE_SECONDS - 1)
+    assert open_holds(engine) == 8
+
+
+def test_the_held_transfer_grows_with_the_measured_use(engine: Engine) -> None:
+    """Check each step up to the limit, and that no later look asks for more."""
     fund(engine, 1000)
     hold = BoxHold(engine, "alice", 2, LIFETIME)
     hold.open(network=True)
+    hold.watch(HOLD_NETWORK_BYTES // 2 - 1)
+    assert not hold.due(1)
+
+    covered = [hold.network_covered]
+    for used in range(HOLD_NETWORK_BYTES // 2, 2 * GB, HOLD_NETWORK_BYTES // 10):
+        hold.watch(used)
+        if hold.due(1):
+            hold.cover(1)
+            covered.append(hold.network_covered)
+        assert not hold.transfer_unpaid()
+        assert not hold.transfer_spent()
+    steps = [after - before for before, after in pairwise(covered)]
+    assert covered[-1] == 2 * GB
+    assert min(steps) >= HOLD_NETWORK_BYTES // 2
+    assert not hold.due(1)
+
+    hold.watch(2 * GB)
+    assert hold.transfer_spent()
+
+
+@pytest.mark.parametrize("left", [0, 1, HOLD_NETWORK_BYTES // 2])
+def test_a_small_rest_of_the_transfer_is_held_at_once(engine: Engine, left: int) -> None:
+    """Check that no later step is too small for the wallet, also at the end of the box's lifetime."""
+    fund(engine, 1000)
+    hold = BoxHold(engine, "alice", 2, HOLD_SECONDS)
+    hold.open(network=True)
+    hold.watch(2 * GB - HOLD_NETWORK_BYTES - left)
+    hold.cover(1)
+    assert hold.network_covered == 2 * GB
+    assert not hold.due(HOLD_SECONDS)
+
+
+def test_the_wallet_refuses_transfer_that_the_balance_cannot_pay(engine: Engine) -> None:
+    """Check that the refused step changes nothing, and that the box knows when its bytes are unpaid."""
+    fund(engine, box_cents(HOLD_SECONDS, transferred=HOLD_NETWORK_BYTES))
+    hold = BoxHold(engine, "alice", 2, LIFETIME)
+    hold.open(network=True)
+    hold.watch(HOLD_NETWORK_BYTES - 1)
+    assert hold.due(1)
+    with pytest.raises(BoxUnpaidError):
+        hold.cover(1)
+    assert (hold.network_covered, hold.transfer_unpaid()) == (HOLD_NETWORK_BYTES, False)
+    hold.watch(HOLD_NETWORK_BYTES)
+    assert (hold.transfer_unpaid(), hold.transfer_spent()) == (True, False)
+
+
+@pytest.mark.parametrize("free", [1000, 5, 0])
+def test_transfer_above_the_held_part_is_paid_as_far_as_the_balance_goes(engine: Engine, free: int) -> None:
+    """Check that bytes which moved between two looks are paid from the balance, and never above it."""
+    balance = box_cents(HOLD_SECONDS, transferred=HOLD_NETWORK_BYTES) + free
+    fund(engine, balance)
+    hold = BoxHold(engine, "alice", 2, LIFETIME)
+    hold.open(network=True)
+    hold.count(2 * GB)
+    hold.end(10)
+    assert sum(wallet_charges(engine)) == min(balance, box_cents(10, transferred=2 * GB))
+    assert open_holds(engine) == 0
+
+
+def test_a_box_that_uses_unpaid_transfer_loses_its_network_and_keeps_its_time(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """All tries to cut come at once, and then a failed save is done again in the paid time."""
+    box = _refused_box(chat, monkeypatch, cut_failures=1)
+    chat.now -= DUE_SECONDS - 10
+    box.transferred = HOLD_NETWORK_BYTES
+    chat.objects.down = True
+    chat.runner._on_timer()
+    assert (box.cut, box.cut_calls, box.stopped) == (True, 2, False)
+
+    chat.objects.down = False
+    chat.runner._on_timer()
+    assert box.stopped
+    assert "add credit" in chat.run("cat repo/late.txt")
+
+
+def test_the_transfer_limit_never_grows(engine: Engine) -> None:
+    """Check that more time adds no more transfer, and that the limit is the most that the user pays."""
+    fund(engine, 1000)
+    hold = BoxHold(engine, "alice", 2, LIFETIME)
+    hold.open(network=True)
+    hold.watch(0)
     hold.count(2 * GB - 1)
     hold.cover(HOLD_SECONDS)
     assert (hold.network_covered, hold.transfer_spent()) == (2 * GB, False)
@@ -419,7 +514,7 @@ def test_an_unpaid_box_loses_its_network_before_the_save(
     """A slow or a failed save moves no more unpaid bytes, also when credit comes back meanwhile."""
     take = BoxHold.open
     monkeypatch.setattr(BoxHold, "open", lambda self, **_: take(self, network=True))
-    fund(chat.engine, box_cents(HOLD_SECONDS, transferred=2 * GB))
+    fund(chat.engine, box_cents(HOLD_SECONDS, transferred=HOLD_NETWORK_BYTES))
     _serve(chat)
     save, seen = DurableCopy.save, []
     box = chat.boxes[0]
@@ -457,7 +552,7 @@ def _refused_box(chat: RepoChat, monkeypatch: pytest.MonkeyPatch, *, cut_failure
     """
     take = BoxHold.open
     monkeypatch.setattr(BoxHold, "open", lambda self, **_: take(self, network=True))
-    fund(chat.engine, box_cents(HOLD_SECONDS, transferred=2 * GB))
+    fund(chat.engine, box_cents(HOLD_SECONDS, transferred=HOLD_NETWORK_BYTES))
     _serve(chat)
     box = chat.boxes[0]
     (box.root / "repo/late.txt").write_text("late\n")
@@ -523,7 +618,7 @@ def test_a_new_box_starts_without_the_refusal_of_the_old_one(chat: RepoChat, mon
         chat.runner._on_timer()
     old.lost = True
     chat.objects.down = False
-    fund(chat.engine, box_cents(HOLD_SECONDS, transferred=2 * GB))
+    fund(chat.engine, box_cents(HOLD_SECONDS, transferred=HOLD_NETWORK_BYTES))
     chat.run("true")
     new = chat.boxes[-1]
     assert new is not old
@@ -684,6 +779,50 @@ def test_a_background_process_is_paid_between_turns(chat: RepoChat) -> None:
     assert chat.runner._hold.covered > 1800
     assert chat.runner.take_charge_cents() == box_cents(1800)
     assert sum(chat.charges) == box_cents(1800)
+
+
+@pytest.mark.parametrize("outage", [False, True])
+def test_a_refused_hold_is_not_asked_again_while_an_image_is_made(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch, outage: bool
+) -> None:
+    """Check that a wallet with no funds is asked once, that an outage is tried again, and that the image is made."""
+    monkeypatch.setattr(attachment_sandbox, "_SAVE_LOOK_SECONDS", 0.01)
+    chat.run("true")
+    hold = chat.runner._hold
+    assert hold is not None
+    # The hold took its part of the balance before, so nothing is free now.
+    fund(chat.engine, 0)
+    work: Future[None] = Future()
+    errors: list[Exception] = []
+    cover = hold.cover
+
+    def watched(live: float) -> None:
+        """Keep what the wallet answers.
+
+        Args:
+            live: The box's live time.
+
+        Raises:
+            ConnectionError: During an outage.
+            BoxUnpaidError: When the wallet has no funds.
+        """
+        try:
+            if outage:
+                raise ConnectionError("no database")
+            cover(live)
+        except Exception as error:
+            errors.append(error)
+            raise
+
+    monkeypatch.setattr(hold, "cover", watched)
+    threading.Timer(0.5, work.set_result, [None]).start()
+    chat.runner._pay_while(work, hold, lambda: hold.covered)
+
+    assert work.done()
+    if outage:
+        assert len(errors) > 1
+    else:
+        assert [type(error) for error in errors] == [BoxUnpaidError]
 
 
 def test_a_settle_that_fails_is_done_again(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:

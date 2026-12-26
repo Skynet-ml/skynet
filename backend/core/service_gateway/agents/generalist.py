@@ -6418,6 +6418,35 @@ def _message_texts(message: Mapping[str, Any]) -> list[str]:
     return texts
 
 
+def _tool_call_ids(message: Mapping[str, Any]) -> list[str]:
+    """Read the ids that tie tool calls to their results in one chat message.
+
+    Args:
+        message: One LiteLLM chat message.
+
+    Returns:
+        The id of each tool call, or the id that a tool result answers.
+    """
+    calls = message.get("tool_calls") or []
+    ids = [call.get("id") if isinstance(call, Mapping) else getattr(call, "id", None) for call in calls]
+    return [value for value in (*ids, message.get("tool_call_id")) if isinstance(value, str)]
+
+
+def _hidden_reasoning(message: Mapping[str, Any]) -> bool:
+    """Tell whether a message replays reasoning that has no readable text.
+
+    Args:
+        message: One LiteLLM chat message.
+
+    Returns:
+        ``True`` when a ``reasoning_details`` block is encrypted or empty.
+    """
+    return any(
+        isinstance(block, Mapping) and not (block.get("text") or block.get("summary"))
+        for block in message.get("reasoning_details") or []
+    )
+
+
 def _text_length(texts: Iterable[str]) -> int:
     """Count the characters of some texts, the size of a part when no tokenizer can count it.
 
@@ -6525,8 +6554,8 @@ def _growth_parts(first: Mapping[str, Any], last: Mapping[str, Any]) -> tuple[li
         last: The turn's last measured call.
 
     Returns:
-        The content of the first and the last call, then their reasoning and
-        tool calls, each without the messages that both share, and the number
+        The content of the first and the last call, then their reasoning,
+        tool calls and ids, each without the messages that both share, and the number
         of added messages. ``None`` when the two calls cannot be compared.
     """
     provider = first.get("provider")
@@ -6549,12 +6578,17 @@ def _growth_parts(first: Mapping[str, Any], last: Mapping[str, Any]) -> tuple[li
         shared += 1
     # The calls also end with a note that changes each time, so the messages are not only added.
     rests = [messages[shared:] for messages in rests]
-    if any(_image_parts(message) for messages in rests for message in messages):
+    # The provider can count an image or encrypted reasoning, but nobody here can.
+    if any(_image_parts(message) or _hidden_reasoning(message) for messages in rests for message in messages):
         return None
     content = [[text for m in messages for text in _content_texts(m.get("content"))] for messages in rests]
-    # ``_message_texts`` starts with the texts of the content.
+    # ``_message_texts`` starts with the texts of the content. A template can also write the tool call ids.
     others = [
-        [text for m in messages for text in _message_texts(m)[len(_content_texts(m.get("content"))) :]]
+        [
+            text
+            for m in messages
+            for text in (*_message_texts(m)[len(_content_texts(m.get("content"))) :], *_tool_call_ids(m))
+        ]
         for messages in rests
     ]
     parts = [*content, *others]
@@ -6576,15 +6610,17 @@ def growth_gap(grown: int, counts: Sequence[int], added: int) -> float | None:
 
     Returns:
         How far the reported growth is outside the range, as a share of it, or
-        ``None`` when the range is too wide to tell.
+        ``None`` when it is inside a range that is too wide to tell.
     """
     firm = counts[1] - counts[0]
     loose = counts[3] - counts[2]
     low = firm + min(0, loose)
     high = firm + max(0, loose) + _MESSAGE_MARKS * added
-    if high - low > _GROWTH_RANGE * grown:
+    outside = max(0, low - grown, grown - high)
+    # A growth inside a wide range proves nothing, but one outside it shows a wrong count at any width.
+    if not outside and high - low > _GROWTH_RANGE * grown:
         return None
-    return max(0, low - grown, grown - high) / grown
+    return outside / grown
 
 
 def turn_context_usage(
