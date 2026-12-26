@@ -22,6 +22,9 @@ from typing import Any
 from ....config import Settings
 from ....exceptions import ServiceError
 from ....i18n import t
+from ....platform_compat import new_group_kwargs
+from ....sandbox.errors import SandboxFatalError
+from ....sandbox.local_image import bundled_image, ensure_bundled_image
 from . import sandbox_runtime as _sandbox_runtime
 from .container_sandbox import container_sandbox_unavailable_reason
 
@@ -171,7 +174,7 @@ _PROBE_TIMEOUT_SECONDS = 10.0
 # One catalog request asks for availability several times; a short-lived answer
 # keeps a stalled daemon from costing one probe timeout per question.
 _PROBE_CACHE_SECONDS = 5.0
-_probe_cache: dict[tuple[str, str], tuple[float, str | None]] = {}
+_probe_cache: dict[tuple[str, str, str], tuple[float, str | None]] = {}
 _probe_cache_lock = threading.Lock()
 
 
@@ -192,7 +195,9 @@ def _docker(
         ServiceError: When the CLI is missing, cannot run, or does not answer in time.
     """
     try:
-        return subprocess.run([docker_bin, *args], capture_output=True, timeout=timeout, check=False)
+        return subprocess.run(
+            [docker_bin, *args], capture_output=True, timeout=timeout, check=False, **new_group_kwargs()
+        )
     except FileNotFoundError as error:
         raise ServiceError(t("sandbox.docker_unavailable")) from error
     except OSError as error:
@@ -206,7 +211,7 @@ def _docker(
 def docker_sandbox_unavailable_reason(settings: Settings) -> str | None:
     """Explain why local Docker sandboxes cannot start, or return ``None``.
 
-    The answer is reused for a few seconds per Docker CLI and image.
+    The answer is reused for a few seconds per Docker CLI, image and image folder.
 
     Args:
         settings: The backend settings with the Docker CLI and local image id.
@@ -214,7 +219,7 @@ def docker_sandbox_unavailable_reason(settings: Settings) -> str | None:
     Returns:
         A user-facing reason, or ``None`` when the daemon runs and the image exists.
     """
-    key = (settings.docker_bin, settings.local_sandbox_image or "")
+    key = (settings.docker_bin, settings.local_sandbox_image or "", settings.local_sandbox_image_dir)
     now = time.monotonic()
     with _probe_cache_lock:
         cached = _probe_cache.get(key)
@@ -233,7 +238,8 @@ def _probe_docker(settings: Settings) -> str | None:
         settings: The backend settings with the Docker CLI and local image id.
 
     Returns:
-        A user-facing reason, or ``None`` when the daemon runs and the image exists.
+        A user-facing reason, or ``None`` when the daemon runs and the image
+        exists or the desktop app can load it.
     """
     if shutil.which(settings.docker_bin) is None:
         return t("sandbox.docker_unavailable")
@@ -246,6 +252,13 @@ def _probe_docker(settings: Settings) -> str | None:
     if daemon.returncode != 0:
         return t("sandbox.docker_unavailable")
     image = settings.local_sandbox_image
+    if not image and settings.local_sandbox_image_dir:
+        # The first work that needs a box loads the image (SKY-1472). A check must answer fast, so it only looks.
+        try:
+            bundled_image(settings)
+        except SandboxFatalError as error:
+            return str(error)
+        return None
     if not image:
         return t("sandbox.docker_image_missing")
     try:
@@ -307,7 +320,8 @@ def sandbox_runtime_from_settings(settings: Settings) -> SandboxRuntime | None:
         A runtime, or ``None`` when :func:`sandbox_unavailable_reason` is set.
 
     Raises:
-        SandboxFatalError: The async backend cannot load its provider.
+        SandboxFatalError: The async backend cannot load its provider, or
+            Docker cannot get the desktop app's image.
     """
     if current_sandbox_runtime() is not None:
         return current_sandbox_runtime()
@@ -318,7 +332,10 @@ def sandbox_runtime_from_settings(settings: Settings) -> SandboxRuntime | None:
             "apple_container", image=settings.local_sandbox_image or None, container_bin=settings.container_bin
         )
     if settings.local_mode:
-        return AsyncBridgeRuntime("docker", image=settings.local_sandbox_image or None, docker_bin=settings.docker_bin)
+        image = settings.local_sandbox_image or None
+        if image is None and settings.local_sandbox_image_dir:
+            image = ensure_bundled_image(settings)
+        return AsyncBridgeRuntime("docker", image=image, docker_bin=settings.docker_bin)
     return AsyncBridgeRuntime("vercel")
 
 
