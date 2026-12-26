@@ -1178,6 +1178,43 @@ def test_a_new_url_drops_the_client_secret(tmp_path: Path, security: FakeSecurit
     assert security.items == {}
 
 
+def test_a_failed_save_of_a_new_client_secret_keeps_the_old_one(
+    tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The list keeps the old client when the store does not take the new secret, so the old secret stays too."""
+    manager = _manager(tmp_path, security)
+    manager.add_server(
+        {
+            "name": "docs",
+            "type": "http",
+            "url": MCP_URL,
+            "oauth": {"client_id": "pre-client", "client_secret": "pre-secret"},
+        }
+    )
+    before = dict(security.items)
+
+    def refuse(*_args: Any, **_kwargs: Any) -> bool:
+        """Fail as a store that cannot encrypt the secret.
+
+        Args:
+            *_args: Unused.
+            **_kwargs: Unused.
+
+        Raises:
+            OSError: Always.
+        """
+        raise OSError
+
+    monkeypatch.setattr(manager.secrets, "save", refuse)
+    with pytest.raises(OSError):
+        manager.update_server("docs", {"oauth": {"client_id": "new-client", "client_secret": "new-secret"}})
+
+    assert before
+    assert security.items == before
+    view = manager.list_servers(probe=False)[0]
+    assert (view["oauth"]["client_id"], view["oauth"]["client_secret_set"]) == ("pre-client", True)
+
+
 @pytest.mark.parametrize(
     "oauth",
     [
