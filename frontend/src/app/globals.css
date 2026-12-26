@@ -3404,8 +3404,9 @@ html[data-desktop-titlebar="overlay"]
   }
 }
 /* Settings > Account > Reduce motion. The media rules above follow only the OS, so this rule
-   gives the same calm page to a user who asks for it in the app. */
-html[data-reduce-motion] *,
+   gives the same calm page to a user who asks for it in the app. The bar of a toast is its
+   clock: the toast closes when the bar ends, so the bar keeps its time. */
+html[data-reduce-motion] *:where(:not(.Toastify__progress-bar--animated)),
 html[data-reduce-motion] *::before,
 html[data-reduce-motion] *::after {
   animation-duration: 0.01ms !important;
