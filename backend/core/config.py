@@ -533,6 +533,12 @@ class Settings(BaseSettings):
         "skynet-local-sandbox:<tag> or skynet-local-sandbox@sha256:<64 hex> for apple_container. "
         "Empty means not built.",
     )
+    local_sandbox_image_dir: str = Field(
+        default="",
+        validation_alias="APP_LOCAL_SANDBOX_IMAGE_DIR",
+        description="Folder with the desktop app's Docker sandbox images: amd64/ and arm64/, each with image.tar and "
+        "image.json. The docker provider loads the image from it when APP_LOCAL_SANDBOX_IMAGE is empty.",
+    )
     # A pattern, not a Literal: ty checks ``Settings(**dict_of_str)`` calls
     # field by field, and a Literal field fails each of them.
     local_sandbox_provider: str = Field(

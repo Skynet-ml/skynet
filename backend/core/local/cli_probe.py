@@ -17,6 +17,7 @@ import subprocess
 from core.config import Settings
 from core.local import cli_settings
 from core.local.cli_catalog import CliProvider
+from core.platform_compat import IS_WINDOWS, new_group_kwargs
 
 CLI_IDS: tuple[CliProvider, ...] = ("codex", "claude", "antigravity")
 
@@ -49,6 +50,44 @@ CLI_ENV_KEYS = frozenset(
 )
 CLI_ENV_PREFIXES = ("LC_", "XDG_")
 
+# What a Windows program needs to start, to find its commands and the user's folders, and to write
+# temporary files (SKY-1472). Each value is a folder, a program or a list of file endings.
+_WINDOWS_ENV_KEYS = frozenset(
+    {
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "TEMP",
+        "TMP",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMDATA",
+    }
+)
+
+# How the Docker CLI on Windows finds its plugins and the engine that the user chose. No name here holds a secret.
+_WINDOWS_DOCKER_ENV_KEYS = frozenset(
+    {
+        "PROGRAMFILES",
+        "DOCKER_HOST",
+        "DOCKER_CONTEXT",
+        "DOCKER_CONFIG",
+        "DOCKER_CERT_PATH",
+        "DOCKER_TLS_VERIFY",
+    }
+)
+
+# The app reads PATH only when it starts.
+DOCKER_NOT_INSTALLED = (
+    "Docker is not installed on this computer. Install Docker Desktop or Rancher Desktop, then restart Skynet."
+)
+DOCKER_NOT_RUNNING = "Docker is not running on this computer. Start Docker Desktop or Rancher Desktop, then try again."
+DOCKER_WINDOWS_CONTAINERS = (
+    "Docker runs Windows containers on this computer. Switch Docker Desktop to Linux containers, then try again."
+)
+
 _PROBE_TIMEOUT_SECONDS = 15.0
 
 
@@ -56,8 +95,16 @@ def cli_env() -> dict[str, str]:
     """Return the allow-listed part of this process's environment.
 
     Returns:
-        The variables in ``CLI_ENV_KEYS`` or with a prefix in ``CLI_ENV_PREFIXES``.
+        The variables in ``CLI_ENV_KEYS`` or with a prefix in ``CLI_ENV_PREFIXES``. On Windows, where a
+        name has no case, also the ones in ``_WINDOWS_ENV_KEYS``.
     """
+    if IS_WINDOWS:
+        keys = CLI_ENV_KEYS | _WINDOWS_ENV_KEYS
+        return {
+            key: value
+            for key, value in os.environ.items()
+            if key.upper() in keys or key.upper().startswith(CLI_ENV_PREFIXES)
+        }
     return {key: value for key, value in os.environ.items() if key in CLI_ENV_KEYS or key.startswith(CLI_ENV_PREFIXES)}
 
 
@@ -76,11 +123,12 @@ def cli_folder_env(*names: str) -> dict[str, str]:
     return {name: folder for name, folder in found.items() if folder}
 
 
-def _run(args: list[str]) -> subprocess.CompletedProcess[str] | None:
+def _run(args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str] | None:
     """Run one probe command without a shell, input, or provider keys.
 
     Args:
         args: The command and its arguments.
+        env: The command's whole environment.
 
     Returns:
         The finished process, or ``None`` when it could not start or timed out.
@@ -89,11 +137,13 @@ def _run(args: list[str]) -> subprocess.CompletedProcess[str] | None:
         return subprocess.run(
             args,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=_PROBE_TIMEOUT_SECONDS,
-            env=cli_env(),
+            env=env,
             stdin=subprocess.DEVNULL,
             check=False,
+            **new_group_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -113,8 +163,34 @@ def antigravity_signed_out(text: str) -> bool:
     return "authentication required" in lowered or "please sign in" in lowered
 
 
+def _windows_docker_status(docker_bin: str) -> tuple[bool, str | None]:
+    """Check that Docker on Windows is there, runs, and runs Linux containers.
+
+    Args:
+        docker_bin: The Docker program.
+
+    Returns:
+        ``(True, None)`` when boxes can run, else ``(False, reason)``. Each reason
+        names the one step that the user must do.
+    """
+    path = shutil.which(docker_bin)
+    if path is None:
+        return False, DOCKER_NOT_INSTALLED
+    docker_env = {key: value for key, value in os.environ.items() if key.upper() in _WINDOWS_DOCKER_ENV_KEYS}
+    result = _run([path, "info", "--format", "{{.OSType}}"], cli_env() | docker_env)
+    system = result.stdout.strip() if result is not None and result.returncode == 0 else ""
+    # An old CLI exits with 0 and prints nothing when no engine answers.
+    if not system:
+        return False, DOCKER_NOT_RUNNING
+    if system != "linux":
+        return False, DOCKER_WINDOWS_CONTAINERS
+    return True, None
+
+
 def docker_status(settings: Settings) -> tuple[bool, str | None]:
     """Check that the Docker CLI exists and its daemon answers.
+
+    On Windows, also check that Docker runs Linux containers.
 
     Args:
         settings: Settings with ``docker_bin``.
@@ -122,10 +198,12 @@ def docker_status(settings: Settings) -> tuple[bool, str | None]:
     Returns:
         ``(True, None)`` when ``docker info`` succeeds, else ``(False, reason)``.
     """
+    if IS_WINDOWS:
+        return _windows_docker_status(settings.docker_bin)
     path = shutil.which(settings.docker_bin)
     if path is None:
         return False, f"Docker CLI not found: {settings.docker_bin}"
-    result = _run([path, "info", "--format", "{{.ServerVersion}}"])
+    result = _run([path, "info", "--format", "{{.ServerVersion}}"], cli_env())
     if result is None:
         return False, "Docker did not answer in time"
     if result.returncode != 0:

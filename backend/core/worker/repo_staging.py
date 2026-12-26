@@ -85,6 +85,7 @@ from ..models.blackbox import (
 )
 from ..models.common import ModelConfig
 from ..models.hardening import HardeningJob, HardeningJobModel
+from ..platform_compat import new_group_kwargs
 from ..sandbox.errors import SandboxInfraError, SandboxTransientError, program_refused
 from ..sandbox.image_build import (
     CODEBUILD_PLATFORM,
@@ -2331,7 +2332,7 @@ def image_builder(config: Any = settings) -> ImageBuilder | None:
     if config.local_mode and config.local_sandbox_provider == "apple_container":
         return LocalContainerImageBuilder(container=config.container_bin)
     if config.local_mode:
-        return LocalDockerImageBuilder()
+        return LocalDockerImageBuilder(docker=config.docker_bin)
     return codebuild_builder(image_registry(config), config)
 
 
@@ -2674,7 +2675,7 @@ def _dockerfile_image(
     if source in _TEXT_SOURCES:
         context = staged.workdir / f"image-context-{source}"
         context.mkdir(parents=True, exist_ok=True)
-        (context / "Dockerfile").write_text(dockerfile, encoding="utf-8")
+        (context / "Dockerfile").write_text(dockerfile, encoding="utf-8", newline="\n")
         request = BuildRequest(context_dir=context, owner=image_owner(username), dockerfile="Dockerfile")
         label = _TEXT_SOURCES[source]
     else:
@@ -2875,7 +2876,11 @@ def _local_image_exists(image: str) -> bool:
         return True
     try:
         result = subprocess.run(
-            ["docker", "image", "inspect", image], capture_output=True, timeout=_INSPECT_TIMEOUT_SECONDS, check=False
+            [settings.docker_bin, "image", "inspect", image],
+            capture_output=True,
+            timeout=_INSPECT_TIMEOUT_SECONDS,
+            check=False,
+            **new_group_kwargs(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -3169,11 +3174,12 @@ def _local_image_user(image: str) -> tuple[str, ...] | None:
         return users if all(isinstance(user, str) for user in users) else None
     try:
         result = subprocess.run(
-            ["docker", "image", "inspect", "--format", "{{json .Config.User}}", image],
+            [settings.docker_bin, "image", "inspect", "--format", "{{json .Config.User}}", image],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             timeout=_INSPECT_TIMEOUT_SECONDS,
             check=False,
+            **new_group_kwargs(),
         )
         user = json.loads(result.stdout) if result.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired, ValueError):
@@ -4699,7 +4705,8 @@ def _suite_patch(archive: Path, files: dict[str, str], workdir: Path) -> str:
         base = _git(root, "write-tree").strip()
         for path, text in files.items():
             (root / path).parent.mkdir(parents=True, exist_ok=True)
-            (root / path).write_text(text, encoding="utf-8")
+            # Windows would write CRLF, and the patch must hold the text as it is.
+            (root / path).write_text(text, encoding="utf-8", newline="\n")
         _git(root, "add", "--all")
         return _git(root, "diff", "--cached", "--binary", base)
     finally:
@@ -4731,13 +4738,16 @@ def _git(cwd: Path, *arguments: str) -> str:
     Returns:
         Standard output.
     """
+    # Git for Windows does not start without SYSTEMROOT.
+    system = {name: os.environ[name] for name in ("SYSTEMROOT",) if name in os.environ}
     return subprocess.run(
         ["git", "-c", "core.autocrlf=false", *SAFE_GIT, *arguments],
         cwd=cwd,
         check=True,
         capture_output=True,
-        text=True,
-        env={"PATH": os.environ.get("PATH", ""), **_SCRATCH_GIT_ENV},
+        encoding="utf-8",
+        env={"PATH": os.environ.get("PATH", ""), **system, **_SCRATCH_GIT_ENV},
+        **new_group_kwargs(),
     ).stdout
 
 
