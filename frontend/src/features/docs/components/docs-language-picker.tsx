@@ -133,10 +133,9 @@ export function DocsLanguagePicker({
       {/* The same panel, rows and sliding fill as the app's language menu. */}
       <PopoverContent
         align="end"
-        className="bui-menu relative isolate w-64 rounded-none border-border bg-card p-1.5 backdrop-blur-none"
+        className="bui-menu w-64 rounded-none border-border bg-card p-1.5 backdrop-blur-none"
         onKeyDown={onKeyDown}
       >
-        <SlidingHighlight />
         <input
           ref={inputRef}
           value={query}
@@ -146,7 +145,9 @@ export function DocsLanguagePicker({
           aria-label={chrome.language}
           className="mb-1 w-full border-b border-border/60 bg-transparent p-2 text-sm text-foreground outline-none placeholder:text-muted-foreground/90"
         />
-        <div ref={listRef} role="listbox" className="max-h-72 overflow-y-auto">
+        <div ref={listRef} role="listbox" className="relative isolate max-h-72 overflow-y-auto">
+          {/* In the list, so the list clips the fill. The empty list has no fill: it would be taller than the text. */}
+          {results.length > 0 && <SlidingHighlight />}
           {results.length === 0 ? (
             <EmptyState
               variant="compact"
