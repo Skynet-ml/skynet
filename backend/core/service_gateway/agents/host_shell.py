@@ -171,7 +171,11 @@ _POWERSHELL_UTF8 = (
     "[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
 )
 # PowerShell reports 1 for every failed program. This keeps the program's own exit code.
-_POWERSHELL_EXIT = "if (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }"
+# Windows PowerShell also counts a program as failed when 2>&1 reads its error output, although it exits with 0.
+_POWERSHELL_EXIT = (
+    "if (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; "
+    "if ($LASTEXITCODE -ne 0 -or $Error[0].FullyQualifiedErrorId -notlike 'NativeCommandError*') { exit 1 } }"
+)
 
 _SHELL_RULES = (
     """\
@@ -202,11 +206,13 @@ program that they start. """
     + _SHELL_RULES
 )
 _POWERSHELL_POLICY = (
+    "Never start a command with using or param. "
     "When the execution policy blocks a script such as npm.ps1, run npm.cmd instead, and never change the policy."
 )
 _WINDOWS_SYNTAX = {
     _PWSH: _POWERSHELL_POLICY,
-    _WINDOWS_POWERSHELL: f"It has no && and no ||: use ; and if ($?) {{ }}. {_POWERSHELL_POLICY}",
+    _WINDOWS_POWERSHELL: f"It has no && and no ||: use ; and if ($?) {{ }}. "
+    f"Never write 2>&1: the output already holds the error output. {_POWERSHELL_POLICY}",
     _CMD: "A command is one line: join steps with &&.",
 }
 
@@ -333,26 +339,46 @@ def windows_shell() -> tuple[str, str]:
     return _CMD, ntpath.join(system, "cmd.exe")
 
 
-def _windows_argv(cmd: str) -> list[str]:
+def _cmd_literal(text: str) -> str:
+    """Escape a text so that ``cmd.exe`` passes it on and does not read it as syntax.
+
+    Args:
+        text: The text.
+
+    Returns:
+        The text with a caret before each special character. A caret also follows each ``%``, because
+        ``cmd.exe`` replaces ``%NAME%`` before it reads carets, and no variable has such a name.
+    """
+    return re.sub(r'(?<=%).|[%&|<>()^"]', r"^\g<0>", text)
+
+
+def _windows_argv(cmd: str, workspace: Path) -> list[str]:
     """Build the command line that runs a command on Windows, with UTF-8 input and output.
 
     Args:
         cmd: The command, in the syntax of :func:`windows_shell`.
+        workspace: The chat's folder.
 
     Returns:
         The command line to start.
 
     Raises:
-        ValueError: When only ``cmd.exe`` is there and the command has more than one line.
+        ValueError: When only ``cmd.exe`` is there, and the command has more than one line or the folder
+            is on a server.
     """
     name, program = windows_shell()
     if name == _CMD:
         # cmd.exe drops every line after the first one and gives no error.
         if "\n" in cmd.strip() or "\r" in cmd.strip():
             raise ValueError("cmd.exe runs one line only. Join the steps with &&.")
+        # In such a folder cmd.exe gives a warning and runs the command in C:\Windows.
+        if str(workspace).startswith("\\\\"):
+            raise ValueError("cmd.exe cannot run in a network folder. Pick a folder on a drive.")
         # The full path, because cmd.exe looks in the chat's folder first.
         chcp = ntpath.join(ntpath.dirname(program), "chcp.com")
-        return [program, "/d", "/s", "/c", f'"{chcp}" 65001 >nul & {cmd.strip()}']
+        # cmd.exe reads the code page only when it starts, so a second one runs the command.
+        inner = _cmd_literal(f'"{cmd.strip()}"')
+        return [program, "/d", "/s", "/c", f'"{chcp}" 65001 >nul & "{program}" /d /s /c {inner}']
     # Windows PowerShell can wait for the end of an open input pipe before it starts the command.
     input_format = ["-InputFormat", "None"] if name == _WINDOWS_POWERSHELL else []
     return [program, "-NoLogo", *input_format, "-Command", f"{_POWERSHELL_UTF8}{cmd}\n{_POWERSHELL_EXIT}"]
@@ -869,7 +895,7 @@ class HostCommandRunner(LocalCommandRunner):
             The command line to start.
         """
         if IS_WINDOWS:
-            return _windows_argv(cmd)
+            return _windows_argv(cmd, self.workspace)
         shell = os.environ.get("SHELL") or "/bin/zsh"
         # -i loads ~/.zshrc too, where tools such as gcloud usually add themselves to PATH.
         argv = [shell, "-l", "-i", "-c", cmd]

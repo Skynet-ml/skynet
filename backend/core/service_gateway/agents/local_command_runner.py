@@ -63,6 +63,10 @@ _SHELL = "/bin/bash"
 STDIN_WAIT_SECONDS = 10
 # How often the runner looks for the processes that a command left after its shell ended.
 _LEFT_POLL_SECONDS = 1.0
+# How long Windows may take to end the hidden console (conhost.exe) of a shell that ended.
+_CONSOLE_END_SECONDS = 2.0
+# The most input that one write on Windows holds, so little can still go out after the wait ends.
+_WINDOWS_INPUT_BYTES = 512
 # How often a command that a web worker left running looks for a Stop that reached another worker.
 _STOP_POLL_SECONDS = 1.0
 # How long a stopped command's output may take to close.
@@ -1053,9 +1057,10 @@ class LocalCommandRunner(SessionTable):
         if chars and session.process is not None and session.process.stdin is not None and not session.done:
             left = _send_input(session.process.stdin.fileno(), chars.encode())
             if left:
+                late = f" Up to {_WINDOWS_INPUT_BYTES} of them can still arrive." if IS_WINDOWS else ""
                 return (
                     f"Error: the command did not read its input within {STDIN_WAIT_SECONDS} seconds, "
-                    f"so {left} bytes were not sent. Read its output with empty chars, or end it."
+                    f"so {left} bytes were not sent.{late} Read its output with empty chars, or end it."
                 )
         return self.collect(
             session, started=started, yield_ms=clamp_yield_ms(yield_time_ms), max_output_tokens=max_output_tokens
@@ -1081,6 +1086,11 @@ class LocalCommandRunner(SessionTable):
             session.append(decoder.decode(chunk))
         session.append(decoder.decode(b"", final=True))
         exit_code = process.wait()
+        if IS_WINDOWS:
+            # The job also holds the shell's console process, which ends a moment after the shell.
+            deadline = time.monotonic() + _CONSOLE_END_SECONDS
+            while session_lives(process.pid) and time.monotonic() < deadline:
+                time.sleep(0.02)
         if session_lives(process.pid):
             # A redirected background child does not hold the output, so it outlives the shell and the pipe.
             session.shell_ended(exit_code)
@@ -1118,13 +1128,31 @@ class LocalCommandRunner(SessionTable):
         session.finish(exit_code)
 
 
+def _decode_old_code_page(error: UnicodeError) -> tuple[str, int]:
+    """Read bytes that are not UTF-8 in the PC's old code page, which Windows PowerShell uses for a syntax error.
+
+    Args:
+        error: The decoding error.
+
+    Returns:
+        The text of the bytes, and the position after them.
+    """
+    assert isinstance(error, UnicodeDecodeError)
+    return error.object[error.start : error.end].decode(_OLD_CODE_PAGE, "replace"), error.end
+
+
+# Python has this codec only on Windows.
+_OLD_CODE_PAGE = "oem"
+codecs.register_error("skynet-old-code-page", _decode_old_code_page)
+
+
 def _decoder() -> codecs.IncrementalDecoder:
     """Return a UTF-8 decoder that keeps a character split across two chunks.
 
     Returns:
         The incremental decoder.
     """
-    return codecs.getincrementaldecoder("utf-8")(errors="replace")
+    return codecs.getincrementaldecoder("utf-8")(errors="skynet-old-code-page" if IS_WINDOWS else "replace")
 
 
 def _send_input(fd: int, data: bytes) -> int:
@@ -1168,11 +1196,11 @@ def _send_input_on_thread(fd: int, data: bytes) -> int:
     stopped = threading.Event()
 
     def send() -> None:
-        """Write small pieces, so little can still go out after the wait ends."""
+        """Write the input in small pieces until the wait ends."""
         nonlocal left
         try:
             while left and not stopped.is_set():
-                left = left[os.write(fd, left[:512]) :]
+                left = left[os.write(fd, left[:_WINDOWS_INPUT_BYTES]) :]
         except OSError:
             left = b""
 

@@ -31,7 +31,10 @@ _CMD = r"D:\Win\System32\cmd.exe"
 _UTF8 = (
     "[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
 )
-_EXIT = "\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }"
+_EXIT = (
+    "\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; "
+    "if ($LASTEXITCODE -ne 0 -or $Error[0].FullyQualifiedErrorId -notlike 'NativeCommandError*') { exit 1 } }"
+)
 _MAC_WORDS = re.compile(r"\b(?:Macs?|macOS|zsh|Finder)\b")
 
 not_on_windows = pytest.mark.skipif(IS_WINDOWS, reason="pins the Mac behavior")
@@ -113,8 +116,91 @@ def test_the_first_shell_that_exists_runs_the_command(folder: Path, fake_windows
         "/d",
         "/s",
         "/c",
-        r'"D:\Win\System32\chcp.com" 65001 >nul & echo שלום',
+        r'"D:\Win\System32\chcp.com" 65001 >nul & "D:\Win\System32\cmd.exe" /d /s /c ^"echo שלום^"',
     ]
+
+
+def test_the_first_cmd_passes_the_command_on_as_it_is() -> None:
+    """The ``cmd.exe`` that sets the code page reads no quote, operator or variable of the command."""
+    assert host_shell._cmd_literal('echo "a & b" %OS:~0,3% ^| (x) 2>&1') == (
+        'echo ^"a ^& b^" ^%^OS:~0,3^%^ ^^^| ^(x^) 2^>^&1'
+    )
+
+
+def test_cmd_refuses_a_network_folder(fake_windows: Callable[..., None]) -> None:
+    """``cmd.exe`` would run the command in ``C:\\Windows`` instead; PowerShell can run there."""
+    share = Path(r"\\server\share\project")
+    with pytest.raises(ValueError, match="network folder"):
+        fake_windows(_CMD)
+        host_shell._windows_argv("del *.tmp", share)
+    fake_windows(_POWERSHELL)
+    assert host_shell._windows_argv("dir", share)[0] == _POWERSHELL
+
+
+@pytest.mark.parametrize("ends_after", [3, None])
+def test_the_console_of_an_ended_shell_is_not_a_program_that_still_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ends_after: int | None
+) -> None:
+    """A process that ends just after the shell does not count, and one that stays does."""
+    monkeypatch.setattr(local_command_runner, "IS_WINDOWS", True)
+    monkeypatch.setattr(local_command_runner, "_CONSOLE_END_SECONDS", 0.3)
+    monkeypatch.setattr(local_command_runner, "_LEFT_POLL_SECONDS", 0.01)
+    runner = LocalCommandRunner(tmp_path)
+    session = runner.open()
+    looks = 0
+
+    def lives(_pid: int) -> bool:
+        """Report a process for some looks, or until the runner told that the shell ended.
+
+        Args:
+            _pid: The shell.
+
+        Returns:
+            Whether the job still has a process.
+        """
+        nonlocal looks
+        looks += 1
+        return session.shell_exit_code is None if ends_after is None else looks <= ends_after
+
+    monkeypatch.setattr(local_command_runner, "session_lives", lives)
+    session.process = subprocess.Popen([sys.executable, "-c", "raise SystemExit(7)"], stdout=subprocess.PIPE)
+    runner._pump(session)
+    assert session.done
+    assert session.shell_exit_code == (7 if ends_after is None else None)
+
+
+def test_output_in_the_old_code_page_is_readable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows PowerShell writes a syntax error before it changes to UTF-8, and UTF-8 stays as it is."""
+    monkeypatch.setattr(local_command_runner, "IS_WINDOWS", True)
+    monkeypatch.setattr(local_command_runner, "_OLD_CODE_PAGE", "cp862")
+    decoder = local_command_runner._decoder()
+    raw = "שלום ".encode() + "עולם".encode("cp862")
+    assert "".join(decoder.decode(raw[i : i + 1]) for i in range(len(raw))) + decoder.decode(b"", True) == "שלום עולם"
+
+
+def test_the_input_error_tells_what_can_still_arrive(
+    fake_windows: Callable[..., None], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """On Windows the last piece can wait in the pipe, so the count of unsent bytes is not exact."""
+    monkeypatch.setattr(local_command_runner, "_send_input", lambda _fd, _data: 600)
+    runner = LocalCommandRunner(tmp_path)
+    session = runner.open()
+
+    class Input:
+        """Stand in for the open input."""
+
+        def fileno(self) -> int:
+            """Return a number, which the replaced sender does not use."""
+            return 0
+
+    class Shell:
+        """Stand in for a shell that does not read its input."""
+
+        stdin = Input()
+
+    session.process = Shell()  # ty: ignore[invalid-assignment]
+    result = runner.write_stdin(session.id, "x" * 600)
+    assert "600 bytes were not sent. Up to 512 of them can still arrive. Read" in result
 
 
 def test_a_pwsh_in_a_folder_that_is_not_absolute_never_runs(folder: Path, fake_windows: Callable[..., None]) -> None:
@@ -461,6 +547,41 @@ def test_a_real_command_gives_hebrew_output(runner: HostCommandRunner, folder: P
     assert str(folder.resolve()) in result
     assert "עולם" in result
     assert "Process exited with code 7" in result
+
+
+@pytest.mark.windows
+@real_windows
+def test_a_real_command_keeps_its_exit_code(runner: HostCommandRunner, shell: str) -> None:
+    """Error output that ``2>&1`` reads is no failure, and a real failure still is one."""
+    failed = "type missing.txt" if shell == "cmd.exe" else "cmd /c exit 0; Get-Item missing.txt"
+    for cmd, code in (
+        ('cmd /c "echo x 1>&2" 2>&1', 0),
+        ('cmd /c "echo x 1>&2 & exit 3" 2>&1', 3),
+        (failed, 1),
+    ):
+        assert f"Process exited with code {code}\n" in runner.exec_command(cmd, yield_time_ms=30_000), cmd
+
+
+@pytest.mark.windows
+@real_windows
+def test_the_second_real_cmd_reads_the_command_like_the_first(
+    runner: HostCommandRunner, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Quotes, operators, carets and variables mean the same as in one ``cmd.exe``."""
+    program = str(Path(os.environ["SYSTEMROOT"]) / "System32" / "cmd.exe")
+    monkeypatch.setattr(host_shell, "windows_shell", lambda: ("cmd.exe", program))
+    for cmd in (
+        'echo "a & b" ^& (c) %TERM% "%TERM%" %TERM:~0,2% %NOPE% 100% ^^ !x!',
+        "(echo one & echo two) | findstr two && echo yes || echo no",
+        'for %i in (1 2) do @echo "%i"',
+        'if "%TERM%"=="dumb" (echo x>"a b.txt" & type "a b.txt")',
+    ):
+        direct = subprocess.run(
+            f'{program} /d /s /c "{cmd}"', cwd=folder, env=runner.command_env(), capture_output=True, check=True
+        )
+        assert direct.stdout.decode().strip()
+        said = runner.exec_command(cmd, yield_time_ms=30_000).replace("\r\n", "\n")
+        assert direct.stdout.decode().replace("\r\n", "\n").strip() in said, cmd
 
 
 @pytest.mark.windows
