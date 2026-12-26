@@ -14,6 +14,7 @@ const fake = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, raw?: unknown) => unknown>(),
   appEvents: new Map<string, (...args: unknown[]) => void>(),
   request: vi.fn(),
+  popup: vi.fn(),
 }));
 
 class FakeDebugger extends EventEmitter {
@@ -63,6 +64,7 @@ class FakeContents extends EventEmitter {
 vi.mock("electron", () => ({
   app: { getPath: () => fake.userData, on: (name: string, fn: (...args: unknown[]) => void) => fake.appEvents.set(name, fn) },
   ipcMain: { handle: (name: string, fn: (event: unknown, raw?: unknown) => unknown) => fake.handlers.set(name, fn) },
+  Menu: { getApplicationMenu: () => ({ popup: fake.popup }) },
   net: { request: fake.request },
   session: { fromPartition: () => fake.session },
   WebContentsView: class {
@@ -78,6 +80,7 @@ vi.mock("electron", () => ({
   },
 }));
 
+const { AgentBrowser } = await import("../src/main/agent-browser");
 const { hardenAgentSession, parseBounds, setupAgentBrowser } = await import("../src/main/agent-browser-electron");
 
 describe("parseBounds", () => {
@@ -451,6 +454,48 @@ describe("setupAgentBrowser", () => {
     await waiting;
     press();
     expect((call("browser:state") as { tabs: unknown[] }).tabs).toHaveLength(1);
+  });
+
+  describe("Alt in a page", () => {
+    const platform = process.platform;
+    const on = (value: NodeJS.Platform) => Object.defineProperty(process, "platform", { value });
+    const alt = (type: "keyDown" | "keyUp") => fake.views[0].webContents.emit("before-input-event", { preventDefault() {} }, { type, key: "Alt", meta: false, control: false, shift: false, alt: type === "keyDown" });
+    beforeEach(() => {
+      fake.popup.mockClear();
+      appWindow = { isDestroyed: () => false, contentView: { children: [], addChildView() {}, removeChildView() {} }, webContents: { isDestroyed: () => false, send() {}, focus() {} } };
+    });
+    afterEach(() => on(platform));
+
+    it("opens the app menu on Windows only", async () => {
+      on("darwin");
+      await call("browser:command", { type: "new" });
+      alt("keyDown");
+      alt("keyUp");
+      expect(fake.popup).not.toHaveBeenCalled();
+      fake.views.length = 0;
+      on("win32");
+      await call("browser:command", { type: "new" });
+      alt("keyDown");
+      alt("keyUp");
+      expect(fake.popup).toHaveBeenCalledExactlyOnceWith({ window: appWindow, x: 0, y: 40 });
+    });
+
+    it("stays closed for each half of the key while an agent uses the tab", async () => {
+      on("win32");
+      await call("browser:command", { type: "new" });
+      const inUse = vi.spyOn(AgentBrowser.prototype, "inUse");
+      for (const [down, up] of [[true, true], [true, false], [false, true]]) {
+        inUse.mockReturnValue(down);
+        alt("keyDown");
+        inUse.mockReturnValue(up);
+        alt("keyUp");
+      }
+      inUse.mockRestore();
+      expect(fake.popup).not.toHaveBeenCalled();
+      alt("keyDown");
+      alt("keyUp");
+      expect(fake.popup).toHaveBeenCalledOnce();
+    });
   });
 
   it("sends the keys to the web app when a tab key shows an empty tab", async () => {

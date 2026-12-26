@@ -130,8 +130,8 @@ input {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  /* The top padding clears the macOS traffic lights. */
-  padding: 44px 32px 28px;
+  /* The top padding clears the macOS traffic lights and the Windows window buttons. */
+  padding: max(44px, calc(env(titlebar-area-height, 0px) + 4px)) 32px 28px;
 }
 
 .setup {
@@ -453,7 +453,7 @@ body[data-starting] .timeline {
   flex: 1;
 }
 body[data-starting] .timeline {
-  padding: 44px 32px 28px;
+  padding: max(44px, calc(env(titlebar-area-height, 0px) + 4px)) 32px 28px;
   border: 0;
   border-radius: 0;
 }
@@ -659,7 +659,7 @@ body[data-failed]::before {
   content: "";
   position: fixed;
   inset: 0 0 auto;
-  block-size: 40px;
+  block-size: max(40px, env(titlebar-area-height, 0px));
   -webkit-app-region: drag;
 }
 

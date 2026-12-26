@@ -1,14 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeTheme, safeStorage, screen, session, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
-import { appScheme, appUrlFromArgv, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, parseConnectorsCallback, parseLinkCallback, hostedDocsUrl, useAppScheme } from "./app-url";
+import { appScheme, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, hostedDocsUrl, useAppScheme } from "./app-url";
+import { type AppLink, appUserModelId, receiveAppLinks, relaunchArgs } from "./deep-link";
 import { clearCopiedFiles, fileClipboardData, handleCopyIpc } from "./copy-file";
 import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder, revealPickedFolder } from "./folders";
 import { setupUsercontent } from "./usercontent";
 import { setupAgentBrowser } from "./agent-browser-electron";
 import { setupAgentComputer } from "./agent-computer-electron";
 import { type EmailResult, HostedLinkClient, type SignInProvider, type LinkCheck, parseEmailVerify, watchLink } from "./hosted-link";
-import { isOpenAppUrl, parseTheme, pickTheme, type Theme } from "./theme";
+import { parseTheme, pickTheme, type Theme, titleBarOptions, titleBarOverlay } from "./theme";
 import { childPath, containerBin, probeDocker, searchDirs, type DockerStatus } from "./cli-detect";
 import { bundledContainerBin, ensureRuntime, removeSandboxes, type RuntimeCtx } from "./container-runtime";
 import { allocatePorts, canBind, type PortPlan } from "./ports";
@@ -55,6 +56,7 @@ import {
   onUpdateStatus,
   readStamp,
   removeUpdateDownload,
+  openMenuOnAlt,
   startUpdater,
 } from "./updater";
 import { closeAbout, readBuildInfo, showAbout } from "./about";
@@ -84,6 +86,7 @@ const resourcesDir = app.isPackaged ? process.resourcesPath : path.join(__dirnam
 const buildStamp = readStamp(resourcesDir);
 usePostgresNames(buildStamp?.trim().toLowerCase() === "staging");
 useAppScheme(buildStamp);
+if (isWindows()) app.setAppUserModelId(appUserModelId());
 const uvBin = path.join(resourcesDir, "uv", executableName("uv"));
 
 if (process.env.SKYNET_DESKTOP_THEME === "light" || process.env.SKYNET_DESKTOP_THEME === "dark") {
@@ -104,7 +107,7 @@ let recheckQueued = false;
 // The finished startup timeline. It stays on the state while the stack runs, so a later screen does not show the steps as not started.
 let stackTimeline: Timeline | null = null;
 let quitting = false;
-let relaunchAfterQuit = false;
+const launchesInQuit: (readonly string[])[] = [];
 let runtimeCtx: RuntimeCtx | null = null;
 // Docker is only for the one-time copy of the database of earlier versions.
 let dockerStatus: DockerStatus = { path: null, running: false, error: null };
@@ -265,6 +268,7 @@ function nodeBinary(): string {
 function applyTheme(): void {
   app.dock?.setIcon(path.join(__dirname, "..", "icons", currentTheme() === "dark" ? "dock-dark.png" : "dock-light.png"));
   win?.setBackgroundColor(windowBackground());
+  if (isWindows()) win?.setTitleBarOverlay(titleBarOverlay(currentTheme()));
 }
 
 /** `npm run dev`: reload the onboarding page or relaunch on a rebuild of out/. */
@@ -707,7 +711,7 @@ async function linkLost(result: Exclude<LinkCheck, "linked">): Promise<void> {
 /**
  * Open the hosted sign-in (skynetml.com) in the default browser. The page
  * links the account and opens <scheme>://link/callback, which brings the result
- * back to handleAppUrl. Without a hosted link (or on an error) the onboarding
+ * back to handleAppLink. Without a hosted link (or on an error) the onboarding
  * card offers a retry.
  */
 async function signIn(provider?: SignInProvider): Promise<void> {
@@ -769,56 +773,43 @@ function sendConnectorsChanged(): void {
  * The browser opened a URL of this app's scheme: finish the account link, show the
  * window, or tell the web app that a connector sign-in ended.
  */
-async function handleAppUrl(raw: string): Promise<void> {
-  const connectors = parseConnectorsCallback(raw);
-  if (connectors) {
-    if (win?.isMinimized()) win.restore();
-    win?.focus();
-    log(`connector sign-in ended: ${connectors.status}`);
-    pendingConnectorsChange = { status: connectors.status, connection: connectors.connection, handle: connectors.handle, error: connectors.error };
+async function handleAppLink(link: AppLink): Promise<void> {
+  if (link.kind === "connectors-callback") {
+    log(`connector sign-in ended: ${link.status}`);
+    pendingConnectorsChange = { status: link.status, connection: link.connection, handle: link.handle, error: link.error };
     return sendConnectorsChanged();
   }
-  const callback = parseLinkCallback(raw);
-  if (!callback) {
+  if (link.kind === "open") {
     // skynet://open only asks to show the window. No Skynet page sends it
     // since the local callback page went away (SKY-1193); a typed URL still works.
-    if (isOpenAppUrl(raw)) {
-      if (win?.isMinimized()) win.restore();
-      win?.focus();
-      // A sign-in started in the web app ends on that page, not on
-      // skynet://link/callback, so the sign-in step checks the link here.
-      // A slow check must not open the app after a later link loss.
-      const epoch = linkEpoch;
-      if (state.kind === "sign_in" && hostedLink && !finishingSignIn && (await hostedLink.verified().catch(() => "unreachable")) === "linked" && epoch === linkEpoch) {
-        await openApp();
-      }
-      return;
+    // A sign-in started in the web app ends on that page, not on
+    // skynet://link/callback, so the sign-in step checks the link here.
+    // A slow check must not open the app after a later link loss.
+    const epoch = linkEpoch;
+    if (state.kind === "sign_in" && hostedLink && !finishingSignIn && (await hostedLink.verified().catch(() => "unreachable")) === "linked" && epoch === linkEpoch) {
+      await openApp();
     }
-    return log(`ignored an unknown ${appScheme()}:// URL`);
+    return;
   }
-  if (win?.isMinimized()) win.restore();
-  // The browser is in front; macOS keeps a plain focus() behind it.
-  app.focus({ steal: true });
-  win?.focus();
   if (state.kind !== "sign_in" || state.signIn !== "waiting" || !hostedLink || finishingSignIn) {
     return log(`ignored a sign-in callback (state ${state.kind})`);
   }
   // Only the browser tab this sign-in opened may end it; a stale or forged
   // callback would otherwise leave "waiting" and drop the real one.
-  if (!signInUrl || callback.state !== new URL(signInUrl).searchParams.get("state")) {
+  if (!signInUrl || link.state !== new URL(signInUrl).searchParams.get("state")) {
     return log("ignored a sign-in callback for another sign-in");
   }
-  if (callback.kind === "denied") {
+  if (link.kind === "denied") {
     log("sign-in declined in the browser");
     return setState({ ...state, signIn: "declined", error: undefined });
   }
-  if (callback.kind === "error") {
-    log(`sign-in failed in the browser: ${callback.error}`);
+  if (link.kind === "error") {
+    log(`sign-in failed in the browser: ${link.error}`);
     return setState({ ...state, signIn: "failed", error: undefined });
   }
   finishingSignIn = true;
   try {
-    const result = await hostedLink.finish(callback.code, callback.state);
+    const result = await hostedLink.finish(link.code, link.state);
     if (result.ok) return void (await openApp());
     log(`sign-in finish failed: ${result.detail}`);
     if (state.kind === "sign_in") setState({ ...state, signIn: result.reason, error: result.reason === "failed" ? result.detail : undefined });
@@ -955,9 +946,9 @@ function createWindow(): void {
     fullscreenable: false,
     show: false,
     title: "Skynet",
-    // No native title bar: the traffic lights sit inside the page, and the
+    // No native title bar: the window buttons sit inside the page, and the
     // page marks its own drag regions.
-    titleBarStyle: "hiddenInset",
+    ...titleBarOptions(currentTheme()),
     trafficLightPosition: { x: 18, y: 20 },
     backgroundColor: windowBackground(),
     webPreferences: {
@@ -969,6 +960,7 @@ function createWindow(): void {
       webviewTag: true,
     },
   });
+  if (isWindows()) openMenuOnAlt(win);
   win.once("ready-to-show", () => win?.show());
   // Full screen hides the traffic lights, so the page needs no room for them.
   const sendInset = () => win?.webContents.send("titlebar:inset", process.platform === "darwin" && !win.isFullScreen());
@@ -1166,22 +1158,18 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   // Registered before ready: macOS sends the URL of a cold launch early.
-  app.on("open-url", (event, url) => {
-    event.preventDefault();
-    void handleAppUrl(url);
-  });
-  app.on("second-instance", (_event, argv) => {
-    // The window is already gone while the stack stops. Open a new app after
-    // the exit instead of dropping the launch.
-    if (quitting) {
-      if (!relaunchAfterQuit) app.relaunch();
-      relaunchAfterQuit = true;
-      return;
-    }
-    if (win?.isMinimized()) win.restore();
-    win?.focus();
-    const url = appUrlFromArgv(argv);
-    if (url) void handleAppUrl(url);
+  receiveAppLinks({
+    app,
+    appWindow: () => win,
+    onLink: (link) => void handleAppLink(link),
+    onSecondLaunch: (secondArgv) => {
+      // The window is already gone while the stack stops. Open a new app after
+      // the exit instead of dropping the launch.
+      if (!quitting) return false;
+      launchesInQuit.push(secondArgv);
+      return true;
+    },
+    log,
   });
   app.whenReady().then(() => {
     log(`Skynet desktop ${app.getVersion()} starting`);
@@ -1242,7 +1230,14 @@ if (!app.requestSingleInstanceLock()) {
           .then(() => copiesStopped)
           .finally(() => {
             log(`stopped in ${Date.now() - started} ms`);
-            desktopLog.end(() => app.exit(0));
+            desktopLog.end(() => {
+              // As late as possible: a link can come after a launch without one.
+              if (launchesInQuit.length > 0) {
+                if (isWindows()) app.relaunch({ args: relaunchArgs(process.argv, launchesInQuit) });
+                else app.relaunch();
+              }
+              app.exit(0);
+            });
           });
       },
       hideForQuit,

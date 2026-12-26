@@ -4,6 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
+import { nativeTheme } from "electron";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 /**
@@ -21,6 +22,13 @@ const fake = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   appEvents: new Map<string, (...args: unknown[]) => unknown>(),
   pageLoaded: () => {},
+  appUserModelId: "",
+  windowOptions: {} as Record<string, unknown>,
+  altMenus: 0,
+  overlays: [] as { symbolColor: string }[],
+  shown: 0,
+  themeUpdated: () => {},
+  relaunches: [] as unknown[],
   exited: () => {},
 }));
 
@@ -46,8 +54,16 @@ vi.mock("electron", () => {
   });
   class BrowserWindow {
     static getAllWindows = () => [];
-    constructor() {
-      return over({ webContents, isDestroyed: () => false, isMinimized: () => false }) as unknown as BrowserWindow;
+    constructor(options: Record<string, unknown>) {
+      fake.windowOptions = options;
+      return over({
+        webContents,
+        isDestroyed: () => false,
+        isMinimized: () => false,
+        isVisible: () => false,
+        show: () => fake.shown++,
+        setTitleBarOverlay: (overlay: { symbolColor: string }) => fake.overlays.push(overlay),
+      }) as unknown as BrowserWindow;
     }
   }
   return {
@@ -56,17 +72,19 @@ vi.mock("electron", () => {
       dock: undefined,
       getPath: () => fake.root,
       getVersion: () => "0.0.0",
+      setAppUserModelId: (id: string) => (fake.appUserModelId = id),
       requestSingleInstanceLock: () => true,
       whenReady: async () => undefined,
       on: (event: string, run: (...args: unknown[]) => unknown) => fake.appEvents.set(event, run),
       exit: () => fake.exited(),
+      relaunch: (options: unknown) => fake.relaunches.push(options),
     }),
     BrowserWindow,
     ClipboardItem: class {},
     clipboard: anything,
     dialog: anything,
     ipcMain: over({ handle: (name: string, run: (...args: unknown[]) => unknown) => fake.handlers.set(name, run) }),
-    nativeTheme: over({ shouldUseDarkColors: false, themeSource: "system" }),
+    nativeTheme: over({ shouldUseDarkColors: false, themeSource: "system", on: (_event: string, run: () => void) => (fake.themeUpdated = run) }),
     safeStorage: { encryptString: (text: string) => Buffer.from(text), decryptString: (data: Buffer) => data.toString() },
     screen: anything,
     session: anything,
@@ -85,6 +103,7 @@ vi.mock("../src/main/updater", () => ({
   handleUpdateIpc: () => undefined,
   onUpdateProgress: () => undefined,
   onUpdateStatus: () => undefined,
+  openMenuOnAlt: () => fake.altMenus++,
   readStamp: () => null,
   removeUpdateDownload: () => undefined,
   startUpdater: async () => undefined,
@@ -190,7 +209,10 @@ beforeAll(async () => {
     if (!asked) return "1";
     return asked === serverPid ? `${BigInt(serverStartedAt) * 10_000n + TICKS_1970} postgres.exe\r\n` : "none\r\n";
   };
+  const argv = process.argv;
+  process.argv = ["Skynet.exe", "--flag", "skynet://connectors/callback?status=failed"];
   await import("../src/main/index");
+  process.argv = argv;
 });
 
 afterAll(() => {
@@ -201,6 +223,26 @@ afterAll(() => {
 });
 
 const currentState = () => fake.handlers.get("onboarding:get-state")?.() as { kind: string; error?: string; timeline?: { steps: { name: string }[] } };
+
+it("the Windows app sets its id, title bar and Alt menu, and reads the link of a cold start and of a second launch", async () => {
+  await vi.waitFor(() => expect(fake.altMenus).toBe(1));
+  expect(fake.appUserModelId).toBe("com.skynetml.desktop");
+  expect(fake.windowOptions).toMatchObject({ titleBarStyle: "hidden", titleBarOverlay: { symbolColor: "#1d1b1b", height: 40 } });
+  const ended = () => fs.readFileSync(path.join(fake.root, "data", "logs", "desktop.log"), "utf8").split("connector sign-in ended: failed").length - 1;
+  await vi.waitFor(() => expect(ended()).toBe(1));
+  fake.appEvents.get("second-instance")?.({}, ["Skynet.exe", "--flag", "skynet://connectors/callback?status=failed"]);
+  await vi.waitFor(() => expect(ended()).toBe(2));
+  // The window did not send ready-to-show yet, so an empty window must not show.
+  expect(fake.shown).toBe(0);
+});
+
+it("the Windows app draws its window buttons in the color of a new theme", async () => {
+  await vi.waitFor(() => expect(fake.overlays.at(-1)).toMatchObject({ symbolColor: "#1d1b1b" }));
+  Object.assign(nativeTheme, { shouldUseDarkColors: true });
+  fake.themeUpdated();
+  Object.assign(nativeTheme, { shouldUseDarkColors: false });
+  expect(fake.overlays.at(-1)).toMatchObject({ symbolColor: "#f5ecea" });
+});
 
 it("the Windows app opens with no Docker, and a quit stops its Postgres after the API", { timeout: 30_000 }, async () => {
   await vi.waitFor(() => expect(fake.appEvents.has("before-quit")).toBe(true));
@@ -236,7 +278,12 @@ it("the Windows app opens with no Docker, and a quit stops its Postgres after th
   };
   const exited = new Promise<void>((r) => (fake.exited = r));
   fake.appEvents.get("before-quit")?.({ preventDefault: () => undefined });
+  const argv = process.argv;
+  process.argv = ["Skynet.exe", "--flag", "skynet://connectors/callback?status=failed"];
+  for (const link of [[], ["skynet://open"], []]) fake.appEvents.get("second-instance")?.({}, ["Skynet.exe", ...link]);
   await exited;
+  process.argv = argv;
+  expect(fake.relaunches).toEqual([{ args: ["--flag", "skynet://open"] }]);
   expect(ran("pg_ctl.exe", "stop")).toHaveLength(1);
   expect(apiRanAtStop).toBe(false);
   expect(serverPid).toBeNull();
