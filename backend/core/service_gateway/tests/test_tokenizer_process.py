@@ -9,13 +9,15 @@ import sys
 import threading
 import time
 import weakref
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from core.service_gateway.agents import open_tokenizers, token_count, tokenizer_process
-from core.service_gateway.agents.open_tokenizers import source_for
+from core.platform_compat import IS_WINDOWS
+from core.service_gateway.agents import open_tokenizers, token_count, tokenizer_check, tokenizer_process
+from core.service_gateway.agents.open_tokenizers import Source, source_for
 
 _BACKEND = tokenizer_process._BACKEND
 
@@ -99,6 +101,7 @@ def test_the_helper_ends_with_a_server_that_crashes() -> None:
     assert (done.returncode, done.stdout.strip()) == (1, "loaded"), done.stderr
 
 
+@pytest.mark.skipif(IS_WINDOWS, reason="needs fork; the windows tests below prove this for Windows")
 def test_a_count_that_is_too_long_stops_at_its_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     """The helper does not finish a count that nobody waits for, and then counts for the next chat."""
 
@@ -159,3 +162,121 @@ def test_chats_on_three_models_that_end_together_all_get_their_count(
     finally:
         assert helper._process is not None
         helper._process.kill()
+
+
+# Runs the real helper as on Windows. Its counter never ends the text "long", and holds the interpreter lock.
+_ON_WINDOWS = """
+import os, pathlib, re, signal, sys
+from core.service_gateway.agents import tokenizer_process as module
+module.IS_WINDOWS = True
+for owner, name in ((os, "fork"), (signal, "SIGALRM"), (signal, "setitimer")):
+    if hasattr(owner, name):
+        delattr(owner, name)
+real = module.open_tokenizer
+def open_tokenizer(source):
+    with pathlib.Path(sys.argv[1]).open("a") as opened:
+        print(source.name, file=opened)
+    count = real(source)
+    return lambda text: re.match("(a*)*b", "a" * 60) if text == "long" else count(text)
+module.open_tokenizer = open_tokenizer
+module.serve(sys.stdin.buffer, sys.stdout.buffer)
+"""
+
+
+@pytest.fixture(
+    params=[
+        pytest.param(
+            "windows", marks=[pytest.mark.windows, pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")]
+        ),
+        pytest.param("simulated", marks=pytest.mark.skipif(IS_WINDOWS, reason="the windows case is the real one")),
+    ]
+)
+def windows_helper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tokenizer_process.TokenizerProcess]:
+    """Give the server's side of a helper that works as on Windows. It writes what it opens to ``opened``."""
+    monkeypatch.setattr(tokenizer_process, "IS_WINDOWS", True)
+    monkeypatch.setattr(tokenizer_process, "_COMMAND", [sys.executable, "-c", _ON_WINDOWS, str(tmp_path / "opened")])
+    helper = tokenizer_process.TokenizerProcess()
+    yield helper
+    if helper._process is not None:
+        tokenizer_process.kill_tree(helper._process)
+        helper._process.wait()
+
+
+@pytest.mark.windows
+@pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")
+def test_windows_counts_with_the_real_command() -> None:
+    """The command of the app itself, with no test code in the helper, starts and counts on Windows."""
+    helper = tokenizer_process.TokenizerProcess()
+    source = source_for("glm-5")
+    assert source is not None
+    try:
+        assert helper.count(source, [["hello"]], 60) == [1]
+    finally:
+        assert helper._process is not None
+        tokenizer_process.kill_tree(helper._process)
+
+
+def test_windows_counts_the_same(windows_helper: tokenizer_process.TokenizerProcess) -> None:
+    """The numbers are what Linux and macOS give for the same texts."""
+    texts = ["def total(rows):\n    return 12345\n", "שלום עולם, זה טקסט בעברית.\r\n", "cut emoji \ud83d"]
+    for model, tokens in (("deepseek-v4-pro", [11, 15, 4]), ("glm-5", [10, 29, 3])):
+        source = source_for(model)
+        assert source is not None
+        assert windows_helper.count(source, [[text] for text in texts], 60) == tokens
+        assert windows_helper.count(source, [texts, []], 60) == [sum(tokens), 0]
+
+
+def test_windows_ends_a_count_at_its_deadline(
+    windows_helper: tokenizer_process.TokenizerProcess, tmp_path: Path
+) -> None:
+    """The stuck helper ends, and the next one loads the tokenizer before a turn asks for it."""
+    source = source_for("glm-5")
+    assert source is not None
+    assert windows_helper.count(source, [["hello"]], 60) == [1]
+    stuck = windows_helper._process
+    assert stuck is not None
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        windows_helper.count(source, [["long"]], 1)
+    assert time.monotonic() - started < 5
+    stuck.wait(30)
+
+    # Not a turn: wait only until the worker has finished with the late request.
+    while windows_helper._unanswered:
+        assert time.monotonic() - started < 60
+        time.sleep(0.05)
+    # Each of the two counts asks for the load and then the count. The fifth is the load in the next helper.
+    assert (tmp_path / "opened").read_text().split() == ["glm"] * 5
+    ready = threading.Event()
+    assert windows_helper.count(source, [["hello"]], 60, ready) == [1]
+    assert ready.is_set()
+    assert windows_helper._process is not stuck
+
+
+def test_windows_opens_no_downloaded_tokenizer(
+    windows_helper: tokenizer_process.TokenizerProcess, tmp_path: Path
+) -> None:
+    """Windows gives the helper no memory limit, so a file that nobody read is refused before it opens."""
+    with pytest.raises(RuntimeError, match="NotImplementedError"):
+        windows_helper.count(Source("stored", "0" * 64, "maker/new"), [["hello"]], 60)
+    assert not (tmp_path / "opened").exists()
+
+
+@pytest.mark.parametrize(
+    "simulated",
+    [
+        pytest.param(
+            False, marks=[pytest.mark.windows, pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")]
+        ),
+        True,
+    ],
+    ids=["windows", "simulated"],
+)
+def test_the_check_of_a_downloaded_file_does_not_run_on_windows(
+    simulated: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """It stops with a clear message before it opens the file, because it cannot limit itself."""
+    if simulated:
+        monkeypatch.setattr(tokenizer_check, "resource", None)
+    with pytest.raises(SystemExit, match="does not run on Windows"):
+        tokenizer_check.main(str(tmp_path / "missing.json"), str(tmp_path / "missing.json"))
