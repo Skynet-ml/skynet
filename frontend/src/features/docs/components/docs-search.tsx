@@ -13,6 +13,7 @@ import {
 import type { Icon } from "@/shared/ui/icons";
 import { Kbd } from "@/shared/ui/kbd";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
+import { useIsMac } from "@/shared/hooks/use-is-mac";
 import { buildBm25Index, isStrongMatch, searchBm25, type Bm25Field } from "@/shared/lib/bm25";
 import { cn } from "@/shared/lib/utils";
 import {
@@ -96,9 +97,6 @@ function toItems(entries: SearchEntry[]): SearchItem[] {
   ]);
 }
 
-// The system does not change while the page is open.
-const noSubscription = () => () => {};
-
 /**
  * The docs search and ask box: Cmd/Ctrl+K opens a palette that ranks pages and
  * headings with BM25, and its last row sends the text to the docs agent.
@@ -130,12 +128,7 @@ export function DocsSearch({
     | "agentSend"
   >;
 }) {
-  // The server does not know the system, so the first render shows ⌘ on both sides.
-  const modKey = React.useSyncExternalStore(
-    noSubscription,
-    () => (/Mac|iPhone|iPad/.test(navigator.userAgent) ? "⌘" : "Ctrl"),
-    () => "⌘",
-  );
+  const modKey = useIsMac() ? "⌘" : "Ctrl";
   const router = useRouter();
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");

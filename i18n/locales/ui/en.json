@@ -5130,7 +5130,7 @@
   "shared.file.outside": "This file is outside the project folder.",
   "shared.file.tree_failed": "Couldn't load the project's files.",
   "shared.agent.open_file": "Open {path}",
-  "shared.agent.open_file_local_hint": "Click to open. ⌘-click (Ctrl-click on Windows) to show in folder.",
+  "shared.agent.open_file_local_hint": "Click to open. Ctrl-click (⌘-click on a Mac) to show in folder.",
   "shared.agent.open_file_failed": "Could not open {path}",
   "shared.agent.file_preview": "File preview",
   "shared.agent.copy_diagram_image": "Copy as image",

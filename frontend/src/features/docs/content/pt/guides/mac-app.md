@@ -149,7 +149,7 @@ Depois do tempo limite de inatividade ou da idade máxima, vincule o Mac de novo
 
 ### Status do vínculo
 
-O app mostra um destes estados: **Modo local**, **Sessão iniciada neste Mac**, **Entre para sincronizar** ou **Sessão iniciada (offline)**.
+O app mostra um destes estados: **Modo local**, **Sessão iniciada neste computador**, **Entre para sincronizar** ou **Sessão iniciada (offline)**.
 
 ## Serviços e dados locais
 
