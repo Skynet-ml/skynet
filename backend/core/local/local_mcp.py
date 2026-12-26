@@ -99,6 +99,8 @@ from .installed_plugins import (
     InstalledPlugin,
     codex_folder,
     installed_plugins,
+    managed_files,
+    managed_settings,
     plugin_files,
     read_toml,
     slug_id,
@@ -1428,7 +1430,9 @@ class LocalMcpManager:
                 # The reader takes a broken file as an empty one, and then all its plugins would seem to be gone.
                 state = Path(environ.get("CLAUDE_CONFIG_DIR") or self.cli_home) / ".claude.json"
                 complete = True
-                if not any(_unreadable(path) for path in [*files, state]):
+                # A broken file of the organization's settings turns servers off, so it must not stop the write.
+                managed = managed_files()
+                if not any(_unreadable(path) for path in [*files, state] if path not in managed):
                     complete = self._write_plugin_servers(plugins, environ)
                 # A server that waits for the Keychain is tried again on the next call.
                 self._plugin_stamps = [*stamps, (self.store.path, _modified(self.store.path))] if complete else None
@@ -1450,12 +1454,16 @@ class LocalMcpManager:
             The server and its variables or headers, or ``None`` when Skynet cannot run it.
         """
         readable = []
+        rules, complete = managed_settings()
+        managed = rules if complete else None
         for copy in plugin.copies:
             for server in copy.servers:
                 if server.name != name or self.cli_home is None:
                     continue
                 cli_name = copy.plugin_id.partition("@")[0]
-                found = read_plugin_server(copy.cli, cli_name, name, server.raw, copy.root, self.cli_home, environ)
+                found = read_plugin_server(
+                    copy.cli, cli_name, name, server.raw, copy.root, self.cli_home, environ, managed
+                )
                 if found is None:
                     continue
                 owner = {"plugin": plugin.id, "plugin_server": name, "enabled": copy.enabled and not found.off}
@@ -1533,12 +1541,16 @@ class LocalMcpManager:
             config: The server as the plugin has it now.
 
         Returns:
-            The server. In another place it is another server: it needs a new sign-in, and no tool runs unasked.
+            The server. In another place it is another server and needs a new sign-in. A tool runs unasked only
+            while the server is in the same place and also has the same folder, variables and headers.
         """
+        asks = {"tool_approvals": {tool: mode for tool, mode in listed.tool_approvals.items() if mode != "auto"}}
         if place_mark(listed.url, listed.command, listed.args) == place_mark(config.url, config.command, config.args):
             fields = {field: getattr(listed, field) or getattr(config, field) for field in _PLUGIN_USER_FIELDS}
+            if any(getattr(listed, field) != getattr(config, field) for field in (*_ACCOUNT_FIELDS, "secret_names")):
+                fields |= asks
         else:
-            fields = {"tool_approvals": {tool: mode for tool, mode in listed.tool_approvals.items() if mode != "auto"}}
+            fields = asks
         return config.model_copy(update={**fields, "name": listed.name})
 
     def _note_doubts(self, seen: set[str], servers: list[ServerConfig], cli: CliServers, old_marks: set[str]) -> None:

@@ -512,6 +512,55 @@ def find_program(binary: str) -> str | None:
     return cli_settings.program_for(binary) or shutil.which(binary, path=search_path()) or _program_from_shell(binary)
 
 
+def managed_files() -> list[Path]:
+    """List the files of the organization's settings for Claude Code, in the order in which it merges them.
+
+    Returns:
+        The main file, which may not exist, then each file of the folder next to it.
+    """
+    folder = _MANAGED_SETTINGS.with_suffix(".d")
+    return [_MANAGED_SETTINGS, *sorted(path for path in folder.glob("*.json") if not path.name.startswith("."))]
+
+
+def _merge(first: object, second: object) -> object:
+    """Merge two settings as Claude Code does: tables merge, lists join, and else the later one wins.
+
+    Args:
+        first: The earlier setting.
+        second: The later setting.
+
+    Returns:
+        The merged setting.
+    """
+    if isinstance(first, dict) and isinstance(second, dict):
+        return {**first, **{key: _merge(first[key], value) if key in first else value for key, value in second.items()}}
+    return [*first, *second] if isinstance(first, list) and isinstance(second, list) else second
+
+
+def managed_settings() -> tuple[dict[str, Any], bool]:
+    """Read the organization's settings for Claude Code.
+
+    Returns:
+        The merged settings, and whether every file could be read.
+    """
+    merged: dict[str, Any] = {}
+    folder = _MANAGED_SETTINGS.with_suffix(".d")
+    # The list of a closed folder is empty, as if the organization had no rule there.
+    complete = not folder.is_dir() or os.access(folder, os.R_OK | os.X_OK)
+    for path in managed_files():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, RecursionError):
+            data = None
+        if isinstance(data, dict):
+            merged = table(_merge(merged, data))
+        else:
+            complete = False
+    return merged, complete
+
+
 def _claude_copies(home: Path, environ: Mapping[str, str], only: str | None) -> Iterable[PluginCopy]:
     """Read the plugins of Claude Code: the installed ones, then the ones that the account syncs.
 
@@ -526,7 +575,7 @@ def _claude_copies(home: Path, environ: Mapping[str, str], only: str | None) -> 
     config = claude_folder(home, environ)
     settings = _merged_settings(config, [])
     enabled, overrides = settings["enabledPlugins"], settings["skillOverrides"]
-    managed = table(_read_json(_MANAGED_SETTINGS).get("enabledPlugins"))
+    managed = table(managed_settings()[0].get("enabledPlugins"))
     entries = {
         f"{entry.get('name')}@{marketplace}": entry
         for marketplace, (_, plugins) in claude_marketplaces(config).items()
@@ -627,7 +676,8 @@ def _claude_copies(home: Path, environ: Mapping[str, str], only: str | None) -> 
             name,
             f"{name}-synced",
             id=short_id(CLAUDE[0], "synced", plugin_id),
-            enabled=meta.get("installation_preference") != "disabled" and enabled.get(plugin_id) is not False,
+            enabled=meta.get("installation_preference") != "disabled"
+            and managed.get(plugin_id, enabled.get(plugin_id)) is not False,
             marketplace=marketplace or None,
             version=one_line(meta.get("version")) or None,
         )
@@ -774,6 +824,7 @@ def plugin_files(home: Path, environ: Mapping[str, str]) -> list[Path]:
     claude, codex = claude_folder(home, environ), codex_folder(home, environ)
     antigravity = home / ".gemini" / "config"
     return [
+        *managed_files(),
         claude / "settings.json",
         claude / "plugins" / "installed_plugins.json",
         claude / "plugins" / "known_marketplaces.json",

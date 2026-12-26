@@ -201,6 +201,36 @@ def test_a_plugin_of_a_project_or_a_policy_cannot_change(fake: PluginHome, owner
         installed_plugins.uninstall("acme")
 
 
+@pytest.mark.parametrize(
+    ("files", "on"),
+    [
+        ({}, True),
+        ({"managed-settings.json": False}, False),
+        ({"managed-settings.d/10-plugins.json": False}, False),
+        ({"managed-settings.json": True, "managed-settings.d/10-plugins.json": False}, False),
+        ({"managed-settings.d/10-plugins.json": False, "managed-settings.d/20-plugins.json": True}, True),
+        ({"managed-settings.d/.10-plugins.json": False}, True),
+    ],
+)
+@pytest.mark.parametrize("synced", [False, True])
+def test_a_policy_decides_for_installed_and_synced_plugins(
+    fake: PluginHome, synced: bool, files: dict[str, bool], on: bool
+) -> None:
+    """The organization's files merge in the order of Claude Code, and the user's own switch does not win."""
+    if synced:
+        write(fake.home / ".claude.json", {"oauthAccount": {"organizationUuid": "org", "accountUuid": "acct"}})
+        folder = fake.claude / "plugins" / "synced" / "org_acct"
+        fake.fill(folder / "acme~1", ".claude-plugin/plugin.json", None, name="acme")
+        write(folder / "acme~1.meta.json", {"marketplace_name": "tools"})
+    else:
+        fake.add_claude()
+    write(fake.claude / "settings.json", {"enabledPlugins": {"acme@tools": True}})
+    for name, value in files.items():
+        write(installed_plugins._MANAGED_SETTINGS.parent / name, {"enabledPlugins": {"acme@tools": value}})
+
+    assert _one().copies[0].enabled is on
+
+
 def test_a_settings_file_that_a_cli_changes_meanwhile_stays(fake: PluginHome, monkeypatch: pytest.MonkeyPatch) -> None:
     """The change of the CLI wins, and no draft file is left."""
     fake.add_codex()

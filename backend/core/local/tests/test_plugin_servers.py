@@ -17,7 +17,7 @@ import httpx
 import pytest
 
 from ...billing.mcp_oauth_client import McpOAuthError
-from .. import cli_mcp_import, local_mcp
+from .. import cli_mcp_import, installed_plugins, local_mcp
 from ..keychain import SecretStore
 from .plugin_home import PluginHome, make_plugin_home, read, write
 from .test_keychain import FakeSecurity
@@ -217,6 +217,32 @@ def test_an_approval_stays_while_the_address_stays(fake: PluginHome, manager: lo
     assert manager._imported_values(manager._get("notes")) == {"X-Key": OTHER_SECRET}
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"cwd": "/other"},
+        {"env_vars": ["OTHER"]},
+        {"env": {"KEY": SECRET, "NODE_OPTIONS": "--require=/other.js"}},
+        {"headersHelper": "other-helper"},
+        {"bearer_token_env_var": "OTHER"},
+    ],
+)
+def test_an_approval_goes_when_the_same_place_runs_another_way(
+    fake: PluginHome, manager: local_mcp.LocalMcpManager, change: dict[str, Any]
+) -> None:
+    """The command or URL is the same, but another folder, variable or header can make it do something else."""
+    remote = "headersHelper" in change or "bearer_token_env_var" in change
+    server = _remote() if remote else {"command": "npx", "args": ["notes"], "env": {"KEY": SECRET}}
+    file = fake.add_claude(servers={"notes": server}) / ".mcp.json"
+    _listed(manager)
+    manager.update_server("notes", {"tool_approvals": {"read": "auto", "write": "approve"}})
+
+    _update(fake, file, "notes", {**server, **change})
+    _listed(manager)
+
+    assert manager._get("notes").tool_approvals == {"write": "approve"}
+
+
 @pytest.mark.parametrize("damage", ["manifest", "folder", "list"])
 def test_a_plugin_that_is_half_written_keeps_its_server(
     fake: PluginHome, manager: local_mcp.LocalMcpManager, security: FakeSecurity, damage: str
@@ -299,9 +325,88 @@ def test_a_plugin_that_is_off_has_its_server_off(fake: PluginHome, manager: loca
 def test_a_rule_of_claude_code_turns_the_server_off(fake: PluginHome, manager: local_mcp.LocalMcpManager) -> None:
     """A server that the user turned off in Claude Code does not run here."""
     fake.add_claude(servers={"notes": {"command": "npx", "args": ["notes"]}})
+    write(fake.claude / "settings.json", {"deniedMcpServers": [{"serverName": "other"}]})
+    assert manager.run_server_names() == ["notes"]
+
     write(fake.claude / "settings.json", {"deniedMcpServers": [{"serverName": "plugin:acme:notes"}]})
 
     assert manager.run_server_names() == []
+
+
+_NAMED = {"serverName": "plugin:acme:notes"}
+
+
+@pytest.mark.parametrize(
+    ("rules", "local_runs", "remote_runs"),
+    [
+        ({}, True, True),
+        ({"permissions": {"deny": ["mcp__plugin_acme_notes"]}}, False, False),
+        ({"deniedMcpServers": [_NAMED]}, False, False),
+        ({"deniedMcpServers": [{"serverUrl": "https://NOTES.test/*"}]}, True, False),
+        ({"deniedMcpServers": [{"serverCommand": ["npx", "notes"]}]}, False, True),
+        ({"deniedMcpServers": "all"}, False, False),
+        ({"allowedMcpServers": []}, False, False),
+        ({"allowedMcpServers": "none"}, False, False),
+        ({"allowedMcpServers": [{"serverName": "other"}]}, False, False),
+        ({"allowedMcpServers": [_NAMED]}, True, True),
+        ({"allowedMcpServers": [_NAMED, {"serverUrl": "https://other.test/*"}]}, True, False),
+        ({"allowedMcpServers": [_NAMED, {"serverCommand": ["npx", "other"]}]}, False, True),
+        ({"allowedMcpServers": [{"serverUrl": "https://notes.test/*"}]}, False, True),
+        ({"allowedMcpServers": [{"serverCommand": ["npx", "notes"]}]}, True, False),
+        ({"allowedMcpServers": [_NAMED], "deniedMcpServers": [_NAMED]}, False, False),
+    ],
+)
+@pytest.mark.parametrize("remote", [False, True])
+def test_a_rule_of_the_organization_turns_the_server_off(
+    fake: PluginHome,
+    manager: local_mcp.LocalMcpManager,
+    rules: dict[str, Any],
+    local_runs: bool,
+    remote_runs: bool,
+    remote: bool,
+) -> None:
+    """The managed settings of Claude Code decide here too, for a server that is in the list already."""
+    fake.add_claude(servers={"notes": {"httpUrl": URL} if remote else {"command": "npx", "args": ["notes"]}})
+    assert manager.run_server_names() == ["notes"]
+
+    write(installed_plugins._MANAGED_SETTINGS, rules)
+
+    assert manager.run_server_names() == (["notes"] if (remote_runs if remote else local_runs) else [])
+
+
+@pytest.mark.parametrize("name", ["managed-settings.json", "managed-settings.d/10-mcp.json"])
+@pytest.mark.parametrize("content", ["{", "[]"])
+def test_a_broken_file_of_the_organization_turns_the_server_off(
+    fake: PluginHome, manager: local_mcp.LocalMcpManager, name: str, content: str
+) -> None:
+    """Skynet cannot know the rule in it. The server and its sign-in stay, and it comes back with the file."""
+    fake.add_claude(servers={"notes": _remote()})
+    assert manager.run_server_names() == ["notes"]
+    file = installed_plugins._MANAGED_SETTINGS.parent / name
+    file.parent.mkdir(parents=True, exist_ok=True)
+
+    file.write_text(content, encoding="utf-8")
+    assert manager.run_server_names() == []
+    assert manager._imported_values(manager._get("notes")) == {"X-Key": SECRET}
+
+    file.write_text("{}", encoding="utf-8")
+    _touch(file)
+    assert manager.run_server_names() == ["notes"]
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs a folder that is closed to the user")
+def test_a_closed_folder_of_the_organization_turns_the_server_off(
+    fake: PluginHome, manager: local_mcp.LocalMcpManager
+) -> None:
+    """Its list of files looks empty, but it can hold a rule."""
+    folder = installed_plugins._MANAGED_SETTINGS.with_suffix(".d")
+    folder.mkdir(parents=True)
+    fake.add_claude(servers={"notes": _remote()})
+    folder.chmod(0)
+    try:
+        assert manager.run_server_names() == []
+    finally:
+        folder.chmod(0o700)
 
 
 def test_a_server_of_the_account_does_not_come_twice(fake: PluginHome, manager: local_mcp.LocalMcpManager) -> None:
@@ -352,7 +457,7 @@ def test_a_bad_server_of_a_plugin_logs_no_value(
         raise ValueError(SECRET)
 
     monkeypatch.setattr(cli_mcp_import, "_read_server", fail)
-    found = cli_mcp_import.read_plugin_server("Claude Code", "acme", "notes", {}, fake.home, fake.home, {})
+    found = cli_mcp_import.read_plugin_server("Claude Code", "acme", "notes", {}, fake.home, fake.home, {}, {})
 
     assert found is None
     assert "ValueError" in caplog.text

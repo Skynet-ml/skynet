@@ -489,8 +489,63 @@ def find_servers(home: Path, environ: Mapping[str, str]) -> CliServers:
     return CliServers(list(found.values()), names, unread)
 
 
+def _fits(rule: object, name: str, config: Mapping[str, Any]) -> str | None:
+    """Tell by which key a rule of ``allowedMcpServers`` or ``deniedMcpServers`` names a server.
+
+    Args:
+        rule: The rule.
+        name: The server's name in Claude Code.
+        config: The server as Skynet runs it.
+
+    Returns:
+        ``serverUrl``, ``serverCommand`` or ``serverName``; ``None`` when the rule is for another server.
+    """
+    entry = _table(rule)
+    address = entry.get("serverUrl")
+    if isinstance(address, str) and config.get("url"):
+        # Only ``*`` is a wildcard here; a ``?`` starts a query. A host has no upper and lower case.
+        pattern = ".*".join(re.escape(part) for part in address.split("*"))
+        if re.fullmatch(pattern, config["url"], re.IGNORECASE | re.DOTALL):
+            return "serverUrl"
+    if config.get("command") and entry.get("serverCommand") == [config["command"], *config["args"]]:
+        return "serverCommand"
+    return "serverName" if entry.get("serverName") == name else None
+
+
+def _policy_stops(name: str, config: Mapping[str, Any], settings: Mapping[str, Any]) -> bool:
+    """Tell whether the server rules of one settings source of Claude Code keep a server off.
+
+    Args:
+        name: The server's name in Claude Code.
+        config: The server as Skynet runs it.
+        settings: The settings of the organization or of the user.
+
+    Returns:
+        Whether a rule denies the server, or a list of allowed servers does not have it. A list that is no list
+        counts as a rule against it.
+    """
+    denied, allowed = settings.get("deniedMcpServers"), settings.get("allowedMcpServers")
+    if denied is not None and (not isinstance(denied, list) or any(_fits(rule, name, config) for rule in denied)):
+        return True
+    if allowed is None:
+        return False
+    if not isinstance(allowed, list):
+        return True
+    # With one rule for an address, a name alone no longer allows a remote server; the same for a command.
+    key = "serverUrl" if config.get("url") else "serverCommand"
+    strict = any(key in _table(rule) for rule in allowed)
+    return not any(fit == key or (fit and not strict) for fit in (_fits(rule, name, config) for rule in allowed))
+
+
 def read_plugin_server(
-    source: str, plugin: str, name: str, raw: dict[str, Any], root: Path, home: Path, environ: Mapping[str, str]
+    source: str,
+    plugin: str,
+    name: str,
+    raw: dict[str, Any],
+    root: Path,
+    home: Path,
+    environ: Mapping[str, str],
+    managed: Mapping[str, Any] | None,
 ) -> FoundServer | None:
     """Read one MCP server that a CLI's plugin brings, with the same care as the servers of the CLI's own config.
 
@@ -502,6 +557,7 @@ def read_plugin_server(
         root: The plugin's folder.
         home: The user's home folder.
         environ: The app's environment.
+        managed: The organization's settings for Claude Code; ``None`` when a file of them cannot be read.
 
     Returns:
         The server, or ``None`` when Skynet cannot run it.
@@ -512,7 +568,13 @@ def read_plugin_server(
             return server
         settings = next(path for cli, _, _, path in config_files(home, environ) if cli == source and path)
         # Claude Code's own rules know a plugin's server by this name.
-        limited = _limited_elsewhere(source, f"plugin:{plugin}:{name}", raw, {}, _load(source, settings))
+        full_name, rules = f"plugin:{plugin}:{name}", _load(source, settings)
+        # Settings that cannot be read stay ``None``, which counts as a limit.
+        limited = any(
+            _policy_stops(full_name, server.config, _table(part))
+            or _limited_elsewhere(source, full_name, raw, {}, part and {"permissions": _table(part).get("permissions")})
+            for part in (managed, rules)
+        )
         return replace(server, off=True) if limited else server
     except Exception as error:
         # One bad entry must not stop the others. The message can hold a value, so only the type goes out.
