@@ -58,8 +58,8 @@ function List({ ids, gone }: { ids: string[]; gone?: (id: string | undefined) =>
     <RowList gone={gone}>
       {ids.map((id) => (
         <RemovableRow key={id} rowId={id}>
-          <button>open {id}</button>
-          <button>delete {id}</button>
+          <button>{`open ${id}`}</button>
+          <button>{`delete ${id}`}</button>
         </RemovableRow>
       ))}
     </RowList>
@@ -92,6 +92,24 @@ void test("the last row gives the focus to the row before it", async () => {
   await unmount();
 });
 
+void test("a dialog that closes after the row leaves the focus on the next row", async () => {
+  const { host, show, unmount } = await mount(<List ids={["a", "b", "c"]} />);
+  button(host, "delete b").focus();
+  const dialog = document.body.appendChild(document.createElement("div"));
+  dialog.setAttribute("role", "dialog");
+  dialog.dataset.state = "closed";
+  dialog.tabIndex = -1;
+  dialog.focus();
+  await show(<List ids={["a", "c"]} />);
+  await React.act(async () => played[0]!.onfinish?.());
+  assert.equal(document.activeElement, dialog);
+  dialog.remove();
+  await React.act(async () => new Promise((resolve) => setTimeout(resolve, 80)));
+  assert.equal(rows(host).length, 2);
+  assert.equal(document.activeElement?.textContent, "delete c");
+  await unmount();
+});
+
 void test("a row that was not deleted leaves at once", async () => {
   const gone = (id: string | undefined) => id === "b";
   const { host, show, unmount } = await mount(<List ids={["a", "b", "c"]} gone={gone} />);
@@ -118,7 +136,7 @@ void test("the entrance plays one time, and only after a skeleton", async () => 
   function Loaded({ loading, ids }: { loading: boolean; ids: string[] }) {
     const ref = React.useRef<HTMLElement>(null);
     useListEntrance(ref, loading);
-    if (loading) return <p>skeleton</p>;
+    if (loading) return <p />;
     return (
       <RowList ref={ref}>
         {ids.map((id) => (

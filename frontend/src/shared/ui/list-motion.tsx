@@ -101,18 +101,30 @@ function neighbor(row: Element, side: "previous" | "next"): HTMLElement | null {
   return el as HTMLElement | null;
 }
 
+const CLOSING_DIALOG = ":is([role=dialog], [role=alertdialog])[data-state=closed]";
 const CONTROLS = "a[href], button, input, select, textarea, [tabindex]";
 
+// The last control of a removable row that had the focus. A menu or a dialog that the
+// row opened takes the focus from it.
+let lastControl: Element | null = null;
+const noteControl = (event: FocusEvent) => {
+  lastControl = event.target as Element;
+};
+
+/** True when the focus is on no control: on the page, or on the box of a dialog. */
+const focusIsLost = () =>
+  !document.activeElement || document.activeElement.matches("body, [role=dialog]");
+
 /** Move the focus from a row that leaves to the same control of the row that takes its place. */
-function passFocus(row: HTMLElement) {
-  if (!row.contains(document.activeElement)) return;
+function passFocus(row: HTMLElement, from = document.activeElement) {
+  if (!row.contains(from)) return;
   const controls = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>(CONTROLS)];
-  const at = controls(row).indexOf(document.activeElement as HTMLElement);
+  const at = controls(row).indexOf(from as HTMLElement);
   const free = (el: HTMLElement | undefined) => el && !el.matches(":disabled, [tabindex='-1']");
   for (const heir of [neighbor(row, "next"), neighbor(row, "previous")]) {
     const list = heir ? controls(heir) : [];
     const target = free(list[at]) ? list[at] : list.find(free);
-    if (target) return target.focus();
+    if (target) return target.focus({ preventScroll: true });
   }
 }
 
@@ -209,6 +221,12 @@ export function useRowMotion(
     // The row arrives one time, when it mounts.
   }, []);
 
+  React.useEffect(() => {
+    const row = ref.current;
+    row?.addEventListener("focusin", noteControl);
+    return () => row?.removeEventListener("focusin", noteControl);
+  }, [ref]);
+
   React.useLayoutEffect(() => {
     if (present || !remove) return;
     const row = ref.current;
@@ -217,11 +235,24 @@ export function useRowMotion(
     const hand = () => passFocus(row);
     let motion: Animation | undefined;
     let live = true;
+    // The dialog that asked about the delete can close after the row. When its opener is
+    // gone, it leaves the focus on nothing.
+    const finish = (waits = 10) => {
+      if (!live) return;
+      row.style.display = "none";
+      if (waits && document.querySelector(CLOSING_DIALOG)) {
+        setTimeout(finish, 50, waits - 1);
+        return;
+      }
+      if (focusIsLost()) passFocus(row, lastControl);
+      remove();
+    };
     // After the other rows of the same delete are marked, and before the next frame.
     queueMicrotask(() => {
       if (!live) return;
       hand();
-      if (reduce || !row.animate || !gone?.(rowId)) return remove();
+      if (!gone?.(rowId)) return remove();
+      if (reduce || !row.animate) return finish();
       // A dialog that closes gives the focus back to the row that opened it.
       row.addEventListener("focusin", hand);
       row.setAttribute("aria-hidden", "true");
@@ -236,7 +267,7 @@ export function useRowMotion(
         ],
         { duration: FADE_MS + CLOSE_MS, fill: "forwards" },
       );
-      motion.onfinish = remove;
+      motion.onfinish = () => finish();
     });
     return () => {
       // The row came back, for example after a refused delete.
@@ -245,6 +276,7 @@ export function useRowMotion(
       row.removeEventListener("focusin", hand);
       row.removeAttribute(LEAVING);
       row.removeAttribute("aria-hidden");
+      row.style.removeProperty("display");
       row.style.removeProperty("pointer-events");
       row.style.removeProperty("overflow");
     };
