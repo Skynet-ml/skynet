@@ -55,7 +55,8 @@ export function Disclosure({
         )}
       </button>
       <div id={id} className={cnGrid(open)} inert={open ? undefined : true}>
-        <div className="overflow-hidden">{children}</div>
+        {/* While open, the clip starts 4px outside the content, so the focus ring of a field at the edge shows. */}
+        <div className={cn("overflow-hidden", open && "-m-1 p-1")}>{children}</div>
       </div>
     </div>
   );
