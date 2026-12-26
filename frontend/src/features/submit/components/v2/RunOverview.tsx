@@ -116,7 +116,7 @@ export function RunOverview({
           <h3 className="text-lg font-semibold tracking-tight text-foreground">
             {t("submit.v2.overview.title")}
           </h3>
-          <p className="text-sm text-muted-foreground">{t("submit.v2.overview.desc")}</p>
+          <p className="text-sm text-balance text-muted-foreground">{t("submit.v2.overview.desc")}</p>
         </div>
         {hardening && HARDENING_SURVIVED.has(hardening.status) && (
           <p className="text-sm text-muted-foreground">

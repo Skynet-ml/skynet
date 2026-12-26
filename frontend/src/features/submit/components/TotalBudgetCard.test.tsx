@@ -152,7 +152,7 @@ void test("a This Mac run shows a usage limit at API value with no balance check
   assert.ok(!uncapped.includes(msg("submit.budget.local_note_limit")));
 });
 
-void test("a press on the space before the amount focuses the field and adds no name", async () => {
+void test("a typed limit shows its error when the user leaves the field, and saves each edit at once", async () => {
   const dom = new JSDOM("<!doctype html><html><body></body></html>", {
     url: "https://example.test/",
     pretendToBeVisual: true,
@@ -172,36 +172,104 @@ void test("a press on the space before the amount focuses the field and adds no 
   });
   const { createRoot } = await import("react-dom/client");
   const root = createRoot(dom.window.document.body.appendChild(dom.window.document.createElement("div")));
+  const saved: Array<number | null> = [];
+  let setLimit: (cents: number | null) => void = () => {};
+  let setUncapped: (uncapped: boolean) => void = () => {};
+  function Harness() {
+    const [cents, setCents] = React.useState<number | null>(5000);
+    const [uncapped, setUncappedState] = React.useState(false);
+    setLimit = setCents;
+    setUncapped = setUncappedState;
+    return (
+      <TotalBudgetCard
+        mode="managed"
+        w={{
+          runFloor: { boxHoldCents: 50, spareCents: 50, floorCents: 100, unpriced: false },
+          maxCostCents: cents,
+          setMaxCostCents: (next) => {
+            saved.push(next);
+            setCents(next);
+          },
+          budgetUncapped: uncapped,
+          setBudgetUncapped: setUncappedState,
+          localRun: true,
+        }}
+      />
+    );
+  }
   await React.act(async () =>
     root.render(
       <TooltipProvider>
         <ExecutionBudgetProvider>
-          <TotalBudgetCard
-            mode="managed"
-            w={{
-              runFloor: null,
-              maxCostCents: 100,
-              setMaxCostCents: () => {},
-              budgetUncapped: false,
-              setBudgetUncapped: () => {},
-              localRun: true,
-            }}
-          />
+          <Harness />
         </ExecutionBudgetProvider>
       </TooltipProvider>,
     ),
   );
-  const input = dom.window.document.querySelector<HTMLInputElement>("#totalBudgetInput")!;
-  const space = input.previousElementSibling!;
-  assert.equal(space.getAttribute("aria-hidden"), "true");
-  assert.equal(input.labels?.length, 1);
-  for (const type of ["mousedown", "click"]) {
-    input.blur();
-    const press = new dom.window.MouseEvent(type, { bubbles: true, cancelable: true });
-    await React.act(async () => space.dispatchEvent(press));
-    assert.equal(dom.window.document.activeElement, input, type);
-    assert.equal(press.defaultPrevented, true);
-  }
+  const { document } = dom.window;
+  const field = () => document.querySelector<HTMLInputElement>("#totalBudgetInput")!;
+  const message = () => document.querySelector("#totalBudgetMessage");
+  const type = async (value: string) => {
+    await React.act(async () => {
+      field().focus();
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(field(), value);
+      field().dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+  };
+  const blur = () => React.act(async () => field().blur());
+  const expectError = (shown: boolean, when: string) => {
+    assert.equal(field().getAttribute("aria-invalid"), shown ? "true" : null, when);
+    assert.equal(/totalBudgetMessage/.test(field().getAttribute("aria-describedby")!), shown, when);
+    if (message()) assert.equal(message()!.closest('[class*="#totalBudgetMessage]:invisible"]') !== null, !shown, when);
+    else assert.equal(shown, false, when);
+  };
+
+  // The unit lies over the field and never takes its press.
+  assert.ok(document.querySelector("#totalBudgetUnit")!.classList.contains("pointer-events-none"));
+
+  await type("0");
+  expectError(false, "while the user types");
+  assert.ok(message(), "the waiting error holds its line");
+  await blur();
+  expectError(true, "after the user leaves");
+  await type("0.");
+  expectError(false, "an error on view clears with the next key");
+  await type("0.50");
+  expectError(false, "a limit under the floor also waits");
+  await blur();
+  expectError(true, "a limit under the floor after the user leaves");
+  await type("abc");
+  await type("12");
+  await blur();
+  expectError(false, "a good limit");
+  assert.deepEqual(saved, [null, null, 50, null, 1200]);
+
+  // A limit from elsewhere is not the user's typing.
+  await type("0");
+  await React.act(async () => setLimit(20));
+  expectError(true, "a limit the agent writes while the field has focus");
+
+  // The field can go away before it loses focus.
+  await type("0");
+  await React.act(async () => setUncapped(true));
+  await React.act(async () => setUncapped(false));
+  expectError(true, "the field comes back with its error");
+
+  await type("00");
+  await React.act(async () => field().click());
+  expectError(false, "a press in the field");
+  await React.act(async () => document.body.click());
+  assert.equal(document.activeElement, field());
+  expectError(true, "a press on a button that does not take the focus");
+
+  await type("0.01");
+  const decrease = document.querySelector<HTMLButtonElement>("button[aria-label]")!;
+  assert.equal(decrease.disabled, true);
+  await type("1.50");
+  await React.act(async () => decrease.click());
+  assert.equal(field().value, "0.50");
+  expectError(true, "a button press is a finished edit");
+
   await React.act(async () => root.unmount());
   dom.window.close();
 });
