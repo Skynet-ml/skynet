@@ -59,9 +59,9 @@ for (const name of Object.getOwnPropertyNames(dom.window)) {
 
 let calls: string[] = [];
 let bodies: string[] = [];
+let answerSearch: ((prefix: string) => Promise<string[]>) | null = null;
 let statusFails = false;
 let sharingFails = false;
-let answerSearch: ((prefix: string) => Promise<string[]>) | null = null;
 globalThis.fetch = ((input: string, init?: RequestInit) => {
   const path = input.replace("http://localhost:8000", "");
   calls.push(`${init?.method ?? "GET"} ${path}`);
