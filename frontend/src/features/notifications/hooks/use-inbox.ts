@@ -162,6 +162,8 @@ export function useInbox({
       return send()
         .then(
           () => {
+            // The first list of another tab is not on screen yet: keep its answer.
+            if (!headLoaded.current) return;
             // A list read that started before the save still has the dots: drop
             // it, and let the next poll read the list.
             listShown.current = listReads.current + 1;

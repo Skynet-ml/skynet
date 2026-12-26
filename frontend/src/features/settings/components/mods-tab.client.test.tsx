@@ -154,6 +154,13 @@ void test("the rows turn mods on, delete them, and wait for one action at a time
       ["true", "false"],
       "the switches move before the answer",
     );
+    assert.deepEqual(
+      [...container.querySelectorAll("li")].map((row) =>
+        [...row.querySelectorAll("span")].some((node) => node.textContent === msg("settings.mods.on")),
+      ),
+      [true, false],
+      "the badge agrees with the switch",
+    );
     await React.act(async () => switches()[0]!.click());
     assert.equal(changes.length, 1, "a second click waits too");
     stored = [mod("one", true), mod("two", false)];

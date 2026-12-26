@@ -320,3 +320,24 @@ void test("a list answer during the save keeps the item read", async () => {
   await settle();
   assert.deepEqual(unread(), []);
 });
+
+for (const action of ["markRead", "markAllRead"] as const) {
+  void test(`${action} that ends after a tab change keeps the first list of the new tab`, async () => {
+    await render({ open: true });
+    let answer = () => {};
+    holdRead = new Promise((resolve) => (answer = resolve));
+    await React.act(async () =>
+      action === "markRead" ? inbox.markRead(inbox.items[0]!) : inbox.markAllRead(),
+    );
+    let list = () => {};
+    holdList = new Promise((resolve) => (list = resolve));
+    await render({ open: true, tab: "everything" });
+    assert.equal(inbox.status, "loading");
+    await React.act(async () => answer());
+    await settle();
+    await React.act(async () => list());
+    await settle();
+    assert.equal(inbox.status, "ready");
+    assert.deepEqual(shown(), ["one"]);
+  });
+}

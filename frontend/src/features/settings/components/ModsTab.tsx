@@ -148,7 +148,7 @@ export function ModsTab() {
                   <code dir="ltr" className="truncate font-mono text-sm">
                     {mod.name}
                   </code>
-                  {mod.on && (
+                  {isOn(mod) && (
                     <span className="rounded-full bg-primary/10 px-1.5 text-[11px] font-medium text-primary">
                       {msg("settings.mods.on")}
                     </span>
