@@ -6,9 +6,10 @@ import os
 
 import pytest
 
+from core.connectors import env_file
 from core.connectors.env_file import ENV_FILE_MAX_BYTES, EnvFileError, EnvSkip, parse_env, read_env_file
 from core.connectors.saved_secrets import MAX_SECRET_BYTES
-from core.tests.windows_paths import make_junction, on_windows
+from core.tests.windows_paths import make_junction, make_server_link, on_windows
 
 
 def test_parse_reads_export_quotes_comments_and_blank_lines() -> None:
@@ -266,3 +267,15 @@ def test_windows_reads_no_env_file_through_a_junction_or_a_server(tmp_path) -> N
         with pytest.raises(EnvFileError) as caught:
             read_env_file(folder)
         assert caught.value.reason == reason
+
+
+@pytest.mark.windows
+@pytest.mark.parametrize("link", ["app", "app/.env"])
+def test_a_link_to_a_server_is_not_followed(tmp_path, monkeypatch, link) -> None:
+    """Refuse a folder and a ``.env`` that lead to a server, before a look sends the user's login."""
+    if link != "app":
+        (tmp_path / "app").mkdir()
+    make_server_link(monkeypatch, tmp_path / link, env_file)
+    with pytest.raises(EnvFileError) as caught:
+        read_env_file(str(tmp_path / "app"))
+    assert caught.value.reason == "unsafe"

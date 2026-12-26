@@ -56,6 +56,7 @@ from ...local.folder_tree import (
 from ...local.picked_folders import is_picked
 from ...models.blackbox import DRAFT_FILE_BYTES, clean_draft_path
 from ...safe_paths import (
+    check_links,
     create_file,
     is_redirect,
     make_folder,
@@ -124,7 +125,13 @@ class _CopyRunner(LocalCommandRunner):
         Returns:
             The directory, or None when it leaves the copy.
         """
-        path = (self.folder / (workdir or ".")).resolve()
+        path = self.folder / (workdir or ".")
+        try:
+            # A command can make a link in the copy. Windows would send the user's login to the server of a link.
+            check_links(path)
+        except OSError:
+            return None
+        path = path.resolve()
         return path if path == self.folder or self.folder in path.parents else None
 
 
@@ -374,13 +381,14 @@ class FolderWorkspace:
         path = self.folder
         for part in rel.split("/"):
             try:
+                check_links(path)
                 names = {child.name for child in path.iterdir()}
             except OSError:
                 return True
             if part not in names:
                 return True
             path = path / part
-        return path.is_dir() and not is_redirect(path)
+        return not is_redirect(path) and path.is_dir()
 
     def reset(self, files: Mapping[str, str], deleted: Iterable[str] = ()) -> None:
         """Make the copy hold the user's folder with the setup draft on top, as the run will see it.
@@ -453,6 +461,10 @@ class FolderWorkspace:
             The text, ``""`` when the folder has no such file, or None when
             the file cannot be read as UTF-8 text.
         """
+        try:
+            check_links(self.source / rel)
+        except OSError:
+            return None
         if not os.path.lexists(self.source / rel):
             return ""
         found = _read_source(self.source, rel)
@@ -697,7 +709,7 @@ def sweep_stale_copies() -> None:
     root = _state_root()
     shutil.rmtree(root / SESSIONS_DIR, ignore_errors=True)
     egress = root / EGRESS_DIR
-    if egress.is_dir() and not is_redirect(egress):
+    if not is_redirect(egress) and egress.is_dir():
         for stale in egress.glob("egress-*"):
             shutil.rmtree(stale, ignore_errors=True)
 

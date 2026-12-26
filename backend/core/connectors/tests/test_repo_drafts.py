@@ -10,7 +10,8 @@ import pytest
 from pydantic import ValidationError
 
 from ...models.blackbox import DRAFT_FILE_BYTES, BlackboxRepoSource
-from ...tests.windows_paths import act_as_junction, make_junction, on_windows
+from ...tests.windows_paths import act_as_junction, make_junction, on_windows, short_name
+from .. import repo_drafts
 from ..repo_drafts import DraftFileError, apply_to_archive, clean_drafts, write_to_checkout
 
 
@@ -346,3 +347,52 @@ def test_windows_deletes_no_file_through_a_junction(tmp_path: Path) -> None:
     with pytest.raises(DraftFileError, match="a link"):
         write_to_checkout(checkout, {}, deleted=["door/x.py"])
     assert (outside / "x.py").read_text() == "1"
+
+
+def test_a_refused_path_stops_every_write_and_delete(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check each path before the first change, so a refused draft changes nothing.
+
+    Args:
+        tmp_path: The scratch folder.
+        monkeypatch: Pytest's patcher.
+    """
+
+    def check(_checkout: Path, path: str) -> None:
+        """Refuse one path, as Windows does for a short name.
+
+        Args:
+            _checkout: Ignored.
+            path: The path.
+
+        Raises:
+            OSError: For the short name.
+        """
+        if path.startswith("GIT~1"):
+            raise OSError("The path leads to another place")
+
+    monkeypatch.setattr(repo_drafts, "check_names", check)
+    (tmp_path / "old.py").write_text("old")
+    with pytest.raises(DraftFileError, match="GIT~1/config"):
+        write_to_checkout(tmp_path, {"a.py": "1", "GIT~1/config": "x"}, deleted=["old.py"])
+    assert [path.name for path in tmp_path.iterdir()] == ["old.py"]
+
+
+@on_windows
+def test_windows_changes_no_git_file_through_a_short_name(tmp_path: Path) -> None:
+    """Refuse a write and a delete below the short name of ``.git``, and keep a real name of that form.
+
+    Args:
+        tmp_path: The scratch folder.
+    """
+    (tmp_path / "plain").mkdir()
+    assert write_to_checkout(tmp_path / "plain", {"git~1/config": "x"}) == ["git~1/config"]
+    config = tmp_path / ".git" / "config"
+    config.parent.mkdir()
+    config.write_text("safe")
+    short = short_name(config.parent)
+    with pytest.raises(DraftFileError):
+        write_to_checkout(tmp_path, {"a.py": "1", f"{short}/config": "x"})
+    with pytest.raises(DraftFileError):
+        write_to_checkout(tmp_path, {}, deleted=[f"{short}/config"])
+    assert config.read_text() == "safe"
+    assert not (tmp_path / "a.py").exists()

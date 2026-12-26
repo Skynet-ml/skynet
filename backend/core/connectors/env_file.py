@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..models.blackbox import REPO_SECRET_NAME_PATTERN
-from ..safe_paths import check_root, is_redirect, open_file, parent_of
+from ..safe_paths import check_links, is_redirect, open_file, parent_of
 from .saved_secrets import MAX_SECRET_BYTES
 
 ENV_FILE = ".env"
@@ -270,8 +270,8 @@ def read_env_file(folder: str) -> EnvFile:
     if not base.is_absolute():
         raise EnvFileError("unsafe")
     try:
-        # Before any look at the disk: Windows would send the user's login to the server of a network path.
-        check_root(base)
+        # Before a look follows a link: Windows would send the user's login to the server that it leads to.
+        check_links(base / ENV_FILE)
     except OSError as exc:
         raise EnvFileError("unsafe") from exc
     try:

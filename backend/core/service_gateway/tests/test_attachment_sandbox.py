@@ -57,7 +57,7 @@ from core.service_gateway.tests.chat_shell_box import (
     wallet_charges,
 )
 from core.storage.models import Base, ChatMediaModel
-from core.tests.windows_paths import make_junction, on_windows
+from core.tests.windows_paths import make_junction, make_server_link, on_windows
 
 on_mac = pytest.mark.skipif(
     sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").exists(), reason="needs macOS sandbox-exec"
@@ -1756,3 +1756,20 @@ def test_windows_writes_no_attachment_through_a_junction(tmp_path: Path) -> None
     assert not any(outside.iterdir())
     module._write_inside(workspace, "files/m1/a.txt", b"x")
     assert (workspace / "files" / "m1" / "a.txt").read_bytes() == b"x"
+
+
+@pytest.mark.windows
+@pytest.mark.parametrize("link", ["attachments", "attachments/m1"])
+def test_an_attachment_folder_that_leads_to_a_server_is_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, link: str
+) -> None:
+    """Count no file behind a link to a server as copied, and do not look there.
+
+    Args:
+        tmp_path: The scratch folder.
+        monkeypatch: Pytest's patcher.
+        link: The path of the link in the chat's folder.
+    """
+    (tmp_path / link).parent.mkdir(exist_ok=True)
+    make_server_link(monkeypatch, tmp_path / link)
+    assert module._LocalFilesRunner(tmp_path, lambda _known: (set(), []))._copied == set()

@@ -14,12 +14,13 @@ import stat
 import struct
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from core import safe_paths
 from core.platform_compat import IS_WINDOWS
-from core.tests.windows_paths import make_junction, on_windows
+from core.tests.windows_paths import make_junction, make_server_link, on_windows, short_name
 
 _BAD_NAMES = [
     "",
@@ -598,11 +599,7 @@ def test_windows_refuses_a_real_short_name(tmp_path: Path) -> None:
     """
     (tmp_path / "long folder name").mkdir()
     (tmp_path / "long folder name" / "a.txt").write_text("x")
-    buffer = ctypes.create_unicode_buffer(1024)
-    ctypes.windll.kernel32.GetShortPathNameW(str(tmp_path / "long folder name"), buffer, 1024)  # ty: ignore[missing-attribute]
-    short = ntpath.basename(buffer.value)
-    if "~" not in short:
-        pytest.skip("this disk makes no short names")
+    short = short_name(tmp_path / "long folder name")
     with pytest.raises(OSError, match="another place"):
         _read(str(tmp_path), f"{short}/a.txt")
 
@@ -637,3 +634,118 @@ def test_windows_moves_a_folder_in_and_changes_the_case_of_a_name(tmp_path: Path
     finally:
         os.close(folder)
     assert (tmp_path / "work" / "Repo" / "a.txt").read_text() == "x"
+
+
+@on_unix
+def test_a_short_name_is_refused_before_a_write_and_a_real_one_passes(disk: _Disk) -> None:
+    """Refuse ``GIT~1`` when it stands for ``.git``, and keep it as a plain name when it does not.
+
+    Args:
+        disk: The simulated disk.
+    """
+    root = "C:\\work"
+    safe_paths.check_names(root, "GIT~1/config")
+    (disk.base / "work" / ".git").mkdir()
+    (disk.base / "work" / "git~2").mkdir()
+    disk.short["GIT~1"] = ".git"
+    for rel in ("GIT~1/config", "GIT~1", "GIT~1/hooks/pre-commit", ".git/config:stream", "new/NUL"):
+        with pytest.raises(OSError):
+            safe_paths.check_names(root, rel)
+    for rel in (".git/config", "git~2/a.txt", "new/a.txt"):
+        safe_paths.check_names(root, rel)
+
+
+def _links(monkeypatch: pytest.MonkeyPatch, links: dict[str, str]) -> list[str]:
+    """Run ``check_links`` on made-up Windows links.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+        links: The full path of each link to its target. A path with ``missing`` in it does not exist.
+
+    Returns:
+        The paths that the module looks at, in order.
+    """
+    seen: list[str] = []
+
+    def lstat(path: str) -> SimpleNamespace:
+        """Show a link or a folder.
+
+        Args:
+            path: The path.
+
+        Returns:
+            The part of the result that the module reads.
+        """
+        seen.append(path)
+        if "missing" in path:
+            raise FileNotFoundError(path)
+        if "cloud" in path:
+            return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0x410, st_reparse_tag=0x9000_001A)
+        if path in links:
+            return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0x410, st_reparse_tag=0xA000_0003)
+        return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0x10, st_reparse_tag=0)
+
+    monkeypatch.setattr(safe_paths, "IS_WINDOWS", True)
+    monkeypatch.setattr(
+        safe_paths, "os", SimpleNamespace(fspath=os.fspath, lstat=lstat, readlink=lambda path: links[path])
+    )
+    return seen
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "\\\\server\\share",
+        "//server/share",
+        "\\\\?\\UNC\\server\\share",
+        "\\??\\UNC\\server\\share",
+        "\\\\.\\pipe\\a",
+        "\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\",
+        "D:\\hop",
+        "..\\hop",
+        "C:\\work\\door",
+    ],
+)
+def test_a_link_to_a_server_is_refused_before_a_look_below_it(monkeypatch: pytest.MonkeyPatch, target: str) -> None:
+    """Refuse a link that leads to a server, also over a second link, and a link to itself.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+        target: Where the link leads.
+    """
+    server = "\\\\server\\share"
+    seen = _links(monkeypatch, {"C:\\work\\door": target, "D:\\hop": server, "C:\\hop": server})
+    with pytest.raises(OSError):
+        safe_paths.check_links("C:\\work\\door\\a.png")
+    assert not [path for path in seen if path.startswith("\\") or "a.png" in path]
+
+
+def test_a_link_to_a_place_on_a_drive_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Accept a local link, a cloud folder and a missing path, and look at the place that a link names.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+    """
+    seen = _links(monkeypatch, {"C:\\work\\door": "\\\\?\\D:\\data", "C:\\work\\near": "..\\other"})
+    for path in ("C:\\work\\door\\a.png", "C:/work/near/b.png", "C:\\cloud\\c.png", "C:\\missing\\d.png"):
+        safe_paths.check_links(path)
+    assert {"D:\\data\\a.png", "C:\\other\\b.png", "C:\\cloud\\c.png"} <= set(seen)
+    assert "C:\\missing\\d.png" not in seen
+
+
+@on_windows
+def test_windows_refuses_a_real_link_to_a_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse a real link to a server, and accept a junction to a local folder.
+
+    Args:
+        tmp_path: The scratch folder.
+        monkeypatch: Pytest's patcher.
+    """
+    (tmp_path / "real").mkdir()
+    make_junction(tmp_path / "near", tmp_path / "real")
+    make_server_link(monkeypatch, tmp_path / "door")
+    make_junction(tmp_path / "hop", tmp_path / "door")
+    safe_paths.check_links(tmp_path / "near" / "a.txt")
+    for path in (tmp_path / "door", tmp_path / "door" / "a.txt", tmp_path / "hop" / "a.txt"):
+        with pytest.raises(OSError, match="full path on a drive"):
+            safe_paths.check_links(path)

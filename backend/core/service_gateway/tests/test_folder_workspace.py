@@ -33,7 +33,7 @@ from core.service_gateway.agents.folder_workspace import (
     sweep_stale_copies,
 )
 from core.service_gateway.agents.repo_browser import LocalFolderBrowser
-from core.tests.windows_paths import make_junction, on_windows
+from core.tests.windows_paths import make_junction, make_server_link, on_windows
 
 on_mac = pytest.mark.skipif(
     sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").exists(), reason="needs macOS sandbox-exec"
@@ -937,3 +937,23 @@ def test_windows_refuses_a_workspace_whose_folder_is_a_junction(tmp_path: Path) 
     with pytest.raises(fw.FolderTreeError):
         FolderWorkspace(tmp_path / "door", tmp_path / "session", tmp_path / "egress")
     assert not (tmp_path / "session").exists()
+
+
+@pytest.mark.windows
+def test_a_link_to_a_server_is_not_followed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run no command, find no file and read no text through a link to a server.
+
+    Args:
+        tmp_path: The scratch folder.
+        monkeypatch: Pytest's patcher.
+    """
+    make_server_link(monkeypatch, tmp_path / "door", fw)
+    runner = object.__new__(fw._CopyRunner)
+    runner.folder = tmp_path
+    assert runner._workdir("door") is None
+    assert runner._workdir("door/sub") is None
+    workspace = object.__new__(FolderWorkspace)
+    workspace.folder = workspace.source = tmp_path
+    assert not workspace._gone("door")
+    assert workspace._gone("door/a.txt")
+    assert workspace.source_text("door/a.txt") is None

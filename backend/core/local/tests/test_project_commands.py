@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from ...tests.windows_paths import make_junction, on_windows
+from ...tests.windows_paths import make_junction, make_server_link, on_windows
 from .. import project_commands
 from ..project_commands import read_project_commands
 
@@ -165,3 +165,18 @@ def test_windows_reads_no_command_through_a_junction(tmp_path: Path) -> None:
     make_junction(project / ".claude/commands/tree", tmp_path / "secret")
     make_junction(project / ".claude/skills/out", tmp_path / "secret")
     assert _names("claude-code", project) == ["ship"]
+
+
+@pytest.mark.windows
+@pytest.mark.parametrize("link", [".claude", ".claude/commands", ".claude/commands/a.md", ".claude/skills"])
+def test_a_link_to_a_server_is_not_followed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, link: str) -> None:
+    """Show no command from a server, and do not look there.
+
+    Args:
+        tmp_path: The scratch folder.
+        monkeypatch: Pytest's patcher.
+        link: The path of the link in the project.
+    """
+    (tmp_path / link).parent.mkdir(parents=True, exist_ok=True)
+    make_server_link(monkeypatch, tmp_path / link, project_commands)
+    assert _names("claude-code", tmp_path) == []

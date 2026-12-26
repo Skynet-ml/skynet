@@ -1155,7 +1155,8 @@ def _place(
             (stage / "old").rmdir()
             raise
         # The history of a skill that is a Git repository stays with it.
-        if (taken / ".git").exists():
+        # Not ``exists``: a link to a server must not be followed.
+        if os.path.lexists(taken / ".git"):
             (taken / ".git").rename(folder / ".git")
         (stage / "old").rename(stage / "gone")
 

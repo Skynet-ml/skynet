@@ -17,7 +17,7 @@ from core.local.picked_folders import (
     is_picked,
     record_picked,
 )
-from core.tests.windows_paths import make_junction, on_windows
+from core.tests.windows_paths import make_junction, make_server_link, on_windows
 
 # These roots exist only on a Mac; elsewhere the path is refused as not a folder.
 _MAC_ROOTS = ("/Users", "/users/", "/Volumes", "/System", "/Library", "/private/etc")
@@ -381,3 +381,18 @@ def test_real_windows_refuses_a_junction_and_grants_a_project(windows_home: Path
     record_picked(project, state)
     assert is_picked(str(project).upper(), state)
     assert not is_picked(project / "keys", state)
+
+
+@pytest.mark.windows
+def test_a_link_to_a_server_gets_no_grant_and_no_look(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse the grant, and skip such a folder in the picked list.
+
+    Args:
+        tmp_path: The scratch folder.
+        monkeypatch: Pytest's patcher.
+    """
+    state = _pick(tmp_path / "state", tmp_path / "door", tmp_path / "door" / "app")
+    make_server_link(monkeypatch, tmp_path / "door", picked_folders)
+    for path in (tmp_path / "door", tmp_path / "door" / "app"):
+        assert folder_refusal(str(path)) == "The path is not a folder."
+        assert not is_picked(path, state)

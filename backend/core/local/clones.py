@@ -11,7 +11,7 @@ from pathlib import Path
 
 from ..config import settings
 from ..connectors.github import REPO_NAME
-from ..safe_paths import check_name, is_redirect
+from ..safe_paths import check_links, check_name, is_redirect
 
 CLONES_FOLDER = "clones"
 
@@ -64,6 +64,11 @@ def existing_clone(state_dir: str, repository: str) -> Path | None:
         WorkspaceError: As :func:`clone_folder`.
     """
     folder = clone_folder(state_dir, repository)
+    try:
+        # A chat's command can change the clone. A look through a link to a server would send the user's login there.
+        check_links(folder / ".git")
+    except OSError:
+        return None
     if is_redirect(folder) or not (folder / ".git").is_dir():
         return None
     return folder

@@ -13,14 +13,25 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import posixpath
+import stat
 import tarfile
 import tempfile
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from ..models.blackbox import clean_draft_path, path_inside
-from ..safe_paths import check_name, is_redirect
+from ..safe_paths import (
+    check_names,
+    create_file,
+    entry_mode,
+    is_redirect,
+    parent_of,
+    remove_file,
+    remove_folder,
+    set_mode,
+)
 
 # Compressed tree ceiling: the tree crosses into each sandbox as base64 text.
 # It lives here, not in ``github_repo``, as that module imports this one.
@@ -218,10 +229,9 @@ def write_to_checkout(
     readonly = tuple(readonly_paths)
     for path in (*gone, *files):
         try:
-            for part in path.split("/"):
-                check_name(part)
+            check_names(checkout, path)
         except OSError as exc:
-            raise DraftFileError(f"{path} is not a file name that Windows can keep.") from exc
+            raise DraftFileError(f"{path} goes through a link, or is not a name that Windows can keep.") from exc
     for path in gone:
         parts = path.split("/")
         target = checkout.joinpath(*parts)
@@ -230,16 +240,16 @@ def write_to_checkout(
             raise DraftFileError(f"{path} is read-only, a link or a folder in the repository, so it cannot be deleted.")
     for path in gone:
         # A file above the path means the path is missing too.
-        with contextlib.suppress(FileNotFoundError, NotADirectoryError):
-            checkout.joinpath(*path.split("/")).unlink()
+        with contextlib.suppress(FileNotFoundError, NotADirectoryError), parent_of(checkout, path) as (folder, name):
+            remove_file(folder, name)
         # Git keeps no empty folder, so a folder the deletes empty goes, and a draft file can take its path.
-        parent = checkout.joinpath(*path.split("/")).parent
-        while parent != checkout:
+        parent = path
+        while parent := posixpath.dirname(parent):
             try:
-                parent.rmdir()
+                with parent_of(checkout, parent) as (folder, name):
+                    remove_folder(folder, name)
             except OSError:
                 break
-            parent = parent.parent
     for path in files:
         if path_inside(path, readonly):
             raise DraftFileError(f"{path} is read-only in this repository, so the run cannot change it.")
@@ -252,9 +262,15 @@ def write_to_checkout(
         if is_redirect(target) or target.is_dir():
             raise DraftFileError(f"{path} is a link or a folder in the repository, so it cannot be written.")
     for path, text in files.items():
-        target = checkout.joinpath(*path.split("/"))
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(text.encode("utf-8"))
+        with parent_of(checkout, path, create=True) as (folder, name):
+            mode = None
+            with contextlib.suppress(FileNotFoundError):
+                mode = stat.S_IMODE(entry_mode(folder, name))
+                remove_file(folder, name)
+            with os.fdopen(create_file(folder, name, 0o666), "wb") as file:
+                file.write(text.encode("utf-8"))
+                if mode is not None:
+                    set_mode(file.fileno(), mode)
     return list(files)
 
 

@@ -17,7 +17,7 @@ import os
 from pathlib import Path, PureWindowsPath
 
 from ..platform_compat import IS_WINDOWS
-from ..safe_paths import check_root, replace_file
+from ..safe_paths import check_links, replace_file
 
 PICKED_FOLDERS_FILE = "picked-folders.json"
 # The same bound as MAX_PICKED_FOLDERS in desktop/src/main/folders.ts.
@@ -159,8 +159,8 @@ def folder_refusal(path: str) -> str | None:
     if not Path(path).is_absolute():
         return "The path must be absolute, in the Mac app."
     try:
-        # Before the first look at the disk: a look at a network path sends the user's login to that server.
-        check_root(path)
+        # Before ``resolve`` follows a link: Windows would send the user's login to the server that it leads to.
+        check_links(path)
         resolved = Path(path).resolve()
     except (OSError, ValueError, RuntimeError):
         return "The path is not a folder."
@@ -201,7 +201,7 @@ def _picked_roots(state_dir: str) -> list[Path]:
         if not isinstance(entry, str) or not Path(entry).is_absolute():
             continue
         try:
-            check_root(entry)
+            check_links(entry)
             roots.append(Path(entry).resolve())
         except (OSError, ValueError, RuntimeError):
             continue
@@ -234,7 +234,7 @@ def picked_root(path: str | Path, state_dir: str) -> Path | None:
     if not state_dir or not Path(path).is_absolute():
         return None
     try:
-        check_root(path)
+        check_links(path)
         resolved = Path(path).resolve()
     except (OSError, ValueError, RuntimeError):
         return None

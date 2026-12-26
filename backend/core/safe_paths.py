@@ -53,6 +53,10 @@ _DRIVE_ROOT = re.compile(r"[A-Za-z]:\\")
 
 # ``stat`` has this name only on Windows.
 _REPARSE_POINT = 0x400
+# Windows sets this bit in the tag of a reparse point that stands for another path. A cloud file does not have it.
+_NAME_SURROGATE = 0x2000_0000
+# The same limit as on Linux.
+_LINKS_MAX = 40
 # Values from the Windows headers (winnt.h, ntifs.h, winbase.h).
 _DELETE = 0x0001_0000
 _READ_ATTRIBUTES = 0x80
@@ -175,6 +179,84 @@ def check_root(root: StrPath) -> None:
         raise OSError(errno.EINVAL, "Not a full path on a drive", path)
     for part in path[3:].removesuffix("\\").split("\\") if len(path) > 3 else ():
         check_name(part)
+
+
+def check_names(root: StrPath, rel: str) -> None:
+    """Refuse a path below a root that Windows reads as another path, such as ``GIT~1/config`` for ``.git/config``.
+
+    A name such as ``git~1`` can also be a real one, so the disk decides. On Unix this does nothing.
+
+    Args:
+        root: The root folder.
+        rel: The path below it, with ``/`` between the parts. It may be missing.
+
+    Raises:
+        OSError: On Windows, when :func:`check_name` refuses a part, or a part that exists is a second name, or a
+            folder on the way is a link.
+    """
+    if not IS_WINDOWS:
+        return
+    for part in rel.split("/"):
+        check_name(part)
+    with contextlib.suppress(FileNotFoundError, NotADirectoryError), parent_of(root, rel) as (folder, name):
+        entry_mode(folder, name)
+
+
+def check_links(path: StrPath) -> None:
+    """Refuse a path that a link leads to a server, before a program follows the path.
+
+    Windows sends the user's login to a server as soon as a program looks at a path there. So this goes from the drive
+    down, looks at each part without following it, and reads where a link leads. On Unix this does nothing.
+
+    Args:
+        path: The full path. It may be missing.
+
+    Raises:
+        OSError: On Windows, when :func:`check_root` refuses the path or the target of a link on it, or a link cannot
+            be read.
+    """
+    if not IS_WINDOWS:
+        return
+    check_root(path)
+    done, left = _split(os.fspath(path))
+    links = 0
+    while left:
+        step = ntpath.join(done, left.pop(0))
+        try:
+            info = os.lstat(step)
+        except (FileNotFoundError, NotADirectoryError):
+            return
+        if not (stat_redirects(info) and getattr(info, "st_reparse_tag", _NAME_SURROGATE) & _NAME_SURROGATE):
+            done = step
+            continue
+        links += 1
+        if links > _LINKS_MAX:
+            raise OSError(errno.ELOOP, "Too many links", step)
+        try:
+            # ``Path.readlink`` would change the text of the target.
+            target = os.readlink(step)  # noqa: PTH115
+        except ValueError as exc:
+            raise OSError(errno.ELOOP, "The link has an unknown kind", step) from exc
+        # Windows gives a target on a drive in this form. A server has "UNC" in the place of the drive.
+        if target.startswith("\\\\?\\") and _DRIVE_ROOT.match(target[4:]):
+            target = target[4:]
+        target = ntpath.normpath(ntpath.join(done, target))
+        check_root(target)
+        done, below = _split(target)
+        left = [*below, *left]
+
+
+def _split(path: str) -> tuple[str, list[str]]:
+    """Split a path that :func:`check_root` accepts.
+
+    Args:
+        path: The path.
+
+    Returns:
+        The root of the drive, and the parts below it.
+    """
+    path = path.replace("/", "\\")
+    return path[:3], [part for part in path[3:].split("\\") if part]
 
 
 def is_redirect(path: StrPath) -> bool:

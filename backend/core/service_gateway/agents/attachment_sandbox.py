@@ -2815,9 +2815,9 @@ class _LocalFilesRunner(LocalCommandRunner):
             {
                 p.name
                 for p in attachments.iterdir()
-                if p.is_dir() and not is_redirect(p) and any(not _TEMP_NAME.fullmatch(c.name) for c in p.iterdir())
+                if not is_redirect(p) and p.is_dir() and any(not _TEMP_NAME.fullmatch(c.name) for c in p.iterdir())
             }
-            if attachments.is_dir() and not is_redirect(attachments)
+            if not is_redirect(attachments) and attachments.is_dir()
             else set()
         )
         self._files_lock = threading.Lock()

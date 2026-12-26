@@ -13,7 +13,7 @@ from ... import safe_paths
 from ...config import settings
 from ...connectors.github_publish import RepoPublishError, push_candidates
 from ...connectors.github_repo import RepoFetchError, clone_snapshot
-from ...tests.windows_paths import act_as_junction, make_junction, on_windows
+from ...tests.windows_paths import act_as_junction, make_junction, make_server_link, on_windows
 from .. import clones, git_access
 
 
@@ -446,4 +446,22 @@ def test_windows_takes_no_junction_as_a_clone(tmp_path: Path) -> None:
     folder = clones.clone_folder(str(tmp_path), "acme/app")
     folder.parent.mkdir(parents=True)
     make_junction(folder, other)
+    assert clones.existing_clone(str(tmp_path), "acme/app") is None
+
+
+@pytest.mark.windows
+@pytest.mark.parametrize("name", ["", ".git"])
+def test_a_clone_that_leads_to_a_server_is_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Take no clone whose folder or ``.git`` is a link to a server.
+
+    Args:
+        tmp_path: The state folder.
+        monkeypatch: Pytest's patcher.
+        name: The link in the clone, or empty for the clone itself.
+    """
+    link = clones.clone_folder(str(tmp_path), "acme/app") / name
+    link.parent.mkdir(parents=True)
+    make_server_link(monkeypatch, link, clones)
     assert clones.existing_clone(str(tmp_path), "acme/app") is None

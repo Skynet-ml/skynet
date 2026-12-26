@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from core.local.chat_providers.base import MAX_TOOL_IMAGE_BYTES, ToolImage
-from core.safe_paths import check_root, open_below
+from core.safe_paths import check_links, open_below
 
 
 def encoded_image(value: Any) -> ToolImage | None:
@@ -79,8 +79,8 @@ def file_image(path: Any) -> ToolImage | None:
     if not isinstance(path, str) or not Path(path).is_absolute():
         return None
     try:
-        # Before any look at the disk: Windows would send the user's login to the server of a network path.
-        check_root(path)
+        # Before ``realpath`` follows a link: Windows would send the user's login to the server that it leads to.
+        check_links(path)
         folder, name = os.path.split(path)
         with open_below(os.path.realpath(folder), name) as file:
             if os.fstat(file.fileno()).st_size > MAX_TOOL_IMAGE_BYTES:
