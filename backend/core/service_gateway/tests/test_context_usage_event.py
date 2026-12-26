@@ -38,6 +38,7 @@ from core.local.chat_providers.base import (
 )
 from core.service_gateway.agents import cli_turn, compaction, generalist, pi_bridge, token_count, tokenizer_process
 from core.service_gateway.agents.generalist import ApprovalRegistry, WizardState
+from core.service_gateway.agents.open_tokenizers import source_for
 from core.service_gateway.tests.test_pi_react import _ScriptedLM, _Session
 
 # The Skynet route has no connector instructions or custom agents, and no memory files without standing instructions.
@@ -119,7 +120,7 @@ def _tokens(*texts: str, model: str = "openrouter/m1") -> list[int]:
     Returns:
         The tokens of each text.
     """
-    return token_count.count_parts(model, [[text] for text in texts], 60)
+    return token_count.count_parts(model, [[text] for text in texts], 60, source=source_for(model))
 
 
 def _rows(data: dict[str, Any]) -> dict[str, int]:
@@ -589,13 +590,13 @@ async def test_a_cli_turn_never_waits_on_a_slow_price_table(monkeypatch: pytest.
         release.set()
 
 
-def test_only_the_first_measured_call_keeps_its_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The recorder keeps the request of the first call with input tokens only; the report stays the same.
+def test_only_the_first_and_the_last_measured_call_keep_their_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The recorder drops the requests between them, and the report stays the same.
 
     Args:
         monkeypatch: Replaces LiteLLM's completion call, so no model runs.
     """
-    prompt_tokens = iter([0, 4_000, 6_000, 9_000])
+    prompt_tokens = iter([0, 4_000, 6_000, 7_000, 9_000])
 
     def completion(request: dict[str, Any], num_retries: int, cache: Any = None) -> ModelResponse:
         """Answer like LiteLLM, with the next fixed input token count.
@@ -620,15 +621,15 @@ def test_only_the_first_measured_call_keeps_its_prompt(monkeypatch: pytest.Monke
     tools = [_tool("search_docs", 2_000)]
     requests = [
         [{"role": "system", "content": "s" * 4_000}, {"role": "user", "content": "u" * (4_000 + 1_000 * step)}]
-        for step in range(4)
+        for step in range(5)
     ]
     for messages in requests:
         lm(messages=messages, tools=tools)
 
-    assert [call["messages"] is not None for call in calls] == [False, True, False, False]
-    assert [call["tools"] is not None for call in calls] == [False, True, False, False]
+    assert [call["messages"] is not None for call in calls] == [False, True, False, False, True]
+    assert [call["tools"] is not None for call in calls] == [False, True, False, False, True]
     assert calls[1]["messages"][1]["content"] == requests[1][1]["content"]
-    assert [call["usage"]["prompt_tokens"] for call in calls] == [0, 4_000, 6_000, 9_000]
+    assert [call["usage"]["prompt_tokens"] for call in calls] == [0, 4_000, 6_000, 7_000, 9_000]
     full = [{**call, "messages": messages, "tools": tools} for call, messages in zip(calls, requests, strict=True)]
     assert _usage(calls) == _usage(full)
 
@@ -795,7 +796,7 @@ def test_only_openais_own_list_is_exact_with_the_bundled_files(model: str, exact
         model: The turn's model id.
         exact: Whether the bundled tokenizer is the model's own.
     """
-    assert token_count.exact_tokenizer(model) == exact
+    assert token_count.exact_tokenizer(model, source_for(model)) == exact
     data, state = _usage([_call(10_000, system=_ENGLISH, chat=_HEBREW)], model=model, skill_texts=[])
     assert data["count_method"] == state["count_method"] == ("tokenizer" if exact else "estimate")
     counted = _tokens(_ENGLISH, model=model)[0]

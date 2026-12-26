@@ -37,7 +37,8 @@ module "env" {
 
   # PREVIEW_GRANT_CENTS: staging-only name from the Railway export.
   # CHAT_SANDBOX_IMAGE: the web chat machine (backend/SANDBOX_RUNTIME.md).
-  app_secret_keys_extra    = ["CHAT_SANDBOX_IMAGE", "PREVIEW_GRANT_CENTS"]
+  # HUGGING_FACE_TOKEN: downloads the tokenizer files of gated open models.
+  app_secret_keys_extra    = ["CHAT_SANDBOX_IMAGE", "HUGGING_FACE_TOKEN", "PREVIEW_GRANT_CENTS"]
   worker_secret_keys_extra = ["PREVIEW_GRANT_CENTS"]
 
   log_retention_days = 14

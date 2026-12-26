@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from core.service_gateway.agents import open_tokenizers
-from core.service_gateway.agents.open_tokenizers import open_tokenizer
+from core.service_gateway.agents.open_tokenizers import Source, open_tokenizer, packed_source, source_for
 
 HEBREW = "שלום עולם! הסוכן קורא את הקובץ, מתקן שלושה באגים ומריץ 25 בדיקות."
 CODE = (
@@ -68,6 +68,20 @@ REFERENCE = {
 }
 
 
+def _source(model: str) -> Source:
+    """Give the packed tokenizer of a model.
+
+    Args:
+        model: The model id.
+
+    Returns:
+        The source.
+    """
+    source = packed_source(model)
+    assert source is not None
+    return source
+
+
 @pytest.fixture(autouse=True)
 def _free_tokenizers():
     """Free the loaded tokenizers, which take much memory, after each test."""
@@ -77,15 +91,14 @@ def _free_tokenizers():
 
 def test_every_packed_tokenizer_has_a_reference() -> None:
     """Every source repository has reference counts in this file."""
-    covered = {open_tokenizers._source_for(model) for model in REFERENCE}
-    assert covered == {(vocabulary, repo) for vocabulary, repo, _ in open_tokenizers._SOURCES}
+    covered = {packed_source(model) for model in REFERENCE}
+    assert covered == {Source("packed", vocabulary, repo) for vocabulary, repo, _ in open_tokenizers._SOURCES}
 
 
 @pytest.mark.parametrize("model", REFERENCE)
 def test_counts_equal_the_published_tokenizer(model: str) -> None:
     """The packed tokenizer gives the counts of the published file."""
-    count = open_tokenizer(model)
-    assert count is not None
+    count = open_tokenizer(_source(model))
     assert (count(HEBREW), count(CODE), count(ENGLISH)) == REFERENCE[model]
 
 
@@ -107,8 +120,7 @@ def test_counts_equal_the_published_tokenizer(model: str) -> None:
 )
 def test_control_tokens_count_as_in_the_published_tokenizer(model: str, text: str, expected: int) -> None:
     """A model counts its own control tokens, not those of another version with the same vocabulary."""
-    count = open_tokenizer(model)
-    assert count is not None
+    count = open_tokenizer(_source(model))
     assert count(text) == expected
 
 
@@ -126,7 +138,7 @@ def test_control_tokens_count_as_in_the_published_tokenizer(model: str, text: st
 )
 def test_provider_spellings_find_the_model(model: str, same_as: str) -> None:
     """A provider prefix, route or release date does not change the tokenizer."""
-    assert open_tokenizers._source_for(model) == open_tokenizers._source_for(same_as) is not None
+    assert packed_source(model) == _source(same_as)
 
 
 @pytest.mark.parametrize(
@@ -146,7 +158,7 @@ def test_provider_spellings_find_the_model(model: str, same_as: str) -> None:
         # Ollama serves other models, trained on answers of DeepSeek R1, under this name.
         "ollama/deepseek-r1:8b",
         "ollama/deepseek-r1:latest",
-        # The license of these does not allow a copy here.
+        # The license of these does not allow a copy in this package.
         "meta-llama/llama-3.3-70b-instruct",
         "mistralai/mistral-large-4-0",
         "minimax/minimax-m3",
@@ -155,11 +167,10 @@ def test_provider_spellings_find_the_model(model: str, same_as: str) -> None:
 )
 def test_a_model_without_a_published_tokenizer_has_no_counter(model: str) -> None:
     """The caller must learn that no exact count exists."""
-    assert open_tokenizer(model) is None
+    assert source_for(model) is None
 
 
 def test_a_cut_emoji_does_not_stop_the_count() -> None:
     """Half of an emoji, which a cut JSON text can hold, still counts."""
-    count = open_tokenizer("deepseek-v4-pro")
-    assert count is not None
+    count = open_tokenizer(_source("deepseek-v4-pro"))
     assert count("ok \ud83d") > 0

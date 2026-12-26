@@ -18,6 +18,7 @@ import contextlib
 import json
 import logging
 import os
+import resource
 import signal
 import subprocess
 import sys
@@ -30,12 +31,15 @@ from pathlib import Path
 from queue import SimpleQueue
 from typing import Any
 
-from .open_tokenizers import _LOADED_TOKENIZERS, _source_for, open_tokenizer
+from .open_tokenizers import _LOADED_TOKENIZERS, Source, open_tokenizer
 
 logger = logging.getLogger(__name__)
 
 _BACKEND = Path(__file__).parents[3]
 _COMMAND = [sys.executable, "-m", __name__]
+
+# The memory that a count with a downloaded tokenizer can add. Nobody at Skynet read that file.
+_STORED_COUNT_BYTES = 1 << 30
 
 
 def serve(requests: Iterable[bytes], answers: Any) -> None:
@@ -44,29 +48,46 @@ def serve(requests: Iterable[bytes], answers: Any) -> None:
     This keeps no counter: ``open_tokenizers`` limits how many tokenizers stay loaded.
 
     Args:
-        requests: One JSON object in each line, with a ``model``, its ``parts`` and the ``deadline``.
+        requests: One JSON object in each line, with a ``source``, its ``parts`` and the ``deadline``.
         answers: The binary stream for one JSON line for each request.
     """
     for line in requests:
         request = json.loads(line)
         try:
-            count = open_tokenizer(request["model"])
+            source = Source(*request["source"])
+            count = open_tokenizer(source)
             # Every process of a computer reads the same monotonic clock.
             seconds = request["deadline"] - time.monotonic()
-            answer = _count_in_fork(count, request["parts"], seconds) if count else {"tokens": None}
+            memory = _STORED_COUNT_BYTES if source.kind == "stored" else None
+            answer = _count_in_fork(count, request["parts"], seconds, memory)
         except Exception as error:  # one bad file or text must not end the helper
             answer = {"error": type(error).__name__}
         answers.write(json.dumps(answer).encode() + b"\n")
         answers.flush()
 
 
-def _count_in_fork(count: Callable[[str], int], parts: list[list[str]], seconds: float) -> dict[str, Any]:
+def _limit_memory(added: int) -> None:
+    """Limit how much this process can grow. Only Linux, where the servers run, keeps such a limit.
+
+    Args:
+        added: The bytes that it can add to what it has now.
+    """
+    if sys.platform == "linux":
+        pages = int(Path("/proc/self/statm").read_text(encoding="ascii").split()[0])
+        limit = pages * os.sysconf("SC_PAGE_SIZE") + added
+        resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+
+
+def _count_in_fork(
+    count: Callable[[str], int], parts: list[list[str]], seconds: float, memory: int | None = None
+) -> dict[str, Any]:
     """Count the parts in a fork that ends when the time is over.
 
     Args:
         count: The counter of a loaded tokenizer.
         parts: The texts of each part.
         seconds: The time for the count.
+        memory: The bytes that the count can add, or ``None`` for no limit.
 
     Returns:
         The ``tokens`` of each part, or the type name of the ``error``.
@@ -83,6 +104,8 @@ def _count_in_fork(count: Callable[[str], int], parts: list[list[str]], seconds:
             # The server must see at once when the helper dies, so only the helper holds its pipes.
             os.closerange(0, 2)
             try:
+                if memory is not None:
+                    _limit_memory(memory)
                 answer: dict[str, Any] = {"tokens": [sum(count(text) for text in texts) for texts in parts]}
             except Exception as error:
                 answer = {"error": type(error).__name__}
@@ -105,13 +128,13 @@ class _Request:
     """One turn's texts.
 
     Attributes:
-        model: The model id.
+        source: The tokenizer to use.
         parts: The texts of each part.
         deadline: When the turn stops waiting, on the monotonic clock.
         answer: The tokens of each part, later.
     """
 
-    model: str
+    source: Source
     parts: list[list[str]]
     deadline: float
     answer: Future[list[int]] = field(default_factory=Future)
@@ -128,17 +151,17 @@ class TokenizerProcess:
         self._thread: threading.Thread | None = None
         self._process: subprocess.Popen[bytes] | None = None
         # The tokenizers that the helper keeps, the last used one last, and whether each one gave a turn its count.
-        self._loaded: dict[tuple[str, str] | None, bool] = {}
+        self._loaded: dict[Source, bool] = {}
 
     def count(
-        self, model: str, parts: list[list[str]], seconds: float, ready: threading.Event | None = None
+        self, source: Source, parts: list[list[str]], seconds: float, ready: threading.Event | None = None
     ) -> list[int]:
         """Count the tokens of a turn's parts, in one request, so the turn needs at most one load.
 
         A load goes on after a ``TimeoutError``, so a later turn finds the tokenizer ready.
 
         Args:
-            model: The id of an open-weight model.
+            source: The tokenizer of an open-weight model.
             parts: The texts of each part.
             seconds: The time to wait.
             ready: Set when the count starts at once with a loaded tokenizer.
@@ -150,13 +173,13 @@ class TokenizerProcess:
         Raises:
             TimeoutError: If the time is over.
         """
-        request = _Request(model, parts, time.monotonic() + seconds)
+        request = _Request(source, parts, time.monotonic() + seconds)
         with self._lock:
             if self._thread is None:
                 # A daemon thread, so a load that still runs does not delay the end of the server.
                 self._thread = threading.Thread(target=self._work, name="tokenizer-process", daemon=True)
                 self._thread.start()
-            if ready is not None and not self._unanswered and self._alive() and _source_for(model) in self._loaded:
+            if ready is not None and not self._unanswered and self._alive() and source in self._loaded:
                 ready.set()
             self._unanswered += 1
             self._requests.put(request)
@@ -210,7 +233,7 @@ class TokenizerProcess:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
             )
-        source = _source_for(request.model)
+        source = request.source
         parts = request.parts
         if time.monotonic() >= request.deadline:
             # Nobody waits for this count, but the load lets the next turn count. It must not unload a tokenizer that
@@ -219,7 +242,7 @@ class TokenizerProcess:
             if source not in self._loaded and full and not next(iter(self._loaded.values())):
                 raise TimeoutError
             parts = []
-        line = json.dumps({"model": request.model, "parts": parts, "deadline": request.deadline}).encode() + b"\n"
+        line = json.dumps({"source": source, "parts": parts, "deadline": request.deadline}).encode() + b"\n"
         try:
             answer = _exchange(self._process, line)
         except Exception:
