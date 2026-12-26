@@ -565,10 +565,14 @@ class MeteredLM(dspy.LM):
         A user's own OpenAI-compatible endpoint can refuse the unknown
         ``stream_options`` field, which would fail every chat turn. LiteLLM
         decides for that route: it asks only the addresses OpenAI itself serves.
+        The budget relay can forward to such an endpoint, and it meters the
+        provider's reply itself, so a call through it does not ask either.
 
         Returns:
             Whether to ask.
         """
+        if getattr(self, "budget_route", None):
+            return False
         own_endpoint = self.kwargs.get("base_url") or self.kwargs.get("api_base")
         return not (own_endpoint and self.model.startswith("openai/"))
 

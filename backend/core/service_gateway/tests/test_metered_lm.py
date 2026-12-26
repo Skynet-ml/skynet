@@ -23,12 +23,15 @@ from dspy.clients.base_lm import GLOBAL_HISTORY
 from dspy.streaming import StreamListener, StreamResponse
 from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices
 
+from core.billing.model_gateway import ROUTE_KEY
+from core.models import ModelConfig
 from core.service_gateway import language_models
 from core.service_gateway.language_models import (
     LmUsageTotals,
     MeteredLM,
     activate_job_lm_budget,
     activate_job_usage_registry,
+    build_language_model,
     job_usage_snapshot,
     model_usages_from_history,
     total_tokens_from_history,
@@ -470,6 +473,19 @@ async def test_streamed_call_to_a_custom_endpoint_sends_no_stream_options(
 
     await _relayed(lm, messages=[{"role": "user", "content": "x"}])
 
+    assert "stream_options" not in requests[0]
+
+
+async def test_streamed_call_through_the_budget_relay_sends_no_stream_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The relay can forward to a user's own endpoint, which can refuse the field, and it meters the reply itself."""
+    requests = _stream(monkeypatch, [{"content": "hi"}])
+    route = {"url": "https://relay.example.com/v1", "model": "route-id", "token": "test"}
+    config = ModelConfig(name="openai/m", extra={ROUTE_KEY: route})
+    lm = build_language_model(config, disable_cache=True)
+
+    await _relayed(lm, messages=[{"role": "user", "content": "x"}])
+
+    assert requests[0]["model"] == "litellm_proxy/route-id"
     assert "stream_options" not in requests[0]
 
 
