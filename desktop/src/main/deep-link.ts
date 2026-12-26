@@ -1,0 +1,79 @@
+import type { App, BrowserWindow } from "electron";
+import { APP_SCHEMES, appScheme, appUrlFromArgv, parseConnectorsCallback, parseLinkCallback, type ConnectorsCallback, type LinkCallback } from "./app-url";
+import { isOpenAppUrl } from "./theme";
+
+/** A valid link of this app's scheme. */
+export type AppLink = ConnectorsCallback | LinkCallback | { kind: "open" };
+
+const ERROR_KEY = /^[a-z0-9_.-]{1,64}$/i;
+
+/**
+ * Read a link that came from outside the app, or null for any link the app does
+ * not know. The caller logs the error of a sign-in, so an error that is not a
+ * plain key becomes "unknown": the log never gets text from the link.
+ */
+export function parseAppLink(raw: string): AppLink | null {
+  const link = parseConnectorsCallback(raw) ?? parseLinkCallback(raw);
+  if (link?.kind === "error" && !ERROR_KEY.test(link.error)) return { ...link, error: "unknown" };
+  return link ?? (isOpenAppUrl(raw) ? { kind: "open" } : null);
+}
+
+/**
+ * The Windows app user model id. It must equal the appId of the build, which the
+ * installer writes in the shortcut, or Windows shows a second taskbar button.
+ */
+export function appUserModelId(): string {
+  return appScheme() === APP_SCHEMES.staging ? "com.skynetml.desktop.staging" : "com.skynetml.desktop";
+}
+
+type LinkWindow = Pick<BrowserWindow, "isMinimized" | "restore" | "isVisible" | "show" | "focus">;
+
+/**
+ * Take the links of this app's scheme from every place the system puts them:
+ * `open-url` on macOS, the command line of a second launch, and on Windows also
+ * the command line of the first launch. Call it before the app is ready: macOS
+ * sends the URL of a cold launch early.
+ *
+ * Args:
+ *   app: the Electron app.
+ *   appWindow: the app window, or null when there is none.
+ *   onLink: gets each valid link, after the window comes to the front. On a cold start there is no window yet.
+ *   onSecondLaunch: runs first on a second launch. True means that the app quits, so the launch ends there.
+ */
+export function receiveAppLinks(opts: {
+  app: Pick<App, "on" | "focus">;
+  appWindow: () => LinkWindow | null;
+  onLink: (link: AppLink) => void;
+  onSecondLaunch: () => boolean;
+  log: (line: string) => void;
+  platform?: NodeJS.Platform;
+  argv?: readonly string[];
+}): void {
+  const { app, appWindow, onLink, onSecondLaunch, log, platform = process.platform, argv = process.argv } = opts;
+  const bringToFront = (steal: boolean): void => {
+    const win = appWindow();
+    if (win?.isMinimized()) win.restore();
+    if (platform === "win32" && win && !win.isVisible()) win.show();
+    // After a sign-in the browser is in front; macOS keeps a plain focus() behind it.
+    if (steal) app.focus({ steal: true });
+    win?.focus();
+  };
+  const receive = (raw: string): void => {
+    const link = parseAppLink(raw);
+    if (!link) return log(`ignored an unknown ${appScheme()}:// URL`);
+    bringToFront(link.kind === "code" || link.kind === "denied" || link.kind === "error");
+    onLink(link);
+  };
+  app.on("open-url", (event, url) => {
+    event.preventDefault();
+    receive(url);
+  });
+  app.on("second-instance", (_event, secondArgv) => {
+    if (onSecondLaunch()) return;
+    bringToFront(false);
+    const url = appUrlFromArgv(secondArgv);
+    if (url) receive(url);
+  });
+  const firstUrl = platform === "win32" ? appUrlFromArgv(argv) : null;
+  if (firstUrl) receive(firstUrl);
+}

@@ -158,9 +158,12 @@ if (window.location.protocol === "file:") {
     if (inset) document.documentElement.dataset.desktopTitlebar = "inset";
     else delete document.documentElement.dataset.desktopTitlebar;
   };
-  ipcRenderer.on("titlebar:inset", (_event: IpcRendererEvent, inset: boolean) => markInset(inset));
+  // On Windows the page gets the size of the window buttons from CSS env(titlebar-area-*), also in full screen, so its mark never changes.
+  const windows = process.platform === "win32";
+  if (!windows) ipcRenderer.on("titlebar:inset", (_event: IpcRendererEvent, inset: boolean) => markInset(inset));
   window.addEventListener("DOMContentLoaded", () => {
     if (process.platform === "darwin") markInset(true);
+    if (windows) document.documentElement.dataset.desktopTitlebar = "overlay";
     report();
     new MutationObserver(report).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
   });

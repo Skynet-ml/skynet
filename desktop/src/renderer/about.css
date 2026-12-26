@@ -76,7 +76,7 @@ body {
   height: 96px;
 }
 
-/* Same title as the welcome step: the Skynet wordmark in the accent, then "for Mac" in Onest. */
+/* Same title as the welcome step: the Skynet wordmark in the accent, then "for Mac" or "for Windows" in Onest. */
 .name {
   display: flex;
   align-items: baseline;
@@ -86,6 +86,12 @@ body {
   line-height: 32px;
   font-weight: 550;
   letter-spacing: -0.03em;
+}
+
+/* The main process opens about.html#windows on Windows. */
+#windows:not(:target),
+.mac:has(+ #windows:target) {
+  display: none;
 }
 
 .wordmark svg {

@@ -1,0 +1,153 @@
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { useAppScheme } from "../src/main/app-url";
+import { appUserModelId, parseAppLink, receiveAppLinks } from "../src/main/deep-link";
+
+type Listener = (event: { preventDefault: () => void }, value: never) => void;
+
+const EXE = "C:\\Program Files\\Skynet\\Skynet.exe";
+const SIGN_IN = "skynet://link/callback?code=secret-code&state=secret-state";
+const CODE = { kind: "code", code: "secret-code", state: "secret-state" };
+
+function setup(opts: { platform?: NodeJS.Platform; argv?: string[]; minimized?: boolean; visible?: boolean; noWindow?: boolean; quitting?: boolean } = {}) {
+  const calls: string[] = [];
+  const handlers: Record<string, Listener> = {};
+  const win = {
+    isMinimized: () => opts.minimized ?? false,
+    isVisible: () => opts.visible ?? true,
+    restore: () => void calls.push("restore"),
+    show: () => void calls.push("show"),
+    focus: () => void calls.push("focus"),
+  };
+  const app = {
+    on: (name: string, fn: Listener) => void (handlers[name] = fn),
+    focus: (options: unknown) => void calls.push(`app.focus ${JSON.stringify(options)}`),
+  };
+  const onLink = vi.fn(() => void calls.push("link"));
+  const log = vi.fn();
+  receiveAppLinks({
+    app: app as never,
+    appWindow: () => (opts.noWindow ? null : win),
+    onLink,
+    onSecondLaunch: () => opts.quitting ?? false,
+    log,
+    platform: opts.platform ?? "win32",
+    argv: opts.argv ?? [EXE],
+  });
+  const event = { preventDefault: vi.fn() };
+  return {
+    calls,
+    onLink,
+    log,
+    event,
+    openUrl: (url: string) => handlers["open-url"](event, url as never),
+    secondLaunch: (argv: string[]) => handlers["second-instance"](event, argv as never),
+  };
+}
+
+afterEach(() => useAppScheme(null));
+
+describe("the three link sources", () => {
+  it("reads open-url", () => {
+    const { openUrl, onLink, event } = setup({ platform: "darwin" });
+    openUrl(SIGN_IN);
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    expect(onLink).toHaveBeenCalledExactlyOnceWith(CODE);
+  });
+
+  it("reads the command line of a second launch, after other arguments", () => {
+    const { secondLaunch, onLink } = setup();
+    secondLaunch([EXE, "--allow-file-access-from-files", "--original-process-start-time=1", "C:\\note.txt", "https://example.com/", SIGN_IN]);
+    expect(onLink).toHaveBeenCalledExactlyOnceWith(CODE);
+  });
+
+  it("reads the command line of a cold start on Windows, before there is a window", () => {
+    const { onLink, calls } = setup({ argv: [EXE, "--some-flag", "skynet://open"], noWindow: true });
+    expect(onLink).toHaveBeenCalledExactlyOnceWith({ kind: "open" });
+    expect(calls).toEqual(["link"]);
+  });
+
+  it("does not read the first command line on macOS and Linux", () => {
+    for (const platform of ["darwin", "linux"] as const) {
+      expect(setup({ platform, argv: [EXE, "skynet://open"] }).onLink).not.toHaveBeenCalled();
+    }
+  });
+
+  it("does nothing for a launch without a link", () => {
+    const { secondLaunch, onLink, log, calls } = setup();
+    secondLaunch([EXE, "--flag=skynet://open", "SKYNET", "skynet-staging://open"]);
+    expect(onLink).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+    expect(calls).toEqual(["focus"]);
+  });
+
+  it("leaves a second launch to the quit when the app quits", () => {
+    const { secondLaunch, onLink, calls } = setup({ quitting: true });
+    secondLaunch([EXE, SIGN_IN]);
+    expect(onLink).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("validation", () => {
+  const BAD = [
+    "skynet://link/callback/../../secret-code",
+    "skynet://user:secret-code@link/callback?code=a&state=b",
+    "skynet://[secret-code",
+    'skynet://open" --secret-code',
+    "skynet://open/%00secret-code",
+    "skynet://connectors/callback?status=authorized&connection=<secret-code>&handle=a b",
+  ];
+
+  it("refuses a bad link from every source, and never logs it", () => {
+    for (const raw of BAD) {
+      const cold = setup({ argv: [EXE, raw] });
+      const running = setup();
+      running.openUrl(raw);
+      running.secondLaunch([EXE, raw]);
+      for (const { onLink, log } of [cold, running]) {
+        expect(onLink, raw).not.toHaveBeenCalled();
+        expect(log).toHaveBeenCalledWith("ignored an unknown skynet:// URL");
+        expect(JSON.stringify(log.mock.calls)).not.toContain("secret-code");
+      }
+    }
+  });
+
+  it("never logs a valid sign-in link", () => {
+    const { openUrl, secondLaunch, log } = setup({ argv: [EXE, SIGN_IN] });
+    openUrl(SIGN_IN);
+    secondLaunch([EXE, SIGN_IN]);
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it("keeps only a plain error key, because the caller logs it", () => {
+    expect(parseAppLink("skynet://link/callback?error=server_error&state=s")).toEqual({ kind: "error", error: "server_error", state: "s" });
+    expect(parseAppLink("skynet://link/callback?error=secret%0Aline&state=s")).toEqual({ kind: "error", error: "unknown", state: "s" });
+    expect(parseAppLink("skynet://link/callback?error=access_denied&state=s")).toEqual({ kind: "denied", state: "s" });
+  });
+});
+
+describe("the window after a link", () => {
+  it("is restored, shown and focused on Windows, before the link runs", () => {
+    const { openUrl, calls } = setup({ minimized: true, visible: false });
+    openUrl("skynet://open");
+    expect(calls).toEqual(["restore", "show", "focus", "link"]);
+  });
+
+  it("keeps the macOS steps", () => {
+    const { openUrl, calls } = setup({ platform: "darwin", minimized: true, visible: false });
+    openUrl("skynet://open");
+    openUrl(SIGN_IN);
+    expect(calls).toEqual(["restore", "focus", "link", "restore", 'app.focus {"steal":true}', "focus", "link"]);
+  });
+});
+
+describe("appUserModelId", () => {
+  it("is the app id of the build", () => {
+    const desktop = path.join(__dirname, "..");
+    expect(fs.readFileSync(path.join(desktop, "electron-builder.yml"), "utf8")).toMatch(new RegExp(`^appId: ${appUserModelId()}\\r?$`, "m"));
+    useAppScheme("staging");
+    expect(fs.readFileSync(path.join(desktop, "scripts", "release-mac.mjs"), "utf8")).toContain(`appId: "${appUserModelId()}", scheme: "skynet-staging"`);
+  });
+});

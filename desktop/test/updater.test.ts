@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import http from "node:http";
@@ -5,15 +6,17 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("electron", () => ({
+const electron = vi.hoisted(() => ({
   app: { isPackaged: false, name: "Skynet" },
-  autoUpdater: {},
+  autoUpdater: { on: vi.fn(), setFeedURL: vi.fn(), checkForUpdates: vi.fn() },
   dialog: {},
-  Menu: {},
-  net: { fetch: (input: string, init?: RequestInit) => fetch(input, init) },
+  Menu: { buildFromTemplate: vi.fn((template: unknown) => template), setApplicationMenu: vi.fn(), getApplicationMenu: vi.fn() },
+  net: { fetch: vi.fn((input: string, init?: RequestInit) => fetch(input, init)) },
+  shell: { openExternal: vi.fn(async (_url: string) => {}) },
 }));
+vi.mock("electron", () => electron);
 
-const { appMenuTemplate, checkStep, downloadZip, feedUrl, nextUpdateStatus, secondsLeft, serveToSquirrel, hostedApiOrigin, readStamp, teamIdFromCodesign, updateOffReason } = await import("../src/main/updater");
+const { openMenuOnAlt, startUpdater, windowsMenuTemplate, appMenuTemplate, checkStep, downloadZip, feedUrl, nextUpdateStatus, secondsLeft, serveToSquirrel, hostedApiOrigin, readStamp, teamIdFromCodesign, updateOffReason } = await import("../src/main/updater");
 
 describe("appMenuTemplate", () => {
   type Item = { role?: string; label?: string; click?: () => void; accelerator?: string; submenu?: Item[] };
@@ -43,6 +46,114 @@ describe("appMenuTemplate", () => {
 
   it("adds no keyboard shortcut of its own", () => {
     expect(menu(true)[0].submenu?.filter((item) => item.accelerator)).toEqual([]);
+  });
+});
+
+describe("windowsMenuTemplate", () => {
+  type Item = { role?: string; label?: string; click?: () => void; submenu?: Item[] };
+
+  it("has File, Edit, View and Help, and no Mac-only role", () => {
+    const menu = windowsMenuTemplate(vi.fn(), vi.fn()) as Item[];
+    expect(menu.map((item) => item.role ?? item.label)).toEqual(["fileMenu", "editMenu", "viewMenu", "Help"]);
+    expect(menu[3].submenu?.map((item) => item.label)).toEqual(["Download the Newest Version…", undefined, "About Skynet"]);
+    expect(menu.flatMap((item) => item.submenu ?? []).flatMap((item) => item.role ?? [])).toEqual([]);
+  });
+});
+
+describe("startUpdater on Windows", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-updater-"));
+    electron.app.isPackaged = true;
+    vi.clearAllMocks();
+  });
+  afterEach(() => {
+    electron.app.isPackaged = false;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const start = async () => {
+    const onAbout = vi.fn();
+    const log = vi.fn();
+    const interval = vi.spyOn(globalThis, "setInterval");
+    await startUpdater(log, dir, onAbout, "win32");
+    expect(interval).not.toHaveBeenCalled();
+    interval.mockRestore();
+    const menu = electron.Menu.setApplicationMenu.mock.lastCall?.[0] as { submenu: { click: () => void }[] }[];
+    return { log, onAbout, help: menu[3].submenu };
+  };
+
+  it("makes no request and never starts the system updater", async () => {
+    const { log } = await start();
+    expect(electron.net.fetch).not.toHaveBeenCalled();
+    for (const fn of Object.values(electron.autoUpdater)) expect(fn).not.toHaveBeenCalled();
+    expect(electron.shell.openExternal).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledExactlyOnceWith("updater off: the Windows app has no automatic updates");
+  });
+
+  it("opens the download page and the About window from Help", async () => {
+    const { help, onAbout } = await start();
+    help[0].click();
+    expect(electron.shell.openExternal).toHaveBeenCalledExactlyOnceWith("https://skynetml.com/download");
+    help[2].click();
+    expect(onAbout).toHaveBeenCalledOnce();
+    expect(electron.net.fetch).not.toHaveBeenCalled();
+  });
+
+  it("opens the staging download page in a staging build", async () => {
+    fs.mkdirSync(path.join(dir, "backend", "core"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "backend", "core", "hosted_target.txt"), "staging\n");
+    (await start()).help[0].click();
+    expect(electron.shell.openExternal).toHaveBeenCalledExactlyOnceWith("https://staging.skynetml.com/download");
+  });
+});
+
+describe("openMenuOnAlt", () => {
+  type Key = { type: string; key: string; control?: boolean; shift?: boolean; meta?: boolean; isAutoRepeat?: boolean };
+  const popup = vi.fn();
+
+  const setup = () => {
+    popup.mockClear();
+    electron.Menu.getApplicationMenu.mockReturnValue({ popup });
+    const page = new EventEmitter();
+    const win = Object.assign(new EventEmitter(), { webContents: page });
+    openMenuOnAlt(win as unknown as Electron.BrowserWindow);
+    return {
+      win,
+      key: (input: Key) => page.emit("before-input-event", {}, input),
+      mouse: (type: string) => page.emit("input-event", {}, { type }),
+    };
+  };
+  const down = { type: "keyDown", key: "Alt" };
+  const up = { type: "keyUp", key: "Alt" };
+
+  it("opens the app menu below the title bar when Alt goes down and up alone", () => {
+    const { win, key } = setup();
+    key(down);
+    key({ ...down, isAutoRepeat: true });
+    expect(popup).not.toHaveBeenCalled();
+    key(up);
+    key(up);
+    expect(popup).toHaveBeenCalledExactlyOnceWith({ window: win, x: 0, y: 40 });
+  });
+
+  it("stays closed after a shortcut, a click, or a window change", () => {
+    const { win, key, mouse } = setup();
+    // Alt+F, Alt+Shift (the Windows switch between English and Hebrew) in both orders, Alt+click, Alt+Tab.
+    for (const between of [
+      () => key({ type: "keyDown", key: "f" }),
+      () => key({ type: "keyDown", key: "Shift" }),
+      () => mouse("mouseDown"),
+      () => mouse("mouseWheel"),
+      () => win.emit("blur"),
+    ]) {
+      key(down);
+      between();
+      key(up);
+    }
+    key({ ...down, shift: true });
+    key(up);
+    expect(popup).not.toHaveBeenCalled();
   });
 });
 
