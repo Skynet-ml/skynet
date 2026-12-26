@@ -3825,6 +3825,7 @@ export type MessageKey =
   | "settings.keys.json_err_endpoint_local"
   | "settings.keys.json_err_missing"
   | "settings.keys.json_err_not_object"
+  | "settings.keys.json_err_object"
   | "settings.keys.json_err_parse"
   | "settings.keys.json_err_provider"
   | "settings.keys.json_err_rejected"

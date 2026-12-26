@@ -2868,6 +2868,7 @@
   "settings.keys.json_err_missing": "Pflichtfeld \"{field}\" fehlt.",
   "settings.keys.json_err_not_object": "Jede Verbindung muss ein JSON-Objekt sein.",
   "settings.keys.json_err_type": "Das Feld \"{field}\" muss Text in Anführungszeichen sein.",
+  "settings.keys.json_err_object": "Das Feld \"{field}\" muss ein JSON-Objekt sein.",
   "settings.keys.json_err_unknown": "Unbekanntes Feld \"{field}\".",
   "settings.keys.json_entry": "Eintrag {n}",
   "settings.keys.json_err_parse": "Ungültiges JSON – prüfe auf ein fehlendes Komma oder eine fehlende Klammer.",

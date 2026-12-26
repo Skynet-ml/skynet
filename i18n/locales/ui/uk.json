@@ -2868,6 +2868,7 @@
   "settings.keys.json_err_missing": "Відсутнє обов’язкове поле «{field}».",
   "settings.keys.json_err_not_object": "Кожне з’єднання має бути об’єктом JSON.",
   "settings.keys.json_err_type": "Значення поля «{field}» має бути текстом у лапках.",
+  "settings.keys.json_err_object": "Значення поля «{field}» має бути об’єктом JSON.",
   "settings.keys.json_err_unknown": "Невідоме поле «{field}».",
   "settings.keys.json_entry": "Запис {n}",
   "settings.keys.json_err_parse": "Некоректний JSON — перевірте, чи не пропущено кому або дужку.",

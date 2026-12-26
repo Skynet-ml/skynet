@@ -30,7 +30,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from ...billing.byok_upstreams import bearer_headers
-from ...billing.mcp_broker import address_forms, is_metadata_address
+from ...billing.mcp_broker import is_metadata_address, is_public_address
 from ...billing.openrouter_quotes import fetch_endpoint_prices, price_text_request, resolve_model_slug
 from ...billing.operation_pricing import ChargePolicy, UnpricedOperationError
 from ...billing.vercel_usage import sandbox_hold_cents
@@ -94,12 +94,7 @@ def _validate_discover_url(raw_url: str) -> tuple[str, str | None, str | None]:
     # In the desktop app the private network is the user's own, for example a model server at home.
     if not (settings.discover_allow_private or settings.local_mode):
         for addr in addresses:
-            if addr.is_loopback:
-                continue
-            if any(
-                form.is_link_local or form.is_private or form.is_reserved or form.is_multicast
-                for form in address_forms(addr)
-            ):
+            if not addr.is_loopback and not is_public_address(addr):
                 return raw_url, None, "Refusing to probe link-local/private/reserved address"
     return raw_url, infos[0][4][0], None
 

@@ -2868,6 +2868,7 @@
   "settings.keys.json_err_missing": "Champ obligatoire manquant « {field} ».",
   "settings.keys.json_err_not_object": "Chaque connexion doit être un objet JSON.",
   "settings.keys.json_err_type": "Le champ « {field} » doit être un texte entre guillemets.",
+  "settings.keys.json_err_object": "Le champ « {field} » doit être un objet JSON.",
   "settings.keys.json_err_unknown": "Champ inconnu « {field} ».",
   "settings.keys.json_entry": "Entrée {n}",
   "settings.keys.json_err_parse": "JSON invalide — vérifiez s'il manque une virgule ou un crochet.",

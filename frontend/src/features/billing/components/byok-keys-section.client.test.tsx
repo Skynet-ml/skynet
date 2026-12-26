@@ -347,6 +347,37 @@ void test("a key that is not text and a misspelled field are errors in both apps
   }
 });
 
+void test("each optional field of the wrong type is an error in both apps", async () => {
+  const good = { provider: "openai", api_key: "test-first-0001" };
+  const text = (field: string) => formatMsg("settings.keys.json_err_type", { field });
+  const object = formatMsg("settings.keys.json_err_object", { field: "params" });
+  const importOne = formatMsg("settings.keys.json_import_count", { count: 1 });
+  for (const localMode of [true, false]) {
+    for (const [extra, reason] of [
+      [{ api_base: ["https://proxy.example/v1"] }, text("api_base")],
+      [{ provider: "custom", api_base: 5 }, text("api_base")],
+      [{ label: 5 }, text("label")],
+      [{ params: "temperature=1" }, object],
+      [{ params: [1] }, object],
+    ] as const) {
+      const view = await renderKeys([], localMode);
+      try {
+        await enterJson(view.container, [{ ...good, ...extra }]);
+        const shown = view.container.textContent!;
+        assert.ok(shown.includes(reason), reason);
+        assert.equal(
+          shown.includes(msg("settings.keys.json_err_custom_base")),
+          false,
+          "one reason only",
+        );
+        assert.equal(button(view.container, importOne), undefined);
+      } finally {
+        await view.cleanup();
+      }
+    }
+  }
+});
+
 void test("an entry without a provider and a label is named by its number", async () => {
   const good = { provider: "openai", api_key: "test-first-0001", label: "First" };
   for (const bad of [{}, 5, []]) {

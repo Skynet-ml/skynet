@@ -1940,6 +1940,7 @@
   "settings.keys.json_err_missing": "חסר שדה חובה \"{field}\".",
   "settings.keys.json_err_not_object": "כל חיבור חייב להיות אובייקט JSON.",
   "settings.keys.json_err_type": "הערך בשדה \"{field}\" חייב להיות טקסט במירכאות.",
+  "settings.keys.json_err_object": "הערך בשדה \"{field}\" חייב להיות אובייקט JSON.",
   "settings.keys.json_err_unknown": "שדה לא מוכר \"{field}\".",
   "settings.keys.json_entry": "רשומה {n}",
   "settings.keys.json_err_parse": "JSON לא תקין — בדקו פסיק או סוגר חסרים.",

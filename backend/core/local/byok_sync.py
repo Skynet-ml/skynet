@@ -21,10 +21,11 @@ local backend drives the sync, and only while the Mac is linked:
 - A key that comes from hosted keeps hosted's status; the Mac makes no
   provider call for it.
 - A custom key that only the Mac can use (see :func:`_local_only`) never
-  leaves the Mac, and hosted never overwrites or deletes it. It has no pair,
-  and the sync does not copy a hosted key that matches it. When the user
-  changes a synced key into such a key, the sync deletes the old hosted copy,
-  so no stale key stays on the account.
+  leaves the Mac, and hosted never overwrites or deletes it. A hosted copy
+  from before stays paired but gets no change, so a delete on the Mac also
+  removes the copy, and the copy never comes back. When the user changes the
+  secret or endpoint of such a key, the sync deletes the old hosted copy, so
+  no stale key stays on the account.
 - When hosted refuses a local version, the sync does not send it again. A
   later hosted change then wins.
 
@@ -506,7 +507,10 @@ def _sync_paired(
     theirs: SyncedKey | None,
     account: str,
 ) -> bool:
-    """Sync an active local key that has a pair, and end the pair of a key that must stay here.
+    """Sync an active local key that has a pair, and send nothing about a key that must stay here.
+
+    A key that must stay here keeps its pair while hosted has a copy of it. A
+    later local delete then removes the copy, and the sync does not import it.
 
     Args:
         engine: Local database that holds the link.
@@ -524,11 +528,40 @@ def _sync_paired(
             return _deleted_on_hosted(username, vault, mine)
     elif mine.secret is None or theirs.secret is None or _digest(mine) == _digest(theirs) or not _local_only(mine):
         return _sync_pair(engine, username, vault, mine, theirs, mine.hosted_sync_digest, account)
-    elif mine.hosted_sync_digest != _digest(mine) and _identity(mine) != _identity(theirs):
+    elif _identity(mine) == _identity(theirs):
+        return False
+    elif mine.hosted_sync_digest != _digest(mine):
         # The user made this key local, so hosted still holds the version from before.
         return _delete_on_hosted(engine, username, vault, mine, theirs)
     vault.mark_synced(username, mine.id, hosted_key_id=None, digest=None, hosted_account=None)
     return False
+
+
+def _pair_match(
+    engine: Engine, username: str, vault: ProviderKeyVault, mine: SyncedKey, theirs: SyncedKey, account: str
+) -> bool:
+    """Pair a local key with the hosted key that has the same identity, then sync the two.
+
+    The pair comes first, because a key that must stay here, or whose name does
+    not resolve now, also needs it: without it, a deleted key would come back.
+
+    Args:
+        engine: Local database that holds the link.
+        username: The local user.
+        vault: The local key vault.
+        mine: The local key with no pair.
+        theirs: The hosted key that matches it.
+        account: The linked account tag.
+
+    Returns:
+        Whether the local key changed.
+    """
+    # Hosted's digest marks the Mac version as the changed one, so the Mac wins.
+    stored = _digest(theirs)
+    vault.mark_synced(username, mine.id, hosted_key_id=theirs.id, digest=stored, hosted_account=account)
+    if stored == _digest(mine) or _local_only(mine):
+        return False
+    return _sync_pair(engine, username, vault, mine, theirs, stored, account)
 
 
 def _sync_once(engine: Engine, username: str) -> bool:
@@ -582,11 +615,8 @@ def _sync_once(engine: Engine, username: str) -> bool:
         match = by_identity.pop(_identity(mine), None)
         if match is not None:
             free.pop(match.id, None)
-            # A key that must stay here gets no pair: the next sync would send its label.
             changed |= _guarded(
-                lambda mine=mine, match=match: (
-                    not _local_only(mine) and _sync_pair(engine, username, vault, mine, match, None, account)
-                )
+                lambda mine=mine, match=match: _pair_match(engine, username, vault, mine, match, account)
             )
             continue
         if mine.hosted_key_id is None and _refused_local(mine.hosted_sync_digest, _digest(mine)):

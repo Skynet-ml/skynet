@@ -85,6 +85,8 @@ METADATA_ADDRESSES = [
 PRIVATE_ADDRESSES = ["127.0.0.1", "192.168.1.20", "10.0.0.5", "::1", "::10.0.0.5"]
 # Private IPv4 addresses inside IPv6 that Python calls public.
 PRIVATE_ADDRESSES += ["2002:a00:5::1", "2002:7f00:1::1", "64:ff9b::a00:5", "64:ff9b:1::a00:5"]
+# Shared addresses, which Python calls neither private nor public, and multicast ones.
+PRIVATE_ADDRESSES += ["100.64.0.1", "64:ff9b::6440:1", "224.0.0.251", "ff0e::1"]
 
 
 @dataclass
@@ -329,6 +331,17 @@ def test_plain_http_works_only_in_the_desktop_app(
     assert not any(_refusals(vault, gateway, base).values())
 
 
+@pytest.mark.parametrize("host", ["api.openai.com", "API.OpenAI.com.", "api.together.xyz"])
+def test_plain_http_to_a_known_provider_is_refused_in_the_desktop_app(
+    vault: ProviderKeyVault, gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch, local: None, host: str
+) -> None:
+    """A wrong scheme must not send a real provider key in clear text."""
+    _resolve(monkeypatch, "8.8.8.8")
+    refused = _refusals(vault, gateway, f"http://{host}/v1")
+    assert all(refused[place] for place in ("save", "probe", "loop", "gateway"))
+    assert not any(_refusals(vault, gateway, f"https://{host}/v1").values())
+
+
 @pytest.mark.parametrize("local_mode", [False, True])
 @pytest.mark.parametrize("address", METADATA_ADDRESSES)
 def test_metadata_addresses_are_refused_in_both_modes(
@@ -501,7 +514,7 @@ def test_the_hosted_app_refuses_an_empty_key(vault: ProviderKeyVault, monkeypatc
     [(slug, None) for slug in UPSTREAMS]
     + [("openai", "http://127.0.0.1:9/v1")]
     + [("custom", upstream.base_url) for upstream in UPSTREAMS.values()]
-    + [("custom", "http://API.openai.com/other"), ("custom", "https://api.openai.com./v1")]
+    + [("custom", "https://API.openai.com/other"), ("custom", "https://api.openai.com./v1")]
     + [("custom", "https://api.together.xyz/v1"), ("custom", "https://api.cohere.com/compatibility/v1")],
 )
 def test_a_hosted_provider_never_gets_the_no_key_value(

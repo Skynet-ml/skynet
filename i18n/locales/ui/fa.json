@@ -2868,6 +2868,7 @@
   "settings.keys.json_err_missing": "فیلد الزامی \"{field}\" وجود ندارد.",
   "settings.keys.json_err_not_object": "هر اتصال باید یک شیء JSON باشد.",
   "settings.keys.json_err_type": "مقدار فیلد \"{field}\" باید متنی داخل علامت نقل‌قول باشد.",
+  "settings.keys.json_err_object": "مقدار فیلد \"{field}\" باید یک شیء JSON باشد.",
   "settings.keys.json_err_unknown": "فیلد ناشناخته \"{field}\".",
   "settings.keys.json_entry": "مورد {n}",
   "settings.keys.json_err_parse": "JSON نامعتبر — کاما یا براکت جاافتاده را بررسی کنید.",

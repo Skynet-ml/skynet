@@ -212,6 +212,8 @@ _METADATA = [
         # 10.0.0.5 inside IPv6; Python calls each of them public.
         *["::ffff:10.0.0.5", "::10.0.0.5", "2002:a00:5::1", "64:ff9b::a00:5", "64:ff9b:1::a00:5"],
         "64:ff9b::7f00:1",
+        # Shared addresses, then multicast ones, which Python calls public.
+        *["100.64.0.1", "64:ff9b::6440:1", "224.0.0.251", "ff0e::1", "64:ff9b::e000:fb"],
     ],
 )
 def test_private_destinations_are_denied_by_default(monkeypatch: pytest.MonkeyPatch, address: str) -> None:

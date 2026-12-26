@@ -196,7 +196,19 @@ function validate(raw: string): Validation {
     if (provider && provider !== CUSTOM_PROVIDER_SLUG && !OFFERED_SET.has(provider)) {
       reasons.push(formatMsg("settings.keys.json_err_provider", { value: provider }));
     }
-    if (provider === CUSTOM_PROVIDER_SLUG && !apiBase) {
+    for (const field of ["api_base", "label"]) {
+      if (e[field] != null && typeof e[field] !== "string") {
+        reasons.push(formatMsg("settings.keys.json_err_type", { field }));
+      }
+    }
+    if (e.params != null && (typeof e.params !== "object" || Array.isArray(e.params))) {
+      reasons.push(formatMsg("settings.keys.json_err_object", { field: "params" }));
+    }
+    if (
+      provider === CUSTOM_PROVIDER_SLUG &&
+      !apiBase &&
+      (e.api_base == null || typeof e.api_base === "string")
+    ) {
       reasons.push(msg("settings.keys.json_err_custom_base"));
     }
     if (apiBase && !isHttpUrl(apiBase)) {
@@ -217,10 +229,7 @@ function validate(raw: string): Validation {
         api_key: apiKey,
         api_base: apiBase || undefined,
         label: label || undefined,
-        params:
-          typeof e.params === "object" && e.params !== null
-            ? (e.params as Record<string, unknown>)
-            : undefined,
+        params: (e.params as Record<string, unknown> | null | undefined) ?? undefined,
       });
     }
   });

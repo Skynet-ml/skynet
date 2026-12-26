@@ -77,7 +77,8 @@ def validate_custom_base(base: str) -> None:
     """Reject endpoint forms that cannot be safely scoped to one origin.
 
     The desktop app also accepts plain HTTP: a model server on the user's own
-    machine or network, such as Ollama, has no certificate.
+    machine or network, such as Ollama, has no certificate. A known provider
+    always needs HTTPS, so a wrong scheme cannot send a real key in clear text.
 
     Args:
         base: Custom provider endpoint.
@@ -106,6 +107,8 @@ def validate_custom_base(base: str) -> None:
         raise ValueError(
             f"Custom provider endpoints require {allowed} without credentials, query or fragment."
         ) from error
+    if parsed.scheme == "http" and is_hosted_provider_base(base):
+        raise ValueError("The endpoint of a known provider requires HTTPS.")
 
 
 # Other host names of the providers above.

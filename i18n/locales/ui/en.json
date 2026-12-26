@@ -1860,6 +1860,7 @@
   "settings.keys.json_err_missing": "Missing required field \"{field}\".",
   "settings.keys.json_err_not_object": "Each connection must be a JSON object.",
   "settings.keys.json_err_type": "The field \"{field}\" must be text in quotes.",
+  "settings.keys.json_err_object": "The field \"{field}\" must be a JSON object.",
   "settings.keys.json_err_unknown": "Unknown field \"{field}\".",
   "settings.keys.json_entry": "Entry {n}",
   "settings.keys.json_err_parse": "Invalid JSON — check for a missing comma or bracket.",

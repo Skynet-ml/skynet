@@ -2868,6 +2868,7 @@
   "settings.keys.json_err_missing": "Zorunlu \"{field}\" alanı eksik.",
   "settings.keys.json_err_not_object": "Her bağlantı bir JSON nesnesi olmalıdır.",
   "settings.keys.json_err_type": "\"{field}\" alanı tırnak içinde metin olmalıdır.",
+  "settings.keys.json_err_object": "\"{field}\" alanı bir JSON nesnesi olmalıdır.",
   "settings.keys.json_err_unknown": "Bilinmeyen alan \"{field}\".",
   "settings.keys.json_entry": "Kayıt {n}",
   "settings.keys.json_err_parse": "Geçersiz JSON — eksik bir virgül veya parantez olup olmadığını kontrol edin.",

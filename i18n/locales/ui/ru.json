@@ -2868,6 +2868,7 @@
   "settings.keys.json_err_missing": "Отсутствует обязательное поле «{field}».",
   "settings.keys.json_err_not_object": "Каждое подключение должно быть объектом JSON.",
   "settings.keys.json_err_type": "Значение поля «{field}» должно быть текстом в кавычках.",
+  "settings.keys.json_err_object": "Значение поля «{field}» должно быть объектом JSON.",
   "settings.keys.json_err_unknown": "Неизвестное поле «{field}».",
   "settings.keys.json_entry": "Запись {n}",
   "settings.keys.json_err_parse": "Некорректный JSON — проверьте, нет ли пропущенной запятой или скобки.",

@@ -2868,6 +2868,7 @@
   "settings.keys.json_err_missing": "Falta el campo obligatorio \"{field}\".",
   "settings.keys.json_err_not_object": "Cada conexión debe ser un objeto JSON.",
   "settings.keys.json_err_type": "El campo \"{field}\" debe ser texto entre comillas.",
+  "settings.keys.json_err_object": "El campo \"{field}\" debe ser un objeto JSON.",
   "settings.keys.json_err_unknown": "Campo desconocido \"{field}\".",
   "settings.keys.json_entry": "Entrada {n}",
   "settings.keys.json_err_parse": "JSON no válido: comprueba si falta una coma o un corchete.",

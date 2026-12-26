@@ -2868,6 +2868,7 @@
   "settings.keys.json_err_missing": "حقل مطلوب مفقود \"{field}\".",
   "settings.keys.json_err_not_object": "يجب أن يكون كل اتصال كائن JSON.",
   "settings.keys.json_err_type": "يجب أن تكون قيمة الحقل \"{field}\" نصًا بين علامتي اقتباس.",
+  "settings.keys.json_err_object": "يجب أن تكون قيمة الحقل \"{field}\" كائن JSON.",
   "settings.keys.json_err_unknown": "حقل غير معروف \"{field}\".",
   "settings.keys.json_entry": "الإدخال {n}",
   "settings.keys.json_err_parse": "JSON غير صالح — تحقّق من فاصلة أو قوس مفقود.",

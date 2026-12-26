@@ -2868,6 +2868,7 @@
   "settings.keys.json_err_missing": "Campo obbligatorio mancante \"{field}\".",
   "settings.keys.json_err_not_object": "Ogni connessione deve essere un oggetto JSON.",
   "settings.keys.json_err_type": "Il campo \"{field}\" deve essere un testo tra virgolette.",
+  "settings.keys.json_err_object": "Il campo \"{field}\" deve essere un oggetto JSON.",
   "settings.keys.json_err_unknown": "Campo sconosciuto \"{field}\".",
   "settings.keys.json_entry": "Voce {n}",
   "settings.keys.json_err_parse": "JSON non valido: controlla se manca una virgola o una parentesi.",

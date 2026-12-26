@@ -2868,6 +2868,7 @@
   "settings.keys.json_err_missing": "必須フィールド「{field}」がありません。",
   "settings.keys.json_err_not_object": "各接続はJSONオブジェクトである必要があります。",
   "settings.keys.json_err_type": "フィールド「{field}」は引用符で囲んだテキストである必要があります。",
+  "settings.keys.json_err_object": "フィールド「{field}」はJSONオブジェクトである必要があります。",
   "settings.keys.json_err_unknown": "不明なフィールド「{field}」です。",
   "settings.keys.json_entry": "項目 {n}",
   "settings.keys.json_err_parse": "無効なJSON — カンマや括弧の抜けがないか確認してください。",

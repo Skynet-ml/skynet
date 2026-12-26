@@ -278,7 +278,8 @@ def is_public_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) ->
     Returns:
         False when a connection to the address can reach a private network.
     """
-    return all(form.is_global for form in address_forms(address))
+    # Python calls most multicast addresses global, but they reach hosts on the local network.
+    return all(form.is_global and not form.is_multicast for form in address_forms(address))
 
 
 def is_metadata_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:

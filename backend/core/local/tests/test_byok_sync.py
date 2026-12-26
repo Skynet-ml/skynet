@@ -582,6 +582,8 @@ _LOCAL_ENTRIES = [
     ("https://[::ffff:10.0.0.5]/v1", _LOCAL_SECRET),
     ("https://[64:ff9b::a00:5]/v1", _LOCAL_SECRET),
     ("https://[2002:a00:5::1]/v1", _LOCAL_SECRET),
+    ("https://100.64.0.1/v1", _LOCAL_SECRET),
+    ("https://224.0.0.251/v1", _LOCAL_SECRET),
     ("https://localhost/v1", _LOCAL_SECRET),
     ("https://gpu-box/v1", _LOCAL_SECRET),
     ("https://GPU.local./v1", _LOCAL_SECRET),
@@ -834,6 +836,101 @@ def test_a_hosted_copy_of_an_entry_whose_name_does_not_resolve_changes_nothing(
     dns["gpu.example.com"] = "8.8.4.4"
     _sync(engine)
     assert _local(engine) == _remote(store) == [(_LOCAL_SECRET, "Box", False)]
+
+
+@pytest.mark.parametrize("edit", ["none", "rename", "disable"])
+@pytest.mark.parametrize("start", ["paired", "twin", "unresolved twin"])
+def test_a_deleted_local_only_entry_never_comes_back(
+    engine: Engine, hosted: FakeHosted, store: FakeKeyStore, dns: dict[str, str], start: str, edit: str
+) -> None:
+    """The delete also removes the hosted copy, whatever the user changed before it."""
+    base = "https://gpu.example.com/v1"
+    _link(engine, hosted)
+    key_id = _save(engine, _LOCAL_SECRET, base)
+    if start == "paired":
+        dns["gpu.example.com"] = "8.8.4.4"
+        _sync(engine)
+    else:
+        store.keys[store.add(_LOCAL_SECRET, provider="custom", label="Web")]["api_base"] = base
+    if start != "unresolved twin":
+        dns["gpu.example.com"] = "192.168.1.20"
+    before = _remote(store)
+    store.sent.clear()
+    store.calls.clear()
+
+    if edit == "rename":
+        _vault(engine).update_key(_USER, key_id, label="Renamed")
+    elif edit == "disable":
+        _vault(engine).update_key(_USER, key_id, disabled=True)
+    for _ in range(3):
+        _sync(engine)
+    assert _local(engine) == [(_LOCAL_SECRET, "Renamed" if edit == "rename" else "Box", edit == "disable")]
+    assert _remote(store) == before
+    assert {call[0] for call in store.calls} == {"GET"}
+
+    _vault(engine).remove_key(_USER, key_id)
+    for _ in range(3):
+        _sync(engine)
+        assert _local(engine) == []
+        assert _remote(store) == []
+    assert "".join(store.sent) == ""
+
+
+@pytest.mark.parametrize("edit", ["none", "rename", "disable"])
+def test_a_replaced_secret_of_a_local_only_entry_never_comes_back(
+    engine: Engine, hosted: FakeHosted, store: FakeKeyStore, dns: dict[str, str], edit: str
+) -> None:
+    """The old secret leaves hosted, the new one stays on the Mac, and there is no second entry."""
+    base = "https://gpu.example.com/v1"
+    dns["gpu.example.com"] = "8.8.4.4"
+    _link(engine, hosted)
+    key_id = _save(engine, _LOCAL_SECRET, base)
+    _sync(engine)
+    dns["gpu.example.com"] = "192.168.1.20"
+    store.sent.clear()
+    if edit == "rename":
+        _vault(engine).update_key(_USER, key_id, label="Renamed")
+    elif edit == "disable":
+        _vault(engine).update_key(_USER, key_id, disabled=True)
+    for _ in range(3):
+        _sync(engine)
+
+    label = "Renamed" if edit == "rename" else "Box"
+    _save(engine, _HOSTED_SECRET, base, key_id=key_id, label=label)
+    for _ in range(3):
+        _sync(engine)
+        assert _local(engine) == [(_HOSTED_SECRET, label, edit == "disable")]
+        assert _remote(store) == []
+    assert "".join(store.sent) == ""
+
+    _vault(engine).remove_key(_USER, key_id)
+    for _ in range(3):
+        _sync(engine)
+        assert _local(engine) == _remote(store) == []
+
+
+@pytest.mark.parametrize("start", ["paired", "twin"])
+def test_a_local_edit_reaches_hosted_when_the_name_is_public_again(
+    engine: Engine, hosted: FakeHosted, store: FakeKeyStore, dns: dict[str, str], start: str
+) -> None:
+    """The Mac version wins after the entry stops being local, so a disabled key stays off."""
+    base = "https://gpu.example.com/v1"
+    dns["gpu.example.com"] = "8.8.4.4"
+    _link(engine, hosted)
+    key_id = _save(engine, _LOCAL_SECRET, base)
+    if start == "paired":
+        _sync(engine)
+    else:
+        store.keys[store.add(_LOCAL_SECRET, provider="custom", label="Web")]["api_base"] = base
+    dns["gpu.example.com"] = "192.168.1.20"
+    _vault(engine).update_key(_USER, key_id, disabled=True)
+    for _ in range(3):
+        _sync(engine)
+
+    dns["gpu.example.com"] = "8.8.4.4"
+    for _ in range(3):
+        _sync(engine)
+        assert _local(engine) == _remote(store) == [(_LOCAL_SECRET, "Box", True)]
 
 
 def test_a_keyless_hosted_entry_is_not_copied_to_the_mac(
