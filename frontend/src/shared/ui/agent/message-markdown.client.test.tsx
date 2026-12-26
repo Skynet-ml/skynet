@@ -122,6 +122,7 @@ createRequire(import.meta.url).cache[RUNTIME] = {
 
 const { createRoot } = await import("react-dom/client");
 const { MessageMarkdown } = await import("./message-markdown");
+const { drawnType } = await import("./file-actions");
 const { FileLinkContext } = await import("./markdown-media");
 const { UiActionsContext } = await import("./ui-block-view");
 const { usercontentUrl } = await import("./usercontent");
@@ -254,6 +255,149 @@ void test("opens a file named in a Markdown link without following the link", as
   await React.act(async () => file.dispatchEvent(click));
   assert.deepEqual(opened, ["src/a.ts"]);
   assert.ok(click.defaultPrevented, "the click also follows the Markdown link");
+  await unmount();
+});
+
+/** The file links of a chat that records each file it opens. */
+function fileLinks(local: boolean, canOpen = true) {
+  const opened: unknown[][] = [];
+  const links = {
+    canOpen: () => canOpen,
+    open: (...args: unknown[]) => opened.push(args),
+    local,
+    target: (path: string) => ({ path, full: path, inside: true, source: null }),
+  };
+  const wrap = (node: React.ReactElement) => (
+    <FileLinkContext.Provider value={links}>{node}</FileLinkContext.Provider>
+  );
+  return { opened, wrap };
+}
+
+const HEBREW_PATH = `C:\\Users\\\u05d3\u05e0\u05d4\\\u05e7\u05d5\u05d1\u05e5.md`;
+const DRIVE_LINKS = [
+  [String.raw`C:\Users\me\app\main.py:12`, String.raw`C:\Users\me\app\main.py`, 12],
+  ["C:/Users/me/app/main.py", "C:/Users/me/app/main.py", null],
+  [String.raw`C:\My Files\main.py:3`, String.raw`C:\My Files\main.py`, 3],
+  [HEBREW_PATH, HEBREW_PATH, null],
+] as const;
+
+void test("a Windows link target keeps each backslash before punctuation", async () => {
+  for (const path of [
+    String.raw`C:\repo\.github\ci.yml`,
+    String.raw`C:\repo\_app\a.ts`,
+    String.raw`C:\repo\-x\a.ts`,
+    String.raw`C:\repo\(a)\a.ts`,
+    String.raw`C:\repo\@scope\a.ts`,
+  ])
+    for (const content of [
+      `[m](<${path}:3>)`,
+      // Without `<>`, Markdown ends the target at the `)` of `\(a)`.
+      ...(path.includes("(") ? [] : [`[m](${path}:3 "title")`]),
+      `> - **[m](<${path}:3>)**`,
+      `[m][r]\n\n[r]: <${path}:3>`,
+    ])
+      for (const streaming of [false, true]) {
+        const { opened, wrap } = fileLinks(true);
+        const { container, unmount } = await mount(content, undefined, wrap, streaming);
+        const link = container.querySelector<HTMLAnchorElement>("a");
+        assert.ok(link, container.innerHTML);
+        assert.equal(link.hasAttribute("href"), false, container.innerHTML);
+        await React.act(async () => link.click());
+        assert.deepEqual(opened, [[path, 3, false]], content);
+        await unmount();
+      }
+});
+
+void test("a link target with no drive still drops its escapes", async () => {
+  const { container, unmount } = await mount(String.raw`[m](https://x.dev/a\_b)`);
+  assert.equal(container.querySelector("a")?.getAttribute("href"), "https://x.dev/a_b");
+  await unmount();
+});
+
+void test("the type of a drawn file comes from the name in a Windows path", () => {
+  assert.equal(drawnType(String.raw`C:\Users\me.dir\shot.PNG`), "image/png");
+  assert.equal(drawnType(String.raw`C:\Users\me.png\notes`), null);
+});
+
+void test("opens a Windows path in a Markdown link as a file, with no address to follow", async () => {
+  for (const [target, path, line] of DRIVE_LINKS) {
+    const { opened, wrap } = fileLinks(false);
+    const { container, unmount } = await mount(`[main](<${target}>)`, undefined, wrap);
+    const link = container.querySelector<HTMLAnchorElement>("a");
+    assert.ok(link, container.innerHTML);
+    assert.equal(link.hasAttribute("href"), false, container.innerHTML);
+    await React.act(async () => link.click());
+    // With no address, a modifier click has no browser action to keep.
+    await React.act(async () =>
+      link.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }),
+      ),
+    );
+    assert.equal(link.tabIndex, 0);
+    await React.act(async () =>
+      link.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      ),
+    );
+    assert.deepEqual(opened, Array(3).fill([path, line, false]), target);
+    await unmount();
+  }
+});
+
+void test("opens a Windows path in inline code as a file", async () => {
+  for (const [text, path, line] of DRIVE_LINKS) {
+    const { opened, wrap } = fileLinks(true);
+    const { container, unmount } = await mount(`See \`${text}\`.`, undefined, wrap);
+    const file = container.querySelector<HTMLButtonElement>("code.md-file-link button");
+    assert.ok(file, container.innerHTML);
+    assert.equal(file.textContent, text);
+    await React.act(async () => file.click());
+    assert.deepEqual(opened, [[path, line, false]]);
+    await unmount();
+  }
+});
+
+void test("a Windows path that the chat cannot open is plain text", async () => {
+  for (const wrap of [undefined, fileLinks(false, false).wrap])
+    for (const allowLink of [undefined, () => true]) {
+      const { container, unmount } = await mount("[main](C:/app/main.py)", allowLink, wrap);
+      assert.ok(container.querySelector("a") === null, container.innerHTML);
+      assert.ok(container.textContent?.includes("main"), container.innerHTML);
+      await unmount();
+    }
+});
+
+void test("the link gate still blocks every scheme that is not a drive path", async () => {
+  for (const target of [
+    "javascript:alert(1)",
+    "javascript:/a.ts",
+    "data:text/html,x.ts",
+    "file:///C:/app/main.py",
+    "x://host/a",
+    "x://host/a.ts",
+    "x:1/a.ts",
+    "C:main.py",
+    "C:/app",
+  ]) {
+    const { opened, wrap } = fileLinks(true);
+    const { container, unmount } = await mount(`[main](${target})`, undefined, wrap);
+    assert.equal(container.querySelector("a")?.getAttribute("href"), "", target);
+    assert.deepEqual(opened, []);
+    await unmount();
+  }
+  const { container, unmount } = await mount("![main](C:/app/main.png)");
+  assert.ok(!container.innerHTML.includes("C:/app"), container.innerHTML);
+  await unmount();
+});
+
+void test("a Mac or Linux path in a Markdown link keeps its address", async () => {
+  const { opened, wrap } = fileLinks(false);
+  const { container, unmount } = await mount("[main](/Users/me/main.py:12)", undefined, wrap);
+  const link = container.querySelector<HTMLAnchorElement>("a")!;
+  assert.equal(link.getAttribute("href"), "/Users/me/main.py:12");
+  assert.equal(link.target, "_blank");
+  await React.act(async () => link.click());
+  assert.deepEqual(opened, [["/Users/me/main.py", 12, false]]);
   await unmount();
 });
 

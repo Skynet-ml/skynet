@@ -2,17 +2,15 @@
 
 import * as React from "react";
 
+import { baseName } from "@/shared/lib/file-links";
 import { FileTabsContext } from "@/shared/lib/file-tabs";
 import { cn } from "@/shared/lib/utils";
 import { fileIcon } from "@/shared/ui/file-icons";
 
 import type { TabProps, TabView } from "./registry";
 
-const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-const parentName = (path: string) => {
-  const dir = path.slice(0, Math.max(path.lastIndexOf("/"), 0));
-  return dir.slice(dir.lastIndexOf("/") + 1);
-};
+const parentName = (path: string) =>
+  baseName(path.slice(0, Math.max(path.length - baseName(path).length - 1, 0)));
 
 function FileIconImage({ path }: { path: string }) {
   const icon = fileIcon(baseName(path));

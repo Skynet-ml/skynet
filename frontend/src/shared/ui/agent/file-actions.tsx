@@ -10,6 +10,7 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import { apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
+import { baseName } from "@/shared/lib/file-links";
 import {
   FILE_BYTES_MAX,
   FileReadError,
@@ -56,8 +57,6 @@ export interface FileAction {
   run: () => void;
 }
 
-const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-
 const IMAGE_TYPES: Readonly<Record<string, string>> = {
   png: "image/png",
   jpg: "image/jpeg",
@@ -71,7 +70,7 @@ const IMAGE_TYPES: Readonly<Record<string, string>> = {
 
 /** The type of a file that the browser can draw from its bytes, or null. */
 export function drawnType(path: string): string | null {
-  const ext = nameOf(path).split(".").pop()!.toLowerCase();
+  const ext = baseName(path).split(".").pop()!.toLowerCase();
   return ext === "pdf" ? "application/pdf" : (IMAGE_TYPES[ext] ?? null);
 }
 
@@ -176,7 +175,7 @@ async function withBytes(
   finish: (bytes: Uint8Array<ArrayBuffer>) => Promise<string | null>,
   stop = new AbortController(),
 ): Promise<void> {
-  const name = nameOf(target.path);
+  const name = baseName(target.path);
   const bar = (percent: number | null) => (
     <Progress name={name} percent={percent} onCancel={() => stop.abort()} />
   );
@@ -238,7 +237,7 @@ async function copyFile(target: FileTarget, stop: AbortController): Promise<void
     return;
   }
   const finish = async (bytes: Uint8Array<ArrayBuffer>) => {
-    if (!(await desktop?.copyReceivedFile?.(nameOf(target.path), bytes)))
+    if (!(await desktop?.copyReceivedFile?.(baseName(target.path), bytes)))
       throw new FileReadError("failed");
     return msg("shared.file.copied_file");
   };
@@ -325,7 +324,7 @@ export function fileActions(target: FileTarget): FileAction[] {
     );
   add("download", <DownloadSimple aria-hidden />, !readable, () => {
     void withBytes(target, "shared.file.download_failed", async (bytes) => {
-      save(bytes, nameOf(path));
+      save(bytes, baseName(path));
       return null;
     });
   });

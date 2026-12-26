@@ -3,6 +3,7 @@
 import { CaretDown, Gauge } from "@/shared/ui/icons";
 import * as React from "react";
 
+import { baseName } from "@/shared/lib/file-links";
 import { formatRelativeTime } from "@/shared/lib/formatters";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -146,7 +147,7 @@ function ContextBar({ rows }: { rows: readonly ContextPanelRow[] }) {
  * loop counts tab stops by `tabIndex` and does not know `inert`.
  */
 function ItemPath({ path, open }: { path: string; open: boolean }) {
-  const cut = path.lastIndexOf("/");
+  const cut = path.length - baseName(path).length - 1;
   if (cut < 0) return <bdi className="min-w-0 truncate">{path}</bdi>;
   return (
     <HoverTooltip
