@@ -4,23 +4,27 @@ import { createPortal } from "react-dom";
 import { motion, AnimatePresence, useReducedMotion } from "motion/react";
 
 import { EvolutionMorph } from "@/shared/ui/evolution-morph";
+import { SplashFrame } from "@/shared/ui/splash-frame";
+import { SplashWordmark } from "@/shared/ui/splash-wordmark";
 
 /**
  * Hold (ms) the splash stays up before routing to the new optimization.
- * Mirrors the manual wizard submit so the agent-driven submit feels identical, and is
- * long enough for the evolution morph to land on the human (EVOLUTION_DURATION_MS).
+ * Mirrors the manual wizard submit so the agent-driven submit feels identical. The
+ * evolution morph plays at the speed that lands it on the human in this time.
  */
-export const SUBMIT_SPLASH_HOLD_MS = 2200;
+export const SUBMIT_SPLASH_HOLD_MS = 2600;
+// The letters need 300 ms to settle, so the solid name stands as the splash ends.
+const LETTERS_MORPH_MS = SUBMIT_SPLASH_HOLD_MS - 300;
 
 /**
- * Full-screen submit splash: the fish-to-human evolution morph over the warm canvas that
- * plays while an optimization submission settles and the app routes to the new
- * job. Shared by the manual wizard submit (``SubmitSplash``) and the
- * agent-panel auto-submit so both paths render the identical banner.
+ * Full-screen submit splash: the opening frame of the app over the warm canvas, with the
+ * fish-to-human evolution above the morphing name. It plays while an optimization submission
+ * settles and the app routes to the new job. Shared by the manual wizard submit (``SubmitSplash``), the
+ * agent-panel auto-submit and the end of the setup, so all of them render the identical banner.
  *
  * `slideOut` makes hiding it the mirror of its entrance (the panel slides back
  * up, revealing what is beneath) instead of vanishing with the route change;
- * `onExited` fires once it is gone.
+ * `onExited` fires once it is gone. Only the end of the setup hides it this way.
  */
 export function SubmitSplashOverlay({
   show,
@@ -39,7 +43,11 @@ export function SubmitSplashOverlay({
       {show && (
         <motion.div
           className="fixed inset-0 z-[99999] flex items-center justify-center"
-          style={{ backgroundColor: "var(--surface-3)" }}
+          style={{
+            backgroundColor: "var(--surface-3)",
+            // Hidden figure lines are masked with this colour, so it must match the backdrop.
+            ["--evolution-ground" as string]: "var(--surface-3)",
+          }}
           initial={{ y: "-100%" }}
           animate={{ y: 0 }}
           exit={
@@ -51,13 +59,10 @@ export function SubmitSplashOverlay({
           }
           transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
         >
-          <motion.div
-            initial={{ scale: 0.8, opacity: 0 }}
-            animate={{ scale: 1, opacity: 1 }}
-            transition={{ delay: 0.3, duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
-          >
-            <EvolutionMorph />
-          </motion.div>
+          <SplashFrame
+            figure={<EvolutionMorph launch width={300} durationMs={SUBMIT_SPLASH_HOLD_MS} />}
+            wordmark={<SplashWordmark morphMs={LETTERS_MORPH_MS} />}
+          />
         </motion.div>
       )}
     </AnimatePresence>,
