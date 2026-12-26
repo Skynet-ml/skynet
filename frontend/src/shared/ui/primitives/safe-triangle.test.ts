@@ -78,6 +78,15 @@ void test("a move away from the submenu, or straight down, reaches the next row"
   assert.equal(send("pointermove", "next", 50, 60, 16), true);
 });
 
+void test("a tremble of a few pixels keeps the submenu, a move back does not", () => {
+  open("right");
+  // No move before the exit: the submenu opened under a pointer at rest.
+  assert.equal(send("pointerout", "row", 50, 34, 10, "next"), false);
+  assert.equal(send("pointermove", "next", 70, 50, 16), false);
+  assert.equal(send("pointermove", "next", 67, 50, 16), false);
+  assert.equal(send("pointermove", "next", 60, 45, 16), true);
+});
+
 void test("a rest on another row lets the pointer take that row", () => {
   open("right");
   send("pointermove", "row", 45, 15, 10);

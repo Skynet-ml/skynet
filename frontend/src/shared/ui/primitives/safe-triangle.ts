@@ -1,4 +1,5 @@
-// How far the area starts behind the exit point, so the first small steps stay inside it (as in Radix).
+// How far the area starts behind the exit point (as in Radix), and how far a hand
+// may tremble back before the move counts as one away from the submenu.
 const BLEED_PX = 5;
 // A pointer that rests longer than this on another row wants that row (the time Radix uses).
 const REST_MS = 300;
@@ -19,18 +20,20 @@ export function safeTriangleRef(content: HTMLElement | null) {
   let last: { x: number; y: number } | null = null;
   // Where the pointer left the row; null while it is on the row or gave up.
   let exit: { x: number; y: number } | null = null;
-  let toward = false;
+  // The most the pointer came toward the submenu since it left the row.
+  let reach = 0;
   let movedAt = 0;
 
   const isSafe = (event: PointerEvent) => {
+    if (!exit) return false;
     const rect = content.getBoundingClientRect();
     const right = content.dataset.side === "right";
-    if (last && event.clientX !== last.x) toward = event.clientX > last.x === right;
-    if (!exit || !toward) return false;
-    const start = exit.x + (right ? -BLEED_PX : BLEED_PX);
-    const share = Math.min((event.clientX - start) / ((right ? rect.left : rect.right) - start), 1);
+    const way = (x: number) => (right ? x - exit!.x : exit!.x - x) + BLEED_PX;
+    const gone = way(event.clientX);
+    reach = Math.max(reach, gone);
+    const share = Math.min(gone / way(right ? rect.left : rect.right), 1);
     return (
-      share >= 0 &&
+      gone >= Math.max(0, reach - BLEED_PX) &&
       event.clientY >= exit.y + (rect.top - exit.y) * share &&
       event.clientY <= exit.y + (rect.bottom - exit.y) * share
     );
@@ -47,8 +50,11 @@ export function safeTriangleRef(content: HTMLElement | null) {
       event.type === "pointerout" &&
       trigger.contains(target) &&
       !trigger.contains(event.relatedTarget as Node | null);
-    if (leaves) exit = last;
-    else if (trigger.contains(target)) exit = null;
+    if (leaves) {
+      // The submenu can open under a pointer at rest, so there may be no earlier move.
+      exit = last ?? { x: event.clientX, y: event.clientY };
+      reach = 0;
+    } else if (trigger.contains(target)) exit = null;
     else if (exit && event.timeStamp - movedAt > REST_MS) exit = null;
 
     if (isSafe(event)) event.stopPropagation();
