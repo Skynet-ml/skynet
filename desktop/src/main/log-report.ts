@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import { isWindows } from "./platform";
 
 /** The log that holds the output of each startup step, after desktop.log. */
 const STEP_LOGS: Record<string, string> = {
@@ -88,7 +87,7 @@ export interface ReportInput {
 export function buildLogReport(input: ReportInput): string {
   const logs = ["desktop.log"];
   // Only the Postgres of the Windows app writes a log file.
-  const stepLog = input.step === "postgres" && isWindows() ? "postgres.log" : input.step ? STEP_LOGS[input.step] : undefined;
+  const stepLog = input.step === "postgres" && input.platform.startsWith("win32") ? "postgres.log" : input.step ? STEP_LOGS[input.step] : undefined;
   if (stepLog) logs.push(stepLog);
   const sections = logs.map((name) => {
     let lines = tailLines(path.join(input.logsDir, name));
