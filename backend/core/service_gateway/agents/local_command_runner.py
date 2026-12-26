@@ -36,7 +36,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
-from ...platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
+from ...platform_compat import IS_WINDOWS, new_group_kwargs
 from .command_groups import end_session, forget, remember, remember_calls, session_lives
 from .tool_output import tool_stream
 
@@ -1096,11 +1096,7 @@ class LocalCommandRunner(SessionTable):
         """
         process = session.process
         if process is not None:
-            if IS_WINDOWS:
-                # Windows finds the started processes only through the shell, so the kill needs the shell itself.
-                kill_tree(process)
-            else:
-                end_session(process.pid, leader_reaped=process.returncode is not None)
+            end_session(process.pid, leader_reaped=process.returncode is not None)
             timer = threading.Timer(_END_GRACE_SECONDS, self._after_kill, args=(session, process))
             timer.daemon = True
             timer.start()

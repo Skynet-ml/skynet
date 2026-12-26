@@ -197,8 +197,8 @@ Shell: exec_command runs a command on the user's Windows PC, in the chat's \
 folder, in {shell}, with the user's own network and tools (git, gcloud, npm \
 and others). Write each command in the syntax of {shell}, not of a Unix \
 shell. {syntax} Start a server or a watcher as its own command that keeps \
-running, never with Start-Process or start: stop_command cannot end a program \
-that outlives its shell. """
+running, never with Start-Process or start: you cannot read the output of a \
+program that they start. """
     + _SHELL_RULES
 )
 _POWERSHELL_POLICY = (
@@ -819,7 +819,11 @@ class HostCommandRunner(LocalCommandRunner):
         """
         if IS_WINDOWS:
             passed = {name: _windows_variable(name) for name in _WINDOWS_PASSED_ENV}
-            return {name: value for name, value in passed.items() if value is not None} | {"TERM": "dumb"}
+            return {name: value for name, value in passed.items() if value is not None} | {
+                "TERM": "dumb",
+                # Without this, cmd.exe runs a git.bat of the picked repository when a command says "git".
+                "NoDefaultCurrentDirectoryInExePath": "1",
+            }
         env = {key: os.environ[key] for key in _PASSED_ENV if key in os.environ}
         env.setdefault("HOME", str(Path.home()))
         env["TERM"] = "dumb"

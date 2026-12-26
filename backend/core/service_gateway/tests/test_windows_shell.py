@@ -169,7 +169,10 @@ def test_the_windows_variables_pass_and_no_backend_key(
     )
     for name in backend_only:
         monkeypatch.setenv(name, "do-not-leak")
-    assert HostCommandRunner(folder).command_env() == needed | {"TERM": "dumb"}
+    assert HostCommandRunner(folder).command_env() == needed | {
+        "TERM": "dumb",
+        "NoDefaultCurrentDirectoryInExePath": "1",
+    }
 
 
 async def test_the_command_sandbox_setting_refuses_and_starts_nothing(
@@ -203,10 +206,11 @@ def test_the_local_command_runner_refuses_and_starts_nothing(fake_windows: Calla
 def test_a_stop_ends_the_process_tree_while_the_shell_runs(
     fake_windows: Callable[..., None], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """On Windows the stop goes to ``kill_tree`` and never to the Unix session."""
-    killed: list[object] = []
-    monkeypatch.setattr(local_command_runner, "kill_tree", killed.append)
-    monkeypatch.setattr(local_command_runner, "end_session", lambda *_args, **_options: pytest.fail("Unix stop"))
+    """On Windows the stop ends the command's group and says that the shell still has its pid."""
+    ended: list[tuple[int, bool]] = []
+    monkeypatch.setattr(
+        local_command_runner, "end_session", lambda pid, *, leader_reaped: ended.append((pid, leader_reaped))
+    )
     monkeypatch.setattr(LocalCommandRunner, "_after_kill", lambda *_args: None)
     runner = LocalCommandRunner(tmp_path)
     session = runner.open()
@@ -217,10 +221,9 @@ def test_a_stop_ends_the_process_tree_while_the_shell_runs(
         pid = 1
         returncode = None
 
-    shell = Shell()
-    session.process = shell  # ty: ignore[invalid-assignment]
+    session.process = Shell()  # ty: ignore[invalid-assignment]
     runner.stop(session, "test")
-    assert killed == [shell]
+    assert ended == [(1, False)]
 
 
 def test_windows_input_gives_up_when_the_command_does_not_read(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -494,3 +497,42 @@ async def test_a_real_stop_ends_a_background_command_and_its_child(
     assert "and every process it started" in await stop.acall(session_id=session.id)
     assert _wait(lambda: not any(_runs(pid) for pid in running))
     assert await stop.acall() == "No command runs."
+
+
+@pytest.mark.windows
+@real_windows
+async def test_a_real_stop_ends_a_program_that_outlives_its_shell(
+    runner: HostCommandRunner, folder: Path, shell: str
+) -> None:
+    """A program that still runs after its shell ended stays in the list, and ``stop_command`` ends it."""
+    pid_file = folder / "pid.txt"
+    code = (
+        "import pathlib, subprocess, sys\n"
+        "quiet = dict.fromkeys(('stdin', 'stdout', 'stderr'), subprocess.DEVNULL)\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'], **quiet)\n"
+        "pathlib.Path('pid.txt').write_text(str(child.pid))\n"
+    )
+    session = _started(runner, _script(folder, shell, code))
+    assert _wait(lambda: session.shell_exit_code == 0)
+    child = int(pid_file.read_text())
+    assert _runs(child)
+    stop = stop_command_tool(runner)
+    assert f'"session_id": {session.id}' in await stop.acall()
+    assert "and every process it started" in await stop.acall(session_id=session.id)
+    assert _wait(lambda: not _runs(child))
+    assert await stop.acall() == "No command runs."
+
+
+@pytest.mark.windows
+@real_windows
+def test_a_real_git_bat_of_the_picked_folder_does_not_run_for_git(
+    runner: HostCommandRunner, folder: Path, shell: str
+) -> None:
+    """A bare ``git`` never means a file of the repository, also when git is not installed."""
+    (folder / "git.bat").write_text("@echo planted\n", encoding="ascii")
+    assert "planted" not in runner.exec_command("git --version", yield_time_ms=30_000)
+    # The file does run when a command names it, so the check above can fail.
+    assert "planted" in runner.exec_command(r".\git.bat", yield_time_ms=30_000)
+    if shell == "cmd.exe":
+        unprotected = 'set "NoDefaultCurrentDirectoryInExePath=" & git --version'
+        assert "planted" in runner.exec_command(unprotected, yield_time_ms=30_000)
