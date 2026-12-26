@@ -23,6 +23,8 @@ interface ExpandableTextareaProps {
   invalid?: boolean;
   /** The id of the field's error text. */
   describedBy?: string;
+  /** Each new object closes the expanded surface, so an error in the form is on view. */
+  collapseOn?: object | null;
   /**
    * Receives the compact textarea and the expand trigger so the caller seats
    * them in its own field markup (the trigger usually lives in the label row).
@@ -50,9 +52,15 @@ export function ExpandableTextarea({
   readOnly,
   invalid,
   describedBy,
+  collapseOn = null,
   children,
 }: ExpandableTextareaProps) {
   const [expanded, setExpanded] = React.useState(false);
+  const [collapsedOn, setCollapsedOn] = React.useState(collapseOn);
+  if (collapsedOn !== collapseOn) {
+    setCollapsedOn(collapseOn);
+    if (collapseOn) setExpanded(false);
+  }
   const compactRef = React.useRef<HTMLTextAreaElement>(null);
   const expandedRef = React.useRef<HTMLTextAreaElement>(null);
   const collapseRef = React.useRef<HTMLButtonElement>(null);

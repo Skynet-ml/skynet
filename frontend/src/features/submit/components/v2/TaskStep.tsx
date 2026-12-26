@@ -16,7 +16,7 @@ import { v2Msg } from "./ArtifactConfirmCard";
 import { RepoTargetCard } from "./RepoTargetCard";
 import { RunPlaceCard } from "./RunPlaceCard";
 import { StepFrame } from "./StepFrame";
-import { useFieldRefusal } from "./field-refusal";
+import { FieldRefusalContext, useFieldRefusal } from "./field-refusal";
 import { WizardScreen } from "./WizardScreen";
 
 /**
@@ -111,6 +111,7 @@ function TaskField({
   error?: string | null;
 }) {
   const locked = useAgentFieldLock(field);
+  const refusal = React.useContext(FieldRefusalContext);
   return (
     <ExpandableTextarea
       id={id}
@@ -123,6 +124,7 @@ function TaskField({
       className={TEXTAREA_SURFACE_CLASS}
       invalid={error !== null}
       describedBy={error !== null ? `${id}-error` : undefined}
+      collapseOn={refusal}
     >
       {({ textarea, trigger }) => (
         <div className="flex flex-col gap-1.5">
