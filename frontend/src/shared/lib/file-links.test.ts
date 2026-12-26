@@ -197,7 +197,7 @@ test("a backslash in a relative path stays part of the name off Windows", () => 
     assert.equal(resolveFileLink(String.raw`src\a.ts`, base).path, String.raw`src\a.ts`);
 });
 
-test("a file name is the part after the last / or backslash", () => {
+test("a file name is the part after the last / and, in a Windows path, the last backslash", () => {
   for (const [path, name] of [
     ["src/a.ts", "a.ts"],
     ["a.ts", "a.ts"],
@@ -206,6 +206,8 @@ test("a file name is the part after the last / or backslash", () => {
     [String.raw`C:\My Files\main.py`, "main.py"],
     ["C:/Users/me/main.py", "main.py"],
     [String.raw`C:\Users\me/src\קובץ שלי.md`, "קובץ שלי.md"],
+    [String.raw`\\server\share\a.ts`, "a.ts"],
+    [String.raw`/Users/me/a\b.txt`, String.raw`a\b.txt`],
   ] as const)
     assert.equal(baseName(path), name, path);
 });

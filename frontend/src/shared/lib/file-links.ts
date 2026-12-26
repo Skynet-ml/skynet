@@ -27,9 +27,10 @@ export const isDriveHref = (href: string) => DRIVE.test(href.replace(/^([a-z]:)%
 /** Write a Windows path with `/`. A run of backslashes is one separator. */
 const withSlashes = (path: string) => path.replace(/\\[\\/]*/g, "/");
 
-/** The file name in a path: the part after the last `/` or backslash. */
+/** The file name in a path. A backslash separates only in a Windows path; elsewhere a name can hold one. */
 export function baseName(path: string): string {
-  return path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
+  const windows = DRIVE.test(path) || path.startsWith("\\\\");
+  return path.slice(Math.max(path.lastIndexOf("/"), windows ? path.lastIndexOf("\\") : -1) + 1);
 }
 
 /** Resolve `.` and `..`; null when the path leaves its root. */

@@ -878,7 +878,7 @@ function MarkdownLink({ children, href, ...rest }: React.ComponentProps<"a">) {
             ? {
                 role: "link",
                 tabIndex: 0,
-                className: "cursor-pointer",
+                className: cn(rest.className, "cursor-pointer"),
                 onKeyDown: (e: React.KeyboardEvent<HTMLAnchorElement>) => {
                   if (e.key === "Enter" && e.target === e.currentTarget) e.currentTarget.click();
                 },
