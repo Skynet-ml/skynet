@@ -492,6 +492,24 @@ def test_the_gap_is_what_lies_outside_the_possible_growth(
     assert generalist.growth_gap(grown, counts, added) == (None if gap is None else pytest.approx(gap))
 
 
+@pytest.mark.parametrize(
+    ("block", "compared"),
+    [
+        ({"type": "reasoning.text", "text": "thinking"}, True),
+        ({"type": "reasoning.summary", "summary": "thinking"}, True),
+        ({"type": "reasoning.encrypted", "data": "opaque"}, False),
+    ],
+)
+def test_a_growth_with_encrypted_reasoning_is_not_compared(block: dict[str, str], compared: bool) -> None:
+    """The provider counts the encrypted reasoning, so its growth says nothing about the tokenizer."""
+    summary = {"type": "reasoning.summary", "summary": "short"}
+    asked = {"role": "user", "content": "go"}
+    answer = {"role": "assistant", "content": "ok", "reasoning_details": [summary, block]}
+    first = {"provider": "Host", "messages": [asked], "usage": {"prompt_tokens": 1_000}}
+    last = {"provider": "Host", "messages": [asked, answer], "usage": {"prompt_tokens": 9_000}}
+    assert (generalist._growth_parts(first, last) is not None) == compared
+
+
 def test_a_tokenizer_that_misses_the_vendors_count_loses_its_place(
     engine: Engine, store: LocalObjectStore, site: _Site
 ) -> None:

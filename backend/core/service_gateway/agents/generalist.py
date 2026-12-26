@@ -6418,6 +6418,21 @@ def _message_texts(message: Mapping[str, Any]) -> list[str]:
     return texts
 
 
+def _hidden_reasoning(message: Mapping[str, Any]) -> bool:
+    """Tell whether a message replays reasoning that has no readable text.
+
+    Args:
+        message: One LiteLLM chat message.
+
+    Returns:
+        ``True`` when a ``reasoning_details`` block is encrypted or empty.
+    """
+    return any(
+        isinstance(block, Mapping) and not (block.get("text") or block.get("summary"))
+        for block in message.get("reasoning_details") or []
+    )
+
+
 def _text_length(texts: Iterable[str]) -> int:
     """Count the characters of some texts, the size of a part when no tokenizer can count it.
 
@@ -6549,7 +6564,8 @@ def _growth_parts(first: Mapping[str, Any], last: Mapping[str, Any]) -> tuple[li
         shared += 1
     # The calls also end with a note that changes each time, so the messages are not only added.
     rests = [messages[shared:] for messages in rests]
-    if any(_image_parts(message) for messages in rests for message in messages):
+    # The provider can count an image or encrypted reasoning, but nobody here can.
+    if any(_image_parts(message) or _hidden_reasoning(message) for messages in rests for message in messages):
         return None
     content = [[text for m in messages for text in _content_texts(m.get("content"))] for messages in rests]
     # ``_message_texts`` starts with the texts of the content.
