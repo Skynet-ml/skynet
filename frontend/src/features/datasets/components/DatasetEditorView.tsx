@@ -43,7 +43,9 @@ import {
   TableRow,
 } from "@/shared/ui/primitives/table";
 import {
+  ApiError,
   editDatasetRows,
+  getApiAuthAccount,
   getDatasetRows,
   listDatasetOptimizations,
   listDatasetEntries,
@@ -54,6 +56,7 @@ import {
   type DatasetSummary,
 } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { sessionIdentity } from "@/shared/lib/session-identity";
 import { cn } from "@/shared/lib/utils";
 import { DatasetEditorSkeleton, EDITOR_PAGE_SIZE, editorLayoutKey } from "./DatasetEditorSkeleton";
 import { rememberLayout } from "@/shared/lib/layout-hint";
@@ -143,6 +146,16 @@ type Snap = {
 
 type EditorState = { mode: "loading" } | { mode: "notfound" } | ({ mode: "ready" } & Snap);
 
+/** Whether two loads show the same table; the server can return keys in another order. */
+function sameContent(a: Snap, b: Snap): boolean {
+  const flat = (s: Snap) =>
+    JSON.stringify([
+      s.columns.map((c) => [c, s.roles[c], s.kinds[c]]),
+      s.rows.map((row) => s.columns.map((c) => row[c])),
+    ]);
+  return flat(a) === flat(b);
+}
+
 type HistEntry = { snap: Snap; anchor?: CellRef };
 
 /**
@@ -169,17 +182,25 @@ type HistEntry = { snap: Snap; anchor?: CellRef };
  */
 export function DatasetEditorView({
   datasetId,
-  onBack,
-  onEdit,
-  onName,
-}: {
-  datasetId?: string;
+  ...props
+}: Omit<DatasetEditorProps, "id" | "account"> & { datasetId?: string } = {}) {
+  const params = useParams<{ id?: string }>();
+  const { data: session } = useSession();
+  const id = datasetId ?? params?.id ?? "";
+  const account = sessionIdentity(session);
+  // Rows, edits and undo steps belong to one dataset of one account.
+  return <DatasetEditor key={JSON.stringify([account, id])} id={id} account={account} {...props} />;
+}
+
+type DatasetEditorProps = {
+  id: string;
+  account: string;
   onBack?: () => void;
   onEdit?: () => void;
   onName?: (name: string) => void;
-} = {}) {
-  const params = useParams<{ id?: string }>();
-  const id = datasetId ?? params?.id ?? "";
+};
+
+function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorProps) {
   const rootRef = React.useRef<HTMLDivElement | null>(null);
   const onEditRef = React.useRef(onEdit);
   onEditRef.current = onEdit;
@@ -215,6 +236,14 @@ export function DatasetEditorView({
   // so overlapping saves can't land out of order.
   const dirtyRef = React.useRef(false);
   const savingRef = React.useRef(false);
+  const loadedRef = React.useRef(false);
+  // Counts edits, so a load can tell that one happened after its request.
+  const editCountRef = React.useRef(0);
+  // An open cell, column name or row menu belongs to the rows on screen.
+  const cellInUseRef = React.useRef(false);
+  cellInUseRef.current =
+    editing !== null || newColumn !== null || Object.keys(headerDrafts).length > 0;
+  const menuOpenRef = React.useRef(false);
   const debounceTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const retryTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   // Undo history: snapshots share row-object references with live state, so an
@@ -249,6 +278,8 @@ export function DatasetEditorView({
     // stale retry timer from re-sending an already-persisted dataset.
     if (current.mode !== "ready" || savingRef.current || !dirtyRef.current) return;
     if (current.rows.length === 0) return;
+    // A save or its retry can end after another user signed in.
+    if (getApiAuthAccount() !== account) return;
     savingRef.current = true;
     dirtyRef.current = false;
     setSaveState("saving");
@@ -273,7 +304,7 @@ export function DatasetEditorView({
       if (retryTimer.current) clearTimeout(retryTimer.current);
       retryTimer.current = setTimeout(() => void runSave(), SAVE_RETRY_MS);
     }
-  }, [id]);
+  }, [id, account]);
 
   const markDirty = React.useCallback(() => {
     if (!touchedRef.current) {
@@ -281,6 +312,7 @@ export function DatasetEditorView({
       onEditRef.current?.();
     }
     dirtyRef.current = true;
+    editCountRef.current += 1;
     setTouched(true);
     setSaveState((prev) => (prev === "saving" ? prev : "pending"));
     if (debounceTimer.current) clearTimeout(debounceTimer.current);
@@ -291,20 +323,46 @@ export function DatasetEditorView({
     if (status === "loading") return;
     if (session?.backendAccessToken) setApiAuthToken(session.backendAccessToken);
     let cancelled = false;
-    getDatasetRows(id)
-      .then((detail) => {
-        if (cancelled) return;
-        setState({
-          mode: "ready",
-          columns: detail.columns,
-          rows: detail.rows as Row[],
-          roles: (detail.column_schema?.column_roles ?? {}) as Record<string, ColumnRole>,
-          kinds: (detail.column_schema?.column_kinds ?? {}) as Record<string, "text" | "image">,
+    // A new token also loads fresh rows, but never over work that is not saved.
+    const refresh = loadedRef.current;
+    const editsAtRequest = editCountRef.current;
+    const mustKeepRows = () =>
+      refresh &&
+      (dirtyRef.current ||
+        savingRef.current ||
+        editCountRef.current !== editsAtRequest ||
+        cellInUseRef.current ||
+        menuOpenRef.current ||
+        dragging.current ||
+        filling.current);
+    if (!(refresh && (dirtyRef.current || savingRef.current))) {
+      getDatasetRows(id)
+        .then((detail) => {
+          if (cancelled || mustKeepRows()) return;
+          const next: Snap = {
+            columns: detail.columns,
+            rows: detail.rows as Row[],
+            roles: (detail.column_schema?.column_roles ?? {}) as Record<string, ColumnRole>,
+            kinds: (detail.column_schema?.column_kinds ?? {}) as Record<string, "text" | "image">,
+          };
+          const current = stateRef.current;
+          if (refresh && current.mode === "ready" && sameContent(current, next)) return;
+          loadedRef.current = true;
+          // Undo steps and the selection point at the former rows: an undo would
+          // remove what others added.
+          history.current = { past: [], future: [], burstKey: null };
+          setSel(null);
+          setState({ mode: "ready", ...next });
+        })
+        .catch((error: unknown) => {
+          if (cancelled || mustKeepRows()) return;
+          const lostAccess =
+            error instanceof ApiError && (error.status === 403 || error.status === 404);
+          if (refresh && !lostAccess) return;
+          loadedRef.current = false;
+          setState({ mode: "notfound" });
         });
-      })
-      .catch(() => {
-        if (!cancelled) setState({ mode: "notfound" });
-      });
+    }
     // The library list skips datasets the caller hid, and the role comes from
     // that list, so opening the dataset shows it again first.
     unhideSharedItem("datasets", id)
@@ -408,7 +466,12 @@ export function DatasetEditorView({
       if (debounceTimer.current) clearTimeout(debounceTimer.current);
       if (retryTimer.current) clearTimeout(retryTimer.current);
       const current = stateRef.current;
-      if (dirtyRef.current && current.mode === "ready" && current.rows.length > 0) {
+      if (
+        dirtyRef.current &&
+        current.mode === "ready" &&
+        current.rows.length > 0 &&
+        getApiAuthAccount() === account
+      ) {
         void editDatasetRows(id, current.rows, {
           column_order: current.columns,
           column_roles: current.roles,
@@ -416,7 +479,7 @@ export function DatasetEditorView({
         }).catch(() => {});
       }
     };
-  }, [id]);
+  }, [id, account]);
 
   const readyShape =
     state.mode === "ready"
@@ -1124,7 +1187,12 @@ export function DatasetEditorView({
                 {pageRows.map((row, i) => {
                   const rowIdx = safePage * PAGE_SIZE + i;
                   return (
-                    <ContextMenu key={rowIdx}>
+                    <ContextMenu
+                      key={rowIdx}
+                      onOpenChange={(open) => {
+                        menuOpenRef.current = open;
+                      }}
+                    >
                       <ContextMenuTrigger asChild>
                         <TableRow className="group">
                           {/* The row number doubles as the delete affordance: hovering
