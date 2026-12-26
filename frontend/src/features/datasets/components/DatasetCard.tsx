@@ -242,6 +242,7 @@ export function DatasetCard({
         dataset={dataset}
         open={renameOpen}
         onOpenChange={setRenameOpen}
+        onRenamed={onChanged}
       />
 
       <ConfirmDialog

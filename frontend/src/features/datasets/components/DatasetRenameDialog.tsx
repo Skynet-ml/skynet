@@ -7,48 +7,45 @@ import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/primitives/dial
 import { Input } from "@/shared/ui/primitives/input";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { renameDataset, type DatasetSummary } from "@/shared/lib/api";
-import { datasetEdits } from "@/shared/lib/list-edits";
 import { msg } from "@/shared/lib/messages";
-import { failedActionMessage } from "@/shared/lib/user-error";
+import { userErrorMessage } from "@/shared/lib/user-error";
+import { Spinner } from "@/shared/ui/spinner";
 
 /**
  * Rename one library dataset. Shared by the card's rename button and the
- * library's selection bar. The dialog closes and the list shows the new name at
- * once. The field starts with the current name on each open, or with the typed
- * name after a rename that failed.
+ * library's selection bar; the field resets to the current name on each open.
  */
 export function DatasetRenameDialog({
   dataset,
   open,
   onOpenChange,
+  onRenamed,
 }: {
   dataset: DatasetSummary;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onRenamed: () => void;
 }) {
   const [value, setValue] = React.useState(dataset.name);
-  const failedName = React.useRef<string | null>(null);
+  const [renaming, setRenaming] = React.useState(false);
 
   React.useEffect(() => {
-    if (!open) return;
-    setValue(failedName.current ?? dataset.name);
-    failedName.current = null;
-    // Only an open sets the field: a rename that fails later must not replace what the user types.
-  }, [open]);
+    if (open) setValue(dataset.name);
+  }, [open, dataset.name]);
 
   const handleRename = async () => {
     const name = value.trim();
-    if (!name || !open) return;
-    onOpenChange(false);
+    if (!name || renaming) return;
+    setRenaming(true);
     try {
-      await datasetEdits.change([dataset.id], { name }, async () => {
-        const saved = await renameDataset(dataset.id, name);
-        return { patch: { name: saved.name, updated_at: saved.updated_at } };
-      });
+      await renameDataset(dataset.id, name);
       toast.success(msg("datasets.toast.renamed"));
+      onOpenChange(false);
+      onRenamed();
     } catch (err) {
-      failedName.current = name;
-      toast.error(failedActionMessage(err, msg("datasets.toast.rename_failed")));
+      toast.error(userErrorMessage(err, msg("datasets.toast.rename_failed")));
+    } finally {
+      setRenaming(false);
     }
   };
 
@@ -69,11 +66,11 @@ export function DatasetRenameDialog({
           autoFocus
         />
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={renaming}>
             {msg("datasets.rename.cancel")}
           </Button>
-          <Button onClick={handleRename} disabled={value.trim().length === 0}>
-            {msg("datasets.rename.save")}
+          <Button onClick={handleRename} disabled={renaming || value.trim().length === 0}>
+            {renaming ? <Spinner /> : msg("datasets.rename.save")}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -112,8 +112,6 @@ export function createListEdits<Patch extends object>() {
 export const runEdits = createListEdits<{ name: string | null; pinned: boolean }>();
 /** Titles and pins of chats, for the sidebar and the chat panel. */
 export const chatEdits = createListEdits<{ title: string; pinned: boolean }>();
-/** Names of library datasets. */
-export const datasetEdits = createListEdits<{ name: string; updated_at: string }>();
 /** Titles of artifacts and of saved UIs. */
 export const artifactEdits = createListEdits<{ title: string; updated_at: string }>();
 

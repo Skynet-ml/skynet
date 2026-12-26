@@ -2,7 +2,6 @@
 
 import * as React from "react";
 import { listDatasetEntries, type DatasetSummary } from "@/shared/lib/api";
-import { NO_EDITS_IN_ROWS, datasetEdits } from "@/shared/lib/list-edits";
 
 /** Loading/error/data shape returned by {@link useDatasets}. */
 export interface UseDatasetsResult {
@@ -23,14 +22,7 @@ export interface UseDatasetsResult {
  *         picker so the library loads only once its dialog opens.
  */
 export function useDatasets(enabled = true): UseDatasetsResult {
-  const [loaded, setLoaded] = React.useState<DatasetSummary[]>([]);
-  // The renames that the loaded rows already hold.
-  const [editsInRows, setEditsInRows] = React.useState(NO_EDITS_IN_ROWS);
-  const edits = datasetEdits.useEdits();
-  const datasets = React.useMemo(
-    () => datasetEdits.show(loaded, editsInRows, (dataset) => dataset.id),
-    [loaded, editsInRows, edits],
-  );
+  const [datasets, setDatasets] = React.useState<DatasetSummary[]>([]);
   const [loading, setLoading] = React.useState(enabled);
   const [error, setError] = React.useState(false);
   const [nonce, setNonce] = React.useState(0);
@@ -40,14 +32,12 @@ export function useDatasets(enabled = true): UseDatasetsResult {
   React.useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
-    const saved = datasetEdits.savedNow();
     setLoading(true);
     setError(false);
     listDatasetEntries()
       .then((res) => {
         if (cancelled) return;
-        setLoaded(res.datasets);
-        setEditsInRows(saved);
+        setDatasets(res.datasets);
       })
       .catch(() => {
         if (!cancelled) setError(true);

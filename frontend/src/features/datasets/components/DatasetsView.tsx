@@ -435,6 +435,7 @@ export function DatasetsView({
             dataset={soleSelected}
             open={renameOpen}
             onOpenChange={setRenameOpen}
+            onRenamed={refetch}
           />
         </>
       )}
