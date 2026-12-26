@@ -1,7 +1,6 @@
 "use client";
 
 import { notifyCopied } from "@/shared/lib/notify";
-import { FOCUS_RING } from "@/shared/lib/focus-ring";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
@@ -962,7 +961,7 @@ export function OptimizationDetailView({
       <FadeIn delay={0.1}>
         <div className="rounded-xl border border-border/40 bg-card p-4 sm:p-5">
           <div className="flex flex-wrap items-start justify-between gap-4 sm:flex-nowrap">
-            <div className="space-y-2 min-w-0 sm:flex-1 [&>button]:min-h-[24px]">
+            <div className="space-y-2 min-w-0 sm:flex-1">
               <div className="flex flex-col items-start gap-1.5">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <StatusBadge
@@ -997,10 +996,11 @@ export function OptimizationDetailView({
               >
                 <Hash className="size-3.5 shrink-0" aria-hidden="true" />
                 <code className="break-all font-mono text-xs" dir="ltr">
-                  {job.optimization_id}
+                  {/* Inline padding grows the target to 24px without a taller row. */}
+                  <span className="py-[5px]">{job.optimization_id}</span>
                 </code>
               </button>
-              <div className="flex items-center gap-3 flex-wrap text-sm text-muted-foreground">
+              <div className="flex items-center gap-3 flex-wrap text-sm text-muted-foreground [&>:focus-visible]:rounded-sm [&>:focus-visible]:ring-2 [&>:focus-visible]:ring-ring">
                 {jobIsBlackbox ? (
                   <span className="flex items-center gap-1.5">
                     <CubeTransparent className="size-3.5" />
@@ -1031,7 +1031,7 @@ export function OptimizationDetailView({
                       href="/storage"
                       title={msg("optimization.storage_label")}
                       dir="ltr"
-                      className={`flex min-h-[24px] items-center gap-1.5 rounded-sm tabular-nums transition-colors hover:text-foreground ${FOCUS_RING}`}
+                      className="-my-[3px] flex min-h-[24px] items-center gap-1.5 tabular-nums transition-colors hover:text-foreground any-pointer-coarse:my-0"
                     >
                       <HardDrive className="size-3.5" />
                       {formatBytes(job.stored_bytes ?? 0)}

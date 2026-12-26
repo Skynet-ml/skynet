@@ -735,6 +735,9 @@ function InvitePeople({
             onChange={(e) => {
               setQuery(e.target.value);
               setActiveName(null);
+              // The old names do not answer the new text, and no late answer may bring them back.
+              lastQuery.current = e.target.value;
+              setSearching(e.target.value.trim().length > 0);
               setOpen(true);
             }}
             onFocus={() => setOpen(true)}

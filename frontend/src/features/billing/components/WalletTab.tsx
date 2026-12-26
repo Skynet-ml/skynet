@@ -248,7 +248,7 @@ function AddFundsControls() {
             placeholder={msg("billing.plans.topup.custom")}
             aria-label={msg("billing.plans.topup.custom_amount_aria")}
             className={cn(
-              "relative z-10 h-[44px] w-16 rounded-md bg-transparent px-2.5 py-1 text-center text-xs font-medium tabular-nums outline-none transition-colors duration-200 placeholder:font-normal placeholder:text-muted-foreground/90 lg:h-auto [@media(hover:none)_and_(pointer:coarse)]:h-[44px]",
+              "relative z-10 h-[44px] w-16 rounded-md bg-transparent px-2.5 py-1 text-center text-xs font-medium tabular-nums outline-none transition-colors duration-200 placeholder:font-normal placeholder:text-muted-foreground/90 lg:h-auto [@media(hover:none)_and_(pointer:coarse)]:h-[44px] focus-visible:ring-2 focus-visible:ring-ring",
               customActive ? "text-foreground" : "text-foreground/60",
             )}
           />

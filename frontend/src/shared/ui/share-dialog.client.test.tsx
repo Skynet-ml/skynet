@@ -61,6 +61,7 @@ let calls: string[] = [];
 let bodies: string[] = [];
 let statusFails = false;
 let sharingFails = false;
+let answerSearch: ((prefix: string) => Promise<string[]>) | null = null;
 globalThis.fetch = ((input: string, init?: RequestInit) => {
   const path = input.replace("http://localhost:8000", "");
   calls.push(`${init?.method ?? "GET"} ${path}`);
@@ -72,7 +73,11 @@ globalThis.fetch = ((input: string, init?: RequestInit) => {
       ? json({ detail: "down" }, 500)
       : json({ linked: true, account_email: "me@x.test" });
   if (path === "/local/hosted-link/whoami") return json({ email: "me@x.test", name: "Me" });
-  if (path.includes("/users/search")) return json({ usernames: ["noa@x.test", "nir@x.test"] });
+  if (path.includes("/users/search")) {
+    const prefix = new URL(input, "http://localhost").searchParams.get("q") ?? "";
+    if (answerSearch) return answerSearch(prefix).then((usernames) => json({ usernames }));
+    return json({ usernames: ["noa@x.test", "nir@x.test"] });
+  }
   const id = /\/(?:conversations|optimizations)\/([^/]+)\/(?:sharing|visibility)/.exec(path)?.[1];
   if (!id) return json({});
   if (sharingFails) return json({ detail: "down" }, 502);
@@ -271,6 +276,70 @@ void test("arrow keys pick an invite result, and Enter alone keeps the typed nam
   await press("Enter");
   assert.equal(JSON.parse(bodies.at(-1)!).username, "nir@x.test");
   assert.equal(invited().length, 2);
+  await unmount();
+});
+
+void test("a list for older text cannot be marked, also when its answer is late", async () => {
+  const { show, unmount } = mount();
+  const answers = new Map<string, (names: string[]) => void>();
+  answerSearch = (prefix) => new Promise((resolve) => answers.set(prefix, resolve));
+  await show(<ShareDialog optimizationId="r9" source="hosted" open onOpenChange={noop} hideTrigger />);
+  const input = document.querySelector<HTMLInputElement>('[role="dialog"] input[role="combobox"]')!;
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const type = (text: string, ms: number) =>
+    React.act(async () => {
+      input.focus();
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        text,
+      );
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      await wait(ms);
+    });
+  const press = (key: string) =>
+    React.act(async () => {
+      input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true }));
+      await wait(20);
+    });
+  const answer = (prefix: string, names: string[]) =>
+    React.act(async () => {
+      answers.get(prefix)!(names);
+      await wait(20);
+    });
+  const options = () =>
+    [...document.querySelectorAll('[role="listbox"] > [role="option"]')].map((o) => o.textContent);
+  const active = () => input.getAttribute("aria-activedescendant");
+  dom.window.Element.prototype.scrollIntoView = () => {};
+
+  await type("m", 250);
+  await answer("m", ["mike", "maya"]);
+  assert.deepEqual(options(), ["mike", "maya"]);
+  // The search for "ma" has not started yet; the list for "m" is gone at once.
+  await type("ma", 0);
+  await press("ArrowDown");
+  assert.deepEqual(options(), []);
+  assert.equal(active(), null);
+
+  await React.act(() => wait(250));
+  await type("may", 250);
+  await answer("may", ["maya"]);
+  await answer("ma", ["mark", "maya"]);
+  assert.deepEqual(options(), ["maya"]);
+
+  // An answer that comes in the pause before the next search is late too.
+  await type("n", 250);
+  await type("ni", 0);
+  await answer("n", ["noa"]);
+  assert.deepEqual(options(), []);
+
+  await type("", 250);
+  assert.equal(input.getAttribute("aria-expanded"), "false");
+  bodies = [];
+  await type("ma", 250);
+  await press("ArrowDown");
+  await press("Enter");
+  assert.equal(JSON.parse(bodies.at(-1)!).username, "ma");
+  answerSearch = null;
   await unmount();
 });
 

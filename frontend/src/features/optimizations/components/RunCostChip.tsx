@@ -5,7 +5,6 @@ import { useLocale } from "@/shared/providers";
 import { useSettingsActions } from "@/features/settings";
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
 import { msg } from "@/shared/lib/messages";
-import { FOCUS_RING } from "@/shared/lib/focus-ring";
 import { formatCentsUsd } from "@/features/billing";
 import type { JobExecutionBudget } from "@/shared/types/execution-budget";
 import { runCostCents } from "../lib/run-billing";
@@ -53,7 +52,7 @@ export function RunCostChip({
       title={onOpen ? msg("usage_tab.open") : msg("billing.action.view_wallet")}
       aria-label={onOpen ? msg("usage_tab.open") : msg("billing.action.view_wallet")}
       dir="ltr"
-      className={`flex min-h-[44px] items-center gap-1.5 rounded-sm tabular-nums transition-colors hover:text-foreground sm:min-h-[24px] [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px] ${FOCUS_RING}`}
+      className="flex min-h-[44px] items-center gap-1.5 tabular-nums transition-colors hover:text-foreground sm:-my-[3px] sm:min-h-[24px] any-pointer-coarse:my-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]"
     >
       <Coins className="size-3.5" aria-hidden="true" />
       {formatCentsUsd(cents, locale)}

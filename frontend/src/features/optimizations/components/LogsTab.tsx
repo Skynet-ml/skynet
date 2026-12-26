@@ -354,7 +354,7 @@ export function LogsTab({
                     {showSourceCol && (
                       <col
                         data-collapse="md"
-                        style={{ width: logResize.widths["source"] ?? "9%" }}
+                        style={{ width: logResize.widths["source"] ?? "11%" }}
                       />
                     )}
                     <col

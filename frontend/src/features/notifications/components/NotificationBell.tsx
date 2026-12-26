@@ -12,7 +12,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { formatRelativeTime, formatScore } from "@/shared/lib/formatters";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { sessionIdentity } from "@/shared/lib/session-identity";
-import { FOCUS_RING } from "@/shared/lib/focus-ring";
+import { FOCUS_RING, FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
 import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 import { cn } from "@/shared/lib/utils";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
@@ -114,7 +114,7 @@ function ItemRow({
       <button
         type="button"
         onClick={() => onOpen(item)}
-        className="flex min-w-0 flex-1 items-start gap-3 py-3 ps-4 pe-1 text-start cursor-pointer focus-visible:outline-none"
+        className={cn(FOCUS_RING_INSET, "flex min-w-0 flex-1 items-start gap-3 py-3 ps-4 pe-1 text-start cursor-pointer")}
       >
         <EventIcon
           className={cn(
