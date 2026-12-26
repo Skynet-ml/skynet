@@ -62,7 +62,7 @@ function Row({ c, onOpen, onRemove, onEdit }: { c: LineComment } & Omit<Props, "
   };
   const goTo = msg("agent.line_comments.go_to");
   return (
-    <li className="group flex h-7 items-center gap-2 ps-2.5 pe-1.5 text-xs transition-colors hover:bg-foreground/[0.03]">
+    <li className="group flex h-7 any-pointer-coarse:h-[44px] items-center gap-2 ps-2.5 pe-1.5 text-xs transition-colors hover:bg-foreground/[0.03]">
       <TooltipButton tooltip={goTo}>
         <button
           type="button"
@@ -153,7 +153,7 @@ export function QueuedComments({ comments, ...actions }: Props) {
   return (
     <ul
       aria-label={msg("agent.line_comments.queued")}
-      className="max-h-[calc(2*1.75rem+0.25rem)] w-full overflow-y-auto overscroll-contain rounded-lg border border-border bg-muted/40 py-0.5"
+      className="max-h-[calc(2*1.75rem+0.25rem)] any-pointer-coarse:max-h-[94px] w-full overflow-y-auto overscroll-contain rounded-lg border border-border bg-muted/40 py-0.5"
     >
       {rows.map((c) => (
         <Row key={lineCommentId(c)} c={c} {...actions} />

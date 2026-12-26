@@ -30,7 +30,7 @@ export function BalanceChip({ className }: { className?: string }) {
       <Skeleton
         width={64}
         borderRadius={8}
-        className="h-[26px] any-pointer-coarse:h-11"
+        className="h-[26px] any-pointer-coarse:h-[44px]"
         containerClassName={cn("leading-none", className)}
       />
     );

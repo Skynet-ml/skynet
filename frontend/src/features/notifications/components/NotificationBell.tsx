@@ -14,6 +14,7 @@ import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { sessionIdentity } from "@/shared/lib/session-identity";
 import { cn } from "@/shared/lib/utils";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
+import { CountBadge } from "@/shared/ui/count-badge";
 import { Bell, Checks, Gear, Trash, X, type FillableIcon, FunnelSimple, ListBullets } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Skeleton } from "@/shared/ui/skeleton";
@@ -431,15 +432,19 @@ export function NotificationBell({ className }: { className?: string }) {
       onClick={isPhone ? () => setOpen(true) : undefined}
       className={cn(ICON_BUTTON, className)}
     >
-      <Bell className="size-[18px]" aria-hidden="true" />
-      {unread > 0 && (
-        <span
-          className="absolute -end-0.5 -top-0.5 grid min-w-4 place-items-center rounded-full bg-destructive px-1 text-[0.5625rem] font-bold leading-4 text-white dark:text-primary-foreground tabular-nums"
-          aria-hidden="true"
-        >
-          {unread > 99 ? "99+" : unread}
-        </span>
-      )}
+      {/* The badge follows the icon, not the button: a touch button is much larger. */}
+      <span className="relative inline-flex">
+        <Bell className="size-4" aria-hidden="true" />
+        {unread > 0 && (
+          <CountBadge
+            overlay
+            className="start-[60%] end-auto -top-2.5 bg-destructive text-white dark:text-primary-foreground"
+            aria-hidden="true"
+          >
+            {unread > 99 ? "99+" : unread}
+          </CountBadge>
+        )}
+      </span>
     </button>
   );
 

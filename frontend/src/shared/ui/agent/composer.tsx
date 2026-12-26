@@ -343,7 +343,7 @@ function SlashRow({
       onMouseMove={active ? undefined : onHover}
       className={cn(
         // Slim rows on a fine pointer; a touch screen keeps a 44px target.
-        "flex min-h-8 w-full min-w-0 cursor-pointer select-none items-center gap-2.5 px-2.5 py-1 text-start text-[0.8125rem] any-pointer-coarse:min-h-11",
+        "flex min-h-8 w-full min-w-0 cursor-pointer select-none items-center gap-2.5 px-2.5 py-1 text-start text-[0.8125rem] any-pointer-coarse:min-h-[44px]",
       )}
     >
       {icon !== undefined && (

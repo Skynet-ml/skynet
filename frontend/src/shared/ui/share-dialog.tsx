@@ -591,7 +591,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                       <CopyButton
                         text={shareUrl}
                         ariaLabel={msg("share.copy_link")}
-                        onCopied={() => toast.success(msg("share.link_copied"))}
+                        copiedAriaLabel={msg("share.link_copied")}
                         onCopyError={() => toast.error(msg("clipboard.copy_failed"))}
                         className="shrink-0 focus-visible:bg-accent focus-visible:ring-0"
                       />

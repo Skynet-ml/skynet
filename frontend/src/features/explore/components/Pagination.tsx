@@ -20,6 +20,8 @@ export function Pagination({ page, size, total, onPageChange }: PaginationProps)
   const totalPages = Math.max(1, Math.ceil(total / size));
   const pages = React.useMemo(() => pageList(page, totalPages), [page, totalPages]);
 
+  const compactPages = React.useMemo(() => compactPageList(page, totalPages), [page, totalPages]);
+
   const rtl = getActiveDir() === "rtl";
   const PrevIcon = rtl ? CaretRight : CaretLeft;
   const NextIcon = rtl ? CaretLeft : CaretRight;
@@ -34,35 +36,54 @@ export function Pagination({ page, size, total, onPageChange }: PaginationProps)
       >
         <PageNavButton disabled={page <= 1} onClick={() => onPageChange(page - 1)} aria="prev">
           <PrevIcon className="size-4" aria-hidden="true" />
-          <span>{msg("explore.page.prev")}</span>
+          <span className="max-lg:hidden">{msg("explore.page.prev")}</span>
         </PageNavButton>
-        {pages.map((entry, idx) =>
-          entry === "ellipsis" ? (
-            <span
-              key={`gap-${idx}`}
-              className="px-1 text-foreground/40 tabular-nums"
-              aria-hidden="true"
-            >
-              …
-            </span>
-          ) : (
-            <PageNumber
-              key={entry}
-              value={entry}
-              active={entry === page}
-              onClick={() => onPageChange(entry)}
-            />
-          ),
-        )}
+        <PageNumbers entries={compactPages} page={page} onPageChange={onPageChange} className="contents lg:hidden" />
+        <PageNumbers entries={pages} page={page} onPageChange={onPageChange} className="hidden lg:contents" />
         <PageNavButton
           disabled={page >= totalPages}
           onClick={() => onPageChange(page + 1)}
           aria="next"
         >
-          <span>{msg("explore.page.next")}</span>
+          <span className="max-lg:hidden">{msg("explore.page.next")}</span>
           <NextIcon className="size-4" aria-hidden="true" />
         </PageNavButton>
       </nav>
+    </div>
+  );
+}
+
+function PageNumbers({
+  entries,
+  page,
+  onPageChange,
+  className,
+}: {
+  entries: Array<number | "ellipsis">;
+  page: number;
+  onPageChange: (next: number) => void;
+  className: string;
+}) {
+  return (
+    <div className={className}>
+      {entries.map((entry, idx) =>
+        entry === "ellipsis" ? (
+          <span
+            key={`gap-${idx}`}
+            className="px-1 text-foreground/40 tabular-nums"
+            aria-hidden="true"
+          >
+            …
+          </span>
+        ) : (
+          <PageNumber
+            key={entry}
+            value={entry}
+            active={entry === page}
+            onClick={() => onPageChange(entry)}
+          />
+        ),
+      )}
     </div>
   );
 }
@@ -139,6 +160,17 @@ function pageList(current: number, total: number): Array<number | "ellipsis"> {
     set.add(total - 2);
     set.add(total - 1);
   }
+  return withGaps(set, total);
+}
+
+/** The page numbers that fit on one line below lg: all up to 4, else first, current and last. */
+export function compactPageList(current: number, total: number): Array<number | "ellipsis"> {
+  if (total <= 4) return Array.from({ length: total }, (_, i) => i + 1);
+  return withGaps(new Set([1, current, total]), total);
+}
+
+/** Sort the pages and put an ellipsis where numbers are missing. */
+function withGaps(set: Set<number>, total: number): Array<number | "ellipsis"> {
   const sorted = Array.from(set)
     .filter((n) => n >= 1 && n <= total)
     .sort((a, b) => a - b);

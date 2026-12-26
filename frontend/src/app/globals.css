@@ -736,6 +736,65 @@ h3 {
 body:has([data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] {
   bottom: max(5.5rem, env(safe-area-inset-bottom));
 }
+/* A phone: the library makes the container the full screen width, on the screen
+   edge and with no gap between toasts. Keep the desktop inset and gap. */
+@media only screen and (max-width: 480px) {
+  .Toastify__toast-container {
+    left: calc(1rem + env(safe-area-inset-left));
+    right: calc(1rem + env(safe-area-inset-right));
+    max-width: none !important;
+    align-items: flex-end;
+    pointer-events: none;
+  }
+  .Toastify__toast {
+    margin-bottom: 1rem;
+    pointer-events: auto;
+  }
+}
+/* The phone tab bar is 56px plus the safe area; a selection bar (58px) sits
+   12px above it. The margin of the last toast is the gap to the bar. */
+@media (max-width: 767px) {
+  body:has(nav[data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] {
+    bottom: calc(56px + env(safe-area-inset-bottom));
+  }
+  body:has(nav[data-toast-clearance]):has([data-toast-clearance="selection"])
+    .Toastify__toast-container[class*="--bottom-"] {
+    bottom: calc(56px + 12px + 58px + env(safe-area-inset-bottom));
+  }
+}
+.Toastify__toast {
+  --toast-shift: 12px;
+}
+.Toastify__toast--rtl {
+  --toast-shift: -12px;
+}
+.toast-enter {
+  animation: toast-in var(--duration-dialog-in) var(--ease-snappy) both;
+}
+.toast-exit {
+  animation: toast-out var(--duration-dialog-out) ease-in both;
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateX(var(--toast-shift));
+  }
+}
+@keyframes toast-out {
+  to {
+    opacity: 0;
+    transform: translateX(var(--toast-shift));
+  }
+}
+/* The same message again: its text pulses once in the open toast. */
+.toast-repeat {
+  animation: toast-repeat var(--duration-dialog-in) ease-out;
+}
+@keyframes toast-repeat {
+  from {
+    opacity: 0.25;
+  }
+}
 .Toastify__toast--success {
   background: var(--surface-3) !important;
   color: var(--text-1) !important;
@@ -761,6 +820,10 @@ body:has([data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] 
 @media (prefers-reduced-motion: reduce) {
   .Toastify__spinner {
     animation: none;
+  }
+  .Toastify__toast {
+    --toast-shift: 0px;
+    transition: none !important;
   }
 }
 /* The bar is a quiet countdown, not a brand accent: a thin line in the
@@ -1617,11 +1680,6 @@ aside {
     transform: none;
   }
 
-  /* Tighter header gaps on mobile */
-  header {
-    padding-inline: 0.5rem;
-  }
-
   /* Hide ambient orbs on mobile for performance */
   .ambient-bg .orb {
     filter: blur(60px);
@@ -2105,6 +2163,13 @@ table {
 .model-panel {
   --model-panel-scale: 0.9;
   zoom: var(--model-panel-scale);
+}
+@media (any-pointer: coarse) {
+  /* The zoom shrinks the 44px touch minimum too. */
+  .model-panel button:not([role="checkbox"]):not([role="switch"]) {
+    min-width: calc(44px / var(--model-panel-scale));
+    min-height: calc(44px / var(--model-panel-scale));
+  }
 }
 .model-panel:has(.model-fold:not([hidden])) {
   border-top-left-radius: 0;

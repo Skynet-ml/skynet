@@ -183,21 +183,41 @@ export function FileLinkCode({
   line: number | null;
   links: FileLinks;
 }) {
+  // An inline span, not a button: a button is one box, so a long path could not
+  // wrap inside its chip, and the touch rule for buttons made its row 44px high.
   return (
     <code dir="ltr" className="md-file-link">
       <FileLinkMenu target={() => links.target(path)}>
-        <button
-          type="button"
+        <span
+          role="button"
+          tabIndex={0}
+          className="rounded-sm focus-visible:ring-2 focus-visible:ring-ring"
           title={links.local ? msg("shared.agent.open_file_local_hint") : undefined}
           aria-label={msg("shared.agent.open_file", { path })}
           onClick={(e) => {
             // The path may sit in a Markdown link; one click must not also follow it.
             e.preventDefault();
+            // The end of a drag that selects the name is not a click on it.
+            if (window.getSelection()?.isCollapsed === false) return;
             links.open(path, line, links.local && (e.metaKey || e.ctrlKey));
           }}
+          onKeyDown={(e) => {
+            if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+            e.preventDefault();
+            if (!e.repeat) links.open(path, line, links.local && (e.metaKey || e.ctrlKey));
+          }}
         >
-          {text}
-        </button>
+          {text.split("/").map((part, i) => (
+            <React.Fragment key={i}>
+              {i > 0 && (
+                <>
+                  /<wbr />
+                </>
+              )}
+              {part}
+            </React.Fragment>
+          ))}
+        </span>
       </FileLinkMenu>
     </code>
   );

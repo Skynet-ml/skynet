@@ -630,7 +630,7 @@ function FacetField({
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => toggle(row.value)}
               className={cn(
-                "group flex h-11 cursor-pointer select-none items-center gap-2.5 px-3 text-[13px] lg:h-9",
+                "group flex h-[44px] cursor-pointer select-none items-center gap-2.5 px-3 text-[13px] lg:h-9",
                 index === activeIndex && "bg-accent",
               )}
             >
@@ -650,7 +650,7 @@ function FacetField({
               Array.from({ length: bones }, (_, index) => (
                 <li
                   key={index}
-                  className="flex h-11 items-center gap-2.5 px-3 lg:h-9"
+                  className="flex h-[44px] items-center gap-2.5 px-3 lg:h-9"
                   aria-hidden="true"
                 >
                   <span className="size-5 shrink-0 rounded-md border border-border/70 bg-background" />

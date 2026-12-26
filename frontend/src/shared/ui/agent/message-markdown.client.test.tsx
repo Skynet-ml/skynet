@@ -248,12 +248,18 @@ void test("opens a file named in a Markdown link without following the link", as
   const { container, unmount } = await mount("[`src/a.ts`](https://x.y/a)", undefined, (node) => (
     <FileLinkContext.Provider value={links}>{node}</FileLinkContext.Provider>
   ));
-  const file = container.querySelector<HTMLButtonElement>("a code.md-file-link button");
+  const file = container.querySelector<HTMLElement>('a code.md-file-link [role="button"]');
   assert.ok(file, container.innerHTML);
   const click = new MouseEvent("click", { bubbles: true, cancelable: true });
   await React.act(async () => file.dispatchEvent(click));
   assert.deepEqual(opened, ["src/a.ts"]);
   assert.ok(click.defaultPrevented, "the click also follows the Markdown link");
+  assert.equal(file.tabIndex, 0, "Tab reaches the file");
+  for (const key of ["Enter", " ", "a"])
+    await React.act(async () =>
+      file.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })),
+    );
+  assert.deepEqual(opened, ["src/a.ts", "src/a.ts", "src/a.ts"], "Enter and Space open it");
   await unmount();
 });
 

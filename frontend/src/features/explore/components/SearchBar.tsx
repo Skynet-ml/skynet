@@ -320,6 +320,7 @@ function CorpusToggle({
       size="sm"
       label={msg("explore.corpus.aria")}
       className="w-full sm:w-auto"
+      segmentClassName="max-sm:px-1"
       value={value}
       onChange={(next) => {
         if (next !== value) onChange(next);
@@ -332,7 +333,8 @@ function CorpusToggle({
           ariaLabel: seg.aria,
           tip: seg.aria,
           disabled: seg.disabled,
-          icon: <Icon className="size-3.5" aria-hidden="true" />,
+          // On a phone the label needs the icon's room.
+          icon: <Icon className="size-3.5 max-sm:hidden" aria-hidden="true" />,
         };
       })}
     />
