@@ -4,20 +4,23 @@ The load of such a tokenizer holds the interpreter lock for up to a second, so
 in a thread of the server it would stop every open chat. The helper runs this
 module as a script and not with ``multiprocessing``, which would run the
 server's main file again, and with it the whole app. It ends when the server
-does, also after a crash, because its input then ends. Its error output is
-dropped, because an error can hold the text of a prompt.
+does, also after a crash, because its input then ends. Only a load or a count
+that runs at that time goes on first, and a count has its deadline. Its error
+output is dropped, because an error can hold the text of a prompt.
 
 Nothing can stop a tokenizer inside a long text, and no cut of a text keeps the
 count of every vendor's tokenizer. So the helper counts in a fork of itself,
 which has the loaded tokenizer and ends at the deadline.
 
 Windows has no fork. There the helper counts in itself, and the server ends the
-helper at the deadline and starts the next one.
+helper at the deadline and starts the next one. When the server crashed, the
+helper ends itself one second after the deadline.
 """
 
 from __future__ import annotations
 
 import contextlib
+import faulthandler
 import json
 import logging
 import os
@@ -90,17 +93,27 @@ def _limit_memory(added: int) -> None:
 def _count_here(count: Callable[[str], int], parts: list[list[str]], seconds: float) -> dict[str, Any]:
     """Count the parts in this process, for Windows. The server ends the process when the time is over.
 
+    A panic of the tokenizer library is not an ``Exception``. It must not end the helper, which has no fork here.
+
     Args:
         count: The counter of a loaded tokenizer.
         parts: The texts of each part.
         seconds: The time for the count.
 
     Returns:
-        The ``tokens`` of each part, or a ``TimeoutError`` as the ``error`` when no time is left.
+        The ``tokens`` of each part, or an ``error``, which is ``TimeoutError`` when no time is left.
     """
     if seconds <= 0:
         return {"error": TimeoutError.__name__}
-    return {"tokens": [sum(count(text) for text in texts) for texts in parts]}
+    # A server that crashed cannot end this process. This timer needs no interpreter lock, so no count can block it.
+    # It is a second late, so that a server that still runs acts first.
+    faulthandler.dump_traceback_later(seconds + 1, exit=True)
+    try:
+        return {"tokens": [sum(count(text) for text in texts) for texts in parts]}
+    except BaseException as error:
+        return {"error": type(error).__name__}
+    finally:
+        faulthandler.cancel_dump_traceback_later()
 
 
 def _count_in_fork(

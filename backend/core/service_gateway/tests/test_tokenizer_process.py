@@ -165,8 +165,9 @@ def test_chats_on_three_models_that_end_together_all_get_their_count(
 
 
 # Runs the real helper as on Windows. Its counter never ends the text "long", and holds the interpreter lock.
+# "held" holds the lock too, but ends after 40 seconds, so a test that fails leaves no process.
 _ON_WINDOWS = """
-import os, pathlib, re, signal, sys
+import os, pathlib, re, signal, sys, time
 from core.service_gateway.agents import tokenizer_process as module
 module.IS_WINDOWS = True
 for owner, name in ((os, "fork"), (signal, "SIGALRM"), (signal, "setitimer")):
@@ -177,7 +178,19 @@ def open_tokenizer(source):
     with pathlib.Path(sys.argv[1]).open("a") as opened:
         print(source.name, file=opened)
     count = real(source)
-    return lambda text: re.match("(a*)*b", "a" * 60) if text == "long" else count(text)
+    def count_or_fail(text):
+        if text == "long":
+            re.match("(a*)*b", "a" * 60)
+        if text == "held":
+            pathlib.Path(sys.argv[1] + ".held").touch()
+            sys.setswitchinterval(1000)
+            end = time.monotonic() + 40
+            while time.monotonic() < end:
+                pass
+        if text == "panic":
+            raise BaseException
+        return count(text)
+    return count_or_fail
 module.open_tokenizer = open_tokenizer
 module.serve(sys.stdin.buffer, sys.stdout.buffer)
 """
@@ -251,6 +264,52 @@ def test_windows_ends_a_count_at_its_deadline(
     assert windows_helper.count(source, [["hello"]], 60, ready) == [1]
     assert ready.is_set()
     assert windows_helper._process is not stuck
+
+
+# A server that crashes in a count of three seconds. The helper gets its standard error.
+_CRASH_IN_A_COUNT = """
+import json, os, pathlib, sys, threading, time
+from core.service_gateway.agents import tokenizer_process as module
+from core.service_gateway.agents.open_tokenizers import source_for
+module.IS_WINDOWS = True
+module._COMMAND = json.loads(sys.argv[1])
+module.subprocess.DEVNULL = None
+helper, source = module.TokenizerProcess(), source_for("glm-5")
+helper.count(source, [["hello"]], 60)
+threading.Thread(target=helper.count, args=(source, [["held"]], 3), daemon=True).start()
+while not pathlib.Path(sys.argv[2]).exists():
+    time.sleep(0.01)
+os._exit(7)
+"""
+
+
+@pytest.mark.usefixtures("windows_helper")
+def test_windows_ends_a_count_whose_server_crashed(tmp_path: Path) -> None:
+    """No server is left to end the helper, so it ends itself, even when the count holds the interpreter lock."""
+    command = json.dumps(tokenizer_process._COMMAND)
+    started = time.monotonic()
+    # The helper has the server's standard error, so this returns only when both ended.
+    done = subprocess.run(
+        [sys.executable, "-c", _CRASH_IN_A_COUNT, command, str(tmp_path / "opened.held")],
+        cwd=_BACKEND,
+        capture_output=True,
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode == 7, done.stderr
+    assert time.monotonic() - started < 30
+
+
+def test_windows_keeps_the_helper_after_a_panic(windows_helper: tokenizer_process.TokenizerProcess) -> None:
+    """A panic of the library is no ``Exception``. It costs one count, and not the loaded tokenizers."""
+    source = source_for("glm-5")
+    assert source is not None
+    assert windows_helper.count(source, [["hello"]], 60) == [1]
+    process = windows_helper._process
+    with pytest.raises(RuntimeError, match="BaseException"):
+        windows_helper.count(source, [["panic"]], 60)
+    assert windows_helper.count(source, [["hello"]], 60) == [1]
+    assert windows_helper._process is process
 
 
 def test_windows_opens_no_downloaded_tokenizer(
