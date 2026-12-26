@@ -973,7 +973,7 @@ class ModelGateway:
         if upstream.slug == "custom":
             try:
                 validate_custom_base(upstream.base_url)
-                address = _pinned_address(upstream.base_url, False, label="custom provider endpoint")
+                address = _pinned_address(upstream.base_url, settings.local_mode, label="custom provider endpoint")
             except ValueError as error:
                 raise UnpricedOperationError(str(error)) from error
             client = httpx.Client(

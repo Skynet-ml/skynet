@@ -595,6 +595,7 @@ class ProviderKeyResponse(BaseModel):
     sort_order: int = Field(
         default=0, description="Place of the key in the account's key order; runs use the first enabled key."
     )
+    shown_length: int = Field(default=0, description="How long the masked key looks: rounded down and capped.")
 
     @classmethod
     def from_view(cls, view: ProviderKeyView) -> ProviderKeyResponse:
@@ -616,6 +617,7 @@ class ProviderKeyResponse(BaseModel):
             added_at=view.added_at,
             disabled=view.disabled,
             sort_order=view.sort_order,
+            shown_length=view.shown_length,
         )
 
 
