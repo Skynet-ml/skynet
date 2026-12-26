@@ -479,6 +479,11 @@ class _WholeCharacterStream:
 def _whole_character_stream() -> Generator[_WholeCharacterStream | None]:
     """Run a call in a context in which DSPy streams whole characters, when it streams.
 
+    The context also makes DSPy ask for the provider's token usage. A host such
+    as the LiteLLM proxy sends none in a stream unless asked, and LiteLLM then
+    counts the messages itself, without the tools, so the chat's context size
+    and its charge came out too low (SKY-1459).
+
     Yields:
         The stream, or ``None`` when DSPy does not stream.
     """
@@ -487,7 +492,7 @@ def _whole_character_stream() -> Generator[_WholeCharacterStream | None]:
         yield None
         return
     whole = _WholeCharacterStream(stream)
-    with dspy.context(send_stream=whole):
+    with dspy.context(send_stream=whole, track_usage=True):
         yield whole
 
 

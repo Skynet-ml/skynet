@@ -447,3 +447,38 @@ def test_a_workflow_preview_streams_a_cut_character_whole(monkeypatch: pytest.Mo
         items = list(program(question="q"))
     assert "".join(item.chunk for item in items if isinstance(item, StreamResponse)) == "ok 😀 end of the answer"
     assert items[-1].answer == "ok 😀 end of the answer"
+
+
+@pytest.mark.parametrize("model", ["litellm_proxy/x/y", "openrouter/x/y"])
+async def test_streamed_call_asks_the_host_for_its_usage(monkeypatch: pytest.MonkeyPatch, model: str) -> None:
+    """A streamed call records the host's tokens, not LiteLLM's own count, which leaves out the tools (SKY-1459)."""
+    requests = _stream(monkeypatch, [{"content": "hi"}])
+    lm = MeteredLM(model=model, api_key="test", cache=False)
+
+    await _relayed(lm, messages=[{"role": "user", "content": "x"}])
+
+    assert requests[0]["stream_options"] == {"include_usage": True}
+
+
+async def test_whole_reply_call_sends_no_stream_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A call that does not stream sends no stream options, which hosts refuse without a stream."""
+    requests: list[dict[str, Any]] = []
+
+    def completion(**request: Any) -> litellm.ModelResponse:
+        """Answer one call.
+
+        Args:
+            **request: The provider request.
+
+        Returns:
+            The reply.
+        """
+        requests.append(request)
+        return litellm.ModelResponse(model="m", choices=[{"message": {"role": "assistant", "content": "hi"}}])
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    lm = MeteredLM(model="openrouter/x/y", api_key="test", cache=False)
+
+    lm(messages=[{"role": "user", "content": "x"}])
+
+    assert "stream_options" not in requests[0]
