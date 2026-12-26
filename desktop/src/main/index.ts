@@ -338,7 +338,7 @@ async function check(): Promise<void> {
       sweptOrphans = true;
       await sweepOrphans(dataDir, {
         startOf: psStartOf,
-        kill: (target, sig) => killTree(-target, sig),
+        kill: killTree,
         sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
         log,
       });
@@ -443,7 +443,8 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
         processInfo: windowsProcessInfo,
         log,
       },
-      dataDir,
+      // Not the roaming profile: Windows could copy the database there while the server changes it.
+      runtimeDir,
     );
     dbUrl = await nativePostgres.start(secrets.pgPassword);
     sandboxEnv = { APP_LOCAL_SANDBOX_PROVIDER: "docker", APP_LOCAL_SANDBOX_IMAGE_DIR: sandboxImageDir(resourcesDir) };
@@ -463,7 +464,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   const feOrigin = `http://127.0.0.1:${ports.frontend}`;
   const apiOrigin = `http://127.0.0.1:${ports.api}`;
   agentBrowserBlocked = [feOrigin, apiOrigin];
-  const secretsFile = writeStackSecrets(dataDir, {
+  const secretsFile = writeStackSecrets(runtimeDir, {
     REMOTE_DB_URL: dbUrl,
     BACKEND_AUTH_SECRET: secrets.backendAuthSecret,
     AUTH_SECRET: secrets.authSecret,
@@ -834,9 +835,15 @@ function watchForCrash(proc: ManagedProcess, label: string, step: string): void 
   }, 1_000);
 }
 
-function recordStarted(role: string, pid: number | undefined): void {
-  const started = pid ? psStartOf(pid) : null;
-  if (pid && started) recordPid(dataDir, { role, pgid: pid, started });
+async function recordStarted(role: string, pid: number | undefined): Promise<void> {
+  const started = pid ? await psStartOf(pid) : null;
+  // stopStack can run during the wait, and it clears the pid file.
+  if (!pid || !started || ![api, frontend, usercontentHost].some((proc) => proc?.pid === pid && !proc.exited)) return;
+  try {
+    recordPid(dataDir, { role, pgid: pid, started });
+  } catch (err) {
+    log(`could not record the ${role} process: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 // The web server keeps no state, so it gets a short grace period. On Windows it cannot see the stop request.

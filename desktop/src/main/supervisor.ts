@@ -82,7 +82,7 @@ export function killActiveCommands(): void {
 function killGroup(child: ChildProcess): void {
   // pid is undefined when spawn failed; process.kill(-0) would signal our own group.
   if (!child.pid) return;
-  if (isWindows() && child.exitCode !== null) {
+  if (isWindows() && (child.exitCode !== null || child.signalCode !== null)) {
     // The number can belong to another program now. A child that still holds the output must not keep the command open.
     child.stdout?.destroy();
     child.stderr?.destroy();

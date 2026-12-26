@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -101,6 +101,58 @@ describe("copyPickedFile", () => {
     expect(await copyPickedFile(state, path.join(folder, "src"), "my file.ts", copy)).toBe(true);
   });
 
+  it("refuses a private file under its Windows short name", async () => {
+    // Windows keeps the name that the caller gave, and only the native call returns the name on the disk.
+    const long = (name: string) => name.replace(/GIT~1/i, ".git").replace(/ENV~1/i, ".env").replace(/REPO~1/i, "repository");
+    const realpath = vi.spyOn(fs, "realpathSync").mockImplementation(((name: string) => name) as never);
+    Object.assign(fs.realpathSync, { native: long });
+    const stat = vi.spyOn(fs, "statSync").mockReturnValue({ isFile: () => true } as never);
+    try {
+      for (const pick of ["D:\\", "D:\\REPO~1"]) {
+        fs.writeFileSync(path.join(state, PICKED_FOLDERS_FILE), JSON.stringify([pick]));
+        for (const file of [".env", "ENV~1", "GIT~1\\config", ".git::$INDEX_ALLOCATION\\config", ".env::$DATA"]) {
+          expect(await copyPickedFile(state, pick, file, copy, "win32"), file).toBe(false);
+        }
+        expect(await copyPickedFile(state, path.win32.join(pick, "GIT~1"), "config", copy, "win32")).toBe(false);
+        expect(copy).not.toHaveBeenCalled();
+        expect(await copyPickedFile(state, pick, "src\\a.ts", copy, "win32")).toBe(true);
+        copy.mockClear();
+      }
+      // A disk that puts the file elsewhere is refused, not trusted.
+      Object.assign(fs.realpathSync, { native: (name: string) => name.replace("D:\\REPO~1\\src", "E:\\src") });
+      expect(await copyPickedFile(state, "D:\\REPO~1", "src\\a.ts", copy, "win32")).toBe(false);
+    } finally {
+      realpath.mockRestore();
+      stat.mockRestore();
+    }
+  });
+
+  it.runIf(process.platform === "win32")("[Windows] refuses a private file under its second names", async () => {
+    fs.mkdirSync(path.join(folder, ".git"));
+    fs.writeFileSync(path.join(folder, ".git", "config"), "secret");
+    fs.writeFileSync(path.join(folder, ".env"), "secret");
+    for (const file of [".git::$INDEX_ALLOCATION\\config", ".env::$DATA", ".git.\\config", ".env "]) {
+      expect(await copyPickedFile(state, folder, file, copy), file).toBe(false);
+    }
+    expect(await copyPickedFile(state, `${folder}\\.git::$INDEX_ALLOCATION`, "config", copy)).toBe(false);
+    expect(copy).not.toHaveBeenCalled();
+  });
+
+  it.runIf(process.platform === "win32")("[Windows] refuses a private file under its real short name", async (ctx) => {
+    fs.mkdirSync(path.join(folder, ".git"));
+    fs.writeFileSync(path.join(folder, ".git", "config"), "secret");
+    fs.writeFileSync(path.join(folder, ".env"), "secret");
+    const short = (name: string) =>
+      path.basename(execSync(`for %I in ("${path.join(folder, name)}") do @echo %~sI`, { encoding: "utf8" }).trim());
+    const [git, env] = [short(".git"), short(".env")];
+    if (git === ".git" || env === ".env") ctx.skip("this drive makes no short names");
+    expect(fs.readFileSync(path.join(folder, git, "config"), "utf8")).toBe("secret");
+    expect(await copyPickedFile(state, folder, `${git}\\config`, copy)).toBe(false);
+    expect(await copyPickedFile(state, path.join(folder, git), "config", copy)).toBe(false);
+    expect(await copyPickedFile(state, folder, env, copy)).toBe(false);
+    expect(copy).not.toHaveBeenCalled();
+  });
+
   it("copies a file that only .gitignore leaves out, as a click on its link opens it today", async () => {
     fs.writeFileSync(path.join(folder, ".gitignore"), "build/\n");
     fs.mkdirSync(path.join(folder, "build"));
@@ -142,6 +194,13 @@ describe("safeCopyName", () => {
     expect(safeCopyName("a.txt:evil.exe", "win32")).toBe("a.txtevil.exe");
     for (const bad of ["CON", "nul.txt", "c?on", "COM1.log"]) expect(safeCopyName(bad, "win32"), bad).toBeNull();
     expect(safeCopyName("nul.txt", "darwin")).toBe("nul.txt");
+  });
+
+  it("leaves no space or dot at the end of a shortened name on Windows", () => {
+    const long = `${"a".repeat(198)}. ${"b".repeat(20)}`;
+    expect(safeCopyName(`${"a".repeat(199)} ${"b".repeat(20)}`, "win32")).toBe("a".repeat(199));
+    expect(safeCopyName(`${"a".repeat(199)} ${"b".repeat(20)}`, "darwin")).toBe(`${"a".repeat(199)} `);
+    expect(safeCopyName(long, "win32")).not.toMatch(/[. ]$/);
   });
 
   it("shortens a long name and keeps its ending", () => {

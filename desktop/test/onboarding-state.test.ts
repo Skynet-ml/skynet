@@ -71,6 +71,21 @@ describe("system name in the setup text", () => {
     expect(text("offline.body", "Win32")).toMatch(/^This PC cannot reach skynetml\.com\./);
   });
 
+  it("has a sandbox step on the Mac and not on Windows", () => {
+    const steps = /\nfunction startupSteps\([\s\S]*?\n}\n/.exec(source)?.[0] ?? "";
+    const startupSteps = new Function("STARTUP_STEPS", `${transformSync(steps, { loader: "ts" }).code}; return startupSteps;`)(STARTUP_STEPS) as (platform: string) => string[];
+    expect(startupSteps("MacIntel")).toEqual([...STARTUP_STEPS]);
+    expect(startupSteps("Win32")).toEqual(STARTUP_STEPS.filter((name) => name !== "sandbox"));
+  });
+
+  it("gives the welcome title a label with the system name", () => {
+    const line = /^\(document\.getElementById\("welcome-title"\).*$/m.exec(source)?.[0] ?? "";
+    const labels: string[][] = [];
+    const page = { getElementById: () => ({ setAttribute: (...label: string[]) => labels.push(label) }) };
+    new Function("document", "t", transformSync(line, { loader: "ts" }).code)(page, (key: keyof typeof en) => text(key, "Win32"));
+    expect(labels).toEqual([["aria-label", "Skynet for Windows"]]);
+  });
+
   it("has no fixed system name in the page", () => {
     expect(fs.readFileSync(path.join(renderer, "index.html"), "utf8")).not.toMatch(/for Mac/);
   });

@@ -27,7 +27,8 @@ export const DROP_NODE_MODE = "data:text/javascript,delete process.env.ELECTRON_
  * has Node 24, and Pi 1.10.0 needs Node 22.19 or later.
  *
  * On Windows it is a .cmd file. cmd.exe reads the arguments again, so callers
- * must pass only fixed flags and paths, never text from a user or a model.
+ * must pass only fixed flags and paths, never text from a user or a model. Also
+ * a path with & breaks the line, because Python quotes only a word with a space.
  * chcp 65001 makes cmd.exe read the rest of the file as UTF-8 (a Hebrew user name).
  */
 export function piLauncher(node: string, cli: string, prelude: string = DROP_NODE_MODE, platform?: Platform): string {
@@ -42,10 +43,16 @@ export function piLauncher(node: string, cli: string, prelude: string = DROP_NOD
  * allow-lists the environment of each `pi` process, so the launcher holds
  * absolute paths and needs no variable. Without a bundle (a dev run before
  * `npm run bundle:pi`), it deletes an old launcher and returns null, so the
- * backend finds `pi` on PATH.
+ * backend finds `pi` on PATH. The same applies on Windows to a folder with a
+ * character that ends a word for cmd.exe: C:\Users\R&D\... would run C:\Users\R.
  */
-export function installPiLauncher(resourcesDir: string, binDir: string, node: string): string | null {
-  return installLauncher(path.join(binDir, isWindows() ? "pi.cmd" : "pi"), node, path.join(resourcesDir, PI_CLI), DROP_NODE_MODE);
+export function installPiLauncher(resourcesDir: string, binDir: string, node: string, platform?: Platform): string | null {
+  const launcher = path.join(binDir, isWindows(platform) ? "pi.cmd" : "pi");
+  if (isWindows(platform) && /[&^,;=]/.test(launcher)) {
+    fs.rmSync(launcher, { force: true });
+    return null;
+  }
+  return installLauncher(launcher, node, path.join(resourcesDir, PI_CLI), DROP_NODE_MODE);
 }
 
 /** Write the launcher of one bundled CLI and return its path, or delete an old one and return null without the CLI. */

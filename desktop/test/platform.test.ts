@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { executableName, installedNames, isMac, isWindows } from "../src/main/platform";
+import { executableName, installedNames, isWindows } from "../src/main/platform";
 import { cliFolders, dataFolder, runtimeFolder } from "../src/main/platform/paths";
 import { killTree, pythonCommand, startOptions, startTimeOf } from "../src/main/platform/process-control";
 import { windowsPath } from "../src/main/platform/shell-env";
@@ -30,7 +30,7 @@ describe("process.platform", () => {
 
 describe("platform names", () => {
   it("adds .exe only on Windows", () => {
-    expect([isWindows("win32"), isWindows("darwin"), isMac("darwin"), isMac("win32")]).toEqual([true, false, true, false]);
+    expect([isWindows("win32"), isWindows("darwin")]).toEqual([true, false]);
     expect([executableName("uv", "win32"), executableName("uv", "darwin")]).toEqual(["uv.exe", "uv"]);
     expect(installedNames("claude", "win32")).toEqual(["claude.exe", "claude.cmd"]);
     expect(installedNames("claude", "darwin")).toEqual(["claude"]);
@@ -88,8 +88,16 @@ describe("process control", () => {
     expect(wrapper).not.toContain('"');
   });
 
-  it("throws for a process that does not exist, and finds no start time", () => {
+  it("throws for a process that does not exist, and finds no start time", async () => {
     expect(() => killTree(2 ** 22 + 7, "SIGKILL")).toThrow();
-    expect(startTimeOf(2 ** 22 + 7)).toBeNull();
+    expect(await startTimeOf(2 ** 22 + 7)).toBeNull();
+  }, 60_000);
+
+  it("does not block the app while it reads a start time", async () => {
+    let turns = 0;
+    const timer = setInterval(() => turns++, 1);
+    await startTimeOf(process.pid);
+    clearInterval(timer);
+    expect(turns).toBeGreaterThan(0);
   }, 60_000);
 });

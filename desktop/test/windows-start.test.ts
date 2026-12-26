@@ -92,6 +92,10 @@ vi.mock("electron", () => {
     systemPreferences: anything,
   };
 });
+vi.mock("../src/main/platform/paths", async (original) => ({
+  ...(await original<typeof import("../src/main/platform/paths")>()),
+  runtimeFolder: () => path.join(fake.root, "local-profile"),
+}));
 vi.mock("../src/main/usercontent", () => ({ setupUsercontent: () => undefined }));
 vi.mock("../src/main/agent-browser-electron", () => ({ setupAgentBrowser: async () => async () => undefined }));
 vi.mock("../src/main/agent-computer-electron", () => ({ setupAgentComputer: async () => async () => undefined }));
@@ -200,10 +204,10 @@ beforeAll(async () => {
       return "";
     }
     if (nameOf(file) !== "powershell.exe") throw new Error(`unexpected program ${file}`);
-    const asked = Number(/-eq (\d+) }/.exec(args.at(-1) as string)?.[1]);
+    const asked = Number(/ProcessId=(\d+)/.exec(args.at(-1) as string)?.[1]);
     // The other question is the start time of the API and the web server; every answer is good.
     if (!asked) return "1";
-    return asked === serverPid ? `${BigInt(serverStartedAt) * 10_000n + TICKS_1970} postgres\r\n` : "none\r\n";
+    return asked === serverPid ? `${BigInt(serverStartedAt) * 10_000n + TICKS_1970} postgres.exe\r\n` : "none\r\n";
   };
   const argv = process.argv;
   process.argv = ["Skynet.exe", "--flag", "skynet://connectors/callback?status=failed"];
@@ -261,6 +265,10 @@ it("the Windows app opens with no Docker, and a quit stops its Postgres after th
   expect(api?.env).not.toHaveProperty("APP_LOCAL_SANDBOX_IMAGE");
   const stack = JSON.parse(fs.readFileSync(api?.env.APP_SECRETS_FILE as string, "utf8")) as { REMOTE_DB_URL: string };
   expect(stack.REMOTE_DB_URL).toMatch(/^postgresql:\/\/skynet:[^@]+@127\.0\.0\.1:481\d\d\/postgres$/);
+
+  // The database is in the local profile, not in the roaming one.
+  expect(fs.existsSync(path.join(fake.root, "local-profile", "postgres", "PG_VERSION"))).toBe(true);
+  expect(fs.existsSync(path.join(fake.root, "data", "postgres"))).toBe(false);
 
   let apiRanAtStop: boolean | null = null;
   const before = fake.spawn;

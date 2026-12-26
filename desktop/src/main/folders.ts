@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { Platform } from "./platform";
+import { isWindows, pathOf, type Platform } from "./platform";
 import { isNetworkPath, isStorableName } from "./platform/paths";
 
 /**
@@ -124,10 +124,25 @@ export function resolvePickedFile(stateDir: string, folder: unknown, file: unkno
   return resolveWithPickedRoot(stateDir, folder, file)?.target ?? null;
 }
 
+/**
+ * True when `child` is `parent` or below it. A drive root ("D:\\") and a share
+ * root on Windows end with a separator already, and a share has both spellings.
+ */
+function isInside(child: string, parent: string, platform?: Platform): boolean {
+  if (!isWindows(platform)) return child === parent || child.startsWith(`${parent}/`);
+  const closed = (dir: string) => (dir.endsWith("\\") ? dir : `${dir}\\`);
+  return closed(child).startsWith(closed(parent));
+}
+
+/** True for a name with a second ":" on Windows. NTFS reads the rest as a stream, and `.git::$INDEX_ALLOCATION` is the `.git` folder. */
+function namesStream(name: string, platform?: Platform): boolean {
+  return isWindows(platform) && name.replace(/^[a-z]:/i, "").includes(":");
+}
+
 /** True for a path on another computer that the user did not pick. Check it before realpath, which already contacts that computer. */
 function isUnpickedNetworkPath(name: string, picked: string[], platform?: Platform): boolean {
-  const full = path.normalize(name);
-  return isNetworkPath(name, platform) && !picked.some((entry) => full === entry || full.startsWith(entry + path.sep));
+  const full = pathOf(platform).normalize(name);
+  return isNetworkPath(name, platform) && !picked.some((entry) => isInside(full, entry, platform));
 }
 
 /**
@@ -141,8 +156,9 @@ export function resolveWithPickedRoot(
   file: unknown,
   platform?: Platform,
 ): { target: string; pickedRoot: string } | null {
-  if (typeof folder !== "string" || typeof file !== "string" || !path.isAbsolute(folder) || !file) return null;
-  if (file.includes("\0") || folder.includes("\0")) return null;
+  const { isAbsolute, join, resolve } = pathOf(platform);
+  if (typeof folder !== "string" || typeof file !== "string" || !isAbsolute(folder) || !file) return null;
+  if ([folder, file].some((name) => name.includes("\0") || namesStream(name, platform))) return null;
   let picked: string[] = [];
   try {
     const parsed: unknown = JSON.parse(fs.readFileSync(path.join(stateDir, PICKED_FOLDERS_FILE), "utf8"));
@@ -150,15 +166,14 @@ export function resolveWithPickedRoot(
   } catch {
     return null;
   }
-  const inside = (child: string, parent: string) => child === parent || child.startsWith(parent + path.sep);
   if ([folder, file].some((name) => isUnpickedNetworkPath(name, picked, platform))) return null;
   try {
     const root = fs.realpathSync(folder);
     // The outermost entry, so a second pick below it cannot hide a part either.
-    const pickedRoot = picked.filter((entry) => inside(root, entry)).sort((a, b) => a.length - b.length)[0];
+    const pickedRoot = picked.filter((entry) => isInside(root, entry, platform)).sort((a, b) => a.length - b.length)[0];
     if (pickedRoot === undefined) return null;
-    const target = fs.realpathSync(file.startsWith("~/") ? path.join(os.homedir(), file.slice(2)) : path.resolve(root, file));
-    return inside(target, root) && fs.statSync(target).isFile() ? { target, pickedRoot } : null;
+    const target = fs.realpathSync(file.startsWith("~/") ? join(os.homedir(), file.slice(2)) : resolve(root, file));
+    return isInside(target, root, platform) && fs.statSync(target).isFile() ? { target, pickedRoot } : null;
   } catch {
     return null;
   }
@@ -174,16 +189,17 @@ export async function revealPickedFolder(
   stateDir: string,
   folder: unknown,
   shell: Pick<FileShell, "showItemInFolder">,
+  platform?: Platform,
 ): Promise<boolean> {
-  if (typeof folder !== "string" || !path.isAbsolute(folder) || folder.includes("\0")) return false;
+  if (typeof folder !== "string" || !pathOf(platform).isAbsolute(folder)) return false;
+  if (folder.includes("\0") || namesStream(folder, platform)) return false;
   let picked: string[] = [];
   try {
     const parsed: unknown = JSON.parse(fs.readFileSync(path.join(stateDir, PICKED_FOLDERS_FILE), "utf8"));
     if (Array.isArray(parsed)) picked = parsed.filter((entry): entry is string => typeof entry === "string");
-    if (isUnpickedNetworkPath(folder, picked)) return false;
+    if (isUnpickedNetworkPath(folder, picked, platform)) return false;
     const root = fs.realpathSync(folder);
-    const inside = (entry: string) => root === entry || root.startsWith(entry + path.sep);
-    if (!picked.some(inside) || !fs.statSync(root).isDirectory()) return false;
+    if (!picked.some((entry) => isInside(root, entry, platform)) || !fs.statSync(root).isDirectory()) return false;
     shell.showItemInFolder(root);
     return true;
   } catch {

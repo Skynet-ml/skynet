@@ -3,9 +3,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { pythonCommand } from "../src/main/platform/process-control";
+import { killTree, pythonCommand } from "../src/main/platform/process-control";
 import { buildChildEnv } from "../src/main/shell-env";
-import { ManagedProcess } from "../src/main/supervisor";
+import { killActiveCommands, ManagedProcess, runCommand } from "../src/main/supervisor";
+
+vi.mock("../src/main/platform/process-control", async (original) => {
+  const real = await original<typeof import("../src/main/platform/process-control")>();
+  return { ...real, killTree: vi.fn(real.killTree) };
+});
 
 function alive(pid: number): boolean {
   try {
@@ -23,6 +28,61 @@ async function until(check: () => boolean, timeoutMs = 5_000): Promise<void> {
     await new Promise((r) => setTimeout(r, 20));
   }
 }
+
+/** A Node script that starts a child with the same output, and writes both pids to the file "pids". */
+const WITH_CHILD = `const child = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "inherit" });
+require("node:fs").writeFileSync("pids", JSON.stringify([process.pid, child.pid]));
+setInterval(() => {}, 1000);`;
+
+const pidsIn = (dir: string): number[] => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(dir, "pids"), "utf8")) as number[];
+  } catch {
+    return [];
+  }
+};
+
+describe("runCommand", () => {
+  const ends = { "its time limit": 4_000, "killActiveCommands": undefined };
+  it.each(Object.entries(ends))("ends the command and its child at %s", async (_name, timeoutMs) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-supervisor-"));
+    const done = runCommand(process.execPath, ["-e", WITH_CHILD], { env: buildChildEnv(process.env), cwd: dir, timeoutMs });
+    await until(() => pidsIn(dir).length === 2, 20_000);
+    const pids = pidsIn(dir);
+    if (!timeoutMs) killActiveCommands();
+    const out = await done;
+    expect(out.code).not.toBe(0);
+    if (timeoutMs) expect(out.stderr).toContain("[timeout after 4000 ms]");
+    await until(() => !pids.some(alive));
+  }, 40_000);
+
+  it.skipIf(process.platform === "win32")("kills a number only once with the Windows rules, and does not wait for a child that stays", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-supervisor-"));
+    const done = runCommand(process.execPath, ["-e", WITH_CHILD], { env: buildChildEnv(process.env), cwd: dir, timeoutMs: 3_000 });
+    await until(() => pidsIn(dir).length === 2, 20_000);
+    const [own, child] = pidsIn(dir) as [number, number];
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    vi.mocked(killTree).mockClear();
+    // taskkill fails, so only the command itself ends and its child keeps the output open.
+    vi.mocked(killTree).mockImplementation(() => {
+      throw new Error("taskkill failed");
+    });
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    try {
+      await until(() => !alive(own), 20_000);
+      killActiveCommands();
+      let ended = false;
+      void done.then(() => (ended = true));
+      await until(() => ended);
+      expect(killTree).toHaveBeenCalledTimes(1);
+      expect(alive(child)).toBe(true);
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+      vi.mocked(killTree).mockReset();
+      process.kill(child, "SIGKILL");
+    }
+  }, 40_000);
+});
 
 describe("ManagedProcess", () => {
   afterEach(() => vi.restoreAllMocks());
@@ -56,6 +116,21 @@ describe("ManagedProcess", () => {
     expect(proc.exitCode).toBe(3);
   });
 
+  it.skipIf(process.platform === "win32")("lets a service save its work on SIGTERM", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-supervisor-"));
+    const script = `process.on("SIGTERM", () => { require("node:fs").writeFileSync("saved", "done"); process.exit(0); });
+require("node:fs").writeFileSync("ready", "");
+setInterval(() => {}, 1000);`;
+    const proc = new ManagedProcess("svc", process.execPath, ["-e", script], { env: buildChildEnv(process.env), cwd: dir, logFile: path.join(dir, "svc.log") });
+    proc.start();
+    await until(() => fs.existsSync(path.join(dir, "ready")), 20_000);
+    const started = Date.now();
+    await proc.stop(15_000);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(fs.readFileSync(path.join(dir, "saved"), "utf8")).toBe("done");
+    expect(proc.exitCode).toBe(0);
+  }, 40_000);
+
   it("ends a child and its grandchild that ignore the stop request, after the grace period", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-supervisor-"));
     const pidFile = path.join(dir, "pids");
@@ -87,8 +162,11 @@ require("node:fs").writeFileSync("pids", JSON.stringify([process.pid, child.pid]
     });
     proc.start();
     const kill = vi.spyOn(process, "kill");
+    vi.mocked(killTree).mockClear();
     await proc.stop(10_000);
     expect(proc.exitCode).toBe(7);
+    // After the exit the number can belong to another program.
+    expect(killTree).not.toHaveBeenCalled();
     expect(kill).not.toHaveBeenCalled();
   }, 20_000);
 });
@@ -104,20 +182,24 @@ function python(): string | null {
 }
 
 describe.skipIf(!python())("pythonCommand on Windows", () => {
-  // Waits like the API: work in a loop, a Ctrl+C handler, and a child that outlives it.
-  const SCRIPT = `import os, subprocess, sys, time
+  // Stops like the API: uvicorn saves, puts the old SIGTERM handler back, and raises the signal again.
+  // A worker thread and a child outlive it.
+  const SCRIPT = `import os, signal, subprocess, sys, threading, time
 child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
 with open("pids.tmp", "w") as f:
     f.write(f"[{os.getpid()}, {child.pid}]")
 os.rename("pids.tmp", "pids")
+threading.Thread(target=time.sleep, args=(60,)).start()
+stops = []
+old = signal.signal(signal.SIGTERM, lambda *_: stops.append(1))
 print("args", sys.argv, "stdin", repr(sys.stdin.read()), flush=True)
-try:
-    while True:
-        time.sleep(0.05)
-except KeyboardInterrupt:
-    time.sleep(0.5)
-    with open("saved", "w") as f:
-        f.write("done")
+while not stops:
+    time.sleep(0.05)
+time.sleep(0.5)
+with open("saved", "w") as f:
+    f.write("done")
+signal.signal(signal.SIGTERM, old)
+signal.raise_signal(signal.SIGTERM)
 `;
 
   it("lets the script save its work after stop, and leaves no grandchild on Windows", async () => {
@@ -133,7 +215,9 @@ except KeyboardInterrupt:
     const [own, grandchild] = JSON.parse(fs.readFileSync(pidFile, "utf8")) as [number, number];
     try {
       expect(alive(grandchild)).toBe(true);
+      const started = Date.now();
       await proc.stop(15_000);
+      expect(Date.now() - started).toBeLessThan(10_000);
       expect(fs.readFileSync(path.join(dir, "saved"), "utf8")).toBe("done");
       expect(proc.exitCode).toBe(0);
       expect(fs.readFileSync(logFile, "utf8")).toContain("args ['main.py'] stdin ''");
