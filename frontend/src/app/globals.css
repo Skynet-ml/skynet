@@ -1182,11 +1182,19 @@ main {
    page-step-back.ts sets the fixed point. */
 @media (prefers-reduced-motion: no-preference) {
   .page-step-back {
-    transition: scale var(--duration-dialog-out) ease-in;
+    transition:
+      scale var(--duration-dialog-out) ease-in,
+      box-shadow 0s var(--duration-dialog-out);
   }
   body:has(> [data-slot="dialog-overlay"][data-state="open"]) .page-step-back:not(:has(.fixed)) {
     scale: 0.985;
     transition: scale var(--duration-dialog-in) cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  /* The page color fills the seam between the smaller page and the sidebar and header;
+     without it, the ambient orbs shine through as a red line. */
+  body:has(> [data-slot="dialog-overlay"][data-state="open"])
+    .app-main.page-step-back:not(:has(.fixed)) {
+    box-shadow: 0 0 0 16px var(--background);
   }
 }
 

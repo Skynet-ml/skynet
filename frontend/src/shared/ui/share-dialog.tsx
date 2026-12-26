@@ -206,7 +206,7 @@ function ShareSkeleton({
             label={msg("share.visibility.label")}
             description={
               <Ghost>
-                <span>{msg("share.visibility.private_desc")}</span>
+                <span className="rounded-md box-decoration-clone">{msg("share.visibility.private_desc")}</span>
               </Ghost>
             }
           >
@@ -219,7 +219,7 @@ function ShareSkeleton({
           description={
             hasLink ? undefined : (
               <Ghost>
-                <span>{msg("share.general_access.restricted_desc")}</span>
+                <span className="rounded-md box-decoration-clone">{msg("share.general_access.restricted_desc")}</span>
               </Ghost>
             )
           }
