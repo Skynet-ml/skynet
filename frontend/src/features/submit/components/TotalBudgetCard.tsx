@@ -266,10 +266,12 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
           </Label>
           <div
             className={cn(
-              "overflow-hidden rounded-xl border bg-background/75 backdrop-blur-sm transition-[border-color,box-shadow] has-[input:focus-visible]:ring-[3px]",
+              // The step buttons mark their own focus, so the box marks only the field.
+              "[&:has(button:focus)]:ring-0 [&:has(button:focus):not(:has([aria-invalid=true]))]:border-input/90",
+              "overflow-hidden rounded-xl border bg-background/75 backdrop-blur-sm transition-[border-color,box-shadow] focus-within:ring-[3px]",
               fieldError
-                ? "border-destructive has-[input:focus-visible]:ring-destructive/20"
-                : "border-input/90 has-[input:focus-visible]:border-ring has-[input:focus-visible]:ring-ring/50",
+                ? "border-destructive focus-within:border-destructive focus-within:ring-destructive/20"
+                : "border-input/90 focus-within:border-ring focus-within:ring-ring/50",
             )}
           >
             <div dir="ltr" className="flex h-12 items-center">

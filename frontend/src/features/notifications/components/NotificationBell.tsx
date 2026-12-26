@@ -391,7 +391,8 @@ function PanelBody({
  * Focused and an Everything view. A popover on larger screens, a
  * full-height sheet on phones.
  */
-export function NotificationBell({ className }: { className?: string }) {
+export function NotificationBell({ className: ownClass }: { className?: string }) {
+  const className = cn(FOCUS_RING, ownClass);
   const { data: session, status } = useSession();
   const router = useRouter();
   const isPhone = useIsPhone();
@@ -435,7 +436,7 @@ export function NotificationBell({ className }: { className?: string }) {
       type="button"
       aria-label={bellLabel}
       onClick={isPhone ? () => setOpen(true) : undefined}
-      className={cn(RINGED_ICON_BUTTON, className)}
+      className={cn(ICON_BUTTON, className)}
     >
       <Bell className="size-[18px]" aria-hidden="true" />
       {unread > 0 && (
