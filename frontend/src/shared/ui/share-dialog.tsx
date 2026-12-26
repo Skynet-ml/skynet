@@ -717,7 +717,8 @@ function InvitePeople({
   };
 
   return (
-    <div className="space-y-2">
+    // The error takes the line of the role's description, so the dialog does not move.
+    <div className="space-y-2 has-[[role=alert]]:[&>p]:hidden">
       <Label htmlFor={inviteId}>{msg("share.invite_label")}</Label>
       <div className="relative">
         {/* Input, role picker, and add button share one border so they read
@@ -834,11 +835,10 @@ function InvitePeople({
           </div>
         )}
       </div>
-      {!message && role !== TRANSFER_VALUE && roleDesc(role) ? (
+      {role !== TRANSFER_VALUE && roleDesc(role) ? (
         <p className="text-xs text-muted-foreground/80">{roleDesc(role)}</p>
-      ) : (
-        <FieldMessage id={messageId} message={message} />
-      )}
+      ) : null}
+      {(message || role === TRANSFER_VALUE) && <FieldMessage id={messageId} message={message} />}
     </div>
   );
 }
