@@ -521,7 +521,7 @@ export function UiChoice({ node }: { node: UiElement }) {
               dir="auto"
               onClick={() => setValue(choice.value)}
               className={cn(
-                "rounded-md px-3 py-1 text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "rounded-md px-3 py-1 text-sm press outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 choice.value === value
                   ? "bg-background font-medium shadow-sm"
                   : "text-muted-foreground hover:text-foreground",

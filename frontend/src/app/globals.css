@@ -189,6 +189,28 @@
   }
 }
 
+/* The one press of the app: a button gets a little smaller while it is held. The shared
+   Button has it; a plain button takes it in place of its `transition-colors`. A smaller
+   button moves its edge off a pointer that presses there, and the click is then lost, so an
+   invisible layer behind the content keeps the full size for the pointer. Tall or wide rows
+   do not use it: 3% of a row is a jump. Reduce motion turns it off. */
+@utility press {
+  transition-property: scale, color, background-color, border-color, box-shadow, opacity;
+  transition-timing-function: var(--tw-ease, ease-out);
+  transition-duration: var(--tw-duration, 75ms);
+  @media (prefers-reduced-motion: no-preference) {
+    &:active:where(html:not([data-reduce-motion]) *):where(:not(:disabled, [aria-disabled="true"])) {
+      scale: 0.97;
+      &:where(:not([class*="before:"]))::before {
+        content: "";
+        position: absolute;
+        inset: -2%;
+        z-index: -1;
+      }
+    }
+  }
+}
+
 @utility no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;

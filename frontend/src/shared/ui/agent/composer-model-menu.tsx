@@ -655,7 +655,7 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
                 aria-busy={connecting}
                 onClick={() => void connectOpenRouter()}
                 onKeyDown={(e) => { if (e.key === "Tab") e.stopPropagation(); }}
-                className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 font-medium text-primary transition-colors duration-150 hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 motion-reduce:transition-none"
+                className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 font-medium text-primary press duration-150 hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 motion-reduce:transition-none"
               >
                 {connecting ? <Spinner className="size-3.5" /> : <SignIn aria-hidden className="size-3.5" />}
                 {msg("agent.model_menu.free_connect")}

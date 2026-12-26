@@ -54,7 +54,7 @@ export function BalanceChip({ className }: { className?: string }) {
           aria-busy={syncing || undefined}
           data-setup="balance"
           className={cn(
-            "inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-semibold transition-colors duration-200 cursor-pointer any-pointer-coarse:min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
+            "inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-semibold press duration-200 cursor-pointer any-pointer-coarse:min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
             empty
               ? "border-primary-fill bg-primary-fill text-primary-foreground hover:border-primary hover:bg-primary"
               : "border-border/70 hover:bg-accent",

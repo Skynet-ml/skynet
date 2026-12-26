@@ -180,7 +180,7 @@ export function AgentThread({
               aria-label={msg("agent.jump_latest.label")}
               className={cn(
                 "group pointer-events-auto relative animate-in fade-in-0 zoom-in-75 [--tw-animation-duration:120ms] motion-reduce:animate-none grid size-8 place-items-center rounded-full border bg-background shadow-sm",
-                "text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground motion-reduce:transition-none",
+                "text-muted-foreground press duration-150 ease-out hover:bg-accent hover:text-foreground motion-reduce:transition-none",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 streaming ? "border-primary/40 text-primary" : "border-border",
               )}

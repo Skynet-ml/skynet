@@ -126,7 +126,7 @@ export function ScheduleCalendar({
               aria-label={label}
               disabled={disabled}
               onClick={() => page(step)}
-              className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 grid size-8 place-items-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30 motion-reduce:transition-none"
+              className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 grid size-8 place-items-center rounded-md text-muted-foreground press duration-150 ease-out hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30 motion-reduce:transition-none"
             >
               <Icon
                 className={cn(
@@ -154,7 +154,7 @@ export function ScheduleCalendar({
               aria-label={longDays[weekday]}
               onClick={() => onChange(pickWeekday(value, weekday))}
               className={cn(
-                "h-7 rounded-md text-[11px] font-semibold uppercase tracking-wide transition-colors",
+                "h-7 rounded-md text-[11px] font-semibold uppercase tracking-wide press",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default",
                 on ? "text-primary" : "text-muted-foreground",
                 weekdayPickable && "hover:bg-background",
@@ -335,7 +335,7 @@ function HourClock({
             >
               <span
                 className={cn(
-                  "grid size-[24px] place-items-center rounded-full text-[11px] font-medium tabular-nums transition-[background-color,color,transform] duration-150 group-active/hour:scale-90",
+                  "grid size-[24px] place-items-center rounded-full text-[11px] font-medium tabular-nums transition-[background-color,color,scale] duration-150 group-active/hour:scale-90",
                   "group-focus-visible/hour:ring-2 group-focus-visible/hour:ring-ring",
                   lit
                     ? "bg-primary-fill text-primary-foreground shadow-sm"

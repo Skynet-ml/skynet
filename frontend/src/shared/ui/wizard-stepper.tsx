@@ -83,7 +83,7 @@ export function WizardStepper({
                 aria-label={s.label}
                 aria-current={active ? "step" : undefined}
                 className={cn(
-                  "relative z-10 flex items-center justify-center rounded-full transition-all duration-200",
+                  "relative z-10 flex items-center justify-center rounded-full press duration-200",
                   locked ? "cursor-default" : "cursor-pointer",
                   "size-[44px] text-sm font-semibold",
                   FOCUS_RING_OFFSET,

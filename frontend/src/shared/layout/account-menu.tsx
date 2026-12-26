@@ -168,7 +168,7 @@ export function AccountMenu({
     <button
       type="button"
       aria-label={msg("app.shell.account.aria")}
-      className="flex items-center justify-center rounded-full transition-transform duration-150 active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="flex items-center justify-center rounded-full press duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <Avatar image={image} label={name} size={28} device={deviceAvatar} />
     </button>

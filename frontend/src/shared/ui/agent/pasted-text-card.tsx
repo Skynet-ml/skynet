@@ -61,7 +61,7 @@ export function PastedTextCard({
               type="button"
               onClick={onRemove}
               aria-label={msg("shared.agent.pasted_text_remove")}
-              className="absolute -top-1.5 -end-1.5 flex size-5 items-center justify-center rounded-full border border-border bg-background text-muted-foreground shadow-sm transition-[opacity,background-color,color] duration-150 ease-out hover:bg-accent hover:text-foreground motion-reduce:transition-none cursor-pointer opacity-0 group-hover/paste:opacity-100 focus-visible:opacity-100 any-pointer-coarse:opacity-100"
+              className="absolute -top-1.5 -end-1.5 flex size-5 items-center justify-center rounded-full border border-border bg-background text-muted-foreground shadow-sm press duration-150 ease-out hover:bg-accent hover:text-foreground motion-reduce:transition-none cursor-pointer opacity-0 group-hover/paste:opacity-100 focus-visible:opacity-100 any-pointer-coarse:opacity-100"
             >
               <X className="size-3" />
             </button>
