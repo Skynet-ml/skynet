@@ -23,7 +23,7 @@ const DEPTHS: ReadonlyArray<readonly [x: number, depth: number]> = [
   [4 * STAGE_LENGTH, -4],
 ];
 
-export function depthAt(x: number): number {
+function depthAt(x: number): number {
   let [x0, d0] = DEPTHS[0]!;
   for (const [x1, d1] of DEPTHS) {
     if (x < x1) {

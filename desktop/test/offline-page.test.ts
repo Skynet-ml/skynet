@@ -61,7 +61,9 @@ function page(reduced = false) {
       matchMedia: () => ({ matches: reduced }),
       skynetDesktop: { fit: (height: number) => heights.push(height) },
     },
-    startGame: (_page: unknown, _canvas: unknown, onChange: Tell) => {
+    startGame: (screen: unknown, _canvas: unknown, onChange: Tell) => {
+      // The game gives the focus back to this element after a restart.
+      expect(screen).toBe(get("offline"));
       tell = onChange;
       return { destroy: during("games") };
     },

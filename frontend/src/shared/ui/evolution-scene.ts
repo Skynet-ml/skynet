@@ -146,7 +146,7 @@ const LIMB_PHASE: Partial<Record<PartRole, number>> = {
 };
 
 /** The durations of the morph timeline that the scene follows. */
-export type SceneTimeline = {
+type SceneTimeline = {
   firstHoldMs: number;
   holdMs: number;
   morphMs: number;
@@ -302,7 +302,7 @@ export const EVOLUTION_TIMELINE = {
 } as const satisfies SceneTimeline;
 
 /** The drawn world. The sea parts are drawn from the surface down, and the rest from the land. */
-export type SceneArt = {
+type SceneArt = {
   /** The body of the sea, to fill. The land covers it below the bed. */
   water: string;
   /** The sea surface. */

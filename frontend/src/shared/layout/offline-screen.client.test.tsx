@@ -4,8 +4,9 @@
  * To run it by hand from frontend/:
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  *
- * jsdom has no showModal, so the stubs below stand in for it. The inert page and the return
- * of the focus are the browser's own work, and this file does not prove them.
+ * jsdom has no showModal, so the stubs below stand in for it. They move the focus and send
+ * the close event as a browser does. The inert page is the browser's own work, and this file
+ * does not prove it.
  */
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, mock, test } from "node:test";
@@ -27,6 +28,10 @@ let now = 0;
 /** Listeners on the window and the document, less those that were removed. */
 let listeners = 0;
 let observers = 0;
+let focusBefore: HTMLElement | null = null;
+let whenIdle: (() => void) | null = null;
+const lost: unknown[] = [];
+process.on("unhandledRejection", (reason) => lost.push(reason));
 
 for (const target of [dom.window, dom.window.document]) {
   const add = target.addEventListener.bind(target) as (...args: unknown[]) => void;
@@ -67,6 +72,13 @@ view.ResizeObserver = class {
   }
 };
 view.Path2D = class {};
+view.requestIdleCallback = (run: () => void) => {
+  whenIdle = run;
+  return 1;
+};
+view.cancelIdleCallback = () => {
+  whenIdle = null;
+};
 view.requestAnimationFrame = (run: (now: number) => void) => {
   frames.set(++frameId, run);
   return frameId;
@@ -89,10 +101,15 @@ dom.window.HTMLCanvasElement.prototype.getContext = (() => context) as never;
 Object.defineProperty(dom.window.document, "fonts", { value: { load: async () => [] } });
 Object.assign(dom.window.HTMLDialogElement.prototype, {
   showModal(this: HTMLDialogElement) {
+    focusBefore = dom.window.document.activeElement as HTMLElement;
     this.setAttribute("open", "");
+    this.focus();
   },
   close(this: HTMLDialogElement) {
+    if (!this.hasAttribute("open")) return;
     this.removeAttribute("open");
+    focusBefore?.focus();
+    queueMicrotask(() => this.dispatchEvent(new dom.window.Event("close")));
   },
 });
 view.__APP_MESSAGES__ = buildActiveCatalog("en");
@@ -112,7 +129,10 @@ for (const name of Object.getOwnPropertyNames(view)) {
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
 
 const { createRoot } = await import("react-dom/client");
+const { PopoverAnchor } = (await import("radix-ui")).Popover;
 const { OfflineScreen } = await import("./offline-screen");
+const { Popover, PopoverContent } = await import("@/shared/ui/primitives/popover");
+const page = await import("./offline-page");
 
 let root: ReturnType<typeof createRoot>;
 let container: HTMLElement;
@@ -178,6 +198,8 @@ beforeEach(async () => {
   online = true;
   reduced = false;
   motionChanged();
+  whenIdle = null;
+  lost.length = 0;
   appKeys = [];
   appUnmounts = 0;
   intervals = 0;
@@ -197,15 +219,44 @@ beforeEach(async () => {
   root = createRoot(container);
 });
 
-const mount = () =>
-  React.act(async () =>
+type Load = React.ComponentProps<typeof OfflineScreen>["load"];
+
+/** Show the app and load the page, unless the browser stays busy. */
+async function mount({
+  load,
+  busy = false,
+  extra,
+}: { load?: Load; busy?: boolean; extra?: React.ReactNode } = {}) {
+  await React.act(async () =>
     root.render(
       <>
         <App />
-        <OfflineScreen />
+        {extra}
+        <OfflineScreen load={load} />
       </>,
     ),
   );
+  if (busy) return;
+  await React.act(async () => whenIdle!());
+  // The import of the page takes a few turns of the event loop.
+  for (let i = 0; i < 5; i++)
+    await React.act(async () => new Promise((done) => setImmediate(done)));
+}
+
+/** An open Radix popover of the app with a text field. */
+function OpenPopover({ focusOutside = false }: { focusOutside?: boolean }) {
+  const [open, setOpen] = React.useState(true);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverAnchor asChild>
+        <input id="anchor" />
+      </PopoverAnchor>
+      <PopoverContent onOpenAutoFocus={(event) => focusOutside && event.preventDefault()}>
+        <input id="inside" />
+      </PopoverContent>
+    </Popover>
+  );
+}
 
 afterEach(async () => {
   await React.act(async () => root.unmount());
@@ -332,5 +383,171 @@ void test("the page leaves no listener, timer, observer or frame behind", async 
     assert.deepEqual({ listeners, intervals }, before);
     assert.equal(frames.size, 0);
     assert.equal(observers, 0);
+  }
+});
+
+for (const focusOutside of [false, true]) {
+  const place = focusOutside ? "in the field beside it" : "in it";
+  void test(`an open popover with the focus ${place} stays open and keeps its text`, async () => {
+    await mount({ extra: <OpenPopover focusOutside={focusOutside} /> });
+    const field = document.querySelector<HTMLInputElement>("#inside")!;
+    const focused = focusOutside ? document.querySelector<HTMLInputElement>("#anchor")! : field;
+    // Radix starts to listen for a focus outside after a timer.
+    await wait(0);
+    if (focusOutside) {
+      // The app holds the popover open while its own field has the focus.
+      const hold = (event: Event) => event.stopPropagation();
+      window.addEventListener("focusin", hold, true);
+      focused.focus();
+      window.removeEventListener("focusin", hold, true);
+    }
+    assert.ok(document.activeElement === focused);
+    field.value = "half a name";
+
+    await network(false);
+    await wait(1000);
+    assert.ok(document.activeElement === dialog());
+    assert.ok(document.querySelector("#inside") === field, "closed by the page");
+    await React.act(async () => {
+      dialog()!.dispatchEvent(new dom.window.Event("pointerdown", { bubbles: true }));
+      mock.timers.tick(0);
+    });
+    assert.ok(document.querySelector("#inside") === field, "closed by a press on the page");
+
+    await network(true);
+    await wait(1000);
+    await wait(0);
+    assert.ok(!dialog());
+    assert.ok(document.activeElement === focused);
+    assert.ok(document.querySelector("#inside") === field, "closed by the return of the focus");
+    assert.equal(field.value, "half a name");
+  });
+}
+
+void test("a page that the browser closes opens again, and its own close stays closed", async () => {
+  await mount();
+  await network(false);
+  await wait(1000);
+  const element = dialog()!;
+  assert.equal(element.getAttribute("closedby"), "none");
+  await React.act(async () => {
+    element.close();
+    // Until the page is back, the keys belong to the app.
+    document.body.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key: "k", bubbles: true }),
+    );
+  });
+  assert.deepEqual(appKeys, ["k"]);
+  assert.ok(element.open);
+  assert.ok(document.activeElement === element);
+
+  const reopened = mock.method(dom.window.HTMLDialogElement.prototype, "showModal");
+  await network(true);
+  await wait(1000);
+  await wait(0);
+  assert.ok(!dialog());
+  assert.ok(!element.open);
+  assert.equal(reopened.mock.callCount(), 0);
+});
+
+void test("the page loads when the browser is idle, and before that the text stands alone", async () => {
+  let loads = 0;
+  const load = async () => {
+    loads++;
+    return page;
+  };
+  await mount({ load, busy: true });
+  await wait(60_000);
+  assert.equal(loads, 0);
+
+  await network(false);
+  await wait(1000);
+  assert.ok(dialog()?.open);
+  assert.ok(!dialog()!.querySelector("canvas"));
+  assert.match(dialog()!.textContent!, /No internet/);
+  await React.act(async () => whenIdle!());
+  assert.equal(loads, 0);
+  assert.equal((await press("Escape")).defaultPrevented, true);
+
+  await network(true);
+  await wait(1000);
+  await wait(0);
+  assert.ok(!dialog());
+  assert.equal(loads, 1);
+  await network(false);
+  await wait(1000);
+  assert.ok(dialog()!.querySelector("canvas"));
+  assert.equal(loads, 1);
+});
+
+void test("a failed load runs again when the connection returns, or after a minute", async () => {
+  let loads = 0;
+  const load = async () => {
+    if (++loads < 3) throw new Error("no chunk");
+    return page;
+  };
+  await mount({ load });
+  assert.equal(loads, 1);
+  await network(false);
+  await wait(1000);
+  assert.ok(!dialog()!.querySelector("canvas"));
+  await wait(120_000);
+  assert.equal(loads, 1);
+
+  await network(true);
+  await wait(1000);
+  await wait(0);
+  assert.equal(loads, 2);
+  await wait(59_000);
+  assert.equal(loads, 2);
+  await wait(1000);
+  assert.equal(loads, 3);
+  await network(false);
+  await wait(1000);
+  assert.ok(dialog()!.querySelector("canvas"));
+  assert.deepEqual(lost, []);
+});
+
+/** Play until the fish hits something. */
+async function playToTheEnd(): Promise<HTMLButtonElement> {
+  await press(" ", "Space");
+  for (let i = 0; i < 200; i++) {
+    const again = dialog()!.querySelector<HTMLButtonElement>('button[aria-label="Play again"]');
+    if (again) return again;
+    await play(60);
+  }
+  throw new Error("the run did not end");
+}
+
+void test("the focus stays in the page after a restart", async () => {
+  await mount();
+  await network(false);
+  await wait(1000);
+  for (const restart of [
+    (button: HTMLElement) => React.act(async () => button.click()),
+    (button: HTMLElement) => press("ArrowUp", "ArrowUp", button),
+  ]) {
+    const button = await playToTheEnd();
+    await play(120);
+    button.focus();
+    await restart(button);
+    await play(1);
+    assert.ok(!button.isConnected);
+    assert.ok(document.activeElement === dialog());
+  }
+});
+
+void test("the canvas follows the size of a pixel", async () => {
+  await mount();
+  await network(false);
+  await wait(1000);
+  const canvas = dialog()!.querySelector("canvas")!;
+  assert.equal(canvas.width, 600);
+  try {
+    Object.defineProperty(view, "devicePixelRatio", { configurable: true, value: 2 });
+    await React.act(async () => void window.dispatchEvent(new dom.window.Event("resize")));
+    assert.equal(canvas.width, 1200);
+  } finally {
+    Object.defineProperty(view, "devicePixelRatio", { configurable: true, value: 1 });
   }
 });

@@ -306,14 +306,15 @@ export function startGame(
   };
   const onVisibility = () => (document.hidden ? pause() : play());
 
-  const press = () => {
-    pressJump(run);
+  const act = (action: (run: Run) => void) => {
+    const over = run.status === "over";
+    action(run);
+    // The restart button goes away with the focus on it.
+    if (over && run.status !== "over") screen.focus();
     play();
   };
-  const again = () => {
-    restart(run);
-    play();
-  };
+  const press = () => act(pressJump);
+  const again = () => act(restart);
 
   const keyDown = (event: KeyboardEvent) => {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -375,6 +376,8 @@ export function startGame(
   const observer = new ResizeObserver(resize);
   observer.observe(canvas);
   resize();
+  // A move to another screen changes the size of a pixel, not the width.
+  window.addEventListener("resize", resize);
   window.addEventListener("blur", pause);
   window.addEventListener("focus", play);
   document.addEventListener("visibilitychange", onVisibility);
@@ -396,6 +399,7 @@ export function startGame(
     destroy: () => {
       pause();
       observer.disconnect();
+      window.removeEventListener("resize", resize);
       window.removeEventListener("blur", pause);
       window.removeEventListener("focus", play);
       document.removeEventListener("visibilitychange", onVisibility);

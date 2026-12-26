@@ -10,7 +10,7 @@
 
 export type Box = readonly [x: number, bottom: number, width: number, height: number];
 
-export type ObstacleArt = { solids: readonly string[]; lines?: string; dots?: string };
+type ObstacleArt = { solids: readonly string[]; lines?: string; dots?: string };
 
 export type ObstacleKind = {
   id: string;

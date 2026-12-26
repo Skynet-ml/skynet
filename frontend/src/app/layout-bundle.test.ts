@@ -44,8 +44,8 @@ function staticImports(code: string, file: string): string[] {
     .map((specifier) => (specifier as ts.StringLiteral).text);
 }
 
-/** Each package the root layout sends to the browser, with the import path that brings it. */
-function browserPackages(): Map<string, string[]> {
+/** Each package the root layout sends to the browser, with the import path that brings it, and each file. */
+function browserCode(): { packages: Map<string, string[]>; files: string[] } {
   const packages = new Map<string, string[]>();
   const seen = new Set<string>();
   const queue = [{ file: path.join(src, "app/layout.tsx"), browser: false, trail: [] as string[] }];
@@ -62,15 +62,24 @@ function browserPackages(): Map<string, string[]> {
       else if (!next && browser && !packages.has(specifier)) packages.set(specifier, here);
     }
   }
-  return packages;
+  return { packages, files: [...seen].filter((entry) => entry.startsWith("true ")) };
 }
 
 // Every page loads the root layout, the sign-in page too. CodeMirror is about
 // 130 KB gzip, so only a page that shows an editor may load it.
 test("the root layout sends no code editor to the browser", () => {
-  const packages = browserPackages();
+  const { packages } = browserCode();
   // The walk reached the deep file that once brought the editor in.
   assert.ok(packages.has("@lezer/python"));
   const editor = [...packages].filter(([name]) => /^@(codemirror|uiw)\//.test(name));
   assert.deepEqual(editor, []);
+});
+
+test("the root layout does not wait for the offline game", () => {
+  const { files } = browserCode();
+  assert.ok(files.some((file) => file.endsWith("/offline-screen.tsx")));
+  assert.deepEqual(
+    files.filter((file) => /\/(offline-page\.tsx|evolution-runner\/.*)$/.test(file)),
+    [],
+  );
 });

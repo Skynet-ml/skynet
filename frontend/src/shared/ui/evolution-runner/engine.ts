@@ -44,7 +44,7 @@ const CLEAR_FRAMES = 180;
 const FLYERS_FROM = 2400;
 const FLYER_DRIFT = 0.8;
 
-export const MORPH_FRAMES = 32;
+const MORPH_FRAMES = 32;
 // Around a change of animal nothing stands: the last obstacle is behind, the next is still far.
 const CLEAR_BEFORE = 110;
 const CLEAR_AFTER_FRAMES = 60;
@@ -66,7 +66,7 @@ export type Body = {
   duck: readonly Box[];
 };
 
-export type Obstacle = {
+type Obstacle = {
   kind: ObstacleKind;
   /** The left side, in the world. */
   x: number;
@@ -251,7 +251,7 @@ function fly(
 }
 
 /** For how many frames a full jump keeps the lowest point of an animal above a height. */
-export function framesAbove(height: number, speed: number, body: Body): number {
+function framesAbove(height: number, speed: number, body: Body): number {
   const state = {
     height: 0,
     velocity: (JUMP_VELOCITY + speed / 10) * (body.swims ? WATER_VELOCITY : 1),
