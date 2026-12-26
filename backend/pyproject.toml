@@ -117,9 +117,6 @@ dev = [
     # In-memory Redis double for core.api.rate_limit tests.
     "fakeredis>=2.21",
 ]
-load = [
-    "locust>=2.0",
-]
 training = [
     # Optimizer-only: the training-ground harness applies MiniMax's chat
     # template to score ECHO-style observation grounding 1:1 with serving.
@@ -366,13 +363,12 @@ python-platform = "linux"
 
 [tool.pytest.ini_options]
 # Unit tests live next to the code they cover under ``core/<subpkg>/tests/``
-# and run without Postgres, OPENAI_API_KEY, or a live server. Integration
-# tests (test_llm_integration.py, test_load.py) live under ``tests/`` and
-# require all three. Run each tier separately:
+# and run without Postgres, OPENAI_API_KEY, or a live server. test_load.py
+# lives under ``tests/`` and needs Postgres and a live server. Run each tier
+# separately:
 #
 #   pytest core/ -v                          # fast CI gate, no credentials
-#   pytest tests/test_llm_integration.py -v  # nightly paid tier
-#   pytest tests/ -m "not slow" -v           # skip long-running LLM tests
+#   pytest tests/test_load.py -v             # read load on a live server
 #
 testpaths = ["core", "tests", "scripts"]
 pythonpath = ["."]
@@ -382,8 +378,6 @@ addopts = ["--strict-markers"]
 # keeps its folder. A test that fails in setup or teardown does not.
 tmp_path_retention_policy = "failed"
 markers = [
-    "e2e: full end-to-end tests requiring a live LLM (slow, costs API credits)",
-    "slow: tests that take > 30 s to complete",
     "load: concurrency / latency stress tests",
     "docker: tests that need a running Docker daemon and a built local sandbox image",
 ]
