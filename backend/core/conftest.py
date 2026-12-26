@@ -220,7 +220,7 @@ def _no_real_cli_plugins(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     local_mcp = fast_test_setup.guarded_module("core.local.local_mcp")
     if local_mcp is not None:
         monkeypatch.setattr(local_mcp, "_manager", None)
-        monkeypatch.setattr(local_mcp.LocalMcpManager, "_sync_plugins", lambda _self: None)
+        monkeypatch.setattr(local_mcp.LocalMcpManager, "_sync_plugins", lambda _self, confirmed=None: None)
     yield
     # The lookup runs after the test, so it also finds a module that the test itself loaded.
     if loaded := sys.modules.get("core.local.local_mcp"):

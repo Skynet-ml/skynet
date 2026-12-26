@@ -462,8 +462,7 @@ function McpConnectionRow({
   const connected = !legacy && !retiredDataset(connection) && connection.status === "connected";
   const invalid = dataset !== null && link?.connected === true && link.status === "invalid";
   const usable = connected && !invalid;
-  // The switch is on only while the server can be used. The saved choice stays,
-  // so a server that connects again comes back on.
+  // The switch shows the saved choice, so the user can also turn off a server that is not connected.
   const on = connection.enabled && usable;
   const kind = invalid && connection.enabled ? "needs_auth" : statusKind(connection);
   const error = errorKey ?? connection.last_error;
@@ -486,7 +485,7 @@ function McpConnectionRow({
   };
 
   const switchTo = async (next: boolean) => {
-    if (next !== connection.enabled) await toggle(next);
+    await toggle(next);
     if (next && !usable) onReconnect();
   };
 
@@ -593,8 +592,8 @@ function McpConnectionRow({
           )}
           {!legacy && (
             <Switch
-              checked={on}
-              disabled={toggling || busy || (!usable && !canReconnect)}
+              checked={connection.enabled}
+              disabled={toggling || busy || (!connection.enabled && !usable && !canReconnect)}
               onCheckedChange={(next) => void switchTo(next)}
               aria-label={formatMsg("connectors.mcp.enabled", { name: connection.title })}
               className="mx-1"

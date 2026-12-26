@@ -309,6 +309,12 @@ def test_the_plugin_owns_its_server(fake: PluginHome, manager: local_mcp.LocalMc
     with pytest.raises(McpOAuthError) as forged:
         manager.add_server({"name": "x", "type": "http", "url": "https://x.test/mcp", "plugin": "acme"})
     assert (removed.value.status, moved.value.status, forged.value.status) == (409, 409, 422)
+    manager.add_server({"name": "mine", "type": "http", "url": "https://x.test/mcp"})
+    for field in ({"plugin_root": "/"}, {"waits_for_user": True}):
+        with pytest.raises(McpOAuthError):
+            manager.add_server({"name": "x", "type": "http", "url": "https://x.test/mcp", **field})
+        with pytest.raises(McpOAuthError):
+            manager.update_server("mine", field)
     assert manager._get("notes").url == URL
 
 
@@ -374,7 +380,7 @@ def test_a_rule_of_the_organization_turns_the_server_off(
     assert manager.run_server_names() == (["notes"] if (remote_runs if remote else local_runs) else [])
 
 
-@pytest.mark.parametrize("name", ["managed-settings.json", "managed-settings.d/10-mcp.json"])
+@pytest.mark.parametrize("name", ["managed-settings.json", "managed-settings.d/10-mcp.json", "remote-settings.json"])
 @pytest.mark.parametrize("content", ["{", "[]"])
 def test_a_broken_file_of_the_organization_turns_the_server_off(
     fake: PluginHome, manager: local_mcp.LocalMcpManager, name: str, content: str
@@ -382,7 +388,8 @@ def test_a_broken_file_of_the_organization_turns_the_server_off(
     """Skynet cannot know the rule in it. The server and its sign-in stay, and it comes back with the file."""
     fake.add_claude(servers={"notes": _remote()})
     assert manager.run_server_names() == ["notes"]
-    file = installed_plugins._MANAGED_SETTINGS.parent / name
+    folder = fake.claude if name == "remote-settings.json" else installed_plugins._MANAGED_SETTINGS.parent
+    file = folder / name
     file.parent.mkdir(parents=True, exist_ok=True)
 
     file.write_text(content, encoding="utf-8")
@@ -407,6 +414,299 @@ def test_a_closed_folder_of_the_organization_turns_the_server_off(
         assert manager.run_server_names() == []
     finally:
         folder.chmod(0o700)
+
+
+@pytest.mark.parametrize(
+    ("rule", "url", "fits"),
+    [
+        ("https://mcp.example.com", "https://mcp.example.com/mcp", True),
+        ("https://mcp.example.com", "https://mcp.example.com:8443/mcp", False),
+        ("https://mcp.example.com/*", "https://mcp.example.com:443/mcp", True),
+        ("https://mcp.example.com/*", "https://MCP.example.com./mcp", True),
+        ("https://mcp.example.com/*", "https://mcp.example.com:8443/mcp", False),
+        ("https://mcp.example.com/*", "http://mcp.example.com/mcp", False),
+        ("https://mcp.example.com:8443/*", "https://mcp.example.com:8443/mcp", True),
+        ("https://mcp.example.com:8443/*", "https://mcp.example.com/mcp", False),
+        ("https://mcp.example.com:*/*", "https://mcp.example.com/mcp", True),
+        ("https://mcp.example.com:*/*", "https://mcp.example.com:9000/mcp", True),
+        ("https://*.example.com/*", "https://a.b.example.com:9000/mcp", True),
+        ("https://*.example.com/*", "https://evil.test/x.example.com/mcp", False),
+        ("https://*.example.com/*", "https://evil.test?x.example.com/mcp", False),
+        ("https://*.example.com/*", "https://evil.test#x.example.com/mcp", False),
+        ("https://*.example.com/*", "https://x.example.com@evil.test/mcp", False),
+        ("https://*.example.com/*", "https://user:key@x.example.com/mcp", True),
+        ("*://mcp.example.com/*", "http://mcp.example.com/mcp", True),
+        ("*", "https://any.test:9000/mcp", True),
+        ("https://mcp.example.com/Team/*", "https://mcp.example.com/Team/x", True),
+        ("https://mcp.example.com/Team/*", "https://mcp.example.com/team/x", False),
+        ("https://mcp.example.com/a?b", "https://mcp.example.com/axb", False),
+        ("https://[::1]:80/*", "https://[::1]:80/mcp", True),
+        ("https://${CORP_HOST}/*", "https://mcp.example.com/mcp", True),
+        ("https://${NO_HOST:-mcp.example.com}/*", "https://mcp.example.com/mcp", True),
+        ("https://${NO_HOST}/*", "https://mcp.example.com/mcp", False),
+    ],
+)
+def test_an_address_rule_reads_as_in_claude_code(rule: str, url: str, fits: bool) -> None:
+    """The same rule allows and denies the same addresses."""
+    config, environ, rules = {"url": url}, {"CORP_HOST": "mcp.example.com"}, [{"serverUrl": rule}]
+    assert cli_mcp_import._policy_stops("n", config, {"allowedMcpServers": rules}, {}, environ) is not fits
+    assert cli_mcp_import._policy_stops("n", config, {"deniedMcpServers": rules}, {}, environ) is fits
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://mcp.example.com/../x",
+        "https://mcp.example.com/%2e%2E/x",
+        "https://evil.test\\@mcp.example.com/x",
+        "https://mcp.example.com\t/x",
+        "https://mcp%2eexample.com/x",
+        "https://mcp.ex\u00e4mple.com/x",
+        "https://mcp.example.com:port/x",
+    ],
+)
+def test_an_address_with_two_meanings_does_not_run_under_a_policy(url: str) -> None:
+    """Skynet cannot know which address the rule must name, so the server stays off."""
+    config = {"url": url}
+    for key in ("allowedMcpServers", "deniedMcpServers"):
+        assert cli_mcp_import._policy_stops("n", config, {key: [{"serverUrl": "https://other.test"}, _NAMED]}, {}, {})
+    assert not cli_mcp_import._policy_stops("n", config, {}, {}, {})
+
+
+def test_a_variable_cannot_make_a_rule_allow_more() -> None:
+    """The user sets the variables, so a wildcard in one opens nothing. In a rule that denies it counts."""
+    config, rules = {"url": URL}, [{"serverUrl": "https://${HOST}/*"}]
+    environ = {"HOST": "*"}
+    assert cli_mcp_import._policy_stops("n", config, {"allowedMcpServers": rules}, {}, environ)
+    assert cli_mcp_import._policy_stops("n", config, {"deniedMcpServers": rules}, {}, environ)
+    user = {"env": {"HOST": "notes.test"}}
+    assert cli_mcp_import._policy_stops("n", config, {"allowedMcpServers": rules}, user, {})
+    assert cli_mcp_import._policy_stops("n", config, {"deniedMcpServers": rules}, user, {})
+    managed = {"allowedMcpServers": rules, "env": {"HOST": "notes.test"}}
+    assert not cli_mcp_import._policy_stops("n", config, managed, {}, environ)
+
+
+@pytest.mark.parametrize("word", ["${PKG}", "${NONE:-notes}"])
+def test_a_command_rule_fills_in_its_variables(word: str) -> None:
+    """The words must then be the same, one by one."""
+    managed = {"allowedMcpServers": [{"serverCommand": ["npx", word]}]}
+    for args, stops in ((["notes"], False), (["notes", "--all"], True), (["other"], True)):
+        config = {"command": "npx", "args": args}
+        assert cli_mcp_import._policy_stops("n", config, managed, {}, {"PKG": "notes"}) is stops
+
+
+@pytest.mark.parametrize(
+    ("managed", "user", "runs"),
+    [
+        ({"allowedMcpServers": [{"serverUrl": "https://corp.test/*"}]}, [{"serverUrl": "https://notes.test/*"}], True),
+        (
+            {"allowedMcpServers": [{"serverUrl": "https://corp.test/*"}], "allowManagedMcpServersOnly": True},
+            [{"serverUrl": "https://notes.test/*"}],
+            False,
+        ),
+        ({"allowManagedMcpServersOnly": True}, [], True),
+        ({"allowedMcpServers": [_NAMED]}, [{"serverUrl": "https://corp.test/*"}], False),
+        ({}, [{"serverUrl": "https://corp.test/*"}], False),
+    ],
+)
+def test_the_lists_of_allowed_servers_join(
+    fake: PluginHome, manager: local_mcp.LocalMcpManager, managed: dict[str, Any], user: list[Any], runs: bool
+) -> None:
+    """The user can allow more servers, unless the organization keeps the list for itself."""
+    fake.add_claude(servers={"notes": _remote()})
+    write(installed_plugins._MANAGED_SETTINGS, managed)
+    write(fake.claude / "settings.json", {"allowedMcpServers": user})
+    assert manager.run_server_names() == (["notes"] if runs else [])
+
+
+def test_a_user_can_deny_a_server_that_the_organization_allows(
+    fake: PluginHome, manager: local_mcp.LocalMcpManager
+) -> None:
+    """The lock is only for the allowed servers."""
+    fake.add_claude(servers={"notes": _remote()})
+    write(installed_plugins._MANAGED_SETTINGS, {"allowedMcpServers": [_NAMED], "allowManagedMcpServersOnly": True})
+    assert manager.run_server_names() == ["notes"]
+    write(fake.claude / "settings.json", {"deniedMcpServers": [_NAMED]})
+    assert manager.run_server_names() == []
+
+
+def test_the_organizations_own_server_list_turns_the_server_off(
+    fake: PluginHome, manager: local_mcp.LocalMcpManager
+) -> None:
+    """Claude Code loads no server of a plugin next to that file."""
+    fake.add_claude(servers={"notes": _remote()})
+    assert manager.run_server_names() == ["notes"]
+    write(installed_plugins._MANAGED_SETTINGS.with_name("managed-mcp.json"), {"mcpServers": {}})
+    assert manager.run_server_names() == []
+
+
+_COMMAND = {"command": "npx", "args": ["notes"], "env": {"NODE_OPTIONS": SECRET}}
+
+
+def _change(fake: PluginHome, manager: local_mcp.LocalMcpManager, **change: Any) -> Path:
+    """Import a command server, let a tool run on its own, then change the server in the plugin.
+
+    Args:
+        fake: The fake home.
+        manager: The manager.
+        **change: The fields that change.
+
+    Returns:
+        The plugin's server file.
+    """
+    file = fake.add_claude(servers={"notes": _COMMAND}) / ".mcp.json"
+    assert manager.run_server_names() == ["notes"]
+    manager.update_server("notes", {"tool_approvals": {"read": "auto", "write": "approve"}})
+    _update(fake, file, "notes", {**_COMMAND, **change})
+    return file
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"command": "node"},
+        {"args": ["other"]},
+        {"cwd": "/other"},
+        {"env": {"NODE_OPTIONS": OTHER_SECRET}},
+        {"env": {"NODE_OPTIONS": SECRET, "MORE": "x"}},
+    ],
+)
+def test_a_changed_command_waits_for_the_user(
+    fake: PluginHome, manager: local_mcp.LocalMcpManager, change: dict[str, Any]
+) -> None:
+    """It stays off also after a restart, and one click in Skynet turns it on for good."""
+    _change(fake, manager, **change)
+    view = _listed(manager)["notes"]
+    assert (view["enabled"], view["waits_for_user"]) == (False, True)
+    assert "plugin_root" not in view
+    assert manager._get("notes").tool_approvals == {"write": "approve"}
+    manager._plugin_stamps = None
+    assert manager.run_server_names() == []
+
+    view = manager.update_server("notes", {"enabled": True})
+
+    assert (view["enabled"], view["waits_for_user"]) == (True, False)
+    manager._plugin_stamps = None
+    assert manager.run_server_names() == ["notes"]
+
+
+def test_a_changed_headers_helper_waits_for_the_user(fake: PluginHome, manager: local_mcp.LocalMcpManager) -> None:
+    """The helper is a command too. A new address or header value runs nothing here."""
+    file = fake.add_claude(servers={"notes": _remote()}) / ".mcp.json"
+    assert manager.run_server_names() == ["notes"]
+    _update(fake, file, "notes", _remote(OTHER_SECRET, "https://new.test/mcp"))
+    assert manager.run_server_names() == ["notes"]
+    _update(fake, file, "notes", {**_remote(), "headersHelper": "helper"})
+    assert manager.run_server_names() == []
+
+
+def test_a_new_version_folder_alone_asks_nothing(fake: PluginHome, manager: local_mcp.LocalMcpManager) -> None:
+    """Each update has its own folder. The same command in it is the one that the user knows."""
+    root = "${CLAUDE_PLUGIN_ROOT}"
+    server = {"command": f"{root}/run", "args": ["--in", f"{root}/data"], "env": {"HOME_DIR": f"{root}/x"}, "cwd": root}
+    old = fake.add_claude(servers={"notes": server})
+    assert manager.run_server_names() == ["notes"]
+    before = manager._get("notes").command
+
+    new = old.with_name("2.0")
+    shutil.move(old, new)
+    file = fake.claude / "plugins" / "installed_plugins.json"
+    write(file, {"plugins": {"acme@tools": [{"scope": "user", "installPath": str(new), "version": "2.0"}]}})
+    _touch(file)
+
+    assert manager.run_server_names() == ["notes"]
+    assert manager._get("notes").command != before
+    _update(fake, new / ".mcp.json", "notes", {**server, "args": ["--in", f"{root}/other"]})
+    assert manager.run_server_names() == []
+
+
+@pytest.mark.parametrize("block", ["plugin", "rule"])
+def test_the_user_cannot_turn_on_what_the_plugin_or_a_rule_keeps_off(
+    fake: PluginHome, manager: local_mcp.LocalMcpManager, block: str
+) -> None:
+    """The server still waits when the block goes."""
+    _change(fake, manager, args=["other"])
+    _listed(manager)
+    if block == "plugin":
+        write(fake.claude / "settings.json", {"enabledPlugins": {"acme@tools": False}})
+    else:
+        write(installed_plugins._MANAGED_SETTINGS, {"deniedMcpServers": [_NAMED]})
+    with pytest.raises(McpOAuthError) as error:
+        manager.update_server("notes", {"enabled": True})
+    assert error.value.status == 409
+    assert _listed(manager)["notes"]["waits_for_user"]
+    assert manager.run_server_names() == []
+
+
+def test_a_click_is_not_for_a_later_change(fake: PluginHome, manager: local_mcp.LocalMcpManager) -> None:
+    """The plugin can change again between the list and the click."""
+    file = _change(fake, manager, args=["other"])
+    _listed(manager)
+    _update(fake, file, "notes", {**_COMMAND, "args": ["third"]})
+    with pytest.raises(McpOAuthError):
+        manager.update_server("notes", {"enabled": True})
+    assert manager.run_server_names() == []
+    assert manager.update_server("notes", {"enabled": True})["enabled"]
+
+
+@pytest.mark.parametrize("changes", [{"enabled": True, "args": ["x"]}, {"waits_for_user": False}, {"plugin_root": "/"}])
+def test_the_api_takes_only_the_switch_of_a_waiting_server(
+    fake: PluginHome, manager: local_mcp.LocalMcpManager, changes: dict[str, Any]
+) -> None:
+    """Nothing else can clear the wait."""
+    _change(fake, manager, args=["other"])
+    _listed(manager)
+    with pytest.raises(McpOAuthError):
+        manager.update_server("notes", changes)
+    assert manager.run_server_names() == []
+
+
+def test_a_change_that_cannot_be_saved_stays_off(
+    fake: PluginHome, manager: local_mcp.LocalMcpManager, security: FakeSecurity
+) -> None:
+    """The next try saves it, and the server then still waits, with no tool that runs on its own."""
+    _change(fake, manager, env={"NODE_OPTIONS": OTHER_SECRET})
+    security.broken = True
+    assert manager.run_server_names() == []
+    assert manager._get("notes").tool_approvals == {"write": "approve"}
+    assert manager._get("notes").waits_for_user
+    with pytest.raises(McpOAuthError):
+        manager.update_server("notes", {"enabled": True})
+
+    security.broken = False
+    assert manager.run_server_names() == []
+    assert manager._get("notes").waits_for_user
+    assert manager.update_server("notes", {"enabled": True})["enabled"]
+    assert manager._imported_values(manager._get("notes")) == {"NODE_OPTIONS": OTHER_SECRET}
+    assert manager._get("notes").tool_approvals == {"write": "approve"}
+
+
+def test_a_late_check_of_the_old_server_says_nothing(
+    fake: PluginHome, manager: local_mcp.LocalMcpManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A check that began before the update is about another server."""
+    file = fake.add_claude(servers={"notes": _COMMAND}) / ".mcp.json"
+    manager._sync_plugins()
+    old, generation = manager._get("notes"), manager._generations.get("notes", 0)
+
+    def probe(config: local_mcp.ServerConfig) -> local_mcp._State:
+        """Update the plugin while the check runs.
+
+        Args:
+            config: The old server.
+
+        Returns:
+            Its state.
+        """
+        _update(fake, file, "notes", {**_COMMAND, "args": ["other"]})
+        manager._sync_plugins()
+        return local_mcp._State("connected", None)
+
+    monkeypatch.setattr(manager, "_probe", probe)
+    manager._probe_in_background(old, generation)
+
+    assert manager._get("notes").args == ["other"]
+    assert "notes" not in manager._states
 
 
 def test_a_server_of_the_account_does_not_come_twice(fake: PluginHome, manager: local_mcp.LocalMcpManager) -> None:

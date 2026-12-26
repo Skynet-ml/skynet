@@ -4354,6 +4354,8 @@ export interface LocalMcpServer {
   /** The plugin that brings the server, and the server's name in it; null for the user's own. */
   plugin?: string | null;
   plugin_server?: string | null;
+  /** The plugin changed what the server runs, so it is off until the user turns it on. */
+  waits_for_user?: boolean;
   /** The variables or headers whose values the Keychain holds. */
   secret_names?: string[];
   bearer_token_env_var?: string | null;

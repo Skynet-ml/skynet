@@ -94,6 +94,7 @@ const changes = () => calls.filter(({ method }) => method !== "GET");
 
 const { createRoot } = await import("react-dom/client");
 const { forgetResource } = await import("@/shared/hooks/use-cached-resource");
+const { CONNECTORS_CHANGED_EVENT } = await import("@/features/connectors/hooks/use-connectors");
 const { AddMarketplaceDialog } = await import("./AddMarketplaceDialog");
 const { InstalledPlugins } = await import("./InstalledPlugins");
 const { directoryGroups, PluginDirectory } = await import("./PluginDirectory");
@@ -261,6 +262,70 @@ void test("a switch that fails goes back", async () => {
   assert.equal(changes()[0]?.path, "/local/plugins/notes/enabled?value=false&");
   await until("the old value", () => knob.getAttribute("aria-checked") === "true");
 });
+
+void test("a switch that fails halfway shows what is on now", async () => {
+  let refreshes = 0;
+  const count = () => (refreshes += 1);
+  window.addEventListener(CONNECTORS_CHANGED_EVENT, count);
+  await mount(<InstalledPlugins />);
+  const knob = await until("the switch", () => button("Turn notes on or off"));
+  answers["GET /local/plugins"] = { plugins: [plugin("notes", { enabled: false })] };
+  await click("Turn notes on or off");
+  window.removeEventListener(CONNECTORS_CHANGED_EVENT, count);
+  await until("the new value", () => knob.getAttribute("aria-checked") === "false");
+  assert.equal(refreshes, 1);
+});
+
+for (const enabled of [true, false]) {
+  void test(`a changed server of a plugin that is ${enabled ? "on" : "off"}`, async () => {
+    const waiting = {
+      name: "db",
+      plugin: "notes",
+      plugin_server: "db",
+      type: "stdio",
+      command: "npx",
+      args: [],
+      env: [],
+      url: null,
+      enabled: false,
+      waits_for_user: true,
+      tool_approvals: {},
+      status: "disabled",
+      error: null,
+      tools: null,
+      authorization_url: null,
+    };
+    const started = { ...waiting, enabled: true, waits_for_user: false, status: "connected" };
+    answers["GET /local/plugins"] = {
+      plugins: [
+        plugin("notes", { enabled, servers: [{ name: "db", type: "stdio", address: null }] }),
+      ],
+    };
+    answers["GET /local/mcp/servers"] = { servers: [waiting] };
+    answers["PATCH /local/mcp/servers/db"] = started;
+    answers["POST /local/mcp/servers/db/connect"] = started;
+    await mount(<InstalledPlugins />);
+    const card = await until("the card", () =>
+      [...document.querySelectorAll<HTMLElement>("button")].find(
+        (node) => node.textContent?.includes("notes") && !node.getAttribute("aria-label"),
+      ),
+    );
+    await React.act(async () => card.click());
+    const page = await until("the server", () => dialog("MCP"));
+    await settle();
+    if (!enabled) {
+      assert.ok(!button("Turn on db", page));
+      return;
+    }
+    assert.match(page.textContent!, /The plugin changed what this server runs/);
+    await click("Turn on db", page);
+    await until("no button", () => !button("Turn on db"));
+    assert.deepEqual(changes(), [
+      { method: "PATCH", path: "/local/mcp/servers/db", body: { enabled: true } },
+      { method: "POST", path: "/local/mcp/servers/db/connect", body: null },
+    ]);
+  });
+}
 
 void test("only a web address of a plugin becomes a link", async () => {
   for (const [homepage, links] of [

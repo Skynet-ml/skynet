@@ -29,7 +29,6 @@ from urllib.parse import urlsplit
 
 from ..platform_compat import is_link, kill_tree, new_group_kwargs
 from ..service_gateway.agents.skills import (
-    MANAGED_SKILLS_DIR,
     SKILL_FILE,
     Skill,
     _add,
@@ -41,7 +40,7 @@ from ..service_gateway.agents.skills import (
     _skill_dirs,
     _synced_root,
 )
-from . import cli_settings
+from . import claude_policy, cli_settings
 from .claude_code import claude_env, find_cli, search_path
 from .cli_probe import cli_folder_env
 from .codex_cli import codex_env
@@ -63,7 +62,8 @@ MAX_LOGO_BYTES = 1_000_000
 CHANGE_TIMEOUT_SECONDS = 60.0
 # One change at a time, for installs too: each CLI rewrites its whole settings file.
 CHANGE = threading.Lock()
-_MANAGED_SETTINGS = MANAGED_SKILLS_DIR.parent.parent / "managed-settings.json"
+_MANAGED_SETTINGS = claude_policy.MANAGED_FOLDER / "managed-settings.json"
+_MANAGED_SERVERS = "managed-mcp.json"
 # Only an id of this form goes into a command, so it can never be read as an option.
 PLUGIN_ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*@[A-Za-z0-9_][A-Za-z0-9_.-]*")
 _ENABLED_LINE_RE = re.compile(r"(\s*enabled\s*=\s*)(?:true|false)\b")
@@ -488,16 +488,23 @@ def _data_folder(folder: Path, plugin_id: str) -> str:
 
 
 @functools.lru_cache(maxsize=8)
-def _program_from_shell(binary: str) -> str | None:
+def _program_from_shell(binary: str) -> str:
     """Ask the user's login shell for a program, one time, because a profile can take seconds.
 
     Args:
         binary: The program's name.
 
     Returns:
-        Its path, or ``None``.
+        Its path.
+
+    Raises:
+        FileNotFoundError: The shell does not have it. An error stays out of the cache, so a program that
+            the user installs later, or a shell that was too slow, gets another try.
     """
-    return find_cli(binary)
+    path = find_cli(binary)
+    if path is None:
+        raise FileNotFoundError(binary)
+    return path
 
 
 def find_program(binary: str) -> str | None:
@@ -509,56 +516,49 @@ def find_program(binary: str) -> str | None:
     Returns:
         Its path, or ``None`` when it is not on this Mac.
     """
-    return cli_settings.program_for(binary) or shutil.which(binary, path=search_path()) or _program_from_shell(binary)
+    known = cli_settings.program_for(binary) or shutil.which(binary, path=search_path())
+    if known:
+        return known
+    try:
+        return _program_from_shell(binary)
+    except FileNotFoundError:
+        return None
 
 
-def managed_files() -> list[Path]:
-    """List the files of the organization's settings for Claude Code, in the order in which it merges them.
-
-    Returns:
-        The main file, which may not exist, then each file of the folder next to it.
-    """
-    folder = _MANAGED_SETTINGS.with_suffix(".d")
-    return [_MANAGED_SETTINGS, *sorted(path for path in folder.glob("*.json") if not path.name.startswith("."))]
-
-
-def _merge(first: object, second: object) -> object:
-    """Merge two settings as Claude Code does: tables merge, lists join, and else the later one wins.
+def managed_files(home: Path, environ: Mapping[str, str]) -> list[Path]:
+    """List the files with which an organization limits the plugins of Claude Code.
 
     Args:
-        first: The earlier setting.
-        second: The later setting.
+        home: The user's home folder.
+        environ: The environment, which can move Claude Code's folder.
 
     Returns:
-        The merged setting.
+        The paths; some may not exist.
     """
-    if isinstance(first, dict) and isinstance(second, dict):
-        return {**first, **{key: _merge(first[key], value) if key in first else value for key, value in second.items()}}
-    return [*first, *second] if isinstance(first, list) and isinstance(second, list) else second
+    folder = _MANAGED_SETTINGS.parent
+    return [*claude_policy.policy_files(folder, claude_folder(home, environ)), folder / _MANAGED_SERVERS]
 
 
-def managed_settings() -> tuple[dict[str, Any], bool]:
+def managed_settings(home: Path, environ: Mapping[str, str]) -> tuple[Mapping[str, Any], bool]:
     """Read the organization's settings for Claude Code.
 
+    Args:
+        home: The user's home folder.
+        environ: The environment, which can move Claude Code's folder.
+
     Returns:
-        The merged settings, and whether every file could be read.
+        The settings, and whether every file could be read.
     """
-    merged: dict[str, Any] = {}
-    folder = _MANAGED_SETTINGS.with_suffix(".d")
-    # The list of a closed folder is empty, as if the organization had no rule there.
-    complete = not folder.is_dir() or os.access(folder, os.R_OK | os.X_OK)
-    for path in managed_files():
-        try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
-        except FileNotFoundError:
-            continue
-        except (OSError, ValueError, RecursionError):
-            data = None
-        if isinstance(data, dict):
-            merged = table(_merge(merged, data))
-        else:
-            complete = False
-    return merged, complete
+    return claude_policy.managed_settings(_MANAGED_SETTINGS.parent, claude_folder(home, environ))
+
+
+def only_managed_servers() -> bool:
+    """Tell whether the organization brings its own list of servers, and Claude Code then loads none of a plugin.
+
+    Returns:
+        Whether the file is there, also as a link that leads nowhere.
+    """
+    return os.path.lexists(_MANAGED_SETTINGS.parent / _MANAGED_SERVERS)
 
 
 def _claude_copies(home: Path, environ: Mapping[str, str], only: str | None) -> Iterable[PluginCopy]:
@@ -575,7 +575,7 @@ def _claude_copies(home: Path, environ: Mapping[str, str], only: str | None) -> 
     config = claude_folder(home, environ)
     settings = _merged_settings(config, [])
     enabled, overrides = settings["enabledPlugins"], settings["skillOverrides"]
-    managed = table(managed_settings()[0].get("enabledPlugins"))
+    managed = table(managed_settings(home, environ)[0].get("enabledPlugins"))
     entries = {
         f"{entry.get('name')}@{marketplace}": entry
         for marketplace, (_, plugins) in claude_marketplaces(config).items()
@@ -824,7 +824,7 @@ def plugin_files(home: Path, environ: Mapping[str, str]) -> list[Path]:
     claude, codex = claude_folder(home, environ), codex_folder(home, environ)
     antigravity = home / ".gemini" / "config"
     return [
-        *managed_files(),
+        *managed_files(home, environ),
         claude / "settings.json",
         claude / "plugins" / "installed_plugins.json",
         claude / "plugins" / "known_marketplaces.json",

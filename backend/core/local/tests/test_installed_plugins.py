@@ -349,3 +349,16 @@ def test_a_command_that_hangs_ends_with_its_children(tmp_path: Path) -> None:
             return
         time.sleep(0.05)
     pytest.fail("the child is still there")
+
+
+def test_a_cli_that_the_shell_did_not_find_is_looked_up_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A slow shell, or a CLI that comes later, needs no restart of the app. A found path stays."""
+    answers = iter([None, "/late/claude"])
+    monkeypatch.setattr(installed_plugins.cli_settings, "program_for", lambda binary: None)
+    monkeypatch.setattr(installed_plugins.shutil, "which", lambda binary, path: None)
+    monkeypatch.setattr(installed_plugins, "find_cli", lambda binary: next(answers))
+    installed_plugins._program_from_shell.cache_clear()
+    try:
+        assert [installed_plugins.find_program("claude") for _ in range(3)] == [None, "/late/claude", "/late/claude"]
+    finally:
+        installed_plugins._program_from_shell.cache_clear()

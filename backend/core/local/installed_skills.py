@@ -181,10 +181,12 @@ def _is_off_record(record: Any) -> bool:
 def _save_off_records(records: list[dict[str, Any]]) -> None:
     """Write which skills are off, without the ones whose files are back or gone.
 
+    A skill behind a link that leads nowhere now stays: its disk can come back.
+
     Args:
         records: The rows, as ``_off_records`` returns them.
     """
-    kept = [record for record in records if any(_is_off(Path(copy["path"])) for copy in record["copies"])]
+    kept = [record for record in records if any(_waits(Path(copy["path"])) for copy in record["copies"])]
     target = Path(settings.local_state_dir) / _OFF_LIST
     target.parent.mkdir(parents=True, exist_ok=True)
     draft = target.with_name(f"{_OFF_LIST}.new")
@@ -202,6 +204,18 @@ def _is_off(path: Path) -> bool:
         True when only the ``.off`` file is there.
     """
     return not path.is_file() and _off_path(path).is_file()
+
+
+def _waits(path: Path) -> bool:
+    """Tell whether a skill is off, or can still be off on a disk that is not there now.
+
+    Args:
+        path: The skill's file, by its name while the skill is on.
+
+    Returns:
+        Whether its record must stay.
+    """
+    return _is_off(path) or any(is_link(parent) and not parent.exists() for parent in path.parents)
 
 
 def _own_entry(path: Path, folders: list[Path], commands: Path) -> Path | None:

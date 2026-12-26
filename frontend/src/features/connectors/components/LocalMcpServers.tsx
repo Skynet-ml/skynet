@@ -24,6 +24,7 @@ import { KeyFormActions } from "@/shared/ui/key-form-actions";
 import { PathPickerButton } from "@/shared/ui/path-picker-button";
 import { CliLogos } from "@/shared/ui/provider-logo";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
+import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
 import { Switch } from "@/shared/ui/primitives/switch";
@@ -191,11 +192,6 @@ export function LocalServerRow({
       onChange(await updateLocalMcpServer(server.name, { enabled }));
       if (enabled) onConnect();
     });
-  // The switch is on only while the server is connected, so turning it on connects.
-  const switchTo = (on: boolean) => {
-    if (on && server.enabled) onConnect();
-    else void toggle(on);
-  };
   const signOut = () => run(async () => onChange(await logoutLocalMcpServer(server.name)));
   const remove = () =>
     run(async () => {
@@ -275,9 +271,9 @@ export function LocalServerRow({
             </RowAction>
           )}
           <Switch
-            checked={connected}
+            checked={server.enabled}
             disabled={working || busy}
-            onCheckedChange={switchTo}
+            onCheckedChange={(on) => void toggle(on)}
             aria-label={formatMsg("connectors.mcp.enabled", { name: server.name })}
             className="mx-1"
           />
@@ -645,16 +641,32 @@ export function useLocalMcpServers(plugin?: string) {
 /** The MCP servers of one plugin, with sign-in and sign-out. The plugin's own switch turns them on and off. */
 export function PluginServers({
   plugin,
+  on,
   servers,
   logo,
 }: {
   plugin: string;
+  /** Whether the plugin is on; no server of a plugin that is off can run. */
+  on: boolean;
   servers: PluginServer[];
   /** The plugin's logo, for a server that has none of its own. */
   logo: React.ReactNode;
 }) {
   const mac = useLocalMcpServers(plugin);
   const [leaving, setLeaving] = React.useState<string | null>(null);
+  const [starting, setStarting] = React.useState<string | null>(null);
+
+  const turnOn = async (name: string) => {
+    setStarting(name);
+    try {
+      mac.update(name, await updateLocalMcpServer(name, { enabled: true }));
+      void mac.connect(name);
+    } catch (err) {
+      toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
+    } finally {
+      setStarting(null);
+    }
+  };
 
   const signOut = async (name: string) => {
     setLeaving(name);
@@ -674,6 +686,7 @@ export function PluginServers({
         const kind = entry && statusKind(entry);
         const connected = kind === "connected";
         const errorText = entry && rowError(entry, name);
+        const waits = on && entry?.waits_for_user === true;
         return (
           <li key={name} className="rounded-lg border border-border/50 px-3 py-2.5">
             <div className="flex items-center justify-between gap-3">
@@ -712,6 +725,18 @@ export function PluginServers({
                   )}
                 </div>
               </div>
+              {waits && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  aria-label={formatMsg("connectors.local_mcp.turn_on_name", { name })}
+                  disabled={starting !== null}
+                  onClick={() => void turnOn(entry.name)}
+                >
+                  {msg("connectors.local_mcp.turn_on")}
+                </Button>
+              )}
               {entry?.enabled && (
                 <div className="flex shrink-0 items-center gap-1.5">
                   {!connected && (
@@ -734,6 +759,11 @@ export function PluginServers({
                 </div>
               )}
             </div>
+            {waits && (
+              <p className="mt-1.5 text-xs text-muted-foreground">
+                {msg("connectors.local_mcp.plugin_changed")}
+              </p>
+            )}
             {errorText && (
               <p role="alert" className="mt-1.5 text-xs text-destructive">
                 {errorText}

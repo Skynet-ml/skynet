@@ -764,6 +764,24 @@ void test("the switch turns the server off with PATCH", async () => {
   assert.match(row("files").textContent ?? "", /Off/);
 });
 
+for (const status of ["error", "needs_auth"] as const) {
+  void test(`the switch also turns off a server with the status ${status}`, async () => {
+    servers = [server({ status, tools: null })];
+    extra = (call) =>
+      call.method === "PATCH"
+        ? { body: server({ enabled: false, status: "disabled" }) }
+        : undefined;
+    await mount();
+    assert.equal(byLabel("Use files in runs").getAttribute("aria-checked"), "true");
+    await click(byLabel("Use files in runs"));
+    assert.deepEqual(
+      calls.filter((c) => c.method === "PATCH").map((c) => c.body),
+      [{ enabled: false }],
+    );
+    assert.equal(byLabel("Use files in runs").getAttribute("aria-checked"), "false");
+  });
+}
+
 void test("a tool mode change sends the whole approval map and keeps the tools", async () => {
   servers = [server({ tool_approvals: { read_file: "auto" } })];
   extra = (call) => {

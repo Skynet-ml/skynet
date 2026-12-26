@@ -368,6 +368,7 @@ function PluginView({
           <DetailSection title={msg("connectors.mcp.heading")}>
             <PluginServers
               plugin={plugin.id}
+              on={plugin.enabled}
               servers={servers}
               logo={<PluginLogo plugin={plugin} size={20} />}
             />
@@ -561,6 +562,9 @@ export function InstalledPlugins() {
     } catch {
       put(plugin.id, plugin);
       toast.error(msg("settings.plugins.change_failed"));
+      // One CLI can fail after another one did its part.
+      void reload();
+      refreshOthers();
     } finally {
       mark(plugin.id, null);
     }

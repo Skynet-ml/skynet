@@ -312,3 +312,20 @@ def test_the_list_of_off_skills_forgets_what_is_gone(fake: PluginHome, tmp_path:
 
     assert skills.installed_skills() == []
     assert json.loads((tmp_path / "state" / "skills-off.json").read_text(encoding="utf-8")) == []
+
+
+def test_a_skill_on_a_disk_that_is_away_stays_off(fake: PluginHome, tmp_path: Path) -> None:
+    """A change of another skill does not forget it, so it can go on again when its disk is back."""
+    disk = tmp_path / "disk"
+    _skill(disk)
+    folder = fake.claude / "skills"
+    folder.mkdir(parents=True)
+    (folder / "tidy").symlink_to(disk / "tidy", target_is_directory=True)
+    skills.set_enabled(_only(), False)
+    _skill(folder, "other")
+
+    disk.rename(tmp_path / "away")
+    skills.set_enabled(_only(), False)
+    (tmp_path / "away").rename(disk)
+
+    assert {entry.skill.name: entry.enabled for entry in skills.installed_skills()} == {"other": False, "tidy": False}

@@ -531,6 +531,23 @@ void test("the switch turns the connection off with PATCH", async () => {
   assert.match(row(LINEAR_ID).textContent ?? "", /Off/);
 });
 
+void test("the switch also turns off a connection that is not connected", async () => {
+  // A retired dataset connector has no address, so its row cannot connect again.
+  connections = [connection({ name: "retired", status: "error", server_url: "" })];
+  extra = (call) =>
+    call.method === "PATCH" ? { body: { ...connections[0], enabled: false } } : undefined;
+  await mount();
+  const toggle = byLabel("Use Linear in runs") as HTMLButtonElement;
+  assert.equal(toggle.getAttribute("aria-checked"), "true");
+  assert.equal(toggle.disabled, false);
+  await click(toggle);
+  assert.deepEqual(
+    calls.filter((c) => c.method === "PATCH").map((c) => c.body),
+    [{ enabled: false }],
+  );
+  assert.equal(byLabel("Use Linear in runs").getAttribute("aria-checked"), "false");
+});
+
 void test("a tool mode change calls PATCH with that tool only", async () => {
   connections = [connection()];
   extra = (call) => {
