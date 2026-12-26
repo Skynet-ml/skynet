@@ -8,8 +8,6 @@ export const SETTINGS_ICON_CLASS = "size-4 shrink-0 text-muted-foreground";
 export const SETTINGS_TITLE_CLASS = "text-sm font-medium text-foreground";
 /** The one-line help under a settings title. */
 export const SETTINGS_DESCRIPTION_CLASS = "text-xs text-muted-foreground/80";
-/** The width of a choice menu in a settings row. A longer value, as in Hebrew, grows it and is not cut. */
-export const SETTINGS_SELECT_CLASS = "w-full min-w-0 sm:w-auto sm:min-w-[180px]";
 
 /** The frame of a settings row. A list that follows a row is its content, so no line divides them. */
 export function settingsRowClass({ inline, described }: { inline: boolean; described: boolean }) {
@@ -21,6 +19,9 @@ export function settingsRowClass({ inline, described }: { inline: boolean; descr
     inline && (described ? "items-start" : "items-center"),
   );
 }
+
+/** The width of a choice menu in a settings row. A longer value, as in Hebrew, grows it and is not cut. */
+export const SETTINGS_SELECT_CLASS = "w-full min-w-0 sm:w-auto sm:min-w-[180px]";
 
 interface SettingsRowProps {
   label: React.ReactNode;
