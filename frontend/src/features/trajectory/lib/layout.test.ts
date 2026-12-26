@@ -44,6 +44,23 @@ function rejection(id: string, parent: string, iteration: number): RejectedMetri
 describe("layoutTrajectory", () => {
   const candidates = [candidate("0", null, null), candidate("1", "0", 1), candidate("2", "0", 3)];
 
+  it("starts a tree of its own for a version whose parent has no node", () => {
+    const layout = layoutTrajectory([
+      candidate("0", null, null),
+      candidate("1", "0", 1),
+      candidate("3", "2", 3),
+      candidate("4", "3", 4),
+      candidate("5", "2", 5),
+    ]);
+    const places = layout.nodes.map((n) => `${n.x},${n.y}`);
+    assert.equal(new Set(places).size, places.length);
+    assert.ok(layout.nodes.every((n) => n.x > 0 && n.y > 0));
+    assert.deepEqual(
+      layout.edges.map((edge) => `${edge.from}>${edge.to}`),
+      ["0>1", "3>4"],
+    );
+  });
+
   it("gives each rejected proposal its own slot one row below its parent", () => {
     const layout = layoutTrajectory(candidates, [rejection("r1", "0", 2)]);
     const [ghost] = layout.ghosts;
