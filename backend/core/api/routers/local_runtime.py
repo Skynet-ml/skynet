@@ -1,6 +1,8 @@
 """Report what the single-user Mac app needs on this machine. [INTERNAL]
 
-``GET /local/status``, ``GET /local/skills``, ``GET /local/host-cli/models``,
+``GET /local/status``, ``GET /local/skills``, the ``/local/skills/installed`` routes (list, ``GET`` one, one
+file, ``POST`` to open one, ``PUT`` the switch, ``DELETE`` one), the ``/local/plugins`` routes (list, logo, ``PUT`` the switch, ``DELETE`` one, the
+``directory`` with its logos and ``POST`` to install one, ``POST`` a marketplace), ``GET /local/host-cli/models``,
 ``GET /local/host-cli/commands``, ``GET /local/host-cli/hooks``, ``GET /local/run-clis``, the
 ``/local/host-cli/providers`` routes (list, registry search, ``PUT`` and ``DELETE`` one, ``GET`` and ``PUT`` its
 settings) and the git-access repository and branch lists exist only in local mode. Hosted
@@ -14,16 +16,27 @@ import asyncio
 import contextlib
 import os
 import shutil
+from functools import partial
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from ...config import settings
 from ...connectors.github import REPO_NAME
 from ...connectors.github_repo import RepoFetchError
-from ...local import cli_settings, git_access, host_login, run_clis
+from ...local import (
+    cli_settings,
+    git_access,
+    host_login,
+    installed_plugins,
+    installed_skills,
+    plugin_directory,
+    plugin_logos,
+    run_clis,
+    server_icons,
+)
 from ...local.chat_providers import acp_registry, antigravity_sign_in, kept_clis, registry
 from ...local.claude_chrome import extension_installed
 from ...local.claude_code import search_path
@@ -69,6 +82,17 @@ class HostLoginSize(BaseModel):
     rows: int = Field(ge=2, le=300)
 
 
+# The offers of one plugin in the directory that the user picked.
+class PluginInstall(BaseModel):
+    offers: list[str] = Field(min_length=1, max_length=20)
+
+
+# A marketplace to add to one CLI. "codex" and the logo slug "codex-cli" both mean Codex.
+class PluginMarketplace(BaseModel):
+    source: str = Field(min_length=1, max_length=500)
+    slug: Literal["claude-code", "codex", "codex-cli"]
+
+
 def require_local_mode() -> None:
     """Hide a local-only route outside local mode.
 
@@ -77,6 +101,37 @@ def require_local_mode() -> None:
     """
     if not settings.local_mode:
         raise DomainError("local.not_available", status=404)
+
+
+async def _logo_response(plugin_id: str, *, in_directory: bool, dark: bool) -> Response:
+    """Build the answer with a plugin's logo. A plugin's image is not trusted, and an SVG can hold a script.
+
+    Args:
+        plugin_id: The plugin's id.
+        in_directory: The plugin is in the directory.
+        dark: Prefer the logo for a dark screen.
+
+    Returns:
+        The image, which a browser may only draw.
+
+    Raises:
+        HTTPException: 404 when there is no image.
+    """
+    find = partial(
+        plugin_logos.plugin_logo, state_dir=Path(settings.local_state_dir), in_directory=in_directory, dark=dark
+    )
+    logo = await asyncio.wrap_future(server_icons.start_search(find, plugin_id))
+    if logo is None:
+        raise HTTPException(status_code=404)
+    content, media_type = logo
+    return Response(
+        content,
+        media_type=media_type,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+        },
+    )
 
 
 def _found_program(provider_id: str) -> str | None:
@@ -214,6 +269,297 @@ def create_local_runtime_router() -> APIRouter:
             return {"skills": []}
         skills = await asyncio.to_thread(discover_skills, folder or None, environ={**os.environ, **env})
         return {"skills": [{"name": skill.name, "description": skill.description} for skill in skills]}
+
+    async def installed_skill(skill_id: str, *, read_only: bool = False) -> installed_skills.InstalledSkill:
+        """Find one installed skill by its id.
+
+        Args:
+            skill_id: The id from the list. It never becomes a path.
+            read_only: Take the kept entry, which is enough to read its files. A change needs a new look.
+
+        Returns:
+            The skill.
+
+        Raises:
+            HTTPException: 404 when the skill is gone.
+        """
+        find = installed_skills.kept_skill if read_only else installed_skills.find_skill
+        entry = await asyncio.to_thread(find, skill_id)
+        if entry is None:
+            raise HTTPException(status_code=404)
+        return entry
+
+    @router.get("/local/skills/installed", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def list_installed_skills(user: AuthenticatedUserDep) -> dict[str, Any]:
+        """List the skills of every CLI on this Mac for the settings page.
+
+        Args:
+            user: The signed-in local user.
+
+        Returns:
+            ``{skills: [{id, name, description, path, sources: [{slug, name}], enabled, editable, deletable}]}``.
+        """
+        entries = await asyncio.to_thread(installed_skills.installed_skills)
+        return {"skills": [installed_skills.summary(entry) for entry in entries]}
+
+    @router.get(
+        "/local/skills/installed/{skill_id}", include_in_schema=False, dependencies=[Depends(require_local_mode)]
+    )
+    async def installed_skill_files(user: AuthenticatedUserDep, skill_id: str) -> dict[str, Any]:
+        """List the files of one installed skill.
+
+        Args:
+            user: The signed-in local user.
+            skill_id: The skill's id from the list.
+
+        Returns:
+            ``{files}``: paths inside the skill's folder, the skill's own file first.
+        """
+        entry = await installed_skill(skill_id, read_only=True)
+        return {"files": await asyncio.to_thread(installed_skills.skill_files, entry)}
+
+    @router.get(
+        "/local/skills/installed/{skill_id}/file", include_in_schema=False, dependencies=[Depends(require_local_mode)]
+    )
+    async def installed_skill_file(
+        user: AuthenticatedUserDep, skill_id: str, path: str, raw: bool = False
+    ) -> dict[str, Any]:
+        """Read one file of an installed skill.
+
+        Args:
+            user: The signed-in local user.
+            skill_id: The skill's id from the list.
+            path: One of the skill's listed files.
+            raw: Give the skill's own file with its frontmatter.
+
+        Returns:
+            ``{text}``; ``None`` when the file is not text or is too large to show.
+        """
+        entry = await installed_skill(skill_id, read_only=True)
+        return {"text": await asyncio.to_thread(installed_skills.read_skill_file, entry, path, raw=raw)}
+
+    @router.post(
+        "/local/skills/installed/{skill_id}/open", include_in_schema=False, dependencies=[Depends(require_local_mode)]
+    )
+    async def open_installed_skill(user: AuthenticatedUserDep, skill_id: str, reveal: bool = False) -> dict[str, bool]:
+        """Open an installed skill in the user's editor, or show it in its folder.
+
+        Args:
+            user: The signed-in local user.
+            skill_id: The skill's id from the list.
+            reveal: Show it in its folder instead.
+
+        Returns:
+            ``{opened}``.
+        """
+        return {"opened": await installed_skills.open_skill(await installed_skill(skill_id), reveal=reveal)}
+
+    @router.put(
+        "/local/skills/installed/{skill_id}/enabled",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def set_installed_skill_enabled(user: AuthenticatedUserDep, skill_id: str, value: bool) -> dict[str, bool]:
+        """Turn an installed skill on or off in every CLI that has it.
+
+        Args:
+            user: The signed-in local user.
+            skill_id: The skill's id from the list.
+            value: True to turn it on.
+
+        Returns:
+            ``{enabled}``.
+
+        Raises:
+            HTTPException: 409 when a file of the skill cannot change.
+        """
+        entry = await installed_skill(skill_id)
+        try:
+            await asyncio.to_thread(installed_skills.set_enabled, entry, value)
+        except OSError as error:
+            raise HTTPException(status_code=409) from error
+        return {"enabled": value}
+
+    @router.delete(
+        "/local/skills/installed/{skill_id}", include_in_schema=False, dependencies=[Depends(require_local_mode)]
+    )
+    async def delete_installed_skill(user: AuthenticatedUserDep, skill_id: str) -> dict[str, bool]:
+        """Move an installed skill to the trash, from every CLI that has it.
+
+        Args:
+            user: The signed-in local user.
+            skill_id: The skill's id from the list.
+
+        Returns:
+            ``{deleted}``.
+
+        Raises:
+            HTTPException: 409 when a plugin owns the skill or a file cannot move.
+        """
+        entry = await installed_skill(skill_id)
+        try:
+            await asyncio.to_thread(installed_skills.delete_skill, entry)
+        except OSError as error:
+            raise HTTPException(status_code=409) from error
+        return {"deleted": True}
+
+    @router.get("/local/plugins", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def list_plugins(user: AuthenticatedUserDep) -> dict[str, Any]:
+        """List the plugins of every CLI, each with its copies, skills and MCP servers.
+
+        Args:
+            user: The signed-in local user.
+
+        Returns:
+            ``{plugins}``. No MCP secret is in it.
+        """
+        plugins = await asyncio.to_thread(installed_plugins.installed_plugins)
+        return {"plugins": [installed_plugins.summary(plugin) for plugin in plugins]}
+
+    # The directory's routes come first: a plugin can have the name "directory".
+    @router.get("/local/plugins/directory", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def list_plugin_directory(user: AuthenticatedUserDep) -> dict[str, Any]:
+        """List the plugins that the user can install from the marketplaces of the CLIs.
+
+        Args:
+            user: The signed-in local user.
+
+        Returns:
+            ``{plugins}``.
+        """
+        return {"plugins": plugin_directory.summaries(await asyncio.to_thread(plugin_directory.directory))}
+
+    @router.get(
+        "/local/plugins/directory/{plugin_id}/logo",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def plugin_directory_logo(user: AuthenticatedUserDep, plugin_id: str, dark: bool = False) -> Response:
+        """Return the logo of a plugin in the directory.
+
+        Args:
+            user: The signed-in local user.
+            plugin_id: The plugin's id in the directory.
+            dark: Prefer the logo for a dark screen.
+
+        Returns:
+            The image.
+        """
+        return await _logo_response(plugin_id, in_directory=True, dark=dark)
+
+    @router.post(
+        "/local/plugins/directory/{plugin_id}/install",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def install_plugin(user: AuthenticatedUserDep, plugin_id: str, body: PluginInstall) -> dict[str, Any]:
+        """Install a plugin of the directory with the CLI's own command.
+
+        Args:
+            user: The signed-in local user.
+            plugin_id: The plugin's id in the directory.
+            body: The offers to install.
+
+        Returns:
+            The installed plugin.
+
+        Raises:
+            HTTPException: 404 when the directory does not have it, 409 when an offer did not install.
+        """
+        try:
+            plugin = await asyncio.to_thread(plugin_directory.install, plugin_id, body.offers)
+        except LookupError as error:
+            raise HTTPException(status_code=404) from error
+        except OSError as error:
+            raise HTTPException(status_code=409) from error
+        return installed_plugins.summary(plugin)
+
+    @router.post("/local/plugins/marketplaces", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def add_plugin_marketplace(user: AuthenticatedUserDep, body: PluginMarketplace) -> dict[str, Any]:
+        """Add a marketplace to Claude Code or Codex.
+
+        Args:
+            user: The signed-in local user.
+            body: The marketplace's address and the CLI.
+
+        Returns:
+            ``{plugins}``: the new directory.
+
+        Raises:
+            HTTPException: 409 when Skynet refuses the address or the CLI did not add it.
+        """
+        try:
+            await asyncio.to_thread(plugin_directory.add_marketplace, body.source, body.slug)
+        except OSError as error:
+            raise HTTPException(status_code=409) from error
+        return {"plugins": plugin_directory.summaries(await asyncio.to_thread(plugin_directory.directory))}
+
+    @router.get("/local/plugins/{plugin_id}/logo", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def plugin_logo(user: AuthenticatedUserDep, plugin_id: str, dark: bool = False) -> Response:
+        """Return the logo of an installed plugin.
+
+        Args:
+            user: The signed-in local user.
+            plugin_id: The plugin's id from the list.
+            dark: Prefer the logo for a dark screen.
+
+        Returns:
+            The image.
+        """
+        return await _logo_response(plugin_id, in_directory=False, dark=dark)
+
+    @router.put(
+        "/local/plugins/{plugin_id}/enabled", include_in_schema=False, dependencies=[Depends(require_local_mode)]
+    )
+    async def set_plugin_enabled(
+        user: AuthenticatedUserDep, plugin_id: str, value: bool, copy: str | None = None
+    ) -> dict[str, Any]:
+        """Turn a plugin on or off, in one CLI or in every CLI that has it.
+
+        Args:
+            user: The signed-in local user.
+            plugin_id: The plugin's id from the list.
+            value: True to turn it on.
+            copy: The id of the one copy to change.
+
+        Returns:
+            The plugin after the change.
+
+        Raises:
+            HTTPException: 404 when there is no such plugin or copy, 409 when a copy did not change.
+        """
+        try:
+            plugin = await asyncio.to_thread(installed_plugins.set_enabled, plugin_id, value, copy_id=copy)
+        except LookupError as error:
+            raise HTTPException(status_code=404) from error
+        except OSError as error:
+            raise HTTPException(status_code=409) from error
+        if plugin is None:
+            raise HTTPException(status_code=404)
+        return installed_plugins.summary(plugin)
+
+    @router.delete("/local/plugins/{plugin_id}", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def uninstall_plugin(user: AuthenticatedUserDep, plugin_id: str, copy: str | None = None) -> dict[str, Any]:
+        """Uninstall a plugin from one CLI or from every CLI that has it.
+
+        Args:
+            user: The signed-in local user.
+            plugin_id: The plugin's id from the list.
+            copy: The id of the one copy to remove.
+
+        Returns:
+            ``{plugin}``: the plugin with the copies that are left, or ``None``.
+
+        Raises:
+            HTTPException: 404 when there is no such plugin or copy, 409 when a copy is still there.
+        """
+        try:
+            plugin = await asyncio.to_thread(installed_plugins.uninstall, plugin_id, copy_id=copy)
+        except LookupError as error:
+            raise HTTPException(status_code=404) from error
+        except OSError as error:
+            raise HTTPException(status_code=409) from error
+        return {"plugin": installed_plugins.summary(plugin) if plugin else None}
 
     @router.get("/local/host-cli/models", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     async def host_cli_models(

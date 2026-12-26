@@ -50,7 +50,7 @@ import json
 import logging
 import re
 import weakref
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -156,7 +156,7 @@ _SLOTS: weakref.WeakValueDictionary[str, asyncio.Semaphore] = weakref.WeakValueD
 
 @dataclass(frozen=True)
 class Connection:
-    """One of the account's MCP connections, as the chat sees it: no token, no server URL."""
+    """One of the account's MCP connections, as the chat sees it: no token."""
 
     id: str
     name: str
@@ -166,6 +166,8 @@ class Connection:
     # The Mac's hosted list has no kind or preset: ``_connections`` infers both from the name and server URL.
     kind: str = KIND_REMOTE
     preset: str | None = None
+    # Only tells which server of this Mac is the same one; the chat never shows it.
+    server_url: str = field(default="", repr=False)
 
     @property
     def through_proxy(self) -> bool:
@@ -294,6 +296,7 @@ def _connections(engine: Any, username: str) -> list[Connection] | None:
                 tool_approvals=dict(row["tool_approvals"]) if isinstance(row.get("tool_approvals"), dict) else {},
                 kind=_hosted_kind(row),
                 preset=_hosted_preset(row),
+                server_url=str(row.get("server_url") or ""),
             )
             for row in rows
             if isinstance(row.get("name"), str)
@@ -317,11 +320,13 @@ def _connections(engine: Any, username: str) -> list[Connection] | None:
     ]
 
 
-def _local_servers(taken: frozenset[str]) -> list[Connection]:
+def _local_servers(account: Sequence[Connection], plugins: bool = True) -> list[Connection]:
     """Read the enabled servers of this Mac's own list.
 
     Args:
-        taken: The names of the account's connections, which win over a local server.
+        account: The account's connections, which win over a local server with the same name or,
+            once connected, the same URL.
+        plugins: False to leave out the servers of the CLIs' plugins.
 
     Returns:
         The servers; empty on hosted, and when the list cannot be read.
@@ -330,9 +335,11 @@ def _local_servers(taken: frozenset[str]) -> list[Connection]:
         return []
     try:
         manager = local_mcp.get_manager()
+        taken = {connection.name for connection in account}
+        urls = [connection.server_url for connection in account if connection.status == STATUS_CONNECTED]
         return [
             Connection("", name, True, STATUS_CONNECTED, manager.tool_approvals(name), kind=KIND_LOCAL)
-            for name in manager.run_server_names()
+            for name in manager.run_server_names(plugins=plugins, account_urls=urls)
             if name not in taken
         ]
     except Exception:
@@ -1416,13 +1423,16 @@ def _account(engine: Any, username: str) -> tuple[list[Connection] | None, froze
     return connections, linked
 
 
-async def account_connector_tools(engine: Any, username: str, conversation_id: str) -> ConnectorToolset:
+async def account_connector_tools(
+    engine: Any, username: str, conversation_id: str, *, plugins: bool = True
+) -> ConnectorToolset:
     """Build the turn's tools: the in-process dataset tools, then each enabled connection's tools, listed at once.
 
     Args:
         engine: The local database engine.
         username: The account.
         conversation_id: The chat, to which hosted binds the approvals of a Mac.
+        plugins: False for a turn on the user's CLI, which loads the servers of its plugins itself.
 
     Returns:
         The dataset and import tools of each provider whose credential this
@@ -1458,7 +1468,7 @@ async def account_connector_tools(engine: Any, username: str, conversation_id: s
         for provider, modes in served.items()
     ]
     # Read off the event loop: the list is a file.
-    own_servers = await asyncio.to_thread(_local_servers, frozenset(connection.name for connection in listed or []))
+    own_servers = await asyncio.to_thread(_local_servers, listed or [], plugins)
     local_brokers: list[LocalStdioBroker | LocalHttpBroker] = []
     connections = [
         connection

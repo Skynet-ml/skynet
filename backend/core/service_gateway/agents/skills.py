@@ -654,6 +654,7 @@ def discover_skills(
     home: Path | None = None,
     environ: Mapping[str, str] | None = None,
     managed_dir: Path = MANAGED_SKILLS_DIR,
+    plugins: bool = True,
 ) -> list[Skill]:
     """Find the user's skills in Claude Code's order.
 
@@ -662,6 +663,7 @@ def discover_skills(
         home: The user's home folder; the process home by default.
         environ: The environment; the process environment by default.
         managed_dir: The managed policy skills folder.
+        plugins: False to leave out the skills that plugins bring.
 
     Returns:
         Every skill, first source first; a later skill with a taken name is dropped.
@@ -686,7 +688,8 @@ def discover_skills(
     for root in [config_dir / "commands", *(folder / ".claude" / "commands" for folder in projects)]:
         for name, path in _command_files(root):
             _add(found, name, path, overrides)
-    _plugin_skills(found, config_dir, state_file, settings["enabledPlugins"], overrides)
+    if plugins:
+        _plugin_skills(found, config_dir, state_file, settings["enabledPlugins"], overrides)
     return found.skills
 
 

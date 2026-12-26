@@ -17,11 +17,12 @@ comes along, and a limit that the list cannot hold leaves the server off.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import logging
 import re
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -343,7 +344,9 @@ def _holds_key(words: list[str]) -> bool:
     )
 
 
-def _read_server(source: str, raw_name: str, raw: dict[str, Any], environ: Mapping[str, str]) -> FoundServer | None:
+def _read_server(
+    source: str, raw_name: str, raw: dict[str, Any], environ: Mapping[str, str], root: Path | None = None
+) -> FoundServer | None:
     """Read one server of any CLI.
 
     A command server comes in turned off: each chat starts every server that is
@@ -355,6 +358,8 @@ def _read_server(source: str, raw_name: str, raw: dict[str, Any], environ: Mappi
         raw_name: The server's name in the CLI.
         raw: The server's table.
         environ: The app's environment.
+        root: The folder of the plugin that brings the server. Its own path is no key, also with a long
+            version in it.
 
     Returns:
         The server, or ``None`` when Skynet cannot run it.
@@ -404,7 +409,7 @@ def _read_server(source: str, raw_name: str, raw: dict[str, Any], environ: Mappi
         values = _resolve({**_table(raw.get("environment")), **_table(raw.get("env"))}, environ)
     if not config["name"] or values is None or any(_OPEN_REFERENCE.search(word) for word in words):
         return None
-    if _holds_key(words):
+    if _holds_key([word.replace(str(root), "") for word in words] if root else words):
         logger.info("An MCP server of %s has a key in its URL or command and is skipped.", source)
         return None
     for key in ("startup_timeout_sec", "tool_timeout_sec"):
@@ -482,3 +487,50 @@ def find_servers(home: Path, environ: Mapping[str, str]) -> CliServers:
                 server = replace(server, off=True)
             found.setdefault(server.identity, server)
     return CliServers(list(found.values()), names, unread)
+
+
+def read_plugin_server(
+    source: str, plugin: str, name: str, raw: dict[str, Any], root: Path, home: Path, environ: Mapping[str, str]
+) -> FoundServer | None:
+    """Read one MCP server that a CLI's plugin brings, with the same care as the servers of the CLI's own config.
+
+    Args:
+        source: The CLI name.
+        plugin: The plugin's name in the CLI.
+        name: The server's name in the plugin.
+        raw: The server's table, with the plugin's own paths filled in.
+        root: The plugin's folder.
+        home: The user's home folder.
+        environ: The app's environment.
+
+    Returns:
+        The server, or ``None`` when Skynet cannot run it.
+    """
+    try:
+        server = _read_server(source, name, raw, environ, root)
+        if server is None or source != "Claude Code":
+            return server
+        settings = next(path for cli, _, _, path in config_files(home, environ) if cli == source and path)
+        # Claude Code's own rules know a plugin's server by this name.
+        limited = _limited_elsewhere(source, f"plugin:{plugin}:{name}", raw, {}, _load(source, settings))
+        return replace(server, off=True) if limited else server
+    except Exception as error:
+        # One bad entry must not stop the others. The message can hold a value, so only the type goes out.
+        logger.info("A plugin's MCP server of %s cannot be read and is skipped: %s", source, type(error).__name__)
+        return None
+
+
+def free_server_name(plugin: str, name: str, taken: Collection[str]) -> str:
+    """Name a plugin's server that is new in the list.
+
+    Args:
+        plugin: The plugin's name.
+        name: The server's name in the plugin, which :func:`read_plugin_server` accepted.
+        taken: The names that the list has already.
+
+    Returns:
+        The server's own name when it is free, else one with the plugin's name, else one with a number.
+    """
+    own, full = _server_name(name), _server_name(f"{plugin}-{name}")
+    numbered = (f"{own[: _NAME_LENGTH - 4]}-{number}" for number in itertools.count(2))
+    return next(option for option in itertools.chain((own, full), numbered) if option and option not in taken)

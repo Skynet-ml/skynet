@@ -8090,3 +8090,52 @@ def test_mac_prompt_names_only_settings_the_mac_app_has(monkeypatch: pytest.Monk
         assert "gh auth login" in prompt
         assert "Git on this Mac" not in prompt
         assert "Settings, Keys" not in prompt
+
+
+def test_the_chat_gets_the_skills_of_the_plugins_of_the_other_clis(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Claude Code's own skill wins, and a plugin that is off or a skill only for the user adds nothing.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+
+    def copy(slug: str, enabled: bool, *skills: Skill) -> SimpleNamespace:
+        """Build one copy of a plugin.
+
+        Args:
+            slug: The CLI.
+            enabled: The plugin is on there.
+            *skills: Its skills.
+
+        Returns:
+            The parts of the copy that the chat reads.
+        """
+        return SimpleNamespace(slug=slug, enabled=enabled, skills=[SimpleNamespace(skill=skill) for skill in skills])
+
+    def skill(name: str, body: str, **fields: Any) -> Skill:
+        """Build a skill.
+
+        Args:
+            name: Its name.
+            body: Its text.
+            **fields: Other fields.
+
+        Returns:
+            The skill.
+        """
+        return Skill(name=name, description="", path=Path(f"/{name}/SKILL.md"), body=body, **fields)
+
+    own = [skill("tidy", "own")]
+    copies = (
+        copy("codex-cli", True, skill("tidy", "other"), skill("plan", "new"), skill("me", "", model_invocable=False)),
+        copy("antigravity", False, skill("off", "")),
+        copy("claude-code", True, skill("double", "")),
+    )
+    monkeypatch.setattr(generalist_module, "installed_plugins", lambda: [SimpleNamespace(copies=copies)])
+    assert [(found.name, found.body) for found in generalist_module._with_plugin_skills(own)] == [
+        ("tidy", "own"),
+        ("plan", "new"),
+    ]
+
+    monkeypatch.setattr(generalist_module, "installed_plugins", MagicMock(side_effect=OSError("broken")))
+    assert generalist_module._with_plugin_skills(own) == own

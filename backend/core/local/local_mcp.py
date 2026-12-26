@@ -15,6 +15,8 @@ bound to the issuer and the client; never in the config file or a log line.
 The list also takes in the servers of the user's own CLIs by itself
 (:mod:`core.local.cli_mcp_import`). The Keychain holds the values of their
 variables and headers. A server that the user removes does not come back.
+The servers of the CLIs' plugins (:mod:`core.local.installed_plugins`) follow
+their plugin: only the plugin turns them on and off, or removes them.
 """
 
 from __future__ import annotations
@@ -36,7 +38,8 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Collection, Generator, Mapping
+import tomllib
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
 from http.server import BaseHTTPRequestHandler
@@ -83,9 +86,26 @@ from ..billing.mcp_oauth_client import (
 from ..config import settings
 from ..platform_compat import IS_WINDOWS, kill_tree, lock_file, new_group_kwargs
 from . import cli_settings
-from .cli_mcp_import import CliServers, FoundServer, config_files, find_servers, place_mark
+from .cli_mcp_import import (
+    CliServers,
+    FoundServer,
+    config_files,
+    find_servers,
+    free_server_name,
+    place_mark,
+    read_plugin_server,
+)
+from .installed_plugins import (
+    InstalledPlugin,
+    codex_folder,
+    installed_plugins,
+    plugin_files,
+    read_toml,
+    slug_id,
+    table,
+)
 from .keychain import SecretStore, secret_name, store_key
-from .server_icons import IconSubject, find_icon
+from .server_icons import IconSubject, find_icon, named_subject
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +114,8 @@ CONFIG_FILE = "mcp_servers.json"
 _ACCOUNT_FIELDS = ("env", "cwd", "headers_helper", "bearer_token_env_var")
 # What a listed server takes from its CLI again after a change there.
 _CLI_FIELDS = ("type", "url", "command", "args", *_ACCOUNT_FIELDS)
+# What the user sets on the server of a plugin; the plugin owns all else.
+_PLUGIN_USER_FIELDS = frozenset({"tool_approvals", "oauth", "oauth_resource", "scopes"})
 IMPORTED_FILE = "mcp_imported.json"
 # The signs of the notes in the import's record; see ``_note_doubts``.
 _GONE, _SETTLED, _DOUBT = "-", "+", "?"
@@ -209,6 +231,9 @@ class ServerConfig(BaseModel):
     secret_names: list[str] = Field(default_factory=list)
     # The server's name in that CLI, once the user gave it a new one there.
     cli_name: str | None = None
+    # The plugin that brings the server, and the server's name in it. The plugin alone turns it on, off or removes it.
+    plugin: str | None = None
+    plugin_server: str | None = None
 
     @model_validator(mode="after")
     def _check(self) -> ServerConfig:
@@ -434,6 +459,55 @@ def _modified(path: Path) -> int:
         return path.stat().st_mtime_ns
     except OSError:
         return 0
+
+
+def _unreadable(path: Path) -> bool:
+    """Tell whether a file or folder is there but does not give its content.
+
+    Args:
+        path: A JSON or TOML file, or a folder.
+
+    Returns:
+        True for one that is closed to this user, or that a CLI wrote only in part.
+    """
+    try:
+        if path.is_dir():
+            any(path.iterdir())
+        elif path.suffix == ".toml":
+            tomllib.loads(path.read_text(encoding="utf-8"))
+        elif path.suffix == ".json":
+            json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, RecursionError):
+        return True
+    return False
+
+
+def _half_there(home: Path, environ: Mapping[str, str], plugins: list[InstalledPlugin]) -> set[str]:
+    """Find the plugins that a CLI still has, but whose files Skynet cannot read now.
+
+    An update can move a plugin's folder or write its files at this moment, so nothing of it is gone yet.
+
+    Args:
+        home: The user's home folder.
+        environ: The environment, which can move the Codex folder.
+        plugins: The plugins that Skynet could read.
+
+    Returns:
+        The plugin ids.
+    """
+    copies = [(plugin.id, copy.root) for plugin in plugins for copy in plugin.copies]
+    codex = table(read_toml(codex_folder(home, environ) / "config.toml").get("plugins"))
+    folders = (home / ".gemini" / "config" / "plugins").glob("*/")
+    return {
+        *(slug_id(plugin_id.partition("@")[0]) for plugin_id in codex),
+        *(slug_id(folder.name) for folder in folders),
+    }.difference(plugin.id for plugin in plugins) | {
+        plugin_id
+        for plugin_id, root in copies
+        if not root.is_dir() or any(_unreadable(path) for path in [*root.glob("*.json"), *root.glob(".*/*.json")])
+    }
 
 
 class _ConfigStore:
@@ -932,6 +1006,20 @@ def _run_windows_helper(command: str, env: dict[str, str]) -> subprocess.Complet
     return subprocess.CompletedProcess(line, process.returncode, output)
 
 
+def server_key(url: str) -> str:
+    """Return one text for each server address, so two spellings of the same URL compare equal.
+
+    Args:
+        url: The server URL.
+
+    Returns:
+        The URL with a lower-case scheme and host, and no slash at the end of its path.
+    """
+    parts = urlsplit(url)
+    query = f"?{parts.query}" if parts.query else ""
+    return f"{parts.scheme}://{parts.netloc.lower()}{parts.path.rstrip('/')}{query}"
+
+
 class LocalMcpManager:
     """Hold the local MCP server list, their states, the sign-ins and the run brokers."""
 
@@ -960,6 +1048,8 @@ class LocalMcpManager:
         directory = Path(state_dir)
         self.cli_home = cli_home
         self._cli_stamps: list[int] | None = None
+        self._plugin_stamps: list[tuple[Path, int]] | None = None
+        self._plugin_lock = threading.Lock()
         self.store = _ConfigStore(directory)
         self.secrets = secrets or SecretStore(directory)
         self.transport = transport
@@ -1110,6 +1200,24 @@ class LocalMcpManager:
         """
         return secret_name(store_key(config.name, config.command or ""), "MCP_IMPORT")
 
+    def _accounts(self, config: ServerConfig) -> list[str]:
+        """Return every Keychain account that a server can use.
+
+        Args:
+            config: The server.
+
+        Returns:
+            The account names.
+        """
+        accounts = [self._client_account(config)]
+        if config.type == "http":
+            accounts.append(self._token_account(config))
+        if config.secret_names:
+            accounts.append(self._values_account(config))
+            if config.command:
+                accounts.append(self._first_values_account(config))
+        return accounts
+
     def _delete_values(self, config: ServerConfig) -> None:
         """Remove the variables or headers of an imported server from the Keychain.
 
@@ -1163,6 +1271,16 @@ class LocalMcpManager:
             return None
         return self.secrets.load(self._first_values_account(config))
 
+    def _cli_environ(self) -> dict[str, str]:
+        """Return the app's environment with the CLI folders that the user set in Skynet.
+
+        Returns:
+            The environment.
+        """
+        # The user can move a CLI's folder in its settings, so its servers come from there.
+        folders = {name: cli_settings.folder_for(name) for name in cli_settings.FOLDER_IDS}
+        return {**self.environ, **{name: folder for name, folder in folders.items() if folder}}
+
     def _import_cli_servers(self) -> None:
         """Bring the servers of the user's CLIs into this list.
 
@@ -1184,18 +1302,19 @@ class LocalMcpManager:
         """
         if self.cli_home is None:
             return
-        # The user can move a CLI's folder in its settings, so its servers come from there.
-        folders = {name: cli_settings.folder_for(name) for name in cli_settings.FOLDER_IDS}
-        environ = {**self.environ, **{name: folder for name, folder in folders.items() if folder}}
+        environ = self._cli_environ()
         stamps = [_modified(path) for _, path, _, _ in config_files(self.cli_home, environ)]
         if stamps == self._cli_stamps:
             return
         record = self.store.directory / IMPORTED_FILE
         complete = True
+        replaced: list[ServerConfig] = []
         changed: list[tuple[ServerConfig, Mapping[str, str]]] = []
         with self.store.locked():
             seen = _read_record(record)
-            servers, unknown_names = self.store.read_to_change()
+            listed_servers, unknown_names = self.store.read_to_change()
+            # The servers of plugins are no part of the record: :meth:`_sync_plugin_servers` alone keeps them.
+            servers = [server for server in listed_servers if not server.plugin]
             before = (set(seen), list(servers))
             cli = find_servers(self.cli_home, environ)
             old_marks = {entry for entry in seen if ":" not in entry}
@@ -1272,9 +1391,16 @@ class LocalMcpManager:
                     seen.add(identity)
             seen -= {f"{_DOUBT}{identity}" for identity in seen}
             if (seen, servers) != before:
+                # The user's own server wins a name; the plugin's one then comes back under another.
+                names = {server.name for server in servers}
+                replaced = [server for server in listed_servers if server.plugin and server.name in names]
                 # The list goes first: a stop between the two writes then loses no server.
-                self.store.write(servers)
+                self.store.write(
+                    [*servers, *(server for server in listed_servers if server.plugin and server.name not in names)]
+                )
                 _replace_file(record, sorted(seen))
+        for server in replaced:
+            self._forget(server)
         for config, values in changed:
             try:
                 complete = self._follow_cli(config, values) and complete
@@ -1283,6 +1409,137 @@ class LocalMcpManager:
                 complete = False
         # The next list tries a server again that waits for the Keychain.
         self._cli_stamps = stamps if complete else None
+
+    def _sync_plugins(self) -> None:
+        """Bring the servers of the CLIs' plugins into this list, and follow each change of the plugins.
+
+        The list must open without them, so a failure changes nothing and goes to the log.
+        """
+        if self.cli_home is None:
+            return
+        try:
+            with self._plugin_lock:
+                environ = self._cli_environ()
+                files = plugin_files(self.cli_home, environ)
+                stamps = [(path, _modified(path)) for path in files]
+                if [*stamps, (self.store.path, _modified(self.store.path))] == self._plugin_stamps:
+                    return
+                plugins = installed_plugins(home=self.cli_home, environ=environ)
+                # The reader takes a broken file as an empty one, and then all its plugins would seem to be gone.
+                state = Path(environ.get("CLAUDE_CONFIG_DIR") or self.cli_home) / ".claude.json"
+                complete = True
+                if not any(_unreadable(path) for path in [*files, state]):
+                    complete = self._write_plugin_servers(plugins, environ)
+                # A server that waits for the Keychain is tried again on the next call.
+                self._plugin_stamps = [*stamps, (self.store.path, _modified(self.store.path))] if complete else None
+        except Exception as error:
+            # The message could hold a value, so only its type goes out.
+            logger.warning("The MCP servers of the plugins cannot be read: %s", type(error).__name__)
+
+    def _plugin_server(
+        self, plugin: InstalledPlugin, name: str, environ: Mapping[str, str]
+    ) -> tuple[ServerConfig, Mapping[str, str]] | None:
+        """Read one server of a plugin, from a copy that has it on when there is one.
+
+        Args:
+            plugin: The plugin.
+            name: The server's name in the plugin.
+            environ: The app's environment.
+
+        Returns:
+            The server and its variables or headers, or ``None`` when Skynet cannot run it.
+        """
+        readable = []
+        for copy in plugin.copies:
+            for server in copy.servers:
+                if server.name != name or self.cli_home is None:
+                    continue
+                cli_name = copy.plugin_id.partition("@")[0]
+                found = read_plugin_server(copy.cli, cli_name, name, server.raw, copy.root, self.cli_home, environ)
+                if found is None:
+                    continue
+                owner = {"plugin": plugin.id, "plugin_server": name, "enabled": copy.enabled and not found.off}
+                try:
+                    readable.append((self._validate({**found.config, **owner})[0], found.values))
+                except McpOAuthError:
+                    logger.info("An MCP server of a plugin of %s does not fit and is skipped.", copy.cli)
+        return next((found for found in readable if found[0].enabled), readable[0] if readable else None)
+
+    def _write_plugin_servers(self, plugins: list[InstalledPlugin], environ: Mapping[str, str]) -> bool:
+        """Make the plugin part of the list the same as the plugins; the user's own servers never change here.
+
+        Args:
+            plugins: Every plugin of the CLIs, also those that are off.
+            environ: The app's environment.
+
+        Returns:
+            Whether the list is up to date.
+        """
+        found = {
+            (plugin.id, server.name): self._plugin_server(plugin, server.name, environ)
+            for plugin in plugins
+            for copy in plugin.copies
+            for server in copy.servers
+        }
+        unsure = _half_there(self.cli_home or Path.home(), environ, plugins)
+        complete = True
+        with self.store.locked():
+            listed_servers, unknown_names = self.store.read_to_change()
+            own = [server for server in listed_servers if not server.plugin]
+            old = {
+                (str(server.plugin), str(server.plugin_server)): server for server in listed_servers if server.plugin
+            }
+            taken = {server.name for server in listed_servers} | set(unknown_names)
+            kept: list[ServerConfig] = []
+            for key in [*old, *(key for key in found if key not in old)]:
+                listed, wanted = old.get(key), found.get(key)
+                if wanted is None:
+                    if listed is not None and (key in found or key[0] in unsure):
+                        # It cannot run now. It keeps its sign-in, and the next call looks again.
+                        kept.append(listed.model_copy(update={"enabled": False}))
+                        complete = complete and key[0] not in unsure
+                    continue
+                config, values = wanted
+                if any(self._same_server(server, config, values) for server in own):
+                    continue
+                if listed is None:
+                    config = config.model_copy(update={"name": free_server_name(*key, taken)})
+                    if not self._save_imported(config, values):
+                        complete = False
+                        continue
+                    taken.add(config.name)
+                    kept.append(config)
+                    continue
+                config = self._with_user_fields(listed, config)
+                stored = self._values_account(listed) == self._values_account(config)
+                if not (stored and self._imported_values(listed) == values) and not self._save_imported(config, values):
+                    complete = False
+                    kept.append(listed.model_copy(update={"enabled": listed.enabled and config.enabled}))
+                    continue
+                kept.append(config)
+            left = [server for server in old.values() if server not in kept]
+            if kept != list(old.values()):
+                self.store.write([*own, *kept])
+        for server in left:
+            self._forget(server)
+        return complete
+
+    @staticmethod
+    def _with_user_fields(listed: ServerConfig, config: ServerConfig) -> ServerConfig:
+        """Give a plugin's server what the user set on it here: its name, its sign-in and its tool approvals.
+
+        Args:
+            listed: The server in the list.
+            config: The server as the plugin has it now.
+
+        Returns:
+            The server. In another place it is another server: it needs a new sign-in, and no tool runs unasked.
+        """
+        if place_mark(listed.url, listed.command, listed.args) == place_mark(config.url, config.command, config.args):
+            fields = {field: getattr(listed, field) or getattr(config, field) for field in _PLUGIN_USER_FIELDS}
+        else:
+            fields = {"tool_approvals": {tool: mode for tool, mode in listed.tool_approvals.items() if mode != "auto"}}
+        return config.model_copy(update={**fields, "name": listed.name})
 
     def _note_doubts(self, seen: set[str], servers: list[ServerConfig], cli: CliServers, old_marks: set[str]) -> None:
         """Note each new entry of the CLIs that can be a server that the user removed.
@@ -1494,6 +1751,8 @@ class LocalMcpManager:
             McpOAuthError: When the body is not valid, the name is taken or the list cannot be read.
         """
         config, client_secret, _ = self._validate(body)
+        if config.plugin or config.plugin_server:
+            raise McpOAuthError("mcp_connection.invalid_request", 422)
         with self.store.locked():
             servers, unknown_names = self.store.read_to_change()
             self._refuse_unknown(config.name, unknown_names)
@@ -1519,7 +1778,8 @@ class LocalMcpManager:
             The server view.
 
         Raises:
-            McpOAuthError: When the server is missing, the result is not valid or the list cannot be read.
+            McpOAuthError: When the server is missing, the result is not valid, the list cannot be read or the
+                plugin of the server owns the field.
         """
         with self._name_lock(name), self.store.locked():
             servers, unknown_names = self.store.read_to_change()
@@ -1532,6 +1792,11 @@ class LocalMcpManager:
                 return self._view(old)
             merged = {**old.model_dump(exclude_none=True), **dict(changes), "name": name}
             config, client_secret, has_secret = self._validate(merged, old)
+            fixed = (
+                ServerConfig.model_fields.keys() - _PLUGIN_USER_FIELDS if old.plugin else {"plugin", "plugin_server"}
+            )
+            if any(getattr(old, field) != getattr(config, field) for field in fixed):
+                raise McpOAuthError("mcp_connection.invalid_request", 409, name=name)
             if from_cli and place_mark(old.url, old.command, old.args) != place_mark(
                 config.url, config.command, config.args
             ):
@@ -1576,7 +1841,7 @@ class LocalMcpManager:
             name: The server name.
 
         Raises:
-            McpOAuthError: When there is no such server or the list cannot be read.
+            McpOAuthError: When there is no such server, the list cannot be read or a plugin brings the server.
         """
         with self._name_lock(name):
             with self.store.locked():
@@ -1585,17 +1850,30 @@ class LocalMcpManager:
                 if config is None:
                     self._refuse_unknown(name, unknown_names)
                     raise McpOAuthError("mcp_connection.not_found", 404)
+                if config.plugin:
+                    raise McpOAuthError("mcp_connection.invalid_request", 409, name=name)
                 self.store.write([server for server in servers if server.name != name])
-            self._stop_login(name)
-            if config.type == "http":
-                self.secrets.delete(self._token_account(config))
-            self.secrets.delete(self._client_account(config))
-            if config.secret_names:
-                self._delete_values(config)
+            self._forget(config)
         # The name is free now for a server of another CLI.
         self._cli_stamps = None
-        with self._lock:
-            self._states.pop(name, None)
+
+    def _forget(self, config: ServerConfig) -> None:
+        """Stop the sign-in of a server that left the list or its place, and delete all that was kept for it.
+
+        Args:
+            config: The server as it was in the list.
+        """
+        with self._name_lock(config.name):
+            self._stop_login(config.name)
+            listed = self._servers().get(config.name)
+            # A server that has the name now can use some of the same Keychain entries.
+            used = self._accounts(listed) if listed else []
+            for account in self._accounts(config):
+                if account not in used:
+                    self.secrets.delete(account)
+            with self._lock:
+                self._states.pop(config.name, None)
+                self._helper_cache.pop(config.name, None)
 
     # Views
 
@@ -1656,7 +1934,10 @@ class LocalMcpManager:
             command=config.command,
             args=tuple(config.args),
         )
-        return find_icon(self.store.path.parent, subject, self.environ)
+        folder = self.store.path.parent
+        icon = find_icon(folder, subject, self.environ)
+        known = None if icon else named_subject(config.plugin_server or name)
+        return find_icon(folder, known, self.environ) if known else icon
 
     def host_icon(self, host: str) -> str | None:
         """Return the logo of an account server, from its host alone.
@@ -1683,6 +1964,7 @@ class LocalMcpManager:
         except Exception as error:
             # The list must open without the CLIs' servers; the message could hold a value, so only its type goes out.
             logger.warning("The MCP servers of the CLIs cannot be added: %s", type(error).__name__)
+        self._sync_plugins()
         # Copy the generations before the read: an edit between the two then
         # changes the generation, and the probe of the old config saves nothing.
         with self._lock:
@@ -2543,13 +2825,23 @@ class LocalMcpManager:
             raise McpOAuthError("mcp_connection.reauth_required", 401, name=name)
         return token
 
-    def run_server_names(self) -> list[str]:
+    def run_server_names(self, *, plugins: bool = True, account_urls: Iterable[str] = ()) -> list[str]:
         """Return the enabled servers a local run gets.
+
+        Args:
+            plugins: False to leave out the servers of plugins, for a CLI that loads its own plugins.
+            account_urls: The URLs that the account is connected to; a server with one of them stays out.
 
         Returns:
             The names.
         """
-        return [server.name for server in self.store.read() if server.enabled]
+        self._sync_plugins()
+        held = {server_key(url) for url in account_urls if url}
+        return [
+            server.name
+            for server in self.store.read()
+            if server.enabled and (plugins or not server.plugin) and not (server.url and server_key(server.url) in held)
+        ]
 
     def tool_approvals(self, name: str) -> dict[str, str]:
         """Return a server's tool approval modes.

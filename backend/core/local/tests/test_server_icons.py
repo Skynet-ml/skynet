@@ -1090,6 +1090,43 @@ def test_the_package_file_beside_a_program_sends_nothing(
     assert web.lookups == []
 
 
+@pytest.mark.parametrize(
+    ("fields", "sent"),
+    [
+        ({}, False),
+        ({"publishConfig": "public"}, False),
+        ({"publishConfig": {"access": "restricted"}}, False),
+        ({"publishConfig": {"access": "public", "registry": "https://npm.acme-internal.com"}}, False),
+        ({"publishConfig": {"access": "public"}, "private": True}, False),
+        ({"publishConfig": {"access": "public"}}, True),
+        ({"publishConfig": {"access": "public", "registry": "https://registry.npmjs.org/"}}, True),
+    ],
+)
+def test_only_a_package_that_says_it_is_public_sends_its_links(
+    web: FakeWeb, tmp_path: Path, find: Callable[..., str | None], fields: dict[str, Any], sent: bool
+) -> None:
+    """The site of an installed package is asked only when its own file says that npm shows it to everyone."""
+    web.pages["https://files.example.org/favicon.ico"] = PNG
+    package = tmp_path / "node_modules" / "files-mcp"
+    manifest = {"name": "files-mcp", "homepage": "https://files.example.org/", **fields}
+    _write(package / "package.json", json.dumps(manifest))
+    script = _write(package / "index.js", "")
+
+    assert find(command="node", args=(str(script),)) == (_url_of(PNG) if sent else None)
+    assert bool(web.lookups) is sent
+
+
+def test_a_name_alone_gives_only_a_known_maker_or_an_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A name that is a path never leaves the applications folder."""
+    monkeypatch.setattr(Path, "is_dir", lambda _path: True)
+
+    assert server_icons.named_subject("Context7") == server_icons.KNOWN_MAKERS["context7"]
+    assert server_icons.named_subject("Acme Notes") == server_icons.IconSubject(app="/Applications/Acme Notes.app")
+    assert server_icons.named_subject("../Acme") is None
+    monkeypatch.setattr(Path, "is_dir", lambda _path: False)
+    assert server_icons.named_subject("Acme Notes") is None
+
+
 def test_a_bad_path_leaves_the_next_source_in_use(
     web: FakeWeb, tmp_path: Path, find: Callable[..., str | None]
 ) -> None:
