@@ -17,8 +17,20 @@ import {
   TRAJECTORY_LAYOUT,
   type LayoutResult,
 } from "../lib/layout";
+import {
+  fitTree,
+  hitScale,
+  labelSize,
+  TALL_LABEL_SCALE,
+  numberScale,
+  smallestGap,
+  type CanvasSize,
+  type View,
+} from "../lib/canvas-view";
 import { usePinchZoom } from "../lib/pinch-zoom";
+import { nextStop, type TreeStop } from "../lib/tree-keys";
 import { displayCandidateId, type RejectedNode, type TrajectoryNode } from "../lib/types";
+import { formatBlackboxScore, sentenceCase } from "@/shared/lib";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { TERMS } from "@/shared/lib/terms";
 import { cn } from "@/shared/lib/utils";
@@ -57,7 +69,11 @@ const ZOOM_WHEEL_FACTOR = 0.0015;
 const ZOOM_BUTTON_IN = 1.25;
 const ZOOM_BUTTON_OUT = 0.8;
 const DRAG_THRESHOLD_PX = 4;
-const FIT_PADDING_PX = 32;
+// Free space between the fitted tree and the legend: a zoomed-out label is
+// drawn larger than its place in the layout and reaches into it.
+const LEGEND_GAP_PX = 16;
+const SCORE_FONT_SIZE = 10.5;
+const NUMBER_FONT_SIZE = 14;
 const CONTAINER_HEIGHT_PX = 560;
 // 44px grid step, 48px padding from edges before the axes start. Kept local
 // rather than shared to avoid cross-feature coupling for two tiny constants.
@@ -68,11 +84,6 @@ const GRID_LINE_COLOR = "var(--tree-grid)";
 // silently dropped and the maximized overlay becomes transparent.
 const SURFACE_GRADIENT =
   "radial-gradient(circle at 50% 42%, var(--muted) 0%, var(--background) 58%)";
-interface View {
-  k: number;
-  tx: number;
-  ty: number;
-}
 
 // Which visual layers of the tree are currently shown; every legend entry
 // doubles as the toggle for its layer.
@@ -89,49 +100,14 @@ export interface TrajectoryTreeProps {
   layoutWithoutRejected?: LayoutResult;
   selectedId: string | null;
   newestId: string | null;
+  // How many decimals every score of the run shows (see runScoreDecimals).
+  scoreDecimals: number;
   onSelectCandidate: (id: string) => void;
   onSelectRejected: (rejectionId: string) => void;
 }
 
-function clampScale(k: number): number {
-  return Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, k));
-}
-
-// The score ring is a stroked circle: `pathLength` normalizes the
-// circumference to `total` units so each segment spans exactly its fraction,
-// and the dash offset rotates the arc to start at 12 o'clock (a circle's
-// path begins at 3 o'clock). A full ring is just an undashed stroke — no
-// closed-arc special case needed.
 const RING_R = TRAJECTORY_LAYOUT.nodeRadius - DONUT_RING_THICKNESS / 2;
-const RING_CIRCUMFERENCE = 2 * Math.PI * RING_R;
-const RING_SEG_GAP_PX = 1.2;
-
-function ringSegment(
-  node: TrajectoryNode,
-  key: string,
-  fill: string,
-  startUnit: number,
-  lengthUnits: number,
-  total: number,
-): React.ReactNode {
-  const gapUnits = (RING_SEG_GAP_PX / RING_CIRCUMFERENCE) * total;
-  const full = lengthUnits >= total;
-  const dashLen = Math.max(0.05, lengthUnits - gapUnits);
-  return (
-    <circle
-      key={key}
-      cx={node.x}
-      cy={node.y}
-      r={RING_R}
-      fill="none"
-      stroke={fill}
-      strokeWidth={DONUT_RING_THICKNESS}
-      pathLength={total}
-      strokeDasharray={full ? undefined : `${dashLen} ${total - dashLen}`}
-      strokeDashoffset={full ? undefined : -(0.75 * total + startUnit)}
-    />
-  );
-}
+const INNER_R = TRAJECTORY_LAYOUT.nodeRadius - DONUT_RING_THICKNESS;
 
 // Filter layers stay mounted and cross-fade on legend toggles, so switching
 // a layer reads as a dissolve rather than a pop. Pointer events are cut
@@ -159,39 +135,39 @@ function LayerFade({
 }
 
 // A scorer has no pass/fail verdict, so the ring is one arc on a
-// faint track that fills to the candidate's aggregate score.
-function renderScoreRing(
-  node: TrajectoryNode,
-  fraction: number,
-  show: boolean,
-  reduceMotion: boolean,
-): React.ReactNode {
+// faint track that fills to the candidate's aggregate score. `pathLength`
+// makes the circumference one unit, so the arc is exactly the score, and the
+// dash offset starts it at 12 o'clock (a circle's path begins at 3 o'clock).
+function renderScoreRing(fraction: number, show: boolean, reduceMotion: boolean): React.ReactNode {
   const clamped = Math.max(0, Math.min(1, fraction));
   return (
     <LayerFade show={show} reduceMotion={reduceMotion}>
       <circle
-        cx={node.x}
-        cy={node.y}
         r={RING_R}
         fill="none"
         stroke={SCORE_TRACK_STROKE}
         strokeWidth={DONUT_RING_THICKNESS}
       />
-      {clamped > 0 ? ringSegment(node, "score", DONUT_PASS_FILL, 0, clamped, 1) : null}
+      {clamped > 0 ? (
+        <circle
+          data-score-arc
+          r={RING_R}
+          fill="none"
+          stroke={DONUT_PASS_FILL}
+          strokeWidth={DONUT_RING_THICKNESS}
+          pathLength={1}
+          strokeDasharray={clamped === 1 ? undefined : `${clamped} ${1 - clamped}`}
+          strokeDashoffset={clamped === 1 ? undefined : -0.75}
+        />
+      ) : null}
     </LayerFade>
   );
 }
 
-function fitView(size: { w: number; h: number }, layoutW: number, layoutH: number): View {
-  if (size.w < 2 || size.h < 2 || layoutW <= 0 || layoutH <= 0) {
-    return { k: 1, tx: 0, ty: 0 };
-  }
-  const padded = FIT_PADDING_PX * 2;
-  const k = clampScale(Math.min((size.w - padded) / layoutW, (size.h - padded) / layoutH));
-  const tx = (size.w - layoutW * k) / 2;
-  const ty = (size.h - layoutH * k) / 2;
-  return { k, tx, ty };
-}
+const candidateKey = (id: string) => `c:${id}`;
+const rejectedKey = (id: string) => `r:${id}`;
+
+const TREE_KEYS = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"]);
 
 const MORPH_TRANSITION = { duration: 0.45, ease: [0.2, 0.8, 0.2, 1] } as const;
 
@@ -237,19 +213,32 @@ function useLayoutMorph(
     : { layout: target, progress: 1 };
 }
 
+/**
+ * Whether a drawer is over the fullscreen canvas, so Escape is for the drawer.
+ * Ask in the capture phase: later, the drawer already closed itself.
+ */
+export function drawerIsOpen(): boolean {
+  return document.querySelector('[role="dialog"][data-state="open"]') !== null;
+}
+
 export function TrajectoryTree({
   layout: fullLayout,
   layoutWithoutRejected,
   selectedId,
   newestId,
+  scoreDecimals,
   onSelectCandidate,
   onSelectRejected,
 }: TrajectoryTreeProps) {
   const reduceMotion = useReducedMotion();
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [size, setSize] = useState({ w: 0, h: 0 });
+  const controlsRef = useRef<HTMLDivElement | null>(null);
+  const legendRef = useRef<HTMLDivElement | null>(null);
+  const [size, setSize] = useState<CanvasSize>({ w: 0, h: 0, top: 0, bottom: 0 });
   const [view, setView] = useState<View>({ k: 1, tx: 0, ty: 0 });
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  // The node that Tab lands on, once the arrow keys moved it off the selected one.
+  const [focusKey, setFocusKey] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
   const [layers, setLayers] = useState<LayerVisibility>({
@@ -301,19 +290,47 @@ export function TrajectoryTree({
     // Seed size synchronously so the SVG viewBox is correct on the first paint
     // after a portal move (ResizeObserver's initial dispatch is async and would
     // otherwise paint one frame with the previous container's dimensions).
-    const r = el.getBoundingClientRect();
-    setSize({ w: r.width, h: r.height });
-    const ro = new ResizeObserver((entries) => {
-      for (const e of entries) {
-        const { width: w, height: h } = e.contentRect;
-        setSize({ w, h });
-      }
-    });
+    const controls = controlsRef.current;
+    const legend = legendRef.current;
+    const measure = () => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      const top = controls === null ? 0 : controls.offsetTop + controls.offsetHeight;
+      const bottom = legend === null ? 0 : h - legend.offsetTop + LEGEND_GAP_PX;
+      setSize((prev) =>
+        prev.w === w && prev.h === h && prev.top === top && prev.bottom === bottom
+          ? prev
+          : { w, h, top, bottom },
+      );
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
+    // The legend wraps to more rows on a narrow canvas and gains an entry with
+    // the first rejected proposal.
+    if (controls !== null) ro.observe(controls);
+    if (legend !== null) ro.observe(legend);
     return () => ro.disconnect();
     // Re-attach when the maximize toggle moves the container via portal: React
     // unmounts/remounts the host div, so the previous observer is stale.
   }, [isMaximized]);
+
+  const winner = nodes.find((node) => node.isWinner) ?? nodes[0];
+  const focusX = winner?.x ?? 0;
+  const focusY = winner?.y ?? 0;
+  const fit = useMemo(
+    () =>
+      fitTree(
+        size,
+        // The layout ends one node radius further from its last column than it
+        // starts before its first, which would frame the tree off center.
+        { width: width - TRAJECTORY_LAYOUT.nodeRadius, height },
+        { x: focusX, y: focusY },
+      ),
+    [size, width, height, focusX, focusY],
+  );
+  // A tree that only fits below the usual floor can still be zoomed out to its fit.
+  const zoomMin = Math.min(ZOOM_MIN, fit.k);
 
   // Toggling rejected proposals reshapes the whole tree, so it recenters even
   // after the user has panned. Declared before the fit effect so both run in
@@ -327,7 +344,6 @@ export function TrajectoryTree({
   useEffect(() => {
     if (size.w < 2 || size.h < 2) return;
     if (userInteractedRef.current) return;
-    const fit = fitView(size, width, height);
     const from = recenterFromRef.current;
     if (from === null || from >= 1) {
       setView(fit);
@@ -342,7 +358,7 @@ export function TrajectoryTree({
       tx: v.tx + (fit.tx - v.tx) * step,
       ty: v.ty + (fit.ty - v.ty) * step,
     }));
-  }, [size, width, height, morphProgress]);
+  }, [size, fit, morphProgress]);
 
   // Toggling maximize resizes the container; release the interaction lock so
   // the new viewport gets a fresh fit.
@@ -358,28 +374,31 @@ export function TrajectoryTree({
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !drawerIsOpen()) {
         e.preventDefault();
         setIsMaximized(false);
       }
     };
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
     return () => {
       document.body.style.overflow = prevOverflow;
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, true);
     };
   }, [isMaximized]);
 
-  const zoomAt = useCallback((cx: number, cy: number, factor: number) => {
-    setView((v) => {
-      const nextK = clampScale(v.k * factor);
-      if (nextK === v.k) return v;
-      userInteractedRef.current = true;
-      const wx = (cx - v.tx) / v.k;
-      const wy = (cy - v.ty) / v.k;
-      return { k: nextK, tx: cx - wx * nextK, ty: cy - wy * nextK };
-    });
-  }, []);
+  const zoomAt = useCallback(
+    (cx: number, cy: number, factor: number) => {
+      setView((v) => {
+        const nextK = Math.max(zoomMin, Math.min(ZOOM_MAX, v.k * factor));
+        if (nextK === v.k) return v;
+        userInteractedRef.current = true;
+        const wx = (cx - v.tx) / v.k;
+        const wy = (cy - v.ty) / v.k;
+        return { k: nextK, tx: cx - wx * nextK, ty: cy - wy * nextK };
+      });
+    },
+    [zoomMin],
+  );
 
   useEffect(() => {
     const container = containerRef.current;
@@ -417,12 +436,12 @@ export function TrajectoryTree({
         pointerId: e.pointerId,
         startClientX: e.clientX,
         startClientY: e.clientY,
-        startTx: view.tx,
-        startTy: view.ty,
+        startTx: 0,
+        startTy: 0,
         moved: false,
       };
     },
-    [view.tx, view.ty, pinchStart],
+    [pinchStart],
   );
 
   const handlePointerMove = useCallback(
@@ -434,6 +453,9 @@ export function TrajectoryTree({
       const dy = e.clientY - ps.startClientY;
       if (!ps.moved && Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
         ps.moved = true;
+        // A new candidate can move the view between the press and the drag.
+        ps.startTx = view.tx;
+        ps.startTy = view.ty;
         userInteractedRef.current = true;
         setIsDragging(true);
         (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
@@ -442,7 +464,7 @@ export function TrajectoryTree({
         setView((v) => ({ k: v.k, tx: ps.startTx + dx, ty: ps.startTy + dy }));
       }
     },
-    [pinchMove],
+    [view.tx, view.ty, pinchMove],
   );
 
   const handlePointerUp = useCallback(
@@ -486,16 +508,92 @@ export function TrajectoryTree({
   );
   const resetView = useCallback(() => {
     userInteractedRef.current = false;
-    setView(fitView(size, width, height));
-  }, [size, width, height]);
-  const isTransformed = useMemo(() => {
-    const baseline = fitView(size, width, height);
-    return view.k !== baseline.k || view.tx !== baseline.tx || view.ty !== baseline.ty;
-  }, [view, size, width, height]);
+    setView(fit);
+  }, [fit]);
+  const isTransformed = view.k !== fit.k || view.tx !== fit.tx || view.ty !== fit.ty;
+
+  const stops = useMemo<TreeStop[]>(
+    () => [
+      ...nodes.map((node) => ({
+        key: candidateKey(node.candidate_id),
+        parent: node.parent_id === null ? null : candidateKey(node.parent_id),
+        x: node.x,
+        y: node.y,
+      })),
+      ...(layers.rejected ? ghosts : []).map((ghost) => ({
+        key: rejectedKey(ghost.rejection_id),
+        parent: candidateKey(ghost.parent_id),
+        x: ghost.x,
+        y: ghost.y,
+      })),
+    ],
+    [nodes, ghosts, layers.rejected],
+  );
+  const columnGap = useMemo(() => smallestGap(stops), [stops]);
+  const hasStop = (key: string | null) => key !== null && stops.some((stop) => stop.key === key);
+  const selectedKey = selectedId === null ? null : candidateKey(selectedId);
+  const tabStop = hasStop(focusKey)
+    ? focusKey
+    : hasStop(selectedKey)
+      ? selectedKey
+      : (stops[0]?.key ?? null);
+
+  const handleTreeKeyDown = (e: React.KeyboardEvent<SVGGElement>) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const item = (e.target as Element).closest<SVGGElement>("[data-tree-key]");
+    const from = item?.dataset.treeKey;
+    if (from === undefined) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      const id = from.slice(2);
+      if (from === rejectedKey(id)) onSelectRejected(id);
+      else onSelectCandidate(id);
+      return;
+    }
+    if (!TREE_KEYS.has(e.key)) return;
+    e.preventDefault();
+    const to = stops.find((stop) => stop.key === nextStop(stops, from, e.key));
+    if (to === undefined) return;
+    setFocusKey(to.key);
+    for (const node of e.currentTarget.querySelectorAll<SVGGElement>("[data-tree-key]")) {
+      if (node.dataset.treeKey === to.key) node.focus();
+    }
+    // Pan only as far as a node outside the free canvas needs.
+    const margin = TRAJECTORY_LAYOUT.nodeRadius * view.k + LEGEND_GAP_PX;
+    const into = (at: number, low: number, high: number) =>
+      at < low + margin ? low + margin - at : at > high - margin ? high - margin - at : 0;
+    const dx = into(view.tx + to.x * view.k, 0, size.w);
+    const dy = into(view.ty + to.y * view.k, size.top - LEGEND_GAP_PX, size.h - size.bottom);
+    if (dx === 0 && dy === 0) return;
+    userInteractedRef.current = true;
+    setView((v) => ({ k: v.k, tx: v.tx + dx, ty: v.ty + dy }));
+  };
+
+  const characters = useMemo(
+    () =>
+      Math.max(
+        ...nodes.map((node) => formatBlackboxScore(node.score, scoreDecimals).length),
+        ...ghosts.map((ghost) => formatBlackboxScore(ghost.proposal_score, scoreDecimals).length),
+      ),
+    [nodes, ghosts, scoreDecimals],
+  );
 
   if (nodes.length === 0) return null;
 
   const transform = `translate(${view.tx}, ${view.ty}) scale(${view.k})`;
+
+  const label = labelSize(view.k, SCORE_FONT_SIZE, characters, columnGap);
+  // Set on the parent of the memoized tree, so a zoom step does not render it again.
+  const labelVars = {
+    "--tree-label-scale": label.scale,
+    "--tree-hit-scale": hitScale(view.k, TRAJECTORY_LAYOUT.nodeRadius, columnGap),
+    ...Object.fromEntries(
+      [1, 2, 3, 4].map((digits) => [
+        `--tree-number-scale-${digits}`,
+        numberScale(view.k, NUMBER_FONT_SIZE, digits, INNER_R),
+      ]),
+    ),
+  } as React.CSSProperties;
 
   const gridScreenStep = GRID_STEP * view.k;
 
@@ -516,14 +614,13 @@ export function TrajectoryTree({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
-      role="tree"
-      aria-label={msg("trajectory.a11y.tree_label")}
     >
       <svg
         width="100%"
         height="100%"
         viewBox={`0 0 ${Math.max(size.w, 1)} ${Math.max(size.h, 1)}`}
         preserveAspectRatio="xMidYMid meet"
+        className="select-none"
         style={{
           display: "block",
           direction: "ltr",
@@ -553,7 +650,13 @@ export function TrajectoryTree({
             <rect width={size.w} height={size.h} fill="url(#trajectory-grid)" />
           </>
         ) : null}
-        <g transform={transform}>
+        <g
+          transform={transform}
+          role="tree"
+          aria-label={msg("trajectory.a11y.tree_label")}
+          onKeyDown={handleTreeKeyDown}
+          style={labelVars}
+        >
           <TreeContent
             nodes={nodes}
             ghosts={ghosts}
@@ -562,6 +665,10 @@ export function TrajectoryTree({
             selectedId={selectedId}
             hoveredId={hoveredId}
             newestId={newestId}
+            tabStop={tabStop}
+            scoreDecimals={scoreDecimals}
+            allLabels={label.fits}
+            tallLabels={label.scale > TALL_LABEL_SCALE}
             showScore={layers.score}
             showWinner={layers.winner}
             showRejected={layers.rejected}
@@ -569,14 +676,18 @@ export function TrajectoryTree({
             onNodeClick={handleNodeClick}
             onGhostClick={handleGhostClick}
             onHover={setHoveredId}
+            onFocusStop={setFocusKey}
           />
         </g>
       </svg>
 
       <CanvasControlGroup
+        ref={controlsRef}
         data-trajectory-controls
         className={
-          isMaximized ? "absolute top-4 start-4 z-20 shadow-[var(--shadow-float)]" : "absolute top-3 end-3 z-20"
+          isMaximized
+            ? "absolute top-4 start-4 z-20 shadow-[var(--shadow-float)]"
+            : "absolute top-3 end-3 z-20"
         }
       >
         <CanvasControlButton
@@ -606,7 +717,10 @@ export function TrajectoryTree({
         />
       </CanvasControlGroup>
 
-      <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center">
+      <div
+        ref={legendRef}
+        className="@container pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center"
+      >
         <div className="pointer-events-auto inline-flex flex-wrap items-center gap-x-1 gap-y-1 rounded-lg border border-border/70 bg-background/85 px-2 py-1 text-[11px] font-medium text-muted-foreground/90 backdrop-blur-sm">
           <LegendToggle
             pressed={layers.score}
@@ -629,7 +743,7 @@ export function TrajectoryTree({
                 {msg("trajectory.node.winning_label")}
               </span>
             }
-            label={TERMS.winningCandidate}
+            label={sentenceCase(TERMS.winningCandidate)}
           />
           {fullLayout.ghosts.length > 0 ? (
             <>
@@ -680,6 +794,12 @@ interface TreeContentProps {
   selectedId: string | null;
   hoveredId: string | null;
   newestId: string | null;
+  tabStop: string | null;
+  scoreDecimals: number;
+  // Off when the columns are too close: then a score shows only where its row
+  // has room, and on the winner, the selected and the pointed-at node.
+  allLabels: boolean;
+  tallLabels: boolean;
   showScore: boolean;
   showWinner: boolean;
   showRejected: boolean;
@@ -687,6 +807,7 @@ interface TreeContentProps {
   onNodeClick: (id: string, e: React.MouseEvent) => void;
   onGhostClick: (rejectionId: string, e: React.MouseEvent) => void;
   onHover: (id: string | null) => void;
+  onFocusStop: (key: string) => void;
 }
 
 // The edge/ghost/node geometry is expressed in layout coordinates and never
@@ -702,6 +823,10 @@ const TreeContent = memo(function TreeContent({
   selectedId,
   hoveredId,
   newestId,
+  tabStop,
+  scoreDecimals,
+  allLabels,
+  tallLabels,
   showScore,
   showWinner,
   showRejected,
@@ -709,11 +834,18 @@ const TreeContent = memo(function TreeContent({
   onNodeClick,
   onGhostClick,
   onHover,
+  onFocusStop,
 }: TreeContentProps) {
   const [hoveredGhostId, setHoveredGhostId] = useState<string | null>(null);
   // A 0–1 scorer fills the arc with the raw score; anything on a larger
   // scale is measured against the tree's best candidate instead.
   const scoreScale = useMemo(() => Math.max(1, ...nodes.map((n) => n.score)), [nodes]);
+  const rowSizes = useMemo(() => {
+    const sizes = new Map<number, number>();
+    for (const { y } of [...nodes, ...ghosts]) sizes.set(y, (sizes.get(y) ?? 0) + 1);
+    return sizes;
+  }, [nodes, ghosts]);
+  const ghostParents = useMemo(() => new Set(ghosts.map((ghost) => ghost.parent_id)), [ghosts]);
   return (
     <>
       <g>
@@ -779,65 +911,64 @@ const TreeContent = memo(function TreeContent({
       <g>
         {ghosts.map((ghost) => {
           const isHovered = ghost.rejection_id === hoveredGhostId;
+          const key = rejectedKey(ghost.rejection_id);
+          const score = formatBlackboxScore(ghost.proposal_score, scoreDecimals);
           const r = TRAJECTORY_LAYOUT.nodeRadius;
           const mark = r * 0.28;
           const restOpacity = !showRejected ? 0 : isHovered ? 0.95 : 0.7;
           return (
-            <motion.g
-              key={`ghost-${ghost.rejection_id}`}
-              role="treeitem"
-              aria-label={formatMsg("trajectory.a11y.ghost_label", {
-                parent: displayCandidateId(ghost.parent_id),
-                score: ghost.proposal_score.toFixed(2),
-              })}
-              aria-selected={false}
-              tabIndex={-1}
-              onMouseEnter={() => setHoveredGhostId(ghost.rejection_id)}
-              onMouseLeave={() => setHoveredGhostId(null)}
-              onClick={(e) => onGhostClick(ghost.rejection_id, e)}
-              aria-hidden={!showRejected}
-              initial={reduceMotion ? false : { scale: 0.7, opacity: 0 }}
-              animate={{ scale: 1, opacity: restOpacity }}
-              transition={
-                reduceMotion ? { duration: 0 } : { duration: 0.35, ease: [0.2, 0.8, 0.2, 1] }
-              }
-              pointerEvents={showRejected ? "auto" : "none"}
-              style={{ cursor: "pointer" }}
-            >
-              <circle
-                cx={ghost.x}
-                cy={ghost.y}
-                r={r - 0.75}
-                fill={GHOST_FILL}
-                fillOpacity={0.55}
-                stroke={isHovered ? GHOST_STROKE_HOVER : GHOST_STROKE}
-                strokeWidth={1.5}
-                strokeDasharray="5 4"
-              />
-              <path
-                d={`M ${ghost.x - mark} ${ghost.y - mark} L ${ghost.x + mark} ${ghost.y + mark} M ${ghost.x + mark} ${ghost.y - mark} L ${ghost.x - mark} ${ghost.y + mark}`}
-                stroke={GHOST_STROKE}
-                strokeWidth={1.6}
-                strokeLinecap="round"
-                pointerEvents="none"
-              />
-              <text
-                x={ghost.x}
-                y={ghost.y + r + 14}
-                textAnchor="middle"
-                fontFamily="var(--font-mono, monospace)"
-                fontSize="10.5"
-                fontWeight={600}
-                fill="color-mix(in srgb, var(--foreground) 60%, transparent)"
-                stroke={LABEL_HALO}
-                strokeWidth={2.5}
-                strokeLinejoin="round"
-                pointerEvents="none"
-                style={{ fontVariantNumeric: "tabular-nums", paintOrder: "stroke" }}
+            <g key={`ghost-${ghost.rejection_id}`} transform={`translate(${ghost.x} ${ghost.y})`}>
+              <motion.g
+                role="treeitem"
+                data-tree-key={key}
+                aria-label={formatMsg("trajectory.a11y.ghost_label", {
+                  parent: displayCandidateId(ghost.parent_id),
+                  score,
+                })}
+                aria-selected={false}
+                tabIndex={showRejected && key === tabStop ? 0 : -1}
+                onFocus={() => onFocusStop(key)}
+                onMouseEnter={() => setHoveredGhostId(ghost.rejection_id)}
+                onMouseLeave={() => setHoveredGhostId(null)}
+                onClick={(e) => onGhostClick(ghost.rejection_id, e)}
+                aria-hidden={!showRejected}
+                className="group/node outline-none"
+                initial={reduceMotion ? false : { ...GROW_ORIGIN, scale: 0.7, opacity: 0 }}
+                animate={{ scale: 1, opacity: restOpacity }}
+                transition={
+                  reduceMotion ? { duration: 0 } : { duration: 0.35, ease: [0.2, 0.8, 0.2, 1] }
+                }
+                pointerEvents={showRejected ? "auto" : "none"}
+                style={{ cursor: "pointer", transformBox: "view-box" }}
               >
-                {ghost.proposal_score.toFixed(2)}
-              </text>
-            </motion.g>
+                <HitArea />
+                <FocusRing radius={r + 9} />
+                <circle
+                  r={r - 0.75}
+                  fill={GHOST_FILL}
+                  fillOpacity={0.55}
+                  stroke={isHovered ? GHOST_STROKE_HOVER : GHOST_STROKE}
+                  strokeWidth={1.5}
+                  strokeDasharray="5 4"
+                />
+                <path
+                  d={`M ${-mark} ${-mark} L ${mark} ${mark} M ${mark} ${-mark} L ${-mark} ${mark}`}
+                  stroke={GHOST_STROKE}
+                  strokeWidth={1.6}
+                  strokeLinecap="round"
+                  pointerEvents="none"
+                />
+                {allLabels || rowSizes.get(ghost.y) === 1 || isHovered ? (
+                  <g style={LABEL_STYLE}>
+                    <ScoreText
+                      y={10}
+                      fill="color-mix(in srgb, var(--foreground) 60%, transparent)"
+                      text={score}
+                    />
+                  </g>
+                ) : null}
+              </motion.g>
+            </g>
           );
         })}
       </g>
@@ -847,167 +978,222 @@ const TreeContent = memo(function TreeContent({
           const isSelected = node.candidate_id === selectedId;
           const isHovered = node.candidate_id === hoveredId;
           const isNewest = node.candidate_id === newestId;
+          const key = candidateKey(node.candidate_id);
+          const number = displayCandidateId(node.candidate_id);
+          const score = formatBlackboxScore(node.score, scoreDecimals);
           const coreStroke = isSelected
             ? NODE_CORE_STROKE_SELECTED
             : isHovered
               ? NODE_CORE_STROKE_HOVER
               : NODE_CORE_STROKE;
-          const innerRadius = TRAJECTORY_LAYOUT.nodeRadius - DONUT_RING_THICKNESS;
           const winnerShown = node.isWinner && showWinner;
+          // Zoomed far out, the badge and the score together would cover a
+          // child of the winner; the gold ring still marks it.
+          const badgeShown =
+            winnerShown &&
+            !(tallLabels && (node.children.length > 0 || ghostParents.has(node.candidate_id)));
+          // Zoomed out, the badge is as wide as a column, so it goes under the
+          // row of scores and not between them.
+          const scoreBelowBadge = node.isWinner && !tallLabels;
+          const labelShown =
+            allLabels || rowSizes.get(node.y) === 1 || node.isWinner || isSelected || isHovered;
           return (
-            <motion.g
-              key={node.candidate_id}
-              role="treeitem"
-              aria-label={formatMsg("trajectory.a11y.node_label", {
-                id: displayCandidateId(node.candidate_id),
-                gen: node.generation,
-                score: node.score.toFixed(2),
-              })}
-              aria-selected={isSelected}
-              tabIndex={isSelected ? 0 : -1}
-              onMouseEnter={() => onHover(node.candidate_id)}
-              onMouseLeave={() => onHover(null)}
-              onClick={(e) => onNodeClick(node.candidate_id, e)}
-              initial={
-                reduceMotion
-                  ? false
-                  : isNewest
-                    ? { scale: 0, opacity: 0 }
-                    : { scale: 0.7, opacity: 0 }
-              }
-              animate={reduceMotion ? undefined : { scale: 1, opacity: 1 }}
-              transition={reduceMotion ? undefined : { duration: 0.45, ease: [0.2, 0.8, 0.2, 1] }}
-              style={{ cursor: "pointer" }}
-            >
-              {isNewest && !reduceMotion ? (
-                <motion.circle
-                  cx={node.x}
-                  cy={node.y}
-                  r={TRAJECTORY_LAYOUT.nodeRadius}
-                  fill="none"
-                  stroke={WINNER_INDICATOR}
-                  strokeWidth="1.6"
-                  initial={{ r: TRAJECTORY_LAYOUT.nodeRadius, opacity: 0.6 }}
-                  animate={{ r: TRAJECTORY_LAYOUT.nodeRadius * 2.2, opacity: 0 }}
-                  transition={{ duration: 1.2, ease: "easeOut", repeat: 2 }}
-                />
-              ) : null}
-              {isSelected ? (
-                <circle
-                  cx={node.x}
-                  cy={node.y}
-                  r={TRAJECTORY_LAYOUT.nodeRadius + 5}
-                  fill="none"
-                  stroke={NODE_CORE_STROKE_SELECTED}
-                  strokeWidth={1.5}
-                  strokeOpacity={0.7}
-                />
-              ) : null}
-              {node.isWinner ? (
-                <LayerFade show={showWinner} reduceMotion={reduceMotion}>
-                  <circle
-                    cx={node.x}
-                    cy={node.y}
-                    r={TRAJECTORY_LAYOUT.nodeRadius + 11}
+            <g key={node.candidate_id} transform={`translate(${node.x} ${node.y})`}>
+              <motion.g
+                role="treeitem"
+                data-tree-key={key}
+                aria-label={formatMsg("trajectory.a11y.node_label", {
+                  id: number,
+                  gen: node.generation,
+                  score,
+                })}
+                aria-selected={isSelected}
+                tabIndex={key === tabStop ? 0 : -1}
+                onFocus={() => onFocusStop(key)}
+                onMouseEnter={() => onHover(node.candidate_id)}
+                onMouseLeave={() => onHover(null)}
+                onClick={(e) => onNodeClick(node.candidate_id, e)}
+                className="group/node outline-none"
+                initial={
+                  reduceMotion ? false : { ...GROW_ORIGIN, scale: isNewest ? 0 : 0.7, opacity: 0 }
+                }
+                animate={reduceMotion ? undefined : { scale: 1, opacity: 1 }}
+                transition={reduceMotion ? undefined : { duration: 0.45, ease: [0.2, 0.8, 0.2, 1] }}
+                style={{ cursor: "pointer", transformBox: "view-box" }}
+              >
+                <HitArea />
+                <FocusRing radius={TRAJECTORY_LAYOUT.nodeRadius + (winnerShown ? 17 : 9)} />
+                {isNewest && !reduceMotion ? (
+                  <motion.circle
+                    r={TRAJECTORY_LAYOUT.nodeRadius}
                     fill="none"
-                    stroke={WINNER_HALO}
-                    strokeWidth={3}
+                    stroke={WINNER_INDICATOR}
+                    strokeWidth="1.6"
+                    initial={{ r: TRAJECTORY_LAYOUT.nodeRadius, opacity: 0.6 }}
+                    animate={{ r: TRAJECTORY_LAYOUT.nodeRadius * 2.2, opacity: 0 }}
+                    transition={{ duration: 1.2, ease: "easeOut", repeat: 2 }}
                   />
-                  {reduceMotion ? null : (
-                    <motion.circle
-                      cx={node.x}
-                      cy={node.y}
+                ) : null}
+                {isSelected ? (
+                  <circle
+                    r={TRAJECTORY_LAYOUT.nodeRadius + 5}
+                    fill="none"
+                    stroke={NODE_CORE_STROKE_SELECTED}
+                    strokeWidth={1.5}
+                    strokeOpacity={0.7}
+                  />
+                ) : null}
+                {node.isWinner ? (
+                  <LayerFade show={showWinner} reduceMotion={reduceMotion}>
+                    <circle
+                      r={TRAJECTORY_LAYOUT.nodeRadius + 11}
+                      fill="none"
+                      stroke={WINNER_HALO}
+                      strokeWidth={3}
+                    />
+                    {reduceMotion ? null : (
+                      <motion.circle
+                        r={TRAJECTORY_LAYOUT.nodeRadius + 4}
+                        fill="none"
+                        stroke={WINNER_INDICATOR}
+                        strokeWidth={1.4}
+                        initial={{
+                          opacity: 0.5,
+                          r: TRAJECTORY_LAYOUT.nodeRadius + 4,
+                        }}
+                        animate={{
+                          opacity: [0.5, 0.12, 0.5],
+                          r: [
+                            TRAJECTORY_LAYOUT.nodeRadius + 4,
+                            TRAJECTORY_LAYOUT.nodeRadius + 10,
+                            TRAJECTORY_LAYOUT.nodeRadius + 4,
+                          ],
+                        }}
+                        transition={{
+                          duration: 3.2,
+                          ease: "easeInOut",
+                          repeat: Infinity,
+                        }}
+                      />
+                    )}
+                    <circle
                       r={TRAJECTORY_LAYOUT.nodeRadius + 4}
                       fill="none"
                       stroke={WINNER_INDICATOR}
-                      strokeWidth={1.4}
-                      initial={{
-                        opacity: 0.5,
-                        r: TRAJECTORY_LAYOUT.nodeRadius + 4,
-                      }}
-                      animate={{
-                        opacity: [0.5, 0.12, 0.5],
-                        r: [
-                          TRAJECTORY_LAYOUT.nodeRadius + 4,
-                          TRAJECTORY_LAYOUT.nodeRadius + 10,
-                          TRAJECTORY_LAYOUT.nodeRadius + 4,
-                        ],
-                      }}
-                      transition={{
-                        duration: 3.2,
-                        ease: "easeInOut",
-                        repeat: Infinity,
-                      }}
+                      strokeWidth={2.6}
                     />
-                  )}
-                  <circle
-                    cx={node.x}
-                    cy={node.y}
-                    r={TRAJECTORY_LAYOUT.nodeRadius + 4}
-                    fill="none"
-                    stroke={WINNER_INDICATOR}
-                    strokeWidth={2.6}
-                  />
-                </LayerFade>
-              ) : null}
-              {renderScoreRing(node, node.score / scoreScale, showScore, reduceMotion)}
-              <circle
-                cx={node.x}
-                cy={node.y}
-                r={innerRadius}
-                fill={winnerShown ? WINNER_FILL : NODE_CORE_FILL}
-                stroke={coreStroke}
-                strokeWidth={isSelected ? 1.4 : 0.8}
-                style={{
-                  transition: "fill 250ms ease, stroke 120ms ease, stroke-width 120ms ease",
-                }}
-              />
-              <text
-                x={node.x}
-                y={node.y + 5}
-                textAnchor="middle"
-                fontFamily="var(--font-mono, monospace)"
-                fontSize="14"
-                fontWeight={700}
-                fill={winnerShown ? "var(--tree-winner-number)" : "var(--foreground)"}
-                pointerEvents="none"
-              >
-                {displayCandidateId(node.candidate_id)}
-              </text>
-              {node.isWinner ? (
-                <LayerFade show={showWinner} reduceMotion={reduceMotion}>
-                  <WinnerBadge x={node.x} y={node.y + TRAJECTORY_LAYOUT.nodeRadius + 4} />
-                </LayerFade>
-              ) : null}
-              <motion.g
-                initial={false}
-                animate={{ y: node.isWinner && !showWinner ? -20 : 0 }}
-                transition={reduceMotion ? { duration: 0 } : { duration: 0.25, ease: "easeOut" }}
-              >
+                  </LayerFade>
+                ) : null}
+                {renderScoreRing(node.score / scoreScale, showScore, reduceMotion)}
+                <circle
+                  r={INNER_R}
+                  fill={winnerShown ? WINNER_FILL : NODE_CORE_FILL}
+                  stroke={coreStroke}
+                  strokeWidth={isSelected ? 1.4 : 0.8}
+                  style={{
+                    transition: "fill 250ms ease, stroke 120ms ease, stroke-width 120ms ease",
+                  }}
+                />
                 <text
-                  x={node.x}
-                  y={node.y + TRAJECTORY_LAYOUT.nodeRadius + (node.isWinner ? 34 : 14)}
+                  y={5}
                   textAnchor="middle"
                   fontFamily="var(--font-mono, monospace)"
-                  fontSize="10.5"
-                  fontWeight={600}
-                  fill="color-mix(in srgb, var(--foreground) 72%, transparent)"
-                  stroke={LABEL_HALO}
-                  strokeWidth={2.5}
-                  strokeLinejoin="round"
+                  fontSize={NUMBER_FONT_SIZE}
+                  fontWeight={700}
+                  fill={winnerShown ? "var(--tree-winner-number)" : "var(--foreground)"}
                   pointerEvents="none"
-                  style={{ fontVariantNumeric: "tabular-nums", paintOrder: "stroke" }}
+                  style={{
+                    transform: `scale(var(--tree-number-scale-${Math.min(4, number.length)}))`,
+                  }}
                 >
-                  {node.score.toFixed(2)}
+                  {number}
                 </text>
+                {labelShown ? (
+                  <g style={LABEL_STYLE}>
+                    {node.isWinner ? (
+                      <LayerFade show={badgeShown} reduceMotion={reduceMotion}>
+                        <WinnerBadge x={0} y={tallLabels ? 12 : 0} />
+                      </LayerFade>
+                    ) : null}
+                    <motion.g
+                      initial={false}
+                      animate={{ y: scoreBelowBadge && !badgeShown ? -20 : 0 }}
+                      transition={
+                        reduceMotion ? { duration: 0 } : { duration: 0.25, ease: "easeOut" }
+                      }
+                    >
+                      <ScoreText
+                        y={scoreBelowBadge ? 30 : 10}
+                        fill="color-mix(in srgb, var(--foreground) 72%, transparent)"
+                        text={score}
+                      />
+                    </motion.g>
+                  </g>
+                ) : null}
               </motion.g>
-            </motion.g>
+            </g>
           );
         })}
       </g>
     </>
   );
 });
+
+// Labels hang from the bottom edge of the disc and grow downward from there.
+const LABEL_STYLE = {
+  transform: `translateY(${TRAJECTORY_LAYOUT.nodeRadius + 4}px) scale(var(--tree-label-scale))`,
+} as const;
+
+// A node grows from the center of its disc, which is the zero point of its own
+// group. Motion's default is the middle of the box, and the label and the
+// badge pull that point down.
+const GROW_ORIGIN = { originX: "0px", originY: "0px" } as const;
+
+function HitArea() {
+  return (
+    <circle
+      data-node-hit
+      r={TRAJECTORY_LAYOUT.nodeRadius}
+      fill="transparent"
+      style={{ transform: "scale(var(--tree-hit-scale))" }}
+    />
+  );
+}
+
+export function FocusRing({ radius }: { radius: number }) {
+  return (
+    <circle
+      r={radius}
+      fill="none"
+      stroke="var(--foreground)"
+      strokeWidth={2}
+      vectorEffect="non-scaling-stroke"
+      pointerEvents="none"
+      className="opacity-0 group-focus-visible/node:opacity-100"
+    />
+  );
+}
+
+function ScoreText({ y, fill, text }: { y: number; fill: string; text: string }) {
+  return (
+    <text
+      data-node-score
+      y={y}
+      textAnchor="middle"
+      fontFamily="var(--font-mono, monospace)"
+      fontSize={SCORE_FONT_SIZE}
+      fontWeight={600}
+      fill={fill}
+      stroke={LABEL_HALO}
+      strokeWidth={2.5}
+      strokeLinejoin="round"
+      pointerEvents="none"
+      style={{ fontVariantNumeric: "tabular-nums", paintOrder: "stroke" }}
+    >
+      {text}
+    </text>
+  );
+}
 
 function WinnerBadge({ x, y }: { x: number; y: number }) {
   const label = msg("trajectory.node.winning_label");
@@ -1083,6 +1269,8 @@ function ScoreSwatch() {
   );
 }
 
+// Hidden where the legend can wrap: a divider alone at the end of a row divides
+// nothing. The widest legend of all languages is 655px in one row.
 function LegendDivider() {
-  return <span aria-hidden="true" className="inline-block h-3 w-px bg-border/70" />;
+  return <span aria-hidden="true" className="hidden h-3 w-px bg-border/70 @2xl:inline-block" />;
 }

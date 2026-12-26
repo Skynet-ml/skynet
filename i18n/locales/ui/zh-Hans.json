@@ -3302,6 +3302,7 @@
   "tooltip.submit.reflection_minibatch": "模型在每轮反馈中检查多少个样例以发现错误模式",
   "trajectory.a11y.node_label": "候选项 {id}，第 {gen} 代，分数 {score}",
   "trajectory.a11y.ghost_label": "来自候选项 {parent} 的被拒绝提案，分数 {score}",
+  "trajectory.header.candidates": "{count, plural, other {# 个候选项}}",
   "trajectory.a11y.tree_label": "该优化的候选项树",
   "trajectory.controls.fullscreen_enter": "进入全屏",
   "trajectory.controls.fullscreen_exit": "退出全屏",

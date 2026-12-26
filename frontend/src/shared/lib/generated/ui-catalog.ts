@@ -5674,6 +5674,7 @@ export type MessageKey =
   | "trajectory.drawer.toggle.diff"
   | "trajectory.explainer.trajectory"
   | "trajectory.ghost.legend"
+  | "trajectory.header.candidates"
   | "trajectory.live.new_candidate"
   | "trajectory.minibatch.score_label"
   | "trajectory.minibatch.scorer_feedback_label"

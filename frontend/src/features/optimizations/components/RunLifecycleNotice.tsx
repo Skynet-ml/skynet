@@ -12,6 +12,7 @@ import type { ApiSource } from "@/shared/lib/api-route";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { TERMS } from "@/shared/lib/terms";
+import { runScoreDecimals } from "@/shared/lib/blackbox-scores";
 import { formatBlackboxScore, formatPercent } from "@/shared/lib/formatters";
 import { centsToUsd, formatBudgetUsd, usdToCents } from "@/features/billing";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -131,7 +132,7 @@ export function RunLifecycleNotice({
   const scoreLabel =
     typeof score === "number" && Number.isFinite(score)
       ? job.optimization_type === "blackbox"
-        ? formatBlackboxScore(score)
+        ? formatBlackboxScore(score, runScoreDecimals(job))
         : formatPercent(score)
       : null;
   const locale = getActiveIntlLocale();

@@ -77,6 +77,7 @@ import type {
 import type { SharedOptimizationData } from "@/shared/lib/api";
 import { NO_EDITS_IN_ROWS, runEdits } from "@/shared/lib/list-edits";
 import { extractBlackboxScorePoints } from "../lib/blackbox";
+import { runScoreDecimals } from "@/shared/lib/blackbox-scores";
 import { canReplay, extractCandidates, minimizesRun, scopeToLatestLane } from "@/features/trajectory";
 import {
   rememberRunKind,
@@ -948,6 +949,10 @@ export function OptimizationDetailView({
       }),
     [jobBlackboxResult, jobProgressEvents],
   );
+  const scoreDecimals = useMemo(
+    () => runScoreDecimals({ progress_events: jobProgressEvents, blackbox_result: jobBlackboxResult }),
+    [jobProgressEvents, jobBlackboxResult],
+  );
   const scorePoints = useMemo(
     () => (jobIsBlackbox ? extractBlackboxScorePoints(blackboxCandidates, jobMinimizes) : []),
     [jobIsBlackbox, blackboxCandidates, jobMinimizes],
@@ -1418,6 +1423,7 @@ export function OptimizationDetailView({
               <TabsContent value="best" className="mt-4">
                 <BestVersionTab
                   result={job.blackbox_result}
+                  scoreDecimals={scoreDecimals}
                   source={source}
                   jobName={job.name}
                   repository={payloadRecipe === "repo"}

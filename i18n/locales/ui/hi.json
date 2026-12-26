@@ -3302,6 +3302,7 @@
   "tooltip.submit.reflection_minibatch": "त्रुटि पैटर्न खोजने के लिए मॉडल प्रत्येक फ़ीडबैक दौर में कितने उदाहरण जाँचता है",
   "trajectory.a11y.node_label": "उम्मीदवार {id}, जनरेशन {gen}, स्कोर {score}",
   "trajectory.a11y.ghost_label": "उम्मीदवार {parent} का अस्वीकृत प्रस्ताव, स्कोर {score}",
+  "trajectory.header.candidates": "{count, plural, one {# उम्मीदवार} other {# उम्मीदवार}}",
   "trajectory.a11y.tree_label": "ऑप्टिमाइज़ेशन का उम्मीदवार वृक्ष",
   "trajectory.controls.fullscreen_enter": "फ़ुलस्क्रीन में जाएँ",
   "trajectory.controls.fullscreen_exit": "फ़ुलस्क्रीन से बाहर निकलें",

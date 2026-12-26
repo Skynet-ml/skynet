@@ -205,7 +205,15 @@ function DiffBlock({ before, after }: { before: string; after: string }) {
   );
 }
 
-function ChangesView({ versions, index }: { versions: CandidateVersion[]; index: number }) {
+function ChangesView({
+  versions,
+  index,
+  scoreDecimals,
+}: {
+  versions: CandidateVersion[];
+  index: number;
+  scoreDecimals?: number;
+}) {
   // Default to the version right before this one — the edit that produced it.
   const [base, setBase] = useState(index > 0 ? index - 1 : Math.min(1, versions.length - 1));
   if (versions.length < 2) {
@@ -234,7 +242,7 @@ function ChangesView({ versions, index }: { versions: CandidateVersion[]; index:
                 <SelectItem key={version.number} value={String(version.number)} className="text-xs">
                   {formatMsg("optimization.blackbox.versions.compare_option", {
                     n: version.number,
-                    score: formatBlackboxScore(version.score),
+                    score: formatBlackboxScore(version.score, scoreDecimals),
                   })}
                 </SelectItem>
               ))}
@@ -360,6 +368,7 @@ export function BestVersionTab({
   localDrafts = false,
   optimizationId,
   source,
+  scoreDecimals,
 }: {
   result: BlackboxRunResult;
   jobName?: string | null;
@@ -373,6 +382,8 @@ export function BestVersionTab({
   optimizationId?: string;
   /** Where the run lives; a hosted run reads its repository through the hosted proxy. */
   source?: ApiSource;
+  /** How many decimals every score of the run shows (see runScoreDecimals). */
+  scoreDecimals?: number;
 }) {
   const versions = useMemo(() => buildVersions(result), [result]);
   const browse = repository && !!optimizationId;
@@ -511,13 +522,18 @@ export function BestVersionTab({
             {activeView === "renders" && (
               <CandidatePreview version={current} kind="code" onShowCode={() => setView("files")} />
             )}
-            {activeView === "diff" && <ChangesView versions={versions} index={at} />}
+            {activeView === "diff" && <ChangesView versions={versions} index={at} scoreDecimals={scoreDecimals} />}
           </div>
           <VersionFeedback sideInfo={current.sideInfo} />
         </div>
 
         <footer className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/50 bg-muted/20 px-2 py-1.5">
-          <VersionRail versions={versions} index={at} onSelect={setIndex} />
+          <VersionRail
+            versions={versions}
+            index={at}
+            onSelect={setIndex}
+            scoreDecimals={scoreDecimals}
+          />
           <div className="ms-auto flex shrink-0 items-center gap-0.5">
             {views.length > 1 && (
               <>

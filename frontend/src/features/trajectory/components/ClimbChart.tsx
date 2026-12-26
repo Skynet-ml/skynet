@@ -19,10 +19,11 @@ import {
   useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
-import { formatBlackboxScore } from "@/shared/lib";
+import { formatBlackboxScore, scoreDecimals as decimalsOf, sentenceCase } from "@/shared/lib";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { TERMS } from "@/shared/lib/terms";
 import { cn } from "@/shared/lib/utils";
+import { Skeleton } from "@/shared/ui/skeleton";
 import {
   CanvasControlButton,
   CanvasControlDivider,
@@ -35,8 +36,18 @@ import {
   type ClimbModel,
   type ClimbPoint,
 } from "../lib/climb";
+import { labelSize, numberScale, TALL_LABEL_SCALE, type View } from "../lib/canvas-view";
+import {
+  clampClimbView,
+  fullClimbView,
+  revealInClimb,
+  startClimbView,
+  wholeOnCanvas,
+  zoomClimbView,
+} from "../lib/climb-view";
 import { usePinchZoom } from "../lib/pinch-zoom";
 import { displayCandidateId } from "../lib/types";
+import { drawerIsOpen, FocusRing } from "./TrajectoryTree";
 
 // The palette mirrors TrajectoryTree so a climb and a tree read as one family.
 const EDGE_STROKE = "color-mix(in srgb, var(--muted-foreground) 42%, transparent)";
@@ -64,15 +75,11 @@ const SURFACE_GRADIENT = "radial-gradient(ellipse at 50% 0%, var(--muted), var(-
 // the axis labels.
 const LEGEND_ROOM_PX = 48;
 const LEGEND_ROOM_COARSE_PX = 68;
+const LEGEND_GAP_PX = 16;
 const COARSE_POINTER_QUERY = "(any-pointer: coarse)";
 // Inline the chart is as tall as the climb's natural layout plus that room;
 // maximized, the climb stretches to the screen instead.
 const PLOT_HEIGHT_PX = CLIMB_LAYOUT.padTop + CLIMB_LAYOUT.plotHeight + CLIMB_LAYOUT.padBottom;
-/** The inline chart's height, for skeletons that stand in for it. */
-export const CLIMB_CHART_HEIGHT_PX = {
-  fine: PLOT_HEIGHT_PX + LEGEND_ROOM_PX,
-  coarse: PLOT_HEIGHT_PX + LEGEND_ROOM_COARSE_PX,
-} as const;
 
 function subscribeCoarsePointer(onChange: () => void): () => void {
   const query = window.matchMedia(COARSE_POINTER_QUERY);
@@ -90,8 +97,8 @@ function useLegendRoom(): number {
 }
 
 // The map controls mirror TrajectoryTree, except that zooming out stops where
-// the whole climb is in view rather than at a fixed floor.
-const ZOOM_MAX = 6;
+// the whole climb is in view. A climb too long to be readable there starts at
+// its natural size near the best or newest version, and the viewer pans.
 const ZOOM_WHEEL_FACTOR = 0.0015;
 const ZOOM_BUTTON_IN = 1.25;
 const ZOOM_BUTTON_OUT = 0.8;
@@ -100,18 +107,18 @@ const TOUCH_TARGET_PX = 44;
 
 const RING_R = CLIMB_LAYOUT.nodeRadius - CLIMB_LAYOUT.ringThickness / 2;
 const INNER_R = CLIMB_LAYOUT.nodeRadius - CLIMB_LAYOUT.ringThickness;
+// Around a focused version: its ring, halo and labels.
+const FOCUS_MARGIN = CLIMB_LAYOUT.nodeRadius * 2 + 8;
+const SCORE_FONT_SIZE = 10.5;
+const NUMBER_FONT_SIZE = 13;
+const AXIS_FONT_SIZE = 10;
+const AXIS_MIN_PX = 9;
 
 interface LayerVisibility {
   improved: boolean;
   regressed: boolean;
   lineage: boolean;
   winner: boolean;
-}
-
-interface View {
-  k: number;
-  tx: number;
-  ty: number;
 }
 
 interface PanState {
@@ -128,41 +135,10 @@ export interface ClimbChartProps {
   live: boolean;
   selectedId: string | null;
   newestId: string | null;
+  // How many decimals every score of the run shows (see runScoreDecimals).
+  // Left out, a score shows its own digits.
+  scoreDecimals?: number;
   onSelect: (id: string) => void;
-}
-
-// At rest the climb sits at its natural size against the start edge, shrunk
-// only when it would not fit; the viewer zooms in and pans from there. ``plot``
-// is the canvas above the legend's room.
-function fitView(plot: { w: number; h: number }, layoutW: number, layoutH: number): View {
-  if (plot.w < 2 || plot.h < 2 || layoutW <= 0 || layoutH <= 0) {
-    return { k: 1, tx: 0, ty: 0 };
-  }
-  const k = Math.min(1, plot.w / layoutW, plot.h / layoutH);
-  return { k, tx: 0, ty: Math.max(0, (plot.h - layoutH * k) / 2) };
-}
-
-// The resting frame is the zoom floor: the climb never shrinks below the size
-// at which all of it is in view, and at that size the frame is fully decided.
-// Above it, a side that overflows the viewport pans within its overflow while
-// a side that fits stays where the resting frame puts it, so bare canvas never
-// opens up beside the drawing.
-function clampView(
-  view: View,
-  plot: { w: number; h: number },
-  layoutW: number,
-  layoutH: number,
-): View {
-  const rest = fitView(plot, layoutW, layoutH);
-  if (view.k <= rest.k) return rest;
-  const k = Math.min(ZOOM_MAX, view.k);
-  const slackX = plot.w - layoutW * k;
-  const slackY = plot.h - layoutH * k;
-  return {
-    k,
-    tx: slackX >= 0 ? 0 : Math.max(slackX, Math.min(0, view.tx)),
-    ty: slackY >= 0 ? slackY / 2 : Math.max(slackY, Math.min(0, view.ty)),
-  };
 }
 
 // Whether the legend has this version's kind of outcome switched on.
@@ -170,14 +146,18 @@ function versionShown(point: ClimbPoint, layers: LayerVisibility): boolean {
   return point.version.improved ? layers.improved : layers.regressed;
 }
 
-function edgePath(from: { x: number; y: number }, to: { x: number; y: number }): string {
-  const midX = (from.x + to.x) / 2;
-  return `M ${from.x} ${from.y} C ${midX} ${from.y}, ${midX} ${to.y}, ${to.x} ${to.y}`;
+// The seed has no disc to cover the line, so its line starts at the ring's edge.
+function edgePath(from: ClimbPoint, to: { x: number; y: number }): string {
+  const isSeed = from.version.candidate.parent_id === null;
+  const startX = from.x + (isSeed ? CLIMB_LAYOUT.nodeRadius : 0);
+  const midX = (startX + to.x) / 2;
+  return `M ${startX} ${from.y} C ${midX} ${from.y}, ${midX} ${to.y}, ${to.x} ${to.y}`;
 }
 
+// Only a 0 to 1 score is an amount of a whole. Any other score gets a full ring
+// in its outcome color; its height and label carry the value.
 function ringFraction(score: number, domain: ClimbLayout["domain"]): number {
-  const t = domain.unit ? score : (score - domain.min) / (domain.max - domain.min);
-  return Math.max(0, Math.min(1, t));
+  return domain.unit ? score : 1;
 }
 
 // A stroked circle normalised to one unit of path length: the dash offset
@@ -211,11 +191,13 @@ export function ClimbChart({
   live,
   selectedId,
   newestId,
+  scoreDecimals,
   onSelect,
 }: ClimbChartProps) {
   const reduceMotion = useReducedMotion() === true;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
+  const [legendHeight, setLegendHeight] = useState(0);
   const [view, setView] = useState<View>({ k: 1, tx: 0, ty: 0 });
   const [isDragging, setIsDragging] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
@@ -227,9 +209,13 @@ export function ClimbChart({
     winner: true,
   });
   const panStateRef = useRef<PanState | null>(null);
-  // Auto-fit keeps framing the climb as versions stream in until the viewer
-  // pans or zooms; reset and the maximize toggle release the lock.
-  const userInteractedRef = useRef(false);
+  // While versions stream in, "start" follows the newest one and "full" keeps
+  // the whole climb in view. A view that the viewer panned or zoomed ("free")
+  // stays where it is until reset or the maximize toggle. The start view of a
+  // finished run is its best version, but a run that ends while the viewer
+  // watches stays at its newest one ("newest").
+  const followRef = useRef<"start" | "newest" | "full" | "free">("start");
+  const wasLiveRef = useRef(live);
   const toggleLayer = useCallback((key: keyof LayerVisibility) => {
     setLayers((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
@@ -237,23 +223,26 @@ export function ClimbChart({
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    // Seed the size synchronously so the first paint after a portal move has
-    // the new container's dimensions rather than one stale frame.
-    const rect = el.getBoundingClientRect();
-    setSize({ w: rect.width, h: rect.height });
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        setSize({ w: entry.contentRect.width, h: entry.contentRect.height });
-      }
-    });
+    // The legend floats in the canvas's last child.
+    const legend = el.lastElementChild?.firstElementChild as HTMLElement;
+    // Measure synchronously so the first paint after a portal move has the new
+    // container's dimensions rather than one stale frame.
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      setSize({ w: el.clientWidth || rect.width, h: el.clientHeight || rect.height });
+      setLegendHeight(legend.offsetHeight);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
+    ro.observe(legend);
     return () => ro.disconnect();
     // The maximize toggle moves the container through a portal, so the
     // observer has to re-attach to the new host element.
   }, [isMaximized]);
 
   useEffect(() => {
-    userInteractedRef.current = false;
+    followRef.current = "start";
   }, [isMaximized]);
 
   useEffect(() => {
@@ -261,16 +250,17 @@ export function ClimbChart({
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setIsMaximized(false);
+      if (event.key === "Escape" && !drawerIsOpen()) setIsMaximized(false);
     };
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       document.body.style.overflow = previousOverflow;
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [isMaximized]);
 
-  const legendRoom = useLegendRoom();
+  // On a phone the legend wraps to more rows than the reserved room.
+  const legendRoom = Math.max(useLegendRoom(), legendHeight + LEGEND_GAP_PX);
   const plot = useMemo(() => ({ w: size.w, h: size.h - legendRoom }), [size, legendRoom]);
   const layout = useMemo(
     () =>
@@ -286,39 +276,65 @@ export function ClimbChart({
     [layout, model.bestId],
   );
 
+  const bounds = useMemo(
+    () => ({ w: layout.width, h: layout.height }),
+    [layout.width, layout.height],
+  );
+  const newestPoint = layout.pending ?? layout.points.at(-1) ?? null;
+  const restView = useMemo(() => fullClimbView(plot, bounds), [plot, bounds]);
+  const newestView = useMemo(
+    () => startClimbView(plot, bounds, newestPoint, FOCUS_MARGIN),
+    [plot, bounds, newestPoint],
+  );
+  const bestView = useMemo(
+    () => startClimbView(plot, bounds, bestPoint ?? newestPoint, FOCUS_MARGIN),
+    [plot, bounds, bestPoint, newestPoint],
+  );
+  const startView = live ? newestView : bestView;
+
   useEffect(() => {
+    if (wasLiveRef.current && !live && followRef.current === "start") followRef.current = "newest";
+    wasLiveRef.current = live;
     if (size.w < 2 || size.h < 2) return;
     setView((v) =>
-      userInteractedRef.current
-        ? clampView(v, plot, layout.width, layout.height)
-        : fitView(plot, layout.width, layout.height),
+      followRef.current === "free"
+        ? clampClimbView(v, plot, bounds)
+        : followRef.current === "full"
+          ? restView
+          : followRef.current === "newest"
+            ? newestView
+            : startView,
     );
-  }, [size, plot, layout.width, layout.height]);
+  }, [live, size, plot, bounds, restView, newestView, startView]);
 
   const zoomAt = useCallback(
     (cx: number, cy: number, factor: number) => {
       setView((v) => {
-        const rest = fitView(plot, layout.width, layout.height);
-        const nextK = Math.max(rest.k, Math.min(ZOOM_MAX, v.k * factor));
-        if (nextK === v.k) return v;
-        // Zooming all the way out lands on the resting frame, which then keeps
-        // following new versions as if the view had been reset.
-        if (nextK === rest.k) {
-          userInteractedRef.current = false;
-          return rest;
-        }
-        userInteractedRef.current = true;
-        const wx = (cx - v.tx) / v.k;
-        const wy = (cy - v.ty) / v.k;
-        return clampView(
-          { k: nextK, tx: cx - wx * nextK, ty: cy - wy * nextK },
-          plot,
-          layout.width,
-          layout.height,
-        );
+        const next = zoomClimbView(v, { x: cx, y: cy }, factor, plot, bounds);
+        if (next === v) return v;
+        // Zoomed all the way out, the full view keeps up with new versions.
+        followRef.current =
+          next.k > restView.k ? "free" : restView.k === startView.k ? "start" : "full";
+        return next;
       });
     },
-    [plot, layout.width, layout.height],
+    [plot, bounds, restView.k, startView.k],
+  );
+
+  // A version off the canvas comes into view when the keyboard reaches it. Only a
+  // view that really moved stops following new versions, as after a pan.
+  const handleFocus = useCallback(
+    (point: { x: number; y: number }, focusRadius: number) => {
+      setView((v) => {
+        // Half of the 2px focus line lies outside its radius.
+        const ring = focusRadius * v.k + 1;
+        const next = revealInClimb(v, point, ring, FOCUS_MARGIN * v.k, plot, bounds);
+        if (next.tx === v.tx && next.ty === v.ty) return v;
+        followRef.current = "free";
+        return next;
+      });
+    },
+    [plot, bounds],
   );
 
   useEffect(() => {
@@ -353,12 +369,12 @@ export function ClimbChart({
         pointerId: e.pointerId,
         startClientX: e.clientX,
         startClientY: e.clientY,
-        startTx: view.tx,
-        startTy: view.ty,
+        startTx: 0,
+        startTy: 0,
         moved: false,
       };
     },
-    [view.tx, view.ty, pinchStart],
+    [pinchStart],
   );
 
   const handlePointerMove = useCallback(
@@ -370,22 +386,20 @@ export function ClimbChart({
       const dy = e.clientY - ps.startClientY;
       if (!ps.moved && Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
         ps.moved = true;
-        userInteractedRef.current = true;
+        // A new version can move the view between the press and the drag.
+        ps.startTx = view.tx;
+        ps.startTy = view.ty;
+        followRef.current = "free";
         setIsDragging(true);
         (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
       }
       if (ps.moved) {
         setView((v) =>
-          clampView(
-            { k: v.k, tx: ps.startTx + dx, ty: ps.startTy + dy },
-            plot,
-            layout.width,
-            layout.height,
-          ),
+          clampClimbView({ k: v.k, tx: ps.startTx + dx, ty: ps.startTy + dy }, plot, bounds),
         );
       }
     },
-    [plot, layout.width, layout.height, pinchMove],
+    [plot, bounds, view.tx, view.ty, pinchMove],
   );
 
   const handlePointerUp = useCallback(
@@ -415,15 +429,12 @@ export function ClimbChart({
     (factor: number) => zoomAt(size.w / 2, size.h / 2, factor),
     [size.w, size.h, zoomAt],
   );
-  const restView = useMemo(
-    () => fitView(plot, layout.width, layout.height),
-    [plot, layout.width, layout.height],
-  );
   const resetView = useCallback(() => {
-    userInteractedRef.current = false;
-    setView(restView);
-  }, [restView]);
-  const isTransformed = view.k !== restView.k || view.tx !== restView.tx || view.ty !== restView.ty;
+    followRef.current = "start";
+    setView(startView);
+  }, [startView]);
+  const isTransformed =
+    view.k !== startView.k || view.tx !== startView.tx || view.ty !== startView.ty;
   const atZoomFloor = view.k <= restView.k;
 
   // A climb shrunk to fit a phone still needs a touch-sized node. The resting frame is
@@ -436,14 +447,58 @@ export function ClimbChart({
   const transform = `translate(${view.tx}, ${view.ty}) scale(${view.k})`;
   // Gridlines run past the last version to the edge of whatever is in view.
   const gridEnd = Math.max(layout.width, (size.w - view.tx) / view.k);
+  const tickDecimals = decimalsOf(layout.ticks.map((tick) => tick.value));
+  const tickLabels = layout.ticks.map((tick) => formatBlackboxScore(tick.value, tickDecimals));
+  // Zoomed out, the axis texts keep a readable size, and the gridlines start
+  // after the wider tick labels.
+  const axisFontSize = Math.max(AXIS_FONT_SIZE, AXIS_MIN_PX / view.k);
+  const tickWidth = Math.max(...tickLabels.map((label) => label.length)) * 0.6 * axisFontSize;
+  const tickEnd = Math.max(CLIMB_LAYOUT.padStart - 4, tickWidth);
+  // The edge of the canvas would cut "0.55" down to "5", which is another score,
+  // so an axis text is drawn only where all of it is in view. All tick labels
+  // count as wide as the widest: the scale stays or goes as one.
+  const axisTextShown = (x: number, width: number, baseline: number) =>
+    wholeOnCanvas(view, { x, y: baseline - axisFontSize, w: width, h: axisFontSize * 1.2 }, size);
+  const captionShown = (text: string, baseline: number) =>
+    axisTextShown(CLIMB_LAYOUT.padStart, text.length * 0.8 * axisFontSize, baseline);
+  const scoreCaption = msg("climb.axis.score");
+  const scoreCaptionY = CLIMB_LAYOUT.padTop - axisFontSize * 1.8;
+  const versionCaption = `${msg("climb.axis.version")} →`;
+  const versionCaptionY =
+    layout.height - CLIMB_LAYOUT.padBottom + Math.max(34, axisFontSize * 1.8);
+  // Too close together to read, only the two ends of the scale keep their label.
+  const plotHeight = (layout.ticks[0]?.y ?? 0) - (layout.ticks.at(-1)?.y ?? 0);
+  const allTicks = plotHeight / (layout.ticks.length - 1) >= axisFontSize * 1.2;
+  const [first, second] = layout.points;
+  const columnGap = first && second ? second.x - first.x : layout.width;
+  const characters = Math.max(
+    1,
+    ...model.versions.map((v) => formatBlackboxScore(v.score, scoreDecimals).length),
+  );
+  const label = labelSize(view.k, SCORE_FONT_SIZE, characters, columnGap);
+  // Zoomed out, the last score is wider than the room to the edge of the chart.
+  const lastX = layout.points.at(-1)?.x ?? 0;
+  const halfLabel = characters * 0.3 * SCORE_FONT_SIZE * label.scale;
+  const lastLabelShift = Math.min(0, layout.width - lastX - halfLabel - 2 / view.k);
+  // Set on the parent of the memoized climb, so a zoom step does not render it again.
+  const labelVars = {
+    "--climb-label-scale": label.scale,
+    "--climb-last-label-shift": `${lastLabelShift}px`,
+    ...Object.fromEntries(
+      [1, 2, 3, 4].map((digits) => [
+        `--climb-number-scale-${digits}`,
+        numberScale(view.k, NUMBER_FONT_SIZE, digits, INNER_R),
+      ]),
+    ),
+  } as React.CSSProperties;
 
   const body = (
     <div
       ref={containerRef}
       className={
         isMaximized
-          ? "fixed inset-0 z-50 h-dvh w-screen overflow-hidden border-0"
-          : "relative w-full overflow-hidden rounded-xl border border-border/60"
+          ? "@container fixed inset-0 z-50 h-dvh w-screen overflow-hidden border-0"
+          : "@container relative w-full overflow-hidden rounded-xl border border-border/60"
       }
       style={
         isMaximized
@@ -469,50 +524,57 @@ export function ClimbChart({
           touchAction: "none",
         }}
       >
-        <g transform={transform}>
+        <g transform={transform} style={labelVars}>
           <g aria-hidden="true">
-            {layout.ticks.map((tick) => (
+            {layout.ticks.map((tick, i) => (
               <g key={tick.value}>
                 <line
-                  x1={CLIMB_LAYOUT.padStart}
+                  x1={tickEnd + 4}
                   x2={gridEnd}
                   y1={tick.y}
                   y2={tick.y}
                   stroke={GRID_LINE_COLOR}
                   strokeWidth={1}
                 />
-                <text
-                  x={CLIMB_LAYOUT.padStart - 4}
-                  y={tick.y + 3}
-                  textAnchor="end"
-                  fontSize={10}
-                  fill={AXIS_INK}
-                  style={{ fontVariantNumeric: "tabular-nums" }}
-                >
-                  {formatBlackboxScore(tick.value)}
-                </text>
+                {(allTicks || i === 0 || i === layout.ticks.length - 1) &&
+                axisTextShown(tickEnd - tickWidth, tickWidth, tick.y + axisFontSize * 0.3) ? (
+                  <text
+                    x={tickEnd}
+                    y={tick.y + axisFontSize * 0.3}
+                    textAnchor="end"
+                    fontSize={axisFontSize}
+                    fill={AXIS_INK}
+                    style={{ fontVariantNumeric: "tabular-nums" }}
+                  >
+                    {tickLabels[i]}
+                  </text>
+                ) : null}
               </g>
             ))}
-            <text
-              x={CLIMB_LAYOUT.padStart}
-              y={CLIMB_LAYOUT.padTop - 18}
-              fontSize={10}
-              fontWeight={600}
-              fill={AXIS_INK}
-              style={{ letterSpacing: "0.08em", textTransform: "uppercase" }}
-            >
-              {msg("climb.axis.score")}
-            </text>
-            <text
-              x={CLIMB_LAYOUT.padStart}
-              y={layout.height - 10}
-              fontSize={10}
-              fontWeight={600}
-              fill={AXIS_INK}
-              style={{ letterSpacing: "0.08em", textTransform: "uppercase" }}
-            >
-              {msg("climb.axis.version")} →
-            </text>
+            {captionShown(scoreCaption, scoreCaptionY) ? (
+              <text
+                x={CLIMB_LAYOUT.padStart}
+                y={scoreCaptionY}
+                fontSize={axisFontSize}
+                fontWeight={600}
+                fill={AXIS_INK}
+                style={{ letterSpacing: "0.08em", textTransform: "uppercase" }}
+              >
+                {scoreCaption}
+              </text>
+            ) : null}
+            {captionShown(versionCaption, versionCaptionY) ? (
+              <text
+                x={CLIMB_LAYOUT.padStart}
+                y={versionCaptionY}
+                fontSize={axisFontSize}
+                fontWeight={600}
+                fill={AXIS_INK}
+                style={{ letterSpacing: "0.08em", textTransform: "uppercase" }}
+              >
+                {versionCaption}
+              </text>
+            ) : null}
           </g>
           <ClimbContent
             layout={layout}
@@ -526,6 +588,10 @@ export function ClimbChart({
             reduceMotion={reduceMotion}
             onSelect={handleSelect}
             onHover={setHoveredId}
+            scoreDecimals={scoreDecimals}
+            allLabels={label.fits}
+            tallLabels={label.scale > TALL_LABEL_SCALE}
+            onFocusPoint={handleFocus}
           />
         </g>
       </svg>
@@ -599,7 +665,7 @@ export function ClimbChart({
                 style={{ background: WINNER_BADGE_FILL }}
               />
             }
-            label={TERMS.winningCandidate}
+            label={sentenceCase(TERMS.winningCandidate)}
           />
         </div>
       </div>
@@ -621,6 +687,52 @@ export function ClimbChart({
   return body;
 }
 
+/**
+ * The inline chart's place while the run loads. The hidden toggles wrap as the
+ * legend's do, so the height is right in every language and at every width.
+ */
+export function ClimbChartBone() {
+  return (
+    <div
+      className="relative min-h-(--climb-h) any-pointer-coarse:min-h-(--climb-h-coarse)"
+      style={
+        {
+          "--climb-h": `${PLOT_HEIGHT_PX + LEGEND_ROOM_PX}px`,
+          "--climb-h-coarse": `${PLOT_HEIGHT_PX + LEGEND_ROOM_COARSE_PX}px`,
+        } as React.CSSProperties
+      }
+    >
+      <Skeleton
+        height="100%"
+        borderRadius={12}
+        containerClassName="absolute inset-0 block leading-none"
+      />
+      {/* mx-px stands for the chart's border. */}
+      <div
+        className="invisible mx-px flex justify-center px-3"
+        style={{ paddingTop: PLOT_HEIGHT_PX + LEGEND_GAP_PX }}
+      >
+        <div className="flex max-w-full flex-wrap items-center justify-center gap-x-3 gap-y-1.5 border px-3 py-1 text-[0.6875rem]">
+          {[
+            { swatch: "w-2.5", label: msg("climb.legend.improved") },
+            { swatch: "w-2.5", label: msg("climb.legend.regressed") },
+            { swatch: "w-4", label: msg("climb.legend.lineage") },
+            { swatch: "w-4", label: sentenceCase(TERMS.winningCandidate) },
+          ].map(({ swatch, label }) => (
+            <LegendToggle
+              key={label}
+              pressed
+              onToggle={() => {}}
+              swatch={<span className={swatch} />}
+              label={label}
+            />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 interface ClimbContentProps {
   layout: ClimbLayout;
   model: ClimbModel;
@@ -633,6 +745,12 @@ interface ClimbContentProps {
   reduceMotion: boolean;
   onSelect: (id: string) => void;
   onHover: (id: string | null) => void;
+  scoreDecimals?: number;
+  // Off when the columns are too close: then only the winner, the selected and
+  // the pointed-at score show.
+  allLabels: boolean;
+  tallLabels: boolean;
+  onFocusPoint: (point: { x: number; y: number }, focusRadius: number) => void;
 }
 
 const ClimbContent = memo(function ClimbContent({
@@ -647,8 +765,13 @@ const ClimbContent = memo(function ClimbContent({
   reduceMotion,
   onSelect,
   onHover,
+  scoreDecimals,
+  allLabels,
+  tallLabels,
+  onFocusPoint,
 }: ClimbContentProps) {
   const R = CLIMB_LAYOUT.nodeRadius;
+  const lastId = layout.points.at(-1)?.id;
   const pending = layout.pending;
   const pendingDone = model.pending?.scores.size ?? 0;
   const pendingTotal = model.pending?.total ?? 0;
@@ -705,6 +828,7 @@ const ClimbContent = memo(function ClimbContent({
           const isNewest = point.id === newestId;
           const isWinner = point.id === model.bestId;
           const winnerShown = isWinner && layers.winner;
+          const focusRadius = R + (winnerShown ? 17 : 9);
           // The seed is the baseline the climb starts from, not a version the
           // harness wrote, so it keeps its ring and number but no disc.
           const isSeed = version.candidate.parent_id === null;
@@ -714,13 +838,22 @@ const ClimbContent = memo(function ClimbContent({
             : isHovered
               ? NODE_CORE_STROKE_HOVER
               : NODE_CORE_STROKE;
+          const number = displayCandidateId(point.id);
+          // Zoomed out, a readable badge is wider than the last column and the
+          // canvas would cut it; the gold ring and the legend still name the winner.
+          const badgeShown = layers.winner && !tallLabels;
+          const score = formatBlackboxScore(version.score, scoreDecimals);
+          // A node grows from the center of its ring. Motion's default is the
+          // middle of the box, and the label pulls that down. In `style`, not in
+          // `initial`: the point moves when the width of the canvas is known.
+          const growOrigin = { originX: `${point.x}px`, originY: `${point.y}px` };
           return (
             <LayerFade key={point.id} show={shown} reduceMotion={reduceMotion}>
               <motion.g
                 role="button"
                 aria-label={formatMsg("climb.a11y.node_label", {
-                  id: displayCandidateId(point.id),
-                  score: formatBlackboxScore(version.score),
+                  id: number,
+                  score,
                 })}
                 aria-pressed={isSelected}
                 tabIndex={shown ? 0 : -1}
@@ -728,11 +861,20 @@ const ClimbContent = memo(function ClimbContent({
                 onMouseLeave={() => onHover(null)}
                 onClick={() => onSelect(point.id)}
                 onKeyDown={activate(point.id)}
+                onFocus={(e) => {
+                  if (e.currentTarget.matches(":focus-visible")) onFocusPoint(point, focusRadius);
+                }}
                 initial={reduceMotion ? false : { scale: isNewest ? 0 : 0.7, opacity: 0 }}
                 animate={reduceMotion ? undefined : { scale: 1, opacity: 1 }}
-                transition={reduceMotion ? undefined : { duration: 0.45, ease: [0.2, 0.8, 0.2, 1] }}
-                style={{ cursor: "pointer", transformOrigin: `${point.x}px ${point.y}px` }}
+                transition={
+                  reduceMotion ? undefined : { duration: 0.45, ease: [0.2, 0.8, 0.2, 1] }
+                }
+                className="group/node outline-none"
+                style={{ cursor: "pointer", transformBox: "view-box", ...growOrigin }}
               >
+                <g transform={`translate(${point.x} ${point.y})`}>
+                  <FocusRing radius={focusRadius} />
+                </g>
                 {/* A ring has no fill, so without this disc a click in its middle hits nothing. */}
                 <circle data-node-hit cx={point.x} cy={point.y} r={hitRadius} fill="transparent" />
                 {isNewest && !reduceMotion ? (
@@ -828,40 +970,54 @@ const ClimbContent = memo(function ClimbContent({
                   y={point.y + 4.5}
                   textAnchor="middle"
                   fontFamily="var(--font-mono, monospace)"
-                  fontSize="13"
+                  fontSize={NUMBER_FONT_SIZE}
                   fontWeight={700}
-                  fill={winnerShown && !isSeed ? "var(--tree-winner-number)" : "var(--foreground)"}
+                  fill={
+                    winnerShown && !isSeed ? "var(--tree-winner-number)" : "var(--foreground)"
+                  }
                   pointerEvents="none"
+                  style={{
+                    transform: `scale(var(--climb-number-scale-${Math.min(4, number.length)}))`,
+                    transformOrigin: `${point.x}px ${point.y}px`,
+                  }}
                 >
-                  {displayCandidateId(point.id)}
+                  {number}
                 </text>
-                {isWinner ? (
-                  <LayerFade show={layers.winner} reduceMotion={reduceMotion}>
-                    <WinnerBadge x={point.x} y={point.y + R + 4} />
-                  </LayerFade>
+                {allLabels || isWinner || isSelected || isHovered ? (
+                  <g transform={`translate(${point.x} ${point.y})`}>
+                    <g style={point.id === lastId ? LAST_LABEL_STYLE : LABEL_STYLE}>
+                      {isWinner ? (
+                        <LayerFade show={badgeShown} reduceMotion={reduceMotion}>
+                          <WinnerBadge x={0} y={0} />
+                        </LayerFade>
+                      ) : null}
+                      <motion.g
+                        initial={false}
+                        animate={{ y: isWinner && !badgeShown ? -20 : 0 }}
+                        transition={
+                          reduceMotion ? { duration: 0 } : { duration: 0.25, ease: "easeOut" }
+                        }
+                      >
+                        <text
+                          data-node-score
+                          y={isWinner ? 30 : 10}
+                          textAnchor="middle"
+                          fontFamily="var(--font-mono, monospace)"
+                          fontSize={SCORE_FONT_SIZE}
+                          fontWeight={600}
+                          fill="color-mix(in srgb, var(--foreground) 72%, transparent)"
+                          stroke={LABEL_HALO}
+                          strokeWidth={2.5}
+                          strokeLinejoin="round"
+                          pointerEvents="none"
+                          style={{ fontVariantNumeric: "tabular-nums", paintOrder: "stroke" }}
+                        >
+                          {score}
+                        </text>
+                      </motion.g>
+                    </g>
+                  </g>
                 ) : null}
-                <motion.g
-                  initial={false}
-                  animate={{ y: isWinner && !layers.winner ? -20 : 0 }}
-                  transition={reduceMotion ? { duration: 0 } : { duration: 0.25, ease: "easeOut" }}
-                >
-                  <text
-                    x={point.x}
-                    y={point.y + R + (isWinner ? 34 : 14)}
-                    textAnchor="middle"
-                    fontFamily="var(--font-mono, monospace)"
-                    fontSize="10.5"
-                    fontWeight={600}
-                    fill="color-mix(in srgb, var(--foreground) 72%, transparent)"
-                    stroke={LABEL_HALO}
-                    strokeWidth={2.5}
-                    strokeLinejoin="round"
-                    pointerEvents="none"
-                    style={{ fontVariantNumeric: "tabular-nums", paintOrder: "stroke" }}
-                  >
-                    {formatBlackboxScore(version.score)}
-                  </text>
-                </motion.g>
               </motion.g>
             </LayerFade>
           );
@@ -882,9 +1038,13 @@ const ClimbContent = memo(function ClimbContent({
             onMouseLeave={() => onHover(null)}
             onClick={() => onSelect(pendingId)}
             onKeyDown={activate(pendingId)}
+            onFocus={(e) => {
+              if (e.currentTarget.matches(":focus-visible")) onFocusPoint(pending, R + 17);
+            }}
             initial={reduceMotion ? false : { opacity: 0, y: pending.y }}
             animate={{ opacity: 1, y: pending.y }}
             transition={reduceMotion ? { duration: 0 } : { duration: 0.6, ease: "easeOut" }}
+            className="group/node outline-none"
             style={{ cursor: "pointer" }}
           >
             <circle data-node-hit cx={pending.x} cy={0} r={hitRadius} fill="transparent" />
@@ -899,6 +1059,9 @@ const ClimbContent = memo(function ClimbContent({
                 strokeOpacity={0.7}
               />
             ) : null}
+            <g transform={`translate(${pending.x} 0)`}>
+              <FocusRing radius={R + 17} />
+            </g>
             {reduceMotion ? (
               <circle
                 cx={pending.x}
@@ -962,7 +1125,11 @@ const ClimbContent = memo(function ClimbContent({
               fontWeight={700}
               fill="var(--foreground)"
               pointerEvents="none"
-              style={{ fontVariantNumeric: "tabular-nums" }}
+              style={{
+                fontVariantNumeric: "tabular-nums",
+                transform: `scale(var(--climb-number-scale-${Math.min(4, `${pendingDone}/${pendingTotal}`.length)}))`,
+                transformOrigin: `${pending.x}px 0px`,
+              }}
             >
               {pendingDone}/{pendingTotal}
             </text>
@@ -978,7 +1145,11 @@ const ClimbContent = memo(function ClimbContent({
               strokeWidth={2.5}
               strokeLinejoin="round"
               pointerEvents="none"
-              style={{ paintOrder: "stroke" }}
+              style={{
+                paintOrder: "stroke",
+                transform: "scale(var(--climb-label-scale))",
+                transformOrigin: `${pending.x}px ${R + 4}px`,
+              }}
             >
               {displayCandidateId(String(model.pending.index))}
             </text>
@@ -988,6 +1159,15 @@ const ClimbContent = memo(function ClimbContent({
     </>
   );
 });
+
+// Labels hang from the bottom edge of the ring and grow downward from there.
+const LABEL_STYLE = {
+  transform: `translateY(${CLIMB_LAYOUT.nodeRadius + 4}px) scale(var(--climb-label-scale))`,
+} as const;
+
+const LAST_LABEL_STYLE = {
+  transform: `translateX(var(--climb-last-label-shift)) ${LABEL_STYLE.transform}`,
+} as const;
 
 function LayerFade({
   show,
@@ -1082,6 +1262,8 @@ function LegendToggle({
   );
 }
 
+// Hidden where the legend can wrap: a divider alone at the end of a row divides
+// nothing. The widest legend of all languages is 655px in one row.
 function LegendDivider() {
-  return <span aria-hidden="true" className="inline-block h-3 w-px bg-border/70" />;
+  return <span aria-hidden="true" className="hidden h-3 w-px bg-border/70 @2xl:inline-block" />;
 }

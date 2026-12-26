@@ -1,8 +1,7 @@
 "use client";
 
-import type { CSSProperties } from "react";
 import { useParams, useSearchParams } from "next/navigation";
-import { CLIMB_CHART_HEIGHT_PX, useTrajectoryViewHint } from "@/features/trajectory";
+import { ClimbChartBone, useTrajectoryViewHint } from "@/features/trajectory";
 import { Ghost, Skeleton } from "@/shared/ui/skeleton";
 import { Card, CardContent, CardHeader } from "@/shared/ui/primitives/card";
 import {
@@ -25,7 +24,7 @@ import { RunAccessBanner } from "./RunAccessBanner";
 
 /*
  * Mirrors OptimizationDetailView: header card, tab bar, then the run Overview
- * (status line, pipeline, score cards, trajectory).
+ * (status line, pipeline, score cards, trajectory, score progression).
  *
  * A view rendered before in this tab remembered its tab and stage counts (see
  * run-kind-hint.ts), so a revisit draws exactly those; a cold visit draws the
@@ -206,7 +205,7 @@ export function OptimizationDetailSkeleton() {
               </span>
               {shape && "name" in shape ? (
                 shape.name && (
-                  <h2 className="text-lg font-bold tracking-tight sm:text-xl" dir="auto">
+                  <h2 className="text-balance text-lg font-bold tracking-tight sm:text-xl" dir="auto">
                     <TextBone text={shape.name} />
                   </h2>
                 )
@@ -342,24 +341,26 @@ export function OptimizationDetailSkeleton() {
                       {/* TrajectoryTree's fixed 560px canvas, or the shorter climb chart
                   when this run is remembered to draw one. */}
                       {climb ? (
-                        <div
-                          className="h-(--climb-h) any-pointer-coarse:h-(--climb-h-coarse)"
-                          style={
-                            {
-                              "--climb-h": `${CLIMB_CHART_HEIGHT_PX.fine}px`,
-                              "--climb-h-coarse": `${CLIMB_CHART_HEIGHT_PX.coarse}px`,
-                            } as CSSProperties
-                          }
-                        >
-                          <Skeleton
-                            height="100%"
-                            borderRadius={12}
-                            containerClassName="block h-full leading-none"
-                          />
-                        </div>
+                        <ClimbChartBone />
                       ) : (
                         <Skeleton height={560} borderRadius={12} />
                       )}
+                    </CardContent>
+                  </Card>
+                )}
+
+                {/* The score progression card. */}
+                {trajectory !== "none" && (
+                  <Card>
+                    <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-x-4 gap-y-1">
+                      <span className="flex h-6 items-center gap-2">
+                        <Skeleton width={16} height={16} />
+                        <Skeleton width={140} height={16} />
+                      </span>
+                      <Skeleton width={150} height={12} />
+                    </CardHeader>
+                    <CardContent>
+                      <Skeleton height={220} borderRadius={12} containerClassName="block leading-none" />
                     </CardContent>
                   </Card>
                 )}

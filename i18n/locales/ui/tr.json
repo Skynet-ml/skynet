@@ -3302,6 +3302,7 @@
   "tooltip.submit.reflection_minibatch": "Modelin hata kalıplarını bulmak için her geri bildirim turunda kaç örneği kontrol ettiği",
   "trajectory.a11y.node_label": "Aday {id}, üretim {gen}, puan {score}",
   "trajectory.a11y.ghost_label": "Aday {parent} için reddedilen öneri, puan {score}",
+  "trajectory.header.candidates": "{count, plural, one {# aday} other {# aday}}",
   "trajectory.a11y.tree_label": "Optimizasyonun aday ağacı",
   "trajectory.controls.fullscreen_enter": "Tam ekrana geç",
   "trajectory.controls.fullscreen_exit": "Tam ekrandan çık",
