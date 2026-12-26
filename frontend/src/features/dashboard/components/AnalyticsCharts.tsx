@@ -240,9 +240,8 @@ export function StackedTimeline({
   const series = [
     { key: "success", label: successLabel, fill: STATUS_COLORS.success },
     { key: "failed", label: failedLabel, fill: STATUS_COLORS.failed },
-    // A neutral fill: chart-4 is the exact blue of "success" in the dark theme, and the grays are
-    // below 3:1 on the card or too near the blue and the red for color-blind readers.
-    { key: "other", label: otherLabel, fill: "var(--ink-fill)" },
+    // Neutral: chart-4 is the exact blue of "success" in the dark theme.
+    { key: "other", label: otherLabel, fill: STATUS_COLORS.cancelled },
   ] as const;
 
   return (
