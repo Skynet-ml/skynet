@@ -838,7 +838,9 @@ function InvitePeople({
       {role !== TRANSFER_VALUE && roleDesc(role) ? (
         <p className="text-xs text-muted-foreground/80">{roleDesc(role)}</p>
       ) : null}
-      {(message || role === TRANSFER_VALUE) && <FieldMessage id={messageId} message={message} />}
+      {(message || role === TRANSFER_VALUE || !roleDesc(role)) && (
+        <FieldMessage id={messageId} message={message} />
+      )}
     </div>
   );
 }
