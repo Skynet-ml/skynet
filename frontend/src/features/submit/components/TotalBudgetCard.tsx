@@ -20,6 +20,7 @@ import { getSetupBilling } from "@/shared/lib/api";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 import { centsToBudgetText, parseBudgetInput } from "@/shared/lib/budget-input";
@@ -102,8 +103,7 @@ export function shortBalanceMessage(neededCents: number): string {
     amount: formatCentsUsd(neededCents, getActiveIntlLocale()),
   });
 }
-const BUDGET_STEP_BUTTON_CLASS =
-  "flex h-full w-12 shrink-0 cursor-pointer items-center justify-center text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent/60 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30 motion-reduce:transition-none";
+const BUDGET_STEP_BUTTON_CLASS = `${FOCUS_RING_INSET} flex h-full w-12 shrink-0 cursor-pointer items-center justify-center text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent/60 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30 motion-reduce:transition-none`;
 const ISOLATE_START = "⁦";
 const ISOLATE_END = "⁩";
 
@@ -296,6 +296,8 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
           <div
             data-field-bar
             className={cn(
+              // The step buttons mark their own focus, so the box marks only the field.
+              "[&:has(button:focus)]:ring-0 [&:has(button:focus):not(:has([aria-invalid=true]))]:border-input/90",
               "overflow-hidden rounded-xl border bg-background/75 backdrop-blur-sm transition-[border-color,box-shadow] focus-within:ring-[3px]",
               shownError
                 ? "border-destructive focus-within:border-destructive focus-within:ring-destructive/20"
@@ -308,7 +310,7 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
                   type="button"
                   onClick={() => nudge(-1)}
                   disabled={atFloor}
-                  className={BUDGET_STEP_BUTTON_CLASS}
+                  className={cn(BUDGET_STEP_BUTTON_CLASS, "rounded-s-xl")}
                   aria-label={msg("shared.number_input.decrease")}
                 >
                   <Minus className="size-3" />
@@ -349,7 +351,7 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
                 <button
                   type="button"
                   onClick={() => nudge(1)}
-                  className={BUDGET_STEP_BUTTON_CLASS}
+                  className={cn(BUDGET_STEP_BUTTON_CLASS, "rounded-e-xl")}
                   aria-label={msg("shared.number_input.increase")}
                 >
                   <Plus className="size-3" />

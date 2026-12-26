@@ -152,6 +152,9 @@ export function AppDatePicker({
   const buttonRefs = React.useRef<Map<string, HTMLButtonElement | null>>(
     new Map(),
   );
+  // An arrow key that changes the month removes the focused day, so the focus
+  // is no longer in the popover when the new day renders.
+  const movedByKey = React.useRef(false);
 
   // Pull the view back to the selected month whenever the value changes
   // externally (e.g. cleared via a filter chip).
@@ -174,11 +177,13 @@ export function AppDatePicker({
   // focus is already inside the popover — otherwise we'd steal focus from
   // whatever opened it.
   React.useEffect(() => {
+    const moved = movedByKey.current;
+    movedByKey.current = false;
     if (!open || !focusedDate) return;
     const el = buttonRefs.current.get(toISODate(focusedDate));
     if (!el || el === document.activeElement) return;
     const popoverEl = el.closest('[data-slot="popover-content"]');
-    if (popoverEl?.contains(document.activeElement)) {
+    if (moved || popoverEl?.contains(document.activeElement)) {
       el.focus();
     }
   }, [open, focusedDate]);
@@ -205,18 +210,19 @@ export function AppDatePicker({
     }
   }, [today, minDate, maxDate, handleSelect]);
 
+  const rtl = getActiveDir() === "rtl";
   const onGridKeyDown = (e: React.KeyboardEvent) => {
-    if (!focusedDate) return;
+    if (!focusedDate || e.altKey || e.ctrlKey || e.metaKey) return;
     let next: Date | null = null;
-    // In RTL, ArrowLeft is visually "next" (forward in time) and ArrowRight
-    // is "previous". Up/Down still mean previous/next week — they're not
+    // ArrowLeft is the day before; in RTL it is visually "next" (forward in
+    // time), and ArrowRight is "previous". Up/Down still mean previous/next week — they're not
     // affected by writing direction.
     if (e.key === "ArrowLeft") {
       next = new Date(focusedDate);
-      next.setDate(next.getDate() + 1);
+      next.setDate(next.getDate() + (rtl ? 1 : -1));
     } else if (e.key === "ArrowRight") {
       next = new Date(focusedDate);
-      next.setDate(next.getDate() - 1);
+      next.setDate(next.getDate() + (rtl ? -1 : 1));
     } else if (e.key === "ArrowUp") {
       next = new Date(focusedDate);
       next.setDate(next.getDate() - 7);
@@ -243,6 +249,7 @@ export function AppDatePicker({
     e.preventDefault();
     if (minDate && next < startOfDay(minDate)) next = startOfDay(minDate);
     if (maxDate && next > startOfDay(maxDate)) next = startOfDay(maxDate);
+    movedByKey.current = true;
     setFocusedDate(next);
     if (
       next.getMonth() !== viewDate.getMonth() ||
@@ -264,7 +271,6 @@ export function AppDatePicker({
     maxDate && addMonths(viewDate, 1) > startOfMonth(maxDate),
   );
 
-  const rtl = getActiveDir() === "rtl";
   const PrevMonthIcon = rtl ? CaretRight : CaretLeft;
   const NextMonthIcon = rtl ? CaretLeft : CaretRight;
 

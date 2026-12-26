@@ -89,7 +89,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { ExportTableMenu } from "@/shared/ui/export-table-menu";
 import { setDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
-import { msg } from "@/shared/lib/messages";
+import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { formatStorageSize } from "@/shared/lib/formatters";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -589,7 +589,16 @@ function UsageMeter({ used, budget }: { used: number; budget: number }) {
       >
         {formatStorageSize(used)}
       </span>
-      <StorageUsageBar value={pct} over={over} size="sm" className="w-16" />
+      <StorageUsageBar
+        value={pct}
+        over={over}
+        size="sm"
+        className="w-16"
+        aria-label={formatMsg("storage.quota.usage", {
+          used: formatStorageSize(used),
+          total: formatStorageSize(budget),
+        })}
+      />
     </div>
   );
 }

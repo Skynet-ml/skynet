@@ -1118,7 +1118,7 @@ export function OptimizationDetailView({
                   <span className="py-[5px]">{job.optimization_id}</span>
                 </code>
               </button>
-              <div className="flex items-center gap-3 flex-wrap text-sm text-muted-foreground">
+              <div className="flex items-center gap-3 flex-wrap text-sm text-muted-foreground [&>:focus-visible]:rounded-sm [&>:focus-visible]:ring-2 [&>:focus-visible]:ring-ring">
                 {jobIsBlackbox ? (
                   <span className="flex items-center gap-1.5">
                     <CubeTransparent className="size-3.5" />

@@ -26,7 +26,7 @@ export function SearchField({ value, onValueChange, placeholder, className }: Se
   return (
     <div
       className={cn(
-        "group relative flex items-center gap-1 rounded-full bg-muted ps-3 pe-1.5 ring-2 ring-inset ring-transparent transition-[box-shadow,background-color] duration-150 ease-out max-lg:h-11 lg:h-9 hover:ring-border focus-within:ring-primary/45 hover:focus-within:ring-primary/45",
+        "group relative flex items-center gap-1 rounded-full bg-muted ps-3 pe-1.5 ring-2 ring-inset ring-transparent transition-[box-shadow,background-color] duration-150 ease-out max-lg:h-11 lg:h-9 hover:ring-border focus-within:ring-ring hover:focus-within:ring-ring",
         className,
       )}
     >

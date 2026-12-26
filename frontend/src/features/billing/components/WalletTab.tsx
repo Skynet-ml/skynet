@@ -25,6 +25,7 @@ import { toast } from "react-toastify";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { track, TelemetryEvent } from "@/shared/lib/telemetry";
+import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 import { cn } from "@/shared/lib/utils";
 import { useLocale } from "@/shared/providers";
 import {
@@ -185,11 +186,12 @@ function AddFundsControls() {
   return (
     <SettingsRow wide icon={Coins} label={msg("billing.action.add_funds")} description={description}>
       <div
-        role="group"
+        role="radiogroup"
         aria-label={msg("billing.plans.topup.pack_aria")}
-        className="relative flex w-full max-w-full flex-wrap items-center gap-0.5 rounded-lg bg-muted p-0.5 sm:w-auto sm:flex-nowrap"
+        onKeyDown={moveByArrowKeys}
+        className="relative flex w-full max-w-full flex-wrap items-center gap-0.5 rounded-lg bg-muted p-0.5 sm:w-auto sm:flex-nowrap [&>[role=radio]]:min-h-[24px] [&>[role=radio]:focus-visible]:ring-ring"
       >
-        {TOP_UP_PACKS.map((p) => {
+        {TOP_UP_PACKS.map((p, index) => {
           const active = p.id === selection;
           return (
             <button
@@ -197,6 +199,8 @@ function AddFundsControls() {
               type="button"
               role="radio"
               aria-checked={active}
+              // With a custom amount no pack is chosen, so the first one takes Tab.
+              tabIndex={active || (customActive && index === 0) ? 0 : -1}
               onClick={() => setSelection(p.id)}
               className={cn(
                 "relative rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
@@ -243,7 +247,7 @@ function AddFundsControls() {
             placeholder={msg("billing.plans.topup.custom")}
             aria-label={msg("billing.plans.topup.custom_amount_aria")}
             className={cn(
-              "relative z-10 h-[44px] w-16 rounded-md bg-transparent px-2.5 py-1 text-center text-xs font-medium tabular-nums outline-none transition-colors duration-200 placeholder:font-normal placeholder:text-muted-foreground/90 lg:h-auto [@media(hover:none)_and_(pointer:coarse)]:h-[44px]",
+              "relative z-10 h-[44px] w-16 rounded-md bg-transparent px-2.5 py-1 text-center text-xs font-medium tabular-nums outline-none transition-colors duration-200 placeholder:font-normal placeholder:text-muted-foreground/90 lg:h-auto [@media(hover:none)_and_(pointer:coarse)]:h-[44px] focus-visible:ring-2 focus-visible:ring-ring",
               customActive ? "text-foreground" : "text-foreground/60",
             )}
           />

@@ -7,7 +7,7 @@ import { IconSwap } from "@/shared/ui/icon-swap";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 const CANVAS_FOCUS_RING =
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/45";
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 
 /** The bordered strip that holds a canvas's zoom and view controls. */
 export function CanvasControlGroup({ className, ...props }: React.ComponentProps<"div">) {

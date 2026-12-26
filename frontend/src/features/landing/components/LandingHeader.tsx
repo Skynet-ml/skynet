@@ -14,6 +14,7 @@ import { AnimatedWordmark } from "@/shared/ui/animated-wordmark";
 import { useColorTheme } from "@/shared/providers/theme-provider";
 import { cn } from "@/shared/lib/utils";
 import { msg } from "@/shared/lib/messages";
+import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { DISPLAY, Dot, RUN_TARGET, useScrollFrame } from "./landing-bits";
 
@@ -117,6 +118,8 @@ export function LandingHeader() {
                 <button
                   type="button"
                   role="radio"
+                  tabIndex={resolved === mode ? 0 : -1}
+                  onKeyDown={moveByArrowKeys}
                   aria-checked={resolved === mode}
                   aria-label={msg(mode === "light" ? "landing.theme_light" : "landing.theme_dark")}
                   onClick={() => setTheme(mode)}

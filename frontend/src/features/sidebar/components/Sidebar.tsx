@@ -40,6 +40,7 @@ import { groupByWorkspace } from "../lib/workspace-groups";
 import { useSidebarMode } from "../lib/use-sidebar-mode";
 import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING, FOCUS_RING_OFFSET } from "@/shared/lib/focus-ring";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   listJobsSidebar,
@@ -95,6 +96,7 @@ import {
   COMPACT_POPOVER_ICON_CLASS,
   COMPACT_POPOVER_ITEM_CLASS,
   COMPACT_POPOVER_PANEL_CLASS,
+  moveByMenuKeys,
 } from "@/shared/ui/compact-popover-menu";
 import {
   SIDEBAR_ROW_ACTIVE_CLASS,
@@ -1015,6 +1017,7 @@ function NavItem({
             aria-current={active ? "page" : undefined}
             className={cn(
               "sidebar-collapse-in group relative flex items-center justify-center rounded-lg p-2.5 transition-colors duration-200",
+              FOCUS_RING_OFFSET,
               active
                 ? "bg-primary-fill text-primary-foreground"
                 : "text-sidebar-foreground/60 hover:bg-sidebar-accent/40 hover:text-sidebar-foreground",
@@ -1046,6 +1049,7 @@ function NavItem({
       href={href}
       className={cn(
         "group relative flex min-h-[44px] items-center rounded-lg ps-2.5 pe-1.5 text-sm transition-colors duration-150 lg:min-h-9",
+        FOCUS_RING,
         active
           ? "text-sidebar-accent-foreground"
           : "text-sidebar-foreground/75 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground",
@@ -1392,6 +1396,7 @@ export function JobRow({
                 sideOffset={menuAtPointer ? 2 : 6}
                 collisionPadding={8}
                 className={COMPACT_POPOVER_PANEL_CLASS}
+                onKeyDown={moveByMenuKeys}
                 onClick={(e) => e.stopPropagation()}
               >
                 <SlidingHighlight />

@@ -125,6 +125,8 @@ import type { SidebarMode } from "../lib/use-sidebar-mode";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING_OFFSET } from "@/shared/lib/focus-ring";
+import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 import { mergeChatActivity } from "@/shared/ui/sidebar-row-status";
 import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 
@@ -269,12 +271,13 @@ export function SidebarModeToggle({
     <div
       role="tablist"
       aria-label={msg("sidebar.mode.aria")}
+      onKeyDown={moveByArrowKeys}
       className={cn(
         "flex gap-1 rounded-xl border border-sidebar-border/50 bg-muted/70 p-1",
         className,
       )}
     >
-      {MODES.map(({ key, label, Icon }) => {
+      {MODES.map(({ key, label, Icon }, index) => {
         const selected = mode === key;
         return (
           <button
@@ -282,6 +285,8 @@ export function SidebarModeToggle({
             type="button"
             role="tab"
             aria-selected={selected}
+            // With no mode yet, the first segment takes Tab.
+            tabIndex={selected || (mode === null && index === 0) ? 0 : -1}
             aria-label={label()}
             // The setup tour's agent stop points here, as the Chats view opens the agent.
             data-setup={key === "chats" ? "agent" : undefined}
@@ -290,6 +295,7 @@ export function SidebarModeToggle({
               "group relative flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-[calc(var(--radius-xl)-1px-0.25rem)] px-2 transition-colors duration-200 lg:min-h-8",
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
               selected ? "text-primary-foreground" : "text-foreground/60 hover:text-foreground",
+              FOCUS_RING_OFFSET,
             )}
           >
             {selected && (

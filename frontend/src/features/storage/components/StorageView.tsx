@@ -12,6 +12,7 @@ import { StackedUsageBar } from "./StackedUsageBar";
 import { StorageSkeleton } from "./StorageSkeleton";
 import { CATEGORY_META, STORAGE_CATEGORY_ORDER } from "../lib/categories";
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING } from "@/shared/lib/focus-ring";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { useSourceSwap } from "@/shared/hooks/use-source-swap";
 
@@ -216,7 +217,10 @@ export function StorageView() {
                     type="button"
                     onClick={() => setOpenCategory(key)}
                     aria-label={formatMsg("storage.category.open", { category: label })}
-                    className="group flex min-h-14 w-full cursor-pointer items-center gap-3 rounded-lg px-2 py-2.5 text-start transition-colors duration-150 hover:bg-muted/50"
+                    className={cn(
+                      "group flex min-h-14 w-full cursor-pointer items-center gap-3 rounded-lg px-2 py-2.5 text-start transition-colors duration-150 hover:bg-muted/50",
+                      FOCUS_RING,
+                    )}
                   >
                     {body}
                     <OpenIcon

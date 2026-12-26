@@ -7,6 +7,8 @@ import { Check, CaretDown, Info, MagnifyingGlass, Warning } from "@/shared/ui/ic
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING_OFFSET } from "@/shared/lib/focus-ring";
+import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 import { selectTriggerClass } from "@/shared/ui/primitives/select";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
 import {
@@ -130,7 +132,7 @@ function ColumnHeader({ ranking }: { ranking: ModelRanking }) {
         <span className="min-w-0 flex-1 truncate text-start">
           {msg("submit.modelpicker.col.model")}
         </span>
-        <span className={cn(SCORE_COL, "flex justify-end")}>
+        <span className={cn(SCORE_COL, "flex justify-end lg:-my-0.5 lg:[&_button]:min-h-[24px]")}>
           <RowIconTip
             label={msg("submit.modelpicker.col.help_label")}
             icon={
@@ -446,6 +448,7 @@ export function ModelPicker({
         <div
           role="tablist"
           aria-label={msg("submit.modelpicker.tabs.aria")}
+          onKeyDown={moveByArrowKeys}
           className="flex shrink-0 gap-1 border-b border-border/50 px-3 py-2"
         >
           {RANKINGS.map((r) => (
@@ -454,9 +457,11 @@ export function ModelPicker({
               type="button"
               role="tab"
               aria-selected={ranking === r}
+              tabIndex={ranking === r ? 0 : -1}
               onClick={() => setRanking(r)}
               className={cn(
                 "relative min-h-[44px] flex-1 cursor-pointer rounded-md px-2 py-1 text-xs font-medium transition-colors duration-150 lg:min-h-0",
+                FOCUS_RING_OFFSET,
                 ranking === r
                   ? "text-primary-foreground"
                   : "text-muted-foreground hover:text-foreground",

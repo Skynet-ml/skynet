@@ -1010,7 +1010,7 @@ svg[data-still-icon] {
     }
   }
   .close-button:focus-visible {
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 30%, transparent);
+    box-shadow: 0 0 0 2px var(--ring);
   }
   .close-button:disabled {
     opacity: 0.5;
@@ -1233,9 +1233,12 @@ table.no-copy-underline tbody tr td:hover {
    their own focus-visible rings). The previous global 2px outline was
    too loud and lingered on trigger buttons after popover/dialog close,
    because Radix returns focus programmatically and Chrome treats that
-   as keyboard focus. */
-:focus-visible {
-  outline: none;
+   as keyboard focus. In the base layer, so a component's own
+   focus-visible:outline-* utility still wins. */
+@layer base {
+  :focus-visible {
+    outline: none;
+  }
 }
 
 /* Smooth page transitions */

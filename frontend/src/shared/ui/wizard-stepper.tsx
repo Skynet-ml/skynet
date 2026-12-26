@@ -4,6 +4,7 @@ import { useId, type CSSProperties } from "react";
 import { motion } from "motion/react";
 import { Check, type FillableIcon } from "@/shared/ui/icons";
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING_OFFSET } from "@/shared/lib/focus-ring";
 
 /**
  * Place the phone's one step name under its circle. The box is centered on the
@@ -85,6 +86,7 @@ export function WizardStepper({
                   "relative z-10 flex items-center justify-center rounded-full transition-all duration-200",
                   locked ? "cursor-default" : "cursor-pointer",
                   "size-[44px] text-sm font-semibold",
+                  FOCUS_RING_OFFSET,
                   active
                     ? "bg-primary-fill text-primary-foreground scale-110"
                     : completed

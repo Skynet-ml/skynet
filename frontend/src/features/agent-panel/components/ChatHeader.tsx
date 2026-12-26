@@ -13,6 +13,7 @@ import {
   COMPACT_POPOVER_ICON_CLASS,
   COMPACT_POPOVER_ITEM_CLASS,
   COMPACT_POPOVER_PANEL_CLASS,
+  moveByMenuKeys,
 } from "@/shared/ui/compact-popover-menu";
 import { Copy, DownloadSimple, Export, ShareNetwork, SidebarSimple } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -188,6 +189,7 @@ function ShareMenu({
             sideOffset={6}
             collisionPadding={8}
             className={COMPACT_POPOVER_PANEL_CLASS}
+            onKeyDown={moveByMenuKeys}
             onCloseAutoFocus={(event) => {
               event.preventDefault();
               restoringFocus.current = true;

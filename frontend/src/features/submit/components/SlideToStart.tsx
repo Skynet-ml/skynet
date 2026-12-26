@@ -332,7 +332,7 @@ export function SlideToStart({ onStart, starting, disabledReason }: SlideToStart
               ? "cursor-not-allowed"
               : "cursor-grab hover:scale-[1.06] active:cursor-grabbing active:scale-[1.12]",
             armed && dragging && "scale-[1.15]",
-            "focus-visible:outline-2 focus-visible:outline-offset-[6px] focus-visible:outline-ring/60",
+            "focus-visible:outline-2 focus-visible:outline-offset-[6px] focus-visible:outline-ring",
           )}
           style={{ insetInlineStart: knobAt, width: KNOB_PX, height: KNOB_PX }}
         >

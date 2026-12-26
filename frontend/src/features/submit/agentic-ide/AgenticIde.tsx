@@ -30,6 +30,8 @@ import { readDevicePrefs } from "@/shared/lib/device-prefs";
 import { resolveFileLink } from "@/shared/lib/file-links";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
+import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 import { openInDefaultApp, type FileTarget } from "@/shared/ui/agent/file-actions";
 import type { FileLinks } from "@/shared/ui/agent/markdown-media";
 import { lineCommentId } from "@/shared/ui/agent/line-comments";
@@ -919,6 +921,7 @@ export function AgenticIde({
 
   const tabClass = (active: boolean) =>
     cn(
+      FOCUS_RING_INSET,
       "flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors",
       active ? "text-foreground" : "text-muted-foreground hover:text-foreground",
     );
@@ -995,9 +998,11 @@ export function AgenticIde({
           pillClassName="rounded-md bg-muted"
           className="flex h-10 shrink-0 items-center gap-1 border-b border-border/60 px-2"
           role="tablist"
+          onKeyDown={moveByArrowKeys}
         >
           <button
             ref={chatTab}
+            tabIndex={tab === "chat" ? 0 : -1}
             type="button"
             role="tab"
             aria-selected={tab === "chat"}
@@ -1008,6 +1013,7 @@ export function AgenticIde({
             {msg("submit.agentic_ide.chat_tab")}
           </button>
           <button
+            tabIndex={tab === "pane" ? 0 : -1}
             type="button"
             role="tab"
             aria-selected={tab === "pane"}

@@ -21,6 +21,7 @@ import {
   COMPACT_POPOVER_ICON_CLASS,
   COMPACT_POPOVER_ITEM_CLASS,
   COMPACT_POPOVER_PANEL_CLASS,
+  moveByMenuKeys,
 } from "@/shared/ui/compact-popover-menu";
 import {
   COLUMNAR_FORMATS,
@@ -125,6 +126,7 @@ export function ExportTableMenu({
           side="bottom"
           sideOffset={6}
           className={COMPACT_POPOVER_PANEL_CLASS}
+          onKeyDown={moveByMenuKeys}
         >
           <SlidingHighlight />
           {TABLE_EXPORT_FORMATS.map((fmt) => {

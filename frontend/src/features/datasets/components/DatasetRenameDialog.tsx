@@ -5,6 +5,7 @@ import { toast } from "react-toastify";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/primitives/dialog";
 import { Input } from "@/shared/ui/primitives/input";
+import { guardOpenChange } from "@/shared/ui/confirm-dialog";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { renameDataset, type DatasetSummary } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
@@ -58,7 +59,7 @@ export function DatasetRenameDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={guardOpenChange(renaming, onOpenChange)}>
       <DialogContent className="w-[min(28rem,92vw)] max-w-[min(28rem,92vw)] sm:max-w-md">
         <DialogTitleRow title={msg("datasets.rename.title")} />
         <div>
@@ -84,8 +85,20 @@ export function DatasetRenameDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={renaming}>
             {msg("datasets.rename.cancel")}
           </Button>
-          <Button onClick={handleRename} disabled={renaming || value.trim().length === 0}>
-            {renaming ? <Spinner /> : msg("datasets.rename.save")}
+          <Button
+            onClick={handleRename}
+            disabled={renaming || value.trim().length === 0}
+            aria-busy={renaming || undefined}
+          >
+            {renaming ? (
+              <>
+                <Spinner />
+                {/* The spinner replaces the label, so keep the button's name for screen readers. */}
+                <span className="sr-only">{msg("datasets.rename.save")}</span>
+              </>
+            ) : (
+              msg("datasets.rename.save")
+            )}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -1,5 +1,6 @@
 "use client";
 
+import { cn } from "@/shared/lib/utils";
 import { clipText } from "@/shared/lib/clip-text";
 import { notifyCopied } from "@/shared/lib/notify";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
@@ -345,15 +346,20 @@ export function LogsTab({
               >
                 <Table className="w-full table-fixed">
                   <colgroup>
+                    {/* A share of the table (cqw), but never less than the header with its buttons needs. */}
                     <col
                       data-collapse="md"
                       style={{
                         width: logResize.widths["timestamp"] ?? "15%",
                       }}
                     />
-                    <col data-collapse="sm" style={{ width: logResize.widths["level"] ?? "12%" }} />
+                    <col
+                      data-collapse="sm"
+                      style={{ width: logResize.widths["level"] ?? "max(12cqw, 7.1rem)" }}
+                    />
                     {showSourceCol && (
                       <col
+                        className={cn(!logResize.widths["source"] && "w-[max(9cqw,7.3rem)]!")}
                         data-collapse="md"
                         style={{ width: logResize.widths["source"] ?? "11%" }}
                       />
@@ -365,11 +371,14 @@ export function LogsTab({
                     {showCandidateCol && (
                       <col
                         data-collapse="lg"
-                        style={{ width: logResize.widths["candidate"] ?? "9%" }}
+                        style={{ width: logResize.widths["candidate"] ?? "max(9cqw, 8.4rem)" }}
                       />
                     )}
                     {showCaseCol && (
-                      <col data-collapse="lg" style={{ width: logResize.widths["case"] ?? "7%" }} />
+                      <col
+                        data-collapse="lg"
+                        style={{ width: logResize.widths["case"] ?? "max(7cqw, 6.8rem)" }}
+                      />
                     )}
                     <col />
                   </colgroup>

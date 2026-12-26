@@ -230,6 +230,10 @@ export function WorkspaceStrip() {
               over={datasets.usage.used_bytes > datasets.usage.quota_bytes}
               size="sm"
               className="w-auto flex-1"
+              aria-label={formatMsg("storage.quota.usage", {
+                used: formatBytes(datasets.usage.used_bytes),
+                total: formatBytes(datasets.usage.quota_bytes),
+              })}
             />
           )}
           <span className="shrink-0 text-[0.6875rem] text-muted-foreground tabular-nums" dir="ltr">

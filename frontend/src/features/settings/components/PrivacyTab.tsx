@@ -53,6 +53,7 @@ import {
   COMPACT_POPOVER_ICON_CLASS,
   COMPACT_POPOVER_ITEM_CLASS,
   COMPACT_POPOVER_PANEL_CLASS,
+  moveByMenuKeys,
 } from "@/shared/ui/compact-popover-menu";
 import { Separator } from "@/shared/ui/primitives/separator";
 import {
@@ -405,6 +406,7 @@ export function PrivacyTab() {
                 side="bottom"
                 sideOffset={6}
                 className={COMPACT_POPOVER_PANEL_CLASS}
+                onKeyDown={moveByMenuKeys}
               >
                 <SlidingHighlight />
                 {ACCOUNT_EXPORT_FORMATS.map(({ format, label, ext, Icon }) => (

@@ -2,6 +2,8 @@
 
 import * as React from "react";
 
+import { FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
+import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { SlidingRow } from "@/shared/ui/sliding-row";
@@ -147,13 +149,16 @@ function SheetPage({ tables, note }: { tables: PreviewTable[]; note: string }) {
               {tables.map((t, i) => (
                 <button
                   key={i}
+                  tabIndex={i === active ? 0 : -1}
+                  onKeyDown={moveByArrowKeys}
                   type="button"
                   role="tab"
                   aria-selected={i === active}
                   data-active={i === active}
                   onClick={() => setActive(i)}
                   className={cn(
-                    "shrink-0 cursor-pointer rounded px-2.5 py-1 text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+                    "shrink-0 cursor-pointer rounded px-2.5 py-1 text-xs transition-colors duration-150",
+                    FOCUS_RING_INSET,
                     i === active
                       ? "font-medium text-neutral-900"
                       : "text-neutral-500 hover:bg-neutral-200/60 hover:text-neutral-800",

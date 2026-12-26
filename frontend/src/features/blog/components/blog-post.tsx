@@ -17,6 +17,7 @@ import { GaugeIcon } from "@phosphor-icons/react/dist/ssr/Gauge";
 import { WrenchIcon } from "@phosphor-icons/react/dist/ssr/Wrench";
 import { DOCS_CHROME, DocsMarkdown, extractHeadings } from "@/features/docs";
 import { msg } from "@/shared/lib/messages";
+import { FOCUS_RING } from "@/shared/lib/focus-ring";
 import { blogPostFigures, blogPostSource, type BlogFigure } from "../lib/content";
 import {
   LEVERS,
@@ -32,7 +33,7 @@ import { BlogMeta } from "./blog-meta";
 import "./blog-figures.css";
 
 const CHROME = DOCS_CHROME.en;
-const LINK = "font-medium text-primary underline-offset-4 hover:underline";
+const LINK = `rounded-sm font-medium text-primary underline-offset-4 hover:underline ${FOCUS_RING}`;
 /** The icon of each lever, in the order of LEVERS, as in the essay. */
 const LEVER_ICONS = [
   CpuIcon,
@@ -56,7 +57,7 @@ function CaptionText({ text }: { text: string }) {
   return text.split(/(\[\d+\])/).map((part, i) => {
     const n = part.match(/^\[(\d+)\]$/)?.[1];
     return n ? (
-      <a key={i} href={`#${referenceId(Number(n))}`} className="cite">
+      <a key={i} href={`#${referenceId(Number(n))}`} className={`cite rounded-sm ${FOCUS_RING}`}>
         {part}
       </a>
     ) : (
