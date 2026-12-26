@@ -31,10 +31,12 @@ import asyncio
 import base64
 import codecs
 import contextlib
+import hashlib
 import io
 import json
 import logging
 import math
+import os
 import posixpath
 import re
 import tarfile
@@ -46,6 +48,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ...config import settings
 from ...platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
 from ..capabilities import EnvironmentCapabilities, NetworkMode, SandboxSpecError
 from ..egress_record import LOG_LINES, PROXY_SOURCE, READY_MARKER, box_secrets, record_calls
@@ -73,6 +76,8 @@ DEFAULT_DOCKER_BIN = "docker"
 WORKSPACE_DIR = "/workspace"
 EXEC_STATE_DIR = "/run/skynet-exec"
 DOCKER_JOB_LABEL = "skynet.job"
+# Names the backend that opened a box, only on Windows (SKY-1472).
+OWNER_LABEL = "skynet.owner"
 # The legacy runtime uses the same label, so one idle-network sweep and one
 # job sweep cover the boxes of both runtimes while callers move over.
 SANDBOX_LABELS: Mapping[str, str] = {"skynet": "blackbox"}
@@ -558,6 +563,9 @@ class DockerEnvironment(SandboxEnvironment):
         # label comes only from ``JOB_TAG``, so a box without one is in no job.
         tags = {key: value for key, value in spec.tags.items() if key not in (ROLE_LABEL, DOCKER_JOB_LABEL)}
         self._labels = {**tags, **SANDBOX_LABELS, **({DOCKER_JOB_LABEL: owner} if owner else {})}
+        backend = self.backend_owner()
+        if backend is not None:
+            self._labels[OWNER_LABEL] = backend
 
     @property
     def container_name(self) -> str | None:
@@ -821,47 +829,39 @@ class DockerEnvironment(SandboxEnvironment):
         Returns:
             The number of sandbox boxes removed; egress proxies do not count.
         """
-        selector = f"label={DOCKER_JOB_LABEL}={job_id}"
-        try:
-            listed = await _docker(
-                docker_bin,
-                ["ps", "-a", "--filter", selector, "--format", f'{{{{.ID}}}} {{{{.Label "{ROLE_LABEL}"}}}}'],
-            )
-        except SandboxInfraError as error:
-            logger.warning("Could not list the Docker sandboxes of job %s: %s", job_id, error)
-            return 0
-        if listed.returncode != 0:
-            logger.warning("Could not list the Docker sandboxes of job %s: %s", job_id, listed.error_line)
-            return 0
-        stopped = 0
-        for line in listed.stdout.decode().splitlines():
-            container, _, role = line.strip().partition(" ")
-            if not container:
-                continue
-            try:
-                removed = await _docker(docker_bin, ["rm", "-f", container])
-            except SandboxInfraError as error:
-                logger.warning("Could not remove the Docker sandbox %s of job %s: %s", container, job_id, error)
-                continue
-            if removed.returncode != 0:
-                logger.warning(
-                    "Could not remove the Docker sandbox %s of job %s: %s", container, job_id, removed.error_line
-                )
-                continue
-            if role != EGRESS_ROLE:
-                stopped += 1
-        # A network can go only when no container is attached, so it goes last.
-        try:
-            networks = await _docker(docker_bin, ["network", "ls", "-q", "--filter", selector])
-        except SandboxInfraError as error:
-            logger.warning("Could not list the Docker sandbox networks of job %s: %s", job_id, error)
-            return stopped
-        if networks.returncode != 0:
-            logger.warning("Could not list the Docker sandbox networks of job %s: %s", job_id, networks.error_line)
-            return stopped
-        for network in networks.stdout.decode().split():
-            await _remove(docker_bin, ["network", "rm", network], b"not found")
-        return stopped
+        return await _remove_labelled(docker_bin, [f"{DOCKER_JOB_LABEL}={job_id}"], f"of job {job_id}")
+
+    @staticmethod
+    def backend_owner() -> str | None:
+        """Return the label value for the boxes of this backend, the same after a restart.
+
+        The state folder names the backend. A process id would not do: Windows gives
+        the id of an ended process to a new one soon.
+
+        Returns:
+            A hash of the state folder, or ``None`` with no state folder and on a host that is not Windows.
+        """
+        if not IS_WINDOWS or not settings.local_state_dir:
+            return None
+        folder = os.path.normcase(Path(settings.local_state_dir).resolve())
+        return hashlib.sha256(folder.encode("utf-8")).hexdigest()[:32]
+
+    @classmethod
+    async def remove_orphan_job_sandboxes(cls, owner: str, *, docker_bin: str = DEFAULT_DOCKER_BIN) -> int:
+        """Remove every job container of a backend that is gone, then the networks of those jobs.
+
+        Call it only when that backend is gone and its successor opened no box yet.
+
+        Args:
+            owner: The value of the backend's ``OWNER_LABEL``.
+            docker_bin: The Docker CLI path.
+
+        Returns:
+            The number of sandbox boxes removed; egress proxies do not count.
+        """
+        return await _remove_labelled(
+            docker_bin, [f"{OWNER_LABEL}={owner}", DOCKER_JOB_LABEL], "left by an earlier backend"
+        )
 
     @classmethod
     async def remove_idle_networks(cls, *, docker_bin: str = DEFAULT_DOCKER_BIN) -> int:
@@ -1219,6 +1219,60 @@ class DockerEnvironment(SandboxEnvironment):
             await _remove(self._docker_bin, ["rm", "-f", self._name], b"No such container")
         if self._egress is not None:
             await self._drop_egress()
+
+
+async def _remove_labelled(docker_bin: str, labels: Sequence[str], subject: str) -> int:
+    """Remove every container that has all the labels, then the networks that have them.
+
+    A failure on one container or network is logged and skipped.
+
+    Args:
+        docker_bin: The Docker CLI path.
+        labels: Docker label filters, each ``name`` or ``name=value``.
+        subject: The words after "sandboxes" in a log line, for example ``"of job j"``.
+
+    Returns:
+        The number of sandbox boxes removed; egress proxies do not count.
+    """
+    filters = [arg for label in labels for arg in ("--filter", f"label={label}")]
+    try:
+        listed = await _docker(
+            docker_bin,
+            ["ps", "-a", *filters, "--format", f'{{{{.ID}}}} {{{{.Label "{ROLE_LABEL}"}}}}'],
+        )
+    except SandboxInfraError as error:
+        logger.warning("Could not list the Docker sandboxes %s: %s", subject, error)
+        return 0
+    if listed.returncode != 0:
+        logger.warning("Could not list the Docker sandboxes %s: %s", subject, listed.error_line)
+        return 0
+    stopped = 0
+    for line in listed.stdout.decode().splitlines():
+        container, _, role = line.strip().partition(" ")
+        if not container:
+            continue
+        try:
+            removed = await _docker(docker_bin, ["rm", "-f", container])
+        except SandboxInfraError as error:
+            logger.warning("Could not remove the Docker sandbox %s %s: %s", container, subject, error)
+            continue
+        if removed.returncode != 0:
+            logger.warning("Could not remove the Docker sandbox %s %s: %s", container, subject, removed.error_line)
+            continue
+        if role != EGRESS_ROLE:
+            stopped += 1
+    # A network can go only when no container is attached, so it goes last.
+    try:
+        networks = await _docker(docker_bin, ["network", "ls", "-q", *filters])
+    except SandboxInfraError as error:
+        logger.warning("Could not list the Docker sandbox networks %s: %s", subject, error)
+        return stopped
+    if networks.returncode != 0:
+        logger.warning("Could not list the Docker sandbox networks %s: %s", subject, networks.error_line)
+        return stopped
+    for network in networks.stdout.decode().split():
+        await _remove(docker_bin, ["network", "rm", network], b"not found")
+    return stopped
 
 
 async def remove_idle_sandbox_networks(docker_bin: str = DEFAULT_DOCKER_BIN) -> int:

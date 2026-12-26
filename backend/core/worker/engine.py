@@ -85,7 +85,12 @@ from ..notifications import notify_job_completed
 from ..notifications.run_watcher import RunNotificationWatcher
 from ..sandbox.image_build import ImageBuildCancelledError
 from ..sandbox.image_registry import image_registry
-from ..sandbox.sweep import remove_idle_sandbox_networks, remove_orphan_container_sandboxes, stop_job_sandboxes
+from ..sandbox.sweep import (
+    remove_idle_sandbox_networks,
+    remove_orphan_container_sandboxes,
+    remove_orphan_docker_sandboxes,
+    stop_job_sandboxes,
+)
 from ..service_gateway.embedding_pipeline import embed_finished_job
 from ..service_gateway.optimization.blackbox import sandbox_log
 from ..service_gateway.optimization.blackbox.loop_tools import runs_harness_step
@@ -2831,6 +2836,9 @@ def get_worker(
                 if _worker is None:
                     remove_orphan_container_sandboxes(settings.container_bin)
             elif settings.local_mode:
+                # The same for Docker on Windows; without it they run until their lifetime ends (SKY-1472).
+                if _worker is None:
+                    remove_orphan_docker_sandboxes(settings.docker_bin)
                 # A killed backend leaves setup networks behind; each holds a /16
                 # of Docker's small pool, so clear idle ones before any box opens.
                 remove_idle_sandbox_networks(settings.docker_bin)
