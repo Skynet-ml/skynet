@@ -1,5 +1,6 @@
 "use client";
 
+import { AnimatedNumber } from "@/shared/ui/motion";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { EmptyState } from "@/shared/ui/empty-state";
 import * as React from "react";
@@ -15,6 +16,7 @@ import {
   UserCircle,
   Wallet,
 } from "@/shared/ui/icons";
+import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 // The bare package, not shared/ui/skeleton: the root layout already loads the bone
 // styles and theme, and the stylesheet import would break the node tests that load this file.
 import Skeleton from "react-loading-skeleton";
@@ -23,9 +25,11 @@ import { toast } from "react-toastify";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { track, TelemetryEvent } from "@/shared/lib/telemetry";
+import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 import { cn } from "@/shared/lib/utils";
 import { useLocale } from "@/shared/providers";
 import {
+  SETTINGS_DESCRIPTION_CLASS,
   SETTINGS_ICON_CLASS,
   SETTINGS_TITLE_CLASS,
   SettingsHeading,
@@ -36,11 +40,13 @@ import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { StatusPill } from "@/shared/ui/status-badge";
 import { Badge } from "@/shared/ui/primitives/badge";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/primitives/dialog";
+import { FieldMessage } from "@/shared/ui/field-error";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
+import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import {
   ApiError,
   createBillingPortalSession,
@@ -69,10 +75,6 @@ import {
   formatResetDate,
   type TopUpPack,
 } from "../lib/wallet";
-
-// Slide transition for the top-up pack selector's shared-layout pill — matches the
-// runs-source segmented control in explore/SearchBar so the two read identically.
-const PILL_TRANSITION = { type: "tween", duration: 0.18, ease: [0.22, 1, 0.36, 1] } as const;
 
 const TRANSACTION_STATUS_LABEL: Record<BillingTransaction["status"], MessageKey> = {
   paid: "billing.transactions.status.paid",
@@ -176,21 +178,20 @@ function AddFundsControls() {
   };
 
   const customActive = pack === undefined;
-  const description =
-    customActive && !customValid
-      ? formatMsg("billing.plans.topup.custom_range", {
-          p1: formatUsdWhole(CUSTOM_CENTS_MIN / 100, locale),
-          p2: formatUsdWhole(CUSTOM_CENTS_MAX / 100, locale),
-        })
-      : undefined;
+  // Always shown: a help text that comes and goes moves the title and the rows below.
+  const description = formatMsg("billing.plans.topup.custom_range", {
+    p1: formatUsdWhole(CUSTOM_CENTS_MIN / 100, locale),
+    p2: formatUsdWhole(CUSTOM_CENTS_MAX / 100, locale),
+  });
   return (
-    <SettingsRow icon={Coins} label={msg("billing.action.add_funds")} description={description}>
+    <SettingsRow wide icon={Coins} label={msg("billing.action.add_funds")} description={description}>
       <div
-        role="group"
+        role="radiogroup"
         aria-label={msg("billing.plans.topup.pack_aria")}
-        className="relative flex w-full max-w-full flex-wrap items-center gap-0.5 rounded-lg bg-muted p-0.5 sm:w-auto sm:flex-nowrap"
+        onKeyDown={moveByArrowKeys}
+        className="relative flex w-full max-w-full flex-wrap items-center gap-0.5 rounded-lg bg-muted p-0.5 sm:w-auto sm:flex-nowrap [&>[role=radio]]:min-h-[24px] [&>[role=radio]:focus-visible]:ring-ring"
       >
-        {TOP_UP_PACKS.map((p) => {
+        {TOP_UP_PACKS.map((p, index) => {
           const active = p.id === selection;
           return (
             <button
@@ -198,10 +199,12 @@ function AddFundsControls() {
               type="button"
               role="radio"
               aria-checked={active}
+              // With a custom amount no pack is chosen, so the first one takes Tab.
+              tabIndex={active || (customActive && index === 0) ? 0 : -1}
               onClick={() => setSelection(p.id)}
               className={cn(
                 "relative rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
-                active ? "text-foreground" : "text-foreground/60 hover:text-foreground",
+                active ? "text-foreground" : "text-foreground/70 hover:text-foreground",
               )}
             >
               {/* Shared-layout pill slides between segments instead of the selected
@@ -210,11 +213,11 @@ function AddFundsControls() {
                 <motion.span
                   layoutId="credit-pack-pill"
                   className="absolute inset-0 rounded-md bg-background"
-                  transition={PILL_TRANSITION}
+                  transition={HIGHLIGHT_TRANSITION}
                   aria-hidden="true"
                 />
               )}
-              <span dir="ltr" className="relative z-10">
+              <span className="relative z-10">
                 {formatUsdWhole(p.usd, locale)}
               </span>
             </button>
@@ -227,7 +230,7 @@ function AddFundsControls() {
             <motion.span
               layoutId="credit-pack-pill"
               className="absolute inset-0 rounded-md bg-background"
-              transition={PILL_TRANSITION}
+              transition={HIGHLIGHT_TRANSITION}
               aria-hidden="true"
             />
           )}
@@ -244,7 +247,7 @@ function AddFundsControls() {
             placeholder={msg("billing.plans.topup.custom")}
             aria-label={msg("billing.plans.topup.custom_amount_aria")}
             className={cn(
-              "relative z-10 h-[44px] w-16 rounded-md bg-transparent px-2.5 py-1 text-center text-xs font-medium tabular-nums outline-none transition-colors duration-200 placeholder:font-normal placeholder:text-muted-foreground/90 lg:h-auto [@media(hover:none)_and_(pointer:coarse)]:h-[44px]",
+              "relative z-10 h-[44px] w-16 rounded-md bg-transparent px-2.5 py-1 text-center text-xs font-medium tabular-nums outline-none transition-colors duration-200 placeholder:font-normal placeholder:text-muted-foreground/90 lg:h-auto [@media(hover:none)_and_(pointer:coarse)]:h-[44px] focus-visible:ring-2 focus-visible:ring-ring",
               customActive ? "text-foreground" : "text-foreground/60",
             )}
           />
@@ -257,9 +260,9 @@ function AddFundsControls() {
           size="sm"
           onClick={onBuy}
           data-telemetry="wallet-buy-credits"
-          data-accent
+          data-own-size
           disabled={buying || (!pack && !customValid)}
-          className="h-[44px] rounded-full px-2.5 text-[0.6875rem] font-semibold sm:h-6 [@media(hover:none)_and_(pointer:coarse)]:h-[44px] [&_svg:not([class*='size-'])]:size-3"
+          className="h-[44px] rounded-md px-2.5 text-[0.6875rem] font-semibold sm:h-6 [@media(hover:none)_and_(pointer:coarse)]:h-[44px] [&_svg:not([class*='size-'])]:size-3"
         >
           {buying ? (
             <Spinner />
@@ -410,18 +413,18 @@ function TransactionHistory() {
                           p1: formatCentsUsd(transaction.cents, locale),
                         })}
                   </span>
-                  <span dir="ltr" className="text-xs text-muted-foreground">
+                  <span className="text-xs text-muted-foreground">
                     {formatResetDate(transaction.at, locale)}
                   </span>
                 </span>
-                <span className="ms-11 flex w-[calc(100%_-_2.75rem)] min-w-0 items-center justify-between gap-2 sm:ms-auto sm:w-auto sm:shrink-0 sm:justify-start">
+                <span className="ms-11 flex w-[calc(100%_-_2.75rem)] min-w-0 items-center gap-2 sm:ms-auto sm:w-auto sm:shrink-0">
                   <StatusPill tone={statusTone}>
                     {msg(TRANSACTION_STATUS_LABEL[transaction.status])}
                   </StatusPill>
-                  <span dir="ltr" className="text-sm font-semibold tabular-nums text-foreground">
+                  <span className="ms-auto text-sm font-semibold tabular-nums text-foreground">
                     {formatTransactionAmount(transaction.amount, transaction.currency, locale)}
                   </span>
-                  {transaction.document_url && (
+                  {transaction.document_url ? (
                     <Button
                       asChild
                       variant="ghost"
@@ -436,6 +439,12 @@ function TransactionHistory() {
                         />
                       </a>
                     </Button>
+                  ) : (
+                    // The receipt's place stays, so every amount ends on one line.
+                    <span
+                      aria-hidden="true"
+                      className="w-8 shrink-0 any-pointer-coarse:w-[44px]"
+                    />
                   )}
                 </span>
               </li>
@@ -562,6 +571,7 @@ function EditPaymentMethodDialog({
                   autoComplete="cc-exp-month"
                   dir="ltr"
                   aria-invalid={!expiryValid || undefined}
+                  aria-describedby={expiryValid ? undefined : "payment-method-expiry-error"}
                   className={cn(TOUCH_FIELD, "text-left")}
                 />
               </div>
@@ -578,9 +588,22 @@ function EditPaymentMethodDialog({
                   autoComplete="cc-exp-year"
                   dir="ltr"
                   aria-invalid={!expiryValid || undefined}
+                  aria-describedby={expiryValid ? undefined : "payment-method-expiry-error"}
                   className={cn(TOUCH_FIELD, "text-left")}
                 />
               </div>
+              <FieldMessage
+                id="payment-method-expiry-error"
+                message={
+                  expiryValid
+                    ? null
+                    : formatMsg("billing.payment_methods.expiry_invalid", {
+                        from: thisYear,
+                        to: thisYear + 30,
+                      })
+                }
+                className="col-span-2 -mt-1.5"
+              />
             </div>
           )}
           {!method.is_default && (
@@ -689,7 +712,7 @@ function BillingDetailsSkeleton() {
             {Array.from({ length: 4 }, (_, row) => (
               <div
                 key={row}
-                className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[minmax(7rem,0.4fr)_1fr] sm:gap-4"
+                className="grid grid-cols-1 gap-1 py-2.5 ps-7 sm:grid-cols-[minmax(7rem,0.4fr)_1fr] sm:gap-4"
               >
                 <Skeleton width="60%" height={12} />
                 <Skeleton width="45%" height={12} />
@@ -699,7 +722,7 @@ function BillingDetailsSkeleton() {
         </div>
         <div className="flex flex-col gap-2">
           <Skeleton width={140} height={16} />
-          <div className="divide-y divide-border/40 border-y border-border/40 empty:hidden">
+          <div className="divide-y divide-border/40 border-t border-border/40 empty:hidden">
             {Array.from({ length: methods }, (_, row) => (
               <div key={row} className="flex items-center gap-3 py-3">
                 <Skeleton width={16} height={16} borderRadius={4} />
@@ -806,18 +829,22 @@ function BillingDetails() {
           ].map(([label, value]) => (
             <div
               key={label}
-              className="grid grid-cols-1 gap-1 py-2.5 text-xs sm:grid-cols-[minmax(7rem,0.4fr)_1fr] sm:gap-4"
+              className="grid grid-cols-1 gap-1 py-2.5 ps-7 text-xs sm:grid-cols-[minmax(7rem,0.4fr)_1fr] sm:gap-4"
             >
               <dt className="text-muted-foreground">{label}</dt>
-              <dd dir="auto" className="min-w-0 break-words text-foreground">
-                {value || msg("billing.profile.empty")}
+              <dd className="min-w-0 break-words text-foreground">
+                <bdi>{value || msg("billing.profile.empty")}</bdi>
               </dd>
             </div>
           ))}
         </dl>
       </section>
 
-      <section className="flex flex-col gap-2" aria-labelledby="payment-methods-heading">
+      {/* The purchases below start with a line, so this list ends with none. */}
+      <section
+        className="flex flex-col gap-2 [&>ul]:border-b-0"
+        aria-labelledby="payment-methods-heading"
+      >
         <div className="flex items-center justify-between gap-3">
           <SettingsHeading id="payment-methods-heading" icon={CreditCard}>
             {msg("billing.payment_methods.title")}
@@ -846,12 +873,12 @@ function BillingDetails() {
                 ? msg("billing.profile.unavailable")
                 : msg("billing.payment_methods.empty")
             }
-            className="border-y border-border/40"
+            className="border-t border-border/40"
           />
         ) : (
-          <ul className="divide-y divide-border/40 border-y border-border/40">
+          <RowList className="divide-y divide-border/40 border-y border-border/40">
             {profile.payment_methods.map((method) => (
-              <li key={method.id} className="flex items-center gap-3 py-3">
+              <RemovableRow key={method.id} className="flex items-center gap-3 py-3">
                 <CreditCard className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="flex flex-wrap items-center gap-2 text-sm font-medium text-foreground">
@@ -866,7 +893,7 @@ function BillingDetails() {
                     )}
                   </span>
                   {method.exp_month != null && method.exp_year != null && (
-                    <span dir="ltr" className="text-xs text-muted-foreground">
+                    <span className="text-xs text-muted-foreground">
                       {formatMsg("billing.payment_methods.expires", {
                         p1: `${String(method.exp_month).padStart(2, "0")}/${String(method.exp_year).slice(-2)}`,
                       })}
@@ -895,9 +922,9 @@ function BillingDetails() {
                     <Trash className="size-4" aria-hidden="true" />
                   </Button>
                 </span>
-              </li>
+              </RemovableRow>
             ))}
-          </ul>
+          </RowList>
         )}
       </section>
       <EditPaymentMethodDialog
@@ -953,18 +980,24 @@ export function WalletTab() {
             </span>
             {/* Keep the prior balance visible until the checkout webhook arrives. */}
             <span
-              dir="ltr"
               className={cn(
                 "text-sm font-medium text-foreground tabular-nums",
                 syncing && "animate-pulse text-muted-foreground",
               )}
             >
-              {available ? formatCentsUsd(totalCents, locale) : "—"}
+              {available ? (
+                <AnimatedNumber
+                  value={totalCents}
+                  format={(value) => formatCentsUsd(value, locale)}
+                />
+              ) : (
+                "—"
+              )}
             </span>
           </div>
           {linkNeeded && <LinkAccountPrompt />}
           {available && status === "low" && (
-            <span className="text-xs text-muted-foreground/80">{msg("billing.chip.low_note")}</span>
+            <span className={SETTINGS_DESCRIPTION_CLASS}>{msg("billing.chip.low_note")}</span>
           )}
         </div>
 

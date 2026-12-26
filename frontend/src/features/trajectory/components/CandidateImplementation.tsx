@@ -2,6 +2,7 @@
 
 import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { motion, useReducedMotion } from "motion/react";
+import { IconSwap } from "@/shared/ui/icon-swap";
 import { Brain, CaretLeft, CaretRight, GitDiff, Pause, Play, Terminal, Wrench } from "@/shared/ui/icons";
 import { getReplaySteps, type ReplayStep, type ReplayTreeDiff } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
@@ -13,6 +14,7 @@ import { MessageMarkdown } from "@/shared/ui/agent/message-markdown";
 import { ReplyLoop } from "@/shared/ui/agent/reply-loop";
 import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { Skeleton } from "@/shared/ui/skeleton";
+import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 import { HoverTooltip } from "@/shared/ui/tooltip-button";
 import { cn } from "@/shared/lib/utils";
 import {
@@ -260,7 +262,7 @@ export function TabUnderline({ layoutId }: { layoutId: string }) {
   return (
     <motion.span
       layoutId={layoutId}
-      transition={reduce ? { duration: 0 } : { type: "tween", duration: 0.24, ease: EASE_OUT }}
+      transition={reduce ? { duration: 0 } : HIGHLIGHT_TRANSITION}
       className="pointer-events-none absolute inset-x-0 -bottom-0.5 h-0.5 bg-primary"
       aria-hidden="true"
     />
@@ -413,7 +415,7 @@ export function useCandidateReplay(
 }
 
 const TRANSPORT_BUTTON =
-  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:pointer-events-none disabled:opacity-40 motion-reduce:transition-none";
+  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 motion-reduce:transition-none";
 
 const STEPS_LAYOUT_KEY = "replay-steps";
 const STEP_WIDTHS = ["58%", "42%", "66%", "50%"];
@@ -613,11 +615,13 @@ export function CandidateImplementation({
             aria-label={msg(playing ? "replay.pause" : "replay.play")}
             className={cn(TRANSPORT_BUTTON, "text-foreground")}
           >
-            {playing ? (
-              <Pause className="size-4" weight="fill" aria-hidden />
-            ) : (
-              <Play className="size-4 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 rtl:group-hover/btn:-translate-x-0.5" weight="fill" aria-hidden />
-            )}
+            <IconSwap id={playing ? "pause" : "play"}>
+              {playing ? (
+                <Pause className="size-4" weight="fill" aria-hidden />
+              ) : (
+                <Play className="size-4 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 rtl:group-hover/btn:-translate-x-0.5" weight="fill" aria-hidden />
+              )}
+            </IconSwap>
           </button>
         </HoverTooltip>
         <HoverTooltip label={msg("replay.back")}>

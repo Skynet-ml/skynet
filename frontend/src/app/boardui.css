@@ -37,6 +37,15 @@
 .bui-menu.origin-bottom[data-state="open"] {
   animation-name: bui-menu-unroll-up;
 }
+/* A menu beside its trigger (a submenu, a right-click menu) unrolls sideways:
+   the window edge can move it up or down, so only its side edge is sure to
+   be at the trigger. */
+.bui-menu[data-side="right"][data-state="open"] {
+  animation-name: bui-menu-unroll-right;
+}
+.bui-menu[data-side="left"][data-state="open"] {
+  animation-name: bui-menu-unroll-left;
+}
 .bui-menu[data-state="open"] > :not(.bui-menu-highlight) {
   animation: bui-menu-row var(--duration-menu-in) cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
@@ -95,6 +104,30 @@
     clip-path: inset(0 0 0 0);
   }
 }
+@keyframes bui-menu-unroll-right {
+  from {
+    opacity: 0;
+    translate: -4px 0;
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+    clip-path: inset(0 0 0 0);
+  }
+}
+@keyframes bui-menu-unroll-left {
+  from {
+    opacity: 0;
+    translate: 4px 0;
+    clip-path: inset(0 0 0 100%);
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+    clip-path: inset(0 0 0 0);
+  }
+}
 @keyframes bui-menu-out {
   to {
     opacity: 0;
@@ -126,6 +159,24 @@
     opacity: 0;
     scale: 0.95;
     filter: blur(2px);
+  }
+}
+
+/* Radix gives the start and end alignment one fixed corner and does not look at
+   the direction, so in Hebrew a panel grew from the corner away from its trigger. */
+html[dir="rtl"]
+  :is(.bui-menu-classic, [data-slot="popover-content"]):is([data-side="top"], [data-side="bottom"]) {
+  &[data-align="start"] {
+    transform-origin: right var(--menu-origin-y);
+  }
+  &[data-align="end"] {
+    transform-origin: left var(--menu-origin-y);
+  }
+  &[data-side="bottom"] {
+    --menu-origin-y: top;
+  }
+  &[data-side="top"] {
+    --menu-origin-y: bottom;
   }
 }
 
@@ -213,11 +264,13 @@ html[dir="rtl"] .react-loading-skeleton::after {
 @media (prefers-reduced-motion: reduce) {
   .bui-tooltip,
   .bui-menu,
+  .bui-menu-classic,
   .bui-composer-loader-rect {
     animation: none !important;
   }
   /* Keep the open state readable without the unroll or the row movement. */
-  .bui-menu[data-state="open"] {
+  .bui-menu[data-state="open"],
+  .bui-menu-classic[data-state="open"] {
     animation: bui-menu-fade var(--duration-fast) ease-out !important;
   }
   .bui-menu[data-state="open"] > * {

@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { IconSwap } from "@/shared/ui/icon-swap";
 import { ArrowsOut, BookOpenText, Code, Eye, Play, TextAlignLeft } from "@/shared/ui/icons";
 import {
   defaultUrlTransform,
@@ -310,11 +311,13 @@ function CodeBlock({
               aria-label={viewLabel}
               onClick={() => setShowSource(!showSource)}
             >
-              {showSource ? (
-                <Eye className="size-3.5" aria-hidden="true" />
-              ) : (
-                <Code className="size-3.5" aria-hidden="true" />
-              )}
+              <IconSwap id={showSource ? "eye" : "code"}>
+                {showSource ? (
+                  <Eye className="size-3.5" aria-hidden="true" />
+                ) : (
+                  <Code className="size-3.5" aria-hidden="true" />
+                )}
+              </IconSwap>
             </Button>
           )}
           {!previewing && !plain && (
@@ -503,7 +506,7 @@ function TableBlock({
   }, []);
   const markdown = start !== undefined && end !== undefined ? withoutTagMarks(source.slice(start, end)) : "";
   return (
-    <div className="group/table relative">
+    <div className="group/table relative any-pointer-coarse:flex any-pointer-coarse:flex-col">
       <div
         ref={ref}
         className="md-table-scroll"
@@ -517,7 +520,8 @@ function TableBlock({
           {children}
         </table>
       </div>
-      <div className="absolute -top-7 end-0 flex items-center gap-0.5 opacity-0 transition-opacity group-hover/table:opacity-100 focus-within:opacity-100 any-pointer-coarse:opacity-100">
+      {/* Touch shows the buttons all the time at 44px, so there they get a row of their own above the table. */}
+      <div className="absolute -top-7 end-0 any-pointer-coarse:static any-pointer-coarse:order-first any-pointer-coarse:self-end flex items-center gap-0.5 opacity-0 transition-opacity group-hover/table:opacity-100 focus-within:opacity-100 any-pointer-coarse:opacity-100">
         {markdown && <TableCopyButton markdown={markdown} tableRef={tableRef} />}
         {/* As in Codex, only a table too wide for the message gets a bigger view. */}
         {edges && (

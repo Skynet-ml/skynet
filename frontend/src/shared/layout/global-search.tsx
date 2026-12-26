@@ -38,7 +38,9 @@ import { unlinkHostedAccount, useLinkedAccount } from "@/shared/hooks/use-linked
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
 import { cn } from "@/shared/lib/utils";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
+import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { Spinner } from "@/shared/ui/spinner";
+import { SlidingRow } from "@/shared/ui/sliding-row";
 import {
   Dialog,
   DialogContent,
@@ -242,6 +244,12 @@ export function GlobalSearch() {
     if (activeId) document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
   }, [activeId]);
 
+  // Only a new text or tab goes back to the top; a late chat answer keeps the reader's place.
+  // This runs after the effect above, which can still scroll to the old row.
+  React.useEffect(() => {
+    document.getElementById("global-search-results")?.scrollTo(0, 0);
+  }, [query, scope]);
+
   React.useEffect(() => {
     if (!open) {
       setQuery("");
@@ -426,7 +434,7 @@ export function GlobalSearch() {
               autoComplete="off"
               spellCheck={false}
               dir={dir}
-              className="h-full min-w-0 flex-1 bg-transparent text-start text-[0.9rem] text-foreground outline-none placeholder:text-start placeholder:text-muted-foreground/80"
+              className="h-full min-w-0 flex-1 bg-transparent text-start text-[0.9rem] text-foreground outline-none placeholder:text-start placeholder:text-muted-foreground"
             />
             {chatsLoading && <Spinner size="xs" className="shrink-0 text-muted-foreground" />}
           </div>
@@ -435,16 +443,21 @@ export function GlobalSearch() {
             id="global-search-results"
             role="listbox"
             aria-label={msg("app.shell.search.results")}
-            className="h-[min(22rem,55vh)] overflow-y-auto border-t border-border/60 px-1.5 pb-1.5"
+            className="relative isolate h-[min(22rem,55vh)] overflow-y-auto border-t border-border/60 px-1.5 pb-1.5 [&>.bui-menu-highlight]:rounded-lg"
           >
+            {filteredItems.length > 0 && <SlidingHighlight />}
             {filteredItems.length > 0 ? (
               [...new Set(filteredItems.map((item) => item.group))].map((group) => {
                 const groupItems = filteredItems.filter((item) => item.group === group);
                 if (groupItems.length === 0) return null;
                 return (
-                  <section key={group}>
+                  <section
+                    key={group}
+                    // The muted color is 4.3:1 on the dark lit row.
+                    className="[&_button>.text-xs]:text-muted-foreground [&_[aria-selected=true]>.text-xs]:text-foreground/70"
+                  >
                     {group !== "ask" && (
-                      <p className="px-2 pb-1 pt-2.5 text-xs text-muted-foreground/80">
+                      <p className="px-2 pb-1 pt-2.5 text-xs text-muted-foreground">
                         {groupLabels[group]}
                       </p>
                     )}
@@ -464,7 +477,7 @@ export function GlobalSearch() {
                           className={cn(
                             "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 text-start text-[0.8125rem] outline-none",
                             group === "ask" && "mt-1.5",
-                            selected ? "bg-accent text-foreground" : "text-foreground/85",
+                            selected ? "text-foreground" : "text-foreground/85",
                           )}
                         >
                           <Icon
@@ -477,7 +490,12 @@ export function GlobalSearch() {
                           {item.description && (
                             <span
                               dir="auto"
-                              className="min-w-0 flex-1 basis-0 truncate text-start text-xs text-muted-foreground/70"
+                              // The physical side of the interface: `text-start` follows dir="auto",
+                              // so a name in the other direction would sit at the far edge.
+                              className={cn(
+                                "min-w-0 flex-1 basis-0 truncate text-xs text-muted-foreground/70",
+                                dir === "rtl" ? "text-right" : "text-left",
+                              )}
                             >
                               {item.description}
                             </span>
@@ -496,7 +514,9 @@ export function GlobalSearch() {
           </div>
 
           <div className="flex min-w-0 shrink-0 select-none items-center gap-2 overflow-x-auto border-t border-border/60 px-2 py-1">
-            <div
+            <SlidingRow
+              activeKey={scope}
+              pillClassName="rounded-md bg-accent"
               role="radiogroup"
               aria-label={msg("app.shell.search.scope_aria")}
               className="flex min-w-0 flex-1 items-center gap-0.5"
@@ -507,6 +527,7 @@ export function GlobalSearch() {
                   type="button"
                   role="radio"
                   aria-checked={scope === value}
+                  data-active={scope === value}
                   // The input keeps the focus, so typing and the arrow keys go on.
                   tabIndex={-1}
                   onMouseDown={(event) => event.preventDefault()}
@@ -514,14 +535,14 @@ export function GlobalSearch() {
                   className={cn(
                     "h-6 min-w-0 flex-1 cursor-pointer truncate rounded-md px-2 text-xs transition-colors duration-100",
                     scope === value
-                      ? "bg-accent font-medium text-foreground"
+                      ? "font-medium text-foreground"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
                   {scopeLabels[value]}
                 </button>
               ))}
-            </div>
+            </SlidingRow>
           </div>
         </DialogContent>
       </Dialog>

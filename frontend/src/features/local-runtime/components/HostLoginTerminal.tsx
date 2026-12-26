@@ -14,8 +14,9 @@
 import * as React from "react";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { DrawnCheck, IconSwap } from "@/shared/ui/icon-swap";
 import { CopyButton } from "@/shared/ui/copy-button";
-import { Check, Square, Warning } from "@/shared/ui/icons";
+import { Square, Warning } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Spinner } from "@/shared/ui/spinner";
 import { TerminalPrompt } from "@/shared/ui/terminal-prompt";
@@ -96,15 +97,17 @@ function Line({
       aria-live={tone === "ok" || tone === "err" ? "polite" : undefined}
     >
       <span aria-hidden="true" className="flex h-5 w-3.5 shrink-0 items-center justify-center">
-        {tone === "run" ? (
-          <Spinner size="xs" className="text-primary" />
-        ) : tone === "ok" ? (
-          <Check className="size-3.5" />
-        ) : tone === "err" ? (
-          <Warning className="size-3.5" />
-        ) : (
-          <span className="text-muted-foreground/70">{"$"}</span>
-        )}
+        <IconSwap id={tone}>
+          {tone === "run" ? (
+            <Spinner size="xs" className="text-primary" />
+          ) : tone === "ok" ? (
+            <DrawnCheck className="size-3.5" />
+          ) : tone === "err" ? (
+            <Warning className="size-3.5" />
+          ) : (
+            <span className="text-muted-foreground/70">{"$"}</span>
+          )}
+        </IconSwap>
       </span>
       <span className="min-w-0 flex-1 break-words">{children}</span>
       {actions && <span className="-my-0.5 flex shrink-0 items-center gap-1">{actions}</span>}

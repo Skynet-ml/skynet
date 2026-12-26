@@ -133,7 +133,7 @@ const loop: ChatSchedule = {
 let server: ChatSchedule[] = [];
 let sent: Array<{ method: string; path: string; body: unknown }> = [];
 let reads = 0;
-/** A read takes the rows of now and answers after this; a delete waits for it too. */
+/** A read takes the rows of now and answers after this; a delete and a pause wait for it too. */
 let gate: Promise<void> | null = null;
 let refuse = 0;
 let unreadable = false;
@@ -148,7 +148,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return answer;
   }
   sent.push({ method, path: pathname, body: init?.body ? JSON.parse(String(init.body)) : null });
-  if (method === "DELETE") await gate;
+  if (method === "DELETE" || pathname.endsWith("/pause")) await gate;
   if (refuse) return Response.json({ detail: "Not there" }, { status: refuse });
   if (method === "DELETE") {
     server = [];
@@ -280,6 +280,25 @@ void test("the switch pauses on the server, says why, and then resumes", async (
   assert.ok(container.textContent?.includes("You paused it."));
   await click(toggle(container));
   assert.equal(sent[1]?.path, "/chat-schedules/s1/resume");
+  await unmount();
+});
+
+void test("the switch moves at once, takes one click at a time, and goes back when the pause fails", async () => {
+  const said = toasts();
+  const { container, unmount } = await mount(<ScheduleCard call={call({ schedule: loop })} />);
+  const open = closeGate();
+  await click(toggle(container));
+  assert.equal(isOn(container), "false", "before the answer");
+  assert.equal(toggle(container)!.disabled, false, "the moved switch keeps its color");
+  assert.ok(!container.textContent?.includes("You paused it."), "the words wait for the server");
+  await click(toggle(container));
+  assert.equal(sent.length, 1);
+  refuse = 500;
+  await React.act(async () => open());
+  await tick();
+  assert.equal(isOn(container), "true");
+  assert.deepEqual(said.shown, ["Not there"]);
+  said.restore();
   await unmount();
 });
 

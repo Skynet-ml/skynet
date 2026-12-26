@@ -12,7 +12,7 @@ import {
   SelectValue,
 } from "@/shared/ui/primitives/select";
 import { Switch } from "@/shared/ui/primitives/switch";
-import { SettingsRow } from "@/shared/ui/settings-row";
+import { SETTINGS_SELECT_CLASS, SettingsRow } from "@/shared/ui/settings-row";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 
 export interface PrefOption<T extends string> {
@@ -45,7 +45,7 @@ export function PrefSelect<T extends string>({
         <SelectTrigger
           size="sm"
           aria-label={label}
-          className={cn(TOUCH_FIELD_SM, "w-full min-w-0 sm:w-auto sm:min-w-[180px]")}
+          className={cn(TOUCH_FIELD_SM, SETTINGS_SELECT_CLASS)}
         >
           <SelectValue />
         </SelectTrigger>
@@ -81,6 +81,7 @@ export function PrefSwitch({
   const id = React.useId();
   return (
     <SettingsRow
+      inline
       icon={icon}
       label={<span id={id}>{label}</span>}
       description={<span id={`${id}-hint`}>{description}</span>}

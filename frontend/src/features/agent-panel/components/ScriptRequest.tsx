@@ -4,9 +4,18 @@ import { codeOf } from "../lib/code-run";
 import { approvalEntries, visibleText } from "../lib/exact-value";
 import type { PendingApprovalPayload } from "../lib/types";
 
-/** The arguments that the details list; a script's own text shows above the answers instead. */
+/**
+ * The command of `exec_command`, exactly as the tool gets it; a CLI's own detail already shows it.
+ * The commands of other tools stay in the details.
+ */
+function commandOf({ tool, detail, arguments: args }: PendingApprovalPayload): string {
+  return tool === "exec_command" && !detail && typeof args?.cmd === "string" && args.cmd.trim() ? args.cmd : "";
+}
+
+/** The arguments that the details list; the text of a script or a command shows above the answers instead. */
 export function withoutScript(payload: PendingApprovalPayload): Array<[string, unknown]> {
   const entries = approvalEntries(payload);
+  if (commandOf(payload)) return entries.filter(([key]) => key !== "cmd");
   if (payload.tool !== "run_code") return entries;
   // A value that the text above cannot show stays in the list.
   return entries.filter(
@@ -14,11 +23,12 @@ export function withoutScript(payload: PendingApprovalPayload): Array<[string, u
   );
 }
 
-/** The script that waits for an answer: what it does and its whole code, so nobody approves unseen code. */
+/** The script of `run_code` or the command of `exec_command` that waits for an answer: what it does and its whole code. */
 export function ScriptRequest({ payload }: { payload: PendingApprovalPayload }) {
-  if (payload.tool !== "run_code") return null;
-  const description = payload.arguments?.description;
-  const code = codeOf(payload.arguments);
+  const command = commandOf(payload);
+  if (payload.tool !== "run_code" && !command) return null;
+  const description = command ? null : payload.arguments?.description;
+  const code = command || codeOf(payload.arguments);
   return (
     <>
       {typeof description === "string" && description && (

@@ -92,16 +92,25 @@ function countText(key: Parameters<typeof formatMsg>[0], n: number): string {
   return formatMsg(key, { count: n });
 }
 
+// A count such as "12 results" is shorter; it stays whole while the text before it shortens.
+const SHORT_CHARS = 24;
+
 function Detail({ parts }: { parts: Array<React.ReactNode | false | null | undefined> }) {
   const shown = parts.filter((p) => p !== false && p !== null && p !== undefined && p !== "");
   if (!shown.length) return null;
   return (
-    <span className="inline-flex min-w-0 items-center gap-1">
+    <span className="inline-flex max-w-full min-w-0 items-center gap-1">
       {shown.map((p, i) => (
         <React.Fragment key={i}>
           {i > 0 && <span aria-hidden>·</span>}
           {typeof p === "string" ? (
-            <span dir="auto" className="min-w-0 truncate">
+            <span
+              dir="auto"
+              className={cn(
+                "min-w-0 truncate",
+                i > 0 && i === shown.length - 1 && p.length <= SHORT_CHARS && "shrink-0",
+              )}
+            >
               {p}
             </span>
           ) : (
@@ -116,7 +125,7 @@ function Detail({ parts }: { parts: Array<React.ReactNode | false | null | undef
 /** A path in the step line: its file-type icon, then the path in mono. */
 function PathDetail({ path, folder = false }: { path: string; folder?: boolean }) {
   return (
-    <span className="inline-flex min-w-0 items-center gap-1">
+    <span className="inline-flex max-w-full min-w-0 items-center gap-1">
       {folder ? (
         <Folder className="size-3 shrink-0 opacity-70" aria-hidden />
       ) : (

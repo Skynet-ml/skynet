@@ -188,7 +188,11 @@ export function Carousel<T>({
                 key={itemKey(item, i)}
                 inert={!shown}
                 initial={false}
-                animate={{ x: shown || reduceMotion ? 0 : side * 28, opacity: shown ? 1 : 0 }}
+                animate={{
+                  x: shown || reduceMotion ? 0 : side * 28,
+                  opacity: shown ? 1 : 0,
+                  scale: shown || reduceMotion ? 1 : 0.94,
+                }}
                 transition={SLIDE_TRANSITION}
                 className="col-start-1 row-start-1 grid grid-cols-1"
               >
@@ -205,11 +209,13 @@ export function Carousel<T>({
                 enter: (d: 1 | -1) => ({
                   x: reduceMotion ? 0 : d * 28,
                   opacity: 0,
+                  scale: reduceMotion ? 1 : 0.94,
                 }),
-                center: { x: 0, opacity: 1 },
+                center: { x: 0, opacity: 1, scale: 1 },
                 exit: (d: 1 | -1) => ({
                   x: reduceMotion ? 0 : d * -28,
                   opacity: 0,
+                  scale: reduceMotion ? 1 : 0.94,
                 }),
               }}
               initial="enter"

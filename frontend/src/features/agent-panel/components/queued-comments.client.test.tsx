@@ -127,3 +127,35 @@ void test("the open button's name is the visible file and line", async () => {
   assert.equal(open.textContent, "a.py:2");
   await view.done();
 });
+
+void test("a removed comment fades with its whole row before it goes", async () => {
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const show = (comments: LineComment[]) =>
+    React.act(async () =>
+      root.render(
+        <TooltipProvider>
+          <QueuedComments comments={comments} onOpen={() => {}} />
+        </TooltipProvider>,
+      ),
+    );
+  const played: Array<{ row: Element; onfinish?: () => void; cancel: () => void }> = [];
+  dom.window.Element.prototype.animate = function (this: Element) {
+    const motion = { row: this, cancel: () => {} };
+    played.push(motion);
+    return motion;
+  } as never;
+  const other = { ...COMMENT, line: 9 };
+  await show([COMMENT, other]);
+  const row = container.querySelector("li")!;
+  await show([other]);
+  assert.deepEqual(
+    played.map((motion) => motion.row),
+    [row],
+  );
+  assert.equal(container.querySelectorAll("li").length, 2);
+  await React.act(async () => played[0]!.onfinish?.());
+  assert.equal(container.querySelectorAll("li").length, 1);
+  await React.act(async () => root.unmount());
+  container.remove();
+});

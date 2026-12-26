@@ -2,7 +2,7 @@
 
 import type React from "react";
 import type { OptimizationSummaryResponse } from "@/shared/types/api";
-import { formatBlackboxDelta, formatBlackboxScore } from "@/shared/lib";
+import { formatBlackboxDelta, formatBlackboxScore, scoreDecimals } from "@/shared/lib";
 import { msg } from "@/shared/lib/messages";
 
 export function formatScore(job: OptimizationSummaryResponse): React.ReactNode {
@@ -14,7 +14,8 @@ export function formatScore(job: OptimizationSummaryResponse): React.ReactNode {
 
   // Runs report raw scorer values, often 0–1, not a 0–100 percentage; format
   // them the way the run page does.
-  const fmtScore = formatBlackboxScore;
+  const decimals = scoreDecimals([baseline, optimized, improvement]);
+  const fmtScore = (score: number) => formatBlackboxScore(score, decimals);
 
   if (baseline != null && optimized != null && improvement != null) {
     // metric_improvement is positive when the run got better, also when a lower
@@ -27,10 +28,11 @@ export function formatScore(job: OptimizationSummaryResponse): React.ReactNode {
         : improvement < 0
           ? "text-[var(--danger)]"
           : "text-muted-foreground";
-    const delta = formatBlackboxDelta(improvement);
+    const delta = formatBlackboxDelta(improvement, decimals);
     const title = `${fmtScore(baseline)} → ${fmtScore(optimized)}`;
     return (
       <span
+        dir="ltr"
         className="inline-flex items-center gap-1 text-xs whitespace-nowrap"
         title={lowerIsBetter ? `${title} · ${msg("optimization.overview.lower_is_better")}` : title}
       >

@@ -3,6 +3,7 @@
 import * as React from "react";
 import { CopySimple, Trash, Plus, Info, Eye, Thermometer, Hash, Brain, Wallet } from "@/shared/ui/icons";
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING } from "@/shared/lib/focus-ring";
 import type { CatalogModel, ModelConfig } from "@/shared/types/api";
 import { msg } from "@/shared/lib/messages";
 import { APP_NAME } from "@/shared/lib/brand";
@@ -293,6 +294,7 @@ export function AddModelButton({
         "flex items-center gap-2 rounded-lg border border-dashed border-border/50 px-3 py-2",
         "text-sm text-muted-foreground hover:border-primary-fill/40 hover:text-foreground hover:bg-muted/30",
         "transition-all duration-150 cursor-pointer",
+        FOCUS_RING,
         className,
       )}
     >

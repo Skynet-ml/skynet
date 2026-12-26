@@ -13,7 +13,7 @@ import {
 import type { TableCollapse } from "@/shared/ui/primitives/table";
 import { ColumnHeader, useColumnFilters, useColumnResize } from "@/shared/ui/excel-filter";
 import { EmptyRow, TableFrame, Toolbar, sortRows } from "@/shared/ui/sortable-table";
-import { formatElapsed, modelDisplayName } from "@/shared/lib";
+import { formatElapsed, modelDisplayName, shareText } from "@/shared/lib";
 import type { DashboardAnalyticsJob } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -45,7 +45,7 @@ type OptimizerKey = keyof OptimizerRow;
 
 const OPTIMIZER_WIDTHS: Partial<Record<OptimizerKey, number>> = {
   name: 200,
-  count: 80,
+  count: 104,
   share: 90,
   successRate: 110,
   avgImprovement: 120,
@@ -104,6 +104,7 @@ export function OptimizerTable({
       width={resize.widths[key] ?? OPTIMIZER_WIDTHS[key]}
       onResize={resize.setColumnWidth}
       collapse={collapse}
+      align="start"
     />
   );
 
@@ -189,9 +190,14 @@ export function OptimizerTable({
               </TableCell>
               <TableCell className="px-2" data-label={labels.share} collapse="lg">
                 <div className="flex items-center gap-2" dir="ltr">
-                  <ProgressBar value={row.share} color="var(--color-chart-2)" className="w-16" />
+                  <ProgressBar
+                    value={row.share}
+                    color="var(--color-chart-2)"
+                    className="w-16"
+                    aria-hidden
+                  />
                   <span className="text-[0.6875rem] tabular-nums text-muted-foreground">
-                    {Math.round(row.share)}%
+                    {shareText(row.share)}%
                   </span>
                 </div>
               </TableCell>
@@ -324,6 +330,7 @@ export function Leaderboard({
       width={resize.widths[key] ?? LEADER_WIDTHS[key]}
       onResize={resize.setColumnWidth}
       collapse={collapse}
+      align="start"
     />
   );
 
@@ -397,7 +404,7 @@ export function Leaderboard({
               }}
             >
               <TableCell
-                className="px-2 tabular-nums text-muted-foreground/70"
+                className="px-2 tabular-nums text-muted-foreground"
                 data-label={labels.rank}
               >
                 {row.rank}

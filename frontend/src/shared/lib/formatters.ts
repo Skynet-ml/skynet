@@ -23,6 +23,7 @@ export function formatRelativeTime(iso: string): string {
     const hours = Math.floor(mins / 60);
     if (hours < 24) return formatMsg("auto.shared.lib.formatters.template.2", { p1: hours });
     const days = Math.floor(hours / 24);
+    if (days === 1) return msg("auto.shared.lib.formatters.one_day");
     if (days < 7) return formatMsg("auto.shared.lib.formatters.template.3", { p1: days });
     // Past a week the time of day is noise in a list; the day alone reads cleaner.
     const date = new Date(iso);
@@ -106,6 +107,26 @@ export function formatPercent(n: number | undefined | null): string {
 }
 
 /**
+ * The number of a share (0–100) before its percent sign. A share that is not zero never reads 0,
+ * and a share short of the whole never reads 100. The mark keeps the sign before the number in
+ * right-to-left text.
+ * @example 41.2 → "41", 0.04 → "<1", 99.7 → ">99"
+ */
+export function shareText(pct: number): string {
+  if (pct > 0 && pct < 1) return "\u200e<1";
+  if (pct > 99 && pct < 100) return "\u200e>99";
+  return String(Math.round(pct));
+}
+
+/**
+ * A gain with its plus sign. The mark stands where Intl puts it before a minus sign, so both signs
+ * stay before the number in right-to-left text.
+ */
+export function signedAmount(cents: number, amount: string): string {
+  return cents > 0 ? `\u200e+${amount.replace(/^\u200f/, "")}` : amount;
+}
+
+/**
  * Format a 0–100-scale improvement delta with an explicit sign. A 0.3-point
  * gain renders "+0.3%", not "+30%": the value is already in percentage points,
  * so it is never rescaled.
@@ -148,15 +169,4 @@ export function sentenceCase(term: string): string {
   return term.charAt(0).toLocaleUpperCase(getActiveIntlLocale()) + term.slice(1);
 }
 
-// Black-box ("optimize anything") scores are raw scorer values — never a 0–100
-// percentage — so they format verbatim instead of through formatPercent.
-export function formatBlackboxScore(value: number | null | undefined): string {
-  if (value == null || !Number.isFinite(value)) return "—";
-  return String(Number(value.toFixed(4)) + 0);
-}
-
-export function formatBlackboxDelta(value: number | null | undefined): string {
-  if (value == null || !Number.isFinite(value)) return "—";
-  const rounded = Number(value.toFixed(4)) + 0;
-  return `${rounded >= 0 ? "+" : ""}${rounded}`;
-}
+export { formatBlackboxDelta, formatBlackboxScore, scoreDecimals } from "@/shared/lib/score-format";

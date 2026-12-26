@@ -26,6 +26,7 @@ import {
   COMPACT_POPOVER_ICON_CLASS,
   COMPACT_POPOVER_ITEM_CLASS,
   COMPACT_POPOVER_PANEL_CLASS,
+  moveByMenuKeys,
 } from "@/shared/ui/compact-popover-menu";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import {
@@ -33,6 +34,7 @@ import {
   SIDEBAR_ROW_ACTIVE_CLASS,
   SIDEBAR_ROW_CLASS,
   SIDEBAR_ROW_HIT_CLASS,
+  SIDEBAR_ROW_RENAME_CLASS,
   SIDEBAR_ROW_IDLE_CLASS,
   SIDEBAR_ROW_MENU_CLASS,
   SIDEBAR_ROW_OPEN_CLASS,
@@ -44,16 +46,20 @@ import { SidebarRowStatusMark } from "@/shared/ui/sidebar-row-status-mark";
 import { isMac } from "@/shared/hooks/use-is-mac";
 import { useStableHandlers } from "@/shared/lib/use-stable-handlers";
 import { cn } from "@/shared/lib/utils";
+import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
+import { dayLabel, dayStart } from "@/shared/lib/day-label";
 import { ConversationDrawerSkeleton, type ChatListShape } from "./ConversationDrawerSkeleton";
 import { ClippedTitle, RevealTitle, TITLE_MAX_CHARS } from "./RevealTitle";
 
+import { useChatDeleting } from "../hooks/use-chat-deleting";
 import type { ConversationSummary } from "../lib/conversation-api";
 import type { ChatWorkspace } from "../lib/chat-workspace";
 import { workspaceFullName, workspaceShortName } from "../lib/chat-workspace";
+import { menuSeparatorClass } from "@/shared/ui/primitives/menu-surface";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
+import { MovableRow, RemovableRow, RowList, RowPresence } from "@/shared/ui/list-motion";
 
 /** The date field a chat list sorts by. */
 export type ConversationSortField = "updatedAt" | "createdAt";
@@ -100,12 +106,6 @@ interface ConversationGroup {
   rows: ConversationSummary[];
 }
 
-const DAY_MS = 86_400_000;
-
-function dayStart(date: Date): number {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-}
-
 // Pinned, then Today, Yesterday and one group for each older calendar date,
 // as the Codex chat list does.
 export function groupConversationsByRecency(
@@ -115,7 +115,6 @@ export function groupConversationsByRecency(
 ): ConversationGroup[] {
   const pinned: ConversationSummary[] = [];
   const dated = new Map<string, ConversationGroup>();
-  const today = dayStart(new Date());
 
   for (const row of rows) {
     if (row.pinned) {
@@ -132,18 +131,8 @@ export function groupConversationsByRecency(
     let key = "unknown";
     let label = msg("auto.features.agent.panel.components.conversationdrawer.section_unknown_date");
     if (!Number.isNaN(updated.getTime())) {
-      const day = dayStart(updated);
-      key = String(day);
-      label =
-        day >= today
-          ? msg("auto.features.agent.panel.components.conversationdrawer.section_today")
-          : day >= today - DAY_MS
-            ? msg("auto.features.agent.panel.components.conversationdrawer.section_yesterday")
-            : updated.toLocaleDateString(getActiveIntlLocale(), {
-                day: "numeric",
-                month: "short",
-                year: "numeric",
-              });
+      key = String(dayStart(updated));
+      label = dayLabel(updated);
     }
     const group = dated.get(key) ?? { key, label, rows: [] };
     group.rows.push(row);
@@ -190,6 +179,9 @@ export function ConversationList({
   const [moveStatus, setMoveStatus] = React.useState("");
   const [renaming, setRenaming] = React.useState<ConversationSummary | null>(null);
   const [deleting, setDeleting] = React.useState<ConversationSummary | null>(null);
+  // Only a deleted chat fades out: a search, a pin or a new date moves rows at once.
+  const [removed, setRemoved] = React.useState<string | null>(null);
+  const gone = (id: string | undefined) => id !== undefined && id === removed;
 
   const groups = React.useMemo(
     () => groupConversationsByRecency(conversations, sortBy, Boolean(onReorder) || flat),
@@ -241,44 +233,54 @@ export function ConversationList({
   }
   return (
     <div className="swap-in">
-      {groups.map((group) => {
-        const ids = group.rows.map((row) => row.id);
-        const rows = group.rows.map((row) => (
-          <ConversationRow
-            key={row.id}
-            row={row}
-            active={row.id === activeId}
-            unread={unreadIds.has(row.id)}
-            busy={busyIds.has(row.id)}
-            waiting={waitingIds?.has(row.id) ?? false}
-            hideWorkspace={hideWorkspace}
-            movable={Boolean(onReorder)}
-            renaming={renaming?.id === row.id}
-            actions={actions}
-          />
-        ));
-        return (
-          <div key={group.key} className="mt-2 first:mt-0">
-            {group.label && !flat && (
-              <div className="flex items-center gap-1.5 px-2 py-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
-                {group.key === "pinned" ? (
-                  <PushPin className="size-3 shrink-0" aria-hidden="true" />
-                ) : (
-                  <CalendarDots className="size-3 shrink-0" aria-hidden="true" />
-                )}
-                {group.label}
-              </div>
-            )}
-            {onReorder ? (
-              <Reorder.Group axis="y" values={ids} onReorder={onReorder}>
-                {rows}
-              </Reorder.Group>
-            ) : (
-              <ul>{rows}</ul>
-            )}
-          </div>
-        );
-      })}
+      <RowPresence gone={gone}>
+        {groups.map((group) => {
+          const ids = group.rows.map((row) => row.id);
+          const rows = group.rows.map((row) => (
+            <ConversationRow
+              key={row.id}
+              row={row}
+              active={row.id === activeId}
+              unread={unreadIds.has(row.id)}
+              busy={busyIds.has(row.id)}
+              waiting={waitingIds?.has(row.id) ?? false}
+              hideWorkspace={hideWorkspace}
+              movable={Boolean(onReorder)}
+              renaming={renaming?.id === row.id}
+              actions={actions}
+            />
+          ));
+          return (
+            <RemovableRow
+              as="div"
+              key={group.key}
+              // The last row of a date takes the heading with it.
+              rowId={ids.length === 1 ? ids[0] : undefined}
+              // The group holds the 2px margin of its last row (flow-root) and gives it back,
+              // so the margin does not come back as a jump when a row leaves the list.
+              className="mt-2 flow-root first:mt-0 lg:-mb-0.5"
+            >
+              {group.label && !flat && (
+                <div className="flex items-center gap-1.5 px-2 py-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
+                  {group.key === "pinned" ? (
+                    <PushPin className="size-3 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <CalendarDots className="size-3 shrink-0" aria-hidden="true" />
+                  )}
+                  {group.label}
+                </div>
+              )}
+              {onReorder ? (
+                <Reorder.Group axis="y" values={ids} onReorder={onReorder}>
+                  <RowPresence gone={gone}>{rows}</RowPresence>
+                </Reorder.Group>
+              ) : (
+                <RowList gone={gone}>{rows}</RowList>
+              )}
+            </RemovableRow>
+          );
+        })}
+      </RowPresence>
       {onReorder && (
         <div role="status" aria-live="polite" className="sr-only">
           {moveStatus}
@@ -293,7 +295,10 @@ export function ConversationList({
         confirmLabel={msg("auto.features.agent.panel.components.conversationdrawer.delete")}
         cancelLabel={msg("auto.features.agent.panel.components.conversationdrawer.cancel")}
         onConfirm={() => {
-          if (deleting) onDelete(deleting.id);
+          if (deleting) {
+            setRemoved(deleting.id);
+            onDelete(deleting.id);
+          }
           setDeleting(null);
         }}
       />
@@ -393,7 +398,7 @@ function RenameField({ title, onEnd }: { title: string; onEnd: (title: string | 
   }, []);
   return (
     // Keep the browser's own menu, which has Paste: the list's menu would take its place.
-    <div className="px-2 py-1.5" onContextMenu={(e) => e.stopPropagation()}>
+    <div className={SIDEBAR_ROW_RENAME_CLASS} onContextMenu={(e) => e.stopPropagation()}>
       <Input
         ref={inputRef}
         type="text"
@@ -448,8 +453,11 @@ const ConversationRow = React.memo(function ConversationRow({
   const dragged = React.useRef(false);
   const showUnread = unread && !active;
   const status = chatRowStatus({ question: waiting, busy, unread, active });
+  const deleting = useChatDeleting(row.id);
   // A quiet dot, and only when nothing else about the chat needs the row's end.
-  const mark = status ? (
+  const mark = deleting ? (
+    <Spinner className="size-3.5" />
+  ) : status ? (
     <SidebarRowStatusMark status={status} label={STATUS_LABEL[status]()} />
   ) : row.schedule === "needs_user" ? (
     <SidebarRowStatusMark status="question" label={msg("chat_schedule.mark_needs_user")} />
@@ -491,7 +499,10 @@ const ConversationRow = React.memo(function ConversationRow({
               menuOpen ? SIDEBAR_ROW_OPEN_CLASS : SIDEBAR_ROW_IDLE_CLASS,
               showUnread ? "text-foreground" : "text-muted-foreground",
             ),
+        deleting && "opacity-60",
       )}
+      // The row waits for the server: it dims and takes no press.
+      inert={deleting}
       onContextMenu={(e) => {
         // React also sends a right-click in the portaled menu here.
         if (!e.currentTarget.contains(e.target as Node)) return;
@@ -532,7 +543,7 @@ const ConversationRow = React.memo(function ConversationRow({
         </ClippedTitle>
         {row.workspace && !hideWorkspace && (
           <span
-            className="min-w-0 max-w-[40%] shrink truncate text-[0.625rem] text-muted-foreground/70"
+            className="min-w-0 max-w-[40%] shrink truncate text-[0.625rem] text-muted-foreground"
             title={workspaceFullName(row.workspace)}
             dir="auto"
           >
@@ -549,7 +560,7 @@ const ConversationRow = React.memo(function ConversationRow({
           className={cn(
             SIDEBAR_ROW_TRAILING_CLASS,
             "pointer-events-none absolute end-1 top-1/2 size-6 -translate-y-1/2 justify-center",
-            (active || menuOpen) && SIDEBAR_ROW_TRAILING_HIDDEN_CLASS,
+            (active || menuOpen) && !deleting && SIDEBAR_ROW_TRAILING_HIDDEN_CLASS,
           )}
         >
           {mark}
@@ -585,6 +596,7 @@ const ConversationRow = React.memo(function ConversationRow({
             sideOffset={menuAtPointer ? 2 : 6}
             collisionPadding={8}
             className={COMPACT_POPOVER_PANEL_CLASS}
+            onKeyDown={moveByMenuKeys}
             onClick={(e) => e.stopPropagation()}
           >
             <SlidingHighlight />
@@ -649,7 +661,7 @@ const ConversationRow = React.memo(function ConversationRow({
                 <span className="flex-1 text-start">{msg("agent.fork.label")}</span>
               </button>
             </PopoverPrimitive.Close>
-            <div role="separator" className="mx-3.5 my-1 border-t border-border/40" />
+            <div role="separator" className={menuSeparatorClass} />
             <PopoverPrimitive.Close asChild>
               <button
                 type="button"
@@ -675,12 +687,17 @@ const ConversationRow = React.memo(function ConversationRow({
   );
   if (!onMove)
     return (
-      <li className="group/row relative" onPointerDown={keepLongPress}>
+      <RemovableRow
+        rowId={row.id}
+        className="group/row relative"
+        onPointerDown={keepLongPress}
+      >
         {body}
-      </li>
+      </RemovableRow>
     );
   return (
-    <Reorder.Item
+    <MovableRow
+      rowId={row.id}
       value={row.id}
       dragListener={false}
       dragControls={controls}
@@ -696,6 +713,6 @@ const ConversationRow = React.memo(function ConversationRow({
       className="group/row relative select-none"
     >
       {body}
-    </Reorder.Item>
+    </MovableRow>
   );
 });

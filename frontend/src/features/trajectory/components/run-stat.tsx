@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { cn } from "@/shared/lib/utils";
 
 // The underline row has no padding or gaps, so each trigger takes an equal
@@ -17,7 +17,7 @@ export function Stat({
   dir,
 }: {
   label: string;
-  value: string;
+  value: ReactNode;
   tone?: "ok" | "bad";
   dir?: "ltr";
 }) {
@@ -32,7 +32,7 @@ export function Stat({
           tone === "ok" && "text-[#5f6f2f] dark:text-[#b4c785]",
           tone === "bad" && "text-[#a85a3b] dark:text-[#fba584]",
         )}
-        title={value}
+        title={typeof value === "string" ? value : undefined}
         dir={dir}
       >
         {value}

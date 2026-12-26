@@ -10,6 +10,7 @@ import { ArrowSquareOut } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 import { ScheduleLoadError, ScheduleLoading } from "@/shared/ui/schedule/schedule-parts";
+import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 
 import { sortSchedules } from "../lib/chat-schedules";
 import { refreshSchedules, useSchedules } from "../lib/chat-schedules-api";
@@ -45,9 +46,9 @@ function ScheduleList({
     );
   }
   return (
-    <ul className="max-h-[60vh] divide-y divide-border/60 overflow-y-auto">
+    <RowList className="max-h-[60vh] divide-y divide-border/60 overflow-y-auto">
       {sortSchedules(schedules).map((schedule) => (
-        <li key={schedule.id} className="py-3 pe-1">
+        <RemovableRow key={schedule.id} className="py-3 pe-1">
           <ScheduleItem
             schedule={schedule}
             source={source}
@@ -68,9 +69,9 @@ function ScheduleList({
               {msg("chat_schedule.open_chat")}
             </Button>
           </ScheduleItem>
-        </li>
+        </RemovableRow>
       ))}
-    </ul>
+    </RowList>
   );
 }
 

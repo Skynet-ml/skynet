@@ -177,6 +177,8 @@ void test("the plan goes when the turn ends with every step done", async () => {
 void test("a turn that is cut short with open steps keeps the plan, with no spinner", async () => {
   const view = await mount([turn(running)], true);
   await view.render([turn(running, true)], false);
+  // The spinner fades out as the dots fade in.
+  await settle();
   assert.ok(panel(view.container));
   const live = rows(view.container)[1]!;
   assert.equal(live.querySelector("svg.animate-spin"), null);

@@ -79,12 +79,12 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
       }}
     >
       <header
-        className="fixed inset-x-0 top-0 z-30 flex h-[var(--header-height)] items-center justify-between border-b border-border/40 bg-background/80 px-3 backdrop-blur-xl"
+        className="fixed inset-x-0 top-0 z-30 flex h-[var(--header-height)] items-center justify-between border-b border-border/40 bg-background/80 px-2 backdrop-blur-xl"
         dir="ltr"
       >
         <Link
           href="/"
-          className="text-sm font-bold uppercase tracking-[0.14em] text-foreground"
+          className="inline-flex items-center text-sm font-bold uppercase tracking-[0.14em] text-foreground"
           style={{ fontFamily: "var(--font-ui)" }}
         >
           {APP_NAME}
@@ -98,7 +98,7 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
       </header>
 
       <main
-        className="min-w-0 flex-1 pt-[var(--header-height)] pb-[var(--tabbar-height)]"
+        className="page-step-back min-w-0 flex-1 pt-[var(--header-height)] pb-[var(--tabbar-height)]"
         dir={dir}
       >
         {/* The chat fills the whole area, as in the desktop shell. */}

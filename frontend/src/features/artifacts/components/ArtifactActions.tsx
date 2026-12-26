@@ -5,6 +5,7 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import { formatRelativeTime } from "@/shared/lib/formatters";
+import { artifactEdits } from "@/shared/lib/list-edits";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
@@ -21,15 +22,15 @@ import { announceLibraryChange } from "../hooks/use-artifacts";
 import { ArtifactApiError, saveToLibrary } from "../lib/api";
 import { ArtifactShareDialog } from "./ArtifactShareDialog";
 
-/** The message for a failed library or share request. */
-export function libraryErrorText(error: unknown): string {
+/** The message for a failed library or share request; `failed` names the action when the server gives no reason. */
+export function libraryErrorText(error: unknown, failed = msg("artifacts.library.failed")): string {
   if (error instanceof ArtifactApiError && error.code === "rate_limit.exceeded")
     return formatMsg("artifacts.share.rate_limited", {
       seconds: Number(error.params?.retry_after ?? 60),
     });
   if (error instanceof ArtifactApiError && error.status === 404)
     return msg("artifacts.library.gone");
-  return msg("artifacts.library.failed");
+  return failed;
 }
 
 /**
@@ -75,7 +76,7 @@ function InfoTip({ rows }: { rows: readonly InfoRow[] }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button variant="plain" size="icon-xs" aria-label={msg("artifacts.info.label")}>
+        <Button variant="plain" size="icon-sm" aria-label={msg("artifacts.info.label")}>
           <Info className="size-4" aria-hidden="true" />
         </Button>
       </TooltipTrigger>
@@ -150,6 +151,26 @@ export async function saveForShare(artifactId: string): Promise<string | null> {
   return saved.entry.id;
 }
 
+/**
+ * Rename an artifact or a saved UI. Every place that names it shows the new
+ * title at once; a failed save puts the old one back and rejects.
+ *
+ * Args:
+ *   id: The artifact or the library entry.
+ *   title: The new title.
+ *   save: Sends the title and returns the saved row.
+ */
+export function renameTitle(
+  id: string,
+  title: string,
+  save: (id: string, title: string) => Promise<{ title: string; updated_at: string }>,
+): Promise<void> {
+  return artifactEdits.change([id], { title }, async () => {
+    const saved = await save(id, title);
+    return { patch: { title: saved.title, updated_at: saved.updated_at } };
+  });
+}
+
 export interface ArtifactActionTarget {
   title: string;
   info: readonly InfoRow[];
@@ -194,9 +215,27 @@ export function useArtifactActions(target: ArtifactActionTarget) {
       setPending(false);
     }
   };
+  // The typed title of the newest rename, if it failed, so the next try starts from it.
+  const failedName = React.useRef<string | null>(null);
+  const newestRename = React.useRef(0);
   const startRename = () => {
-    setName(title);
+    setName(failedName.current ?? title);
+    failedName.current = null;
     setRenaming(true);
+  };
+  const saveName = async (next: string) => {
+    if (!rename || !renaming) return;
+    setRenaming(false);
+    failedName.current = null;
+    const own = ++newestRename.current;
+    try {
+      await rename(next);
+      announceLibraryChange();
+    } catch (error) {
+      if (own === newestRename.current) failedName.current = next;
+      // The dialog is closed, so the message names the action.
+      toast.error(libraryErrorText(error, msg("sidebar.rename.failed")));
+    }
   };
   const renameLabel = formatMsg("artifacts.library.rename", { title });
   const removeLabel = formatMsg(leave ? "artifacts.library.leave" : "artifacts.library.delete", { title });
@@ -273,9 +312,8 @@ export function useArtifactActions(target: ArtifactActionTarget) {
           title={renameLabel}
           confirmLabel={msg("artifacts.library.save_confirm")}
           cancelLabel={msg("artifacts.library.cancel")}
-          pending={pending}
           confirmDisabled={!name.trim() || name.trim() === title}
-          onConfirm={() => void run(() => rename(name.trim()), () => setRenaming(false))}
+          onConfirm={() => void saveName(name.trim())}
         >
           <Input
             dir="auto"

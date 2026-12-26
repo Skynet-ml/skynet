@@ -123,7 +123,7 @@ const summary = (id: string, over: Row = {}): Row => ({
 let entries: Row[] = [];
 let workspace: Row[] = [];
 let shares: Row[] = [];
-let answers: Record<string, () => Response> = {};
+let answers: Record<string, () => Response | Promise<Response>> = {};
 let calls: Array<{ path: string; method: string; body?: unknown }> = [];
 async function route(url: string, init: RequestInit): Promise<Response> {
   const method = init.method ?? "GET";
@@ -322,6 +322,18 @@ void it("lists each entry with its name, kind and last change, and a dot for a w
   await view.unmount();
 });
 
+void it("gives a name's direction to the name only, so each row starts at the page's start edge", async () => {
+  entries = [entry("e1", { title: "Labeler" })];
+  const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
+  await act(async () => libraryTab(view.host)!.click());
+  await flush();
+  const row = view.host.querySelector<HTMLElement>('[data-entry="e1"]')!;
+  const name = [...row.querySelectorAll("span")].find((s) => s.textContent === entries[0]!.title)!;
+  assert.equal(name.dir, "auto");
+  for (let el = name.parentElement; el && el !== row; el = el.parentElement) assert.equal(el.dir, "");
+  await view.unmount();
+});
+
 void it("keeps the Artifacts tab selected when the library becomes empty", async () => {
   entries = [entry("e1")];
   const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
@@ -378,6 +390,67 @@ void it("renames an entry", async () => {
   await type(input, "New");
   await click(msg("artifacts.library.save_confirm"));
   assert.deepEqual(called("PATCH", "/artifact-library/e1")[0]?.body, { title: "New" });
+  await view.unmount();
+});
+
+void it("shows a new title at once, puts the old one back on a failure, and keeps the typed title", async () => {
+  entries = [entry("e9", { title: "Old" })];
+  let reply: (response: Response) => void = () => {};
+  answers["PATCH /artifact-library/e9"] = () => new Promise((resolve) => (reply = resolve));
+  const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
+  await act(async () => libraryTab(view.host)!.click());
+  await flush();
+  const row = () => view.host.querySelector("[data-entry]")!;
+  const field = () =>
+    document.querySelector<HTMLInputElement>(`input[aria-label="${msg("artifacts.library.name")}"]`);
+  const rename = (title: string) =>
+    click(formatMsg("artifacts.library.rename", { title }), row());
+  await rename("Old");
+  await type(field()!, "New");
+  await click(msg("artifacts.library.save_confirm"));
+  assert.ok(rowButton(row()).textContent!.includes("New"), "before the answer");
+  await act(async () => reply(Response.json({ detail: "down" }, { status: 500 })));
+  await flush();
+  assert.ok(rowButton(row()).textContent!.includes("Old"));
+  await rename("Old");
+  assert.equal(field()!.value, "New");
+  // A list read from before the save answers with the old title: the new one stays.
+  await click(msg("artifacts.library.save_confirm"));
+  await act(async () => window.dispatchEvent(new CustomEvent(LIBRARY_CHANGED_EVENT)));
+  await flush();
+  assert.ok(rowButton(row()).textContent!.includes("New"));
+  entries = [entry("e9", { title: "New" })];
+  await act(async () => reply(Response.json(entry("e9", { title: "New" }))));
+  await flush();
+  assert.ok(rowButton(row()).textContent!.includes("New"));
+  await view.unmount();
+});
+
+void it("starts a rename from the new title when an older rename failed", async () => {
+  entries = [entry("e8", { title: "Old" })];
+  const replies: Array<(response: Response) => void> = [];
+  answers["PATCH /artifact-library/e8"] = () => new Promise((resolve) => replies.push(resolve));
+  const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
+  await act(async () => libraryTab(view.host)!.click());
+  await flush();
+  const row = () => view.host.querySelector("[data-entry]")!;
+  const field = () =>
+    document.querySelector<HTMLInputElement>(`input[aria-label="${msg("artifacts.library.name")}"]`)!;
+  const rename = (title: string) =>
+    click(formatMsg("artifacts.library.rename", { title }), row());
+  await rename("Old");
+  await type(field(), "One");
+  await click(msg("artifacts.library.save_confirm"));
+  await rename("One");
+  await type(field(), "Two");
+  await click(msg("artifacts.library.save_confirm"));
+  await act(async () => replies[0]!(Response.json({ detail: "down" }, { status: 500 })));
+  await flush();
+  entries = [entry("e8", { title: "Two" })];
+  await act(async () => replies[1]!(Response.json(entry("e8", { title: "Two" }))));
+  await flush();
+  await rename("Two");
+  assert.equal(field().value, "Two");
   await view.unmount();
 });
 

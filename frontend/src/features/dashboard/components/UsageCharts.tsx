@@ -3,6 +3,7 @@
 import type { KeyboardEvent } from "react";
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
 import { ChartTooltip } from "@/shared/charts/chart-utils";
+import { shareText } from "@/shared/lib/formatters";
 import { msg } from "@/shared/lib/messages";
 import { PanelHeading } from "@/shared/ui/panel-heading";
 
@@ -79,7 +80,7 @@ function LegendRow({
       <span className="min-w-0 flex-1 truncate text-start" dir={dir} title={title}>
         {label}
       </span>
-      <span className="shrink-0 tabular-nums text-muted-foreground">{pct}%</span>
+      <span className="shrink-0 tabular-nums text-muted-foreground">{shareText(pct)}%</span>
       <span className="w-6 shrink-0 text-end tabular-nums font-medium">{count}</span>
     </button>
   );
@@ -148,7 +149,7 @@ function OwnerDonut({
             <LegendRow
               color={d.fill}
               label={d.label}
-              pct={total > 0 ? Math.round((d.count / total) * 100) : 0}
+              pct={total > 0 ? (d.count / total) * 100 : 0}
               count={d.count}
               dir={d.isMe ? undefined : "ltr"}
               title={d.name}
@@ -199,7 +200,7 @@ function AccessSegments({
             <LegendRow
               color={ACCESS_COLOR[a.name] ?? "var(--color-chart-5)"}
               label={accessLabel(a.name)}
-              pct={total > 0 ? Math.round((a.count / total) * 100) : 0}
+              pct={total > 0 ? (a.count / total) * 100 : 0}
               count={a.count}
               onSelect={() => onSelect(a.name)}
             />

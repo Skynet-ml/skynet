@@ -21,6 +21,7 @@ import {
   COMPACT_POPOVER_ICON_CLASS,
   COMPACT_POPOVER_ITEM_CLASS,
   COMPACT_POPOVER_PANEL_CLASS,
+  moveByMenuKeys,
 } from "@/shared/ui/compact-popover-menu";
 import {
   COLUMNAR_FORMATS,
@@ -82,7 +83,9 @@ export function ExportTableMenu({
     }
   }
 
-  const extCls = "ms-auto font-mono text-[0.625rem] text-muted-foreground/60";
+  // The muted color is 4.3:1 on the dark lit row.
+  const extCls =
+    "ms-auto font-mono text-[0.625rem] text-muted-foreground in-[.bui-menu-row:is(:hover,:focus-visible)]:text-foreground/70";
 
   return (
     <PopoverPrimitive.Root>
@@ -123,6 +126,7 @@ export function ExportTableMenu({
           side="bottom"
           sideOffset={6}
           className={COMPACT_POPOVER_PANEL_CLASS}
+          onKeyDown={moveByMenuKeys}
         >
           <SlidingHighlight />
           {TABLE_EXPORT_FORMATS.map((fmt) => {
@@ -133,7 +137,7 @@ export function ExportTableMenu({
             return (
               <div key={fmt}>
                 {startsColumnar && (
-                  <div className="mx-3.5 mt-1.5 mb-1 border-t border-border/40 pt-1.5 text-[0.625rem] font-medium uppercase tracking-wide text-muted-foreground/50">
+                  <div className="mx-3.5 mt-1.5 mb-1 border-t border-border/40 pt-1.5 text-[0.625rem] font-medium uppercase tracking-wide text-muted-foreground">
                     {msg("export.table.columnar")}
                   </div>
                 )}

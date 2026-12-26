@@ -108,7 +108,9 @@ export function DataTable({ node, kit }: { node: DataTableNode; kit: KitState })
           >
             <Prev aria-hidden />
           </Button>
-          <span>{formatMsg("artifacts.kit.table.page", { n: shownPage + 1, total: pages })}</span>
+          <span className="tabular-nums">
+            {formatMsg("artifacts.kit.table.page", { n: shownPage + 1, total: pages })}
+          </span>
           <Button
             type="button"
             variant="ghost"

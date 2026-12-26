@@ -33,6 +33,7 @@ import { formatBytes, formatRelativeTime } from "@/shared/lib/formatters";
 import { cn } from "@/shared/lib/utils";
 import { DatasetRenameDialog } from "./DatasetRenameDialog";
 import { DatasetShareDialog } from "./DatasetShareDialog";
+import { formatCount } from "./dataset-cells";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { SharedItemMenu } from "@/shared/ui/shared-item-menu";
 
@@ -128,6 +129,8 @@ export function DatasetCard({
         tabIndex={0}
         onClick={() => onOpen(dataset)}
         onKeyDown={(e) => {
+          // A key on a button of the row, or in the share dialog it opens, is not for the row.
+          if (e.target !== e.currentTarget) return;
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             onOpen(dataset);
@@ -168,8 +171,8 @@ export function DatasetCard({
           </div>
           <p className={LIST_ROW_META_CLASS}>
             {[
-              formatMsg("datasets.count.rows", { count: dataset.row_count }),
-              formatMsg("datasets.count.columns", { count: dataset.column_count }),
+              formatMsg("datasets.count.rows", { count: formatCount(dataset.row_count) }),
+              formatMsg("datasets.count.columns", { count: formatCount(dataset.column_count) }),
               formatBytes(dataset.byte_size),
               formatRelativeTime(dataset.updated_at),
             ].map((part, i) => (

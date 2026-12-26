@@ -77,16 +77,21 @@ import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { InlineWarningRow } from "@/shared/ui/inline-warning-row";
 import { NumberInput } from "@/shared/ui/number-input";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
-import { SETTINGS_ICON_CLASS, SETTINGS_TITLE_CLASS, SettingsRow } from "@/shared/ui/settings-row";
+import {
+  SETTINGS_ICON_CLASS,
+  SETTINGS_SELECT_CLASS,
+  SETTINGS_TITLE_CLASS,
+  SettingsRow,
+} from "@/shared/ui/settings-row";
 import { Ghost } from "@/shared/ui/skeleton";
 import { TooltipBody, TooltipButton } from "@/shared/ui/tooltip-button";
-import { Button } from "@/shared/ui/primitives/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
+import { selectTriggerClass } from "@/shared/ui/primitives/select";
 import { Switch } from "@/shared/ui/primitives/switch";
 import {
   Table,
@@ -107,6 +112,15 @@ const HOLD_SAVE_DELAY_MS = 600;
 
 // Product news always shows in the inbox and nowhere else, so its row has nothing to set.
 const GRID_EVENTS = EVENT_TYPES.filter((event) => event !== "product_news");
+
+/** The grid shares the start and end lines of the rows below it. Its scroll box is 12px wider on each side: the
+    focus rings and the switches' invisible hit areas need the room, or the box would clip and scroll. */
+const GRID_FRAME = "hidden sm:block [&>[data-slot=table-container]]:-mx-3 [&>[data-slot=table-container]]:w-auto [&>[data-slot=table-container]]:px-3";
+/** The last channel has no end padding, so its column is that much narrower and the switches keep one pitch. */
+const GRID_LAST_HEAD = "last:w-[3.125rem] last:pe-0";
+const GRID_LAST_CELL = "last:overflow-visible last:pe-0";
+/** As wide as a switch, so an icon and its switches share one center line in the last column too. */
+const GRID_MARK = "mx-auto flex w-9 justify-center [:last-child>&]:me-0";
 
 /** A header is not focusable on its own, so its tooltip hangs on a focusable wrapper. */
 function Tip({
@@ -261,16 +275,16 @@ function GridSkeleton({ columns }: { columns: readonly GridChannel[] }) {
     // and a screen reader must not read that text as a table with no toggles.
     <div aria-busy="true">
       <div aria-hidden="true">
-        <div className="hidden sm:block">
+        <div className={GRID_FRAME}>
           <Table>
             <TableHeader className="static bg-transparent backdrop-blur-none">
               <TableRow>
-                <TableHead className="h-10" />
+                <TableHead className="h-10 ps-0" />
                 {columns.map((channel) => {
                   const ChannelIcon = CHANNEL_ICONS[channel];
                   return (
-                    <TableHead key={channel} className="h-10 w-16">
-                      <div className="flex justify-center">
+                    <TableHead key={channel} className={cn("h-10 w-16", GRID_LAST_HEAD)}>
+                      <div className={GRID_MARK}>
                         <Ghost>
                           <ChannelIcon className="size-4 rounded" aria-hidden="true" />
                         </Ghost>
@@ -283,12 +297,12 @@ function GridSkeleton({ columns }: { columns: readonly GridChannel[] }) {
             <TableBody>
               {GRID_EVENTS.map((event) => (
                 <TableRow key={event}>
-                  <TableHead scope="row" className="h-auto py-2.5 font-normal whitespace-normal">
+                  <TableHead scope="row" className="h-auto py-2.5 ps-0 font-normal whitespace-normal">
                     <EventBone event={event} />
                   </TableHead>
                   {columns.map((channel) => (
-                    <TableCell key={channel}>
-                      <div className="flex justify-center">
+                    <TableCell key={channel} className={GRID_LAST_CELL}>
+                      <div className={GRID_MARK}>
                         {cellExists(event, channel) && (
                           <Ghost>
                             <span className="inline-flex h-5 w-9 rounded-full" />
@@ -658,18 +672,18 @@ export function NotificationsTab() {
           <GridSkeleton columns={columns} />
         ) : (
           <>
-            <div className="hidden sm:block">
+            <div className={GRID_FRAME}>
               <Table>
                 {/* The shared sticky, tinted header is for long scrolling tables; this
                     short grid sits on the Settings card, so only a hairline divides it. */}
                 <TableHeader className="static bg-transparent backdrop-blur-none">
                   <TableRow>
-                    <TableHead className="h-10">
+                    <TableHead className="h-10 ps-0">
                       <span className="sr-only">{msg("settings.notifications.grid.label")}</span>
                     </TableHead>
                     {columns.map((channel) => (
-                      <TableHead key={channel} className="h-10 w-16">
-                        <div className="flex justify-center">
+                      <TableHead key={channel} className={cn("h-10 w-16", GRID_LAST_HEAD)}>
+                        <div className={GRID_MARK}>
                           <ChannelHeader
                             channel={channel}
                             slackReady={slackReady}
@@ -686,13 +700,13 @@ export function NotificationsTab() {
                     <TableRow key={event}>
                       <TableHead
                         scope="row"
-                        className="h-auto py-2.5 font-normal whitespace-normal text-foreground"
+                        className="h-auto py-2.5 ps-0 font-normal whitespace-normal text-foreground"
                       >
                         <EventHeader event={event} />
                       </TableHead>
                       {columns.map((channel) => (
-                        <TableCell key={channel}>
-                          <div className="flex justify-center">
+                        <TableCell key={channel} className={GRID_LAST_CELL}>
+                          <div className={GRID_MARK}>
                             <SwitchCell {...cellProps(event, channel)} />
                           </div>
                         </TableCell>
@@ -778,13 +792,16 @@ export function NotificationsTab() {
         >
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button
+              <button
                 type="button"
-                variant="outline"
-                size="sm"
                 disabled={disabled}
                 aria-label={msg("settings.notifications.hold.channels")}
-                className="h-auto min-h-8 min-w-32 justify-between gap-2 whitespace-normal py-1.5 text-start"
+                className={cn(
+                  selectTriggerClass,
+                  SETTINGS_SELECT_CLASS,
+                  // Many channels wrap to a second line, so the height is a minimum.
+                  "min-h-[44px] py-1 text-start whitespace-normal sm:min-h-8 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]",
+                )}
               >
                 <span className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
                   {heldNow.length > 0
@@ -802,8 +819,11 @@ export function NotificationsTab() {
                       })
                     : msg("settings.notifications.hold.none")}
                 </span>
-                <CaretDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-              </Button>
+                <CaretDown
+                  className="size-4 opacity-50 transition-[transform,opacity] duration-120 ease-[cubic-bezier(0.2,0.8,0.2,1)] group-hover/select-trigger:opacity-80 group-data-[state=open]/select-trigger:rotate-180 group-data-[state=open]/select-trigger:opacity-80"
+                  aria-hidden="true"
+                />
+              </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-44">
               {holdable.map((channel) => {

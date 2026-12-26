@@ -187,6 +187,15 @@ void test("the tab lists, turns off, deletes and adds skills, and the composer f
     assert.equal(changes.at(-1)!.path, "/agent/skills/id-deploy");
     assert.equal(changes.at(-1)!.body, '{"enabled":false}');
     assert.ok(button(msg("settings.skills.add_folder"))!.disabled, "one action at a time");
+    assert.deepEqual(states(), ["false", "true", "false"], "the switch moves before the answer");
+    const waiting = changes.length;
+    await click("Turn deploy on or off");
+    assert.equal(changes.length, waiting, "a second click waits for the answer");
+    await answer({ detail: "" }, 500);
+    assert.deepEqual(states(), ["true", "true", "false"], "a failed change goes back");
+
+    await click("Turn deploy on or off");
+    // The next list read still has the old state: the answer to the change wins until a read confirms it.
     stored = [skill("deploy", { enabled: false }), ...stored.slice(1)];
     await answer(stored[0]);
     assert.deepEqual(states(), ["false", "true", "false"]);

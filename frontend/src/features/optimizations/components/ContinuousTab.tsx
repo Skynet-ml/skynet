@@ -37,6 +37,7 @@ import {
   SelectValue,
 } from "@/shared/ui/primitives/select";
 import { EmptyState } from "@/shared/ui/empty-state";
+import { formatBlackboxScore, scoreDecimals } from "@/shared/lib/formatters";
 import { tI18n } from "@/shared/lib/i18n";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { scheduleShows, type ScheduleShows } from "@/shared/lib/schedule-state";
@@ -167,10 +168,6 @@ const CHANGE_KEYS: Record<string, MessageKey> = {
 
 type Act = (run: () => Promise<ContinuousPlan>, success?: MessageKey) => Promise<void>;
 type Remove = () => Promise<void>;
-
-function formatScore(score: number | null): string {
-  return score == null ? "—" : score.toFixed(3);
-}
 
 function errorText(err: unknown): string {
   return userErrorMessage(err, msg("continuous_tab.action_failed"));
@@ -412,6 +409,10 @@ function PlanView({ plan, shows, busy, act, remove, source, minimize }: {
   const [historyOpen, setHistoryOpen] = useState(false);
   const pending = plan.cycles.filter(canReview);
   // A loop's end is the only "expired", and a plan is no loop.
+  // One precision for the whole history, so its scores line up.
+  const decimals = scoreDecimals(
+    plan.cycles.flatMap((cycle) => [cycle.incumbent_score, cycle.candidate_score]),
+  );
   const why = shows.why === "expired" ? null : shows.why;
   const noteKey = why && (plan.status === "ended" ? END_KEYS : PAUSE_KEYS)[why];
   return (
@@ -426,6 +427,7 @@ function PlanView({ plan, shows, busy, act, remove, source, minimize }: {
             act={act}
             source={source}
             minimize={minimize}
+            decimals={decimals}
           />
         ))}
 
@@ -527,7 +529,13 @@ function PlanView({ plan, shows, busy, act, remove, source, minimize }: {
               ) : (
                 <ol className="divide-y divide-border/50 border-t border-border/50">
                   {plan.cycles.map((cycle) => (
-                    <CycleRow key={cycle.id} cycle={cycle} source={source} minimize={minimize} />
+                    <CycleRow
+                      key={cycle.id}
+                      cycle={cycle}
+                      source={source}
+                      minimize={minimize}
+                      decimals={decimals}
+                    />
                   ))}
                 </ol>
               )}
@@ -634,15 +642,17 @@ function ScoreChange({
   cycle,
   size,
   minimize,
+  decimals,
 }: {
   cycle: ContinuousCycle;
   size: "lg" | "sm";
   minimize: boolean;
+  decimals: number;
 }) {
-  const gain = scoreGain(cycle);
+  const gain = scoreGain(cycle, decimals);
   if (gain == null) return null;
-  const incumbent = formatScore(cycle.incumbent_score);
-  const candidate = formatScore(cycle.candidate_score);
+  const incumbent = formatBlackboxScore(cycle.incumbent_score, decimals);
+  const candidate = formatBlackboxScore(cycle.candidate_score, decimals);
   return (
     <span
       className={cn(
@@ -667,7 +677,7 @@ function ScoreChange({
           )}
         >
           {gain > 0 ? "+" : "−"}
-          {Math.abs(gain).toFixed(3)}
+          {formatBlackboxScore(Math.abs(gain), decimals)}
         </span>
       )}
     </span>
@@ -681,6 +691,7 @@ function ReviewCard({
   act,
   source,
   minimize,
+  decimals,
 }: {
   plan: ContinuousPlan;
   cycle: ContinuousCycle;
@@ -688,6 +699,7 @@ function ReviewCard({
   act: Act;
   source?: ApiSource;
   minimize: boolean;
+  decimals: number;
 }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 bg-primary/[0.05] p-5 animate-in fade-in-0 slide-in-from-top-2 [animation-duration:400ms] [animation-timing-function:cubic-bezier(0.16,1,0.3,1)] motion-reduce:animate-none sm:p-6">
@@ -697,7 +709,7 @@ function ReviewCard({
         {msg("continuous_tab.review.title")}
       </h3>
       <div className="flex flex-wrap items-center gap-2">
-        <ScoreChange cycle={cycle} size="lg" minimize={minimize} />
+        <ScoreChange cycle={cycle} size="lg" minimize={minimize} decimals={decimals} />
         <span className="flex items-center">
           <CycleChanges cycle={cycle} />
           {cycle.optimization_id && <RunLink id={cycle.optimization_id} source={source} />}
@@ -740,10 +752,12 @@ function CycleRow({
   cycle,
   source,
   minimize,
+  decimals,
 }: {
   cycle: ContinuousCycle;
   source?: ApiSource;
   minimize: boolean;
+  decimals: number;
 }) {
   const StatusIcon = STATUS_ICONS[cycle.status];
   return (
@@ -761,7 +775,7 @@ function CycleRow({
         {formatWhen(cycle.created_at)}
       </span>
       <span className="col-start-1 min-w-0 sm:col-start-auto">
-        <ScoreChange cycle={cycle} size="sm" minimize={minimize} />
+        <ScoreChange cycle={cycle} size="sm" minimize={minimize} decimals={decimals} />
       </span>
       <span className="col-start-2 row-span-3 row-start-1 flex items-center sm:col-start-auto sm:row-span-1 sm:row-start-auto">
         <CycleChanges cycle={cycle} />

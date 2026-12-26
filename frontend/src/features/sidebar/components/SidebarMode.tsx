@@ -115,6 +115,7 @@ import {
   menuSubmenu,
   SidebarGroupHeader,
   SidebarListEmpty,
+  SidebarListError,
   VIEW_MENU_CLASS,
   WorkspaceGroupHeader,
   type GroupFilter,
@@ -124,7 +125,10 @@ import type { SidebarMode } from "../lib/use-sidebar-mode";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING_OFFSET } from "@/shared/lib/focus-ring";
+import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 import { mergeChatActivity } from "@/shared/ui/sidebar-row-status";
+import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 
 const CHATS_LAYOUT_KEY = "sidebar:chats";
 const NO_IDS: ReadonlySet<string> = new Set();
@@ -267,12 +271,13 @@ export function SidebarModeToggle({
     <div
       role="tablist"
       aria-label={msg("sidebar.mode.aria")}
+      onKeyDown={moveByArrowKeys}
       className={cn(
         "flex gap-1 rounded-xl border border-sidebar-border/50 bg-muted/70 p-1",
         className,
       )}
     >
-      {MODES.map(({ key, label, Icon }) => {
+      {MODES.map(({ key, label, Icon }, index) => {
         const selected = mode === key;
         return (
           <button
@@ -280,22 +285,25 @@ export function SidebarModeToggle({
             type="button"
             role="tab"
             aria-selected={selected}
+            // With no mode yet, the first segment takes Tab.
+            tabIndex={selected || (mode === null && index === 0) ? 0 : -1}
             aria-label={label()}
             // The setup tour's agent stop points here, as the Chats view opens the agent.
             data-setup={key === "chats" ? "agent" : undefined}
             onClick={() => onChange(key)}
             className={cn(
-              "group relative flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-lg px-2 transition-colors duration-200 lg:min-h-8",
+              "group relative flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-[calc(var(--radius-xl)-1px-0.25rem)] px-2 transition-colors duration-200 lg:min-h-8",
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
               selected ? "text-primary-foreground" : "text-foreground/60 hover:text-foreground",
+              FOCUS_RING_OFFSET,
             )}
           >
             {selected && (
               <motion.span
                 layoutId={thumbId}
                 aria-hidden="true"
-                className="absolute inset-0 rounded-lg bg-primary-fill shadow-[0_4px_14px_-6px] shadow-primary-fill/70"
-                transition={{ type: "spring", stiffness: 520, damping: 38, mass: 0.8 }}
+                className="absolute inset-0 rounded-[inherit] bg-primary-fill shadow-[0_4px_14px_-6px] shadow-primary-fill/70"
+                transition={HIGHLIGHT_TRANSITION}
               />
             )}
             <span
@@ -518,6 +526,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     async (id: string) => {
       if (await deleteChat(id, store.remove))
         toast.success(msg("auto.features.agent.panel.components.conversationdrawer.deleted"));
+      else toast.error(msg("sidebar.chats.delete_failed"));
     },
     [store],
   );
@@ -745,7 +754,9 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
   const sawLoading = React.useRef(false);
   React.useEffect(() => {
     if (store.loading) sawLoading.current = true;
-    if (store.loading || store.swapping || (rows.length === 0 && !sawLoading.current)) return;
+    // A failed read has no count to remember.
+    if (store.loading || store.loadFailed || store.swapping) return;
+    if (rows.length === 0 && !sawLoading.current) return;
     const dates = showsDates && view.sort !== "manual";
     const shape: ChatListShape = groups
       ? {
@@ -766,6 +777,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     rememberLayout(CHATS_LAYOUT_KEY, shape);
   }, [
     store.loading,
+    store.loadFailed,
     store.swapping,
     rows,
     groups,
@@ -941,14 +953,22 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
             aria-label={msg("sidebar.mode.chats")}
             tabIndex={0}
             onKeyDown={openMenuByKey}
-            className="min-h-full rounded-lg pb-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            className="min-h-full rounded-lg pb-12 [&_.swap-in_div.uppercase]:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           >
             {groups && rows.length > 0 && !store.swapping ? (
               groups.map((group, index, shown) => renderGroup(group, index, shown))
+            ) : rows.length === 0 && store.loadFailed && !store.swapping ? (
+              <SidebarListError
+                message={msg("sidebar.chats.load_failed")}
+                onRetry={() => void store.refresh()}
+                retrying={store.loading}
+              />
             ) : rows.length === 0 && !store.loading && !store.swapping ? (
               <SidebarListEmpty icon={ChatsCircle} title={emptyTitle} />
             ) : (
-              list(rows, false)
+              // The first heading sits as far from the mode switch as in the Optimizations list,
+              // and the date labels start on the line of the rows.
+              <div className="pt-2 [&_div.uppercase]:ps-2.5">{list(rows, false)}</div>
             )}
             <SharedChats active={active} onNavigate={onNavigate} />
           </div>
@@ -1044,7 +1064,7 @@ function SharedChats({ active, onNavigate }: { active: boolean; onNavigate?: () 
                 >
                   {title}
                 </span>
-                <span className="min-w-0 max-w-[40%] shrink truncate text-[0.625rem] text-muted-foreground/70">
+                <span className="min-w-0 max-w-[40%] shrink truncate text-[0.625rem] text-muted-foreground">
                   {item.owner}
                 </span>
               </button>

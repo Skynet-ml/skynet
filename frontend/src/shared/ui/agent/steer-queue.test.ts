@@ -460,6 +460,23 @@ test("interrupt sends the message first once Stop ends the turn, then the queue 
   assert.deepEqual(sent, ["second", "first"]);
 });
 
+test("the Stop of a Steer never shows as a paused queue", async () => {
+  const { queue, sent } = setup();
+  queue.setBusy(true);
+  queue.enqueue("now");
+  const shown: boolean[] = [];
+  queue.subscribe(() => {
+    const { paused, interrupting } = queue.getSnapshot();
+    shown.push(paused && !interrupting);
+  });
+  queue.interrupt(queue.getSnapshot().queued[0].id);
+  queue.pause();
+  queue.setBusy(false);
+  await flush();
+  assert.deepEqual(sent, ["now"]);
+  assert.equal(shown.includes(true), false);
+});
+
 test("interrupt waits for unread steers to come back before it sends", async () => {
   const { queue, sent } = setup();
   const channel = fakeChannel();

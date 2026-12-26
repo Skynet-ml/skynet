@@ -7,12 +7,14 @@
  * neither set. `ACTIVE_STATUSES` and `TERMINAL_STATUSES` are derived from it.
  *
  * `STATUS_LABELS` is a locale-lazy (`perLocale`) i18n lookup pulling from
- * `@/shared/lib/terms` (the glossary catalogue).
+ * `@/shared/lib/terms` (the glossary catalogue), in sentence case: a status
+ * name always stands alone.
  *
  * `getStatusLabel` deliberately accepts `string` — see its JSDoc for the
  * fallback contract.
  */
 
+import { sentenceCase } from "@/shared/lib/formatters";
 import { perLocale } from "@/shared/lib/per-locale";
 import { msg } from "@/shared/lib/messages";
 import { TERMS } from "@/shared/lib/terms";
@@ -60,13 +62,13 @@ export const ACTIVE_STATUSES: ReadonlySet<JobStatus> = statusesWith("active");
 export const TERMINAL_STATUSES: ReadonlySet<JobStatus> = statusesWith("terminal");
 
 const STATUS_LABELS: Record<JobStatus, string> = perLocale(() => ({
-  pending: TERMS.statusPending,
-  validating: TERMS.statusValidating,
-  running: TERMS.statusRunning,
-  success: TERMS.statusSuccess,
-  failed: TERMS.statusFailed,
-  cancelled: TERMS.statusCancelled,
-  paused: TERMS.statusPaused,
+  pending: sentenceCase(TERMS.statusPending),
+  validating: sentenceCase(TERMS.statusValidating),
+  running: sentenceCase(TERMS.statusRunning),
+  success: sentenceCase(TERMS.statusSuccess),
+  failed: sentenceCase(TERMS.statusFailed),
+  cancelled: sentenceCase(TERMS.statusCancelled),
+  paused: sentenceCase(TERMS.statusPaused),
   stopped: msg("optimization.budget_reached.title"),
 }));
 

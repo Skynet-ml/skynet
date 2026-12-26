@@ -437,7 +437,7 @@ test("the agent's Back request stays hidden in the chat history", async () => {
   const opened: unknown[][] = [];
   const pick = expression(panel, "handlePickConversation", {
     setDrawerOpen: () => {}, hideKickoffs,
-    getConversation: async () => ({ messages: stored }),
+    loadConversation: async () => ({ detail: { messages: stored }, missing: false }),
     agent: { activateConversation: () => false, openConversation: (id: string, m: unknown[]) => opened.push([id, m]) },
     store: { setActiveId: () => {}, markSeen: () => {} },
     setWorkspaceOverride: () => {}, rememberEnvironment: () => {},
@@ -445,6 +445,23 @@ test("the agent's Back request stays hidden in the chat history", async () => {
   await pick("c1");
   const shown = opened[0][1] as { hidden?: boolean }[];
   assert.deepEqual(shown.map((m) => m.hidden === true), [true, false, true, false]);
+});
+
+test("a pick of a deleted chat says so; a failed load does not", async () => {
+  const shown: string[] = [];
+  let missing = true;
+  const pick = expression(panel, "handlePickConversation", {
+    loadConversation: async () => ({ detail: null, missing }),
+    toast: { error: (text: string) => shown.push(text) },
+    msg: (key: string) => key,
+    agent: { activateConversation: () => false },
+    store: {}, noteMissedReply: () => {}, rememberEnvironment: () => {},
+  });
+  await pick("c1");
+  assert.deepEqual(shown, ["agent.tool.chat_tab.error.chat_not_found"]);
+  missing = false;
+  await pick("c1");
+  assert.equal(shown.length, 1);
 });
 
 test("closing the setup stops its chat, even before the server gave it an id", () => {

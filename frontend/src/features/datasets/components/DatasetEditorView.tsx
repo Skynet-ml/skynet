@@ -58,11 +58,22 @@ import {
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { sessionIdentity } from "@/shared/lib/session-identity";
 import { cn } from "@/shared/lib/utils";
-import { DatasetEditorSkeleton, EDITOR_PAGE_SIZE, editorLayoutKey } from "./DatasetEditorSkeleton";
-import { rememberLayout } from "@/shared/lib/layout-hint";
+import {
+  DatasetEditorSkeleton,
+  EDITOR_ACTIONS_CLASS,
+  EDITOR_BACK_CLASS,
+  EDITOR_HEADER_CLASS,
+  EDITOR_HISTORY_CLASS,
+  EDITOR_PAGE_SIZE,
+  EDITOR_TITLE_CLASS,
+  editorLayoutKey,
+  type EditorLayout,
+} from "./DatasetEditorSkeleton";
+import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { DatasetRowsView } from "./DatasetRowsView";
 import { DatasetShareDialog } from "./DatasetShareDialog";
 import { DatasetUsageButton } from "./DatasetUsageButton";
+import { formatCount } from "./dataset-cells";
 
 const PAGE_SIZE = EDITOR_PAGE_SIZE;
 const SAVE_DEBOUNCE_MS = 800;
@@ -261,6 +272,12 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
   const [optimizations, setOptimizations] = React.useState<DatasetOptimizationRef[] | null>(null);
   const [readerIndex, setReaderIndex] = React.useState<number | null>(null);
   const readOnly = summary?.role === "viewer";
+  // The role loads after the rows. Until then the title row has the actions of the last visit, so
+  // it does not change its height; what the user may edit does not depend on this. A role request
+  // that fails ends this too: the cells are open for edit then, and need their actions.
+  const lastViewer = useLayoutHint<EditorLayout>(editorLayoutKey(id))?.viewer;
+  const [roleSettled, setRoleSettled] = React.useState(false);
+  const viewerActions = summary || roleSettled ? readOnly : lastViewer;
   const name =
     summary?.name ??
     (typeof window !== "undefined"
@@ -365,14 +382,16 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
     }
     // The library list skips datasets the caller hid, and the role comes from
     // that list, so opening the dataset shows it again first.
-    unhideSharedItem("datasets", id)
+    const role = unhideSharedItem("datasets", id)
       .catch(() => {})
       .then(() => listDatasetEntries())
       .then((res) => !cancelled && setSummary(res.datasets.find((d) => d.id === id) ?? null))
-      .catch(() => {});
-    listDatasetOptimizations(id)
-      .then((res) => !cancelled && setOptimizations(res.optimizations))
-      .catch(() => !cancelled && setOptimizations([]));
+      .catch(() => {})
+      .then(() => !cancelled && setRoleSettled(true));
+    void listDatasetOptimizations(id)
+      .catch(() => ({ optimizations: [] }))
+      // With the role: a viewer has fewer actions, so the count must not wrap the others for a moment.
+      .then((res) => role.then(() => !cancelled && setOptimizations(res.optimizations)));
     return () => {
       cancelled = true;
     };
@@ -490,6 +509,7 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
             Math.min(state.rows.length - page * EDITOR_PAGE_SIZE, EDITOR_PAGE_SIZE),
           ),
           pager: state.rows.length > EDITOR_PAGE_SIZE,
+          viewer: summary ? readOnly : lastViewer,
         }
       : null;
   const readyShapeJson = readyShape && JSON.stringify(readyShape);
@@ -983,105 +1003,113 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
   const blocked = saveState !== "saved" && rows.length === 0;
 
   return (
-    <div ref={rootRef} className="flex flex-col gap-4 pb-12">
-      <div className="self-start">
-        {onBack ? (
-          <BackLink onClick={onBack} label={msg("datasets.editor.back")} />
-        ) : (
-          <BackLink href="/datasets" label={msg("datasets.editor.back")} />
-        )}
+    <div ref={rootRef} className="@container flex flex-col gap-4 pb-12">
+      <div className={EDITOR_BACK_CLASS}>
+        <div className="shrink-0">
+          {onBack ? (
+            <BackLink onClick={onBack} label={msg("datasets.editor.back")} />
+          ) : (
+            <BackLink href="/datasets" label={msg("datasets.editor.back")} />
+          )}
+        </div>
+        {/* Autosave stays silent on success — only the states that need the
+            user's attention (empty, failed, in-flight) surface a chip. It is on
+            the back link's line, which is as high as the retry button, so it
+            does not move the title, the actions or the table. */}
+        <div
+          className="flex items-center gap-1.5 text-xs text-muted-foreground"
+          aria-live="polite"
+        >
+          {!touched || (!blocked && saveState === "saved") ? null : blocked ? (
+            <>
+              <Warning className="size-3.5 shrink-0" />
+              {msg("datasets.editor.autosave_empty")}
+            </>
+          ) : saveState === "error" ? (
+            <>
+              <XCircle className="size-3.5 shrink-0" />
+              <span className="text-destructive">{msg("datasets.editor.autosave_error")}</span>
+              <RetryIconButton
+                label={msg("shared.agent.regenerate")}
+                onClick={retrySave}
+                className="size-7 border-destructive/25 text-destructive shadow-none hover:bg-destructive/10 hover:text-destructive"
+              />
+            </>
+          ) : (
+            <>
+              <Spinner className="size-3.5" />
+              {msg("datasets.editor.autosave_saving")}
+            </>
+          )}
+        </div>
       </div>
-      <div className="flex flex-wrap items-center gap-2 lg:gap-3">
-        <div className="min-w-0 flex-1">
+      <div className={EDITOR_HEADER_CLASS}>
+        <div className={EDITOR_TITLE_CLASS}>
+          {/* As wide as its text, so a title in the other direction stays at the page's start edge. */}
           <h2
-            className="truncate text-lg sm:text-xl font-bold tracking-tight text-foreground"
+            className="w-fit max-w-full truncate text-lg sm:text-xl font-bold tracking-tight text-foreground"
             dir="auto"
           >
             {name || msg("datasets.editor.title_fallback")}
           </h2>
           <p className="text-xs text-muted-foreground tabular-nums">
-            {formatMsg("datasets.count.rows", { count: rows.length })}
+            {formatMsg("datasets.count.rows", { count: formatCount(rows.length) })}
             {" · "}
-            {formatMsg("datasets.count.columns", { count: columns.length })}
+            {formatMsg("datasets.count.columns", { count: formatCount(columns.length) })}
           </p>
         </div>
-        {/* Autosave stays silent on success — only the states that need the
-            user's attention (empty, failed, in-flight) surface a chip. */}
-        {touched && (blocked || saveState !== "saved") && (
-          <div
-            className="flex items-center gap-1.5 text-xs text-muted-foreground"
-            aria-live="polite"
-          >
-            {blocked ? (
-              <>
-                <Warning className="size-3.5" />
-                {msg("datasets.editor.autosave_empty")}
-              </>
-            ) : saveState === "error" ? (
-              <>
-                <XCircle className="size-3.5" />
-                <span className="text-destructive">{msg("datasets.editor.autosave_error")}</span>
-                <RetryIconButton
-                  label={msg("shared.agent.regenerate")}
-                  onClick={retrySave}
-                  className="size-7 border-destructive/25 text-destructive shadow-none hover:bg-destructive/10 hover:text-destructive"
-                />
-              </>
-            ) : (
-              <>
-                <Spinner className="size-3.5" />
-                {msg("datasets.editor.autosave_saving")}
-              </>
-            )}
-          </div>
-        )}
-        {!readOnly && (
-          <div className="flex items-center gap-0.5">
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  onClick={undo}
-                  disabled={history.current.past.length === 0}
-                  aria-label={msg("datasets.editor.undo")}
-                >
-                  <ArrowCounterClockwise className="size-4" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>
-                {msg("datasets.editor.undo")}
-              </TooltipContent>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  onClick={redo}
-                  disabled={history.current.future.length === 0}
-                  aria-label={msg("datasets.editor.redo")}
-                >
-                  <ArrowClockwise className="size-4" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>
-                {msg("datasets.editor.redo")}
-              </TooltipContent>
-            </Tooltip>
-          </div>
-        )}
-        <DatasetUsageButton optimizations={optimizations} />
-        <ExportTableMenu
-          iconOnly
-          disabled={rows.length === 0}
-          getData={() => ({
-            columns,
-            rows: rows.map((row) => Object.fromEntries(columns.map((col) => [col, row[col]]))),
-            filename: name || "dataset",
-          })}
-        />
-        {summary?.role === "owner" && <DatasetShareDialog datasetId={id} />}
+        <div className={EDITOR_ACTIONS_CLASS}>
+          {!viewerActions && (
+            <div className={EDITOR_HISTORY_CLASS}>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={undo}
+                    disabled={history.current.past.length === 0}
+                    aria-label={msg("datasets.editor.undo")}
+                  >
+                    <ArrowCounterClockwise className="size-4" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {msg("datasets.editor.undo")}
+                </TooltipContent>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={redo}
+                    disabled={history.current.future.length === 0}
+                    aria-label={msg("datasets.editor.redo")}
+                  >
+                    <ArrowClockwise className="size-4" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {msg("datasets.editor.redo")}
+                </TooltipContent>
+              </Tooltip>
+            </div>
+          )}
+          <DatasetUsageButton optimizations={optimizations} />
+          {/* The read-only table below has its own export button. */}
+          {!viewerActions && (
+            <ExportTableMenu
+              iconOnly
+              disabled={rows.length === 0}
+              getData={() => ({
+                columns,
+                rows: rows.map((row) => Object.fromEntries(columns.map((col) => [col, row[col]]))),
+                filename: name || "dataset",
+              })}
+            />
+          )}
+          {summary?.role === "owner" && <DatasetShareDialog datasetId={id} />}
+        </div>
       </div>
 
       {readOnly ? (
@@ -1200,9 +1228,14 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
                           at the start of the row instead of a trailing column that
                           drifts off-screen on wide datasets. Below the `sm` viewport
                           width the button is always visible, so it sits next to the
-                          number instead of on top of it (SKY-1161). */}
+                          number instead of on top of it (SKY-1161). The number
+                          keeps the width of the last row's number, so the buttons
+                          share one line. */}
                           <TableCell className="relative px-2 py-1 text-xs text-muted-foreground tabular-nums">
-                            <span className="align-middle transition-opacity sm:group-hover:opacity-0">
+                            <span
+                              className="inline-block align-middle transition-opacity sm:group-hover:opacity-0"
+                              style={{ minWidth: `${String(rows.length).length}ch` }}
+                            >
                               {rowIdx + 1}
                             </span>
                             <Button
@@ -1358,7 +1391,11 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
                 <CaretLeft className="size-4 rtl:rotate-180" />
               </Button>
               <span className="text-xs text-muted-foreground tabular-nums">
-                {formatMsg("datasets.editor.rows_range", { from, to, total: rows.length })}
+                {formatMsg("datasets.editor.rows_range", {
+                  from: formatCount(from),
+                  to: formatCount(to),
+                  total: formatCount(rows.length),
+                })}
               </span>
               <Button
                 variant="outline"

@@ -1,5 +1,6 @@
 "use client";
 
+import { AnimatedNumber } from "@/shared/ui/motion";
 import { StorageUsageBar } from "@/shared/ui/progress-bar";
 import { Fragment, type ReactElement, type ReactNode } from "react";
 import Link from "next/link";
@@ -8,7 +9,7 @@ import { formatCentsUsd, LinkAccountPrompt, useBalance } from "@/features/billin
 import { datasetHref } from "@/features/artifacts";
 import { useSettingsActions } from "@/features/settings";
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
-import { formatBytes } from "@/shared/lib/formatters";
+import { formatBytes, signedAmount } from "@/shared/lib/formatters";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -34,7 +35,7 @@ function WorkspaceSection({
   children: ReactNode;
 }) {
   const header = (
-    <span className="flex min-w-0 items-center gap-2">
+    <span className="flex w-full min-w-0 items-center gap-2">
       <span className="flex shrink-0 items-center justify-center text-muted-foreground">
         {icon}
       </span>
@@ -61,7 +62,7 @@ function WorkspaceSection({
         <button
           type="button"
           onClick={onOpen}
-          className="min-h-[44px] w-full cursor-pointer rounded-md text-start focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 lg:min-h-0"
+          className="flex min-h-[44px] w-full cursor-pointer items-center rounded-md text-start focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 lg:min-h-0"
         >
           {header}
         </button>
@@ -83,9 +84,7 @@ function ItemRow({ href, name, meta }: { href: string; name: string; meta: strin
       >
         {name}
       </span>
-      <span className="shrink-0 text-muted-foreground tabular-nums" dir="ltr">
-        {meta}
-      </span>
+      <span className="shrink-0 text-muted-foreground tabular-nums">{meta}</span>
     </Link>
   );
 }
@@ -121,7 +120,7 @@ function SectionSkeleton({ children }: { children: ReactNode }) {
   return (
     <div aria-hidden="true" className="min-w-0 p-4 sm:p-5 lg:flex-1">
       <div className={cn("flex items-center gap-2 text-xs", TAP_ROW_CLASS)}>
-        <Skeleton width={24} height={24} borderRadius={6} />
+        <Skeleton width={14} height={14} borderRadius={4} />
         <Skeleton width={104} height={12} />
         <Skeleton width={16} height={12} />
       </div>
@@ -231,6 +230,10 @@ export function WorkspaceStrip() {
               over={datasets.usage.used_bytes > datasets.usage.quota_bytes}
               size="sm"
               className="w-auto flex-1"
+              aria-label={formatMsg("storage.quota.usage", {
+                used: formatBytes(datasets.usage.used_bytes),
+                total: formatBytes(datasets.usage.quota_bytes),
+              })}
             />
           )}
           <span className="shrink-0 text-[0.6875rem] text-muted-foreground tabular-nums" dir="ltr">
@@ -259,10 +262,17 @@ export function WorkspaceStrip() {
         ) : (
           <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-1">
             <span
-              dir="ltr"
+              dir="auto"
               className="text-xl font-bold leading-none tracking-tight text-foreground tabular-nums"
             >
-              {shown.hosted && !shown.available ? "—" : formatCentsUsd(shown.totalCents, locale)}
+              {shown.hosted && !shown.available ? (
+                "—"
+              ) : (
+                <AnimatedNumber
+                  value={shown.totalCents}
+                  format={(value) => formatCentsUsd(value, locale)}
+                />
+              )}
             </span>
           </div>
         )}
@@ -279,10 +289,8 @@ export function WorkspaceStrip() {
                   "shrink-0 tabular-nums",
                   entry.cents > 0 ? "text-[var(--success)]" : "text-muted-foreground",
                 )}
-                dir="ltr"
               >
-                {entry.cents > 0 ? "+" : ""}
-                {formatCentsUsd(entry.cents, locale)}
+                {signedAmount(entry.cents, formatCentsUsd(entry.cents, locale))}
               </span>
             </div>
           ))

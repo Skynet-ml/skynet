@@ -1,7 +1,9 @@
 "use client";
 
 import * as React from "react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { toast } from "react-toastify";
+import { SWAP_OUT, SWAP_TRANSITION } from "@/shared/ui/icon-swap";
 import {
   ArrowUp,
   CaretLeft,
@@ -25,6 +27,7 @@ import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { cn } from "@/shared/lib/utils";
 import { FileTypeIcon } from "@/shared/ui/file-tree";
+import { RemovableRow, rowKey, RowList, RowPresence } from "@/shared/ui/list-motion";
 import { TextSelection, type Transaction } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 
@@ -343,7 +346,7 @@ function SlashRow({
       onMouseMove={active ? undefined : onHover}
       className={cn(
         // Slim rows on a fine pointer; a touch screen keeps a 44px target.
-        "flex min-h-8 w-full min-w-0 cursor-pointer select-none items-center gap-2.5 px-2.5 py-1 text-start text-[0.8125rem] any-pointer-coarse:min-h-11",
+        "flex min-h-8 w-full min-w-0 cursor-pointer select-none items-center gap-2.5 px-2.5 py-1 text-start text-[0.8125rem] any-pointer-coarse:min-h-[44px]",
       )}
     >
       {icon !== undefined && (
@@ -544,6 +547,7 @@ export function Composer({
     // The chat page mounts a new composer on a chat change.
     outlives: Boolean(onUpdate),
   });
+  const reduceMotion = useReducedMotion();
   const dictating = dictation.state.kind !== "idle";
   const recording = dictation.state.kind === "rec";
   // The mic unmounts when a take starts, so a keyboard start hands its focus to Stop.
@@ -616,6 +620,11 @@ export function Composer({
   // A "/name" that the user did not write is text: it opens no menu and runs nothing.
   const ownSlash =
     !draftParts.length || typedCommand({ text: draft.text, modelParts: draftParts }) !== null;
+  // True only for the render in which the user removes an attachment.
+  const [removing, setRemoving] = React.useState(false);
+  React.useEffect(() => {
+    if (removing) setRemoving(false);
+  }, [removing]);
   const setPastes = (pastes: string[], text = draft.text) =>
     putDraft(joinPastes({ ...draft, text, pastes }), draftTags);
   const setFiles = (files: AttachedFile[]) =>
@@ -1337,12 +1346,13 @@ export function Composer({
       )}
       {midTurn && (
         <PendingMessages
+          key={chatKey}
           queued={midTurn.queued}
           steering={midTurn.steering}
           canPromote={
             Boolean(streaming && onStop) || midTurn.canSteer || (midTurn.paused && !streaming)
           }
-          paused={midTurn.paused}
+          paused={midTurn.paused && !midTurn.interrupting}
           noPlanMode={noPlanMode}
           streaming={Boolean(streaming)}
           sendNowReason={headLength > maxLength ? tooLong(headLength) : undefined}
@@ -1722,38 +1732,66 @@ export function Composer({
                   ? dictation.state.message
                   : ""}
           </p>
-          {chips && !inline && <div className="flex flex-wrap gap-2 px-3 pt-3">{chips}</div>}
-          {(draft.files.length > 0 || Boolean(media?.items.length)) && !inline && (
-            <div className="flex px-3 pt-3">
-              <TileRow>
-                <DraftAttachments
-                  media={media?.items}
-                  onRemoveMedia={media?.onRemove}
-                  files={draft.files}
-                  originals={originals}
-                  onRemove={(i) => setFiles(draft.files.filter((_, j) => j !== i))}
-                />
-              </TileRow>
-            </div>
-          )}
-          {draft.pastes.length > 0 && !inline && (
-            <div className="flex flex-wrap gap-2 px-3 pt-3">
-              {draft.pastes.map((paste, i) => (
-                <PastedTextCard
-                  key={i}
-                  text={paste}
-                  onRemove={() => setPastes(draft.pastes.filter((_, j) => j !== i))}
-                  onRestore={() => {
-                    setPastes(
-                      draft.pastes.filter((_, j) => j !== i),
-                      draft.text ? `${draft.text.replace(/\s+$/, "")}\n\n${paste}` : paste,
-                    );
-                    refocus();
-                  }}
-                />
-              ))}
-            </div>
-          )}
+          {/* A removed attachment closes its place. A send or another chat clears them at once. */}
+          <RowPresence key={chatKey} gone={() => removing}>
+            {chips && !inline && (
+              <RemovableRow
+                as="div"
+                key="chips"
+                className="flex flex-wrap gap-2 px-3 pt-3"
+                // The host owns the chips, so a click that removes the last one is seen here.
+                onClick={() => setRemoving(true)}
+              >
+                {chips}
+              </RemovableRow>
+            )}
+            {(draft.files.length > 0 || Boolean(media?.items.length)) && !inline && (
+              <RemovableRow as="div" key="files" className="flex px-3 pt-3">
+                <TileRow>
+                  <DraftAttachments
+                    media={media?.items}
+                    onRemoveMedia={
+                      media?.onRemove &&
+                      ((id) => {
+                        setRemoving(true);
+                        media.onRemove?.(id);
+                      })
+                    }
+                    files={draft.files}
+                    originals={originals}
+                    onRemove={(i) => {
+                      setRemoving(true);
+                      setFiles(draft.files.filter((_, j) => j !== i));
+                    }}
+                  />
+                </TileRow>
+              </RemovableRow>
+            )}
+            {draft.pastes.length > 0 && !inline && (
+              <RemovableRow as="div" key="pastes" className="flex px-3 pt-3">
+                <RowList as="div" className="flex min-w-0 flex-1 flex-wrap gap-2">
+                  {draft.pastes.map((paste, i) => (
+                    <RemovableRow as="div" axis="x" key={rowKey(draft.pastes, i)} className="max-w-full">
+                      <PastedTextCard
+                        text={paste}
+                        onRemove={() => {
+                          setRemoving(true);
+                          setPastes(draft.pastes.filter((_, j) => j !== i));
+                        }}
+                        onRestore={() => {
+                          setPastes(
+                            draft.pastes.filter((_, j) => j !== i),
+                            draft.text ? `${draft.text.replace(/\s+$/, "")}\n\n${paste}` : paste,
+                          );
+                          refocus();
+                        }}
+                      />
+                    </RemovableRow>
+                  ))}
+                </RowList>
+              </RemovableRow>
+            )}
+          </RowPresence>
           {!dictating ? (
             // `contents` keeps the layout; the box only catches the pointer on skill and model tokens.
             <div
@@ -1925,7 +1963,7 @@ export function Composer({
                 />
               </div>
             )}
-            <div className="ms-auto flex min-w-0 items-center justify-end gap-1.5">
+            <div className="relative ms-auto flex min-w-0 items-center justify-end gap-1.5">
               {showMic && !recording && (
                 <TooltipButton tooltip={msg("agent.composer.record")} side="top">
                   <Button
@@ -1951,72 +1989,100 @@ export function Composer({
                   </Button>
                 </TooltipButton>
               )}
-              {stop && (
-                <TooltipButton tooltip={stop.label} side="top">
-                  <Button
-                    type="button"
-                    size={null}
-                    variant="ghost"
-                    onClick={stop.onClick}
-                    ref={(el) => {
-                      if (!el || !recording || !keyboardStart.current) return;
-                      keyboardStart.current = false;
-                      el.focus();
+              {/* Send and Stop trade places in one slot with the shared icon swap: the leaving one keeps its place while it fades. */}
+              <AnimatePresence mode="popLayout" initial={false} custom={showSend}>
+                {stop && (
+                  <motion.div
+                    key="stop"
+                    // The next turn can start before the exit ends, so Stop needs an explicit target, as Send does.
+                    animate={{ opacity: 1 }}
+                    transition={reduceMotion ? { duration: 0 } : SWAP_TRANSITION}
+                    className="flex shrink-0"
+                    variants={{
+                      // Stop fades out only where Send takes its place; else the mic moves there at once.
+                      exit: (swaps: boolean) =>
+                        swaps && !reduceMotion
+                          ? { ...SWAP_OUT, pointerEvents: "none", transition: SWAP_TRANSITION }
+                          : { opacity: 0, transition: { duration: 0 } },
                     }}
-                    className={cn(
-                      COMPOSER_ACTION,
-                      // Stop wears the ink fill where the Claude app uses gray, so it reads as Skynet's own (Gilad, 2026-12-22).
-                      "bg-ink-fill text-on-ink-fill animate-in fade-in-0 [--tw-animation-duration:120ms] hover:bg-ink-fill-hover hover:text-on-ink-fill",
-                    )}
-                    aria-label={stop.label}
+                    exit="exit"
                   >
-                    <Square weight="fill" className="size-5" aria-hidden="true" />
-                  </Button>
-                </TooltipButton>
-              )}
-              {/* While an agent chat answers, a draft keeps Send: Send queues or steers as Settings says, Escape stops. */}
-              {/* Send appears only once there is something to send: it slides in and moves the mic left. */}
-              {/* During a take Send sits at the inline end of Stop, as in the Claude app. */}
-              {(!stop || sendsTake) && (
-                <div
-                  inert={!showSend}
-                  className={cn(
-                    "flex shrink-0 justify-end transition-[width,margin,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
-                    showSend
-                      ? "w-7 opacity-100 [@media(hover:none)_and_(pointer:coarse)]:w-11"
-                      : "-ms-1.5 w-0 overflow-hidden opacity-0",
-                  )}
-                >
-                  <TooltipButton
-                    side="top"
-                    tooltip={
-                      !streaming && sendBlocked
-                        ? sendBlocked
-                        : streaming && midTurn
-                          ? midTurnLabel
-                          : sendAriaLabel
+                    <TooltipButton tooltip={stop.label} side="top">
+                      <Button
+                        type="button"
+                        size={null}
+                        variant="ghost"
+                        onClick={stop.onClick}
+                        ref={(el) => {
+                          if (!el || !recording || !keyboardStart.current) return;
+                          keyboardStart.current = false;
+                          el.focus();
+                        }}
+                        className={cn(
+                          COMPOSER_ACTION,
+                          // Stop wears the ink fill where the Claude app uses gray, so it reads as Skynet's own (Gilad, 2026-12-22).
+                          "bg-ink-fill text-on-ink-fill animate-in fade-in-0 zoom-in-50 blur-in-[2px] [--tw-animation-duration:120ms] motion-reduce:animate-none hover:bg-ink-fill-hover hover:text-on-ink-fill",
+                        )}
+                        aria-label={stop.label}
+                      >
+                        <Square weight="fill" className="size-5" aria-hidden="true" />
+                      </Button>
+                    </TooltipButton>
+                  </motion.div>
+                )}
+                {/* While an agent chat answers, a draft keeps Send: Send queues or steers as Settings says, Escape stops. */}
+                {/* Send appears only once there is something to send: it slides in and moves the mic left. */}
+                {/* During a take Send sits at the inline end of Stop, as in the Claude app. */}
+                {(!stop || sendsTake) && (
+                  <motion.div
+                    key="send"
+                    // An explicit target: a cut exit would else return to the opacity it read at the start.
+                    animate={{ opacity: showSend ? 1 : 0 }}
+                    transition={{ duration: reduceMotion ? 0 : 0.2, ease: [0.22, 1, 0.36, 1] }}
+                    exit={
+                      reduceMotion
+                        ? undefined
+                        : { ...SWAP_OUT, pointerEvents: "none", transition: SWAP_TRANSITION }
                     }
+                    inert={!showSend}
+                    className={cn(
+                      "flex shrink-0 justify-end transition-[width,margin] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+                      showSend
+                        ? "w-7 [@media(hover:none)_and_(pointer:coarse)]:w-[44px]"
+                        : "-ms-1.5 w-0 overflow-hidden",
+                    )}
                   >
-                    <Button
-                      type="submit"
-                      size={null}
-                      autoTooltip={false}
-                      // A blocked Send stays hoverable and focusable, so its tooltip can say why.
-                      className={cn(
-                        COMPOSER_ACTION,
-                        "transition-[box-shadow,transform] duration-200 motion-reduce:transition-none",
-                        !showSend && "scale-75",
-                        "bg-composer-send text-white hover:bg-composer-send-hover disabled:bg-transparent disabled:text-foreground/40 disabled:opacity-100 aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
-                      )}
-                      aria-disabled={(!streaming && !!sendBlocked) || undefined}
-                      disabled={disabled || (dictating ? !sendsTake : !canSend)}
-                      aria-label={streaming && midTurn ? midTurnLabel : sendAriaLabel}
+                    <TooltipButton
+                      side="top"
+                      tooltip={
+                        !streaming && sendBlocked
+                          ? sendBlocked
+                          : streaming && midTurn
+                            ? midTurnLabel
+                            : sendAriaLabel
+                      }
                     >
-                      <ArrowUp className="size-5" aria-hidden="true" />
-                    </Button>
-                  </TooltipButton>
-                </div>
-              )}
+                      <Button
+                        type="submit"
+                        size={null}
+                        autoTooltip={false}
+                        // A blocked Send stays hoverable and focusable, so its tooltip can say why.
+                        className={cn(
+                          COMPOSER_ACTION,
+                          "transition-[box-shadow,scale] duration-200 motion-reduce:transition-none",
+                          !showSend && "scale-75",
+                          "bg-composer-send text-white hover:bg-composer-send-hover disabled:bg-transparent disabled:text-foreground/40 disabled:opacity-100 aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
+                        )}
+                        aria-disabled={(!streaming && !!sendBlocked) || undefined}
+                        disabled={disabled || (dictating ? !sendsTake : !canSend)}
+                        aria-label={streaming && midTurn ? midTurnLabel : sendAriaLabel}
+                      >
+                        <ArrowUp className="size-5" aria-hidden="true" />
+                      </Button>
+                    </TooltipButton>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
           </div>
         </div>

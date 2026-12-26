@@ -3,6 +3,7 @@
 import * as React from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
+import { IconSwap } from "@/shared/ui/icon-swap";
 import { CheckCircle } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { formatMsg, msg } from "@/shared/lib/messages";
@@ -52,7 +53,7 @@ export function TodoProgressPanel({
         <motion.div
           key="todo-plan"
           className={cn("overflow-hidden", className)}
-          initial={reduce ? false : { opacity: 0 }}
+          initial={reduce ? false : { opacity: 0, height: 0 }}
           animate={{ opacity: 1, height: "auto" }}
           exit={reduce ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, height: 0 }}
           transition={{ duration: 0.2, ease: "easeOut" }}
@@ -157,26 +158,28 @@ function StepMark({ step, live, waiting }: { step: TodoStep; live: boolean; wait
   const state = todoRowState(step, live);
   return (
     <span className="flex h-5 w-4 shrink-0 items-center justify-center">
-      {state === "completed" ? (
-        <CheckCircle aria-hidden="true" weight="fill" className="size-4 text-muted-foreground" />
-      ) : state === "in_progress" && !waiting ? (
-        <Spinner className="size-3.5 text-foreground" />
-      ) : state !== "pending" ? (
-        <span
-          aria-hidden="true"
-          data-step-held=""
-          className="flex size-3.5 items-center justify-center gap-0.5 text-foreground"
-        >
-          <span className="size-[3px] rounded-full bg-current" />
-          <span className="size-[3px] rounded-full bg-current" />
-          <span className="size-[3px] rounded-full bg-current" />
-        </span>
-      ) : (
-        <span
-          aria-hidden="true"
-          className="size-3.5 rounded-full border-[1.5px] border-current opacity-60"
-        />
-      )}
+      <IconSwap id={waiting && state === "in_progress" ? "held" : state}>
+        {state === "completed" ? (
+          <CheckCircle aria-hidden="true" weight="fill" className="size-4 text-muted-foreground" />
+        ) : state === "in_progress" && !waiting ? (
+          <Spinner className="size-3.5 text-foreground" />
+        ) : state !== "pending" ? (
+          <span
+            aria-hidden="true"
+            data-step-held=""
+            className="flex size-3.5 items-center justify-center gap-0.5 text-foreground"
+          >
+            <span className="size-[3px] rounded-full bg-current" />
+            <span className="size-[3px] rounded-full bg-current" />
+            <span className="size-[3px] rounded-full bg-current" />
+          </span>
+        ) : (
+          <span
+            aria-hidden="true"
+            className="size-3.5 rounded-full border-[1.5px] border-current opacity-60"
+          />
+        )}
+      </IconSwap>
       <span className="sr-only">{msg(STATUS_KEYS[state])}</span>
     </span>
   );

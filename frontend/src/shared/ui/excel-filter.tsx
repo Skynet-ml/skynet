@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   ArrowUp,
   ArrowDown,
@@ -11,8 +11,11 @@ import {
   FunnelX,
 } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
+import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { CheckboxIndicator } from "@/shared/ui/select-checkbox";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { cn } from "@/shared/lib/utils";
 import { clipText } from "@/shared/lib/clip-text";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { SearchInput } from "@/shared/ui/search-input";
@@ -24,6 +27,16 @@ import { TooltipButton } from "@/shared/ui/tooltip-button";
 // A free-text column can hold thousands of distinct values; mounting one
 // checkbox each froze the dropdown, and search reaches the rest.
 const OPTION_RENDER_CAP = 200;
+
+// The rows are square and leave the hover fill to the sliding highlight. ``relative`` holds the
+// hidden checkbox inside its row, so a scrolled list does not stretch the panel.
+const FILTER_ROWS =
+  "[&_label]:relative [&_label]:shrink-0 [&_label]:rounded-none [&_label:hover]:bg-transparent";
+
+/** A column that folds away in a narrow table takes its buttons with it. */
+const isHidden = (el: Element) => el.getClientRects().length === 0;
+
+const isTouch = () => window.matchMedia?.("(pointer: coarse)").matches;
 
 export type { SortDir };
 export type Filters = Record<string, Set<string>>;
@@ -44,6 +57,7 @@ export function ColumnHeader<K extends string>({
   onResize,
   collapse,
   primary = false,
+  align = "center",
 }: {
   label: string;
   sortKey: K;
@@ -55,7 +69,7 @@ export function ColumnHeader<K extends string>({
   filters?: Filters;
   onFilter?: (col: string, values: Set<string>) => void;
   openFilter?: string | null;
-  setOpenFilter?: (col: string | null) => void;
+  setOpenFilter?: React.Dispatch<React.SetStateAction<string | null>>;
   width?: number;
   onResize?: (key: K, width: number) => void;
   /** Fold this column into the row's primary cell below this table width. */
@@ -64,6 +78,8 @@ export function ColumnHeader<K extends string>({
    *  the table narrows that cell widens and its values start at the cell's
    *  edge, so the header moves to the start too instead of floating mid-column. */
   primary?: boolean;
+  /** ``start`` puts the label on the line of start-aligned cells. */
+  align?: "center" | "start";
 }) {
   const sortActive = currentSort === sortKey;
   const hasFilter = filterCol && filterOptions && filters && onFilter && setOpenFilter;
@@ -72,6 +88,12 @@ export function ColumnHeader<K extends string>({
   const filterIconRef = useRef<HTMLButtonElement>(null);
   const thRef = useRef<HTMLTableCellElement>(null);
   const resizeAbortRef = useRef<AbortController | null>(null);
+  // A touch on another column's filter opens that one before this one closes,
+  // so close only the filter that is still this column's.
+  const closeFilter = useCallback(
+    () => setOpenFilter?.((current) => (current === filterCol ? null : current)),
+    [setOpenFilter, filterCol],
+  );
 
   useEffect(() => {
     return () => {
@@ -166,59 +188,116 @@ export function ColumnHeader<K extends string>({
     <th
       ref={thRef}
       data-collapse={collapse}
-      className={`relative select-none ps-2 pe-4 py-3 text-center text-[0.75rem] font-semibold ${sortActive ? "text-foreground" : "text-muted-foreground"} ${primary ? "@max-[60rem]/table:text-start" : ""}`}
+      className={cn(
+        "relative select-none ps-2 pe-4 py-3 text-center text-[0.75rem] font-semibold",
+        align === "start" && "ps-2.5 pe-1 text-start",
+        sortActive ? "text-foreground" : "text-muted-foreground",
+        primary && "@max-[60rem]/table:text-start",
+      )}
       style={width ? { width, minWidth: width, maxWidth: width } : undefined}
     >
       <div
-        className={`flex items-center justify-center gap-0.5 overflow-hidden ${primary ? "@max-[60rem]/table:justify-start" : ""}`}
+        className={cn(
+          "flex items-center justify-center gap-0.5",
+          align === "start" && "justify-start gap-0",
+          primary && "@max-[60rem]/table:justify-start",
+        )}
       >
+        {/* Both targets are 24px high; the negative margin keeps the row as low as its text. */}
         <button
           type="button"
           onClick={() => onSort(sortKey)}
-          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-accent/60 hover:text-foreground cursor-pointer"
+          className={cn(
+            "-my-[2px] inline-flex min-h-[24px] min-w-0 cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-accent/60 hover:text-foreground any-pointer-coarse:my-0",
+            // The hover fill reaches into the cell padding, so the text itself is on the cell line.
+            align === "start" && "-ms-1.5 gap-0.5 pe-1 text-start",
+          )}
           aria-label={formatMsg("shared.excel_filter.sort_by", { label })}
         >
-          <span>{label}</span>
+          {/* The label's own direction, so a long Latin name in a Hebrew page is cut at its end.
+              Its lines still align with the page, not with that direction; Chrome only has the prefixed value. */}
+          <span
+            className="min-w-0 overflow-hidden text-ellipsis [text-align:-webkit-match-parent] [text-align:match-parent]"
+            dir="auto"
+            title={label}
+          >
+            {label}
+          </span>
           {sortActive ? (
             sortDir === "asc" ? (
-              <ArrowUp className="size-3" />
+              <ArrowUp className="size-3 shrink-0" />
             ) : (
-              <ArrowDown className="size-3" />
+              <ArrowDown className="size-3 shrink-0" />
             )
           ) : (
-            <ArrowsDownUp className="size-3" />
+            <ArrowsDownUp className="size-3 shrink-0" />
           )}
         </button>
         {hasFilter ? (
-          <TooltipButton tooltip={formatMsg("shared.excel_filter.filter_column", { label })}>
-            <button
-              type="button"
-              ref={filterIconRef}
-              className={`group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 rounded-full p-1 transition-colors duration-150 ease-out hover:bg-accent/60 hover:text-foreground motion-reduce:transition-none cursor-pointer ${filterActive ? "text-primary" : "text-muted-foreground"}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                setOpenFilter(isOpen ? null : filterCol);
-              }}
+          <Popover
+            open={isOpen === true}
+            onOpenChange={(open) => (open ? setOpenFilter(filterCol) : closeFilter())}
+          >
+            <TooltipButton tooltip={formatMsg("shared.excel_filter.filter_column", { label })}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  ref={filterIconRef}
+                  className={`group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 -my-[2px] inline-flex size-[24px] shrink-0 items-center justify-center rounded-full transition-colors duration-150 ease-out hover:bg-accent/60 hover:text-foreground motion-reduce:transition-none cursor-pointer any-pointer-coarse:my-0 ${filterActive ? "text-primary" : "text-muted-foreground"}`}
+                  onClick={(e) => e.stopPropagation()}
+                  aria-label={formatMsg("shared.excel_filter.filter_column", { label })}
+                >
+                  <FunnelSimple className="size-3" />
+                </button>
+              </PopoverTrigger>
+            </TooltipButton>
+            {/* A modal dialog closes on a click outside it; the modal-safe marker keeps it open
+                for clicks here. The panel has the look of the shared menus. */}
+            <PopoverContent
+              data-modal-safe-portal=""
               aria-label={formatMsg("shared.excel_filter.filter_column", { label })}
+              sideOffset={4}
+              // A folded column has no place for the panel to leave from.
+              hideWhenDetached={!isOpen}
+              className={cn(
+                "bui-menu relative isolate flex w-[min(90vw,320px)] flex-col rounded-none border-border bg-card p-1.5 text-start backdrop-blur-none",
+                FILTER_ROWS,
+              )}
+              onClick={(e) => e.stopPropagation()}
+              // On touch, focus in the search field would open the keyboard over the options.
+              onOpenAutoFocus={(e) => {
+                if (!isTouch()) return;
+                e.preventDefault();
+                (e.currentTarget as HTMLElement).focus();
+              }}
+              // This runs after the exit motion. By then the user can be in another control,
+              // which keeps the focus, or can have scrolled, which the focus must not undo.
+              onCloseAutoFocus={(e) => {
+                e.preventDefault();
+                if (document.activeElement && document.activeElement !== document.body) return;
+                const row = thRef.current
+                  ?.closest("tr")
+                  ?.querySelectorAll<HTMLElement>("th button:not([role=checkbox])");
+                [filterIconRef.current, ...(row ?? [])]
+                  .find((el) => el && !isHidden(el))
+                  ?.focus({ preventScroll: true });
+              }}
             >
-              <FunnelSimple className="size-3" />
-            </button>
-          </TooltipButton>
+              <FilterPanel
+                open={isOpen === true}
+                options={filterOptions}
+                selected={filters[filterCol]}
+                onApply={(values) => {
+                  onFilter(filterCol, values);
+                  closeFilter();
+                }}
+                onClose={closeFilter}
+                anchorRef={filterIconRef}
+              />
+            </PopoverContent>
+          </Popover>
         ) : null}
       </div>
-      {isOpen ? (
-        <FilterDropdown
-          options={filterOptions}
-          selected={filters[filterCol] || new Set()}
-          onApply={(values) => {
-            onFilter(filterCol, values);
-            setOpenFilter(null);
-          }}
-          onClose={() => setOpenFilter(null)}
-          ignoreRef={filterIconRef}
-          anchorRef={filterIconRef}
-        />
-      ) : null}
       {onResize && (
         <div
           className="absolute top-0 bottom-0 w-[5px] cursor-col-resize end-0 z-10 after:absolute after:inset-y-2 after:start-[2px] after:w-px after:bg-border/40 hover:after:bg-primary-fill/50 active:after:bg-primary-fill/70 after:transition-colors"
@@ -230,89 +309,68 @@ export function ColumnHeader<K extends string>({
   );
 }
 
-function FilterDropdown({
-  options,
+function FilterPanel({
+  open,
+  options: currentOptions,
   selected,
   onApply,
   onClose,
-  ignoreRef,
   anchorRef,
 }: {
+  open: boolean;
   options: Array<{ value: string; label: string }>;
-  selected: Set<string>;
+  selected?: Set<string>;
   onApply: (values: Set<string>) => void;
   onClose: () => void;
-  ignoreRef?: React.RefObject<HTMLElement | null>;
-  anchorRef?: React.RefObject<HTMLElement | null>;
+  anchorRef: React.RefObject<HTMLElement | null>;
 }) {
-  // selected.size === 0 means "no filter" (all shown). We convert to explicit set for local editing.
-  const [localSelected, setLocalSelected] = useState<Set<string>>(() =>
-    selected.size === 0 ? new Set(options.map((o) => o.value)) : new Set(selected),
-  );
+  // A table can drop a column's options when its filter closes; the panel keeps
+  // its rows until its exit motion ends.
+  const [options, setOptions] = useState(currentOptions);
+  if (open && options !== currentOptions) setOptions(currentOptions);
+
+  // ``null`` is "all", like the empty set of an applied filter: a value that
+  // arrives while the panel is open then stays included.
+  const applied = () => (selected?.size ? new Set(selected) : null);
+  const [draft, setDraft] = useState<Set<string> | null>(applied);
   const [search, setSearch] = useState("");
-  const [pos, setPos] = useState<{ top: number; left: number; availH: number } | null>(null);
-  const ref = useRef<HTMLDivElement>(null);
-  const searchRef = useRef<HTMLInputElement>(null);
 
-  const updatePos = useCallback(() => {
-    if (!anchorRef?.current) return;
-    const rect = anchorRef.current.getBoundingClientRect();
-    const gap = 4;
-    const margin = 8;
-    // Measure the real rendered width (set in CSS: w-full capped by max-w) —
-    // a hard-coded guess that under-shoots the actual box lets the clamp leave
-    // the right edge (Apply row) spilling off-screen. The element is already
-    // laid out under visibility:hidden when this first runs, so offsetWidth is
-    // truthful; fall back to the max only if it somehow measures 0.
-    const dropdownW = ref.current?.offsetWidth || 320;
-    const top = rect.bottom + gap;
-    const availH = Math.max(150, window.innerHeight - top - gap);
-    // Center dropdown on the icon, then clamp within viewport
-    const idealLeft = rect.left + rect.width / 2 - dropdownW / 2;
-    const left = Math.max(margin, Math.min(idealLeft, window.innerWidth - dropdownW - margin));
-    setPos({ top, left, availH });
-  }, [anchorRef]);
-
-  useLayoutEffect(() => {
-    updatePos();
-  }, [updatePos]);
-
-  useEffect(() => {
-    const scrollParents: HTMLElement[] = [];
-    let el = anchorRef?.current?.parentElement;
-    while (el) {
-      if (el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth)
-        scrollParents.push(el);
-      el = el.parentElement;
+  // A panel that opens again before its exit motion ends is still mounted.
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
+      setDraft(applied());
+      setSearch("");
     }
-    scrollParents.forEach((sp) => sp.addEventListener("scroll", onClose, { passive: true }));
-    window.addEventListener("resize", onClose);
-    return () => {
-      scrollParents.forEach((sp) => sp.removeEventListener("scroll", onClose));
-      window.removeEventListener("resize", onClose);
+  }
+
+  // Close when the table or the page moves under the panel. The panel's own list
+  // does not hold the trigger. On touch, the keyboard of the search field scrolls
+  // the page too, so there the panel follows its trigger instead.
+  useEffect(() => {
+    const onScroll = (e: Event) => {
+      if (e.target === document && isTouch()) return;
+      if (e.target instanceof Node && e.target.contains(anchorRef.current)) onClose();
     };
+    document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    return () => document.removeEventListener("scroll", onScroll, { capture: true });
   }, [anchorRef, onClose]);
 
+  // A narrow table folds the column away, also without a window resize (the sidebar).
   useEffect(() => {
-    searchRef.current?.focus();
-  }, []);
-
-  useEffect(() => {
-    function handleClick(e: MouseEvent) {
-      const target = e.target as Node;
-      if (
-        ref.current &&
-        !ref.current.contains(target) &&
-        !(ignoreRef?.current && ignoreRef.current.contains(target))
-      ) {
-        onClose();
-      }
-    }
-    document.addEventListener("mousedown", handleClick);
-    return () => document.removeEventListener("mousedown", handleClick);
-  }, [onClose, ignoreRef]);
+    const trigger = anchorRef.current;
+    if (!trigger) return;
+    const observer = new ResizeObserver(() => {
+      // At once: one frame later the panel already stands in the window corner.
+      if (isHidden(trigger)) flushSync(onClose);
+    });
+    observer.observe(trigger);
+    return () => observer.disconnect();
+  }, [anchorRef, onClose]);
 
   const allValues = new Set(options.map((o) => o.value));
+  const localSelected = draft ?? allValues;
   const allSelected =
     allValues.size > 0 &&
     localSelected.size === allValues.size &&
@@ -324,41 +382,18 @@ function FilterDropdown({
     : options;
 
   function toggleValue(val: string) {
-    setLocalSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(val)) next.delete(val);
-      else next.add(val);
-      return next;
-    });
+    const next = new Set(localSelected);
+    if (next.has(val)) next.delete(val);
+    else next.add(val);
+    setDraft(next);
   }
 
-  function toggleSelectAll() {
-    if (allSelected) {
-      setLocalSelected(new Set());
-    } else {
-      setLocalSelected(new Set(options.map((o) => o.value)));
-    }
-  }
-
-  const dropdown = (
-    <div
-      ref={ref}
-      // A modal Radix dialog puts pointer-events:none on <body>; this portal
-      // mounts on body, so it must re-enable its own pointer events, and the
-      // modal-safe marker keeps the dialog from dismissing on clicks here.
-      data-modal-safe-portal=""
-      className="pointer-events-auto fixed z-[9999] max-w-[min(90vw,320px)] w-full rounded-[22px] border border-border/70 bg-popover/95 p-2 shadow-[var(--shadow-float)] backdrop-blur-xl"
-      style={
-        pos
-          ? { top: pos.top, left: pos.left, minWidth: "clamp(180px, 25vw, 260px)" }
-          : { visibility: "hidden" as const }
-      }
-      onClick={(e) => e.stopPropagation()}
-    >
-      <div className="mb-1.5">
+  return (
+    <>
+      <SlidingHighlight />
+      <div className="mb-1.5 shrink-0">
         <SearchInput
           size="sm"
-          ref={searchRef}
           type="text"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
@@ -368,7 +403,7 @@ function FilterDropdown({
         />
       </div>
 
-      <label className="group flex min-h-11 cursor-pointer items-center gap-2 rounded-xl px-2 py-1.5 text-[0.75rem] font-semibold text-muted-foreground hover:bg-muted/70 lg:min-h-9 any-pointer-coarse:min-h-11">
+      <label className="group flex min-h-11 cursor-pointer items-center gap-2 rounded-xl px-2 py-1.5 text-[0.75rem] font-semibold text-muted-foreground hover:bg-muted/70 lg:min-h-9 any-pointer-coarse:min-h-[44px]">
         <input
           type="checkbox"
           className="peer sr-only"
@@ -376,18 +411,16 @@ function FilterDropdown({
           ref={(el) => {
             if (el) el.indeterminate = someSelected && !allSelected;
           }}
-          onChange={toggleSelectAll}
+          onChange={() => setDraft(allSelected ? new Set() : null)}
         />
         <CheckboxIndicator checked={allSelected} indeterminate={someSelected && !allSelected} />
         {msg("shared.excel_filter.select_all")}
       </label>
 
-      <div role="separator" className="my-1 h-px bg-border/60" />
+      <div role="separator" className="my-1 h-px shrink-0 bg-border/60" />
 
-      <div
-        className="overflow-y-auto"
-        style={{ maxHeight: Math.min(200, (pos?.availH ?? 200) - 120) }}
-      >
+      {/* Shrinks when the window is low. */}
+      <div className="max-h-[200px] min-h-9 overflow-y-auto overscroll-contain">
         {visibleOptions.length === 0 ? (
           <p className="text-[0.6875rem] text-center py-2 text-muted-foreground">
             {msg("shared.excel_filter.no_results")}
@@ -396,7 +429,7 @@ function FilterDropdown({
           visibleOptions.slice(0, OPTION_RENDER_CAP).map((opt) => (
             <label
               key={opt.value}
-              className="group flex min-h-11 cursor-pointer items-center gap-2 rounded-xl px-2 py-1.5 text-[0.75rem] text-muted-foreground hover:bg-muted/70 lg:min-h-9 any-pointer-coarse:min-h-11"
+              className="group flex min-h-11 cursor-pointer items-center gap-2 rounded-xl px-2 py-1.5 text-[0.75rem] text-muted-foreground hover:bg-muted/70 lg:min-h-9 any-pointer-coarse:min-h-[44px]"
               title={clipText(opt.value)}
             >
               <input
@@ -422,18 +455,15 @@ function FilterDropdown({
         )}
       </div>
 
-      <div role="separator" className="my-1 h-px bg-border/60" />
+      <div role="separator" className="my-1 h-px shrink-0 bg-border/60" />
 
-      <div className="flex items-center gap-2 px-1">
+      <div className="flex shrink-0 items-center gap-1.5">
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          className="flex-1 text-[0.6875rem] font-semibold"
-          onClick={() => {
-            onApply(new Set());
-            onClose();
-          }}
+          className="flex-1 rounded-none text-[0.6875rem] font-semibold"
+          onClick={onClose}
         >
           {msg("shared.excel_filter.cancel")}
         </Button>
@@ -441,23 +471,15 @@ function FilterDropdown({
           type="button"
           variant="default"
           size="sm"
-          className="flex-1 text-[0.6875rem] font-semibold"
-          onClick={() => {
-            // If all options are selected, apply empty set (= no filter)
-            const allVals = new Set(options.map((o) => o.value));
-            const isAll =
-              localSelected.size === allVals.size &&
-              [...allVals].every((v) => localSelected.has(v));
-            onApply(isAll ? new Set() : localSelected);
-          }}
+          className="flex-1 rounded-none text-[0.6875rem] font-semibold"
+          // All options selected is the same as no filter.
+          onClick={() => onApply(allSelected ? new Set() : localSelected)}
         >
           {msg("shared.excel_filter.apply")}
         </Button>
       </div>
-    </div>
+    </>
   );
-
-  return createPortal(dropdown, document.body);
 }
 
 export function useColumnFilters(initial?: Filters) {

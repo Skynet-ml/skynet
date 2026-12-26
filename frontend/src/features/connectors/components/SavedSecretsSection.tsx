@@ -14,20 +14,35 @@ import { prefetchResource, useCachedResource } from "@/shared/hooks/use-cached-r
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { isSecretHost, MAX_SECRET_HOSTS, parseSecretHosts } from "@/shared/lib/secret-hosts";
+import {
+  cancelDelete,
+  deleteWithUndo,
+  isDeleteHeld,
+  saveOverDelete,
+  useHeldDeletes,
+} from "@/shared/ui/undo-delete";
 import { EmptyState } from "@/shared/ui/empty-state";
+import { FieldMessage } from "@/shared/ui/field-error";
+import { InlineErrorRow } from "@/shared/ui/inline-error-row";
+import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { Info, Key, PencilSimple, Plus, Trash } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import { SettingsHeading } from "@/shared/ui/settings-row";
+import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { cn } from "@/shared/lib/utils";
 
 import { SECRET_NAME, secretNameFromSearch, withoutSecretParam } from "../lib/secret-prefill";
 
 // The list holds names and approved hosts only; a saved value never comes back from the server.
 const SECRETS_KEY = "settings:secrets";
+
+/** A secret saved again keeps its id, so the time of the save tells the two apart. */
+const heldId = (secret: SavedSecret) => `secret:${secret.id}:${secret.updated_at}`;
 
 /** The list while it loads: bones in the shape of a row. */
 function SecretsSkeleton() {
@@ -70,9 +85,11 @@ export function SavedSecretsSection() {
   const {
     data,
     failed: loadFailed,
+    loading,
     reload: load,
   } = useCachedResource(SECRETS_KEY, listSavedSecrets);
-  const secrets = data?.secrets ?? null;
+  const held = useHeldDeletes();
+  const secrets = data?.secrets.filter((secret) => !held.has(heldId(secret))) ?? null;
   useRememberedCount(SECRETS_KEY, secrets && !loadFailed ? secrets.length : null);
   const [name, setName] = React.useState("");
   const [value, setValue] = React.useState("");
@@ -114,6 +131,20 @@ export function SavedSecretsSection() {
   // The hosts are optional (SKY-994): a secret with no host reaches a run only
   // as an environment variable.
   const validHost = hosts.length <= MAX_SECRET_HOSTS && hosts.every(isSecretHost);
+  // The reason waits until the user leaves the field, so it does not move the form at each key.
+  const [hostLeft, setHostLeft] = React.useState(false);
+  const showHostReason = hostLeft && !validHost;
+  const leaveHost = () => {
+    // A press on Cancel also leaves the field. The reason waits for the end of the click, or it
+    // moves the button away from the pointer and the click is lost.
+    if (!document.querySelector(":active")) setHostLeft(true);
+    else {
+      window.addEventListener("mouseup", () => setTimeout(() => setHostLeft(true)), {
+        once: true,
+        capture: true,
+      });
+    }
+  };
   // Saving again keeps the header of the name; an edit showed it in the form.
   const sentHeader =
     header.trim() ||
@@ -131,8 +162,11 @@ export function SavedSecretsSection() {
       editing?.name === name
         ? []
         : (secrets?.find((secret) => secret.name === name)?.allowed_hosts ?? []);
+    const replaced = data?.secrets.find((secret) => secret.name === name);
     try {
-      await saveSecret(name, value, [...new Set([...approved, ...hosts])], sentHeader);
+      await saveOverDelete(replaced && heldId(replaced), () =>
+        saveSecret(name, value, [...new Set([...approved, ...hosts])], sentHeader),
+      );
       clearForm();
       toast.success(msg("settings.secrets.saved"));
       load();
@@ -176,14 +210,34 @@ export function SavedSecretsSection() {
     setFormOpen(true);
   };
 
-  const remove = async (secret: SavedSecret) => {
+  const remove = (secret: SavedSecret, event: React.MouseEvent<HTMLElement>) => {
     setNotice(null);
-    try {
-      await deleteSavedSecret(secret.id);
-      load();
-    } catch {
-      setNotice(msg("settings.secrets.delete_failed"));
-    }
+    const label = event.currentTarget.getAttribute("aria-label");
+    const row = event.currentTarget.closest("li");
+    const near = row?.nextElementSibling ?? row?.previousElementSibling;
+    deleteWithUndo({
+      id: heldId(secret),
+      message: formatMsg("settings.secrets.delete_undo", { name: secret.name }),
+      failed: msg("settings.secrets.delete_failed"),
+      send: async () => {
+        const now = (await listSavedSecrets()).secrets.find(({ id }) => id === secret.id);
+        if (!isDeleteHeld(heldId(secret))) return;
+        // Saved again meanwhile, for example from a chat: the new value stays.
+        if (now && heldId(now) !== heldId(secret)) cancelDelete(heldId(secret));
+        else if (now) await deleteSavedSecret(secret.id);
+        await prefetchResource(SECRETS_KEY, listSavedSecrets, true).catch(() => undefined);
+      },
+      event,
+      focusAfter: () => {
+        const buttons = [...(sectionRef.current?.querySelectorAll("button") ?? [])];
+        // After Undo the row is back; else the next row, or "Add secret" when the list is empty.
+        const target =
+          buttons.find((button) => button.getAttribute("aria-label") === label) ??
+          buttons.findLast((button) => near?.contains(button)) ??
+          buttons.at(-1);
+        target?.focus();
+      },
+    });
   };
 
   return (
@@ -191,7 +245,11 @@ export function SavedSecretsSection() {
       <SettingsHeading icon={Key}>{msg("settings.secrets.title")}</SettingsHeading>
 
       {loadFailed ? (
-        <p className="text-sm text-muted-foreground">{msg("settings.secrets.load_failed")}</p>
+        <InlineErrorRow
+          message={msg("settings.secrets.load_failed")}
+          className="items-center py-2"
+          action={<RetryIconButton label={msg("settings.retry")} onClick={load} loading={loading} />}
+        />
       ) : secrets === null ? (
         <SecretsSkeleton />
       ) : secrets.length === 0 ? (
@@ -205,9 +263,9 @@ export function SavedSecretsSection() {
           />
         )
       ) : (
-        <ul className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50">
+        <RowList className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50">
           {secrets.map((secret) => (
-            <li
+            <RemovableRow
               key={secret.id}
               className={cn(
                 "flex items-center justify-between gap-3 px-3 py-2 transition-colors duration-200 motion-reduce:transition-none",
@@ -233,7 +291,8 @@ export function SavedSecretsSection() {
                 <Button
                   type="button"
                   variant="ghost"
-                  size="icon"
+                  size="icon-sm"
+                  className="text-muted-foreground hover:text-foreground"
                   onClick={() => edit(secret)}
                   aria-label={formatMsg("settings.secrets.edit_aria", { name: secret.name })}
                   aria-pressed={editing?.id === secret.id}
@@ -244,15 +303,16 @@ export function SavedSecretsSection() {
                   type="button"
                   variant="ghost"
                   size="icon"
-                  onClick={() => remove(secret)}
+                  onClick={(event) => remove(secret, event)}
                   aria-label={formatMsg("settings.secrets.delete_aria", { name: secret.name })}
+                  className="size-8 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                 >
                   <Trash aria-hidden="true" />
                 </Button>
               </div>
-            </li>
+            </RemovableRow>
           ))}
-        </ul>
+        </RowList>
       )}
 
       {notice && (
@@ -329,7 +389,7 @@ export function SavedSecretsSection() {
                       hostInfoPinned.current = pin;
                       setHostInfoOpen(pin);
                     }}
-                    className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 -my-[5px] inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 -my-[5px] inline-flex size-[24px] items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <Info className="size-3.5" aria-hidden="true" />
                   </button>
@@ -350,15 +410,23 @@ export function SavedSecretsSection() {
               dir="ltr"
               spellCheck={false}
               value={host}
-              onChange={(event) => setHost(event.target.value)}
+              onChange={(event) => {
+                setHost(event.target.value);
+                if (validHost) setHostLeft(false);
+              }}
+              onBlur={leaveHost}
               aria-invalid={(host !== "" && !validHost) || undefined}
               aria-describedby="saved-secret-host-hint"
               placeholder="maps.googleapis.com"
               className="font-mono"
             />
-            <span id="saved-secret-host-hint" className="sr-only">
-              {msg("settings.secrets.host_hint")}
-            </span>
+            {showHostReason ? (
+              <FieldMessage id="saved-secret-host-hint" message={msg("settings.secrets.host_hint")} />
+            ) : (
+              <span id="saved-secret-host-hint" className="sr-only">
+                {msg("settings.secrets.host_hint")}
+              </span>
+            )}
           </div>
           <div className="flex flex-col gap-1">
             <Label htmlFor="saved-secret-header">{msg("settings.secrets.header_label")}</Label>
@@ -385,8 +453,10 @@ export function SavedSecretsSection() {
           <Button
             type="submit"
             disabled={busy || !validName || !value || !validHost}
+            aria-busy={busy || undefined}
             className="w-full"
           >
+            {busy && <Spinner />}
             {msg("settings.secrets.save")}
           </Button>
           <Button type="button" variant="ghost" onClick={clearForm} className="w-full">

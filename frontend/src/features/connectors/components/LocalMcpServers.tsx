@@ -25,6 +25,7 @@ import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { Textarea } from "@/shared/ui/primitives/textarea";
+import { RemovableRow } from "@/shared/ui/list-motion";
 import { CONNECTORS_CHANGED_EVENT } from "../hooks/use-connectors";
 import { ENV_NAME_RE, NAME_RE } from "../lib/mcp-servers";
 import { shownCommand, shownUrl } from "../lib/shown-command";
@@ -183,7 +184,7 @@ export function LocalServerRow({
     });
 
   return (
-    <li
+    <RemovableRow
       data-local-mcp-server={server.name}
       className="rounded-lg border border-border/50 px-3 py-2.5"
     >
@@ -292,7 +293,7 @@ export function LocalServerRow({
         onConfirm={() => void remove()}
         pending={working}
       />
-    </li>
+    </RemovableRow>
   );
 }
 

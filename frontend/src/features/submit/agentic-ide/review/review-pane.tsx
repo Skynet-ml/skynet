@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { DetachedFiles, FileTabsContext, type FileTabs } from "@/shared/lib/file-tabs";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { IconSwap } from "@/shared/ui/icon-swap";
 import type { FileTarget } from "@/shared/ui/agent/file-actions";
 import {
   ArrowsOutLineVertical,
@@ -868,7 +869,9 @@ export function ReviewPane({
             }
             onClick={onFull}
           >
-            {full ? <ArrowsIn className="size-4" /> : <ArrowsOut className="size-4" />}
+            <IconSwap id={full ? "exit" : "enter"}>
+              {full ? <ArrowsIn className="size-4" /> : <ArrowsOut className="size-4" />}
+            </IconSwap>
           </ToolButton>
         )}
       </div>
@@ -951,7 +954,7 @@ export function ReviewPane({
                         </span>
                         <Caret
                           open={!shut}
-                          className="text-muted-foreground opacity-0 transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-focus-within/diff-header:opacity-100 group-hover/diff-header:opacity-100"
+                          className="text-muted-foreground opacity-0 transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-focus-within/diff-header:opacity-100 group-hover/diff-header:opacity-100 any-pointer-coarse:opacity-100"
                         />
                       </button>
                       <FileCounts file={f} />

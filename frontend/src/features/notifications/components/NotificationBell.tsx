@@ -12,14 +12,19 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { formatRelativeTime, formatScore } from "@/shared/lib/formatters";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { sessionIdentity } from "@/shared/lib/session-identity";
+import { FOCUS_RING, FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
+import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 import { cn } from "@/shared/lib/utils";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
+import { CountBadge } from "@/shared/ui/count-badge";
 import { Bell, Checks, Gear, Trash, X, type FillableIcon, FunnelSimple, ListBullets } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { TooltipBody, TooltipButton } from "@/shared/ui/tooltip-button";
+import { SlidingRow } from "@/shared/ui/sliding-row";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import { Sheet, SheetContent, SheetTitle } from "@/shared/ui/primitives/sheet";
+import { RowPresence, useRowMotion } from "@/shared/ui/list-motion";
 
 import { useInbox, type Inbox } from "../hooks/use-inbox";
 import { useNativeNotifications } from "../hooks/use-native-notifications";
@@ -27,7 +32,9 @@ import { itemLine, type FactFormatters } from "../lib/catalog";
 import { EVENT_ICONS } from "./icons";
 
 const ICON_BUTTON =
-  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 relative inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors duration-150 ease-out motion-reduce:transition-none cursor-pointer hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 disabled:cursor-not-allowed disabled:opacity-40 any-pointer-coarse:size-11";
+  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 relative inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-[background-color,color,scale] duration-150 ease-out motion-reduce:transition-none motion-safe:enabled:active:scale-95 cursor-pointer hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 disabled:cursor-not-allowed disabled:opacity-40 any-pointer-coarse:size-11";
+
+const RINGED_ICON_BUTTON = cn(ICON_BUTTON, FOCUS_RING);
 
 const TABS: ReadonlyArray<{
   value: NotificationTab;
@@ -77,8 +84,6 @@ const FORMATTERS: FactFormatters = {
   duration: compactDuration,
 };
 
-const EXIT_EASE = [0.2, 0.8, 0.2, 1] as const;
-
 function ItemRow({
   item,
   onOpen,
@@ -89,6 +94,8 @@ function ItemRow({
   onRemove: (item: NotificationItem) => void;
 }) {
   const reduceMotion = useReducedMotion();
+  const rowRef = React.useRef<HTMLLIElement>(null);
+  useRowMotion(rowRef);
   const EventIcon = EVENT_ICONS[item.event_type];
   const line = itemLine(item, FORMATTERS);
   const unread = item.read_at === null;
@@ -96,21 +103,17 @@ function ItemRow({
   const secondary = isNews ? (item.facts.detail ?? "") : item.title;
   return (
     <motion.li
+      ref={rowRef}
       layout={reduceMotion ? false : "position"}
-      exit={
-        reduceMotion
-          ? { opacity: 0, transition: { duration: 0 } }
-          : { opacity: 0, height: 0, transition: { duration: 0.2, ease: EXIT_EASE } }
-      }
       className={cn(
-        "group flex items-start overflow-hidden transition-colors",
+        "group flex items-start transition-colors",
         "hover:bg-accent/50 has-[:focus-visible]:bg-accent/60",
       )}
     >
       <button
         type="button"
         onClick={() => onOpen(item)}
-        className="flex min-w-0 flex-1 items-start gap-3 py-3 ps-4 pe-1 text-start cursor-pointer focus-visible:outline-none"
+        className={cn(FOCUS_RING_INSET, "flex min-w-0 flex-1 items-start gap-3 py-3 ps-4 pe-1 text-start cursor-pointer")}
       >
         <EventIcon
           className={cn(
@@ -150,7 +153,7 @@ function ItemRow({
           aria-label={msg("notifications.remove")}
           onClick={() => onRemove(item)}
           className={cn(
-            ICON_BUTTON,
+            RINGED_ICON_BUTTON,
             "me-2 mt-2 size-7 shrink-0 opacity-0 any-pointer-coarse:size-10 any-pointer-coarse:mt-1",
             "group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100",
           )}
@@ -170,7 +173,7 @@ function ClearAllButton({
 }: {
   tab: NotificationTab;
   disabled: boolean;
-  onClear: () => void;
+  onClear: (event: React.MouseEvent<HTMLElement>) => void;
 }) {
   const label = msg(
     tab === "focused" ? "notifications.clear.focused" : "notifications.clear.everything",
@@ -182,7 +185,7 @@ function ClearAllButton({
         aria-label={label}
         disabled={disabled}
         onClick={onClear}
-        className={ICON_BUTTON}
+        className={RINGED_ICON_BUTTON}
       >
         <Trash className="size-4" aria-hidden="true" />
       </button>
@@ -194,13 +197,22 @@ function SkeletonRows({ layoutKey }: { layoutKey: string }) {
   const rows = useSkeletonRows(layoutKey, 56, 16);
   return (
     // On a first visit, enough rows to fill the tallest panel (the phone sheet); the rest clip.
-    <ul className="flex h-full flex-col overflow-hidden" aria-busy="true">
+    <ul
+      className="flex h-full flex-col divide-y divide-border/30 overflow-hidden"
+      aria-busy="true"
+    >
       {Array.from({ length: rows }, (_, i) => (
-        <li key={i} className="flex items-start gap-3 px-4 py-3">
-          <Skeleton width={16} height={16} borderRadius={4} />
-          <span className="flex flex-1 flex-col gap-1.5">
-            <Skeleton height={14} width="75%" />
-            <Skeleton height={11} width="45%" />
+        <li key={i} className="flex shrink-0 items-start gap-3 px-4 py-3">
+          <Skeleton
+            width={16}
+            height={16}
+            borderRadius={4}
+            containerClassName="mt-0.5 leading-none"
+          />
+          {/* The two line heights and the gap of ItemRow. */}
+          <span className="flex flex-1 flex-col gap-0.5">
+            <Skeleton height={14} width="75%" containerClassName="flex h-5 items-center" />
+            <Skeleton height={11} width="45%" containerClassName="flex h-4 items-center" />
           </span>
         </li>
       ))}
@@ -247,9 +259,15 @@ function PanelBody({
   useRememberedCount(layoutKey, inbox.status === "ready" ? inbox.items.length : null);
   const unreadHere = tab === "focused" ? inbox.counts.focused : inbox.counts.everything;
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-0 flex-1 flex-col [&_[role=tab]:focus-visible]:ring-ring [&_[role=tab]:focus-visible]:ring-offset-2 [&_[role=tab]:focus-visible]:ring-offset-background">
       <div className="flex items-center justify-between gap-2 border-b border-border/40 px-3 py-2">
-        <div role="tablist" aria-label={msg("notifications.tab.label")} className="flex gap-1">
+        <SlidingRow
+          activeKey={tab}
+          pillClassName="rounded-lg bg-primary-fill"
+          role="tablist"
+          aria-label={msg("notifications.tab.label")}
+          className="flex gap-1"
+        >
           {TABS.map(({ value, icon: TabIcon, label, tip }) => {
             const active = value === tab;
             const unread = value === "focused" ? inbox.counts.focused : inbox.counts.everything;
@@ -260,14 +278,17 @@ function PanelBody({
                 tooltip={<TooltipBody title={msg(label)} detail={msg(tip)} centered />}
               >
                 <button
+                  tabIndex={active ? 0 : -1}
+                  onKeyDown={moveByArrowKeys}
                   type="button"
                   role="tab"
                   aria-selected={active}
+                  data-active={active}
                   aria-label={msg(label)}
                   onClick={() => onTab(value)}
                   className={cn(
                     ICON_BUTTON,
-                    active && "bg-primary-fill text-white hover:bg-primary-fill hover:text-white",
+                    active && "text-white hover:bg-transparent hover:text-white",
                   )}
                 >
                   <TabIcon
@@ -288,7 +309,7 @@ function PanelBody({
               </TooltipButton>
             );
           })}
-        </div>
+        </SlidingRow>
         <div className="flex gap-1">
           <TooltipButton tooltip={msg("notifications.mark_all_read")}>
             <button
@@ -296,7 +317,7 @@ function PanelBody({
               aria-label={msg("notifications.mark_all_read")}
               onClick={inbox.markAllRead}
               disabled={unreadHere === 0}
-              className={ICON_BUTTON}
+              className={RINGED_ICON_BUTTON}
             >
               <Checks className="size-4" aria-hidden="true" />
             </button>
@@ -312,7 +333,7 @@ function PanelBody({
               type="button"
               aria-label={msg("notifications.open_settings")}
               onClick={onOpenSettings}
-              className={ICON_BUTTON}
+              className={RINGED_ICON_BUTTON}
             >
               <Gear className="size-4" aria-hidden="true" />
             </button>
@@ -359,7 +380,7 @@ function PanelBody({
                 exit={{ opacity: 0, transition: { duration: reduceMotion ? 0 : 0.15 } }}
               >
                 <ul className="flex flex-col divide-y divide-border/30">
-                  <AnimatePresence initial={false}>
+                  <RowPresence key={tab}>
                     {inbox.items.map((item) => (
                       <ItemRow
                         key={item.id}
@@ -368,7 +389,7 @@ function PanelBody({
                         onRemove={inbox.remove}
                       />
                     ))}
-                  </AnimatePresence>
+                  </RowPresence>
                 </ul>
                 <LoadMoreSentinel inbox={inbox} />
               </motion.div>
@@ -380,12 +401,17 @@ function PanelBody({
   );
 }
 
+function keepForToast(event: Event): void {
+  if ((event.target as Element | null)?.closest?.("[data-modal-safe-portal]")) event.preventDefault();
+}
+
 /**
  * The header bell: an unread count over the inbox, opening a panel with a
  * Focused and an Everything view. A popover on larger screens, a
  * full-height sheet on phones.
  */
-export function NotificationBell({ className }: { className?: string }) {
+export function NotificationBell({ className: ownClass }: { className?: string }) {
+  const className = cn(FOCUS_RING, ownClass);
   const { data: session, status } = useSession();
   const router = useRouter();
   const isPhone = useIsPhone();
@@ -429,17 +455,21 @@ export function NotificationBell({ className }: { className?: string }) {
       type="button"
       aria-label={bellLabel}
       onClick={isPhone ? () => setOpen(true) : undefined}
-      className={cn(ICON_BUTTON, className)}
+      className={cn(ICON_BUTTON, "[&_.bg-destructive]:text-on-ink-fill", className)}
     >
-      <Bell className="size-[18px]" aria-hidden="true" />
-      {unread > 0 && (
-        <span
-          className="absolute -end-0.5 -top-0.5 grid min-w-4 place-items-center rounded-full bg-destructive px-1 text-[0.5625rem] font-bold leading-4 text-white dark:text-primary-foreground tabular-nums"
-          aria-hidden="true"
-        >
-          {unread > 99 ? "99+" : unread}
-        </span>
-      )}
+      {/* The badge follows the icon, not the button: a touch button is much larger. */}
+      <span className="relative inline-flex">
+        <Bell className="size-4" aria-hidden="true" />
+        {unread > 0 && (
+          <CountBadge
+            overlay
+            className="start-[60%] end-auto -top-2.5 bg-destructive text-white dark:text-primary-foreground"
+            aria-hidden="true"
+          >
+            {unread > 99 ? "99+" : unread}
+          </CountBadge>
+        )}
+      </span>
     </button>
   );
 
@@ -458,7 +488,11 @@ export function NotificationBell({ className }: { className?: string }) {
       <>
         {trigger}
         <Sheet open={open} onOpenChange={setOpen}>
-          <SheetContent side="bottom" className="h-dvh max-h-dvh gap-0 pt-12">
+          <SheetContent
+            side="bottom"
+            className="h-dvh max-h-dvh gap-0 pt-12"
+            onInteractOutside={keepForToast}
+          >
             <SheetTitle className="sr-only">{msg("notifications.bell.label")}</SheetTitle>
             {body}
           </SheetContent>
@@ -481,6 +515,8 @@ export function NotificationBell({ className }: { className?: string }) {
           e.preventDefault();
           (e.target as HTMLElement | null)?.focus({ preventScroll: true });
         }}
+        // Undo sits outside the panel. Its press keeps the panel open, so the list comes back in view.
+        onInteractOutside={keepForToast}
         className="flex h-[min(32rem,var(--radix-popover-content-available-height))] w-[380px] flex-col overflow-hidden p-0 outline-none"
       >
         {body}

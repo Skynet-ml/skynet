@@ -53,6 +53,7 @@ function SetupBillingSwitch({ owner }: { owner: string }) {
 
   return (
     <SettingsRow
+      inline
       icon={Wallet}
       label={<span id="settings-setup-billing">{msg("settings.setup_billing.label")}</span>}
       description={

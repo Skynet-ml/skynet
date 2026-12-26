@@ -66,7 +66,7 @@ function FeaturedCard({
       className="flex scroll-mt-20 flex-col rounded-2xl border border-primary/35 bg-primary/5 p-6"
     >
       <span className="mb-6 flex size-11 items-center justify-start">{icon}</span>
-      <h3 id={`platform-${id}-title`} className="text-xl font-semibold">
+      <h3 id={`platform-${id}-title`} className="text-xl! font-semibold">
         <bdi>{title}</bdi>
       </h3>
       <p className="mt-2 flex-1 text-sm leading-relaxed text-muted-foreground">{description}</p>
@@ -97,7 +97,7 @@ function DownloadsContent({ headingId }: { headingId: string }) {
         <div className="relative mx-auto max-w-3xl">
           <h1
             id={headingId}
-            className="text-balance font-semibold leading-[1.08] tracking-tight text-4xl sm:text-6xl"
+            className="text-balance font-semibold leading-[1.08]! tracking-tight text-4xl! sm:text-6xl!"
             style={display}
           >
             {msg("downloads.hero")}
@@ -202,7 +202,7 @@ export function DownloadsPage() {
             </Tooltip>
             <span className="truncate text-sm font-medium">{msg("downloads.title")}</span>
           </div>
-          <div className="flex h-8 shrink-0 items-center rounded-md border border-border p-0.5">
+          <div className="flex min-h-8 shrink-0 items-center rounded-md border border-border p-0.5">
             <LanguageSwitcher className="h-7 min-h-0 min-w-0 rounded border-0 bg-transparent px-1.5 text-xs font-medium text-muted-foreground backdrop-blur-none hover:bg-transparent hover:text-foreground lg:min-h-0" />
             <span className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
             <DocsThemeToggle

@@ -1,14 +1,15 @@
 "use client";
 
 import { msg } from "@/shared/lib/messages";
+import { settingsRowClass } from "@/shared/ui/settings-row";
 import { Skeleton } from "@/shared/ui/skeleton";
 
 /**
  * The first-read placeholder of a settings tab: rows in the exact frame of
  * `SettingsRow` with an icon button, so the content takes their place with no
- * layout jump.
+ * layout jump. `inline` is the prop of the rows that it stands for.
  */
-export function SettingsRowsSkeleton({ rows }: { rows: number }) {
+export function SettingsRowsSkeleton({ rows, inline = false }: { rows: number; inline?: boolean }) {
   return (
     <div role="status">
       <span className="sr-only">{msg("share.loading")}</span>
@@ -16,7 +17,7 @@ export function SettingsRowsSkeleton({ rows }: { rows: number }) {
         {Array.from({ length: rows }, (_, row) => (
           <div
             key={row}
-            className="flex flex-col items-stretch gap-3 border-b border-border/40 py-3 last:border-b-0 sm:flex-row sm:items-start sm:justify-between sm:gap-4"
+            className={settingsRowClass({ inline, described: true })}
           >
             <div className="flex min-w-0 flex-1 items-start gap-3">
               <Skeleton
@@ -30,7 +31,7 @@ export function SettingsRowsSkeleton({ rows }: { rows: number }) {
                 <Skeleton width="60%" height={12} />
               </div>
             </div>
-            <Skeleton width={32} height={32} />
+            <Skeleton width={32} height={32} containerClassName={inline ? undefined : "ps-7 sm:ps-0"} />
           </div>
         ))}
       </div>

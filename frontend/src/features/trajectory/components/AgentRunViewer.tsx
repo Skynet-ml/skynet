@@ -1,5 +1,6 @@
 "use client";
 
+import { AnimatedNumber } from "@/shared/ui/motion";
 import { Terminal } from "@/shared/ui/icons";
 import { useEffect, useState, type CSSProperties } from "react";
 import { getAgentRun } from "@/shared/lib/api";
@@ -203,7 +204,7 @@ function RunBody({
             value={formatDuration(record?.elapsed_seconds ?? run.elapsed_seconds)}
           />
           {tokens !== null ? (
-            <Stat label={msg("agent_run.stat.tokens")} value={tokens.toLocaleString()} />
+            <Stat label={msg("agent_run.stat.tokens")} value={<AnimatedNumber value={tokens} />} />
           ) : null}
           {record?.model ? (
             <Stat label={msg("agent_run.stat.model")} value={record.model} dir="ltr" />

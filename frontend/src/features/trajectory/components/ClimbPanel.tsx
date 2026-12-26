@@ -8,6 +8,7 @@ import type { OptimizationStatusResponse } from "@/shared/types/api";
 import { Card, CardContent, CardHeader, CardTitle } from "@/shared/ui/primitives/card";
 import { FadeIn } from "@/shared/ui/motion";
 import { HelpTip } from "@/shared/ui/help-tip";
+import { runScoreDecimals } from "@/shared/lib/blackbox-scores";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import {
   extractCandidates,
@@ -224,6 +225,11 @@ export function ClimbPanel({ job, engine, blackbox, source, replay = false }: Cl
     [fullModel, runsByCell, selectedId, pendingId],
   );
 
+  const scoreDecimals = useMemo(
+    () => runScoreDecimals({ progress_events: job.progress_events, blackbox_result: job.blackbox_result }),
+    [job.progress_events, job.blackbox_result],
+  );
+
   const hidden = fullModel.versions.length === 0 && (!live || fullModel.pending === null);
   useEffect(() => {
     rememberTrajectoryView(optimizationId, hidden ? "none" : "climb");
@@ -262,7 +268,7 @@ export function ClimbPanel({ job, engine, blackbox, source, replay = false }: Cl
               className="flex shrink-0 items-center gap-1.5 rounded-md border border-border/50 bg-background/80 px-3 py-1 text-[0.6875rem] font-semibold uppercase tracking-wider rtl:tracking-normal text-muted-foreground/80 backdrop-blur"
             >
               <PingDot size="sm" />
-              <span className="tabular-nums">{versionCount}</span>
+              <span className="[font-variant-numeric:tabular-nums]">{versionCount}</span>
             </motion.div>
           )}
         </CardHeader>
@@ -284,6 +290,7 @@ export function ClimbPanel({ job, engine, blackbox, source, replay = false }: Cl
             live={live}
             selectedId={selectedId}
             newestId={newestId}
+            scoreDecimals={scoreDecimals}
             onSelect={handleSelect}
           />
           <AgentRunViewer
@@ -299,6 +306,7 @@ export function ClimbPanel({ job, engine, blackbox, source, replay = false }: Cl
             onOpenChange={setDrawerOpen}
             minibatch={minibatch}
             minimize={minimize}
+            scoreDecimals={scoreDecimals}
             blackbox={blackbox}
             caseRuns={caseRuns}
             onOpenRun={handleOpenRun}

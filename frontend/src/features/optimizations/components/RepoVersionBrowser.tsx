@@ -13,7 +13,6 @@ import type { ApiSource } from "@/shared/lib/api-route";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import type { RepositoryFileResponse, RepositoryTreeEntry } from "@/shared/types/api";
-import { REMOVED_FG } from "@/shared/ui/repo-files/diff-colors";
 import { fullDiffRows, numberRows } from "@/shared/ui/repo-files/diff-rows";
 import {
   ChangeCounts,
@@ -102,10 +101,10 @@ function rowLook(node: RepoNode): FileTreeRowLook {
   const isDir = node.type === "dir";
   return {
     nameClassName: cn(
-      node.removed && "line-through decoration-1",
       node.changedCount > 0 && !isDir && "font-medium text-foreground",
+      node.removed &&
+        "text-[var(--diff-removed-text)] line-through decoration-1 in-[.on-primary]:text-inherit",
     ),
-    nameStyle: node.removed ? { color: REMOVED_FG } : undefined,
     trailing:
       !isDir && change ? (
         <ChangeCounts

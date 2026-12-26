@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Coins } from "@/shared/ui/icons";
 import { EmptyState } from "@/shared/ui/empty-state";
-import { FadeIn } from "@/shared/ui/motion";
+import { AnimatedNumber, FadeIn } from "@/shared/ui/motion";
 import { HelpTip } from "@/shared/ui/help-tip";
 import { ExportTableMenu } from "@/shared/ui/export-table-menu";
 import { Card, CardContent } from "@/shared/ui/primitives/card";
@@ -106,7 +106,7 @@ function groupLabel(group: UsageGroup, grouping: UsageGrouping): string {
 }
 
 function formatCount(n: number): string {
-  return n.toLocaleString(getActiveIntlLocale());
+  return Math.round(n).toLocaleString(getActiveIntlLocale());
 }
 
 function formatLatency(ms: number | null): string {
@@ -173,7 +173,11 @@ export function Summary({
   const money = mode.kind === "money";
   const budget = money ? runBudget : null;
   const total = usageTotal(usage.rows);
-  const items: Array<[string, string, string?]> = [];
+  const items: Array<[string, React.ReactNode, string?]> = [];
+  const rolling = (value: number, format: (value: number) => string) => (
+    <AnimatedNumber value={value} format={format} />
+  );
+  const formatCents = (cents: number) => formatCentsUsd(cents, locale);
   if (mode.kind === "no_limit") {
     items.push([msg("usage_tab.summary.limit"), msg("submit.v2.optimizer.budget.no_limit")]);
   }
@@ -189,26 +193,26 @@ export function Summary({
     // The plan pays a capped This Mac run's calls, so the wallet charges 0;
     // the limit counts them at API value.
     const spent = mode.apiValue ? (total.apiRateCents ?? 0) : total.chargedCents;
-    items.push([msg("usage_tab.summary.spent_so_far"), formatCentsUsd(spent, locale)]);
+    items.push([msg("usage_tab.summary.spent_so_far"), rolling(spent, formatCents)]);
   }
   if (budget) {
     items.push([
       msg("usage_tab.summary.reserved"),
-      formatBudgetUsd(budget.reserved_cents, locale),
+      rolling(Number(budget.reserved_cents), formatCents),
       tip("usage_tab.summary.reserved"),
     ]);
     items.push([
       msg("usage_tab.summary.available"),
-      formatBudgetUsd(budget.available_cents, locale),
+      rolling(Number(budget.available_cents), formatCents),
       tip("usage_tab.summary.available"),
     ]);
   }
-  items.push([msg("usage_tab.summary.calls"), formatCount(total.calls)]);
+  items.push([msg("usage_tab.summary.calls"), rolling(total.calls, formatCount)]);
   items.push([
     msg("usage_tab.summary.tokens"),
     total.callsWithoutUsage > 0
       ? msg("localUsage.valueUnknown")
-      : formatCount(total.inputTokens + total.outputTokens),
+      : rolling(total.inputTokens + total.outputTokens, formatCount),
   ]);
   return (
     <dl className={SUMMARY_GRID_CLASS}>

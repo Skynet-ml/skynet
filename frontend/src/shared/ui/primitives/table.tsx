@@ -34,6 +34,8 @@ function TableHeader({ className, ...props }: React.ComponentProps<"thead">) {
       data-slot="table-header"
       className={cn(
         "sticky top-0 z-10 bg-muted/40 backdrop-blur-sm [&_tr]:border-b [&_tr]:border-border/60",
+        // The focus ring of the sort and filter buttons; a checkbox has its own.
+        "[&_th_button:not([role=checkbox]):focus-visible]:ring-2 [&_th_button:not([role=checkbox]):focus-visible]:ring-ring [&_th_button:not([role=checkbox]):focus-visible]:ring-inset",
         className,
       )}
       {...props}

@@ -5,11 +5,13 @@
  * dataset-editor-token.render.test.ts runs this file through jiti.
  */
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { after, afterEach, beforeEach, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import type { EditorLayout } from "./DatasetEditorSkeleton";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/chat",
@@ -38,6 +40,12 @@ Object.assign(globalThis, {
   CSS: { escape: (value: string) => value },
   // An open channel would keep the test process alive.
   BroadcastChannel: undefined,
+  // The motion package asks for it when the read-only table mounts.
+  IntersectionObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
   ResizeObserver: class {
     observe() {}
     unobserve() {}
@@ -68,6 +76,9 @@ const { SessionProvider } = await import("@/shared/providers/session-provider");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { DatasetEditorView } = await import("./DatasetEditorView");
+const { editorLayoutKey } = await import("./DatasetEditorSkeleton");
+const { layoutHint, rememberLayout } = await import("@/shared/lib/layout-hint");
+const { msg } = await import("@/shared/lib/messages");
 
 const sessionWith = (token: string, email = "user@example.test") => ({
   user: { email, name: "User" },
@@ -83,6 +94,8 @@ let holdSave: Promise<void> | null = null;
 let saveStatus = 200;
 let rowsFail = false;
 let holdRows: Promise<void> | null = null;
+let library: Array<{ id: string; name: string; role: string }> = [];
+let libraryFail = false;
 let loads: string[] = [];
 let saves: Array<{ url: string; auth: string | null; cell: unknown }> = [];
 globalThis.fetch = async (input, init) => {
@@ -108,7 +121,8 @@ globalThis.fetch = async (input, init) => {
     });
   }
   if (url.includes("/optimizations")) return Response.json({ optimizations: [] });
-  return Response.json({ datasets: [] });
+  if (libraryFail) return Response.json({ detail: "no" }, { status: 500 });
+  return Response.json({ datasets: library });
 };
 
 const wait = (ms: number) =>
@@ -125,6 +139,8 @@ beforeEach(() => {
   saveStatus = 200;
   rowsFail = false;
   holdRows = null;
+  library = [];
+  libraryFail = false;
   loads = [];
   saves = [];
   const container = document.createElement("div");
@@ -331,4 +347,71 @@ void test("a failed refresh keeps the rows, and lost access closes them", async 
   rowsStatus = 404;
   await rotate("newer");
   assert.equal(cell()?.value, undefined);
+});
+
+void test("the autosave state is announced, and its retry button saves again", async () => {
+  await show("a");
+  const live = () => document.querySelector('[aria-live="polite"]');
+  assert.equal(live()?.textContent, "", "the live region is there before its first message");
+  saveStatus = 500;
+  await type("typed");
+  await wait(900);
+  assert.equal(saves.length, 1);
+  assert.equal(live()?.textContent, msg("datasets.editor.autosave_error"));
+  saveStatus = 200;
+  await React.act(async () => live()!.querySelector("button")!.click());
+  await wait(20);
+  assert.equal(saves.length, 2);
+  assert.equal(live()?.textContent, "");
+});
+
+void test("a long row count has digit groups, in the count line and in the pager", async () => {
+  rows = Array.from({ length: 1200 }, (_, i) => ({ q: `row ${i}` }));
+  await show("a");
+  const text = document.body.textContent!;
+  assert.match(text, /1,200 rows/);
+  assert.match(text, /1–100 of 1,200/);
+});
+
+void test("no language has a plural rule in the messages that take a grouped count", () => {
+  const folder = `${process.cwd()}/../i18n/locales/ui`;
+  for (const file of readdirSync(folder)) {
+    const catalog = JSON.parse(readFileSync(`${folder}/${file}`, "utf8")) as Record<string, string>;
+    for (const key of [
+      "datasets.count.rows",
+      "datasets.count.columns",
+      "datasets.editor.rows_range",
+      "datasets.detail.rows_more",
+      "datasets.detail.row_reader.counter",
+    ])
+      assert.doesNotMatch(catalog[key] ?? "", /plural/, `${file} ${key}`);
+  }
+});
+
+for (const role of ["owner", "viewer"])
+  void test(`the ${role}'s page has one export button`, async () => {
+    library = [{ id: "a", name: "Tickets", role }];
+    await show("a");
+    // A viewer has no cells to edit, and the read-only table brings its own export button.
+    assert.equal(cell() === null, role === "viewer");
+    const label = `[aria-label="${msg("export.table.aria")}"]`;
+    assert.equal(document.querySelectorAll(label).length, 1);
+  });
+
+for (const role of ["owner", "viewer"])
+  void test(`the loading page of the next visit has the actions of the ${role}`, async () => {
+    library = [{ id: `next-${role}`, name: "Tickets", role }];
+    await show(`next-${role}`);
+    const hint = layoutHint<EditorLayout>(editorLayoutKey(`next-${role}`));
+    assert.equal(hint?.viewer, role === "viewer");
+  });
+
+void test("a former viewer gets the export button when the role request fails", async () => {
+  rememberLayout(editorLayoutKey("no-role"), { viewer: true });
+  libraryFail = true;
+  await show("no-role");
+  // The cells are open for edit without a role, so the actions of an editor show with them.
+  assert.ok(cell());
+  assert.equal(document.querySelectorAll(`[aria-label="${msg("export.table.aria")}"]`).length, 1);
+  assert.equal(layoutHint<EditorLayout>(editorLayoutKey("no-role"))?.viewer, true);
 });

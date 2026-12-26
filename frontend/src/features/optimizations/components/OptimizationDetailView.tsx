@@ -2,11 +2,20 @@
 
 import { notifyCopied } from "@/shared/lib/notify";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { motion } from "motion/react";
 import Link from "next/link";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
+import { DrawnCheck, IconSwap } from "@/shared/ui/icon-swap";
 import {
   CopySimple,
   XCircle,
@@ -33,7 +42,7 @@ import { toast } from "react-toastify";
 import { Button } from "@/shared/ui/primitives/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/shared/ui/primitives/tabs";
 import { PingDot } from "@/shared/ui/ping-dot";
-import { FadeIn } from "@/shared/ui/motion";
+import { FadeIn, HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { CopyButton, useCopyToClipboard } from "@/shared/ui/copy-button";
 import {
@@ -48,10 +57,10 @@ import {
   apiUrl,
 } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
-import { OptimizationDetailSkeleton } from "./OptimizationDetailSkeleton";
+import { OptimizationDetailSkeleton, TabBodyBone } from "./OptimizationDetailSkeleton";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
-import { formatBytes } from "@/shared/lib/formatters";
+import { formatBytes, formatElapsed } from "@/shared/lib/formatters";
 import { TERMS } from "@/shared/lib/terms";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -66,17 +75,21 @@ import type {
   OptimizationPayloadResponse,
 } from "@/shared/types/api";
 import type { SharedOptimizationData } from "@/shared/lib/api";
+import { NO_EDITS_IN_ROWS, runEdits } from "@/shared/lib/list-edits";
 import { extractBlackboxScorePoints } from "../lib/blackbox";
+import { runScoreDecimals } from "@/shared/lib/blackbox-scores";
 import { canReplay, extractCandidates, minimizesRun, scopeToLatestLane } from "@/features/trajectory";
 import {
   rememberRunKind,
   measureOverview,
   rememberRunShape,
   runShapeHint,
+  useRunShapeHint,
   type RunShape,
 } from "../lib/run-kind-hint";
+import { tabRevealDelta } from "../lib/tab-reveal";
 import { runCostCents } from "../lib/run-billing";
-import { requestedDetailTab, shownDetailTab } from "../lib/detail-tabs";
+import { openDetailTab, requestedDetailTab, shownDetailTab } from "../lib/detail-tabs";
 import { LogsTab } from "./LogsTab";
 import { DeleteJobDialog } from "./DeleteJobDialog";
 import { ShareDialog } from "./ShareDialog";
@@ -105,10 +118,44 @@ function DetailTabUnderline() {
   return (
     <motion.span
       layoutId="detail-tab-underline"
-      transition={{ type: "tween", duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+      transition={HIGHLIGHT_TRANSITION}
       className="pointer-events-none absolute inset-x-0 -bottom-0.5 h-0.5 bg-primary"
       aria-hidden="true"
     />
+  );
+}
+
+/**
+ * The tab row, which scrolls sideways when its tabs do not fit. It keeps the
+ * active tab in view when the page opens, when the tab changes and when the
+ * set of tabs changes. Only the row moves, never the page.
+ */
+function DetailTabsList({
+  activeTab,
+  tabIds,
+  children,
+}: {
+  activeTab: string;
+  tabIds: readonly string[];
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const tabKey = tabIds.join();
+  useLayoutEffect(() => {
+    const row = ref.current;
+    const active = row?.querySelector('[role="tab"][data-state="active"]');
+    if (row && active) {
+      row.scrollLeft += tabRevealDelta(row.getBoundingClientRect(), active.getBoundingClientRect());
+    }
+  }, [activeTab, tabKey]);
+  return (
+    <TabsList
+      ref={ref}
+      variant="line"
+      className="w-full justify-start gap-0 overflow-x-auto border-b border-border pb-0 no-scrollbar"
+    >
+      {children}
+    </TabsList>
   );
 }
 
@@ -154,6 +201,29 @@ export function levelShowsDetailTab(
   currentTab: string,
 ): boolean {
   return isShare || levelAllows || tab === linkedTab || tab === currentTab;
+}
+
+/**
+ * Tells whether a black-box run shows the Code tab.
+ *
+ * The payload that holds the metric code arrives after the page. A tab that
+ * comes late moves the tabs after it, so the row keeps its place until then.
+ *
+ * Args:
+ *   hasMetricCode: The loaded payload holds metric code.
+ *   payloadPending: The payload did not load and did not fail yet.
+ *   lastTabs: The remembered tabs of this run, if there are any. They lack the
+ *     Code tab only after a payload loaded without code.
+ *
+ * Returns:
+ *   True when the tab row shows the tab.
+ */
+export function showsMetricCodeTab(
+  hasMetricCode: boolean,
+  payloadPending: boolean,
+  lastTabs: readonly string[] | undefined,
+): boolean {
+  return hasMetricCode || (payloadPending && (lastTabs?.includes("code") ?? true));
 }
 
 /**
@@ -235,19 +305,12 @@ function RememberRunShape({ hintKey, shape }: { hintKey: string; shape: RunShape
 // Treat naive ISO timestamps (no trailing tz marker) as UTC — that matches the
 // backend, which stores UTC datetimes that Pydantic emits without a suffix.
 // Without this, browsers in a positive UTC offset parse them as local time
-// and the elapsed clock either jumps backward or stays at 00:00:00.
+// and the elapsed clock either jumps backward or stays at 0:00.
 function parseTimestampMs(value: string | null | undefined): number | null {
   if (!value) return null;
   const hasTz = /[zZ]|[+-]\d{2}:?\d{2}$/.test(value);
   const ms = Date.parse(hasTz ? value : `${value}Z`);
   return Number.isFinite(ms) ? ms : null;
-}
-
-function formatElapsed(seconds: number): string {
-  const h = String(Math.floor(seconds / 3600)).padStart(2, "0");
-  const m = String(Math.floor((seconds % 3600) / 60)).padStart(2, "0");
-  const s = String(seconds % 60).padStart(2, "0");
-  return `${h}:${m}:${s}`;
 }
 
 // Fold a (possibly delta) detail response into the held job. Every non-stream
@@ -310,7 +373,7 @@ function LiveElapsedBadge({
   }, [isActive]);
   // Anchor on the server-computed elapsed_seconds so the live counter is
   // immune to client/server clock skew — wall-clock derivation alone can go
-  // negative and stall the badge at 00:00:00.
+  // negative and stall the badge at 0:00.
   const [elapsedAnchor, setElapsedAnchor] = useState<{ ms: number; sec: number } | null>(null);
   useEffect(() => {
     if (elapsedSeconds != null && Number.isFinite(elapsedSeconds) && elapsedSeconds >= 0) {
@@ -327,7 +390,7 @@ function LiveElapsedBadge({
       if (start !== null && end !== null) {
         return formatElapsed(Math.max(0, Math.floor((end - start) / 1000)));
       }
-      return "00:00:00";
+      return formatElapsed(0);
     }
     // Take the larger of wallclock (now - started_at) and the server anchor so
     // a stale upstream `elapsed_seconds` (e.g. cached 0) doesn't reset the
@@ -528,9 +591,18 @@ export function OptimizationDetailView({
   // later with the token now in place.
   const { status: sessionStatus } = useSession();
   const authReady = isShare || sessionStatus === "authenticated";
-  const { copy: copyRunId } = useCopyToClipboard();
+  const { copied: runIdCopied, copy: copyRunId } = useCopyToClipboard();
 
-  const [job, setJob] = useState<OptimizationStatusResponse | null>(null);
+  const [loadedJob, setJob] = useState<OptimizationStatusResponse | null>(null);
+  // A rename in the sidebar shows here at once, and goes back here too when it fails.
+  const [editsInJob, setEditsInJob] = useState(NO_EDITS_IN_ROWS);
+  const edits = runEdits.useEdits();
+  const job = useMemo(
+    () =>
+      loadedJob &&
+      runEdits.show([loadedJob], editsInJob, () => (source === "hosted" ? null : id))[0]!,
+    [loadedJob, editsInJob, edits, source, id],
+  );
   // Opening a run shared with the caller shows it in Shared with me again if
   // they hid it there.
   const memberRole = isShare ? shareRole : (job?.effective_role ?? null);
@@ -539,6 +611,8 @@ export function OptimizationDetailView({
     void unhideSharedItem("optimizations", id, source).catch(() => {});
   }, [memberRole, id, source]);
   const [payload, setPayload] = useState<OptimizationPayloadResponse | null>(null);
+  const [payloadSettled, setPayloadSettled] = useState(false);
+  const shapeHint = useRunShapeHint(id);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -571,7 +645,6 @@ export function OptimizationDetailView({
   }, [shareData]);
 
   const overviewRef = useRememberOverview(id);
-  useRememberPanel(id, loading || !authReady || !job ? "overview" : activeDetailTab);
 
   // Hoisted so the memos below depend on a plain local — the React Compiler lint
   // can't equate an inferred `job.logs` path with a `job?.logs` dependency
@@ -630,6 +703,7 @@ export function OptimizationDetailView({
   const fetchJob = useCallback(async () => {
     if (fetchingRef.current) return;
     fetchingRef.current = true;
+    const saved = runEdits.savedNow();
     try {
       // Send what we already hold so the server can return just the newer tail
       // of progress_events / logs instead of the whole (growing) history. First
@@ -644,6 +718,7 @@ export function OptimizationDetailView({
       const data = await getJob(id, cursor, source);
       rememberRunKind(id, data.optimization_type);
       setJob((cur) => mergeJobDelta(cur, data));
+      setEditsInJob(saved);
       setError(null);
     } catch (err) {
       console.warn("OptimizationDetailView: getJob failed", err);
@@ -666,9 +741,19 @@ export function OptimizationDetailView({
   useEffect(() => {
     if (skipNetwork) return;
     if (!authReady) return;
+    let current = true;
+    setPayloadSettled(false);
     getOptimizationPayload(id, source)
-      .then(setPayload)
-      .catch(() => {});
+      .then((data) => {
+        if (current) setPayload(data);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (current) setPayloadSettled(true);
+      });
+    return () => {
+      current = false;
+    };
   }, [id, source, skipNetwork, authReady]);
 
   useEffect(() => {
@@ -781,18 +866,12 @@ export function OptimizationDetailView({
 
   useEffect(() => {
     if (skipNetwork) return;
-    const onRenamed = (e: Event) => {
-      const { optimizationId, name } = (e as CustomEvent).detail;
-      if (optimizationId === id) setJob((prev) => (prev ? { ...prev, name } : prev));
-    };
     const onUpdated = (e: Event) => {
       const { optimizationId } = (e as CustomEvent).detail;
       if (optimizationId === id) void fetchJob();
     };
-    window.addEventListener("optimization-renamed", onRenamed);
     window.addEventListener("optimization-updated", onUpdated);
     return () => {
-      window.removeEventListener("optimization-renamed", onRenamed);
       window.removeEventListener("optimization-updated", onUpdated);
     };
   }, [id, fetchJob, skipNetwork]);
@@ -844,6 +923,12 @@ export function OptimizationDetailView({
     blackboxWorkspace?.metric_code ??
     blackboxScorer?.metric_code ??
     null;
+  // Without code the open panel is a bone or the Overview, not the Code panel to remember.
+  const codePanelMissing = activeDetailTab === "code" && !metricCode;
+  useRememberPanel(
+    id,
+    loading || !authReady || !job || codePanelMissing ? "overview" : activeDetailTab,
+  );
 
   const payloadRecipe = payload?.payload?.recipe as string | undefined;
 
@@ -863,6 +948,10 @@ export function OptimizationDetailView({
         progress_events: jobProgressEvents ?? [],
       }),
     [jobBlackboxResult, jobProgressEvents],
+  );
+  const scoreDecimals = useMemo(
+    () => runScoreDecimals({ progress_events: jobProgressEvents, blackbox_result: jobBlackboxResult }),
+    [jobProgressEvents, jobBlackboxResult],
   );
   const scorePoints = useMemo(
     () => (jobIsBlackbox ? extractBlackboxScorePoints(blackboxCandidates, jobMinimizes) : []),
@@ -944,7 +1033,15 @@ export function OptimizationDetailView({
   const showLogsTab = levelShowsTab("logs");
   const showBestVersionTab = jobIsBlackbox && !!job.blackbox_result;
   // A remote-scorer black-box run has no code to show at all.
-  const showCodeTab = (!jobIsBlackbox || !!metricCode) && levelShowsTab("code");
+  const payloadPending = !skipNetwork && !payloadSettled;
+  const showCodeTab =
+    (!jobIsBlackbox || showsMetricCodeTab(!!metricCode, payloadPending, shapeHint?.tabIds)) &&
+    levelShowsTab("code");
+  // Only a loaded payload proves that a run has no code. A failed request, or a
+  // level that hides the tab, must not make the next visit expect none.
+  const rememberCodeTab =
+    !jobIsBlackbox || showsMetricCodeTab(!!metricCode, !payload, shapeHint?.tabIds);
+  const openTab = openDetailTab(activeDetailTab, showCodeTab);
   const showConfigTab = levelShowsTab("config");
   // Usage reads the run's billing records, which only an authenticated viewer can fetch.
   // The billing reads behind it have no hosted route.
@@ -954,6 +1051,16 @@ export function OptimizationDetailView({
   // run; the backend still decides whether this run can carry a plan.
   const showContinuousTab =
     !skipNetwork && jobIsBlackbox && (job.status === "success" || endedRunHasPlan);
+  const tabIdsWith = (codeTab: boolean) => [
+    "overview",
+    ...(showBestVersionTab ? ["best"] : []),
+    ...(codeTab ? ["code"] : []),
+    ...(showLogsTab ? ["logs"] : []),
+    ...(showUsageTab ? ["usage"] : []),
+    ...(showContinuousTab ? ["continuous"] : []),
+    ...(showConfigTab ? ["config"] : []),
+  ];
+  const tabIds = tabIdsWith(showCodeTab);
 
   return (
     <div className="space-y-6 pb-12">
@@ -970,20 +1077,25 @@ export function OptimizationDetailView({
                   />
                 </div>
                 {job.name && (
-                  <h2 className="text-lg sm:text-xl font-bold tracking-tight" dir="auto">
+                  <h2
+                    className="text-lg sm:text-xl font-bold tracking-tight text-balance"
+                    dir="auto"
+                  >
                     {job.name}
                   </h2>
                 )}
               </div>
               {job.description && (
-                <p className="flex items-start gap-1.5 text-sm text-muted-foreground/70 leading-relaxed">
+                <p className="flex items-start gap-1.5 text-sm text-muted-foreground leading-relaxed">
                   <TextAlignLeft className="mt-1 size-3.5 shrink-0" aria-hidden="true" />
-                  <span dir="auto">{job.description}</span>
+                  <span className="text-balance" dir="auto">
+                    {job.description}
+                  </span>
                 </p>
               )}
               <button
                 type="button"
-                className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-muted-foreground/60 transition-colors hover:text-primary focus-visible:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
+                className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-muted-foreground transition-colors hover:text-primary focus-visible:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
                 aria-label={formatMsg("auto.app.optimizations.id.page.template.3", {
                   p1: TERMS.optimization,
                 })}
@@ -994,12 +1106,19 @@ export function OptimizationDetailView({
                   if (await copyRunId(job.optimization_id)) notifyCopied();
                 }}
               >
-                <Hash className="size-3.5 shrink-0" aria-hidden="true" />
+                <IconSwap id={runIdCopied ? "copied" : "id"}>
+                  {runIdCopied ? (
+                    <DrawnCheck className="size-3.5" />
+                  ) : (
+                    <Hash className="size-3.5" aria-hidden="true" />
+                  )}
+                </IconSwap>
                 <code className="break-all font-mono text-xs" dir="ltr">
-                  {job.optimization_id}
+                  {/* Inline padding grows the target to 24px without a taller row. */}
+                  <span className="py-[5px]">{job.optimization_id}</span>
                 </code>
               </button>
-              <div className="flex items-center gap-3 flex-wrap text-sm text-muted-foreground">
+              <div className="flex items-center gap-3 flex-wrap text-sm text-muted-foreground [&>:focus-visible]:rounded-sm [&>:focus-visible]:ring-2 [&>:focus-visible]:ring-ring">
                 {jobIsBlackbox ? (
                   <span className="flex items-center gap-1.5">
                     <CubeTransparent className="size-3.5" />
@@ -1030,7 +1149,7 @@ export function OptimizationDetailView({
                       href="/storage"
                       title={msg("optimization.storage_label")}
                       dir="ltr"
-                      className="flex items-center gap-1.5 tabular-nums transition-colors hover:text-foreground"
+                      className="-my-[3px] flex min-h-[24px] items-center gap-1.5 tabular-nums transition-colors hover:text-foreground any-pointer-coarse:my-0"
                     >
                       <HardDrive className="size-3.5" />
                       {formatBytes(job.stored_bytes ?? 0)}
@@ -1205,7 +1324,7 @@ export function OptimizationDetailView({
           "relative min-h-[44px] shrink-0 flex-none px-2.5 sm:px-4 py-2.5 rounded-none border-b-2 border-transparent text-foreground/70 hover:text-foreground data-[state=active]:font-medium data-[state=active]:text-primary data-[state=active]:bg-transparent data-[state=active]:border-transparent data-[state=active]:shadow-none transition-all duration-200 text-xs sm:text-sm";
         const pingActive = isActive;
         return (
-          <Tabs value={activeDetailTab} onValueChange={setDetailTab} data-detail-tabs="">
+          <Tabs value={openTab} onValueChange={setDetailTab} data-detail-tabs="">
             <RememberRunShape
               hintKey={id}
               shape={{
@@ -1233,44 +1352,33 @@ export function OptimizationDetailView({
                   Number(showBestVersionTab) +
                   Number(showLogsTab) +
                   Number(showUsageTab),
-                tabIds: [
-                  "overview",
-                  ...(showBestVersionTab ? ["best"] : []),
-                  ...(showCodeTab ? ["code"] : []),
-                  ...(showLogsTab ? ["logs"] : []),
-                  ...(showUsageTab ? ["usage"] : []),
-                  ...(showContinuousTab ? ["continuous"] : []),
-                  ...(showConfigTab ? ["config"] : []),
-                ],
+                tabIds: tabIdsWith(rememberCodeTab),
               }}
             />
-            <TabsList
-              variant="line"
-              className="w-full justify-start gap-0 overflow-x-auto border-b border-border pb-0 no-scrollbar"
-            >
+            <DetailTabsList activeTab={openTab} tabIds={tabIds}>
               <TabsTrigger value="overview" className={tabCls}>
-                {activeDetailTab === "overview" && <DetailTabUnderline />}
+                {openTab === "overview" && <DetailTabUnderline />}
                 <TrendUp className="size-3.5" />
                 {msg("auto.app.optimizations.id.page.14")}
                 {pingActive && <PingDot className="ms-1" />}
               </TabsTrigger>
               {showBestVersionTab && (
                 <TabsTrigger value="best" className={tabCls}>
-                  {activeDetailTab === "best" && <DetailTabUnderline />}
+                  {openTab === "best" && <DetailTabUnderline />}
                   <Package className="size-3.5" />
                   {msg("optimization.artifact.tab")}
                 </TabsTrigger>
               )}
               {!isPhone && showCodeTab && (
                 <TabsTrigger value="code" className={tabCls}>
-                  {activeDetailTab === "code" && <DetailTabUnderline />}
+                  {openTab === "code" && <DetailTabUnderline />}
                   <Code className="size-3.5" />
                   {msg("auto.app.optimizations.id.page.17")}
                 </TabsTrigger>
               )}
               {showLogsTab && (
                 <TabsTrigger value="logs" className={tabCls}>
-                  {activeDetailTab === "logs" && <DetailTabUnderline />}
+                  {openTab === "logs" && <DetailTabUnderline />}
                   <Scroll className="size-3.5" />
                   {msg("auto.app.optimizations.id.page.18")}
                   {pingActive && <PingDot className="ms-1" />}
@@ -1278,7 +1386,7 @@ export function OptimizationDetailView({
               )}
               {showUsageTab && (
                 <TabsTrigger value="usage" className={tabCls}>
-                  {activeDetailTab === "usage" && <DetailTabUnderline />}
+                  {openTab === "usage" && <DetailTabUnderline />}
                   <Coins className="size-3.5" />
                   {msg("usage_tab.title")}
                   {pingActive && <PingDot className="ms-1" />}
@@ -1286,19 +1394,19 @@ export function OptimizationDetailView({
               )}
               {!isPhone && showContinuousTab && (
                 <TabsTrigger value="continuous" className={tabCls}>
-                  {activeDetailTab === "continuous" && <DetailTabUnderline />}
+                  {openTab === "continuous" && <DetailTabUnderline />}
                   <Repeat className="size-3.5" />
                   {msg("continuous_tab.title")}
                 </TabsTrigger>
               )}
               {!isPhone && showConfigTab && (
                 <TabsTrigger value="config" className={tabCls}>
-                  {activeDetailTab === "config" && <DetailTabUnderline />}
+                  {openTab === "config" && <DetailTabUnderline />}
                   <Gear className="size-3.5" />
                   {msg("auto.app.optimizations.id.page.19")}
                 </TabsTrigger>
               )}
-            </TabsList>
+            </DetailTabsList>
 
             <TabsContent ref={overviewRef} value="overview" className="space-y-6 mt-4">
               <OverviewTab
@@ -1315,6 +1423,7 @@ export function OptimizationDetailView({
               <TabsContent value="best" className="mt-4">
                 <BestVersionTab
                   result={job.blackbox_result}
+                  scoreDecimals={scoreDecimals}
                   source={source}
                   jobName={job.name}
                   repository={payloadRecipe === "repo"}
@@ -1331,8 +1440,12 @@ export function OptimizationDetailView({
             )}
 
             {!isPhone && showCodeTab && (
-              <TabsContent value="code" className="space-y-6 mt-4">
-                <CodeTab metricCode={metricCode ?? ""} />
+              <TabsContent value="code" className={payloadPending ? undefined : "space-y-6 mt-4"}>
+                {payloadPending ? (
+                  <TabBodyBone tab="code" shape={shapeHint} optimizationId={id} />
+                ) : (
+                  <CodeTab metricCode={metricCode ?? ""} />
+                )}
               </TabsContent>
             )}
 

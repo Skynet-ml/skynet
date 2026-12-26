@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { IconSwap } from "@/shared/ui/icon-swap";
 import { FastForward, Pause, Play, PlayPause } from "@/shared/ui/icons";
 import { formatMsg } from "@/shared/lib/messages";
 
@@ -54,7 +55,9 @@ export function ChatModeControl({ mode, onChange, modes = CHAT_MODES, className 
             style={{ color: CHAT_MODE_HUE[mode] }}
           >
             {/* Only the icon shows; the name is in the aria-label and the tooltip. */}
-            <Icon className="size-4" aria-hidden="true" />
+            <IconSwap id={mode}>
+              <Icon className="size-4" aria-hidden="true" />
+            </IconSwap>
           </button>
         </TooltipTrigger>
         <TooltipContent
@@ -70,7 +73,7 @@ export function ChatModeControl({ mode, onChange, modes = CHAT_MODES, className 
                   key={m}
                   className={cn(
                     "flex items-start gap-1.5 leading-tight",
-                    active ? "opacity-100" : "opacity-60",
+                    active ? "opacity-100" : "opacity-70",
                   )}
                 >
                   <ModeIcon className="size-3 shrink-0 mt-[2px]" aria-hidden="true" />
@@ -78,7 +81,7 @@ export function ChatModeControl({ mode, onChange, modes = CHAT_MODES, className 
                     <span className={active ? "font-semibold" : "font-medium"}>
                       {CHAT_MODE_LABEL[m]()}
                     </span>
-                    <span className="opacity-80"> — {CHAT_MODE_DESCRIPTION[m]()}</span>
+                    <span> — {CHAT_MODE_DESCRIPTION[m]()}</span>
                   </span>
                 </li>
               );

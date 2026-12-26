@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { artifactEdits, type EditsInRows } from "@/shared/lib/list-edits";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { useAfterPaint } from "@/shared/lib/use-after-paint";
 import { cn } from "@/shared/lib/utils";
@@ -23,7 +24,7 @@ import type { BridgeApi } from "../lib/bridge-host";
 import type { Artifact, ArtifactSetup } from "../lib/types";
 import { ArtifactHeader, type ArtifactView } from "./ArtifactHeader";
 import { ArtifactFrame, FrameLoading } from "./ArtifactFrame";
-import { artifactInfo, saveForShare, useArtifactActions } from "./ArtifactActions";
+import { artifactInfo, renameTitle, saveForShare, useArtifactActions } from "./ArtifactActions";
 import { ArtifactCode, ArtifactPreview } from "./renderers";
 import { SetupStage } from "./SetupStage";
 import { VersionSwitcher } from "./VersionSwitcher";
@@ -41,7 +42,7 @@ function HeaderActions({ artifact, onChange }: { artifact: Artifact; onChange: (
       chat: artifact.conversation_id ? undefined : null,
     }),
     rename: async (title) => {
-      await renameArtifact(artifact.id, title);
+      await renameTitle(artifact.id, title, renameArtifact);
       onChange();
     },
     share: () => saveForShare(artifact.id),
@@ -79,21 +80,30 @@ type Load =
  */
 function useArtifact(id: string | null, reload: number, saved: number): [Load, () => void, boolean] {
   const [attempt, setAttempt] = React.useState(0);
-  const [load, setLoad] = React.useState<{ id: string; key: string; reload: number; load: Load } | null>(null);
+  const [load, setLoad] = React.useState<{
+    id: string;
+    key: string;
+    reload: number;
+    load: Load;
+    /** The renames that the read artifact already holds. */
+    edits: EditsInRows;
+  } | null>(null);
+  artifactEdits.useEdits();
   const key = `${id}:${reload}:${attempt}`;
   React.useEffect(() => {
     if (!id) return;
     let live = true;
+    const edits = artifactEdits.savedNow();
     // A failed setup read is a failed load, so a shared UI never renders before its setup (SKY-1057).
     Promise.all([getArtifact(id), getArtifactSetup(id)]).then(
       ([artifact, setup]) => {
         const stage = setup?.state ? setup : null;
-        if (live) setLoad({ id, key, reload, load: { status: "ready", artifact, setup: stage } });
+        if (live) setLoad({ id, key, reload, edits, load: { status: "ready", artifact, setup: stage } });
       },
       (error: unknown) => {
         if (!live) return;
         const gone = error instanceof ArtifactApiError && error.status === 404;
-        setLoad({ id, key, reload, load: { status: gone ? "deleted" : "error" } });
+        setLoad({ id, key, reload, edits, load: { status: gone ? "deleted" : "error" } });
       },
     );
     return () => {
@@ -105,7 +115,12 @@ function useArtifact(id: string | null, reload: number, saved: number): [Load, (
   const current =
     load &&
     (load.key === key || (load.id === id && load.reload >= saved && load.load.status === "ready"));
-  return [current ? load.load : { status: "loading" }, retry, load?.key === key];
+  let shown: Load = current ? load.load : { status: "loading" };
+  if (load && shown.status === "ready") {
+    const [artifact] = artifactEdits.show([shown.artifact], load.edits, (row) => row.id);
+    shown = { ...shown, artifact: artifact! };
+  }
+  return [shown, retry, load?.key === key];
 }
 
 /**

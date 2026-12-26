@@ -9,17 +9,18 @@
  * CLI shows all of them at once.
  */
 
-import { useEffect, useRef, useState, type PointerEvent } from "react";
-import { useReducedMotion } from "motion/react";
+import { useRef, useState, type PointerEvent } from "react";
 // The bare package, not shared/ui/skeleton: the root layout already loads the bone styles and
 // theme, and the stylesheet import would break the node tests that load this file.
 import Skeleton from "react-loading-skeleton";
 
 import { msg, type MessageKey } from "@/shared/lib/messages";
+import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { modelLogoSlug } from "@/shared/lib/model-provider";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { ChartBar, ChartLineUp, type Icon } from "@/shared/ui/icons";
+import { AnimatedNumber } from "@/shared/ui/motion";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { Segmented } from "@/shared/ui/segmented";
 import {
@@ -47,38 +48,6 @@ import {
 import { tokenTypes, type ProviderUsage, type TokenReport } from "../lib/token-usage";
 
 type Metric = "cost" | "tokens";
-
-/** Exponential ease-out: fast at first, then a long, soft settle. */
-const easeOut = (t: number) => (t >= 1 ? 1 : 1 - 2 ** (-10 * t));
-
-/**
- * A figure that rolls from its old value to a new one when the period changes. An interrupted
- * roll starts again from the figure on screen, so a fast switch never jumps.
- */
-function Rolling({ value, format }: { value: number; format: (value: number) => string }) {
-  const reduce = useReducedMotion();
-  const [shown, setShown] = useState(value);
-  const from = useRef(value);
-  useEffect(() => {
-    // A test DOM has no animation frames; it shows the final figure.
-    if (reduce || from.current === value || typeof requestAnimationFrame !== "function") {
-      from.current = value;
-      return;
-    }
-    const start = performance.now();
-    const origin = from.current;
-    let frame = requestAnimationFrame(function step(now) {
-      // Stop on time, not on equality: the eased sum can miss the value by a rounding error.
-      const t = (now - start) / 700;
-      const current = t >= 1 ? value : origin + (value - origin) * easeOut(t);
-      from.current = current;
-      setShown(current);
-      if (t < 1) frame = requestAnimationFrame(step);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [value, reduce]);
-  return <>{format(reduce || typeof requestAnimationFrame !== "function" ? value : shown)}</>;
-}
 
 /** A metric value as text. */
 function formatValue(value: number, metric: Metric, locale: string): string {
@@ -183,7 +152,7 @@ function Timeline({
               className="usage-swap absolute end-0 -translate-y-1/2"
               style={{ top: top(valueToY(tick, scale.max)) }}
             >
-              {tick === 0 ? "0" : formatValue(tick, metric, locale)}
+              <bdi>{tick === 0 ? "0" : formatValue(tick, metric, locale)}</bdi>
             </span>
           ))}
         </div>
@@ -263,6 +232,7 @@ function Timeline({
                   />
                 )}
                 <div
+                  dir={getActiveDir()}
                   className="pointer-events-none absolute z-10 min-w-40 rounded-xl border border-border/50 bg-popover px-2.5 py-2 text-xs shadow-lg"
                   style={{
                     top: Math.max(0, hover.y - 24),
@@ -301,22 +271,24 @@ function Timeline({
             aria-hidden="true"
             className="relative h-4 text-[11px] uppercase text-muted-foreground"
           >
-            {labels.map((index) => (
-              <span
-                key={`${period}:${index}`}
-                className={cn(
-                  "usage-swap absolute whitespace-nowrap",
-                  index === 0 ? "left-0" : index === count - 1 ? "right-0" : "-translate-x-1/2",
-                )}
-                style={
-                  index === 0 || index === count - 1
-                    ? undefined
-                    : { left: `${(centerX(index) / VIEW_WIDTH) * 100}%` }
-                }
-              >
-                {periodLabel(series[index]!.key, report, locale)}
-              </span>
-            ))}
+            {labels.map((index) => {
+              // The box runs from the nearer plot edge to the same distance past the point, so the
+              // label centers on the point. The box is never narrower than its label, so a label
+              // that does not fit stops at the edge.
+              const center = (centerX(index) / VIEW_WIDTH) * 100;
+              return (
+                <span
+                  key={`${period}:${index}`}
+                  className={cn(
+                    "usage-swap absolute min-w-max whitespace-nowrap text-center",
+                    center <= 50 ? "left-0" : "right-0",
+                  )}
+                  style={{ width: `${2 * Math.min(center, 100 - center)}%` }}
+                >
+                  {periodLabel(series[index]!.key, report, locale)}
+                </span>
+              );
+            })}
           </div>
         </div>
       </div>
@@ -389,7 +361,7 @@ function ShareBar({
             />
             <span className="text-muted-foreground">{msg(segment.key)}</span>
             <span className="tabular-nums">
-              <Rolling
+              <AnimatedNumber
                 value={segment.value}
                 format={(value) => formatValue(value, metric, locale)}
               />
@@ -423,19 +395,19 @@ function ModelTable({
       </caption>
       <thead className="text-xs text-muted-foreground">
         <tr className="border-b border-border/60">
-          <th scope="col" className="w-8 py-1.5 text-start font-normal">
+          <th scope="col" className="w-8 py-1.5 pe-3 text-start font-normal">
             #
           </th>
           <th scope="col" className="py-1.5 text-start font-normal">
             {msg("localUsage.col.model")}
           </th>
-          <th scope="col" className="py-1.5 text-end font-normal">
+          <th scope="col" className="py-1.5 ps-4 text-end font-normal">
             {msg("localUsage.cost")}
           </th>
           <th scope="col" className="hidden py-1.5 ps-4 text-start font-normal @sm:table-cell">
             {msg("localUsage.col.share")}
           </th>
-          <th scope="col" className="py-1.5 text-end font-normal">
+          <th scope="col" className="py-1.5 ps-4 text-end font-normal">
             {msg("localUsage.tokens")}
           </th>
         </tr>
@@ -447,10 +419,12 @@ function ModelTable({
           return (
             <tr
               key={row.model}
-              className="usage-swap border-b border-border/40 transition-colors duration-150 last:border-0 hover:bg-muted/40"
+              className="usage-swap border-b border-border/40 transition-colors duration-150 last:border-0 hover:bg-muted/40 [&>td:last-child]:ps-4 [&>td:last-child]:whitespace-nowrap"
             >
-              <td className="py-2 align-middle text-muted-foreground tabular-nums">{index + 1}</td>
-              <td className="py-2">
+              <td className="py-2 pe-3 align-middle text-muted-foreground tabular-nums">
+                {index + 1}
+              </td>
+              <td className="py-2 @max-sm:w-full @max-sm:max-w-0">
                 <span className="flex min-w-0 items-center gap-2">
                   <ProviderLogo slug={modelLogoSlug(row.model)} size={16} />
                   <span className="truncate" dir="ltr">
@@ -458,11 +432,11 @@ function ModelTable({
                   </span>
                 </span>
               </td>
-              <td className="py-2 text-end align-middle tabular-nums">
+              <td className="py-2 ps-4 text-end align-middle whitespace-nowrap tabular-nums">
                 {row.unpriced ? (
                   <span className="text-muted-foreground">{msg("localUsage.unpriced")}</span>
                 ) : (
-                  <Rolling value={row.cost} format={(value) => formatUsd(value, locale)} />
+                  <AnimatedNumber value={row.cost} format={(value) => formatUsd(value, locale)} />
                 )}
               </td>
               <td className="hidden py-2 ps-4 align-middle @sm:table-cell">
@@ -475,13 +449,19 @@ function ModelTable({
                       />
                     </span>
                     <span className="text-xs text-muted-foreground tabular-nums">
-                      <Rolling value={share} format={(value) => formatPercent(value, locale)} />
+                      <AnimatedNumber
+                        value={share}
+                        format={(value) => formatPercent(value, locale)}
+                      />
                     </span>
                   </span>
                 )}
               </td>
               <td className="py-2 text-end align-middle tabular-nums">
-                <Rolling value={row.tokens} format={(value) => formatTokens(value, locale)} />
+                <AnimatedNumber
+                  value={row.tokens}
+                  format={(value) => formatTokens(value, locale)}
+                />
               </td>
             </tr>
           );
@@ -500,11 +480,11 @@ export function TokenUsageSkeleton({ label }: { label: string }) {
     <div role="status" className="@container">
       <span className="sr-only">{label}</span>
       <div aria-hidden="true" className="flex flex-col gap-10">
-        <div className="grid gap-x-8 gap-y-3 @md:grid-cols-2">
+        <div className="grid gap-x-2 gap-y-3 @md:grid-cols-2">
           {[0, 1].map((figure) => (
             <div
               key={figure}
-              className="flex items-center justify-between gap-4 border-b border-border/40 pb-3"
+              className="flex items-center justify-between gap-4 border-b border-border/40 pb-3 @md:first:pe-6"
             >
               <div className="h-5">
                 <Skeleton width={96} height={14} />
@@ -552,9 +532,9 @@ export function TokenUsageSkeleton({ label }: { label: string }) {
           <div className="h-5">
             <Skeleton width={64} height={14} />
           </div>
-          <div className="grid grid-cols-2 gap-3 @2xl:grid-cols-4">
+          <div className="grid grid-cols-2 gap-x-2 gap-y-3 @2xl:grid-cols-4">
             {[0, 1, 2, 3].map((tile) => (
-              <div key={tile} className="flex min-w-0 flex-col gap-1.5">
+              <div key={tile} className="flex min-w-0 flex-col gap-1.5 odd:pe-4 @2xl:not-last:pe-4">
                 <div className="h-4">
                   <Skeleton width="50%" height={12} />
                 </div>
@@ -665,18 +645,18 @@ export function TokenUsageBlocks({
       aria-busy={loading}
     >
       <div className="flex flex-col gap-2">
-        <dl className="grid gap-x-8 gap-y-3 @md:grid-cols-2">
+        <dl className="grid gap-x-2 gap-y-3 @md:grid-cols-2">
           {figures.map(({ key, value, format, icon: FigureIcon }) => (
             <div
               key={key}
-              className="flex items-center justify-between gap-4 border-b border-border/40 pb-3"
+              className="flex items-center justify-between gap-4 border-b border-border/40 pb-3 @md:first:pe-6"
             >
               <dt className={cn("flex min-w-0 items-center gap-3", SETTINGS_TITLE_CLASS)}>
                 <FigureIcon aria-hidden="true" className={SETTINGS_ICON_CLASS} />
                 {msg(key)}
               </dt>
               <dd className="text-sm font-medium tabular-nums text-foreground">
-                <Rolling value={value} format={format} />
+                <AnimatedNumber value={value} format={format} />
               </dd>
             </div>
           ))}
@@ -750,20 +730,20 @@ export function TokenUsageBlocks({
       <ModelTable usage={usage} color={color} locale={locale} />
       <section className="flex flex-col gap-3">
         <SettingsHeading>{msg("localUsage.totals")}</SettingsHeading>
-        <dl className="grid grid-cols-2 gap-3 @2xl:grid-cols-4">
+        <dl className="grid grid-cols-2 gap-x-2 gap-y-3 @2xl:grid-cols-4">
           {totals.map(({ key, value, format, share }, index) => (
             // The label leads the tile; the figure carries the weight; the meter and its
             // percent close it, so the bar's share is readable, not only seen.
             <div
               key={key}
-              className="usage-swap flex min-w-0 flex-col gap-1.5"
+              className="usage-swap flex min-w-0 flex-col gap-1.5 odd:pe-4 @2xl:not-last:pe-4"
               style={{ animationDelay: `${index * 40}ms` }}
             >
               <dt className="truncate text-xs font-medium text-muted-foreground">{msg(key)}</dt>
               {/* A dl group holds only dt and dd, so the meter sits inside the dd. */}
               <dd className="flex flex-col gap-3">
                 <span className="text-xl font-semibold tracking-tight tabular-nums">
-                  <Rolling value={value} format={format} />
+                  <AnimatedNumber value={value} format={format} />
                 </span>
                 <span className="flex items-center gap-2">
                   <span

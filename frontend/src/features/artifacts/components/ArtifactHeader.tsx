@@ -3,7 +3,8 @@
 import * as React from "react";
 
 import { msg } from "@/shared/lib/messages";
-import { ArrowLeft, Check, Code, Copy, DownloadSimple, Eye } from "@/shared/ui/icons";
+import { CopyButton } from "@/shared/ui/copy-button";
+import { ArrowLeft, Code, DownloadSimple, Eye } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Segmented } from "@/shared/ui/segmented";
 
@@ -66,20 +67,6 @@ export function ArtifactHeader({
   /** The phone view's way back to the chat. */
   onBack?: () => void;
 }) {
-  const [copied, setCopied] = React.useState(false);
-  React.useEffect(() => {
-    if (!copied) return;
-    const id = window.setTimeout(() => setCopied(false), 1500);
-    return () => window.clearTimeout(id);
-  }, [copied]);
-
-  const copy = () => {
-    if (content === null) return;
-    void navigator.clipboard?.writeText(content).then(
-      () => setCopied(true),
-      () => {},
-    );
-  };
   const download = () => {
     if (content === null) return;
     const url = URL.createObjectURL(new Blob([content], { type: "text/plain;charset=utf-8" }));
@@ -94,58 +81,60 @@ export function ArtifactHeader({
   // The tab already names the artifact, so the header holds only its controls.
   return (
     <div className="shrink-0 border-b border-border/60">
-      <div className="flex min-h-11 flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1.5">
-        {onBack && (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={msg("artifacts.back")}
-            onClick={onBack}
-          >
-            <ArrowLeft className="rtl:-scale-x-100" aria-hidden />
-          </Button>
-        )}
-        {versions && <div className="flex shrink-0 items-center">{versions}</div>}
-        {kind === "app" && content !== null && appNetworkOn(content) && (
-          <span
-            title={msg("artifacts.runtime.network_on_hint")}
-            className="shrink-0 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300"
-          >
-            {msg("artifacts.runtime.network_on")}
-          </span>
-        )}
-        <div className="ms-auto flex shrink-0 flex-wrap items-center gap-2">
-          <Segmented<ArtifactView>
-            size="sm"
-            iconOnly
-            segmentClassName="min-w-9"
-            value={view}
-            onChange={onView}
-            options={[
-              {
-                value: "preview",
-                label: msg("artifacts.preview"),
-                tip: msg("artifacts.preview"),
-                icon: <Eye aria-hidden className="size-3.5" />,
-              },
-              {
-                value: "code",
-                label: msg("artifacts.code"),
-                tip: msg("artifacts.code"),
-                icon: <Code aria-hidden className="size-3.5" />,
-              },
-            ]}
-          />
+      <div className="flex min-h-11 flex-wrap items-center justify-end gap-x-2 gap-y-1 px-2 py-1.5">
+        <div className="me-auto flex items-center gap-2">
+          {onBack && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={msg("artifacts.back")}
+              onClick={onBack}
+            >
+              <ArrowLeft className="rtl:-scale-x-100" aria-hidden />
+            </Button>
+          )}
+          {versions && <div className="flex shrink-0 items-center">{versions}</div>}
+          {kind === "app" && content !== null && appNetworkOn(content) && (
+            <span
+              title={msg("artifacts.runtime.network_on_hint")}
+              className="shrink-0 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300"
+            >
+              {msg("artifacts.runtime.network_on")}
+            </span>
+          )}
+        </div>
+        <Segmented<ArtifactView>
+          size="sm"
+          iconOnly
+          segmentClassName="min-w-9"
+          value={view}
+          onChange={onView}
+          options={[
+            {
+              value: "preview",
+              label: msg("artifacts.preview"),
+              tip: msg("artifacts.preview"),
+              icon: <Eye aria-hidden className="size-3.5" />,
+            },
+            {
+              value: "code",
+              label: msg("artifacts.code"),
+              tip: msg("artifacts.code"),
+              icon: <Code aria-hidden className="size-3.5" />,
+            },
+          ]}
+        />
+        {/* A pane too narrow for one row puts these below the version menu and the views. */}
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
           {actions}
-          <Button
-            variant="ghost"
+          <CopyButton
             size="icon-sm"
-            aria-label={copied ? msg("artifacts.copied") : msg("artifacts.copy")}
+            iconClassName="size-4"
+            text={content ?? ""}
+            ariaLabel={msg("artifacts.copy")}
+            copiedAriaLabel={msg("artifacts.copied")}
             disabled={content === null}
-            onClick={copy}
-          >
-            {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
-          </Button>
+          />
           <Button
             variant="ghost"
             size="icon-sm"

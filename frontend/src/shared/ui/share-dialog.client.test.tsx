@@ -58,11 +58,15 @@ for (const name of Object.getOwnPropertyNames(dom.window)) {
 }
 
 let calls: string[] = [];
+let bodies: string[] = [];
+let answerSearch: ((prefix: string) => Promise<string[]>) | null = null;
 let statusFails = false;
 let sharingFails = false;
+let sharingHangs = false;
 globalThis.fetch = ((input: string, init?: RequestInit) => {
   const path = input.replace("http://localhost:8000", "");
   calls.push(`${init?.method ?? "GET"} ${path}`);
+  if (typeof init?.body === "string") bodies.push(init.body);
   const json = (body: unknown, status = 200) =>
     Promise.resolve(new Response(JSON.stringify(body), { status }));
   if (path === "/local/hosted-link/status")
@@ -70,9 +74,15 @@ globalThis.fetch = ((input: string, init?: RequestInit) => {
       ? json({ detail: "down" }, 500)
       : json({ linked: true, account_email: "me@x.test" });
   if (path === "/local/hosted-link/whoami") return json({ email: "me@x.test", name: "Me" });
+  if (path.includes("/users/search")) {
+    const prefix = new URL(input, "http://localhost").searchParams.get("q") ?? "";
+    if (answerSearch) return answerSearch(prefix).then((usernames) => json({ usernames }));
+    return json({ usernames: ["noa@x.test", "nir@x.test"] });
+  }
   const id = /\/(?:conversations|optimizations)\/([^/]+)\/(?:sharing|visibility)/.exec(path)?.[1];
   if (!id) return json({});
   if (sharingFails) return json({ detail: "down" }, 502);
+  if (sharingHangs) return new Promise<Response>(() => {});
   return json({
     is_private: true,
     general_access: "anyone",
@@ -185,6 +195,43 @@ void test("a hosted run shares through the hosted proxy with a hosted link", asy
   await unmount();
 });
 
+void test("an open dialog sets the point around which the page steps back", async () => {
+  const page = document.createElement("main");
+  page.className = "page-step-back";
+  Object.defineProperty(page, "offsetHeight", { value: 2000 });
+  page.getBoundingClientRect = () => ({ top: -100, height: 2000 }) as DOMRect;
+  document.body.append(page);
+  const { show, unmount } = mount();
+  const run = (open: boolean) => (
+    <ShareDialog optimizationId="r1" open={open} onOpenChange={noop} hideTrigger />
+  );
+  await show(run(false));
+  assert.equal(page.style.transformOrigin, "");
+  await show(run(true));
+  assert.equal(page.style.transformOrigin, `50% ${window.innerHeight / 2 + 100}px`);
+  await unmount();
+  page.remove();
+});
+
+void test("the loading dialog draws the rows that the loaded dialog had", async () => {
+  const rows = () => document.querySelectorAll('[role="dialog"] .space-y-3 > *').length;
+  const run = (id: string) => (
+    <ShareDialog optimizationId={id} source="hosted" open onOpenChange={noop} hideTrigger />
+  );
+  const loaded = mount();
+  await loaded.show(run("r1"));
+  assert.match(dialogText(), /tok-r1/);
+  const loadedRows = rows();
+  await loaded.unmount();
+  sharingHangs = true;
+  const loading = mount();
+  await loading.show(run("r2"));
+  assert.doesNotMatch(dialogText(), /tok-r2/);
+  assert.equal(rows(), loadedRows);
+  sharingHangs = false;
+  await loading.unmount();
+});
+
 void test("a run on this Mac keeps only its Explore row", async () => {
   const { show, unmount } = mount();
   calls = [];
@@ -220,6 +267,119 @@ void test("each run sharing call goes to the source of the run", async () => {
       `POST ${run}/sharing/transfer`,
     ]);
   }
+});
+
+void test("arrow keys pick an invite result, and Enter alone keeps the typed name", async () => {
+  const { show, unmount } = mount();
+  // A run with an owner on the hosted account has the invite field.
+  await show(<ShareDialog optimizationId="r9" source="hosted" open onOpenChange={noop} hideTrigger />);
+  const input = document.querySelector<HTMLInputElement>('[role="dialog"] input[role="combobox"]')!;
+  const type = (text: string) =>
+    React.act(async () => {
+      input.focus();
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        text,
+      );
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+  const press = (key: string) =>
+    React.act(async () => {
+      input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+  const active = () =>
+    document.getElementById(input.getAttribute("aria-activedescendant") ?? "")?.textContent;
+  const invited = () => calls.filter((call) => call.startsWith("POST") && call.includes("members"));
+
+  calls = [];
+  // jsdom has no layout, so it has no scrollIntoView.
+  dom.window.Element.prototype.scrollIntoView = () => {};
+  await type("n");
+  assert.equal(document.querySelectorAll('[role="listbox"] > [role="option"]').length, 2);
+  assert.equal(input.getAttribute("aria-expanded"), "true");
+  assert.equal(active(), undefined);
+  await press("ArrowDown");
+  assert.equal(active(), "noa@x.test");
+  await press("ArrowDown");
+  assert.equal(active(), "nir@x.test");
+  await type("ni");
+  assert.equal(active(), undefined);
+
+  bodies = [];
+  await press("Enter");
+  assert.equal(JSON.parse(bodies.at(-1)!).username, "ni");
+  await type("n");
+  await press("ArrowUp");
+  await press("Enter");
+  assert.equal(JSON.parse(bodies.at(-1)!).username, "nir@x.test");
+  assert.equal(invited().length, 2);
+  await unmount();
+});
+
+void test("a list for older text cannot be marked, also when its answer is late", async () => {
+  const { show, unmount } = mount();
+  const answers = new Map<string, (names: string[]) => void>();
+  answerSearch = (prefix) => new Promise((resolve) => answers.set(prefix, resolve));
+  await show(<ShareDialog optimizationId="r9" source="hosted" open onOpenChange={noop} hideTrigger />);
+  const input = document.querySelector<HTMLInputElement>('[role="dialog"] input[role="combobox"]')!;
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const type = (text: string, ms: number) =>
+    React.act(async () => {
+      input.focus();
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        text,
+      );
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      await wait(ms);
+    });
+  const press = (key: string) =>
+    React.act(async () => {
+      input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true }));
+      await wait(20);
+    });
+  const answer = (prefix: string, names: string[]) =>
+    React.act(async () => {
+      answers.get(prefix)!(names);
+      await wait(20);
+    });
+  const options = () =>
+    [...document.querySelectorAll('[role="listbox"] > [role="option"]')].map((o) => o.textContent);
+  const active = () => input.getAttribute("aria-activedescendant");
+  dom.window.Element.prototype.scrollIntoView = () => {};
+
+  await type("m", 250);
+  await answer("m", ["mike", "maya"]);
+  assert.deepEqual(options(), ["mike", "maya"]);
+  // The search for "ma" has not started yet; the list for "m" is gone at once.
+  await type("ma", 0);
+  await press("ArrowDown");
+  assert.deepEqual(options(), []);
+  assert.equal(active(), null);
+
+  await React.act(() => wait(250));
+  await type("may", 250);
+  await answer("may", ["maya"]);
+  await answer("ma", ["mark", "maya"]);
+  assert.deepEqual(options(), ["maya"]);
+
+  // An answer that comes in the pause before the next search is late too.
+  await type("n", 250);
+  await type("ni", 0);
+  await answer("n", ["noa"]);
+  assert.deepEqual(options(), []);
+
+  await type("", 250);
+  assert.equal(input.getAttribute("aria-expanded"), "false");
+  bodies = [];
+  await type("ma", 250);
+  await press("ArrowDown");
+  await press("Enter");
+  assert.equal(JSON.parse(bodies.at(-1)!).username, "ma");
+  answerSearch = null;
+  await unmount();
 });
 
 void test("only a chat gets the Web mode advice", async () => {
@@ -277,4 +437,37 @@ void test("a failed load of a hosted item offers a retry", async () => {
     assert.match(dialogText(), /friend-of-/);
     await unmount();
   }
+});
+
+void test("each copy of the share link is announced", async () => {
+  Object.defineProperty(dom.window.navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: async () => undefined },
+  });
+  if (navigator !== dom.window.navigator)
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: dom.window.navigator.clipboard,
+    });
+  const { show, unmount } = mount();
+  await show(
+    <ShareDialog optimizationId="r1" source="hosted" open onOpenChange={noop} hideTrigger />,
+  );
+  const button = document.querySelector<HTMLElement>('[role="dialog"] [aria-label="Copy link"]');
+  const region = button?.parentElement?.querySelector('[role="status"]');
+  assert.ok(button && region, dialogText());
+  assert.equal(region.textContent, "", "the empty region is there before the copy");
+  const copy = () =>
+    React.act(async () => {
+      button.click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+  await copy();
+  assert.equal(region.textContent, "Link copied");
+  assert.equal(button.getAttribute("aria-label"), "Copy link", "the name is not read as well");
+  const first = region.firstChild;
+  await copy();
+  assert.equal(region.textContent, "Link copied");
+  assert.notEqual(region.firstChild, first, "a second copy adds a new node");
+  await unmount();
 });

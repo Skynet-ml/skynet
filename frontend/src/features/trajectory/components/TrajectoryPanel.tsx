@@ -1,5 +1,6 @@
 "use client";
 
+import { PulseOnChange } from "@/shared/ui/count-badge";
 import { PingDot } from "@/shared/ui/ping-dot";
 import { motion } from "motion/react";
 import { GitBranch } from "@/shared/ui/icons";
@@ -10,6 +11,7 @@ import { FadeIn } from "@/shared/ui/motion";
 import { HelpTip } from "@/shared/ui/help-tip";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { TERMS } from "@/shared/lib/terms";
+import { runScoreDecimals } from "@/shared/lib/blackbox-scores";
 import {
   extractCandidates,
   extractMinibatch,
@@ -175,7 +177,14 @@ export function TrajectoryPanel({ job, blackbox, source, replay = false }: Traje
     [candidates],
   );
 
+  const scoreDecimals = useMemo(
+    () => runScoreDecimals({ progress_events: job.progress_events, blackbox_result: job.blackbox_result }),
+    [job.progress_events, job.blackbox_result],
+  );
+
   if (candidates.length === 0) return null;
+
+  const candidateCount = formatMsg("trajectory.header.candidates", { count: candidates.length });
 
   return (
     <FadeIn delay={0.12}>
@@ -200,12 +209,12 @@ export function TrajectoryPanel({ job, blackbox, source, replay = false }: Traje
               className="flex shrink-0 items-center gap-1.5 rounded-md border border-border/50 bg-background/80 px-3 py-1 text-[0.6875rem] font-semibold uppercase tracking-wider rtl:tracking-normal text-muted-foreground/80 backdrop-blur"
             >
               <PingDot size="sm" />
-              <span className="tabular-nums">{candidates.length}</span>
+              <PulseOnChange className="tabular-nums">{candidates.length}</PulseOnChange>
               <span>{TERMS.candidatePlural}</span>
             </motion.div>
           ) : (
-            <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wider rtl:tracking-normal text-muted-foreground">
-              <span className="tabular-nums">{candidates.length}</span> {TERMS.candidatePlural}
+            <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wider rtl:tracking-normal text-muted-foreground [font-variant-numeric:tabular-nums]">
+              {candidateCount}
             </span>
           )}
         </CardHeader>
@@ -226,6 +235,7 @@ export function TrajectoryPanel({ job, blackbox, source, replay = false }: Traje
             layoutWithoutRejected={layoutWithoutRejected}
             selectedId={selectedTreeId}
             newestId={newestId}
+            scoreDecimals={scoreDecimals}
             onSelectCandidate={handleSelectCandidate}
             onSelectRejected={handleSelectRejected}
           />
@@ -235,6 +245,7 @@ export function TrajectoryPanel({ job, blackbox, source, replay = false }: Traje
             onOpenChange={setDrawerOpen}
             minibatch={minibatch}
             minimize={minimize}
+            scoreDecimals={scoreDecimals}
             blackbox={blackbox}
             implementation={replay ? { optimizationId: job.optimization_id, source, windowFor } : undefined}
           />
