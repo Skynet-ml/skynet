@@ -3085,6 +3085,29 @@ class ArtifactConnectorGrantModel(Base):
     )
 
 
+# The tokens that a vendor counted for a request with no user text (SKY-1456).
+# ``key`` is a hash of the request, from ``vendor_count_store.count_key``.
+class VendorCountModel(Base):
+    __tablename__ = "vendor_count_cache"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    vendor: Mapped[str] = mapped_column(String(16), nullable=False)
+    model: Mapped[str] = mapped_column(String(128), nullable=False)
+    tokens: Mapped[int] = mapped_column(Integer, nullable=False)
+    counted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+
+
+# The count requests that all servers together sent to a vendor in the current
+# minute (SKY-1456). No request goes out before ``paused_until``.
+class VendorCountLimitModel(Base):
+    __tablename__ = "vendor_count_limits"
+
+    vendor: Mapped[str] = mapped_column(String(16), primary_key=True)
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used: Mapped[int] = mapped_column(Integer, nullable=False)
+    paused_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class ChatScheduleModel(LeaseMixin, Base):
     """A prompt that an agent chat runs by itself: a loop, a calendar rule or one later run.
 

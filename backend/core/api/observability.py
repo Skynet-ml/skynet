@@ -59,6 +59,7 @@ from ..service_gateway.agents.chat_box_hold import settle_lost_holds
 from ..service_gateway.agents.chat_environment_setup import drop_old_copies
 from ..service_gateway.agents.chat_storage_hold import settle_ended_storage
 from ..service_gateway.agents.chat_workspace import VercelSnapshots
+from ..service_gateway.agents.vendor_count_store import purge_old_counts
 from ..storage.usage import purge_expired_staged_datasets
 from ..telemetry import record_server_event
 from ..telemetry.run_outcome import failed_properties
@@ -809,7 +810,7 @@ class StagedDatasetSweeper:
             self._thread.join(timeout=2.0)
 
     def sweep_once(self) -> int:
-        """Acquire the leader-election lock and run one staged-dataset TTL pass.
+        """Acquire the leader-election lock, run one staged-dataset TTL pass and delete old vendor token counts.
 
         Returns:
             The number of staged rows deleted by the sweep, or ``0`` if this
@@ -819,7 +820,9 @@ class StagedDatasetSweeper:
             return 0
         if self._engine.dialect.name != "postgresql":
             try:
-                return purge_expired_staged_datasets(self._engine, max_age_seconds=self._ttl_seconds)
+                purged = purge_expired_staged_datasets(self._engine, max_age_seconds=self._ttl_seconds)
+                purge_old_counts(self._engine)
+                return purged
             except Exception:
                 logger.warning("Staged dataset sweep failed", exc_info=True)
                 return 0
@@ -831,7 +834,9 @@ class StagedDatasetSweeper:
                 ).scalar()
                 if not acquired:
                     return 0
-            return purge_expired_staged_datasets(self._engine, max_age_seconds=self._ttl_seconds)
+            purged = purge_expired_staged_datasets(self._engine, max_age_seconds=self._ttl_seconds)
+            purge_old_counts(self._engine)
+            return purged
         except Exception:
             logger.warning("Staged dataset sweep failed", exc_info=True)
             return 0

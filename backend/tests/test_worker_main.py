@@ -24,6 +24,7 @@ def test_run_worker_boots_against_the_real_store_signatures(monkeypatch, compact
         "configure_error_reporting",
         "configure_notification_preferences",
         "configure_data_policy",
+        "configure_vendor_counts",
         "get_worker",
         "start_orphan_recovery_sweeper",
         "start_embedding_index_sweeper",
