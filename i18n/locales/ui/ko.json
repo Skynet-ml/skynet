@@ -3295,6 +3295,7 @@
   "tooltip.submit.reflection_minibatch": "오류 패턴을 찾기 위해 모델이 각 피드백 라운드에서 확인하는 예제 수",
   "trajectory.a11y.node_label": "후보 {id}, 생성 {gen}, 점수 {score}",
   "trajectory.a11y.ghost_label": "후보 {parent}의 거부된 제안, 점수 {score}",
+  "trajectory.header.candidates": "{count, plural, other {후보 #개}}",
   "trajectory.a11y.tree_label": "최적화의 후보 트리",
   "trajectory.controls.fullscreen_enter": "전체 화면 시작",
   "trajectory.controls.fullscreen_exit": "전체 화면 종료",

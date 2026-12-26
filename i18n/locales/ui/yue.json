@@ -3059,6 +3059,7 @@
   "tooltip.submit.blackbox.review_scorer": "候選點樣被評分：評分器類型、執行佢哋嘅模型，以及每次執行嘅逾時",
   "trajectory.a11y.node_label": "候選 {id}，第 {gen} 代，得分 {score}",
   "trajectory.a11y.ghost_label": "由候選 {parent} 提出但被拒絕嘅建議，得分 {score}",
+  "trajectory.header.candidates": "{count, plural, other {# 個候選項目}}",
   "trajectory.a11y.tree_label": "優化候選方案樹",
   "trajectory.controls.fullscreen_enter": "進入全螢幕",
   "trajectory.controls.fullscreen_exit": "離開全螢幕",

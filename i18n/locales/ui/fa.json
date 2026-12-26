@@ -3295,6 +3295,7 @@
   "tooltip.submit.reflection_minibatch": "تعداد نمونه‌هایی که مدل در هر دور بازخورد بررسی می‌کند تا الگوهای خطا را بیابد",
   "trajectory.a11y.node_label": "نامزد {id}، نسل {gen}، امتیاز {score}",
   "trajectory.a11y.ghost_label": "پیشنهاد ردشده از نامزد {parent}، امتیاز {score}",
+  "trajectory.header.candidates": "{count, plural, one {# نامزد} other {# نامزد}}",
   "trajectory.a11y.tree_label": "درخت نامزدهای بهینه‌سازی",
   "trajectory.controls.fullscreen_enter": "ورود به حالت تمام‌صفحه",
   "trajectory.controls.fullscreen_exit": "خروج از حالت تمام‌صفحه",

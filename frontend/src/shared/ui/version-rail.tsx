@@ -58,11 +58,13 @@ function VersionRow({
   index,
   selected,
   onSelect,
+  scoreDecimals,
 }: {
   versions: RailVersion[];
   index: number;
   selected: boolean;
   onSelect: () => void;
+  scoreDecimals?: number;
 }) {
   const version = versions[index];
   if (!version) return null;
@@ -82,11 +84,11 @@ function VersionRow({
       </span>
       {version.score !== undefined && (
         <span className={version.score == null ? "text-muted-foreground/60" : undefined}>
-          {formatBlackboxScore(version.score)}
+          {formatBlackboxScore(version.score, scoreDecimals)}
         </span>
       )}
       {delta != null && (
-        <span className="text-muted-foreground/80">{formatBlackboxDelta(delta)}</span>
+        <span className="text-muted-foreground/80">{formatBlackboxDelta(delta, scoreDecimals)}</span>
       )}
       <span className="ms-auto flex shrink-0 items-center gap-1.5 text-[0.6875rem] text-muted-foreground">
         {version.isBest && <BestMark />}
@@ -107,12 +109,15 @@ export function VersionRail({
   index,
   onSelect,
   triggerId = "blackbox-version-trigger",
+  scoreDecimals,
 }: {
   versions: RailVersion[];
   index: number;
   onSelect: (index: number) => void;
   /** The list button's id, for a host that moves focus back to it. */
   triggerId?: string;
+  /** How many decimals every score of the run shows (see runScoreDecimals). */
+  scoreDecimals?: number;
 }) {
   const current = versions[index];
   if (!current) return null;
@@ -123,7 +128,7 @@ export function VersionRail({
   const scoreLabel = current.score !== undefined && (
     <span className="text-muted-foreground">
       {"· "}
-      {formatBlackboxScore(current.score)}
+      {formatBlackboxScore(current.score, scoreDecimals)}
     </span>
   );
 
@@ -186,6 +191,7 @@ export function VersionRail({
                 index={i}
                 selected={i === index}
                 onSelect={() => onSelect(i)}
+                scoreDecimals={scoreDecimals}
               />
             ))}
           </DropdownMenuContent>

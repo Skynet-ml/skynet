@@ -69,7 +69,7 @@ void describe("formatScore", () => {
     const html = renderToStaticMarkup(<>{formatScore(job)}</>);
     assert.match(html, /--success/);
     assert.match(html, /\(\+0\.15\)/);
-    assert.match(html, /title="0\.9 → 0\.75 · Lower is better"/);
+    assert.match(html, /title="0\.90 → 0\.75 · Lower is better"/);
   });
 
   void it("SKY-750: shows no lower-is-better note for a maximize run", () => {

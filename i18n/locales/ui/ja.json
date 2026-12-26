@@ -3295,6 +3295,7 @@
   "tooltip.submit.reflection_minibatch": "エラーのパターンを見つけるために、モデルが各フィードバックラウンドで確認するサンプル数",
   "trajectory.a11y.node_label": "候補 {id}、生成 {gen}、スコア {score}",
   "trajectory.a11y.ghost_label": "候補 {parent} からの却下された提案、スコア {score}",
+  "trajectory.header.candidates": "{count, plural, other {# 候補}}",
   "trajectory.a11y.tree_label": "最適化の候補ツリー",
   "trajectory.controls.fullscreen_enter": "全画面表示にする",
   "trajectory.controls.fullscreen_exit": "全画面表示を終了",

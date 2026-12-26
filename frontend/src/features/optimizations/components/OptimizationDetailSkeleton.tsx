@@ -20,19 +20,23 @@ import { RunAccessBanner } from "./RunAccessBanner";
 
 /*
  * Mirrors OptimizationDetailView: header card, tab bar, then the run Overview
- * (status line, pipeline, score cards, trajectory).
+ * (pipeline, score cards, trajectory, score progression). A finished run has no
+ * status line, so a cold visit draws none.
  *
  * A view rendered before in this tab remembered its tab and stage counts (see
  * run-kind-hint.ts), so a revisit draws exactly those; a cold visit draws the
  * most common shape for the run's kind.
  */
 
-const GENERIC_STAGE: StageShape = { detail: false, foot: "time" };
+// Cold-visit stages (plannedStageKeys): a run on the auto strategy has four. In
+// a finished run each has its elapsed chip, and the search names its engine.
+const GENERIC_STAGES: readonly StageShape[] = [false, true, false, false].map((detail) => ({
+  detail,
+  foot: "chip",
+}));
 
-// Cold-visit stage count (plannedStageKeys): a run on the auto strategy has four.
 function stageShapes(shape: RunShape | undefined): readonly StageShape[] {
-  if (shape?.stages?.length) return shape.stages;
-  return Array.from({ length: 4 }, () => GENERIC_STAGE);
+  return shape?.stages?.length ? shape.stages : GENERIC_STAGES;
 }
 
 // Lays out a remembered header line in its own font so the bone wraps onto
@@ -198,7 +202,7 @@ export function OptimizationDetailSkeleton() {
               </span>
               {shape && "name" in shape ? (
                 shape.name && (
-                  <h2 className="text-lg font-bold tracking-tight sm:text-xl" dir="auto">
+                  <h2 className="text-balance text-lg font-bold tracking-tight sm:text-xl" dir="auto">
                     <TextBone text={shape.name} />
                   </h2>
                 )
@@ -220,12 +224,12 @@ export function OptimizationDetailSkeleton() {
               </span>
             )}
             {params?.id ? (
-              <span className="inline-flex items-center gap-1">
+              // The copy button: an icon and the id, 44px high on touch.
+              <span className="flex items-center gap-1.5 any-pointer-coarse:min-h-[44px]">
+                <span className="size-3.5 shrink-0" />
                 <code className="font-mono text-xs break-all" dir="ltr">
                   <TextBone text={params.id} />
                 </code>
-                {/* The icon-xs copy button. */}
-                <span className="flex size-7 any-pointer-coarse:size-[44px]" />
               </span>
             ) : (
               <div className="flex min-h-7 items-center any-pointer-coarse:min-h-[44px]">
@@ -283,10 +287,6 @@ export function OptimizationDetailSkeleton() {
               <MeasuredOverviewBone blocks={measured} stages={stageShapes(shape)} />
             ) : (
               <div className="space-y-6">
-                <p className="w-[70%] max-w-[460px] text-sm">
-                  <Skeleton />
-                </p>
-
                 <PipelineStagesBone stages={stageShapes(shape)} />
 
                 <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
@@ -352,6 +352,22 @@ export function OptimizationDetailSkeleton() {
                       ) : (
                         <Skeleton height={560} borderRadius={12} />
                       )}
+                    </CardContent>
+                  </Card>
+                )}
+
+                {/* The score progression card. */}
+                {trajectory !== "none" && (
+                  <Card>
+                    <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-x-4 gap-y-1">
+                      <span className="flex h-6 items-center gap-2">
+                        <Skeleton width={16} height={16} />
+                        <Skeleton width={140} height={16} />
+                      </span>
+                      <Skeleton width={150} height={12} />
+                    </CardHeader>
+                    <CardContent>
+                      <Skeleton height={220} borderRadius={12} containerClassName="block leading-none" />
                     </CardContent>
                   </Card>
                 )}

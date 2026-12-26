@@ -96,6 +96,7 @@ void test("a node with only a ring has a click area as large as the node, and a 
           live={false}
           selectedId={null}
           newestId={null}
+          scoreDecimals={2}
           onSelect={(id: string) => picked.push(id)}
         />
       </TooltipProvider>,
@@ -120,6 +121,11 @@ void test("a node with only a ring has a click area as large as the node, and a 
     assert.equal(n!.getAttribute("pointer-events"), "none");
     assert.equal(n!.getAttribute("text-anchor"), "middle");
   }
+  // Sibling scores show the same number of decimals.
+  assert.deepEqual(
+    nodes.map((node) => node.querySelector("text[data-node-score]")?.textContent),
+    ["0.50", "0.60", "0.70"],
+  );
   await React.act(async () => {
     nodes[1]!.querySelector("[data-node-hit]")!.dispatchEvent(
       new dom.window.MouseEvent("click", { bubbles: true, cancelable: true }),

@@ -25,6 +25,7 @@ import {
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  useRef,
 } from "react";
 import {
   BLACKBOX_STR_CANDIDATE_KEY,
@@ -111,6 +112,8 @@ export interface TrajectoryDrawerProps {
   minibatch: MinibatchEntry[];
   // Whether a lower score is better, for the case shading and score hints.
   minimize?: boolean;
+  // How many decimals every score of the run shows (see runScoreDecimals).
+  scoreDecimals: number;
   // What the run was configured to optimize, so the drawer names a candidate
   // by what it is, shows per-case scores only when cases exist and reads the
   // scorer's notes as such.
@@ -332,6 +335,7 @@ export function TrajectoryDrawer({
   onOpenChange,
   minibatch,
   minimize = false,
+  scoreDecimals,
   blackbox,
   caseRuns,
   onOpenRun,
@@ -371,11 +375,26 @@ export function TrajectoryDrawer({
   );
   const start = drawerWidthDefault(fileBrowser);
   const [width, setWidth] = useDrawerWidth(start.key, start.px);
+  // The drawer has no trigger element, so it returns the focus to the node that opened it.
+  const openerRef = useRef<Element | null>(null);
+  const returnFocus = {
+    onOpenAutoFocus: () => {
+      openerRef.current = document.activeElement;
+    },
+    onCloseAutoFocus: (e: Event) => {
+      e.preventDefault();
+      const opener = openerRef.current;
+      if (opener instanceof HTMLElement || opener instanceof SVGElement) {
+        opener.focus({ preventScroll: true });
+      }
+    },
+  };
   const widthStyle = { "--drawer-w": `${width}px` } as CSSProperties;
   if (view === null) {
     return (
       <Sheet open={open} onOpenChange={onOpenChange}>
         <SheetContent
+          {...returnFocus}
           side={isRtl ? "left" : "right"}
           className={cn("w-full sm:max-w-md overflow-hidden", DRAWER_WIDTH_CLASS)}
           style={widthStyle}
@@ -392,6 +411,7 @@ export function TrajectoryDrawer({
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
+        {...returnFocus}
         side={isRtl ? "left" : "right"}
         className={cn(
           "w-full overflow-hidden flex flex-col",
@@ -405,6 +425,7 @@ export function TrajectoryDrawer({
           view={view}
           minibatch={minibatch}
           minimize={minimize}
+          scoreDecimals={scoreDecimals}
           blackbox={blackbox}
           caseRuns={caseRuns}
           onOpenRun={onOpenRun}
@@ -420,6 +441,7 @@ function NodeBody({
   view,
   minibatch,
   minimize,
+  scoreDecimals,
   blackbox,
   caseRuns,
   onOpenRun,
@@ -429,6 +451,7 @@ function NodeBody({
   view: NodeView;
   minibatch: MinibatchEntry[];
   minimize: boolean;
+  scoreDecimals: number;
   blackbox: BlackboxTrajectoryContext;
   caseRuns?: (exampleId: string) => AgentRunSummary[];
   onOpenRun?: (run: AgentRunSummary) => void;
@@ -523,7 +546,7 @@ function NodeBody({
           ) : null}
           <StatTile
             label={scoreLabel}
-            value={view.score === null ? "—" : formatBlackboxScore(view.score)}
+            value={formatBlackboxScore(view.score, scoreDecimals)}
             sub={scoreSub}
             tone={view.kind === "rejected" ? "rejected" : "accepted"}
             emphasis
@@ -531,7 +554,7 @@ function NodeBody({
           {view.parentScoreOnMinibatch !== null ? (
             <StatTile
               label={msg("trajectory.node.header.label.parent_score")}
-              value={formatBlackboxScore(view.parentScoreOnMinibatch)}
+              value={formatBlackboxScore(view.parentScoreOnMinibatch, scoreDecimals)}
               tone="muted"
             />
           ) : null}
@@ -632,7 +655,7 @@ function NodeBody({
         {/* The score tiles moved into the Evaluation tab; screen readers still
             hear the score when the drawer opens. */}
         <SheetDescription className="sr-only">
-          {scoreLabel}: {view.score === null ? "—" : formatBlackboxScore(view.score)}
+          {scoreLabel}: {formatBlackboxScore(view.score, scoreDecimals)}
         </SheetDescription>
       </SheetHeader>
 
