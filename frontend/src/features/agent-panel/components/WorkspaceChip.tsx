@@ -28,6 +28,7 @@ import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { listGithubBranches, type ChatEnvironment } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
+import { FOCUS_RING } from "@/shared/lib/focus-ring";
 import { cn } from "@/shared/lib/utils";
 
 import type { ConversationSummary } from "../lib/conversation-api";
@@ -86,8 +87,7 @@ function recentWorkspaces(
 }
 
 /** One labeled chip in the new chat's bar. */
-const CHIP_CLASS =
-  "inline-flex h-7 min-w-0 shrink cursor-pointer items-center gap-1.5 rounded-lg px-2 text-xs text-muted-foreground transition-all duration-150 hover:bg-accent/60 hover:text-foreground active:scale-[0.97] [@media(hover:none)_and_(pointer:coarse)]:h-11";
+const CHIP_CLASS = `${FOCUS_RING} inline-flex h-7 min-w-0 shrink cursor-pointer items-center gap-1.5 rounded-lg px-2 text-xs text-muted-foreground transition-all duration-150 hover:bg-accent/60 hover:text-foreground active:scale-[0.97] [@media(hover:none)_and_(pointer:coarse)]:h-11`;
 
 /**
  * The composer's environment picker: it binds a chat to a local folder or a GitHub repository.
