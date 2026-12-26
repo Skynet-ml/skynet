@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   ArrowUp,
   ArrowDown,
@@ -30,6 +31,9 @@ const OPTION_RENDER_CAP = 200;
 // ``relative`` holds the hidden checkbox inside its row, so a scrolled list does not stretch the panel.
 const FILTER_ROW =
   "bui-menu-row group relative flex min-h-11 shrink-0 cursor-pointer items-center gap-2 px-2 py-1.5 text-[0.75rem] text-muted-foreground lg:min-h-9 any-pointer-coarse:min-h-11";
+
+/** A column that folds away in a narrow table takes its buttons with it. */
+const isHidden = (el: Element) => el.getClientRects().length === 0;
 
 const isTouch = () => window.matchMedia?.("(pointer: coarse)").matches;
 
@@ -252,6 +256,8 @@ export function ColumnHeader<K extends string>({
               data-modal-safe-portal=""
               aria-label={formatMsg("shared.excel_filter.filter_column", { label })}
               sideOffset={4}
+              // A folded column has no place for the panel to leave from.
+              hideWhenDetached={!isOpen}
               className="bui-menu relative isolate flex w-[min(90vw,320px)] flex-col rounded-none border-border bg-card p-1.5 text-start backdrop-blur-none"
               onClick={(e) => e.stopPropagation()}
               // On touch, focus in the search field would open the keyboard over the options.
@@ -262,10 +268,17 @@ export function ColumnHeader<K extends string>({
               }}
               // When another column's filter took over, focus must stay in that one.
               onCloseAutoFocus={(e) => {
-                if (openFilter && !isOpen) e.preventDefault();
+                if (openFilter && !isOpen) return e.preventDefault();
+                if (!filterIconRef.current || !isHidden(filterIconRef.current)) return;
+                e.preventDefault();
+                const row = thRef.current
+                  ?.closest("tr")
+                  ?.querySelectorAll<HTMLElement>("th button");
+                [...(row ?? [])].find((el) => !isHidden(el))?.focus({ preventScroll: true });
               }}
             >
               <FilterPanel
+                open={isOpen === true}
                 options={filterOptions}
                 selected={filters[filterCol]}
                 onApply={(values) => {
@@ -291,18 +304,25 @@ export function ColumnHeader<K extends string>({
 }
 
 function FilterPanel({
-  options,
+  open,
+  options: currentOptions,
   selected,
   onApply,
   onClose,
   anchorRef,
 }: {
+  open: boolean;
   options: Array<{ value: string; label: string }>;
   selected?: Set<string>;
   onApply: (values: Set<string>) => void;
   onClose: () => void;
   anchorRef: React.RefObject<HTMLElement | null>;
 }) {
+  // A table can drop a column's options when its filter closes; the panel keeps
+  // its rows until its exit motion ends.
+  const [options, setOptions] = useState(currentOptions);
+  if (open && options !== currentOptions) setOptions(currentOptions);
+
   // ``null`` is "all", like the empty set of an applied filter: a value that
   // arrives while the panel is open then stays included.
   const [draft, setDraft] = useState<Set<string> | null>(() =>
@@ -320,6 +340,18 @@ function FilterPanel({
     };
     document.addEventListener("scroll", onScroll, { capture: true, passive: true });
     return () => document.removeEventListener("scroll", onScroll, { capture: true });
+  }, [anchorRef, onClose]);
+
+  // A narrow table folds the column away, also without a window resize (the sidebar).
+  useEffect(() => {
+    const trigger = anchorRef.current;
+    if (!trigger) return;
+    const observer = new ResizeObserver(() => {
+      // At once: one frame later the panel already stands in the window corner.
+      if (isHidden(trigger)) flushSync(onClose);
+    });
+    observer.observe(trigger);
+    return () => observer.disconnect();
   }, [anchorRef, onClose]);
 
   const allValues = new Set(options.map((o) => o.value));

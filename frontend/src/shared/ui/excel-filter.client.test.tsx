@@ -16,11 +16,21 @@ const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   pretendToBeVisual: true,
 });
 const view = dom.window as unknown as Record<string, unknown>;
+const resizeCallbacks = new Set<(entries: unknown[]) => void>();
 class Observer {
-  observe() {}
+  constructor(private callback: (entries: unknown[]) => void) {}
+  observe() {
+    resizeCallbacks.add(this.callback);
+  }
   unobserve() {}
-  disconnect() {}
+  disconnect() {
+    resizeCallbacks.delete(this.callback);
+  }
 }
+// jsdom has no layout: an element has a box unless it is in a folded column.
+dom.window.Element.prototype.getClientRects = function (this: Element) {
+  return (this.closest("[hidden]") ? [] : [{}]) as unknown as DOMRectList;
+};
 view.ResizeObserver = Observer;
 view.__APP_MESSAGES__ = buildActiveCatalog("en");
 Object.assign(globalThis, {
@@ -43,6 +53,7 @@ const applied: string[][] = [];
 let container: HTMLElement;
 let root: Root;
 
+/** Lists a column's options only while its filter is open, as the dataset table does. */
 function Harness({ statuses }: { statuses: string[] }) {
   const { filters, setColumnFilter, openFilter, setOpenFilter } = useColumnFilters({
     status: new Set(["done"]),
@@ -55,7 +66,7 @@ function Harness({ statuses }: { statuses: string[] }) {
       sortDir="asc"
       onSort={() => {}}
       filterCol={key}
-      filterOptions={values.map((value) => ({ value, label: value }))}
+      filterOptions={openFilter === key ? values.map((value) => ({ value, label: value })) : []}
       filters={filters}
       onFilter={(col, next) => {
         applied.push([...next]);
@@ -172,4 +183,47 @@ void test("a scroll of the page closes the panel, a scroll of its own list does 
   assert.notEqual(panel(), null);
   await scroll(document);
   assert.equal(panel(), null);
+});
+
+void test("a column that folds away closes its panel and focus moves to a visible header", async () => {
+  await click(trigger("owner"));
+  const resized = () => React.act(async () => resizeCallbacks.forEach((callback) => callback([])));
+  // A resize that keeps the column, such as an on-screen keyboard, keeps the panel.
+  await resized();
+  assert.notEqual(panel(), null);
+  trigger("owner").closest("th")!.hidden = true;
+  await resized();
+  await React.act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))));
+  assert.equal(panel(), null);
+  assert.equal(document.activeElement?.getAttribute("aria-label"), "Sort by status");
+});
+
+void test("a closing panel keeps its rows after the table drops the options", async () => {
+  // Radix keeps the panel mounted while its exit animation runs.
+  const original = dom.window.getComputedStyle.bind(dom.window);
+  const exit = (el: Element) =>
+    new Proxy(original(el), {
+      get(style, key) {
+        if (key === "animationName")
+          return el.getAttribute("data-state") === "closed" ? "exit" : "enter";
+        const value = Reflect.get(style, key, style);
+        return typeof value === "function" ? value.bind(style) : value;
+      },
+    });
+  view.getComputedStyle = exit;
+  try {
+    await click(trigger("status"));
+    await click(button("Cancel"));
+    assert.equal(panel()!.getAttribute("data-state"), "closed");
+    assert.equal(boxes().length, STATUSES.length + 1);
+    // Another column opens with its own rows, not with these.
+    await click(trigger("owner"));
+    const next = document.querySelector('[role="dialog"][data-state="open"]')!;
+    assert.deepEqual(
+      [...next.querySelectorAll("label[title]")].map((row) => row.textContent),
+      ["dana", "noa"],
+    );
+  } finally {
+    view.getComputedStyle = original;
+  }
 });

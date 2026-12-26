@@ -319,7 +319,9 @@ export function DatasetRowsView({
                               ) : (
                                 <span
                                   dir="auto"
-                                  className="line-clamp-2 break-words whitespace-normal rtl:text-right hover:underline underline-offset-2 decoration-foreground/40"
+                                  // In a value of the other direction the "…" hangs past the text,
+                                  // so the box reaches into the cell padding to show it.
+                                  className="-me-2.5 line-clamp-2 break-words whitespace-normal pe-2.5 ltr:text-left rtl:text-right hover:underline underline-offset-2 decoration-foreground/40"
                                 >
                                   {clipText(cellText(row[col]))}
                                 </span>
