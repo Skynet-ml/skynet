@@ -56,7 +56,7 @@ import {
   apiUrl,
 } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
-import { OptimizationDetailSkeleton } from "./OptimizationDetailSkeleton";
+import { OptimizationDetailSkeleton, TabBodyBone } from "./OptimizationDetailSkeleton";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { formatBytes } from "@/shared/lib/formatters";
@@ -86,7 +86,7 @@ import {
 } from "../lib/run-kind-hint";
 import { tabRevealDelta } from "../lib/tab-reveal";
 import { runCostCents } from "../lib/run-billing";
-import { requestedDetailTab, shownDetailTab } from "../lib/detail-tabs";
+import { openDetailTab, requestedDetailTab, shownDetailTab } from "../lib/detail-tabs";
 import { LogsTab } from "./LogsTab";
 import { DeleteJobDialog } from "./DeleteJobDialog";
 import { ShareDialog } from "./ShareDialog";
@@ -639,7 +639,6 @@ export function OptimizationDetailView({
   }, [shareData]);
 
   const overviewRef = useRememberOverview(id);
-  useRememberPanel(id, loading || !authReady || !job ? "overview" : activeDetailTab);
 
   // Hoisted so the memos below depend on a plain local — the React Compiler lint
   // can't equate an inferred `job.logs` path with a `job?.logs` dependency
@@ -922,6 +921,12 @@ export function OptimizationDetailView({
     blackboxWorkspace?.metric_code ??
     blackboxScorer?.metric_code ??
     null;
+  // Without code the open panel is a bone or the Overview, not the Code panel to remember.
+  const codePanelMissing = activeDetailTab === "code" && !metricCode;
+  useRememberPanel(
+    id,
+    loading || !authReady || !job || codePanelMissing ? "overview" : activeDetailTab,
+  );
 
   const payloadRecipe = payload?.payload?.recipe as string | undefined;
 
@@ -1022,10 +1027,11 @@ export function OptimizationDetailView({
   const showLogsTab = levelShowsTab("logs");
   const showBestVersionTab = jobIsBlackbox && !!job.blackbox_result;
   // A remote-scorer black-box run has no code to show at all.
+  const payloadPending = !skipNetwork && !payloadSettled;
   const showCodeTab =
-    (!jobIsBlackbox ||
-      showsMetricCodeTab(!!metricCode, !skipNetwork && !payloadSettled, shapeHint?.tabIds)) &&
+    (!jobIsBlackbox || showsMetricCodeTab(!!metricCode, payloadPending, shapeHint?.tabIds)) &&
     levelShowsTab("code");
+  const openTab = openDetailTab(activeDetailTab, showCodeTab);
   const showConfigTab = levelShowsTab("config");
   // Usage reads the run's billing records, which only an authenticated viewer can fetch.
   // The billing reads behind it have no hosted route.
@@ -1295,7 +1301,7 @@ export function OptimizationDetailView({
           "relative min-h-[44px] shrink-0 flex-none px-2.5 sm:px-4 py-2.5 rounded-none border-b-2 border-transparent text-foreground/70 hover:text-foreground data-[state=active]:font-medium data-[state=active]:text-primary data-[state=active]:bg-transparent data-[state=active]:border-transparent data-[state=active]:shadow-none transition-all duration-200 text-xs sm:text-sm";
         const pingActive = isActive;
         return (
-          <Tabs value={activeDetailTab} onValueChange={setDetailTab} data-detail-tabs="">
+          <Tabs value={openTab} onValueChange={setDetailTab} data-detail-tabs="">
             <RememberRunShape
               hintKey={id}
               shape={{
@@ -1326,30 +1332,30 @@ export function OptimizationDetailView({
                 tabIds,
               }}
             />
-            <DetailTabsList activeTab={activeDetailTab} tabIds={tabIds}>
+            <DetailTabsList activeTab={openTab} tabIds={tabIds}>
               <TabsTrigger value="overview" className={tabCls}>
-                {activeDetailTab === "overview" && <DetailTabUnderline />}
+                {openTab === "overview" && <DetailTabUnderline />}
                 <TrendUp className="size-3.5" />
                 {msg("auto.app.optimizations.id.page.14")}
                 {pingActive && <PingDot className="ms-1" />}
               </TabsTrigger>
               {showBestVersionTab && (
                 <TabsTrigger value="best" className={tabCls}>
-                  {activeDetailTab === "best" && <DetailTabUnderline />}
+                  {openTab === "best" && <DetailTabUnderline />}
                   <Package className="size-3.5" />
                   {msg("optimization.artifact.tab")}
                 </TabsTrigger>
               )}
               {!isPhone && showCodeTab && (
                 <TabsTrigger value="code" className={tabCls}>
-                  {activeDetailTab === "code" && <DetailTabUnderline />}
+                  {openTab === "code" && <DetailTabUnderline />}
                   <Code className="size-3.5" />
                   {msg("auto.app.optimizations.id.page.17")}
                 </TabsTrigger>
               )}
               {showLogsTab && (
                 <TabsTrigger value="logs" className={tabCls}>
-                  {activeDetailTab === "logs" && <DetailTabUnderline />}
+                  {openTab === "logs" && <DetailTabUnderline />}
                   <Scroll className="size-3.5" />
                   {msg("auto.app.optimizations.id.page.18")}
                   {pingActive && <PingDot className="ms-1" />}
@@ -1357,7 +1363,7 @@ export function OptimizationDetailView({
               )}
               {showUsageTab && (
                 <TabsTrigger value="usage" className={tabCls}>
-                  {activeDetailTab === "usage" && <DetailTabUnderline />}
+                  {openTab === "usage" && <DetailTabUnderline />}
                   <Coins className="size-3.5" />
                   {msg("usage_tab.title")}
                   {pingActive && <PingDot className="ms-1" />}
@@ -1365,14 +1371,14 @@ export function OptimizationDetailView({
               )}
               {!isPhone && showContinuousTab && (
                 <TabsTrigger value="continuous" className={tabCls}>
-                  {activeDetailTab === "continuous" && <DetailTabUnderline />}
+                  {openTab === "continuous" && <DetailTabUnderline />}
                   <Repeat className="size-3.5" />
                   {msg("continuous_tab.title")}
                 </TabsTrigger>
               )}
               {!isPhone && showConfigTab && (
                 <TabsTrigger value="config" className={tabCls}>
-                  {activeDetailTab === "config" && <DetailTabUnderline />}
+                  {openTab === "config" && <DetailTabUnderline />}
                   <Gear className="size-3.5" />
                   {msg("auto.app.optimizations.id.page.19")}
                 </TabsTrigger>
@@ -1410,8 +1416,12 @@ export function OptimizationDetailView({
             )}
 
             {!isPhone && showCodeTab && (
-              <TabsContent value="code" className="space-y-6 mt-4">
-                <CodeTab metricCode={metricCode ?? ""} />
+              <TabsContent value="code" className={payloadPending ? undefined : "space-y-6 mt-4"}>
+                {payloadPending ? (
+                  <TabBodyBone tab="code" shape={shapeHint} optimizationId={id} />
+                ) : (
+                  <CodeTab metricCode={metricCode ?? ""} />
+                )}
               </TabsContent>
             )}
 
