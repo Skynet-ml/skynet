@@ -1000,9 +1000,9 @@ export function OptimizationDetailView({
                 }}
               >
                 <Hash className="size-3.5 shrink-0" aria-hidden="true" />
-                {/* The padding grows the target to 24px; the margin keeps the row as low as the text. */}
-                <code className="-my-[5px] break-all py-[5px] font-mono text-xs" dir="ltr">
-                  {job.optimization_id}
+                <code className="break-all font-mono text-xs" dir="ltr">
+                  {/* Inline padding grows the target to 24px without a taller row. */}
+                  <span className="py-[5px]">{job.optimization_id}</span>
                 </code>
               </button>
               <div className="flex items-center gap-3 flex-wrap text-sm text-muted-foreground">

@@ -80,6 +80,9 @@ function Harness({ statuses }: { statuses: string[] }) {
     <table>
       <thead>
         <tr>
+          <th>
+            <button type="button" role="checkbox" aria-checked={false} aria-label="Select page" />
+          </th>
           {column("status", statuses)}
           {column("owner", ["dana", "noa"])}
         </tr>
@@ -198,10 +201,10 @@ void test("a column that folds away closes its panel and focus moves to a visibl
   assert.equal(document.activeElement?.getAttribute("aria-label"), "Sort by status");
 });
 
-void test("a closing panel keeps its rows after the table drops the options", async () => {
-  // Radix keeps the panel mounted while its exit animation runs.
+/** Keeps a closed panel mounted, as Radix does in a browser while its exit animation runs. */
+async function withExitMotion(run: () => Promise<void>) {
   const original = dom.window.getComputedStyle.bind(dom.window);
-  const exit = (el: Element) =>
+  view.getComputedStyle = (el: Element) =>
     new Proxy(original(el), {
       get(style, key) {
         if (key === "animationName")
@@ -210,8 +213,15 @@ void test("a closing panel keeps its rows after the table drops the options", as
         return typeof value === "function" ? value.bind(style) : value;
       },
     });
-  view.getComputedStyle = exit;
   try {
+    await run();
+  } finally {
+    view.getComputedStyle = original;
+  }
+}
+
+void test("a closing panel keeps its rows after the table drops the options", () =>
+  withExitMotion(async () => {
     await click(trigger("status"));
     await click(button("Cancel"));
     assert.equal(panel()!.getAttribute("data-state"), "closed");
@@ -223,7 +233,50 @@ void test("a closing panel keeps its rows after the table drops the options", as
       [...next.querySelectorAll("label[title]")].map((row) => row.textContent),
       ["dana", "noa"],
     );
+  }));
+
+void test("a panel that opens again before its exit motion ends drops the cancelled draft", () =>
+  withExitMotion(async () => {
+    await click(trigger("status"));
+    await click(boxes()[2]!);
+    assert.deepEqual(checked(), [false, true, true, false]);
+    await click(button("Cancel"));
+    assert.equal(panel()!.getAttribute("data-state"), "closed");
+    await click(trigger("status"));
+    assert.equal(panel()!.getAttribute("data-state"), "open");
+    assert.deepEqual(checked(), [false, true, false, false]);
+  }));
+
+const settle = () =>
+  React.act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))));
+
+void test("the focus that returns to the trigger does not scroll the page", async () => {
+  await click(trigger("status"));
+  const calls: unknown[] = [];
+  const button = trigger("status");
+  const focus = button.focus.bind(button);
+  button.focus = (options) => {
+    calls.push(options);
+    focus(options);
+  };
+  await React.act(async () => void document.dispatchEvent(new dom.window.Event("scroll")));
+  await settle();
+  assert.equal(document.activeElement === button, true);
+  assert.deepEqual(calls, [{ preventScroll: true }]);
+});
+
+void test("a closing panel does not take the focus from a control outside it", async () => {
+  const outside = document.createElement("button");
+  document.body.append(outside);
+  try {
+    await click(trigger("owner"));
+    outside.focus();
+    trigger("owner").closest("th")!.hidden = true;
+    await React.act(async () => resizeCallbacks.forEach((callback) => callback([])));
+    await settle();
+    assert.equal(panel(), null);
+    assert.equal(document.activeElement === outside, true);
   } finally {
-    view.getComputedStyle = original;
+    outside.remove();
   }
 });

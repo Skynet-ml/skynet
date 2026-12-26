@@ -270,15 +270,17 @@ export function ColumnHeader<K extends string>({
                 e.preventDefault();
                 (e.currentTarget as HTMLElement).focus();
               }}
-              // When another column's filter took over, focus must stay in that one.
+              // This runs after the exit motion. By then the user can be in another control,
+              // which keeps the focus, or can have scrolled, which the focus must not undo.
               onCloseAutoFocus={(e) => {
-                if (openFilter && !isOpen) return e.preventDefault();
-                if (!filterIconRef.current || !isHidden(filterIconRef.current)) return;
                 e.preventDefault();
+                if (document.activeElement && document.activeElement !== document.body) return;
                 const row = thRef.current
                   ?.closest("tr")
-                  ?.querySelectorAll<HTMLElement>("th button");
-                [...(row ?? [])].find((el) => !isHidden(el))?.focus({ preventScroll: true });
+                  ?.querySelectorAll<HTMLElement>("th button:not([role=checkbox])");
+                [filterIconRef.current, ...(row ?? [])]
+                  .find((el) => el && !isHidden(el))
+                  ?.focus({ preventScroll: true });
               }}
             >
               <FilterPanel
@@ -329,10 +331,19 @@ function FilterPanel({
 
   // ``null`` is "all", like the empty set of an applied filter: a value that
   // arrives while the panel is open then stays included.
-  const [draft, setDraft] = useState<Set<string> | null>(() =>
-    selected?.size ? new Set(selected) : null,
-  );
+  const applied = () => (selected?.size ? new Set(selected) : null);
+  const [draft, setDraft] = useState<Set<string> | null>(applied);
   const [search, setSearch] = useState("");
+
+  // A panel that opens again before its exit motion ends is still mounted.
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
+      setDraft(applied());
+      setSearch("");
+    }
+  }
 
   // Close when the table or the page moves under the panel. The panel's own list
   // does not hold the trigger. On touch, the keyboard of the search field scrolls
