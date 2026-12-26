@@ -36,7 +36,7 @@ const stubs: Record<string, string> = {
     "export const announceWalletChange = () => {};" +
     "export const postAgentSteer = async () => null;" +
     "export const withdrawAgentSteers = async () => null;" +
-    "export const fetchWithAuthRetry = (url, init) => globalThis.deletedChatFetch(url, init);",
+    "export const getApiAuthAccount = () => ''; export const fetchWithAuthRetry = (url, init) => globalThis.deletedChatFetch(url, init);",
   "../lib/chat-media": "export const deleteChatMedia = async () => {};",
   "../lib/conversation-api": "export const loadConversation = async () => ({ detail: null });",
 };
