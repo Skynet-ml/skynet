@@ -261,6 +261,8 @@ it("the Windows app opens with no Docker, and a quit stops its Postgres after th
     APP_LOCAL_SANDBOX_PROVIDER: "docker",
     APP_LOCAL_SANDBOX_IMAGE_DIR: path.join(fake.root, "resources", "sandbox-image"),
   });
+  // The included Git comes after every Git of the user, for the package install and for the API.
+  for (const { env } of ran("uv.exe")) expect(env.PATH.endsWith(path.join(fake.root, "resources", "git", "cmd"))).toBe(true);
   expect(api?.env).not.toHaveProperty("APP_CONTAINER_BIN");
   expect(api?.env).not.toHaveProperty("APP_LOCAL_SANDBOX_IMAGE");
   const stack = JSON.parse(fs.readFileSync(api?.env.APP_SECRETS_FILE as string, "utf8")) as { REMOTE_DB_URL: string };

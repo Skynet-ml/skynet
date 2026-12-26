@@ -347,7 +347,8 @@ async function check(): Promise<void> {
     recheckQueued = false;
     setState({ kind: "checking", runtime: null });
     const login = await loginShellPath();
-    const loginPath = childPath(login.path);
+    // Python packages come from Git, and a Windows computer can have none. The user's own Git stays first.
+    const loginPath = isWindows() ? `${childPath(login.path)}${path.delimiter}${path.join(resourcesDir, "git", "cmd")}` : childPath(login.path);
     if (isWindows()) {
       // Only a run needs Docker, so the app opens without it. The API checks Docker when a run starts.
       const next = computeOnboardingState({ runtime: null });
@@ -479,6 +480,8 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
     APP_SANDBOX_RUNTIME: sandboxBin ?? undefined,
     UV_PROJECT_ENVIRONMENT: path.join(runtimeDir, "venv"),
     UV_NO_PROGRESS: "1",
+    // The version of the server image and CI. Without it uv takes the newest Python, and some packages have no build for it.
+    UV_PYTHON: "3.12",
     PYTHONPYCACHEPREFIX: path.join(runtimeDir, "pycache"),
     APP_LOCAL_MODE: "1",
     // The checkout has no stamp of its own, so in dev mode the API gets the

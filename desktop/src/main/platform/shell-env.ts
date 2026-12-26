@@ -22,6 +22,15 @@ export const WINDOWS_ENV_KEYS = [
   "ProgramFiles(x86)",
   "ProgramW6432",
   "PROCESSOR_ARCHITECTURE",
+  "NUMBER_OF_PROCESSORS",
+  "ALLUSERSPROFILE",
+  "PUBLIC",
+  "CommonProgramFiles",
+  "CommonProgramFiles(x86)",
+  "CommonProgramW6432",
+  "COMPUTERNAME",
+  "USERDOMAIN",
+  "OS",
 ] as const;
 
 /**
