@@ -1836,6 +1836,10 @@ void test("the directory groups servers by category and the search filters them"
   await type(search, "zzz");
   assert.deepEqual(directoryIds(), []);
   assert.match(document.body.textContent ?? "", /No server matches your search/);
+
+  await click(byLabel("Clear the search"));
+  assert.equal((search as HTMLInputElement).value, "");
+  assert.deepEqual(directoryIds(), ["newer", "linear", "neon", "langfuse"]);
 });
 
 void test("with nothing connected the list says so and still offers the directory", async () => {

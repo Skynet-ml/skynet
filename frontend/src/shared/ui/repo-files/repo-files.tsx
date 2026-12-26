@@ -18,10 +18,8 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
-import { DotsThree, Folders, MagnifyingGlass } from "@/shared/ui/icons";
+import { DotsThree, Folders } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
-import { Input } from "@/shared/ui/primitives/input";
-import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { FileTreeList, type FileTreeRowLook } from "@/shared/ui/file-tree";
 import type { FileTreeNode } from "@/shared/ui/file-tree-model";
 import { CODE_HIGHLIGHT_SPECS } from "@/shared/ui/code-highlight-style";
@@ -37,6 +35,7 @@ import {
 } from "./diff-colors";
 import { foldRows, mergeLineSpans, splitRows, type FoldedGap, type NumberedRow } from "./diff-rows";
 import type { HighlightToken } from "./highlight";
+import { SearchInput } from "@/shared/ui/search-input";
 
 // Unchanged lines kept on each side of a change.
 const DIFF_CONTEXT_LINES = 3;
@@ -559,26 +558,21 @@ function FileTree<N extends FileTreeNode>({
   const [filter, setFilter] = useState("");
   return (
     <div className={cn("flex min-h-0 flex-col gap-2", fill && "h-full")}>
-      <div className="relative">
-        <MagnifyingGlass
-          className="pointer-events-none absolute start-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
-          aria-hidden="true"
-        />
-        <Input
-          type="search"
-          value={filter}
-          onChange={(event) => setFilter(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Escape" && filter) {
-              event.stopPropagation();
-              setFilter("");
-            }
-          }}
-          placeholder={msg("optimization.blackbox.repo.browser.filter")}
-          aria-label={msg("optimization.blackbox.repo.browser.filter_aria")}
-          className={cn(TOUCH_FIELD_SM, "ps-8 text-xs md:text-xs")}
-        />
-      </div>
+      <SearchInput
+        size="sm"
+        type="search"
+        onClear={() => setFilter("")}
+        value={filter}
+        onChange={(event) => setFilter(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && filter) {
+            event.stopPropagation();
+            setFilter("");
+          }
+        }}
+        placeholder={msg("optimization.blackbox.repo.browser.filter")}
+        aria-label={msg("optimization.blackbox.repo.browser.filter_aria")}
+      />
       <div
         className={cn(
           "min-h-0 overflow-auto rounded-md",

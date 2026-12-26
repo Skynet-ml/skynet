@@ -120,7 +120,7 @@ export function OpenFilePicker({
         onKeyDown={onKeyDown}
       >
         <DialogPrimitive.Title className="sr-only">{label}</DialogPrimitive.Title>
-        <label className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-3 text-muted-foreground">
+        <label className="flex h-12 shrink-0 items-center gap-2.5 border-b border-border/60 px-4 text-muted-foreground">
           <MagnifyingGlass className="size-4 shrink-0" aria-hidden />
           <input
             autoFocus
@@ -129,7 +129,7 @@ export function OpenFilePicker({
             placeholder={msg("submit.agentic_ide.review.jump_placeholder")}
             aria-label={label}
             dir="ltr"
-            className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
+            className="min-w-0 flex-1 bg-transparent text-[0.9rem] text-foreground outline-none placeholder:text-muted-foreground"
           />
         </label>
         <div ref={list} role="listbox" aria-label={label} className="ide-scroll min-h-0 flex-1 overflow-y-auto p-1.5">

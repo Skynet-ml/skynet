@@ -25,6 +25,7 @@ import {
 } from "@/shared/ui/primitives/dialog";
 import { fillChrome, type DocsChrome } from "../lib/chrome";
 import { DocsAgentPanel, type DocsAgentRequest } from "./docs-agent-panel";
+import { SEARCH_BAR_CLASS } from "@/shared/ui/search-input";
 
 interface SearchEntry {
   href: string;
@@ -245,7 +246,10 @@ export function DocsSearch({
             type="button"
             onClick={() => setOpen(true)}
             dir={dir}
-            className="group inline-flex size-[44px] shrink-0 items-center justify-center gap-3 rounded-xl border border-border/70 bg-background/80 px-2.5 text-muted-foreground shadow-none transition-[background-color,border-color,color,box-shadow] duration-150 hover:border-border hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 lg:h-8 lg:w-64 lg:justify-between"
+            className={cn(
+              SEARCH_BAR_CLASS,
+              "group inline-flex size-[44px] shrink-0 items-center justify-center gap-3 px-2.5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 lg:h-8 lg:w-64 lg:justify-between",
+            )}
             aria-label={labels.searchPlaceholder}
             aria-keyshortcuts="Control+K Meta+K"
             aria-haspopup="dialog"
@@ -289,9 +293,9 @@ export function DocsSearch({
             <DialogTitle>{labels.search}</DialogTitle>
             <DialogDescription>{labels.searchPlaceholder}</DialogDescription>
           </DialogHeader>
-          <div className="group flex h-[58px] items-center gap-3 border-b border-border/60 px-4 focus-within:bg-white/50 dark:focus-within:bg-white/5">
+          <div className="flex h-12 items-center gap-2.5 border-b border-border/60 px-4">
             <MagnifyingGlass
-              className="size-5 shrink-0 text-primary/60 transition-colors group-focus-within:text-primary"
+              className="size-4 shrink-0 text-muted-foreground"
               aria-hidden="true"
             />
             <input
@@ -311,7 +315,7 @@ export function DocsSearch({
               autoComplete="off"
               spellCheck={false}
               dir={dir}
-              className="h-full min-w-0 flex-1 bg-transparent text-start text-[0.95rem] text-foreground outline-none placeholder:text-start placeholder:text-muted-foreground/90"
+              className="h-full min-w-0 flex-1 bg-transparent text-start text-[0.9rem] text-foreground outline-none placeholder:text-start placeholder:text-muted-foreground/90"
             />
           </div>
 

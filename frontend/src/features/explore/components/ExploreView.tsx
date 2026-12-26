@@ -238,7 +238,7 @@ export function ExploreView() {
             title={msg("explore.empty.title")}
             description={msg("explore.empty.hint")}
             action={{ label: msg("explore.empty.cta"), href: newRunHref(), icon: Plus }}
-            className="mt-3.5"
+            className="pt-10"
           />
         ) : (
           <ListPane
@@ -340,13 +340,13 @@ function ListPane({
           iconWrap="tile"
           title={msg("explore.corpus.mine.empty")}
           action={{ label: msg("explore.empty.cta"), href: newRunHref(), icon: Plus }}
-          className="mt-3.5"
+          className="pt-10"
         />
       );
     }
     if (isShared && !response.isActive) {
       return (
-        <EmptyState variant="list" title={msg("explore.corpus.shared.empty")} className="pt-4" />
+        <EmptyState variant="list" title={msg("explore.corpus.shared.empty")} className="pt-10" />
       );
     }
     return (

@@ -20,7 +20,8 @@ import {
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
-import { ArrowsClockwise, ChatText, Hash, SlackLogo, Trash } from "@/shared/ui/icons";
+import { ChatText, Hash, SlackLogo, Trash } from "@/shared/ui/icons";
+import { ReconnectIcon } from "@/shared/ui/reconnect-icon";
 import { Spinner } from "@/shared/ui/spinner";
 import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
 import { SettingsRow } from "@/shared/ui/settings-row";
@@ -237,11 +238,7 @@ export function SlackConnectionSection({
               className="text-muted-foreground hover:text-foreground"
               aria-label={msg("notifications.slack.reconnect")}
             >
-              {connecting ? (
-                <Spinner />
-              ) : (
-                <ArrowsClockwise className="size-4" aria-hidden="true" />
-              )}
+              {connecting ? <Spinner /> : <ReconnectIcon />}
             </Button>
           </TooltipButton>
         )}

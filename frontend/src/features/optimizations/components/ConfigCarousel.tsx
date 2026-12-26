@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { Coins, Key, Plug, TextT, Thermometer } from "@/shared/ui/icons";
+import { Coins, Key, LinkSimple, TextT, Thermometer } from "@/shared/ui/icons";
 import { SummaryTabs, SummaryRow, SummaryTextRow, SummaryModel } from "@/shared/ui/run-summary";
 import { msg } from "@/shared/lib/messages";
 import { perLocale } from "@/shared/lib/per-locale";
@@ -198,7 +198,7 @@ export function ModelCard({
           </SummaryRow>
         )}
         {baseUrl && (
-          <SummaryRow label={endpointLabel} icon={<Plug />}>
+          <SummaryRow label={endpointLabel} icon={<LinkSimple />}>
             <bdi className="break-all">{baseUrl}</bdi>
           </SummaryRow>
         )}

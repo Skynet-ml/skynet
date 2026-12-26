@@ -13,7 +13,6 @@ import {
   GitBranch,
   Globe,
   Lock,
-  MagnifyingGlass,
   Plus,
 } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
@@ -49,6 +48,7 @@ import { v2Msg } from "./ArtifactConfirmCard";
 import { ChoiceIconTile, type ChoiceIconGesture } from "./ChoiceIconTile";
 import { HostMark, RepoPicker } from "./RepoPicker";
 import { InfoTip, RepoSecretsField } from "./RepoSecretsField";
+import { SearchInput } from "@/shared/ui/search-input";
 
 /** GitHub's repository-name rule, the same one the create route checks. */
 const REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
@@ -190,9 +190,9 @@ function SearchPick({
           inputRef.current?.focus();
         }}
       >
-        <div className="flex shrink-0 items-center gap-2 border-b border-border/50 px-3 py-2">
-          <MagnifyingGlass className="size-4 shrink-0 text-muted-foreground" />
-          <input
+        <div className="shrink-0 border-b border-border/50 p-2">
+          <SearchInput
+            size="sm"
             ref={inputRef}
             value={query}
             role="combobox"
@@ -228,9 +228,6 @@ function SearchPick({
               }
             }}
             placeholder={msg("submit.v2.repo.search_placeholder")}
-            autoComplete="off"
-            spellCheck={false}
-            className="min-h-[44px] flex-1 bg-transparent text-start text-base outline-none placeholder:text-muted-foreground/90 lg:min-h-0 lg:text-sm"
           />
         </div>
         <div
@@ -300,6 +297,8 @@ declare global {
     skynetDesktop?: {
       /** Open the native folder picker; null when the user cancels. */
       pickFolder?: () => Promise<string | null>;
+      /** Open Finder for the path of a settings field; null when the user cancels. */
+      pickPath?: (kind: "file" | "folder") => Promise<string | null>;
       /** Make ~/Documents/Skynet/<name>; null when the name is refused or taken. */
       createFolder?: (name: string) => Promise<string | null>;
       /** Tell the Mac app that the user signed out, so it shows its sign-in step at once. */

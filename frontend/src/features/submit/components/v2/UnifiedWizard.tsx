@@ -1,5 +1,6 @@
 "use client";
 
+import { Spinner } from "@/shared/ui/spinner";
 import {
   createContext,
   useCallback,
@@ -147,12 +148,14 @@ function SetupDraftBar() {
   if (agentWriting)
     return (
       <p role="status" className={`${line} text-muted-foreground`}>
+        <Spinner size="sm" />
         {msg("submit.setup_tab.agent_writing")}
       </p>
     );
   if (syncing)
     return (
       <p role="status" className={`${line} text-muted-foreground`}>
+        <Spinner size="sm" />
         {msg("submit.setup_tab.loading")}
       </p>
     );

@@ -14,6 +14,7 @@ import {
   safeFontFamily,
   useCodeAppearance,
 } from "@/shared/lib/code-appearance";
+import { useDarkMode } from "@/shared/hooks/use-dark-mode";
 import { readDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
 import { cn } from "@/shared/lib/utils";
 import { type CommandTracker, fadeIn, trackCommands } from "./xterm-commands";
@@ -70,21 +71,6 @@ function toRgb(color: string): string {
 function terminalFont(host: HTMLElement, codeFont: string): string {
   const mono = getComputedStyle(host).fontFamily;
   return codeFont ? `${codeFont}, ${mono}` : mono;
-}
-
-/** Whether the app shows its dark theme; follows the `dark` class on <html>. */
-function useDarkMode(): boolean {
-  return React.useSyncExternalStore(
-    (notify) => {
-      // Test DOMs and old WebViews can lack MutationObserver; the theme then reads once.
-      if (typeof MutationObserver === "undefined") return () => {};
-      const observer = new MutationObserver(notify);
-      observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-      return () => observer.disconnect();
-    },
-    () => document.documentElement.classList.contains("dark"),
-    () => false,
-  );
 }
 
 /** The terminal's colors: its ground, its text and the hues that programs ask for. */

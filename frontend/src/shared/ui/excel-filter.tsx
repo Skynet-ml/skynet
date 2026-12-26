@@ -362,7 +362,7 @@ function FilterDropdown({
           type="text"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          className="ps-2 text-start text-[0.6875rem]"
+          onClear={() => setSearch("")}
           placeholder={msg("shared.excel_filter.search_placeholder")}
           dir={getActiveDir()}
         />

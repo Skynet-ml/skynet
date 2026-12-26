@@ -28,12 +28,10 @@ import {
   Highlighter,
   Info,
   ListBullets,
-  MagnifyingGlass,
   Paragraph,
   Robot,
   Rows,
   TextAlignLeft,
-  X,
 } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import {
@@ -82,6 +80,7 @@ import {
   type DiffOptions,
   type PaneComment,
 } from "./parts";
+import { SearchInput } from "@/shared/ui/search-input";
 
 // Codex's motion tokens: 150ms for small state changes, 250ms for the file list.
 const LIST_EASE = [0.25, 1, 0.5, 1] as const;
@@ -1029,29 +1028,16 @@ export function ReviewPane({
                 className="ide-scroll flex h-full flex-col gap-0.5 overflow-y-auto p-2"
                 style={{ width: LIST_WIDTH }}
               >
-                <label className="mb-1.5 flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-border bg-background px-3 text-muted-foreground transition-colors focus-within:border-foreground/30">
-                  <MagnifyingGlass className="size-3.5 shrink-0" aria-hidden />
-                  <input
-                    value={filter}
-                    onChange={(e) => setFilter(e.target.value)}
-                    onKeyDown={(e) => e.key === "Escape" && setFilter("")}
-                    placeholder={msg("submit.agentic_ide.review.filter_placeholder")}
-                    aria-label={msg("submit.agentic_ide.review.filter_label")}
-                    className="min-w-0 flex-1 bg-transparent text-[12.5px] text-foreground outline-none placeholder:text-muted-foreground"
-                  />
-                  {filter && (
-                    <TooltipButton tooltip={msg("submit.agentic_ide.review.clear_filter")}>
-                      <button
-                        type="button"
-                        onClick={() => setFilter("")}
-                        aria-label={msg("submit.agentic_ide.review.clear_filter")}
-                        className="rounded p-0.5 transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground motion-reduce:transition-none"
-                      >
-                        <X className="size-3" />
-                      </button>
-                    </TooltipButton>
-                  )}
-                </label>
+                <SearchInput
+                  size="sm"
+                  className="mb-1.5"
+                  onClear={() => setFilter("")}
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                  onKeyDown={(e) => e.key === "Escape" && setFilter("")}
+                  placeholder={msg("submit.agentic_ide.review.filter_placeholder")}
+                  aria-label={msg("submit.agentic_ide.review.filter_label")}
+                />
                 {/* An unchanged file shows nothing about changes: only the repository tree. */}
                 {!plainFile && tabFile && (
                   <button

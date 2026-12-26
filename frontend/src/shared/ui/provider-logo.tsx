@@ -12,6 +12,7 @@ import CodeBuddy from "@lobehub/icons/es/CodeBuddy";
 import Codex from "@lobehub/icons/es/Codex";
 import Cohere from "@lobehub/icons/es/Cohere";
 import Crusoe from "@lobehub/icons/es/Crusoe";
+import Cursor from "@lobehub/icons/es/Cursor";
 import DeepInfra from "@lobehub/icons/es/DeepInfra";
 import DeepSeek from "@lobehub/icons/es/DeepSeek";
 import Devin from "@lobehub/icons/es/Devin";
@@ -53,7 +54,7 @@ import XiaomiMiMo from "@lobehub/icons/es/XiaomiMiMo";
 import ZAI from "@lobehub/icons/es/ZAI";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { AVATAR_RING, Fx, GmiCloud, Pi, Reflection, ThinkingMachines } from "@/shared/ui/brand-marks";
-import { Plug } from "@/shared/ui/icons";
+import { HardDrives, Plug } from "@/shared/ui/icons";
 
 type LoadedLogo = { url: string; mono: boolean } | null;
 
@@ -90,14 +91,15 @@ function loadLogo(slug: string): Promise<LoadedLogo> {
  * registry agent, a new lab) takes the icon the backend serves
  * (`/models/logos/{slug}`): a full-color icon shows as is, and a one-color
  * icon is white on a black tile.
- * An unknown slug (a custom endpoint) falls back to a neutral plug tile, so
+ * A custom endpoint has its own server tile, in the round shape of the brands.
+ * An unknown slug falls back to a neutral plug tile, so
  * the row still reads as a connection. `dir="ltr"` keeps the mark upright
  * under RTL.
  */
 export function ProviderLogo({ slug, size = 28 }: { slug: string; size?: number }) {
   const [loaded, setLoaded] = React.useState<{ slug: string; logo: LoadedLogo } | null>(null);
   const bundled = renderAgent(slug, size) ?? renderBrand(slug, size);
-  const hasBundled = bundled !== null;
+  const hasBundled = bundled !== null || slug === "custom";
 
   React.useEffect(() => {
     if (hasBundled) return;
@@ -110,6 +112,13 @@ export function ProviderLogo({ slug, size = 28 }: { slug: string; size?: number 
     };
   }, [slug, hasBundled]);
 
+  if (slug === "custom") {
+    return (
+      <span dir="ltr" aria-hidden="true" className="inline-flex shrink-0">
+        <CustomEndpointTile size={size} />
+      </span>
+    );
+  }
   if (bundled) {
     return (
       // The name stands beside the tile, so a screen reader must not read it twice.
@@ -177,6 +186,21 @@ export function ProviderLogo({ slug, size = 28 }: { slug: string; size?: number 
       style={{ width: size, height: size }}
     >
       <Plug style={{ width: size * 0.5, height: size * 0.5 }} aria-hidden="true" />
+    </span>
+  );
+}
+
+/** The logos of the CLIs in a list of copies or offers, one for each CLI. */
+export function CliLogos({ of }: { of: Array<{ slug: string; cli: string }> }) {
+  const clis = [...new Map(of.map(({ slug, cli }) => [slug, cli]))];
+  return (
+    <span className="flex shrink-0 items-center gap-1">
+      {clis.map(([slug, cli]) => (
+        <span key={slug} title={cli} className="flex">
+          <ProviderLogo slug={slug} size={16} />
+        </span>
+      ))}
+      <span className="sr-only">{clis.map(([, cli]) => cli).join(", ")}</span>
     </span>
   );
 }
@@ -265,6 +289,10 @@ function renderAgent(slug: string, size: number): React.ReactNode {
       return <CodeBuddy.Avatar size={size} />;
     case "cortex-code":
       return <Snowflake.Avatar size={size} />;
+    case "cursor":
+      return <Cursor.Avatar size={size} />;
+    case "gemini":
+      return <Gemini.Avatar size={size} />;
     case "deepagents":
       return <LangChain.Avatar size={size} />;
     case "devin":
@@ -302,6 +330,18 @@ function renderAgent(slug: string, size: number): React.ReactNode {
     default:
       return null;
   }
+}
+
+/** The tile of the user's own endpoint, which has no brand. */
+function CustomEndpointTile({ size }: { size: number }) {
+  return (
+    <span
+      className="flex items-center justify-center rounded-full bg-muted text-foreground"
+      style={{ width: size, height: size, boxShadow: AVATAR_RING }}
+    >
+      <HardDrives style={{ width: size * 0.6, height: size * 0.6 }} />
+    </span>
+  );
 }
 
 /** Return the brand avatar for a known slug, or null to trigger the fallback tile. */

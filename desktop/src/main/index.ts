@@ -4,7 +4,7 @@ import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeTh
 import { appScheme, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, hostedDocsUrl, useAppScheme } from "./app-url";
 import { type AppLink, appUserModelId, receiveAppLinks, relaunchArgs } from "./deep-link";
 import { clearCopiedFiles, fileClipboardData, handleCopyIpc } from "./copy-file";
-import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder, revealPickedFolder } from "./folders";
+import { createFolderIn, isAppPageSender, openPickedFile, pickSettingsPath, rememberPickedFolder, revealPickedFolder } from "./folders";
 import { setupUsercontent } from "./usercontent";
 import { setupAgentBrowser } from "./agent-browser-electron";
 import { setupAgentComputer } from "./agent-computer-electron";
@@ -1121,6 +1121,11 @@ ipcMain.handle("folders:pick", async (event) => {
   if (!win || !fromAppPage(event)) return null;
   const result = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"] });
   return rememberPickedFolder(localStateDir, result.canceled ? null : (result.filePaths[0] ?? null));
+});
+ipcMain.handle("paths:pick", (event, kind: unknown) => {
+  const parent = win;
+  if (!parent) return null;
+  return pickSettingsPath(fromAppPage(event), kind, (options) => dialog.showOpenDialog(parent, options));
 });
 ipcMain.handle("folders:create", (event, name: unknown) => {
   if (!fromAppPage(event)) return null;

@@ -18,8 +18,10 @@ import {
   setSearchQuery,
 } from "@codemirror/search";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { cn } from "@/shared/lib/utils";
 import { ArrowDown, ArrowUp, CaretDown, CaretRight, MagnifyingGlass, X } from "@/shared/ui/icons";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { SEARCH_BAR_CLASS } from "@/shared/ui/search-input";
 
 // Counting stops here so a pattern with thousands of hits never stalls the panel.
 const MATCH_COUNT_CAP = 10_000;
@@ -214,11 +216,14 @@ function FindPanel({ view, listeners, replaceOpen, onReplaceOpenChange }: FindPa
           </TooltipButton>
         )}
         <div
-          className={`relative flex min-w-0 flex-1 items-center rounded-md border bg-[#FAF6F0] dark:bg-[#40382d] transition-colors focus-within:ring-1 ${
+          className={cn(
+            "relative flex min-w-0 flex-1 items-center",
+            SEARCH_BAR_CLASS,
+            "focus-within:ring-2",
             invalid
-              ? "border-[#B5654A] focus-within:ring-[#B5654A]/40"
-              : "border-border-subtle focus-within:border-[#C8B8A4] dark:focus-within:border-[#6d6254] focus-within:ring-[#C8B8A4]/50"
-          }`}
+              ? "border-[#B5654A] hover:border-[#B5654A] focus-within:ring-[#B5654A]/40"
+              : "has-[input:focus]:border-primary/50 focus-within:ring-primary/15",
+          )}
         >
           <MagnifyingGlass
             className="pointer-events-none absolute left-1.5 size-3 text-muted-foreground"

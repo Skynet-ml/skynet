@@ -18,7 +18,6 @@ import {
   FolderOpen,
   GitBranch,
   GithubLogo,
-  MagnifyingGlass,
   Plus,
   X,
 } from "@/shared/ui/icons";
@@ -43,6 +42,7 @@ import {
 } from "../lib/chat-workspace";
 import { WORKSPACE_ICONS } from "../lib/workspace-icons";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
+import { SearchInput } from "@/shared/ui/search-input";
 
 const RECENT_LIMIT = 5;
 // The Claude app adds a search field once a list is longer than this.
@@ -500,15 +500,15 @@ export function BranchChip({
         >
           <SlidingHighlight />
           {names.length > SEARCH_FROM && (
-            <div className="flex items-center gap-2 border-b border-border/40 px-3 pb-2 pt-1.5">
-              <MagnifyingGlass className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
-              <input
+            <div className="mb-1 border-b border-border/40 p-1.5">
+              <SearchInput
+                size="sm"
+                onClear={() => setQuery("")}
                 autoFocus
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 placeholder={msg("shared.excel_filter.search_placeholder")}
                 aria-label={msg("shared.excel_filter.search_placeholder")}
-                className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground/60"
               />
             </div>
           )}

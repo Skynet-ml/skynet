@@ -2,9 +2,9 @@
 
 import type { ReactNode } from "react";
 import {
-  ArrowsSplit,
   Brain,
   Coins,
+  Columns,
   Cpu,
   Database,
   DiceFive,
@@ -542,7 +542,7 @@ export function BlackboxConfigCard({
         </HelpTip>
       ),
       value: String(target.concurrency),
-      icon: <ArrowsSplit />,
+      icon: <Columns />,
     });
   }
   for (const [key, labelKey] of [
