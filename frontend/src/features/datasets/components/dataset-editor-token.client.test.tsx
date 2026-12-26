@@ -77,7 +77,7 @@ const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { DatasetEditorView } = await import("./DatasetEditorView");
 const { editorLayoutKey } = await import("./DatasetEditorSkeleton");
-const { layoutHint } = await import("@/shared/lib/layout-hint");
+const { layoutHint, rememberLayout } = await import("@/shared/lib/layout-hint");
 const { msg } = await import("@/shared/lib/messages");
 
 const sessionWith = (token: string, email = "user@example.test") => ({
@@ -95,6 +95,7 @@ let saveStatus = 200;
 let rowsFail = false;
 let holdRows: Promise<void> | null = null;
 let library: Array<{ id: string; name: string; role: string }> = [];
+let libraryFail = false;
 let loads: string[] = [];
 let saves: Array<{ url: string; auth: string | null; cell: unknown }> = [];
 globalThis.fetch = async (input, init) => {
@@ -120,6 +121,7 @@ globalThis.fetch = async (input, init) => {
     });
   }
   if (url.includes("/optimizations")) return Response.json({ optimizations: [] });
+  if (libraryFail) return Response.json({ detail: "no" }, { status: 500 });
   return Response.json({ datasets: library });
 };
 
@@ -138,6 +140,7 @@ beforeEach(() => {
   rowsFail = false;
   holdRows = null;
   library = [];
+  libraryFail = false;
   loads = [];
   saves = [];
   const container = document.createElement("div");
@@ -402,3 +405,13 @@ for (const role of ["owner", "viewer"])
     const hint = layoutHint<EditorLayout>(editorLayoutKey(`next-${role}`));
     assert.equal(hint?.viewer, role === "viewer");
   });
+
+void test("a former viewer gets the export button when the role request fails", async () => {
+  rememberLayout(editorLayoutKey("no-role"), { viewer: true });
+  libraryFail = true;
+  await show("no-role");
+  // The cells are open for edit without a role, so the actions of an editor show with them.
+  assert.ok(cell());
+  assert.equal(document.querySelectorAll(`[aria-label="${msg("export.table.aria")}"]`).length, 1);
+  assert.equal(layoutHint<EditorLayout>(editorLayoutKey("no-role"))?.viewer, true);
+});
