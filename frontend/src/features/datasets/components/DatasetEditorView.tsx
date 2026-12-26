@@ -273,9 +273,11 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
   const [readerIndex, setReaderIndex] = React.useState<number | null>(null);
   const readOnly = summary?.role === "viewer";
   // The role loads after the rows. Until then the title row has the actions of the last visit, so
-  // it does not change its height; what the user may edit does not depend on this.
+  // it does not change its height; what the user may edit does not depend on this. A role request
+  // that fails ends this too: the cells are open for edit then, and need their actions.
   const lastViewer = useLayoutHint<EditorLayout>(editorLayoutKey(id))?.viewer;
-  const viewerActions = summary ? readOnly : lastViewer;
+  const [roleSettled, setRoleSettled] = React.useState(false);
+  const viewerActions = summary || roleSettled ? readOnly : lastViewer;
   const name =
     summary?.name ??
     (typeof window !== "undefined"
@@ -384,7 +386,8 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
       .catch(() => {})
       .then(() => listDatasetEntries())
       .then((res) => !cancelled && setSummary(res.datasets.find((d) => d.id === id) ?? null))
-      .catch(() => {});
+      .catch(() => {})
+      .then(() => !cancelled && setRoleSettled(true));
     void listDatasetOptimizations(id)
       .catch(() => ({ optimizations: [] }))
       // With the role: a viewer has fewer actions, so the count must not wrap the others for a moment.
@@ -506,7 +509,7 @@ function DatasetEditor({ id, account, onBack, onEdit, onName }: DatasetEditorPro
             Math.min(state.rows.length - page * EDITOR_PAGE_SIZE, EDITOR_PAGE_SIZE),
           ),
           pager: state.rows.length > EDITOR_PAGE_SIZE,
-          viewer: viewerActions,
+          viewer: summary ? readOnly : lastViewer,
         }
       : null;
   const readyShapeJson = readyShape && JSON.stringify(readyShape);
