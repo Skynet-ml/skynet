@@ -357,7 +357,7 @@ def test_drain_backfill_queue_processes_each_id() -> None:
     store = _FakeJobStore()
     calls: list[str] = []
 
-    def _fake_embed(optimization_id: str, *, job_store: Any) -> bool:
+    def _fake_embed(optimization_id: str, *, job_store: Any, force: bool) -> bool:
         """Stub embedder that records each call and reports success."""
         calls.append(optimization_id)
         return True
@@ -372,7 +372,7 @@ def test_drain_backfill_queue_continues_after_embed_failure() -> None:
     store = _FakeJobStore()
     seen: list[str] = []
 
-    def _fake_embed(optimization_id: str, *, job_store: Any) -> bool:
+    def _fake_embed(optimization_id: str, *, job_store: Any, force: bool) -> bool:
         """Stub embedder that raises on the middle id."""
         seen.append(optimization_id)
         if optimization_id == "b":
@@ -414,7 +414,7 @@ def test_reembed_all_drains_every_success_id() -> None:
     store = _FakeJobStore()
     calls: list[str] = []
 
-    def _fake_embed(optimization_id: str, *, job_store: Any) -> bool:
+    def _fake_embed(optimization_id: str, *, job_store: Any, force: bool) -> bool:
         """Stub embedder that records each call and reports success."""
         calls.append(optimization_id)
         return True
@@ -739,6 +739,12 @@ class _BilledSummaries:
             job.payload_overview = {**job.payload_overview, **values}
             session.commit()
 
+    def complete_again(self) -> None:
+        """Complete the job after its index was written, so the index is stale."""
+        with Session(self.engine) as session:
+            session.get_one(JobModel, "job-1").completed_at = datetime.now(UTC)
+            session.commit()
+
     def rename_and_hide(self) -> None:
         """Rename the job and make it private, in the order of the two routes."""
         self.set_overview(name="New name")
@@ -779,6 +785,7 @@ def test_failed_encode_charges_the_summary_once(reindex: bool) -> None:
     ):
         if reindex:
             assert pipeline.embed_finished_job("job-1", job_store=store) is True
+            store.complete_again()
         before = store.calls
         with patch.object(embedder, "encode", return_value=None):
             for _ in range(3):
@@ -815,6 +822,64 @@ def test_two_processes_charge_one_summary() -> None:
     row = store.row()
     assert row is not None
     assert row.summary_text == "Paid summary 1"
+
+
+@pytest.mark.parametrize("stale", [False, True])
+@pytest.mark.parametrize("finish_at", ["before", "during"])
+def test_outdated_sweep_list_charges_one_summary(finish_at: str, stale: bool) -> None:
+    """A listed job that another process indexes before or while the sweep starts it is not bought again."""
+    store = _BilledSummaries()
+    embedder = _FakeEmbedder(vector=[0.5] * pipeline.settings.embeddings_dim)
+    load_state = pipeline._load_embedding_state
+
+    def _other_process() -> None:
+        """Index the job as another process does, outside this process's claim."""
+        with patch.object(pipeline, "_load_embedding_state", side_effect=load_state):
+            assert pipeline._embed_finished_job_once("job-1", job_store=store) is True
+
+    def _load_then_lose(*args: Any, **kwargs: Any) -> Any:
+        """Let the other process finish just after this attempt read the row."""
+        state = load_state(*args, **kwargs)
+        _other_process()
+        return state
+
+    with (
+        patch.object(pipeline.settings, "embeddings_enabled", True),
+        patch.object(pipeline, "get_embedder", return_value=embedder),
+        patch.object(pipeline, "summarize_task", side_effect=store.summarize),
+    ):
+        if stale:
+            assert pipeline.embed_finished_job("job-1", job_store=store) is True
+            store.complete_again()
+        charged = len(store.charges())
+        ids = pipeline._fetch_missing_embedding_ids(store)
+        assert ids == ["job-1"]
+        if finish_at == "before":
+            _other_process()
+            assert pipeline._drain_backfill_queue(store, ids) == 0
+            assert store.calls == charged + 1
+        else:
+            with patch.object(pipeline, "_load_embedding_state", side_effect=_load_then_lose):
+                assert pipeline._drain_backfill_queue(store, ids) == 0
+        assert len(store.charges()) == charged + 1
+
+
+def test_reembed_replaces_a_fresh_index() -> None:
+    """An explicit re-embed buys a new summary for a job that needs no index."""
+    store = _BilledSummaries()
+    embedder = _FakeEmbedder(vector=[0.5] * pipeline.settings.embeddings_dim)
+    with (
+        patch.object(pipeline.settings, "embeddings_enabled", True),
+        patch.object(pipeline, "get_embedder", return_value=embedder),
+        patch.object(pipeline, "summarize_task", side_effect=store.summarize),
+    ):
+        assert pipeline.embed_finished_job("job-1", job_store=store) is True
+        assert pipeline._fetch_missing_embedding_ids(store) == []
+        assert pipeline.reembed_all_embeddings(store) == 1
+    row = store.row()
+    assert row is not None
+    assert row.summary_text == "Paid summary 2"
+    assert store.charges() == ["Job summary"] * 2
 
 
 def test_summary_that_cannot_be_kept_is_not_charged() -> None:
@@ -855,6 +920,7 @@ def test_change_during_the_summary_is_kept(use_llm: bool, encoder_works: bool, r
         if reindex:
             with patch.object(pipeline, "summarize_task", return_value="Old summary"):
                 assert pipeline.embed_finished_job("job-1", job_store=store) is True
+            store.complete_again()
         with (
             patch.object(pipeline, "summarize_task", side_effect=_summarize),
             patch.object(embedder, "encode", side_effect=lambda text, **_: vector if encoder_works else None),

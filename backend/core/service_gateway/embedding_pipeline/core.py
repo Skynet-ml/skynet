@@ -58,6 +58,18 @@ logger = logging.getLogger(__name__)
 _EMBEDDING_SWEEP_LOCK_KEY = 742137000003
 _EMBEDDING_IN_FLIGHT_LOCK = threading.Lock()
 _EMBEDDING_IN_FLIGHT: set[str] = set()
+_JOBS_NEEDING_INDEX_SQL = (
+    "SELECT j.optimization_id "
+    "FROM jobs j "
+    "LEFT JOIN job_embeddings e ON e.optimization_id = j.optimization_id "
+    "WHERE j.status = 'success' "
+    "AND ("
+    "e.optimization_id IS NULL "
+    "OR e.embedding_summary IS NULL "
+    "OR e.updated_at IS NULL "
+    "OR e.updated_at < COALESCE(j.completed_at, j.created_at)"
+    ") "
+)
 
 
 def _extract_metadata(job: dict[str, Any]) -> tuple[str | None, str | None]:
@@ -181,7 +193,7 @@ def _release_embedding(optimization_id: str) -> None:
         _EMBEDDING_IN_FLIGHT.discard(optimization_id)
 
 
-def embed_finished_job(optimization_id: str, *, job_store: Any) -> bool:
+def embed_finished_job(optimization_id: str, *, job_store: Any, force: bool = False) -> bool:
     """Compute and upsert one finished job's summary embedding.
 
     Duplicate attempts in the same process are coalesced so the periodic
@@ -193,6 +205,7 @@ def embed_finished_job(optimization_id: str, *, job_store: Any) -> bool:
             (re)computed.
         job_store: Job-store handle used to load the payload and to open
             a SQLAlchemy session for the upsert.
+        force: Recompute the embedding also when the job has a current one.
 
     Returns:
         ``True`` when a row was written, else ``False``.
@@ -200,7 +213,7 @@ def embed_finished_job(optimization_id: str, *, job_store: Any) -> bool:
     if not _claim_embedding(optimization_id):
         return False
     try:
-        return _embed_finished_job_once(optimization_id, job_store=job_store)
+        return _embed_finished_job_once(optimization_id, job_store=job_store, force=force)
     finally:
         _release_embedding(optimization_id)
 
@@ -255,6 +268,21 @@ def _load_embedding_state(job_store: Any, optimization_id: str) -> tuple[str | N
         return _embedding_state(
             session.query(JobEmbeddingModel).filter(JobEmbeddingModel.optimization_id == optimization_id).first()
         )
+
+
+def _needs_index(job_store: Any, optimization_id: str) -> bool:
+    """Return whether a successful job has no embedding, or only a stale one.
+
+    Args:
+        job_store: Job-store exposing the SQLAlchemy ``engine``.
+        optimization_id: Job to check.
+
+    Returns:
+        ``True`` when :func:`_fetch_missing_embedding_ids` would list the job.
+    """
+    with Session(job_store.engine) as session:
+        query = text(_JOBS_NEEDING_INDEX_SQL + "AND j.optimization_id = :optimization_id")
+        return session.execute(query, {"optimization_id": optimization_id}).first() is not None
 
 
 def _fit_text(fields: dict[str, Any]) -> dict[str, Any]:
@@ -342,7 +370,7 @@ def _write_embedding(
     return True
 
 
-def _embed_finished_job_once(optimization_id: str, *, job_store: Any) -> bool:
+def _embed_finished_job_once(optimization_id: str, *, job_store: Any, force: bool = False) -> bool:
     """Compute and upsert the summary embedding for a finished job.
 
     Called on a daemon thread from the worker and repair loop — must never
@@ -353,11 +381,12 @@ def _embed_finished_job_once(optimization_id: str, *, job_store: Any) -> bool:
             (re)computed.
         job_store: Job-store handle used to load the payload and to open
             a SQLAlchemy session for the upsert.
+        force: Recompute the embedding also when the job has a current one.
 
     Returns:
         True when a row was written; False when the pipeline skipped the
-        job (disabled, embedder unavailable, job missing, no usable text,
-        DB error). The return value drives backfill progress logging.
+        job (disabled, embedder unavailable, job missing, already indexed,
+        no usable text, DB error). The return value drives backfill progress logging.
     """
     if not settings.embeddings_enabled:
         logger.info("Embedding skipped for %s: SEARCH_BACKEND is not 'semantic'.", optimization_id)
@@ -397,6 +426,10 @@ def _embed_finished_job_once(optimization_id: str, *, job_store: Any) -> bool:
     imported = overview.get(IMPORTED_FROM_KEY) == IMPORTED_FROM_DESKTOP
     try:
         seen_state = _load_embedding_state(job_store, optimization_id)
+        # Another process can index the job after a sweep listed it. Check after the state
+        # read: a later finish then changes the state, and the locked write refuses.
+        if not force and not _needs_index(job_store, optimization_id):
+            return False
     except Exception as exc:
         logger.warning("embed_finished_job: could not read the index row for %s: %s", optimization_id, exc)
         return False
@@ -577,17 +610,7 @@ def _fetch_missing_embedding_ids(job_store: Any, *, limit: int | None = None) ->
             rows = (
                 session.execute(
                     text(
-                        "SELECT j.optimization_id "
-                        "FROM jobs j "
-                        "LEFT JOIN job_embeddings e ON e.optimization_id = j.optimization_id "
-                        "WHERE j.status = 'success' "
-                        "AND ("
-                        "e.optimization_id IS NULL "
-                        "OR e.embedding_summary IS NULL "
-                        "OR e.updated_at IS NULL "
-                        "OR e.updated_at < COALESCE(j.completed_at, j.created_at)"
-                        ") "
-                        "ORDER BY COALESCE(e.updated_at, j.completed_at, j.created_at) ASC, "
+                        _JOBS_NEEDING_INDEX_SQL + "ORDER BY COALESCE(e.updated_at, j.completed_at, j.created_at) ASC, "
                         "j.created_at ASC" + (" LIMIT :limit" if limit is not None else "")
                     ),
                     {"limit": limit} if limit is not None else {},
@@ -601,7 +624,7 @@ def _fetch_missing_embedding_ids(job_store: Any, *, limit: int | None = None) ->
         return []
 
 
-def _drain_backfill_queue(job_store: Any, ids: list[str]) -> int:
+def _drain_backfill_queue(job_store: Any, ids: list[str], *, force: bool = False) -> int:
     """Embed each pending job sequentially, logging progress per row.
 
     Sequential (not fan-out) so backfill never thunders the embedding API
@@ -613,6 +636,7 @@ def _drain_backfill_queue(job_store: Any, ids: list[str]) -> int:
         job_store: Job-store handle forwarded to ``embed_finished_job``.
         ids: Optimization IDs to embed, in the order returned by
             ``_fetch_missing_embedding_ids``.
+        force: Recompute also the jobs that have a current embedding.
 
     Returns:
         The number of rows written successfully.
@@ -624,7 +648,7 @@ def _drain_backfill_queue(job_store: Any, ids: list[str]) -> int:
     ok = 0
     for idx, optimization_id in enumerate(ids, start=1):
         try:
-            written = embed_finished_job(optimization_id, job_store=job_store)
+            written = embed_finished_job(optimization_id, job_store=job_store, force=force)
         except Exception as exc:
             logger.warning("Embedding backfill: %s raised: %s", optimization_id, exc)
             written = False
@@ -723,7 +747,7 @@ def reembed_all_embeddings(job_store: Any) -> int:
         logger.info("Re-embed skipped: SEARCH_BACKEND is not 'semantic'.")
         return 0
     ids = _fetch_all_success_ids(job_store)
-    return _drain_backfill_queue(job_store, ids)
+    return _drain_backfill_queue(job_store, ids, force=True)
 
 
 class EmbeddingIndexSweeper:
