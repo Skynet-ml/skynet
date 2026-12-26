@@ -488,7 +488,7 @@ export function ModelPicker({
           initial={prefersReduced ? false : { opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.18, ease: "easeOut" }}
-          className="max-h-60 min-h-0 flex-1 overflow-y-auto pb-1"
+          className="max-h-60 min-h-0 flex-1 overflow-y-auto edge-fade-y pb-1"
         >
           {showNone && (
             <button

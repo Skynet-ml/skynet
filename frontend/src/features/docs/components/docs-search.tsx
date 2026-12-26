@@ -340,7 +340,7 @@ export function DocsSearch({
             id="docs-search-results"
             role="listbox"
             aria-label={labels.search}
-            className="max-h-[min(28rem,60vh)] overflow-y-auto p-2"
+            className="max-h-[min(28rem,60vh)] overflow-y-auto edge-fade-y p-2"
           >
             {status === null ? (
               [...groups, ...(askItem ? [ASK_ID] : [])].map((group) => {

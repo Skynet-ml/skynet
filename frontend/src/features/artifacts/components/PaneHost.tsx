@@ -931,7 +931,7 @@ export function PaneHost({
           <div
             role="group"
             aria-label={msg("artifacts.tabs")}
-            className="flex h-full min-w-0 flex-initial items-center gap-1 overflow-x-auto ps-2"
+            className="flex h-full min-w-0 flex-initial items-center gap-1 overflow-x-auto edge-fade-x ps-2"
           >
             {row.map((tab) => {
               const artifact = artifactOf(tab);

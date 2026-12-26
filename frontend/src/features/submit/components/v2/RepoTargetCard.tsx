@@ -235,7 +235,7 @@ function SearchPick({
           id={`${id}-list`}
           role="listbox"
           aria-labelledby={`${id}-label`}
-          className="max-h-60 min-h-0 overflow-y-auto p-1"
+          className="max-h-60 min-h-0 overflow-y-auto edge-fade-y p-1"
         >
           {shown.map((o, i) => (
             <button

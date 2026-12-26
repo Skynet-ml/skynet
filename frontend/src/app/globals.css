@@ -990,6 +990,93 @@ body:has([data-toast-clearance="selection"]) .Toastify__toast-container[class*="
   }
 }
 
+/* The one edge fade of the app: a list that scrolls fades at the end that hides more, and not
+   at an end that is reached. It goes on the element that scrolls, and that element must have no
+   border or fill of its own, as the fade takes them too. Rows that the keyboard brings into
+   view stop clear of the fade. A list that fits has no scroll timeline, so it has no fade.
+   `[--edge-fade-start:0px]` keeps the start sharp, for a border or a fixed heading there. */
+@property --fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@keyframes edge-fade-start {
+  to {
+    --fade-start: var(--edge-fade-start, 20px);
+  }
+}
+@keyframes edge-fade-end {
+  from {
+    --fade-end: 20px;
+  }
+}
+@utility edge-fade-y {
+  @supports (animation-timeline: scroll()) {
+    scroll-padding-block: 20px;
+    mask-image: linear-gradient(
+      to bottom,
+      transparent,
+      #000 var(--fade-start),
+      #000 calc(100% - var(--fade-end)),
+      transparent
+    );
+    animation:
+      edge-fade-start linear both,
+      edge-fade-end linear both;
+    animation-timeline: scroll(self), scroll(self);
+    animation-range:
+      0 20px,
+      calc(100% - 20px) 100%;
+  }
+}
+/* The rows of a menu come in one after the other (boardui.css), and a list in the menu counts
+   as one row. The menu itself unrolls, so the list keeps only its fade. */
+@supports (animation-timeline: scroll()) {
+  .bui-menu[data-state="open"] > .edge-fade-y {
+    animation:
+      edge-fade-start linear both,
+      edge-fade-end linear both !important;
+    animation-timeline: scroll(self), scroll(self) !important;
+    animation-range:
+      0 20px,
+      calc(100% - 20px) 100% !important;
+  }
+}
+/* The same for a row that scrolls sideways. Its end is on the left in Hebrew. */
+@utility edge-fade-x {
+  @supports (animation-timeline: scroll()) {
+    scroll-padding-inline: 20px;
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      #000 var(--fade-start),
+      #000 calc(100% - var(--fade-end)),
+      transparent
+    );
+    animation:
+      edge-fade-start linear both,
+      edge-fade-end linear both;
+    animation-timeline: scroll(self inline), scroll(self inline);
+    animation-range:
+      0 20px,
+      calc(100% - 20px) 100%;
+    &:where([dir="rtl"], [dir="rtl"] *) {
+      mask-image: linear-gradient(
+        to left,
+        transparent,
+        #000 var(--fade-start),
+        #000 calc(100% - var(--fade-end)),
+        transparent
+      );
+    }
+  }
+}
+
 /* X, + and - icons never move on hover. Shared buttons grow or turn the icon inside
    them with Tailwind's rotate, scale and translate; this rule is outside every
    layer, so it wins over those utilities. */
@@ -2964,6 +3051,27 @@ table {
   .mode-pane-end {
     animation-name: docs-fade-in;
     animation-duration: 140ms;
+  }
+}
+
+/* A pane that scrolls has its entrance and its edge fade on one element. */
+@supports (animation-timeline: scroll()) {
+  .mode-pane-start.edge-fade-y {
+    animation:
+      mode-pane-in 280ms cubic-bezier(0.16, 1, 0.3, 1) backwards,
+      edge-fade-start linear both,
+      edge-fade-end linear both;
+    animation-timeline: auto, scroll(self), scroll(self);
+    animation-range:
+      normal,
+      0 20px,
+      calc(100% - 20px) 100%;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .mode-pane-start.edge-fade-y {
+      animation-name: docs-fade-in, edge-fade-start, edge-fade-end;
+      animation-duration: 140ms, auto, auto;
+    }
   }
 }
 

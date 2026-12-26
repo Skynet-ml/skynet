@@ -1439,7 +1439,7 @@ export function SettingsModal() {
               />
             </div>
             {hits && (
-              <div className="flex flex-col gap-1 overflow-y-auto px-3 py-3 max-md:max-h-48 md:min-h-0 md:flex-1">
+              <div className="flex flex-col gap-1 overflow-y-auto edge-fade-y px-3 py-3 max-md:max-h-48 md:min-h-0 md:flex-1">
                 {hits.length === 0 && (
                   <p role="status" className="px-3 py-2 text-xs text-muted-foreground">
                     {msg("app.shell.search.no_matches")}
@@ -1473,7 +1473,7 @@ export function SettingsModal() {
               aria-label={msg("settings.title")}
               // Hidden, not removed: the open panel takes its name from its tab.
               className={cn(
-                "relative flex h-auto w-full shrink-0 items-stretch justify-start gap-1 overflow-x-auto rounded-none border-0 bg-transparent px-3 py-3 shadow-none no-scrollbar max-md:flex-row! md:min-h-0 md:flex-1 md:overflow-x-visible md:overflow-y-auto",
+                "relative flex h-auto w-full shrink-0 items-stretch justify-start gap-1 overflow-x-auto rounded-none border-0 bg-transparent px-3 py-3 shadow-none no-scrollbar max-md:edge-fade-x md:edge-fade-y max-md:flex-row! md:min-h-0 md:flex-1 md:overflow-x-visible md:overflow-y-auto",
                 hits && "hidden",
               )}
             >

@@ -152,7 +152,7 @@ function DetailTabsList({
     <TabsList
       ref={ref}
       variant="line"
-      className="w-full justify-start gap-0 overflow-x-auto border-b border-border pb-0 no-scrollbar"
+      className="w-full justify-start gap-0 overflow-x-auto border-b border-border pb-0 no-scrollbar edge-fade-x"
     >
       {children}
     </TabsList>

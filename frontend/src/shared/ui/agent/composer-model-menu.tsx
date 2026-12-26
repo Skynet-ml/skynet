@@ -634,7 +634,7 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
           )}
         </div>
       ))}
-      <div ref={resultsRef} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain pb-1">
+      <div ref={resultsRef} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain edge-fade-y [--edge-fade-start:0px] pb-1">
         <div key={query ? "" : activeSection} className="model-view" data-slide={slide ?? undefined}>
         <div key={query} className="model-search-results">
           {visibleExtra && (

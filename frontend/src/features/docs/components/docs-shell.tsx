@@ -149,7 +149,7 @@ export function DocsShell({
       </header>
 
       <div className="mx-auto flex max-w-[90rem] px-4 sm:px-6">
-        <aside className="sticky top-14 hidden h-[calc(100dvh-3.5rem)] w-60 shrink-0 overflow-y-auto py-8 pe-4 lg:block">
+        <aside className="sticky top-14 hidden h-[calc(100dvh-3.5rem)] w-60 shrink-0 overflow-y-auto edge-fade-y py-8 pe-4 lg:block">
           <DocsNav locale={locale} current={page.slug} />
         </aside>
 
@@ -222,7 +222,7 @@ export function DocsShell({
           </article>
         </main>
 
-        <aside className="sticky top-14 hidden h-[calc(100dvh-3.5rem)] w-56 shrink-0 overflow-y-auto py-8 xl:block">
+        <aside className="sticky top-14 hidden h-[calc(100dvh-3.5rem)] w-56 shrink-0 overflow-y-auto edge-fade-y py-8 xl:block">
           <DocsToc headings={headings} title={t.onThisPage} />
         </aside>
       </div>

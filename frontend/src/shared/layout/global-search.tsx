@@ -443,7 +443,7 @@ export function GlobalSearch() {
             id="global-search-results"
             role="listbox"
             aria-label={msg("app.shell.search.results")}
-            className="relative isolate h-[min(22rem,55vh)] overflow-y-auto border-t border-border/60 px-1.5 pb-1.5 [&>.bui-menu-highlight]:rounded-lg"
+            className="relative isolate h-[min(22rem,55vh)] overflow-y-auto edge-fade-y [--edge-fade-start:0px] border-t border-border/60 px-1.5 pb-1.5 [&>.bui-menu-highlight]:rounded-lg"
           >
             {filteredItems.length > 0 && <SlidingHighlight />}
             {filteredItems.length > 0 ? (

@@ -175,7 +175,7 @@ export function LanguageSwitcher({ className }: { className?: string }) {
             {isAuto && <Check className="size-4 shrink-0 text-primary" aria-hidden="true" />}
           </button>
         )}
-        <div ref={listRef} role="listbox" className="max-h-72 overflow-y-auto">
+        <div ref={listRef} role="listbox" className="max-h-72 overflow-y-auto edge-fade-y">
           {results.length === 0 ? (
             <EmptyState
               variant="compact"

@@ -32,7 +32,7 @@ function Column({
       ref={list}
       role="group"
       aria-label={label}
-      className="flex max-h-56 w-14 flex-col gap-0.5 overflow-y-auto overscroll-contain px-1 py-1 [scrollbar-width:none]"
+      className="flex max-h-56 w-14 flex-col gap-0.5 overflow-y-auto overscroll-contain edge-fade-y px-1 py-1 [scrollbar-width:none]"
     >
       {options.map((option) => {
         const on = option.value === selected;

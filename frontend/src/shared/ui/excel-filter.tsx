@@ -420,7 +420,7 @@ function FilterPanel({
       <div role="separator" className="my-1 h-px shrink-0 bg-border/60" />
 
       {/* Shrinks when the window is low. */}
-      <div className="max-h-[200px] min-h-9 overflow-y-auto overscroll-contain">
+      <div className="max-h-[200px] min-h-9 overflow-y-auto overscroll-contain edge-fade-y">
         {visibleOptions.length === 0 ? (
           <p className="text-[0.6875rem] text-center py-2 text-muted-foreground">
             {msg("shared.excel_filter.no_results")}

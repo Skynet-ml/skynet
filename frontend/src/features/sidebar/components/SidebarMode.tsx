@@ -1101,7 +1101,7 @@ export function ChatHistoryButton() {
           <SheetHeader className="border-b border-border/40 p-3">
             <SheetTitle className="text-center">{label}</SheetTitle>
           </SheetHeader>
-          <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
+          <div className="min-h-0 flex-1 overflow-y-auto edge-fade-y px-2 pb-4">
             <SidebarChats active={open} onNavigate={() => setOpen(false)} />
           </div>
         </SheetContent>

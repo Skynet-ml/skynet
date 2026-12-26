@@ -516,7 +516,7 @@ export function BranchChip({
               />
             </div>
           )}
-          <div className="max-h-64 overflow-y-auto">
+          <div className="max-h-64 overflow-y-auto edge-fade-y">
             {shown.map((name) => {
               const isCurrent = name === current;
               return (
