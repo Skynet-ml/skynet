@@ -34,6 +34,7 @@ import {
   LIST_TOOLBAR_SEARCH_CLASS,
 } from "@/shared/ui/list-page-skeleton";
 import { PANE_INPUT_CLASS } from "@/shared/ui/list-row";
+import { Spinner } from "@/shared/ui/spinner";
 import { ImportFromMenu } from "@/features/connectors";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { useDatasets } from "../hooks/use-datasets";
@@ -300,9 +301,10 @@ export function DatasetsView({
             size="xs"
             onClick={() => fileInputRef.current?.click()}
             disabled={uploading}
+            aria-busy={uploading || undefined}
             data-telemetry="datasets-upload"
           >
-            <UploadSimple aria-hidden />
+            {uploading ? <Spinner /> : <UploadSimple aria-hidden />}
             {msg("datasets.upload")}
           </Button>
         </div>
@@ -324,10 +326,11 @@ export function DatasetsView({
               variant="outline"
               onClick={() => fileInputRef.current?.click()}
               disabled={uploading}
+              aria-busy={uploading || undefined}
               data-telemetry="datasets-upload"
               className={LIST_TOOLBAR_BUTTON_CLASS}
             >
-              <UploadSimple className="size-4" />
+              {uploading ? <Spinner /> : <UploadSimple className="size-4" />}
               {msg("datasets.upload")}
             </Button>
           </div>
