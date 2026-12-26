@@ -404,9 +404,11 @@ void test("opens a Windows path in inline code as a file", async () => {
   for (const [text, path, line] of DRIVE_LINKS) {
     const { opened, wrap } = fileLinks(true);
     const { container, unmount } = await mount(`See \`${text}\`.`, undefined, wrap);
-    const file = container.querySelector<HTMLButtonElement>("code.md-file-link button");
+    const file = container.querySelector<HTMLElement>('code.md-file-link [role="button"]');
     assert.ok(file, container.innerHTML);
     assert.equal(file.textContent, text);
+    // A long path can wrap after each separator.
+    assert.equal(file.querySelectorAll("wbr").length, text.split(/[/\\]/).length - 1);
     await React.act(async () => file.click());
     assert.deepEqual(opened, [[path, line, false]]);
     await unmount();

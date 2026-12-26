@@ -231,14 +231,10 @@ export function FileLinkCode({
             if (!e.repeat) links.open(path, line, links.local && (e.metaKey || e.ctrlKey));
           }}
         >
-          {text.split("/").map((part, i) => (
+          {text.split(/([/\\])/).map((part, i) => (
             <React.Fragment key={i}>
-              {i > 0 && (
-                <>
-                  /<wbr />
-                </>
-              )}
               {part}
+              {i % 2 === 1 && <wbr />}
             </React.Fragment>
           ))}
         </span>
