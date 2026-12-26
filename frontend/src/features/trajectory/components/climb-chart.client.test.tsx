@@ -83,59 +83,6 @@ function seed(id: number) {
   };
 }
 
-void test("a node with only a ring has a click area as large as the node, and a click selects it", async () => {
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
-  const picked: string[] = [];
-  await React.act(async () =>
-    root.render(
-      <TooltipProvider>
-        <ClimbChart
-          model={buildClimb([seed(0), seed(1), seed(2)], [])}
-          live={false}
-          selectedId={null}
-          newestId={null}
-          scoreDecimals={2}
-          onSelect={(id: string) => picked.push(id)}
-        />
-      </TooltipProvider>,
-    ),
-  );
-  const nodes = [...container.querySelectorAll('g[role="button"]')];
-  assert.equal(nodes.length, 3, container.innerHTML);
-  for (const node of nodes) {
-    // A circle with `fill="none"` takes a pointer only on its stroke.
-    const filled = [...node.querySelectorAll("circle")].filter(
-      (c) => c.getAttribute("fill") !== "none" && Number(c.getAttribute("r")) >= CLIMB_LAYOUT.nodeRadius,
-    );
-    assert.equal(filled.length, 1, node.outerHTML);
-  }
-  // Every seed shows the number its drawer shows, and the number never takes the click.
-  const numbers = nodes.map((node) => node.querySelector("text[data-node-number]"));
-  assert.deepEqual(
-    numbers.map((n) => n?.textContent),
-    ["1", "2", "3"],
-  );
-  for (const n of numbers) {
-    assert.equal(n!.getAttribute("pointer-events"), "none");
-    assert.equal(n!.getAttribute("text-anchor"), "middle");
-  }
-  // Sibling scores show the same number of decimals.
-  assert.deepEqual(
-    nodes.map((node) => node.querySelector("text[data-node-score]")?.textContent),
-    ["0.50", "0.60", "0.70"],
-  );
-  await React.act(async () => {
-    nodes[1]!.querySelector("[data-node-hit]")!.dispatchEvent(
-      new dom.window.MouseEvent("click", { bubbles: true, cancelable: true }),
-    );
-  });
-  assert.deepEqual(picked, ["1"]);
-  await React.act(async () => root.unmount());
-  container.remove();
-});
-
 /** Mount a live climb with ``count`` versions; ``grow`` renders it with more. */
 async function mountLive(count: number) {
   const container = document.createElement("div");
@@ -224,4 +171,57 @@ void test("Escape leaves fullscreen only when no drawer is open", async () => {
   await escape();
   assert.ok(!fullscreen());
   await climb.close();
+});
+
+void test("a node with only a ring has a click area as large as the node, and a click selects it", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const picked: string[] = [];
+  await React.act(async () =>
+    root.render(
+      <TooltipProvider>
+        <ClimbChart
+          model={buildClimb([seed(0), seed(1), seed(2)], [])}
+          live={false}
+          selectedId={null}
+          newestId={null}
+          scoreDecimals={2}
+          onSelect={(id: string) => picked.push(id)}
+        />
+      </TooltipProvider>,
+    ),
+  );
+  const nodes = [...container.querySelectorAll('g[role="button"]')];
+  assert.equal(nodes.length, 3, container.innerHTML);
+  for (const node of nodes) {
+    // A circle with `fill="none"` takes a pointer only on its stroke.
+    const filled = [...node.querySelectorAll("circle")].filter(
+      (c) => c.getAttribute("fill") !== "none" && Number(c.getAttribute("r")) >= CLIMB_LAYOUT.nodeRadius,
+    );
+    assert.equal(filled.length, 1, node.outerHTML);
+  }
+  // Every seed shows the number its drawer shows, and the number never takes the click.
+  const numbers = nodes.map((node) => node.querySelector("text[data-node-number]"));
+  assert.deepEqual(
+    numbers.map((n) => n?.textContent),
+    ["1", "2", "3"],
+  );
+  for (const n of numbers) {
+    assert.equal(n!.getAttribute("pointer-events"), "none");
+    assert.equal(n!.getAttribute("text-anchor"), "middle");
+  }
+  // Sibling scores show the same number of decimals.
+  assert.deepEqual(
+    nodes.map((node) => node.querySelector("text[data-node-score]")?.textContent),
+    ["0.50", "0.60", "0.70"],
+  );
+  await React.act(async () => {
+    nodes[1]!.querySelector("[data-node-hit]")!.dispatchEvent(
+      new dom.window.MouseEvent("click", { bubbles: true, cancelable: true }),
+    );
+  });
+  assert.deepEqual(picked, ["1"]);
+  await React.act(async () => root.unmount());
+  container.remove();
 });

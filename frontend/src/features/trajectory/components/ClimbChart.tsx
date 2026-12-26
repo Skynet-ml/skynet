@@ -36,7 +36,7 @@ import {
   type ClimbModel,
   type ClimbPoint,
 } from "../lib/climb";
-import { hitScale, labelSize, numberScale, TALL_LABEL_SCALE, type View } from "../lib/canvas-view";
+import { labelSize, numberScale, TALL_LABEL_SCALE, type View } from "../lib/canvas-view";
 import {
   clampClimbView,
   fullClimbView,
@@ -103,15 +103,16 @@ const ZOOM_WHEEL_FACTOR = 0.0015;
 const ZOOM_BUTTON_IN = 1.25;
 const ZOOM_BUTTON_OUT = 0.8;
 const DRAG_THRESHOLD_PX = 4;
+const TOUCH_TARGET_PX = 44;
+
+const RING_R = CLIMB_LAYOUT.nodeRadius - CLIMB_LAYOUT.ringThickness / 2;
+const INNER_R = CLIMB_LAYOUT.nodeRadius - CLIMB_LAYOUT.ringThickness;
 // Around a focused version: its ring, halo and labels.
 const FOCUS_MARGIN = CLIMB_LAYOUT.nodeRadius * 2 + 8;
 const SCORE_FONT_SIZE = 10.5;
 const NUMBER_FONT_SIZE = 13;
 const AXIS_FONT_SIZE = 10;
 const AXIS_MIN_PX = 9;
-
-const RING_R = CLIMB_LAYOUT.nodeRadius - CLIMB_LAYOUT.ringThickness / 2;
-const INNER_R = CLIMB_LAYOUT.nodeRadius - CLIMB_LAYOUT.ringThickness;
 
 interface LayerVisibility {
   improved: boolean;
@@ -135,7 +136,8 @@ export interface ClimbChartProps {
   selectedId: string | null;
   newestId: string | null;
   // How many decimals every score of the run shows (see runScoreDecimals).
-  scoreDecimals: number;
+  // Left out, a score shows its own digits.
+  scoreDecimals?: number;
   onSelect: (id: string) => void;
 }
 
@@ -277,7 +279,7 @@ export function ClimbChart({
   );
   const newestPoint = layout.pending ?? layout.points.at(-1) ?? null;
   const focusPoint = live ? newestPoint : (bestPoint ?? newestPoint);
-  const fullView = useMemo(() => fullClimbView(plot, bounds), [plot, bounds]);
+  const restView = useMemo(() => fullClimbView(plot, bounds), [plot, bounds]);
   const startView = useMemo(
     () => startClimbView(plot, bounds, focusPoint, FOCUS_MARGIN),
     [plot, bounds, focusPoint],
@@ -289,10 +291,10 @@ export function ClimbChart({
       followRef.current === "free"
         ? clampClimbView(v, plot, bounds)
         : followRef.current === "full"
-          ? fullView
+          ? restView
           : startView,
     );
-  }, [size, plot, bounds, fullView, startView]);
+  }, [size, plot, bounds, restView, startView]);
 
   const zoomAt = useCallback(
     (cx: number, cy: number, factor: number) => {
@@ -301,20 +303,20 @@ export function ClimbChart({
         if (next === v) return v;
         // Zoomed all the way out, the full view keeps up with new versions.
         followRef.current =
-          next.k > fullView.k ? "free" : fullView.k === startView.k ? "start" : "full";
+          next.k > restView.k ? "free" : restView.k === startView.k ? "start" : "full";
         return next;
       });
     },
-    [plot, bounds, fullView.k, startView.k],
+    [plot, bounds, restView.k, startView.k],
   );
 
   // A version off the canvas comes into view when the keyboard reaches it.
   const handleFocus = useCallback(
     (point: { x: number; y: number }) => {
-      if (startView.k > fullView.k) followRef.current = "free";
+      if (startView.k > restView.k) followRef.current = "free";
       setView((v) => revealInClimb(v, point, FOCUS_MARGIN * v.k, plot, bounds));
     },
-    [plot, bounds, fullView.k, startView.k],
+    [plot, bounds, restView.k, startView.k],
   );
 
   useEffect(() => {
@@ -415,7 +417,14 @@ export function ClimbChart({
   }, [startView]);
   const isTransformed =
     view.k !== startView.k || view.tx !== startView.tx || view.ty !== startView.ty;
-  const atZoomFloor = view.k <= fullView.k;
+  const atZoomFloor = view.k <= restView.k;
+
+  // A climb shrunk to fit a phone still needs a touch-sized node. The resting frame is
+  // the smallest one, and half the narrowest version slot never reaches into a neighbor.
+  const hitRadius = Math.max(
+    CLIMB_LAYOUT.nodeRadius,
+    Math.min(TOUCH_TARGET_PX / 2 / restView.k, CLIMB_LAYOUT.stepMin / 2),
+  );
 
   const transform = `translate(${view.tx}, ${view.ty}) scale(${view.k})`;
   // Gridlines run past the last version to the edge of whatever is in view.
@@ -457,7 +466,6 @@ export function ClimbChart({
   const labelVars = {
     "--climb-label-scale": label.scale,
     "--climb-last-label-shift": `${lastLabelShift}px`,
-    "--climb-hit-scale": hitScale(view.k, CLIMB_LAYOUT.nodeRadius, columnGap),
     ...Object.fromEntries(
       [1, 2, 3, 4].map((digits) => [
         `--climb-number-scale-${digits}`,
@@ -558,12 +566,13 @@ export function ClimbChart({
             selectedId={selectedId}
             hoveredId={hoveredId}
             newestId={newestId}
-            scoreDecimals={scoreDecimals}
-            allLabels={label.fits}
-            tallLabels={label.scale > TALL_LABEL_SCALE}
+            hitRadius={hitRadius}
             reduceMotion={reduceMotion}
             onSelect={handleSelect}
             onHover={setHoveredId}
+            scoreDecimals={scoreDecimals}
+            allLabels={label.fits}
+            tallLabels={label.scale > TALL_LABEL_SCALE}
             onFocusPoint={handleFocus}
           />
         </g>
@@ -714,14 +723,15 @@ interface ClimbContentProps {
   selectedId: string | null;
   hoveredId: string | null;
   newestId: string | null;
-  scoreDecimals: number;
+  hitRadius: number;
+  reduceMotion: boolean;
+  onSelect: (id: string) => void;
+  onHover: (id: string | null) => void;
+  scoreDecimals?: number;
   // Off when the columns are too close: then only the winner, the selected and
   // the pointed-at score show.
   allLabels: boolean;
   tallLabels: boolean;
-  reduceMotion: boolean;
-  onSelect: (id: string) => void;
-  onHover: (id: string | null) => void;
   onFocusPoint: (point: { x: number; y: number }) => void;
 }
 
@@ -733,12 +743,13 @@ const ClimbContent = memo(function ClimbContent({
   selectedId,
   hoveredId,
   newestId,
-  scoreDecimals,
-  allLabels,
-  tallLabels,
+  hitRadius,
   reduceMotion,
   onSelect,
   onHover,
+  scoreDecimals,
+  allLabels,
+  tallLabels,
   onFocusPoint,
 }: ClimbContentProps) {
   const R = CLIMB_LAYOUT.nodeRadius;
@@ -813,123 +824,149 @@ const ClimbContent = memo(function ClimbContent({
           // canvas would cut it; the gold ring and the legend still name the winner.
           const badgeShown = layers.winner && !tallLabels;
           const score = formatBlackboxScore(version.score, scoreDecimals);
+          // A node grows from the center of its ring. Motion's default is the
+          // middle of the box, and the label pulls that down.
+          const growOrigin = { originX: `${point.x}px`, originY: `${point.y}px` };
           return (
             <LayerFade key={point.id} show={shown} reduceMotion={reduceMotion}>
-              <g transform={`translate(${point.x} ${point.y})`}>
-                <motion.g
-                  role="button"
-                  aria-label={formatMsg("climb.a11y.node_label", {
-                    id: number,
-                    score,
-                  })}
-                  aria-pressed={isSelected}
-                  tabIndex={shown ? 0 : -1}
-                  onMouseEnter={() => onHover(point.id)}
-                  onMouseLeave={() => onHover(null)}
-                  onClick={() => onSelect(point.id)}
-                  onKeyDown={activate(point.id)}
-                  onFocus={(e) => {
-                    if (e.currentTarget.matches(":focus-visible")) onFocusPoint(point);
-                  }}
-                  initial={
-                    reduceMotion ? false : { ...GROW_ORIGIN, scale: isNewest ? 0 : 0.7, opacity: 0 }
-                  }
-                  animate={reduceMotion ? undefined : { scale: 1, opacity: 1 }}
-                  transition={
-                    reduceMotion ? undefined : { duration: 0.45, ease: [0.2, 0.8, 0.2, 1] }
-                  }
-                  className="group/node outline-none"
-                  style={{ cursor: "pointer", transformBox: "view-box" }}
-                >
+              <motion.g
+                role="button"
+                aria-label={formatMsg("climb.a11y.node_label", {
+                  id: number,
+                  score,
+                })}
+                aria-pressed={isSelected}
+                tabIndex={shown ? 0 : -1}
+                onMouseEnter={() => onHover(point.id)}
+                onMouseLeave={() => onHover(null)}
+                onClick={() => onSelect(point.id)}
+                onKeyDown={activate(point.id)}
+                onFocus={(e) => {
+                  if (e.currentTarget.matches(":focus-visible")) onFocusPoint(point);
+                }}
+                initial={
+                  reduceMotion ? false : { ...growOrigin, scale: isNewest ? 0 : 0.7, opacity: 0 }
+                }
+                animate={reduceMotion ? undefined : { scale: 1, opacity: 1 }}
+                transition={
+                  reduceMotion ? undefined : { duration: 0.45, ease: [0.2, 0.8, 0.2, 1] }
+                }
+                className="group/node outline-none"
+                style={{ cursor: "pointer", transformBox: "view-box" }}
+              >
+                <g transform={`translate(${point.x} ${point.y})`}>
                   <FocusRing radius={R + (winnerShown ? 17 : 9)} />
-                  {/* A ring has no fill, so without this disc a click in its middle hits nothing. */}
-                  <circle
-                    data-node-hit
+                </g>
+                {/* A ring has no fill, so without this disc a click in its middle hits nothing. */}
+                <circle data-node-hit cx={point.x} cy={point.y} r={hitRadius} fill="transparent" />
+                {isNewest && !reduceMotion ? (
+                  <motion.circle
+                    cx={point.x}
+                    cy={point.y}
                     r={R}
-                    fill="transparent"
-                    style={{ transform: "scale(var(--climb-hit-scale))" }}
+                    fill="none"
+                    stroke={WINNER_INDICATOR}
+                    strokeWidth="1.6"
+                    initial={{ r: R, opacity: 0.6 }}
+                    animate={{ r: R * 2.2, opacity: 0 }}
+                    transition={{ duration: 1.2, ease: "easeOut", repeat: 2 }}
                   />
-                  {isNewest && !reduceMotion ? (
-                    <motion.circle
-                      r={R}
+                ) : null}
+                {isSelected ? (
+                  <circle
+                    cx={point.x}
+                    cy={point.y}
+                    r={R + 5}
+                    fill="none"
+                    stroke={NODE_CORE_STROKE_SELECTED}
+                    strokeWidth={1.5}
+                    strokeOpacity={0.7}
+                  />
+                ) : null}
+                {isWinner ? (
+                  <LayerFade show={layers.winner} reduceMotion={reduceMotion}>
+                    <circle
+                      cx={point.x}
+                      cy={point.y}
+                      r={R + 11}
+                      fill="none"
+                      stroke={WINNER_HALO}
+                      strokeWidth={3}
+                    />
+                    {reduceMotion ? null : (
+                      <motion.circle
+                        cx={point.x}
+                        cy={point.y}
+                        r={R + 4}
+                        fill="none"
+                        stroke={WINNER_INDICATOR}
+                        strokeWidth={1.4}
+                        initial={{ opacity: 0.5, r: R + 4 }}
+                        animate={{ opacity: [0.5, 0.12, 0.5], r: [R + 4, R + 10, R + 4] }}
+                        transition={{ duration: 3.2, ease: "easeInOut", repeat: Infinity }}
+                      />
+                    )}
+                    <circle
+                      cx={point.x}
+                      cy={point.y}
+                      r={R + 4}
                       fill="none"
                       stroke={WINNER_INDICATOR}
-                      strokeWidth="1.6"
-                      initial={{ r: R, opacity: 0.6 }}
-                      animate={{ r: R * 2.2, opacity: 0 }}
-                      transition={{ duration: 1.2, ease: "easeOut", repeat: 2 }}
+                      strokeWidth={2.6}
                     />
-                  ) : null}
-                  {isSelected ? (
-                    <circle
-                      r={R + 5}
-                      fill="none"
-                      stroke={NODE_CORE_STROKE_SELECTED}
-                      strokeWidth={1.5}
-                      strokeOpacity={0.7}
-                    />
-                  ) : null}
-                  {isWinner ? (
-                    <LayerFade show={layers.winner} reduceMotion={reduceMotion}>
-                      <circle r={R + 11} fill="none" stroke={WINNER_HALO} strokeWidth={3} />
-                      {reduceMotion ? null : (
-                        <motion.circle
-                          r={R + 4}
-                          fill="none"
-                          stroke={WINNER_INDICATOR}
-                          strokeWidth={1.4}
-                          initial={{ opacity: 0.5, r: R + 4 }}
-                          animate={{ opacity: [0.5, 0.12, 0.5], r: [R + 4, R + 10, R + 4] }}
-                          transition={{ duration: 3.2, ease: "easeInOut", repeat: Infinity }}
-                        />
-                      )}
-                      <circle r={R + 4} fill="none" stroke={WINNER_INDICATOR} strokeWidth={2.6} />
-                    </LayerFade>
-                  ) : null}
+                  </LayerFade>
+                ) : null}
+                <circle
+                  cx={point.x}
+                  cy={point.y}
+                  r={RING_R}
+                  fill="none"
+                  stroke={SCORE_TRACK_STROKE}
+                  strokeWidth={CLIMB_LAYOUT.ringThickness}
+                />
+                {arc(
+                  point.x,
+                  point.y,
+                  RING_R,
+                  CLIMB_LAYOUT.ringThickness,
+                  version.improved ? IMPROVED_FILL : REGRESSED_FILL,
+                  ringFraction(version.score, layout.domain),
+                )}
+                {isSeed ? null : (
                   <circle
-                    r={RING_R}
-                    fill="none"
-                    stroke={SCORE_TRACK_STROKE}
-                    strokeWidth={CLIMB_LAYOUT.ringThickness}
-                  />
-                  {arc(
-                    0,
-                    0,
-                    RING_R,
-                    CLIMB_LAYOUT.ringThickness,
-                    version.improved ? IMPROVED_FILL : REGRESSED_FILL,
-                    ringFraction(version.score, layout.domain),
-                  )}
-                  {isSeed ? null : (
-                    <circle
-                      r={INNER_R}
-                      fill={winnerShown ? WINNER_FILL : NODE_CORE_FILL}
-                      stroke={coreStroke}
-                      strokeWidth={isSelected ? 1.4 : 0.8}
-                      style={{
-                        transition: "fill 250ms ease, stroke 120ms ease, stroke-width 120ms ease",
-                      }}
-                    />
-                  )}
-                  {/* A run whose candidates are all seeds would otherwise be a row of identical rings. */}
-                  <text
-                    data-node-number
-                    y={4.5}
-                    textAnchor="middle"
-                    fontFamily="var(--font-mono, monospace)"
-                    fontSize={NUMBER_FONT_SIZE}
-                    fontWeight={700}
-                    fill={
-                      winnerShown && !isSeed ? "var(--tree-winner-number)" : "var(--foreground)"
-                    }
-                    pointerEvents="none"
+                    cx={point.x}
+                    cy={point.y}
+                    r={INNER_R}
+                    fill={winnerShown ? WINNER_FILL : NODE_CORE_FILL}
+                    stroke={coreStroke}
+                    strokeWidth={isSelected ? 1.4 : 0.8}
                     style={{
-                      transform: `scale(var(--climb-number-scale-${Math.min(4, number.length)}))`,
+                      transition: "fill 250ms ease, stroke 120ms ease, stroke-width 120ms ease",
                     }}
-                  >
-                    {number}
-                  </text>
-                  {allLabels || isWinner || isSelected || isHovered ? (
+                  />
+                )}
+                {/* A run whose candidates are all seeds would otherwise be a row of identical rings. */}
+                <text
+                  data-node-number
+                  x={point.x}
+                  y={point.y + 4.5}
+                  textAnchor="middle"
+                  fontFamily="var(--font-mono, monospace)"
+                  fontSize={NUMBER_FONT_SIZE}
+                  fontWeight={700}
+                  fill={
+                    winnerShown && !isSeed ? "var(--tree-winner-number)" : "var(--foreground)"
+                  }
+                  pointerEvents="none"
+                  style={{
+                    transform: `scale(var(--climb-number-scale-${Math.min(4, number.length)}))`,
+                    transformOrigin: `${point.x}px ${point.y}px`,
+                  }}
+                >
+                  {number}
+                </text>
+                {allLabels || isWinner || isSelected || isHovered ? (
+                  <g transform={`translate(${point.x} ${point.y})`}>
                     <g style={point.id === lastId ? LAST_LABEL_STYLE : LABEL_STYLE}>
                       {isWinner ? (
                         <LayerFade show={badgeShown} reduceMotion={reduceMotion}>
@@ -961,9 +998,9 @@ const ClimbContent = memo(function ClimbContent({
                         </text>
                       </motion.g>
                     </g>
-                  ) : null}
-                </motion.g>
-              </g>
+                  </g>
+                ) : null}
+              </motion.g>
             </LayerFade>
           );
         })}
@@ -992,9 +1029,7 @@ const ClimbContent = memo(function ClimbContent({
             className="group/node outline-none"
             style={{ cursor: "pointer" }}
           >
-            <g transform={`translate(${pending.x} 0)`}>
-              <FocusRing radius={R + 17} />
-            </g>
+            <circle data-node-hit cx={pending.x} cy={0} r={hitRadius} fill="transparent" />
             {pendingSelected ? (
               <circle
                 cx={pending.x}
@@ -1006,6 +1041,9 @@ const ClimbContent = memo(function ClimbContent({
                 strokeOpacity={0.7}
               />
             ) : null}
+            <g transform={`translate(${pending.x} 0)`}>
+              <FocusRing radius={R + 17} />
+            </g>
             {reduceMotion ? (
               <circle
                 cx={pending.x}
@@ -1112,10 +1150,6 @@ const LABEL_STYLE = {
 const LAST_LABEL_STYLE = {
   transform: `translateX(var(--climb-last-label-shift)) ${LABEL_STYLE.transform}`,
 } as const;
-
-// A node grows from the center of its ring, which is the zero point of its own
-// group. Motion's default is the middle of the box, and the label pulls that down.
-const GROW_ORIGIN = { originX: "0px", originY: "0px" } as const;
 
 function LayerFade({
   show,

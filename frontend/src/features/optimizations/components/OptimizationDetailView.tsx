@@ -975,7 +975,10 @@ export function OptimizationDetailView({
                   />
                 </div>
                 {job.name && (
-                  <h2 className="text-balance text-lg sm:text-xl font-bold tracking-tight" dir="auto">
+                  <h2
+                    className="text-lg sm:text-xl font-bold tracking-tight text-balance"
+                    dir="auto"
+                  >
                     {job.name}
                   </h2>
                 )}
