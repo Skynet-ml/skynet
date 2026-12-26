@@ -98,8 +98,11 @@ def _dpapi(name: str, data: bytes) -> bytes:
     call.argtypes, call.restype = [blob, pointer, blob, pointer, pointer, ctypes.c_uint32, blob], ctypes.c_int
     buffer = ctypes.create_string_buffer(data, len(data))
     source, result = _Blob(len(data), ctypes.cast(buffer, pointer)), _Blob()
-    if not call(ctypes.byref(source), None, None, None, None, _NO_DIALOG, ctypes.byref(result)):
-        code = ctypes.get_last_error()  # ty: ignore[missing-attribute]
+    ok = call(ctypes.byref(source), None, None, None, None, _NO_DIALOG, ctypes.byref(result))
+    code = ctypes.get_last_error()  # ty: ignore[missing-attribute]
+    # This copy of the input can hold the plain data too.
+    ctypes.memset(buffer, 0, len(data))
+    if not ok:
         raise OSError(f"{name} failed with Windows error {code}")
     try:
         return ctypes.string_at(result.data, result.size)

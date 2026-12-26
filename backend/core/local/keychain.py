@@ -27,6 +27,7 @@ import json
 import os
 import subprocess
 import tempfile
+import uuid
 from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any
@@ -60,8 +61,8 @@ _TIMEOUT_SECONDS = 10
 # 1,500 characters become 3,000 hex digits, well under the 4 KB line buffer of ``security -i``.
 _PART_SIZE = 1500
 _PARTS_PREFIX = "skynet-keychain-parts:"
-# On Windows, a damaged store file gets this ending, so that a save does not remove the values that are still in it.
-_DAMAGED_SUFFIX = ".damaged"
+# On Windows, a damaged store file gets this ending and a unique id, so that no save removes the values in it.
+_DAMAGED_SUFFIX = ".damaged-"
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -329,7 +330,7 @@ class SecretStore:
             exists = self.path.exists()
             data = self._read_file()
             if IS_WINDOWS and exists and not data and self.path.stat().st_size > len("{}"):
-                damaged = self.path.with_name(f"{FALLBACK_FILE}{_DAMAGED_SUFFIX}")
+                damaged = self.path.with_name(f"{FALLBACK_FILE}{_DAMAGED_SUFFIX}{uuid.uuid4().hex}")
                 wait_while_busy(lambda: self.path.replace(damaged))
             change(data)
             if not exists and not data:

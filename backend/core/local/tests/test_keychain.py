@@ -423,11 +423,15 @@ def test_windows_save_keeps_a_damaged_file(tmp_path: Path, dpapi: FakeDpapi) -> 
     store.save("MCP_OAUTH_B", "new")
     store.delete("MCP_OAUTH_B")
     store.save("MCP_OAUTH_C", "newer")
+    damaged_again = path.read_bytes()[:-1]
+    path.write_bytes(damaged_again)
+    store.save("MCP_OAUTH_D", "newest")
 
-    assert store.load("MCP_OAUTH_C") == "newer"
+    assert store.load("MCP_OAUTH_D") == "newest"
     files = _files(tmp_path)
-    assert files.pop(f"{keychain.FALLBACK_FILE}.damaged") == damaged
-    assert list(files) == [keychain.FALLBACK_FILE]
+    files.pop(keychain.FALLBACK_FILE)
+    assert all(name.startswith(f"{keychain.FALLBACK_FILE}.damaged-") for name in files)
+    assert sorted(files.values()) == sorted([damaged, damaged_again])
 
 
 def test_other_systems_do_not_wait_or_raise_for_the_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
