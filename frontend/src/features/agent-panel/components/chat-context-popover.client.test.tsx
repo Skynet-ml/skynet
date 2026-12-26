@@ -11,6 +11,7 @@ import {
   barSegments,
   contextLevel,
   contextPanel,
+  groupContextItems,
   toneColor,
   type ContextReport,
 } from "@/shared/ui/agent/context-usage";
@@ -173,6 +174,16 @@ void test("stream-events reads the context_usage contract, and drops bad rows", 
       buffer_tokens: 33_000,
       rows: [
         { id: "messages", tokens: 40_000 },
+        {
+          id: "connector_tools",
+          tokens: 900,
+          items: [
+            { name: "create_issue", tokens: 500, source: "Linear" },
+            { name: "", tokens: 400 },
+            { name: "bad", tokens: -1 },
+            { tokens: 5 },
+          ],
+        },
         { id: "", tokens: 1 },
         { id: "skills", tokens: "x" },
         null,
@@ -181,6 +192,7 @@ void test("stream-events reads the context_usage contract, and drops bad rows", 
       cached_input_tokens: 40_000,
       output_tokens: 1_000,
       cost_usd: 0.05,
+      count_method: "estimate",
     },
     () => "",
   );
@@ -189,7 +201,18 @@ void test("stream-events reads the context_usage contract, and drops bad rows", 
     contextWindow: 200_000,
     autoCompactThreshold: 167_000,
     bufferTokens: 33_000,
-    rows: [{ id: "messages", tokens: 40_000 }],
+    rows: [
+      { id: "messages", tokens: 40_000 },
+      {
+        id: "connector_tools",
+        tokens: 900,
+        items: [
+          { name: "create_issue", tokens: 500, source: "Linear" },
+          { name: "", tokens: 400 },
+        ],
+      },
+    ],
+    countMethod: "estimate",
     inputTokens: 49_000,
     cachedInputTokens: 40_000,
     outputTokens: 1_000,
@@ -249,7 +272,7 @@ void test("the popover shows the header, the auto-compact line and no compact bu
     compact: controls(),
   });
   assert.equal(q("context-percent")?.textContent, "25%");
-  assert.equal(q("context-input")?.textContent, "Input50K");
+  assert.equal(q("context-total")?.textContent, "50K of 200K tokens used");
   // No output count reported: no output line.
   assert.equal(q("context-output"), null);
   assert.equal(q("context-autocompact")?.textContent, "120K until auto-compact");
@@ -311,15 +334,136 @@ void test("over the window: the overflow line; after a compaction: when it ran",
   await cleanup();
 });
 
-void test("total-only and unknown window: one row, tokens only, no percent", async () => {
-  const panel = contextPanel(
-    report({ rows: [], contextWindow: null, autoCompactThreshold: null }),
-  )!;
-  const { q, cleanup } = await renderPopover({ panel });
-  assert.equal(q("context-percent"), null);
-  assert.equal(q("context-input")?.textContent, "Input50K");
-  assert.equal(q("context-row")?.textContent?.includes("Messages and CLI context"), true);
+const counts = (over: Partial<ContextReport> = {}) =>
+  report({ rows: [], autoCompactThreshold: null, bufferTokens: null, ...over });
+
+void test("no split: the total, then input, cached input and output only", async () => {
+  const known = counts({
+    inputTokens: 49_000,
+    cachedInputTokens: 40_000,
+    outputTokens: 1_200,
+    costUsd: 0.05,
+  });
+  const { q, cleanup } = await renderPopover({ panel: contextPanel(known), breakdown: known });
+  assert.equal(q("context-total")?.textContent, "50K of 200K tokens used");
+  assert.equal(q("context-row"), null);
+  assert.deepEqual(
+    [...q("context-popover")!.querySelectorAll("dl > div")].map((d) => d.textContent),
+    ["Input49K", "Cached input40K", "Output1.2K"],
+  );
   await cleanup();
+});
+
+void test("no split and no window: the total has no percent and no bar, and unknown counts stay out", async () => {
+  const known = counts({ contextWindow: null });
+  const { q, cleanup } = await renderPopover({ panel: contextPanel(known), breakdown: known });
+  assert.equal(q("context-popover")?.textContent, "Context window50K tokens");
+  assert.equal(q("context-segment"), null);
+  await cleanup();
+});
+
+void test("nothing known: a short empty state with no zeros", async () => {
+  const nothing = counts({ usedTokens: null, contextWindow: null });
+  const { q, cleanup } = await renderPopover({ panel: contextPanel(nothing), breakdown: nothing });
+  assert.equal(q("context-popover")?.textContent, "Context windowNo context details yet.");
+  await cleanup();
+});
+
+void test("the Estimated mark shows for an estimate only", async () => {
+  for (const [countMethod, text] of [
+    ["estimate", "Estimated"],
+    ["vendor", undefined],
+    ["tokenizer", undefined],
+    ["cli", undefined],
+    [undefined, undefined],
+  ] as const) {
+    const { q, cleanup } = await renderPopover({ panel: contextPanel(report({ countMethod })) });
+    assert.equal(q("context-estimated")?.textContent, text, countMethod);
+    await cleanup();
+  }
+});
+
+const detailed = report({
+  rows: [
+    { id: "system_prompt", tokens: 4_000 },
+    {
+      id: "connector_tools",
+      tokens: 10_000,
+      items: [
+        { name: "create_issue", tokens: 4_000, source: "Linear" },
+        { name: "search_pages", tokens: 3_500, source: "Notion" },
+        { name: "create_page", tokens: 2_500, source: "Notion" },
+      ],
+    },
+    {
+      id: "memory_files",
+      tokens: 6_000,
+      items: [
+        { name: "~/notes/deep/AGENTS.md", tokens: 5_000 },
+        { name: "", tokens: 1_000 },
+      ],
+    },
+    {
+      id: "messages",
+      tokens: 30_000,
+      items: [
+        { name: "tool_results", tokens: 20_000 },
+        { name: "user", tokens: 10_000 },
+      ],
+    },
+  ],
+});
+
+void test("a row with items is a button that opens its list; other rows are plain", async () => {
+  const { q, cleanup } = await renderPopover({ panel: contextPanel(detailed) });
+  const row = (id: string) => q("context-popover")!.querySelector(`[data-row=${id}][data-testid=context-row]`)!;
+  assert.equal(row("system_prompt").querySelector("button"), null);
+  assert.equal(row("free_space").querySelector("button"), null);
+  const button = row("memory_files").querySelector("button")!;
+  const details = document.getElementById(button.getAttribute("aria-controls")!)!;
+  assert.equal(button.getAttribute("aria-expanded"), "false");
+  assert.ok(details.hasAttribute("inert"), "a closed list takes no focus");
+  await React.act(async () => button.click());
+  assert.equal(button.getAttribute("aria-expanded"), "true");
+  assert.ok(!details.hasAttribute("inert"));
+  const lines = (id: string) =>
+    [...row(id).querySelectorAll("[data-testid=context-item]")].map((l) => l.textContent);
+  assert.deepEqual(lines("memory_files"), ["~/notes/deep/AGENTS.md5K", "Other1K"]);
+  assert.deepEqual(lines("messages"), ["Tool results20K", "Your messages10K"]);
+  const path = details.querySelector("[data-testid=context-path]")!;
+  assert.equal(path.getAttribute("dir"), "ltr");
+  assert.equal(path.lastElementChild?.textContent, "/AGENTS.md", "the file name has its own box");
+  await cleanup();
+});
+
+void test("tools group by connector, the largest connector first", async () => {
+  const { q, cleanup } = await renderPopover({ panel: contextPanel(detailed) });
+  const groups = [...q("context-popover")!.querySelectorAll("[data-testid=context-source]")];
+  assert.deepEqual(
+    groups.map((g) => [
+      g.firstElementChild?.textContent,
+      [...g.querySelectorAll("[data-testid=context-item]")].map((l) => l.textContent),
+    ]),
+    [
+      ["Notion6K", ["search_pages3.5K", "create_page2.5K"]],
+      ["Linear4K", ["create_issue4K"]],
+    ],
+  );
+  await cleanup();
+});
+
+void test("a connector has no sum when the list leaves tools out, and Other comes last", () => {
+  const groups = groupContextItems([
+    { name: "", tokens: 9_000 },
+    { name: "create_issue", tokens: 4_000, source: "Linear" },
+  ]);
+  assert.deepEqual(
+    groups.map((g) => [g.source, g.tokens]),
+    [
+      ["Linear", null],
+      [null, null],
+    ],
+  );
 });
 
 void test("only the numbers sit in a <bdi>, so the words keep the page's direction", async () => {
@@ -327,7 +471,7 @@ void test("only the numbers sit in a <bdi>, so the words keep the page's directi
   const { q, cleanup } = await renderPopover({ panel });
   const bdis = (id: string) =>
     [...(q(id)?.querySelectorAll("bdi") ?? [])].map((b) => b.textContent);
-  assert.deepEqual(bdis("context-input"), ["210K"]);
+  assert.deepEqual(bdis("context-total"), ["210K", "200K"]);
   assert.deepEqual(bdis("context-over"), ["10K"]);
   await cleanup();
   const far = await renderPopover({ panel: contextPanel(report())! });
@@ -339,7 +483,7 @@ void test("only the numbers sit in a <bdi>, so the words keep the page's directi
   await far.cleanup();
 });
 
-void test("the input bar holds only the used rows; the output bar shows the output count; no tooltips", async () => {
+void test("the bar fills the window; the counts beside the split follow the rows", async () => {
   const { q, cleanup } = await renderPopover({
     panel: contextPanel(report())!,
     breakdown: {
@@ -349,20 +493,16 @@ void test("the input bar holds only the used rows; the output bar shows the outp
       costUsd: 0.05,
     },
   });
-  const segs = (id: string) =>
-    [...(q(id)?.nextElementSibling?.querySelectorAll("[data-testid=context-segment]") ?? [])].map(
-      (s) => s.getAttribute("data-row"),
-    );
-  assert.deepEqual(segs("context-input"), ["messages", "builtin_tools", "system_prompt"]);
-  assert.deepEqual(segs("context-output"), ["output"]);
-  assert.equal(q("context-output")?.textContent, "Output4.8K");
-  for (const id of ["context-input", "context-output"]) {
-    const line = q(id)!.parentElement!;
-    assert.equal(line.children.length, 2, "each line owns its label row and its bar");
-    assert.ok(line.classList.contains("flex-col"), "the bar is below the label, at full width");
-  }
   const popover = q("context-popover")!;
-  assert.equal(popover.querySelector("button[data-state]"), null, "no segment tooltip triggers");
-  assert.ok(!popover.textContent?.includes("tokens"), "no token-count text lines");
+  assert.deepEqual(
+    [...popover.querySelectorAll("[data-testid=context-segment]")].map((s) =>
+      s.getAttribute("data-row"),
+    ),
+    ["messages", "builtin_tools", "system_prompt", "autocompact_buffer", "free_space"],
+  );
+  assert.deepEqual(
+    [...popover.querySelectorAll("dl > div")].map((d) => d.textContent),
+    ["Cached input40K", "Output4.8K", "Last reply cost$0.05"],
+  );
   await cleanup();
 });

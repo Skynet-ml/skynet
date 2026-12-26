@@ -16,10 +16,24 @@ export interface ContextBreakdown {
   costUsd: number | null;
 }
 
-/** One context row as the backend reports it: a category id and its tokens. */
+/** One thing inside a row: a file, a skill, a tool or an agent. */
+export interface ContextItem {
+  /** A file's path, or a name. Empty for the sum of the items that the list leaves out. */
+  name: string;
+  tokens: number;
+  /** The connector a tool comes from. */
+  source?: string;
+}
+
+/** How the route got its numbers. Only "estimate" is not a real count. */
+export type ContextCountMethod = "vendor" | "tokenizer" | "estimate" | "cli";
+
+/** One context row as the backend reports it: a category id, its tokens and what it holds. */
 export interface ContextRowReport {
   id: string;
   tokens: number;
+  /** Largest first. Absent on older events and on rows with nothing to list. */
+  items?: readonly ContextItem[];
 }
 
 /**
@@ -33,6 +47,7 @@ export interface ContextReport extends ContextBreakdown {
   autoCompactThreshold?: number | null;
   bufferTokens?: number | null;
   rows?: readonly ContextRowReport[];
+  countMethod?: ContextCountMethod;
 }
 
 /** The Claude Code rows, in the order that fixes each row's color. */
@@ -44,6 +59,7 @@ export const CONTEXT_ROW_IDS = [
   "skills",
   "memory_files",
   "messages",
+  "custom_agents",
 ] as const;
 
 /** The one row of a route that reports only a total. */
@@ -74,6 +90,8 @@ export interface ContextPanelRow {
   /** `share` as a percent, rounded to one decimal for each row. Null without a window. */
   percent: number | null;
   tone: ContextTone;
+  /** What the row holds, largest first; empty when the route lists nothing. */
+  items: readonly ContextItem[];
 }
 
 export type ContextLevel = "normal" | "warning" | "critical";
@@ -90,6 +108,10 @@ export interface ContextPanel {
   over: number;
   /** Used rows largest first, then the autocompact buffer, then free space. */
   rows: ContextPanelRow[];
+  /** The route reports no split, so `rows` holds only the total beside the buffer and free space. */
+  totalOnly: boolean;
+  /** The numbers are an estimate, not a count. */
+  estimated: boolean;
   /** Null without a known threshold, or within COMPACT_SOON_TOKENS of it. */
   autoCompact: { tokens: number } | null;
 }
@@ -128,10 +150,12 @@ export function contextPanel(report: ContextReport | null | undefined): ContextP
   const window = rawWindow && rawWindow > 0 ? rawWindow : null;
 
   const split = new Map<string, number>();
+  const items = new Map<string, readonly ContextItem[]>();
   for (const row of report.rows ?? []) {
     const tokens = tokenCount(row?.tokens);
     if (typeof row?.id !== "string" || !row.id || tokens == null) continue;
     split.set(row.id, (split.get(row.id) ?? 0) + tokens);
+    if (row.items?.length) items.set(row.id, [...(items.get(row.id) ?? []), ...row.items]);
   }
   const totalOnly = split.size === 0;
   if (totalOnly) split.set(TOTAL_ROW, reportedUsed);
@@ -151,7 +175,14 @@ export function contextPanel(report: ContextReport | null | undefined): ContextP
   const share = (tokens: number) => (window ? tokens / window : null);
   const rows: ContextPanelRow[] = [...split]
     .filter(([, tokens]) => tokens > 0)
-    .map(([id, tokens]) => ({ id, tokens, share: share(tokens), percent: null, tone: toneOf(id) }))
+    .map(([id, tokens]) => ({
+      id,
+      tokens,
+      share: share(tokens),
+      percent: null,
+      tone: toneOf(id),
+      items: items.get(id) ?? [],
+    }))
     .sort((a, b) => b.tokens - a.tokens);
 
   const threshold =
@@ -161,9 +192,9 @@ export function contextPanel(report: ContextReport | null | undefined): ContextP
     const room = Math.max(0, window - used);
     const reported = tokenCount(report.bufferTokens) ?? (threshold != null ? window - threshold : 0);
     const buffer = Math.min(Math.max(0, reported), room);
-    if (buffer > 0) rows.push({ id: BUFFER_ROW, tokens: buffer, share: share(buffer), percent: null, tone: "muted" });
+    if (buffer > 0) rows.push({ id: BUFFER_ROW, tokens: buffer, share: share(buffer), percent: null, tone: "muted", items: [] });
     const free = room - buffer;
-    if (free > 0) rows.push({ id: FREE_ROW, tokens: free, share: share(free), percent: null, tone: "free" });
+    if (free > 0) rows.push({ id: FREE_ROW, tokens: free, share: share(free), percent: null, tone: "free", items: [] });
     setRowPercents(rows, window);
   }
 
@@ -176,6 +207,8 @@ export function contextPanel(report: ContextReport | null | undefined): ContextP
     level: contextLevel(percent),
     over: window ? Math.max(0, used - window) : 0,
     rows,
+    totalOnly,
+    estimated: report.countMethod === "estimate",
     autoCompact: left == null || left <= COMPACT_SOON_TOKENS ? null : { tokens: left },
   };
 }
@@ -201,7 +234,31 @@ export function barSegments(rows: readonly ContextPanelRow[]): ContextPanelRow[]
     ? folded.reduce((sum, r) => sum + (r.share as number), 0)
     : null;
   const percent = share == null ? null : Math.round(share * 1000) / 10;
-  return [...usedRows.slice(0, keep), { id: OTHER_ROW, tokens, share, percent, tone: "other" }, ...tail];
+  return [...usedRows.slice(0, keep), { id: OTHER_ROW, tokens, share, percent, tone: "other", items: [] }, ...tail];
+}
+
+/** A connector's tools, or the items without a connector (`source` null). */
+export interface ContextItemGroup {
+  source: string | null;
+  /** The group's sum; null when the list leaves items out, since some may belong here. */
+  tokens: number | null;
+  items: ContextItem[];
+}
+
+/** `items` by source, the largest group first; items without a source come last, in their order. */
+export function groupContextItems(items: readonly ContextItem[]): ContextItemGroup[] {
+  const groups = new Map<string | null, ContextItem[]>();
+  for (const item of items) {
+    const source = item.source ?? null;
+    const group = groups.get(source);
+    if (group) group.push(item);
+    else groups.set(source, [item]);
+  }
+  const complete = items.every((item) => item.name);
+  const sum = (group: ContextItem[]) => group.reduce((total, item) => total + item.tokens, 0);
+  return [...groups]
+    .sort(([a, x], [b, y]) => Number(a === null) - Number(b === null) || sum(y) - sum(x))
+    .map(([source, group]) => ({ source, tokens: complete ? sum(group) : null, items: group }));
 }
 
 /** The CSS color of a row's tone. */
