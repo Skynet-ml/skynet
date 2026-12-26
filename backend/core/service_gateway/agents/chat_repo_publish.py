@@ -53,10 +53,12 @@ from ...connectors.github_repo import (
     git_turn,
     github_token,
     limited_git,
+    long_path,
     resolve_commit,
 )
 from ...connectors.transport import is_limited
 from ...models.blackbox import REPO_COMMIT_PATTERN
+from ...platform_compat import IS_WINDOWS
 from ...storage.tree_store import encode_blob
 from ..optimization.blackbox.repo_constraints import CONSTRAINTS_FILE
 from ..optimization.blackbox.repo_tree import MAX_PATCH_BYTES, patch_violations
@@ -415,7 +417,8 @@ def _git(
     Raises:
         ChangeRefusedError: When git failed, or its output is too large.
     """
-    settings = ("core.autocrlf=false", "core.safecrlf=false", "core.fileMode=true")
+    # A Windows disk holds no executable bit, so there ``_stage`` puts it in the index.
+    settings = ("core.autocrlf=false", "core.safecrlf=false", f"core.fileMode={'false' if IS_WINDOWS else 'true'}")
     environment = {
         "PATH": os.environ.get("PATH", os.defpath),
         "HOME": str(root),
@@ -455,10 +458,25 @@ def _write(root: Path, files: dict[str, bytes], executable: set[str]) -> None:
         executable: The paths that get the executable bit.
     """
     for path, data in files.items():
-        target = root / path
+        target = long_path(root) / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
         target.chmod(0o755 if path in executable else 0o644)
+
+
+def _stage(root: Path, files: Iterable[str], executable: set[str]) -> None:
+    """Put the whole folder in the index, with the executable bits that a Windows disk cannot hold.
+
+    Args:
+        root: The repository.
+        files: The paths that changed on the disk.
+        executable: The paths that have the executable bit.
+    """
+    _git(root, "add", "--force", "--all")
+    if IS_WINDOWS:
+        paths = set(files)
+        for flag, chosen in (("+x", paths & executable), ("-x", paths - executable)):
+            _git(root, "update-index", f"--chmod={flag}", "-z", "--stdin", stdin=_nul(sorted(chosen)))
 
 
 def _nul(paths: Iterable[str]) -> bytes:
@@ -516,16 +534,16 @@ def _build_patch(
         root = Path(folder)
         _git(root, "init", "--quiet")
         _write(root, base, executable[0])
-        _git(root, "add", "--force", "--all")
+        _stage(root, base, executable[0])
         old = _git(root, "write-tree").decode().strip()
         for path in changed & set(base):
-            (root / path).unlink()
+            (long_path(root) / path).unlink()
             for parent in PurePosixPath(path).parents:
                 # A file can take the place of its old folder.
                 if parent.name and not any((root / parent).iterdir()):
                     (root / parent).rmdir()
         _write(root, edited, executable[1])
-        _git(root, "add", "--force", "--all")
+        _stage(root, edited, executable[1])
         filters = _git(root, "check-attr", "-z", "--stdin", "filter", stdin=_nul(sorted(changed))).split(b"\0")
         if b"lfs" in filters[2::3]:
             raise ChangeRefusedError("A changed file is in Git LFS. This chat cannot change Git LFS files.")
