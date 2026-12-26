@@ -4,7 +4,12 @@ import * as React from "react";
 import { ContextMenu as ContextMenuPrimitive } from "radix-ui";
 
 import { cn } from "@/shared/lib/utils";
-import { menuPanelClass, menuRowClass } from "@/shared/ui/primitives/menu-surface";
+import {
+  menuPanelClass,
+  menuRowClass,
+  menuSeparatorClass,
+} from "@/shared/ui/primitives/menu-surface";
+import { safeTriangleRef } from "@/shared/ui/primitives/safe-triangle";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 
 // The shared menu look, with the size and origin that Radix measured for this primitive.
@@ -65,7 +70,7 @@ function ContextMenuSeparator({
   return (
     <ContextMenuPrimitive.Separator
       data-slot="context-menu-separator"
-      className={cn("my-1 h-px bg-border/60", className)}
+      className={cn(menuSeparatorClass, className)}
       {...props}
     />
   );
@@ -99,6 +104,7 @@ function ContextMenuSubContent({
     <ContextMenuPrimitive.Portal>
       <ContextMenuPrimitive.SubContent
         data-slot="context-menu-sub-content"
+        ref={safeTriangleRef}
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
         className={cn(panelClass, className)}

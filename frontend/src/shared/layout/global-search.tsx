@@ -37,6 +37,7 @@ import { unlinkHostedAccount, useLinkedAccount } from "@/shared/hooks/use-linked
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
 import { cn } from "@/shared/lib/utils";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
+import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { Spinner } from "@/shared/ui/spinner";
 import {
   Dialog,
@@ -429,8 +430,9 @@ export function GlobalSearch() {
             id="global-search-results"
             role="listbox"
             aria-label={msg("app.shell.search.results")}
-            className="h-[min(22rem,55vh)] overflow-y-auto border-t border-border/60 px-1.5 pb-1.5"
+            className="relative isolate h-[min(22rem,55vh)] overflow-y-auto border-t border-border/60 px-1.5 pb-1.5 [&>.bui-menu-highlight]:rounded-lg"
           >
+            <SlidingHighlight />
             {filteredItems.length > 0 ? (
               [...new Set(filteredItems.map((item) => item.group))].map((group) => {
                 const groupItems = filteredItems.filter((item) => item.group === group);
@@ -458,7 +460,7 @@ export function GlobalSearch() {
                           className={cn(
                             "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 text-start text-[0.8125rem] outline-none",
                             group === "ask" && "mt-1.5",
-                            selected ? "bg-accent text-foreground" : "text-foreground/85",
+                            selected ? "text-foreground" : "text-foreground/85",
                           )}
                         >
                           <Icon
@@ -471,7 +473,12 @@ export function GlobalSearch() {
                           {item.description && (
                             <span
                               dir="auto"
-                              className="min-w-0 flex-1 basis-0 truncate text-start text-xs text-muted-foreground/70"
+                              // The physical side of the interface: `text-start` follows dir="auto",
+                              // so a name in the other direction would sit at the far edge.
+                              className={cn(
+                                "min-w-0 flex-1 basis-0 truncate text-xs text-muted-foreground/70",
+                                dir === "rtl" ? "text-right" : "text-left",
+                              )}
                             >
                               {item.description}
                             </span>
