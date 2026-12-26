@@ -46,6 +46,7 @@ from xml.parsers.expat import ExpatError
 import httpx
 
 from ..billing.mcp_broker import EndpointResolutionError, _pinned_address, _PinnedTransport
+from ..platform_compat import IS_WINDOWS
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -771,6 +772,9 @@ def _app_icon(bundle: Path, limit: _Limit) -> str | None:
     Returns:
         The data URL, or ``None``.
     """
+    # Windows has no ``sips`` to convert the icon.
+    if IS_WINDOWS:
+        return None
     try:
         info = plistlib.loads((bundle / "Contents" / "Info.plist").read_bytes())
         name = str(info.get("CFBundleIconFile") or "") if isinstance(info, dict) else ""

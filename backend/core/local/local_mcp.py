@@ -26,9 +26,11 @@ import contextlib
 import hashlib
 import json
 import logging
+import ntpath
 import os
 import re
 import secrets as secrets_module
+import socket
 import socketserver
 import subprocess
 import tempfile
@@ -79,7 +81,7 @@ from ..billing.mcp_oauth_client import (
     serves_client_documents,
 )
 from ..config import settings
-from ..platform_compat import lock_file
+from ..platform_compat import IS_WINDOWS, kill_tree, lock_file, new_group_kwargs
 from . import cli_settings
 from .cli_mcp_import import CliServers, FoundServer, config_files, find_servers, place_mark
 from .keychain import SecretStore, secret_name, store_key
@@ -105,6 +107,11 @@ _REFRESH_LEAD_MS = 60_000
 _LOGIN_TIMEOUT_SECONDS = 300.0
 _HTTP_TIMEOUT = httpx.Timeout(15.0)
 _HELPER_TIMEOUT_SECONDS = 10.0
+# Windows opens any address with the program of its scheme, so ``file:`` or ``skynet:`` would start something else. A
+# quote or a space could add an argument to the browser's command line.
+_BROWSER_URL = re.compile(r"https?://[^\s\"<>]+", re.IGNORECASE)
+# Python defines this option only on Windows, as the complement of SO_REUSEADDR (4).
+_SO_EXCLUSIVEADDRUSE = ~4
 # The listener binds 127.0.0.1 only, so an IPv6 loopback redirect would reach nothing.
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
 # The server list waits this long for its probes; a slower probe records its state later.
@@ -335,6 +342,14 @@ class _CallbackServer(socketserver.TCPServer):
         self.result: dict[str, Any] | None = None
         self.done = threading.Event()
 
+    def server_bind(self) -> None:
+        """Bind the port, on Windows only when no other program can use it too."""
+        if IS_WINDOWS:
+            # SO_REUSEADDR on Windows lets two programs listen on one port, so a busy port would give no error.
+            self.allow_reuse_address = False
+            self.socket.setsockopt(socket.SOL_SOCKET, _SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
     def finish(self, result: dict[str, Any]) -> None:
         """Keep the first result and wake the sign-in.
 
@@ -564,8 +579,9 @@ def _stdio_parameters(
 ) -> StdioServerParameters:
     """Build the process parameters with a minimal environment.
 
-    The SDK adds only HOME, LOGNAME, PATH, SHELL, TERM and USER; the config's
-    ``env`` names pass their values through from the app's environment.
+    The SDK adds only HOME, LOGNAME, PATH, SHELL, TERM and USER, or on Windows
+    PATH and the variables that name the system, the user and their folders. The
+    config's ``env`` names pass their values through from the app's environment.
 
     Args:
         config: The stdio server.
@@ -862,8 +878,58 @@ def _open_in_browser(url: str) -> None:
 
     Args:
         url: The authorization URL.
+
+    Raises:
+        McpOAuthError: On Windows, when the URL is not a plain ``http`` or ``https`` address.
     """
+    if IS_WINDOWS:
+        if not _BROWSER_URL.fullmatch(url):
+            raise McpOAuthError("mcp_connection.invalid_request", 400)
+        try:
+            os.startfile(url)
+        except OSError as error:
+            # The sign-in waits, as on a Mac: the user can open the shown address by hand. The error's text holds
+            # the address, so only its type goes to the log.
+            logger.info("The browser did not open for a sign-in: %s", type(error).__name__)
+        return
     subprocess.run(["/usr/bin/open", url], check=False, timeout=10)
+
+
+def _run_windows_helper(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """Run a header helper with ``cmd.exe``, and end all that it started at the time limit.
+
+    Args:
+        command: The command line from the user's own config.
+        env: The helper's environment.
+
+    Returns:
+        The exit code and the output.
+
+    Raises:
+        subprocess.TimeoutExpired: When the helper takes too long.
+    """
+    # The full path, so that no program with this name in the current folder or on PATH runs instead.
+    shell = ntpath.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "cmd.exe")
+    # One string, not a list: ``/s`` removes only the outer quotes, and a list would escape the quotes in the command.
+    line = f'"{shell}" /d /s /c "{command}"'
+    process = subprocess.Popen(
+        line,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        **new_group_kwargs(),
+    )
+    try:
+        output, _ = process.communicate(timeout=_HELPER_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        # ``cmd.exe`` stays the parent of the helper, so killing only ``cmd.exe`` would leave the helper.
+        kill_tree(process)
+        process.wait()
+        raise
+    return subprocess.CompletedProcess(line, process.returncode, output)
 
 
 class LocalMcpManager:
@@ -1769,14 +1835,17 @@ class LocalMcpManager:
             return cached[1]
         env = {**self.environ, "SKYNET_MCP_SERVER_NAME": config.name, "SKYNET_MCP_SERVER_URL": config.url or ""}
         try:
-            done = subprocess.run(
-                ["/bin/sh", "-c", config.headers_helper],
-                capture_output=True,
-                text=True,
-                timeout=_HELPER_TIMEOUT_SECONDS,
-                env=env,
-                check=False,
-            )
+            if IS_WINDOWS:
+                done = _run_windows_helper(config.headers_helper, env)
+            else:
+                done = subprocess.run(
+                    ["/bin/sh", "-c", config.headers_helper],
+                    capture_output=True,
+                    text=True,
+                    timeout=_HELPER_TIMEOUT_SECONDS,
+                    env=env,
+                    check=False,
+                )
             headers = json.loads(done.stdout) if done.returncode == 0 else None
         except (OSError, subprocess.SubprocessError, ValueError):
             headers = None
@@ -2196,14 +2265,16 @@ class LocalMcpManager:
         retried = False
         try:
             while True:
-                self.open_browser(attempt.url)
-                finished = attempt.server.done.wait(_LOGIN_TIMEOUT_SECONDS)
-                result = attempt.server.result
-                attempt.server.shutdown()
-                attempt.server.server_close()
-                with self._lock:
-                    if self._listeners.get(config.name) is attempt.server:
-                        del self._listeners[config.name]
+                try:
+                    self.open_browser(attempt.url)
+                    finished = attempt.server.done.wait(_LOGIN_TIMEOUT_SECONDS)
+                    result = attempt.server.result
+                finally:
+                    attempt.server.shutdown()
+                    attempt.server.server_close()
+                    with self._lock:
+                        if self._listeners.get(config.name) is attempt.server:
+                            del self._listeners[config.name]
                 if not finished or result is None:
                     raise McpOAuthError("mcp_connection.state_expired", 408)
                 if result.get("error") == "cancelled":

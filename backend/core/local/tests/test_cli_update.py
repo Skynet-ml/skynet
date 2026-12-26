@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import json
 import os
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -19,6 +20,7 @@ import httpx
 import pytest
 
 from ...api.tests.turn_ends import quiet_background
+from ...platform_compat import IS_WINDOWS
 from .. import cli_busy, cli_update
 from ..chat_providers import acp_registry, kept_clis, registry
 
@@ -203,6 +205,48 @@ def test_an_npm_install_updates_with_the_npm_of_its_prefix(
         os.path.realpath(npm), "install", "-g", *flags, "--prefix", root, f"{package}@latest",
     )  # fmt: skip
     assert plan.source == f"https://registry.npmjs.org/{package}/latest"
+
+
+@pytest.mark.parametrize(
+    ("real", "command"),
+    [
+        (
+            r"C:\Users\a\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js",
+            r"npm install -g --prefix C:\Users\a\AppData\Roaming\npm @openai/codex@latest",
+        ),
+        (
+            r"C:\Program Files\nodejs\node_modules\@openai\codex\bin\codex.js",
+            r'npm install -g --prefix "C:\Program Files\nodejs" @openai/codex@latest',
+        ),
+        (
+            r"C:\Users\R&D\npm\node_modules\@openai\codex\bin\codex.js",
+            r'npm install -g --prefix "C:\Users\R&D\npm" @openai/codex@latest',
+        ),
+        (r"C:\Users\a\AppData\Local\pnpm\codex.CMD", "pnpm add -g @openai/codex@latest"),
+        (r"C:\Users\a\.bun\bin\codex.exe", "bun add -g @openai/codex@latest"),
+        (r"C:\work\node_modules\.bin\codex.cmd", None),
+        (r"C:\tools\codex.cmd", None),
+    ],
+)
+def test_a_windows_node_install_shows_its_command(
+    monkeypatch: pytest.MonkeyPatch, real: str, command: str | None
+) -> None:
+    """Windows has backslashes and no ``lib`` folder, and its shells need double quotes."""
+    monkeypatch.setattr(cli_update, "IS_WINDOWS", True)
+    plan = cli_update._node_plan(cli_update._CLIS["codex-cli"], real)
+    assert (plan and plan.manual) == command
+    assert plan is None or plan.argv is None
+
+
+def test_a_windows_npm_cmd_file_names_the_package_beside_it(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The ``.cmd`` file on PATH is not in the package, so the ``node_modules`` folder beside it shows the owner."""
+    monkeypatch.setattr(cli_update, "IS_WINDOWS", True)
+    (tmp_path / "node_modules/opencode-ai").mkdir(parents=True)
+    plan = cli_update._node_plan(cli_update._CLIS["opencode"], str(tmp_path / "opencode.CMD"))
+    assert plan is not None
+    assert plan.source == "https://registry.npmjs.org/opencode-ai/latest"
+    assert plan.manual is not None
+    assert plan.manual.replace('"', "") == f"npm install -g --prefix {tmp_path} opencode-ai@latest"
 
 
 def test_an_npm_install_without_npm_shows_the_command(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -745,3 +789,109 @@ async def test_the_byte_count_covers_the_updater_and_its_children(home: Path, mo
     assert not counter.is_alive()
     assert job["bytes"] == 3100
     assert cli_update._watchers == set()
+
+
+@pytest.mark.parametrize("provider_id", ["fx", "acp:demo"])
+async def test_windows_says_that_it_cannot_update_and_starts_nothing(
+    provider_id: str, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user gets the reason and the manual command, and no updater, download or stop begins."""
+
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        """Fail when an update begins."""
+        raise AssertionError("an update began on Windows")
+
+    monkeypatch.setattr(cli_update, "IS_WINDOWS", True)
+    monkeypatch.setattr(acp_registry, "refresh_providers", _no_refresh)
+    monkeypatch.setitem(registry.PROVIDERS, "acp:demo", _Agent())
+    _find(monkeypatch, fx=_fx(home, f'touch "{home}/ran"'))
+    _newest(monkeypatch, "1.1.0")
+    entries = {entry["id"]: entry for entry in await cli_update.read_updates()}
+    # Skynet installed the ACP agent, so the app has no command to show and must not ask the user to update it.
+    assert "acp:demo" not in entries
+    assert (entries["fx"]["status"], entries["fx"]["automatic"]) == ("available", False)
+    monkeypatch.setattr(cli_busy, "begin_update", refuse)
+    result = await cli_update.start_update(provider_id)
+    assert (result["status"], result["version"]) == ("error", None)
+    assert "Windows" in result["reason"]
+    assert cli_update.read_update(provider_id) == result
+    assert not cli_update._tasks
+    assert not cli_busy.is_updating(provider_id)
+    assert not (home / "ran").exists()
+
+
+def test_windows_reads_a_version_with_the_system_variables(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Windows program needs the variables to start; a key of the app stays out."""
+    monkeypatch.setattr(cli_update, "IS_WINDOWS", True)
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    monkeypatch.setenv("APP_SECRET_KEY", "not-for-the-cli")
+    tool = _script(home / "tool", 'echo "$SystemRoot" > "$0.root"\necho "$APP_SECRET_KEY" > "$0.key"\necho 1.2.3')
+    assert cli_update._installed_version("codex-cli", str(tool)) == "1.2.3"
+    assert (home / "tool.root").read_text(encoding="utf-8") == "C:\\Windows\n"
+    assert (home / "tool.key").read_text(encoding="utf-8") == "\n"
+
+
+# Writes to a file until it is stopped, as a CLI that hangs behind its ``.cmd`` file.
+_BEATS = """import sys, time
+for _ in range(600):
+    with open(sys.argv[1], "a") as file:
+        file.write("x")
+    time.sleep(0.1)
+"""
+
+
+def _slow_version_ends_whole(shim: Path, beats: Path) -> None:
+    """Check that a version read over its time limit ends together with the program that it started.
+
+    Args:
+        shim: The command, which starts the program that writes to ``beats``.
+        beats: The file.
+    """
+    start = time.monotonic()
+    assert cli_update._installed_version("codex-cli", str(shim)) is None
+    assert time.monotonic() - start < 30
+    size = beats.stat().st_size
+    assert size > 0
+    time.sleep(1)
+    assert beats.stat().st_size == size
+
+
+def test_windows_ends_a_slow_version_read_with_its_child(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The time limit ends the program behind the command, which holds the output open."""
+    monkeypatch.setattr(cli_update, "IS_WINDOWS", True)
+    monkeypatch.setattr(cli_update, "_VERSION_SECONDS", 2.0)
+    script, beats = tmp_path / "slow.py", tmp_path / "beats"
+    script.write_text(_BEATS, encoding="utf-8")
+    _slow_version_ends_whole(_script(home / "codex", f'"{sys.executable}" "{script}" "{beats}"\nexit 0'), beats)
+
+
+_real_windows = pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")
+
+
+@pytest.mark.windows
+@_real_windows
+def test_real_cmd_file_gives_its_version(tmp_path: Path) -> None:
+    """A ``.cmd`` file starts a program that can use the network library and find the user's folders."""
+    script, shim = tmp_path / "version.py", tmp_path / "codex.cmd"
+    script.write_text(
+        "import os, socket\n"
+        "socket.socket().close()\n"
+        "assert all(os.environ[name] for name in ('APPDATA', 'COMSPEC', 'PATHEXT', 'SYSTEMROOT', 'USERPROFILE'))\n"
+        "print('codex-cli 1.2.3')\n",
+        encoding="utf-8",
+    )
+    shim.write_text(f'@echo off\n"{sys.executable}" "{script}" %*\n', encoding="utf-8")
+    assert cli_update._installed_version("codex-cli", str(shim)) == "1.2.3"
+
+
+@pytest.mark.windows
+@_real_windows
+def test_real_slow_version_read_ends_with_its_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``cmd.exe`` is the direct child, and the program behind it ends too at the time limit."""
+    monkeypatch.setattr(cli_update, "_VERSION_SECONDS", 4.0)
+    script, beats, shim = tmp_path / "slow.py", tmp_path / "beats", tmp_path / "codex.cmd"
+    script.write_text(_BEATS, encoding="utf-8")
+    shim.write_text(f'@echo off\n"{sys.executable}" "{script}" "{beats}"\n', encoding="utf-8")
+    _slow_version_ends_whole(shim, beats)
