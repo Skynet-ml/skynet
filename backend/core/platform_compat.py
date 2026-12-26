@@ -86,6 +86,8 @@ def lock_file(handle: int | IO[Any], *, blocking: bool = True) -> None:
 def unlock_file(handle: int | IO[Any]) -> None:
     """Give back the lock that :func:`lock_file` took on the same open file.
 
+    Call it only while this open file has the lock: with no lock, Windows raises ``OSError`` and Unix does nothing.
+
     Args:
         handle: The open file, or its descriptor.
     """
@@ -125,8 +127,9 @@ def new_group_kwargs() -> dict[str, Any]:
 def kill_tree(process: subprocess.Popen[Any] | Process) -> None:
     """Kill a process and the processes that it started. Do nothing when they are gone.
 
-    Call it before the process ends: Windows finds the others only through a parent that still runs. The caller still
-    waits for the process. On Windows this blocks while ``taskkill`` runs.
+    Call it before the process ends: Windows finds the others only through a parent that still runs. So on
+    Windows it does nothing after the process ended. The caller still waits for the process. On Windows this blocks
+    while ``taskkill`` runs.
 
     Args:
         process: A process that started with :func:`new_group_kwargs`.
@@ -135,6 +138,9 @@ def kill_tree(process: subprocess.Popen[Any] | Process) -> None:
         # macOS answers EPERM for a group that has only zombies left.
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(process.pid, signal.SIGKILL)
+        return
+    # Another process can have the pid now.
+    if process.returncode is not None:
         return
     # The full path, so that no program with this name in the current folder or on PATH runs instead.
     taskkill = ntpath.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "taskkill.exe")

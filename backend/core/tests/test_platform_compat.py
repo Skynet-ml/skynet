@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -13,7 +15,9 @@ from typing import Any, cast
 import pytest
 
 from core import platform_compat
+from core.config import settings
 from core.platform_compat import IS_WINDOWS, is_link, kill_tree, lock_file, new_group_kwargs, unlock_file
+from core.service_gateway.agents import command_groups
 
 _BACKEND = Path(__file__).parents[2]
 # Takes the lock of a file, says so, and holds it until the process ends.
@@ -237,8 +241,154 @@ def test_windows_kill_uses_the_system_taskkill(failure: Exception | None, monkey
     monkeypatch.setattr(platform_compat.subprocess, "run", run)
     monkeypatch.setenv("SYSTEMROOT", r"D:\Win")
 
-    kill_tree(cast(Any, SimpleNamespace(pid=42, kill=lambda: killed.append(True))))
+    kill_tree(cast(Any, SimpleNamespace(pid=42, returncode=None, kill=lambda: killed.append(True))))
 
     assert commands == [[r"D:\Win\System32\taskkill.exe", "/T", "/F", "/PID", "42"]]
     assert killed == [True]
     assert new_group_kwargs() == {"creationflags": 0x08000200}
+
+
+def test_windows_kill_leaves_an_ended_process_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Do nothing after the process ended, because another process can have its pid.
+
+    Args:
+        monkeypatch: Sets the fakes.
+    """
+
+    def refuse(*_: object, **__: object) -> None:
+        """Fail the test that kills something.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("another process can have this pid")
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(platform_compat.subprocess, "run", refuse)
+
+    kill_tree(cast(Any, SimpleNamespace(pid=42, returncode=0, kill=refuse)))
+
+
+def _is_open(path: Path) -> bool:
+    """Tell whether this process has a file open.
+
+    Args:
+        path: The file.
+
+    Returns:
+        True when an open descriptor is this file.
+    """
+    wanted = path.stat()
+    for descriptor in range(256):
+        with contextlib.suppress(OSError):
+            if os.path.samestat(os.fstat(descriptor), wanted):
+                return True
+    return False
+
+
+def _refuse_open_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make Unix refuse what Windows refuses: to move or remove an open file, or a folder that holds one.
+
+    Args:
+        monkeypatch: Sets the fakes.
+    """
+    rename, unlink = Path.rename, Path.unlink
+
+    def check(path: Path) -> None:
+        """Refuse a path that is open or holds an open file.
+
+        Args:
+            path: The file or folder.
+
+        Raises:
+            PermissionError: When a file is open.
+        """
+        if any(_is_open(file) for file in [path, *path.rglob("*")] if file.is_file()):
+            raise PermissionError(13, "a file is open", str(path))
+
+    def checked_rename(self: Path, target: Path) -> Path:
+        """Move a path that is not open.
+
+        Args:
+            target: The new path.
+
+        Returns:
+            The new path.
+        """
+        check(self)
+        return rename(self, target)
+
+    def checked_unlink(self: Path, missing_ok: bool = False) -> None:
+        """Remove a file that is not open.
+
+        Args:
+            missing_ok: Whether the file can be missing.
+        """
+        check(self)
+        unlink(self, missing_ok=missing_ok)
+
+    def rmtree(path: Path, ignore_errors: bool) -> None:
+        """Remove each file of a flat folder that is not open, then the folder when it is empty.
+
+        Args:
+            path: The folder.
+            ignore_errors: Always true here.
+        """
+        assert ignore_errors
+        with contextlib.suppress(OSError):
+            for file in path.iterdir():
+                file.unlink()
+            path.rmdir()
+
+    monkeypatch.setattr(Path, "rename", checked_rename)
+    monkeypatch.setattr(Path, "unlink", checked_unlink)
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+
+
+@pytest.mark.parametrize(
+    "simulated",
+    [
+        pytest.param(
+            False, marks=[pytest.mark.windows, pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")]
+        ),
+        pytest.param(True, marks=pytest.mark.skipif(IS_WINDOWS, reason="simulates Windows on Unix")),
+    ],
+    ids=["windows", "simulated"],
+)
+def test_windows_keeps_and_sweeps_the_records_of_commands(
+    simulated: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Record a command, leave it alone while its backend runs, and remove all its files after a crash.
+
+    Args:
+        simulated: Whether to simulate the refusals of Windows.
+        tmp_path: Holds the records.
+        monkeypatch: Sets the settings and the fakes.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(command_groups, "_own_folder", None)
+    ended: list[int] = []
+    # The list of processes and their end on Windows are not part of this test.
+    monkeypatch.setattr(command_groups, "_end_left", lambda session_id, _: ended.append(session_id) or True)
+    if simulated:
+        monkeypatch.setattr(command_groups, "IS_WINDOWS", True, raising=False)
+        _refuse_open_files(monkeypatch)
+    root = tmp_path / "command-groups"
+
+    command_groups.remember(42)
+    command_groups.remember_calls(42, ["call"])
+    own = command_groups._own_folder
+    assert own is not None
+    try:
+        command_groups.sweep_crashed()
+        assert ended == []
+        assert {path.name for path in own[0].iterdir()} == {"42", "42.calls"}
+    finally:
+        # A crash closes the lock file.
+        os.close(own[1])
+    command_groups.sweep_crashed()
+
+    assert ended == [42]
+    assert [path.name for path in root.iterdir()] == ["crashed-calls"]
+    assert command_groups.crashed_calls() == {"call"}

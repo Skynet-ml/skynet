@@ -31,7 +31,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from ...config import settings
-from ...platform_compat import lock_file
+from ...platform_compat import IS_WINDOWS, lock_file
 
 logger = logging.getLogger(__name__)
 
@@ -187,6 +187,20 @@ def _root() -> Path | None:
     return Path(settings.local_state_dir) / _FOLDER
 
 
+def _lock_path(folder: Path, name: str) -> Path:
+    """Return the lock file of a backend's folder.
+
+    Args:
+        folder: The folder.
+        name: The folder's name, or the name that it gets later.
+
+    Returns:
+        The path. On Windows it is next to the folder, because Windows cannot rename or remove a folder that holds an
+        open file.
+    """
+    return folder.with_name(f"{name}.{_LOCK_FILE}") if IS_WINDOWS else folder / _LOCK_FILE
+
+
 def _record_file(session_id: int) -> Path | None:
     """Return a command's record in this backend's locked folder, which the first call makes.
 
@@ -206,7 +220,7 @@ def _record_file(session_id: int) -> Path | None:
             # The folder gets its real name only with its lock held, so no other start can sweep it before.
             new = root / f".{name}"
             new.mkdir(parents=True)
-            fd = os.open(new / _LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+            fd = os.open(_lock_path(new, name), os.O_RDWR | os.O_CREAT, 0o600)
             lock_file(fd, blocking=False)
             new.rename(root / name)
             _own_folder = (root / name, fd)
@@ -304,8 +318,9 @@ def sweep_crashed() -> None:
     if root is None or not root.is_dir():
         return
     for folder in root.iterdir():
+        lock = _lock_path(folder, folder.name)
         try:
-            fd = os.open(folder / _LOCK_FILE, os.O_RDWR)
+            fd = os.open(lock, os.O_RDWR)
         except OSError:
             continue
         try:
@@ -328,6 +343,10 @@ def sweep_crashed() -> None:
             logger.warning("Could not end the commands of a crashed app", exc_info=True)
         finally:
             os.close(fd)
+            # Windows removes no open file, so the lock file next to a removed folder goes last.
+            if IS_WINDOWS and not folder.exists():
+                with contextlib.suppress(OSError):
+                    lock.unlink()
 
 
 def _end_left(session_id: int, recorded: float) -> bool:

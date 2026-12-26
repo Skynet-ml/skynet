@@ -21,7 +21,7 @@ try:
     import resource
 except ImportError:
     # Windows does not have this module.
-    resource = None
+    resource: Any = None
 
 _CPU_SECONDS = 5
 # A busy Mac gives the process little time.
