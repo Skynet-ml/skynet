@@ -1,3 +1,7 @@
+# Keep LF on every system. CRLF breaks the shell scripts that go into Linux sandboxes.
+# This rule comes first, so the LFS lines below win for their files.
+* text=auto eol=lf
+
 # Vendored ML model weights — tracked via Git LFS so clones stay light.
 # Required for air-gap deployments (see AIRGAP.md).
 backend/vendor/models/** filter=lfs diff=lfs merge=lfs -text
