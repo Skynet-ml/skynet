@@ -40,7 +40,11 @@ import { Button } from "@/shared/ui/primitives/button";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 import { AgentThread, CHAT_COLUMN } from "@/shared/ui/agent/agent-thread";
-import { CHAT_ERROR_ICON_BUTTON_CLASS, ChatErrorBanner } from "@/shared/ui/agent/chat-error-banner";
+import {
+  CHAT_ERROR_ICON_BUTTON_CLASS,
+  ChatErrorBanner,
+  useErrorIsNew,
+} from "@/shared/ui/agent/chat-error-banner";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { CAPACITY_ERROR_CODE, capacityRetryDelay } from "@/shared/ui/agent/capacity-retry";
 import { ReconnectingNotice } from "@/shared/ui/agent/reconnecting-notice";
@@ -863,16 +867,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     const sameChat = chatView.id === null && streaming;
     setChatView({ id: agent.conversationId, key: sameChat ? chatView.key : chatView.key + 1 });
   }
-  // An error is new only when it came while this chat was on view.
-  const [shownError, setShownError] = React.useState({
-    view: chatView.key,
-    text: agent.error,
-    fresh: false,
-  });
-  if (shownError.view !== chatView.key || shownError.text !== agent.error) {
-    const fresh = shownError.view === chatView.key && agent.error !== null;
-    setShownError({ view: chatView.key, text: agent.error, fresh });
-  }
+  const errorIsNew = useErrorIsNew(chatView.key, agent.error);
   // A layout effect, so the old chat's files are freed before the new chat's tiles fetch theirs.
   React.useLayoutEffect(() => freeChatMediaUrls, [chatView.key]);
   // Any conversation still streaming or waiting its turn keeps the user's
@@ -3083,7 +3078,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                 key={agent.capacityFailures}
                                 message={agent.error}
                                 // The chat's own retries fail in silence.
-                                shake={shownError.fresh && agent.capacityFailures <= 1}
+                                shake={errorIsNew && agent.capacityFailures <= 1}
                                 retryInSeconds={
                                   agent.errorCode === CAPACITY_ERROR_CODE &&
                                   agent.capacityFailures > 0

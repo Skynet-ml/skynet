@@ -29,7 +29,7 @@ export function DatasetRenameDialog({
 }) {
   const [value, setValue] = React.useState(dataset.name);
   const [renaming, setRenaming] = React.useState(false);
-  const { message, messageId, refuse, report, clear, field } = useFieldError();
+  const { message, messageId, refuse, report, clear, begin, field } = useFieldError();
 
   React.useEffect(() => {
     if (!open) return;
@@ -40,7 +40,7 @@ export function DatasetRenameDialog({
   const handleRename = async () => {
     const name = value.trim();
     if (!name || renaming) return;
-    clear();
+    const isCurrent = begin();
     setRenaming(true);
     try {
       await renameDataset(dataset.id, name);
@@ -48,8 +48,10 @@ export function DatasetRenameDialog({
       onOpenChange(false);
       onRenamed();
     } catch (err) {
-      const show = isRefusedValue(err) ? refuse : report;
-      show(userErrorMessage(err, msg("datasets.toast.rename_failed")));
+      const text = userErrorMessage(err, msg("datasets.toast.rename_failed"));
+      if (!isCurrent()) toast.error(text);
+      else if (isRefusedValue(err)) refuse(text);
+      else report(text);
     } finally {
       setRenaming(false);
     }

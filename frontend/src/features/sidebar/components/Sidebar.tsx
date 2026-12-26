@@ -865,7 +865,7 @@ export function Sidebar() {
                 (!loadFailed && (loadingMore || hostedRetry.pending) && jobs.length === 0)) && (
                 <SidebarRunsSkeleton groups={runGroupsHint} />
               )}
-            {loadFailed && (
+            {runsOpen && loadFailed && (
               <SidebarListError
                 message={msg("dashboard.load_error")}
                 onRetry={retryLoad}

@@ -2206,7 +2206,7 @@ async function panelBanner(): Promise<(agent: Agent) => React.ReactNode> {
     capacityRetryDelay,
     msg: (key: string) => key,
     I18N_KEY: { BILLING_INSUFFICIENT_FUNDS: "funds" },
-    shownError: { fresh: true },
+    errorIsNew: true,
   };
   const render = new Function(...Object.keys(context), "agent", "retryWithPicks", `return ${code}`);
   return (agent) =>

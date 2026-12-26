@@ -227,7 +227,7 @@ export function LoginView() {
   async function requestCode(): Promise<void> {
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail) return;
-    clearError();
+    const isCurrent = fieldError.begin();
     setLoading(true);
     try {
       const res = await fetch("/api/email-signin/start", {
@@ -237,7 +237,8 @@ export function LoginView() {
       });
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
-        const show = data.error === "accounts.invalid_email" ? fieldError.refuse : setError;
+        const refused = data.error === "accounts.invalid_email" && isCurrent();
+        const show = refused ? fieldError.refuse : setError;
         show(describeError(data.error ?? ""));
         return;
       }
@@ -262,7 +263,7 @@ export function LoginView() {
    * ``result.code``, so the card moves to the step that can fix it.
    */
   async function submitCode(factor: { totpCode?: string; recoveryCode?: string }) {
-    clearError();
+    const isCurrent = fieldError.begin();
     setLoading(true);
     try {
       const result = await signIn("email-code", {
@@ -281,14 +282,17 @@ export function LoginView() {
         }
         track(TelemetryEvent.LoginFailed, { method: "email_code" });
         if (signal === "2fa_invalid") {
-          fieldError.refuse(msg("auth.login.twofa_invalid"));
+          const show = isCurrent() ? fieldError.refuse : setError;
+          show(msg("auth.login.twofa_invalid"));
           return;
         }
         // A wrong, expired or spent email code: the second factor can't help,
         // so go back to the code step.
         if (signal === "code_invalid") {
           setStep("code");
-          fieldError.refuse(msg("auth.login.twofa_invalid"));
+          // From the second factor step, the code field still holds the refused code.
+          const show = step !== "code" || isCurrent() ? fieldError.refuse : setError;
+          show(msg("auth.login.twofa_invalid"));
           return;
         }
         setError(describeError(signal));

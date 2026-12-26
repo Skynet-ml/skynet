@@ -649,7 +649,7 @@ function InvitePeople({
   const [searching, setSearching] = useState(false);
   const [role, setRole] = useState<MemberRole | typeof TRANSFER_VALUE>("viewer");
   const [inviting, setInviting] = useState(false);
-  const { message, messageId, refuse, report, clear, field } = useFieldError();
+  const { message, messageId, refuse, report, clear, begin, field } = useFieldError();
   const [open, setOpen] = useState(false);
   const lastQuery = useRef("");
 
@@ -689,7 +689,7 @@ function InvitePeople({
       refuse(msg("share.cannot_grant_self"));
       return;
     }
-    clear();
+    const isCurrent = begin();
     if (role === TRANSFER_VALUE) {
       // Hand ownership off straight from the invite row; the parent confirms,
       // then (if needed) adds the user before transferring.
@@ -707,8 +707,10 @@ function InvitePeople({
       setResults([]);
       setOpen(false);
     } catch (err) {
-      const show = isRefusedValue(err) ? refuse : report;
-      show(userErrorMessage(err, msg("share.save_failed")));
+      const text = userErrorMessage(err, msg("share.save_failed"));
+      if (!isCurrent()) toast.error(text);
+      else if (isRefusedValue(err)) refuse(text);
+      else report(text);
     } finally {
       setInviting(false);
     }

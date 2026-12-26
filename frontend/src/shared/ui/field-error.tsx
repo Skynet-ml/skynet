@@ -39,7 +39,9 @@ export function refuseInvalidFields(form: Element | null): void {
  * and shakes, also when the same error comes again. `report` is for a fault
  * that the value did not cause (network, server): only the message shows.
  * Spread `field` on the input and pass `message` and `messageId` to
- * `FieldMessage`; call `clear` when the value changes.
+ * `FieldMessage`; call `clear` when the value changes. A save calls `begin`:
+ * it clears the error and returns whether the field is still on view with the
+ * value that was sent. An answer that comes too late for that must not mark it.
  */
 export function useFieldError<T extends HTMLElement = HTMLInputElement>() {
   const messageId = React.useId();
@@ -53,13 +55,28 @@ export function useFieldError<T extends HTMLElement = HTMLInputElement>() {
   }, [error]);
   const refuse = React.useCallback((message: string) => setError({ message, refused: true }), []);
   const report = React.useCallback((message: string) => setError({ message, refused: false }), []);
-  const clear = React.useCallback(() => setError(null), []);
+  // Counts the changes of the value, so a late answer can tell that it is not for this one.
+  const changes = React.useRef(0);
+  const clear = React.useCallback(() => {
+    changes.current += 1;
+    setError(null);
+  }, []);
+  const begin = React.useCallback(() => {
+    clear();
+    const sent = changes.current;
+    return () =>
+      changes.current === sent &&
+      ref.current !== null &&
+      // A dialog that closes keeps its fields until its exit motion ends.
+      !ref.current.closest('[role="dialog"][data-state="closed"]');
+  }, [clear]);
   return {
     message: error?.message ?? null,
     messageId,
     refuse,
     report,
     clear,
+    begin,
     field: {
       ref,
       "aria-invalid": error?.refused || undefined,

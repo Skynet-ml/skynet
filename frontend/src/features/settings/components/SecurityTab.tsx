@@ -131,6 +131,7 @@ export function SecurityTab() {
   async function confirmTotp(e: React.FormEvent) {
     e.preventDefault();
     if (!totpCode.trim()) return;
+    const isCurrent = totpError.begin();
     setBusy(true);
     try {
       const result = await enableTotp(totpCode.trim());
@@ -138,7 +139,7 @@ export function SecurityTab() {
       toast.success(msg("settings.security.totp_enabled_toast"));
       refresh();
     } catch (err) {
-      if (isWrongCode(err)) totpError.refuse(describeError(err));
+      if (isWrongCode(err) && isCurrent()) totpError.refuse(describeError(err));
       else toast.error(describeError(err));
     } finally {
       setBusy(false);
@@ -148,6 +149,7 @@ export function SecurityTab() {
   async function confirmDisable(e: React.FormEvent) {
     e.preventDefault();
     if (!disableCode.trim()) return;
+    const isCurrent = disableError.begin();
     setBusy(true);
     try {
       await disableTotp(disableCode.trim());
@@ -156,7 +158,7 @@ export function SecurityTab() {
       setDisableCode("");
       refresh();
     } catch (err) {
-      if (isWrongCode(err)) disableError.refuse(describeError(err));
+      if (isWrongCode(err) && isCurrent()) disableError.refuse(describeError(err));
       else toast.error(describeError(err));
     } finally {
       setBusy(false);

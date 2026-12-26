@@ -24,6 +24,7 @@ Object.assign(globalThis, {
 });
 
 const { FieldMessage, refuseInvalidFields, useFieldError } = await import("./field-error");
+const { useErrorIsNew } = await import("./agent/chat-error-banner");
 
 type State = ReturnType<typeof useFieldError>;
 
@@ -108,4 +109,46 @@ void test("a refused form shakes each invalid field and focuses the first", asyn
   assert.deepEqual(shaken.map((el) => el.id), ["a", "b"]);
   assert.equal(document.activeElement?.id, "a");
   form.remove();
+});
+
+void test("an answer is late after the value changes, the dialog closes or the field goes away", async () => {
+  const { host, act, unmount } = await mount();
+  let first = () => false;
+  let second = () => false;
+  await act((s) => (first = s.begin()));
+  assert.equal(first(), true);
+  await act((s) => s.clear());
+  assert.equal(first(), false, "the user typed another value");
+
+  await act((s) => (second = s.begin()));
+  assert.equal(first(), false, "a newer save does not make the old answer current");
+  assert.equal(second(), true);
+  host.setAttribute("role", "dialog");
+  host.setAttribute("data-state", "closed");
+  assert.equal(second(), false, "the dialog plays its exit");
+  host.setAttribute("data-state", "open");
+  assert.equal(second(), true);
+  await unmount();
+  assert.equal(second(), false);
+});
+
+void test("an error is new only when it comes while its view is open", async () => {
+  let isNew = false;
+  function Banner({ open, error }: { open: boolean; error: string | null }) {
+    isNew = useErrorIsNew(open, error);
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  const show = (open: boolean, error: string | null) =>
+    React.act(async () => root.render(<Banner open={open} error={error} />));
+  await show(true, null);
+  await show(true, "error");
+  assert.equal(isNew, true);
+  await show(false, "error");
+  await show(true, "error");
+  assert.equal(isNew, false, "the panel opened again with the old error");
+  await show(true, null);
+  await show(true, "error");
+  assert.equal(isNew, true, "the same error came again");
+  await React.act(async () => root.unmount());
 });

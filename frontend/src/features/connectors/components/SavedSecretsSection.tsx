@@ -121,6 +121,17 @@ export function SavedSecretsSection() {
   // The reason waits until the user leaves the field, so it does not move the form at each key.
   const [hostLeft, setHostLeft] = React.useState(false);
   const showHostReason = hostLeft && !validHost;
+  const leaveHost = () => {
+    // A press on Cancel also leaves the field. The reason waits for the end of the click, or it
+    // moves the button away from the pointer and the click is lost.
+    if (!document.querySelector(":active")) setHostLeft(true);
+    else {
+      window.addEventListener("mouseup", () => setTimeout(() => setHostLeft(true)), {
+        once: true,
+        capture: true,
+      });
+    }
+  };
   // Saving again keeps the header of the name; an edit showed it in the form.
   const sentHeader =
     header.trim() ||
@@ -365,7 +376,7 @@ export function SavedSecretsSection() {
                 setHost(event.target.value);
                 if (validHost) setHostLeft(false);
               }}
-              onBlur={() => setHostLeft(true)}
+              onBlur={leaveHost}
               aria-invalid={(host !== "" && !validHost) || undefined}
               aria-describedby="saved-secret-host-hint"
               placeholder="maps.googleapis.com"

@@ -29,6 +29,18 @@ interface ChatErrorBannerProps {
 export const CHAT_ERROR_ICON_BUTTON_CLASS =
   "size-[44px] shrink-0 border-[var(--danger-border)] bg-transparent text-[var(--danger)] shadow-none hover:bg-[var(--danger-dim)] hover:text-[var(--danger)] md:size-7 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]";
 
+/**
+ * Whether `error` came while `view` was on screen. An error that was there
+ * before the view opened is old, so its banner does not shake again.
+ */
+export function useErrorIsNew(view: React.Key | boolean, error: string | null): boolean {
+  const [shown, setShown] = React.useState({ view, error, isNew: false });
+  if (shown.view !== view || shown.error !== error) {
+    setShown({ view, error, isNew: shown.view === view && error !== null });
+  }
+  return shown.isNew;
+}
+
 // Shared warm-toned error row for agent chat streams (auth/model/rate-limit
 // failures): one rectangular row with an icon, the message and an icon action
 // at the end (SKY-783).
