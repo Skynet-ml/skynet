@@ -48,18 +48,25 @@ export function SelectionAction({
  */
 export function SelectionBarFrame({ children }: { children: React.ReactNode }) {
   const frame = React.useRef<HTMLDivElement>(null);
-  // The bar wraps on a narrow screen. globals.css puts toasts above this height.
+  // globals.css puts toasts above the real height of the bar, which can wrap.
+  // Only a visible bar counts: a hidden pane keeps its bar in the page.
   React.useEffect(() => {
     const element = frame.current;
     if (!element) return;
     const root = document.documentElement;
-    const observer = new ResizeObserver(() =>
-      root.style.setProperty("--selection-bar-height", `${element.offsetHeight}px`),
-    );
+    const reset = () => {
+      element.removeAttribute("data-toast-clearance");
+      root.style.removeProperty("--selection-bar-height");
+    };
+    const observer = new ResizeObserver(() => {
+      if (element.offsetHeight === 0) return reset();
+      element.setAttribute("data-toast-clearance", "selection");
+      root.style.setProperty("--selection-bar-height", `${element.offsetHeight}px`);
+    });
     observer.observe(element);
     return () => {
       observer.disconnect();
-      root.style.removeProperty("--selection-bar-height");
+      reset();
     };
   }, []);
   return (
@@ -69,7 +76,6 @@ export function SelectionBarFrame({ children }: { children: React.ReactNode }) {
       animate={{ y: 0, opacity: 1, scale: 1 }}
       exit={{ y: 24, opacity: 0, scale: 0.96 }}
       transition={{ type: "spring", stiffness: 380, damping: 30, mass: 0.8 }}
-      data-toast-clearance="selection"
       className="fixed inset-x-0 bottom-[calc(var(--tabbar-height,0px)+12px)] z-50 mx-auto w-fit max-w-[calc(100%-1rem)] md:bottom-6 md:start-[var(--app-sidebar-width,min(291px,40vw,92vw))] md:max-w-[calc(100%-var(--app-sidebar-width,min(291px,40vw,92vw))-2rem)]"
     >
       <div className="flex flex-wrap items-center justify-center gap-1 rounded-full border border-border/60 bg-background/95 px-3 py-1.5 shadow-[var(--shadow-float)] backdrop-blur-xl">
