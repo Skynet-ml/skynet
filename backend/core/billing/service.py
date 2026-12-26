@@ -799,6 +799,24 @@ class StripeBillingService:
             return int(customer.grant_remaining)
         return int(customer.grant_remaining)
 
+    @staticmethod
+    def _read_customer(session: Session, username: str) -> BillingCustomerModel | None:
+        """Read the billing row, under ``FOR UPDATE`` when the read will seed its grant.
+
+        Args:
+            session: Open session; the caller commits a seeded grant.
+            username: Account to read.
+
+        Returns:
+            The billing row, or ``None`` when the account has none yet.
+        """
+        customer = session.get(BillingCustomerModel, username)
+        if customer is not None and customer.grant_remaining is None:
+            # A concurrent run can seed and spend the grant; an unlocked seed
+            # would then write the full grant over what the run left.
+            customer = session.get(BillingCustomerModel, username, with_for_update=True, populate_existing=True)
+        return customer
+
     def _stripe(self) -> Any:
         """Return the ``stripe`` module configured with the secret key.
 
@@ -1359,7 +1377,7 @@ class StripeBillingService:
         """
         now = datetime.now(UTC)
         with Session(self._engine) as session:
-            customer = session.get(BillingCustomerModel, username)
+            customer = self._read_customer(session, username)
             grant_remaining = self._resolve_grant(customer, now)
             # Capture the seed mutation before the ledger query autoflushes
             # it — once flushed, ``is_modified`` reads clean and the commit below
@@ -1535,7 +1553,7 @@ class StripeBillingService:
         """
         now = datetime.now(UTC)
         with Session(self._engine) as session:
-            customer = session.get(BillingCustomerModel, username)
+            customer = self._read_customer(session, username)
             grant_remaining = self._resolve_grant(customer, now)
             paid = int(customer.balance_cents) if customer is not None else 0
             reserved = account_committed_cents(session, username)
@@ -2031,6 +2049,9 @@ class StripeBillingService:
         payment_intent = str(obj.get("payment_intent") or "") or None
         if not username or cents <= 0:
             return None
+        # Locked before the purchase check, so two events of one purchase
+        # serialize here and the second sees the first's top-up row.
+        customer = session.get(BillingCustomerModel, username, with_for_update=True)
         # The completion and the async success are two event ids for one
         # purchase, so the event-id ledger alone cannot stop a second credit.
         if (
@@ -2041,7 +2062,6 @@ class StripeBillingService:
             is not None
         ):
             return None
-        customer = session.get(BillingCustomerModel, username)
         if customer is None:
             customer = BillingCustomerModel(
                 username=username,
@@ -2121,6 +2141,29 @@ class StripeBillingService:
                 clawed += -int(row.delta_cents) + int(row.uncollected_cents or 0)
         return username, granted, clawed
 
+    def _locked_clawback_context(self, session: Session, payment_intent: str) -> tuple[str | None, int, int]:
+        """Lock the wallet of a PaymentIntent, then sum its ledger under that lock.
+
+        Without the lock, two overlapping refund or dispute events both miss the
+        other's clawback and take the same cents twice.
+
+        Args:
+            session: Open session; the lock holds until the caller commits.
+            payment_intent: The Stripe PaymentIntent id to sum over.
+
+        Returns:
+            The same tuple as :meth:`_pi_clawback_context`.
+        """
+        context = self._pi_clawback_context(session, payment_intent)
+        locked: str | None = None
+        # An account deletion can rename the wallet while this waits for the
+        # lock, so lock again until the owner stays the same.
+        while context[0] not in (None, locked):
+            locked = context[0]
+            session.get(BillingCustomerModel, locked, with_for_update=True)
+            context = self._pi_clawback_context(session, payment_intent)
+        return context
+
     def _on_charge_refunded(self, session: Session, event_id: str, obj: Any) -> None:
         """Claw back the balance for a refunded charge, netting out earlier partial refunds.
 
@@ -2139,7 +2182,7 @@ class StripeBillingService:
         refunded = int(obj.get("amount_refunded") or 0)
         if not payment_intent or refunded <= 0:
             return
-        username, granted, clawed = self._pi_clawback_context(session, payment_intent)
+        username, granted, clawed = self._locked_clawback_context(session, payment_intent)
         if username is None:
             logger.warning(
                 "refund for unrecognized payment_intent %s (event %s); nothing to claw back",
@@ -2178,7 +2221,7 @@ class StripeBillingService:
         disputed = int(obj.get("amount") or 0)
         if not payment_intent or disputed <= 0:
             return
-        username, granted, clawed = self._pi_clawback_context(session, payment_intent)
+        username, granted, clawed = self._locked_clawback_context(session, payment_intent)
         if username is None:
             logger.warning(
                 "dispute for unrecognized payment_intent %s (event %s); nothing to claw back",
