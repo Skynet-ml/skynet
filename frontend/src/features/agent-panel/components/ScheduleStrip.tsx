@@ -36,7 +36,9 @@ function StripRow({ schedule, source }: { schedule: ChatSchedule; source: ApiSou
     <RemovableRow
       ref={row}
       style={{ minHeight: height }}
-      className="flex min-h-7 flex-wrap items-center gap-2 text-xs"
+      // On a phone a schedule takes three lines, so the space between two schedules is larger than
+      // the space between its lines.
+      className="flex min-h-7 flex-wrap items-center gap-2 text-xs max-sm:py-1"
     >
       {!asking && (
         <>

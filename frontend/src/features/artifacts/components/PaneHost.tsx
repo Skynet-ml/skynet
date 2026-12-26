@@ -658,6 +658,23 @@ export function PaneHost({
       if (frame) cancelAnimationFrame(frame);
     };
   }, [current]);
+  // On a phone the row can be hidden behind the Chat tab while its selection changes, and a hidden
+  // row does not scroll. So the selected chip also comes into view when the row shows.
+  React.useEffect(() => {
+    const bar = root.current?.querySelector('[role="group"]');
+    if (!bar || typeof ResizeObserver === "undefined") return;
+    let hidden = bar.clientWidth === 0;
+    const observer = new ResizeObserver(() => {
+      const wasHidden = hidden;
+      hidden = bar.clientWidth === 0;
+      if (wasHidden && !hidden)
+        currentButton()
+          ?.closest("[data-chip]")
+          ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    });
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, []);
   React.useEffect(() => {
     if (!refocus.current) return;
     refocus.current = false;
