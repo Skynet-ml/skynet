@@ -9,7 +9,9 @@ from typing import Any
 
 from ..config import LOCAL_SANDBOX_IMAGE_PATTERNS, VERCEL_SANDBOX_LIFETIME_CEILING_SECONDS, Settings
 from ..sandbox.bridge import protected_runtime, protected_unavailable_reason, provider_offered
+from ..sandbox.errors import SandboxFatalError
 from ..sandbox.factory import load_provider
+from ..sandbox.local_image import ensure_bundled_image
 from ..sandbox.providers.docker import in_repository
 from ..sandbox.snapshots import SnapshotCache
 from ..service_gateway.optimization.blackbox.sandbox_broker import SandboxBroker
@@ -65,13 +67,29 @@ def trusted_user_image(image: str, repository: str) -> bool:
 def protected_image(settings: Settings) -> str | None:
     """Return the deployment-owned immutable sandbox image.
 
+    With the desktop app's image folder and no image id, the first call loads
+    the image into Docker, which can take minutes (SKY-1472).
+
     Args:
         settings: Trusted backend configuration.
 
     Returns:
         The pinned image reference when configured, otherwise None. Local
         mode uses the local image.
+
+    Raises:
+        UnpricedOperationError: When Docker cannot get the desktop app's image.
     """
+    if (
+        settings.local_mode
+        and settings.local_sandbox_provider == "docker"
+        and settings.local_sandbox_image_dir
+        and not settings.local_sandbox_image
+    ):
+        try:
+            return ensure_bundled_image(settings)
+        except SandboxFatalError as error:
+            raise UnpricedOperationError(str(error)) from error
     image = settings.local_sandbox_image if settings.local_mode else settings.vercel_sandbox_image
     return image if image and _immutable(settings, image) else None
 

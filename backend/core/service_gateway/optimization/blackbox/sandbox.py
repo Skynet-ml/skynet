@@ -22,6 +22,8 @@ from typing import Any
 from ....config import Settings
 from ....exceptions import ServiceError
 from ....i18n import t
+from ....sandbox.errors import SandboxFatalError
+from ....sandbox.local_image import bundled_image
 from . import sandbox_runtime as _sandbox_runtime
 from .container_sandbox import container_sandbox_unavailable_reason
 
@@ -233,7 +235,8 @@ def _probe_docker(settings: Settings) -> str | None:
         settings: The backend settings with the Docker CLI and local image id.
 
     Returns:
-        A user-facing reason, or ``None`` when the daemon runs and the image exists.
+        A user-facing reason, or ``None`` when the daemon runs and the image
+        exists or the desktop app can load it.
     """
     if shutil.which(settings.docker_bin) is None:
         return t("sandbox.docker_unavailable")
@@ -246,6 +249,13 @@ def _probe_docker(settings: Settings) -> str | None:
     if daemon.returncode != 0:
         return t("sandbox.docker_unavailable")
     image = settings.local_sandbox_image
+    if not image and settings.local_sandbox_image_dir:
+        # The first work that needs a box loads the image (SKY-1472). A check must answer fast, so it only looks.
+        try:
+            bundled_image(settings)
+        except SandboxFatalError as error:
+            return str(error)
+        return None
     if not image:
         return t("sandbox.docker_image_missing")
     try:

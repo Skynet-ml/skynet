@@ -120,6 +120,46 @@ def test_cli_env_is_exactly_the_allow_list(monkeypatch: pytest.MonkeyPatch) -> N
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in env
 
 
+# The usual Windows spelling, written out, so a change to the Windows list fails here.
+_WINDOWS_LITERALS = (
+    "SystemRoot",
+    "windir",
+    "ComSpec",
+    "PATHEXT",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "ProgramData",
+)
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_cli_env_keeps_the_windows_system_names_only_on_windows(monkeypatch: pytest.MonkeyPatch, windows: bool) -> None:
+    """Keep the names a Windows program needs, in any case, and drop every secret and Docker name.
+
+    Args:
+        monkeypatch: Pytest fixture used to set the variables.
+        windows: Whether the host is Windows.
+    """
+    dropped = dict.fromkeys((*DROPPED_LITERALS, "Anthropic_Api_Key", "DOCKER_HOST"), "fixture-not-a-key")
+    kept = dict.fromkeys(("Path", *_WINDOWS_LITERALS), "kept")
+    monkeypatch.setattr(cli_probe, "IS_WINDOWS", windows)
+    # A plain dict, because the Mac's own environment tells the case of a name apart.
+    monkeypatch.setattr(cli_probe.os, "environ", {**kept, **dropped})
+    assert cli_env() == (kept if windows else {})
+
+
+@pytest.mark.windows
+@pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")
+def test_a_program_starts_with_cli_env_on_real_windows() -> None:
+    """Run a batch command and find the temporary folder with only the allowed variables."""
+    command = [os.environ["COMSPEC"], "/d", "/c", "echo %TEMP%"]
+    result = subprocess.run(command, env=cli_env(), capture_output=True, text=True, timeout=30, check=True)
+    assert result.stdout.strip() == os.environ["TEMP"]
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [

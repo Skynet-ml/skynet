@@ -50,18 +50,27 @@ CLI_ENV_KEYS = frozenset(
 )
 CLI_ENV_PREFIXES = ("LC_", "XDG_")
 
-# What the Docker CLI needs on Windows to start and to find its engine: the user's
-# context is in a file under the profile folder. No name here holds a secret.
-_WINDOWS_DOCKER_ENV_KEYS = frozenset(
+# What a Windows program needs to start, to find its commands and the user's folders, and to write
+# temporary files (SKY-1472). Each value is a folder, a program or a list of file endings.
+_WINDOWS_ENV_KEYS = frozenset(
     {
         "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "TEMP",
+        "TMP",
         "USERPROFILE",
         "APPDATA",
         "LOCALAPPDATA",
         "PROGRAMDATA",
+    }
+)
+
+# How the Docker CLI on Windows finds its plugins and the engine that the user chose. No name here holds a secret.
+_WINDOWS_DOCKER_ENV_KEYS = frozenset(
+    {
         "PROGRAMFILES",
-        "TEMP",
-        "TMP",
         "DOCKER_HOST",
         "DOCKER_CONTEXT",
         "DOCKER_CONFIG",
@@ -70,7 +79,7 @@ _WINDOWS_DOCKER_ENV_KEYS = frozenset(
     }
 )
 
-# The app reads PATH, and builds its sandbox image, only when it starts.
+# The app reads PATH only when it starts.
 DOCKER_NOT_INSTALLED = (
     "Docker is not installed on this computer. Install Docker Desktop or Rancher Desktop, then restart Skynet."
 )
@@ -86,8 +95,16 @@ def cli_env() -> dict[str, str]:
     """Return the allow-listed part of this process's environment.
 
     Returns:
-        The variables in ``CLI_ENV_KEYS`` or with a prefix in ``CLI_ENV_PREFIXES``.
+        The variables in ``CLI_ENV_KEYS`` or with a prefix in ``CLI_ENV_PREFIXES``. On Windows, where a
+        name has no case, also the ones in ``_WINDOWS_ENV_KEYS``.
     """
+    if IS_WINDOWS:
+        keys = CLI_ENV_KEYS | _WINDOWS_ENV_KEYS
+        return {
+            key: value
+            for key, value in os.environ.items()
+            if key.upper() in keys or key.upper().startswith(CLI_ENV_PREFIXES)
+        }
     return {key: value for key, value in os.environ.items() if key in CLI_ENV_KEYS or key.startswith(CLI_ENV_PREFIXES)}
 
 
