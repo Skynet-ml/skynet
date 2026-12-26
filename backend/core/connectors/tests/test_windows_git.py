@@ -5,9 +5,11 @@ Each test runs two times: on any system with the Windows branch switched on, and
 
 from __future__ import annotations
 
+import ctypes
 import os
 import subprocess
 import tarfile
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -19,6 +21,7 @@ from ...local import git_access, workspace
 from ...platform_compat import IS_WINDOWS
 from .. import github_publish, github_repo
 from ..github_repo import RepoFetchError, RepoTooLargeError
+from ..repo_drafts import DraftFileError
 
 _GIT = [
     *("git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"),
@@ -53,7 +56,11 @@ def windows(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.
         monkeypatch: Pytest monkeypatch.
     """
     config = tmp_path / "user.gitconfig"
-    config.write_text("[core]\n\tautocrlf = true\n[user]\n\tname = t\n\temail = t@t\n", encoding="utf-8")
+    config.write_text(
+        "[core]\n\tautocrlf = true\n\tlongpaths = false\n\tsymlinks = true\n\tfileMode = true\n"
+        "[user]\n\tname = t\n\temail = t@t\n",
+        encoding="utf-8",
+    )
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
     if request.param == "simulated":
         for module in (github_repo, git_access, workspace):
@@ -220,6 +227,196 @@ def test_a_draft_cannot_change_a_link(origin: tuple[Path, str]) -> None:
     assert "best" not in _git(bare, "branch", "--list")
 
 
+def _checkout(folder: Path) -> Path:
+    """Make a repository with a link and a submodule path in its index.
+
+    Args:
+        folder: Its place.
+
+    Returns:
+        The repository.
+    """
+    folder.mkdir()
+    _git(folder, "init", "--quiet")
+    (folder / "link").write_bytes(b"run.sh")
+    blob = _git(folder, "hash-object", "-w", "link")
+    _git(folder, "update-index", "-z", "--index-info", data=f"120000 {blob}\tlink\0".encode())
+    return folder
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        *(".git./config", ".git /config", "git~1/config", "sub/GIT~12/config", ".git::$INDEX_ALLOCATION/config"),
+        *("D:/evil.txt", "notes.txt:stream", "sub./a", "NUL", "com1.txt"),
+    ],
+)
+def test_a_draft_cannot_reach_another_file_by_a_second_name(tmp_path: Path, path: str) -> None:
+    """Git runs programs that .git/config names, so a draft may not write there by any name."""
+    checkout = _checkout(tmp_path / "repo")
+    before = (checkout / ".git" / "config").read_bytes()
+    with pytest.raises(DraftFileError, match="Windows can keep"):
+        github_repo.write_drafts(checkout, {"good.md": "x", path: "x"}, (), dict(os.environ))
+    assert (checkout / ".git" / "config").read_bytes() == before
+    assert not (checkout / "good.md").exists()
+
+
+@pytest.mark.parametrize("path", ["LINK", "Link", "SUB/a.txt"])
+def test_a_draft_cannot_change_a_link_or_a_submodule_in_another_case(tmp_path: Path, path: str) -> None:
+    """Windows finds the same file for each case of a name."""
+    checkout = _checkout(tmp_path / "repo")
+    with pytest.raises(DraftFileError, match="read-only or a link"):
+        github_repo.write_drafts(checkout, {path: "x"}, ("sub",), dict(os.environ))
+    assert (checkout / "link").read_bytes() == b"run.sh"
+
+
+def test_a_usual_draft_is_written(tmp_path: Path) -> None:
+    """Names with dots, spaces, a tilde or Hebrew letters stay allowed."""
+    checkout = _checkout(tmp_path / "repo")
+    paths = [".github/a b.yml", "git~x", "v1.2/קובץ.md", ".gitignore", "console.log"]
+    assert sorted(github_repo.write_drafts(checkout, dict.fromkeys(paths, "x"), (), dict(os.environ))) == sorted(paths)
+
+
+def test_other_systems_keep_every_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On a Mac or Linux these names are only names."""
+    monkeypatch.setattr(github_repo, "IS_WINDOWS", False)
+    assert not github_repo.windows_alias(tmp_path, "git~1/a:b.")
+
+
+def test_a_draft_cannot_use_the_short_name_of_a_folder(tmp_path: Path) -> None:
+    """Windows can give a long name a second, short one, and only the disk knows it."""
+    if os.name != "nt":
+        pytest.skip("only a Windows disk has short names")
+    checkout = _checkout(tmp_path / "repo")
+    folder = checkout / "a long folder name"
+    folder.mkdir()
+    buffer = ctypes.create_unicode_buffer(1024)
+    ctypes.windll.kernel32.GetShortPathNameW(str(folder), buffer, len(buffer))
+    short = Path(buffer.value).name
+    if short in ("", folder.name):
+        pytest.skip("this disk makes no short names")
+    with pytest.raises(DraftFileError, match="Windows can keep"):
+        github_repo.write_drafts(checkout, {f"{short}/a.txt": "x"}, ("a long folder name",), dict(os.environ))
+
+
+def test_the_zip_refuses_a_draft_on_a_link(tmp_path: Path, origin: tuple[Path, str]) -> None:
+    """The zip has the same guard as the push."""
+    with pytest.raises(RepoFetchError, match="link"):
+        github_repo.patched_repo_zip(
+            "acme/app",
+            origin[1],
+            "",
+            None,
+            tmp_path / "work",
+            remote=str(origin[0]),
+            drafts={"link": "/etc/passwd"},
+        )
+
+
+def test_line_ends_stay_when_the_repository_marks_text(tmp_path: Path) -> None:
+    """A file that .gitattributes calls text gets the line ends of the system, unless git is told otherwise."""
+    config = Path(os.environ["GIT_CONFIG_GLOBAL"])
+    config.write_text("[core]\n\teol = crlf\n", encoding="utf-8")
+    checkout = _checkout(tmp_path / "repo")
+    rows = [
+        f"100644 {_git(checkout, 'hash-object', '-w', '--stdin', data=data)}\t{name}\0"
+        for name, data in ((".gitattributes", b"* text\n"), ("a.txt", b"one\ntwo\n"))
+    ]
+    _git(checkout, "update-index", "-z", "--index-info", data="".join(rows).encode())
+    github_repo._git(["checkout-index", "--all", "--force"], checkout, {})
+    assert (checkout / "a.txt").read_bytes() == b"one\ntwo\n"
+
+
+def test_an_error_in_another_code_page_keeps_its_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Git for Windows can write a system error that is not UTF-8."""
+    folder = _checkout(tmp_path / "repo")
+    say = "alias.say=!printf 'fatal: no \\351 server\\n' >&2; exit 1"
+    with pytest.raises(RepoFetchError, match=r"fatal: no . server"):
+        github_repo._git(["-c", say, "say"], folder, {})
+    with pytest.raises(RepoFetchError, match=r"fatal: no . server"):
+        workspace._git(["-c", say, "say"], {}, "credential_helper")
+    done = git_access._run(["git", "-c", say, "say"], 30)
+    assert done.stderr.startswith("fatal: no ")
+
+
+def test_a_name_that_is_not_utf8_is_refused(tmp_path: Path) -> None:
+    """A name with a replaced letter would lose its mode without an error."""
+    folder = _checkout(tmp_path / "repo")
+    with pytest.raises(RepoFetchError, match="not UTF-8"):
+        github_repo._git(["-c", "alias.say=!printf 'a\\351'", "say"], folder, {})
+
+
+def test_no_look_at_the_folder_stays_after_the_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The caller deletes the folder next, so the size check must be over."""
+    folder = _checkout(tmp_path / "repo")
+    real, watchers = github_repo._folder_bytes, []
+
+    def slow(path: Path) -> int:
+        """Look slowly from the size check's own thread.
+
+        Args:
+            path: The folder.
+
+        Returns:
+            Its size.
+        """
+        if threading.current_thread() is not threading.main_thread():
+            watchers.append(threading.current_thread())
+            time.sleep(1)
+        return real(path)
+
+    monkeypatch.setattr(github_repo, "_folder_bytes", slow)
+    github_repo.limited_git(["-c", "alias.nap=!sleep 0.5", "nap"], folder, dict(os.environ), seconds=60)
+    assert watchers
+    assert not watchers[0].is_alive()
+
+
+def test_a_held_clone_is_not_called_a_folder_with_files(
+    tmp_path: Path, origin: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A virus scanner that holds the clone gives its own message."""
+
+    def held(_target: Path, _folder: Path) -> None:
+        """Refuse the move as Windows does.
+
+        Args:
+            _target: The clone.
+            _folder: Its place.
+        """
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(git_access, "method_for", lambda _provider: "credential_helper")
+    monkeypatch.setattr(git_access, "host_remote_and_env", lambda _method, _repository: (str(origin[0]), {}))
+    monkeypatch.setattr(workspace, "_move", held)
+    with pytest.raises(workspace.WorkspaceError, match="Another program"):
+        workspace.ensure_clone(str(tmp_path / "state"), "acme/app")
+
+
+def test_git_never_starts_the_users_password_program(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A password program from the user's environment would open a window."""
+    program = tmp_path / "ask"
+    program.write_bytes(b'#!/bin/sh\necho asked >> "$ASK_MARK"\necho x\n')
+    program.chmod(0o755)
+    mark = tmp_path / "mark"
+    environment = {
+        **os.environ,
+        "ASK_MARK": mark.as_posix(),
+        "GIT_ASKPASS": program.as_posix(),
+        "SSH_ASKPASS": program.as_posix(),
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+    complete = github_repo.git_environment(environment)
+    assert complete["GCM_INTERACTIVE"] == "never"
+    done = github_repo.run_program(
+        [*github_repo.git_command(), "-c", "credential.helper=", "credential", "fill"],
+        env=complete,
+        input=b"protocol=https\nhost=example.invalid\n\n",
+        timeout=30,
+    )
+    assert done.returncode != 0
+    assert not mark.exists()
+
+
 def test_a_snapshot_holds_the_long_hebrew_name_the_mode_and_the_link(tmp_path: Path, origin: tuple[Path, str]) -> None:
     """The packed tree is the same as on a Mac."""
     bare, commit = origin
@@ -239,14 +436,32 @@ def test_a_snapshot_holds_the_long_hebrew_name_the_mode_and_the_link(tmp_path: P
             assert file.read() == _FILES[name][1]
 
 
-def test_the_zip_has_the_change_and_the_script_mode(tmp_path: Path, origin: tuple[Path, str]) -> None:
+def test_the_zip_has_the_change_and_the_script_mode(
+    tmp_path: Path, origin: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The zip of a version takes modes from git, not from the disk."""
+
+    class _Entry(zipfile.ZipInfo):
+        """An entry that says it comes from Windows, as Python makes it there."""
+
+        def __init__(self, *arguments: Any, **options: Any) -> None:
+            """Make the entry.
+
+            Args:
+                *arguments: Its name and time.
+                **options: The same by name.
+            """
+            super().__init__(*arguments, **options)
+            self.create_system = 0
+
+    monkeypatch.setattr(github_repo.zipfile, "ZipInfo", _Entry)
     bare, commit = origin
     patch = _patch(bare, commit, "run.sh", b"two", b"three")
     packed = github_repo.patched_repo_zip("acme/app", commit, patch, None, tmp_path / "work", remote=str(bare))
     with zipfile.ZipFile(packed) as tree:
         script = next(info for info in tree.infolist() if info.filename.endswith("run.sh"))
         assert (script.external_attr >> 16) & 0o111
+        assert script.create_system == 3
         assert tree.read(script) == _SCRIPT.replace(b"two", b"three")
         assert any(info.filename.endswith(_LONG_NAME) for info in tree.infolist())
 
@@ -400,3 +615,90 @@ def test_a_lookup_error_names_the_git_command(tmp_path: Path) -> None:
     with pytest.raises(RepoFetchError, match="git ls-remote") as raised:
         git_access._lookup(["git", "ls-remote", str(tmp_path / "none")], "credential_helper", {})
     assert "core." not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("path", "extended"),
+    [
+        (r"C:\a\tree\.", r"\\?\C:\a\tree"),
+        (r"C:\a\.\b\..\tree", r"\\?\C:\a\tree"),
+        ("C:/a//tree/", r"\\?\C:\a\tree"),
+        (r"\\?\C:\a\tree", r"\\?\C:\a\tree"),
+        (r"\\server\share\a\..\tree", r"\\?\UNC\server\share\tree"),
+    ],
+)
+def test_the_extended_path_has_no_part_that_windows_does_not_resolve(path: str, extended: str) -> None:
+    """Windows takes this form as it is, so a "." or a "/" in it is an error."""
+    assert github_repo.extended_path(path) == extended
+
+
+def test_two_drafts_with_one_name_in_two_cases_are_refused(tmp_path: Path) -> None:
+    """The second one would replace the first one without an error."""
+    checkout = _checkout(tmp_path / "repo")
+    with pytest.raises(DraftFileError, match="only in case"):
+        github_repo.write_drafts(checkout, {"A.md": "x", "a.md": "y"}, (), dict(os.environ))
+    assert not (checkout / "A.md").exists()
+
+
+def test_a_link_to_a_name_that_is_not_utf8_gives_a_clear_error(tmp_path: Path) -> None:
+    """The caller shows a fetch error to the user, and no other one."""
+    checkout = _checkout(tmp_path / "repo")
+    (checkout / "link").write_bytes(b"caf\xe9")
+    member = tarfile.TarInfo("link")
+    with pytest.raises(RepoFetchError, match="not UTF-8"):
+        github_repo._indexed_member(checkout, {"link": "120000"})(member)
+
+
+@pytest.mark.parametrize("ending", [b"\n", b"\r\n"])
+def test_the_zip_is_the_same_as_on_a_mac_when_the_commit_holds_crlf_in_a_text_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: bytes
+) -> None:
+    """A version's patch has LF, the patch of a commit has CRLF, and both make the zip of a Mac."""
+    bare = _checkout(tmp_path / "origin")
+    _git(bare, "config", "uploadpack.allowAnySHA1InWant", "true")
+    files = {
+        ".gitattributes": ("100644", b"* text=auto\n"),
+        "a.txt": ("100644", b"one\r\ntwo\r\n"),
+        "other.txt": ("100644", b"x\r\n"),
+        "run.sh": ("100755", _SCRIPT),
+    }
+    rows = [
+        f"{mode} {_git(bare, 'hash-object', '-w', '--no-filters', '--stdin', data=data)}\t{name}\0"
+        for name, (mode, data) in files.items()
+    ]
+    _git(bare, "update-index", "-z", "--index-info", data="".join(rows).encode())
+    _git(bare, "commit", "--quiet", "-m", "init")
+    patch = (
+        b"diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n one\n-two\n+three\n".replace(
+            b"one\n-two\n+three\n", b"one" + ending + b"-two" + ending + b"+three" + ending
+        ).decode()
+        + "diff --git a/new.sh b/new.sh\nnew file mode 100755\n--- /dev/null\n+++ b/new.sh\n@@ -0,0 +1 @@\n+x\n"
+    )
+
+    def packed(name: str) -> dict[str, tuple[bytes, bool]]:
+        """Make the zip.
+
+        Args:
+            name: Folder for the work.
+
+        Returns:
+            The bytes of each file, and whether it is a script.
+        """
+        archive = github_repo.patched_repo_zip(
+            "acme/app", _git(bare, "rev-parse", "HEAD"), patch, None, tmp_path / name, remote=str(bare)
+        )
+        with zipfile.ZipFile(archive) as tree:
+            return {
+                info.filename: (tree.read(info), bool((info.external_attr >> 16) & 0o100)) for info in tree.infolist()
+            }
+
+    found = packed("windows")
+    assert found["app/a.txt"] == (b"one" + ending + b"three" + ending, False)
+    assert found["app/other.txt"] == (b"x\r\n", False)
+    assert found["app/run.sh"] == (_SCRIPT, True)
+    assert found["app/new.sh"] == (b"x\n", True)
+    if not IS_WINDOWS:
+        monkeypatch.setattr(github_repo, "IS_WINDOWS", False)
+        # The user's own autocrlf setting of this test is not a setting of the Mac.
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        assert packed("mac") == found

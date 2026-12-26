@@ -910,7 +910,7 @@ def _read_claude_account(account: CliAccount) -> dict[str, Any]:
         **cli_accounts.folder_env(account.provider_id, account.id),
     }
     # An empty folder, so ``--setting-sources project`` loads no settings file.
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         try:
             process = subprocess.Popen(
                 [binary, *_CLAUDE_ACCOUNT_READ],

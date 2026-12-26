@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import ntpath
 import os
 import posixpath
 import re
@@ -114,6 +115,8 @@ _INDEX_MODE = re.compile(r"^index [0-9a-f]+\.\.[0-9a-f]+(?: (100644|100755|12000
 # ``git apply`` still reads the old ``rename old``/``rename new`` spelling, so
 # a hand-written patch could move a file past every path rule (SKY-906).
 _PATH_PREFIXES = ("rename from ", "rename to ", "rename old ", "rename new ", "copy from ", "copy to ")
+# A name that Windows can read as another one, such as ``git~1`` for ``.git``. Git runs programs that .git/config names.
+_WINDOWS_ALIAS = re.compile(r".*:.*|.*[. ]|git~\d+", re.IGNORECASE | re.DOTALL)
 # A line that leaves a link at a path. A line of a hunk never starts with these words.
 _PATCH_LINK = re.compile(r"(?m)^(?:new file mode|new mode|index \S+) 120000\s*$")
 _HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
@@ -880,6 +883,20 @@ def checked_member(member: tarfile.TarInfo, folder: str) -> tarfile.TarInfo:
     return tarfile.data_filter(member, folder)
 
 
+def _extended_path(path: str) -> str:
+    """Write a Windows path in the extended form, which has no 260-character limit.
+
+    Args:
+        path: The path.
+
+    Returns:
+        The absolute path with no ``.``, ``..`` or ``/``, because Windows resolves none of them in this form.
+        A network path stays in the usual form.
+    """
+    full = ntpath.abspath(path)
+    return full if full.startswith("\\\\") else f"\\\\?\\{full}"
+
+
 def _extract_on_windows(tree: tarfile.TarFile, destination: Path) -> dict[str, str]:
     """Unpack a tree where the disk holds no git links: each link becomes a text file with its target.
 
@@ -892,10 +909,7 @@ def _extract_on_windows(tree: tarfile.TarFile, destination: Path) -> dict[str, s
     Returns:
         The git mode for each file of the archive.
     """
-    root = destination.absolute()
-    if sys.platform == "win32" and not str(root).startswith("\\\\"):
-        # The extended form has no 260-character limit.
-        root = Path(f"\\\\?\\{root}")
+    root = Path(_extended_path(str(destination))) if sys.platform == "win32" else destination.absolute()
     modes: dict[str, str] = {}
     links: dict[str, str] = {}
 
@@ -907,10 +921,17 @@ def _extract_on_windows(tree: tarfile.TarFile, destination: Path) -> dict[str, s
             folder: Folder the tree goes in.
 
         Returns:
-            The entry to write, or ``None`` for a link.
+            The entry to write under its plain path, or ``None`` for a link and for the folder itself.
+
+        Raises:
+            RuntimeError: When Windows would write the entry to another file.
         """
         checked = checked_member(member, folder)
         path = _member_path(member.name)
+        if path == ".":
+            return None
+        if any(_WINDOWS_ALIAS.fullmatch(part) for part in path.split("/")):
+            raise RuntimeError(f"Windows cannot hold the file name {path!r} of this repository.")
         if member.issym():
             links[path] = member.linkname
             modes[path] = _SYMLINK_MODE
@@ -918,7 +939,9 @@ def _extract_on_windows(tree: tarfile.TarFile, destination: Path) -> dict[str, s
         if not member.isdir():
             links.pop(path, None)
             modes[path] = "100755" if member.mode & 0o100 else "100644"
-        return checked
+        # The extended form of the root takes a "." or a "/" in a name as it is.
+        target = os.path.normpath(checked.linkname) if checked.islnk() else checked.linkname
+        return checked.replace(name=path, linkname=target, deep=False)
 
     tree.extractall(root, filter=keep)
     for path, target in links.items():
@@ -1053,6 +1076,36 @@ def forget_file_stats(checkout: Path) -> None:
         checkout: Folder made by :func:`unpack_tree`.
     """
     _git(["read-tree", BASE_REF], checkout)
+
+
+def fill_checkout(checkout: Path, tree: tarfile.TarFile) -> None:
+    """Unpack another tree into an emptied checkout, so ``version_patch`` gives the difference.
+
+    Args:
+        checkout: Folder made by :func:`unpack_tree`, with only its ``.git`` left.
+        tree: The open archive of the other tree.
+
+    Raises:
+        RuntimeError: When Windows cannot hold a file name of the tree.
+    """
+    if not _WINDOWS:
+        tree.extractall(checkout, filter=checked_member)
+        # Both trees carry the same mtime, so git's cached stats can hide edits (SKY-843).
+        forget_file_stats(checkout)
+        return
+    modes = _extract_on_windows(tree, checkout)
+    forget_file_stats(checkout)
+    # ``version_patch`` leaves bytecode out, so its base entry stays as it is.
+    modes = {path: mode for path, mode in modes.items() if not is_bytecode_cache(path)}
+    # Git keeps the old name of a file when only the case changes, so a name that is gone leaves the index first.
+    gone = "".join(
+        f"{path}\0" for path in _index_entries(checkout) if path not in modes and not is_bytecode_cache(path)
+    )
+    _git(["update-index", "--force-remove", "-z", "--stdin"], checkout, gone)
+    _git(["add", "--all", "--", ".", _BYTECODE_CACHE_EXCLUDE], checkout)
+    # What is still not in the index is what ``version_patch`` leaves out.
+    left_out = set(_git(["ls-files", "--others", "-z"], checkout).split("\0"))
+    _stage_modes(checkout, {path: mode for path, mode in modes.items() if path not in left_out})
 
 
 def reset_tree(checkout: Path) -> None:

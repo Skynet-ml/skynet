@@ -53,10 +53,14 @@ from ...connectors.github_repo import (
     git_turn,
     github_token,
     limited_git,
+    long_path,
+    remove_tree,
     resolve_commit,
+    windows_alias,
 )
 from ...connectors.transport import is_limited
 from ...models.blackbox import REPO_COMMIT_PATTERN
+from ...platform_compat import IS_WINDOWS
 from ...storage.tree_store import encode_blob
 from ..optimization.blackbox.repo_constraints import CONSTRAINTS_FILE
 from ..optimization.blackbox.repo_tree import MAX_PATCH_BYTES, patch_violations
@@ -415,7 +419,8 @@ def _git(
     Raises:
         ChangeRefusedError: When git failed, or its output is too large.
     """
-    settings = ("core.autocrlf=false", "core.safecrlf=false", "core.fileMode=true")
+    # A Windows disk holds no executable bit, so there ``_stage`` puts it in the index.
+    settings = ("core.autocrlf=false", "core.safecrlf=false", f"core.fileMode={'false' if IS_WINDOWS else 'true'}")
     environment = {
         "PATH": os.environ.get("PATH", os.defpath),
         "HOME": str(root),
@@ -453,12 +458,36 @@ def _write(root: Path, files: dict[str, bytes], executable: set[str]) -> None:
         root: The folder.
         files: Each path's bytes.
         executable: The paths that get the executable bit.
+
+    Raises:
+        ChangeRefusedError: When Windows would write a path to another file, such as git's own configuration.
     """
     for path, data in files.items():
-        target = root / path
+        if windows_alias(root, path):
+            raise ChangeRefusedError(f"{path} is not a file name that Windows can keep.")
+        target = long_path(root) / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
         target.chmod(0o755 if path in executable else 0o644)
+
+
+def _stage(root: Path, files: Iterable[str], executable: set[str], gone: Iterable[str] = ()) -> None:
+    """Put the whole folder in the index, with the executable bits that a Windows disk cannot hold.
+
+    Args:
+        root: The repository.
+        files: The paths that changed on the disk.
+        executable: The paths that have the executable bit.
+        gone: The paths that are in the index and no longer on the disk.
+    """
+    if IS_WINDOWS:
+        # Git keeps the old name of a file when only the case changes, so a gone name leaves the index first.
+        _git(root, "update-index", "--force-remove", "-z", "--stdin", stdin=_nul(gone))
+    _git(root, "add", "--force", "--all")
+    if IS_WINDOWS:
+        paths = set(files)
+        for flag, chosen in (("+x", paths & executable), ("-x", paths - executable)):
+            _git(root, "update-index", f"--chmod={flag}", "-z", "--stdin", stdin=_nul(sorted(chosen)))
 
 
 def _nul(paths: Iterable[str]) -> bytes:
@@ -485,14 +514,16 @@ def _ignored(rules: dict[str, bytes], paths: set[str]) -> set[str]:
     """
     if not rules or not paths:
         return set()
-    with tempfile.TemporaryDirectory(prefix="skynet-chat-ignore-") as folder:
-        root = Path(folder)
+    root = Path(tempfile.mkdtemp(prefix="skynet-chat-ignore-"))
+    try:
         _git(root, "init", "--quiet")
         _write(root, rules, set())
         # Without the "./", git reads a name that starts with a colon as a pattern.
         names = _nul(f"./{path}" for path in paths)
         # Git exits with 1 when it ignores none of them.
         return _names(_git(root, "check-ignore", "-z", "--stdin", "--no-index", stdin=names, accept=(0, 1)))
+    finally:
+        remove_tree(root)
 
 
 def _build_patch(
@@ -512,20 +543,21 @@ def _build_patch(
     Raises:
         ChangeRefusedError: When git sees no change, or a changed file is in Git LFS.
     """
-    with tempfile.TemporaryDirectory(prefix="skynet-chat-change-") as folder:
-        root = Path(folder)
+    root = Path(tempfile.mkdtemp(prefix="skynet-chat-change-"))
+    try:
         _git(root, "init", "--quiet")
         _write(root, base, executable[0])
-        _git(root, "add", "--force", "--all")
+        _stage(root, base, executable[0])
         old = _git(root, "write-tree").decode().strip()
         for path in changed & set(base):
-            (root / path).unlink()
+            (long_path(root) / path).unlink()
             for parent in PurePosixPath(path).parents:
                 # A file can take the place of its old folder.
-                if parent.name and not any((root / parent).iterdir()):
-                    (root / parent).rmdir()
+                folder = long_path(root) / parent
+                if parent.name and not any(folder.iterdir()):
+                    folder.rmdir()
         _write(root, edited, executable[1])
-        _git(root, "add", "--force", "--all")
+        _stage(root, edited, executable[1], gone=(changed & set(base)) - set(edited))
         filters = _git(root, "check-attr", "-z", "--stdin", "filter", stdin=_nul(sorted(changed))).split(b"\0")
         if b"lfs" in filters[2::3]:
             raise ChangeRefusedError("A changed file is in Git LFS. This chat cannot change Git LFS files.")
@@ -546,6 +578,8 @@ def _build_patch(
             )
         }
         text = _git(root, "-c", "core.quotePath=false", *diff, old, limit=MAX_SHOWN_DIFF_BYTES, cut=True)
+    finally:
+        remove_tree(root)
     shown = []
     for row, path in zip(status[::2], status[1::2], strict=False):
         before, after, _, _, kind = row.removeprefix(":").split(" ")
