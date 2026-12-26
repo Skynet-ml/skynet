@@ -799,8 +799,9 @@ export function Sidebar() {
                             exit={ROW_MOTION.exit}
                             transition={rowTransition(0)}
                             className={cn(
-                              "flex items-center gap-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60 ps-2.5 pe-2 py-1.5",
+                              "flex items-center gap-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60 px-2 py-1.5",
                               groupIdx > 0 && "mt-2",
+                              "ps-2.5",
                             )}
                           >
                             <span>{group.label}</span>

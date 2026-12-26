@@ -235,9 +235,8 @@ import {
 } from "../hooks/use-seen-on-leave";
 import {
   CONVERSATION_DELETED_EVENT,
-  getConversation,
   isHostedConversation,
-  loadConversation,
+  loadConversation as loadSavedChat,
 } from "../lib/conversation-api";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { useChatMode } from "../hooks/use-chat-mode";
@@ -878,11 +877,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // cancels the queued run before it ever reaches the server.
   const activeBusy = streaming || agent.status === "queued";
 
-  const { loadingChat, startLoad, isLoading, finishLoad, dropLoad } = useLoadingChat(setupChat);
-  const pickRef = React.useRef<{
-    giveDraft: ((id: string) => void) | undefined;
-    answer: ReturnType<typeof getConversation>;
-  } | null>(null);
+  // These two reads give the chat only to the newest pick, so a late answer opens nothing.
+  const { loadingChat, asPick, getConversation, loadConversation, dropLoad } = useLoadingChat(
+    setupChat,
+    loadSavedChat,
+    draftOpsRef,
+  );
   // The link names the chat before the load starts, and the thread must not greet the user in between.
   const linkedChat = !setupChat && pathname === CHAT_PATH ? searchParams.get("chat") : null;
   const openingChat = (loadingChat ?? linkedChat) !== null && agent.messages.length === 0;
@@ -893,17 +893,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       // in memory) re-attaches instantly — its stream was never interrupted.
       // Only session-less conversations need a server round-trip.
       if (!agent.activateConversation(id)) {
-        // A second pick of the chat that loads keeps what the user typed since the first one,
-        // and the first answer counts if the second request fails.
-        const first = isLoading(id) ? pickRef.current : null;
-        const load = startLoad(id);
-        preloadMessageMarkdown();
-        const giveDraft = first ? first.giveDraft : draftOpsRef.current?.catchDraft();
-        const answer = getConversation(id).then((detail) => detail ?? first?.answer ?? null);
-        pickRef.current = { giveDraft, answer };
-        const detail = await answer;
-        if (!finishLoad(load) || !detail) return;
-        giveDraft?.(id);
+        const detail = await getConversation(id);
+        if (!detail) return;
         agent.openConversation(id, hideKickoffs(detail.messages), { savedAt: detail.updatedAt });
         setWorkspaceOverride({ id, workspace: detail.workspace ?? null });
         rememberEnvironment(id, detail.environmentId ?? null);
@@ -915,7 +906,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       store.setActiveId(id);
       store.markSeen(id);
     },
-    [agent, store, noteMissedReply, rememberEnvironment, startLoad, isLoading, finishLoad, dropLoad],
+    [agent, store, noteMissedReply, rememberEnvironment, getConversation, loadConversation, dropLoad],
+  );
+  const pickConversation = React.useCallback(
+    (id: string) => {
+      preloadMessageMarkdown();
+      asPick(() => void handlePickConversation(id));
+    },
+    [asPick, handlePickConversation],
   );
 
   const handleNewConversation = React.useCallback(() => {
@@ -936,8 +934,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // ?chat=<id> is how every surface opens one chat (the sidebar's Chats view,
   // the storage page's chat rows), and ?new=1 is the sidebar's "New chat".
   const openChatLink = React.useCallback(
-    (id: string) => void handlePickConversation(id),
-    [handlePickConversation],
+    (id: string) => pickConversation(id),
+    [pickConversation],
   );
   const stripChatLink = React.useCallback(
     (href: string) => router.replace(href, { scroll: false }),
@@ -2787,7 +2785,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
             );
             return;
           }
-          void handlePickConversation(value);
+          pickConversation(value);
           return;
         }
         case "reload":
@@ -2823,7 +2821,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       showSessionCard,
       showHotkeysCard,
       showHooksCard,
-      handlePickConversation,
+      pickConversation,
       setupChat,
       setInteractionMode,
       localFolder,
@@ -3157,7 +3155,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           key={`schedules-${agent.conversationId}`}
           conversationId={agent.conversationId}
           streaming={streaming}
-          onOpenChat={(id) => void handlePickConversation(id)}
+          onOpenChat={pickConversation}
           className={CHAT_COLUMN}
         />
       )}

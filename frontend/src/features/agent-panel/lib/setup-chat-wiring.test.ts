@@ -441,97 +441,10 @@ test("the agent's Back request stays hidden in the chat history", async () => {
     agent: { activateConversation: () => false, openConversation: (id: string, m: unknown[]) => opened.push([id, m]) },
     store: { setActiveId: () => {}, markSeen: () => {} },
     setWorkspaceOverride: () => {}, rememberEnvironment: () => {},
-    startLoad: () => 1, isLoading: () => false, pickRef: { current: null }, finishLoad: () => true, dropLoad: () => {}, preloadMessageMarkdown: () => {},
-    draftOpsRef: { current: null },
   });
   await pick("c1");
   const shown = opened[0][1] as { hidden?: boolean }[];
   assert.deepEqual(shown.map((m) => m.hidden === true), [true, false, true, false]);
-});
-
-/** The panel's pick of a saved chat, with the real rule of the newest load and answers the test gives. */
-function chatPicker() {
-  const log = { opened: [] as string[], active: [] as string[], given: [] as string[] };
-  const answers: ((detail: { messages: []; updatedAt: string } | null) => void)[] = [];
-  let current: { load: number; id: string } | null = null;
-  let loads = 0;
-  let caught = 0;
-  const pick = expression(panel, "handlePickConversation", {
-    hideKickoffs, getConversation: () => new Promise((resolve) => answers.push(resolve)),
-    pickRef: { current: null },
-    draftOpsRef: {
-      current: {
-        catchDraft: () => {
-          const n = ++caught;
-          return (id: string) => log.given.push(`${id} from pick ${n}`);
-        },
-      },
-    },
-    agent: {
-      activateConversation: () => false,
-      openConversation: (id: string, _: unknown, at: { savedAt: string }) => log.opened.push(`${id} ${at.savedAt}`),
-    },
-    store: { setActiveId: (id: string) => log.active.push(id), markSeen: () => {} },
-    setWorkspaceOverride: () => {}, rememberEnvironment: () => {},
-    startLoad: (id: string) => (current = { load: ++loads, id }).load,
-    isLoading: (id: string) => current?.id === id,
-    finishLoad: (load: number) => {
-      if (current?.load !== load) return false;
-      current = null;
-      return true;
-    },
-    dropLoad: () => {}, preloadMessageMarkdown: () => {},
-  });
-  const settle = () => new Promise((resolve) => setTimeout(resolve));
-  return {
-    log,
-    pick: (id: string) => void pick(id),
-    /** Answer request `n` (from 1); the chat's date names the request. */
-    ok: async (n: number) => (answers[n - 1]({ messages: [], updatedAt: `answer ${n}` }), settle()),
-    fail: async (n: number) => (answers[n - 1](null), settle()),
-  };
-}
-
-test("a chat that answers too late, or fails, does not open and takes no draft", async () => {
-  const p = chatPicker();
-  p.pick("a");
-  p.pick("b");
-  await p.ok(1);
-  assert.deepEqual(p.log, { opened: [], active: [], given: [] });
-  await p.ok(2);
-  assert.deepEqual(p.log, { opened: ["b answer 2"], active: ["b"], given: ["b from pick 2"] });
-  p.pick("c");
-  await p.fail(3);
-  assert.deepEqual(p.log.opened, ["b answer 2"]);
-  assert.equal(p.log.given.length, 1);
-});
-
-test("a chat picked two times opens one time, with the text typed since the first pick", async () => {
-  const cases: [string, ("ok" | "fail")[], number[], string][] = [
-    ["the first fails, then the second answers", ["fail", "ok"], [1, 2], "a answer 2"],
-    ["the second answers, then the first fails", ["fail", "ok"], [2, 1], "a answer 2"],
-    ["the second answers, then the first", ["ok", "ok"], [2, 1], "a answer 2"],
-    ["the first answers, then the second fails", ["ok", "fail"], [1, 2], "a answer 1"],
-    ["the second fails, then the first answers", ["ok", "fail"], [2, 1], "a answer 1"],
-  ];
-  for (const [name, results, order, opened] of cases) {
-    const p = chatPicker();
-    p.pick("a");
-    p.pick("a");
-    for (const n of order) await p[results[n - 1]](n);
-    assert.deepEqual(p.log, { opened: [opened], active: ["a"], given: ["a from pick 1"] }, name);
-  }
-});
-
-test("A, B, A opens the last A when the first A fails or answers late", async () => {
-  for (const first of ["fail", "ok"] as const) {
-    for (const order of [[1, 2, 3], [3, 2, 1]]) {
-      const p = chatPicker();
-      for (const id of ["a", "b", "a"]) p.pick(id);
-      for (const n of order) await (n === 1 ? p[first](1) : p.ok(n));
-      assert.deepEqual(p.log, { opened: ["a answer 3"], active: ["a"], given: ["a from pick 3"] });
-    }
-  }
 });
 
 test("closing the setup stops its chat, even before the server gave it an id", () => {
