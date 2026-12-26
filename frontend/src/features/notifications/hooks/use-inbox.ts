@@ -77,7 +77,7 @@ export interface Inbox {
   retry: () => void;
   markRead: (item: NotificationItem) => void;
   markAllRead: () => void;
-  remove: (item: NotificationItem) => void;
+  remove: (item: NotificationItem, event: React.MouseEvent<HTMLElement>) => void;
   clearAll: (event: React.MouseEvent<HTMLElement>) => void;
 }
 
@@ -93,7 +93,7 @@ const inboxSide = (account: string) => `${webPicked() ? "web" : "local"}:${accou
  * when the polled counts change, and on each poll while the panel is open, so
  * the panel opens on a list that is already there. Opening reads it again. A
  * read is applied on screen at once and sent in the background, and rolled
- * back if the server refuses it; a removal too, with a toast.
+ * back if the server refuses it. A removal waits for its Undo time.
  */
 export function useInbox({
   account,
@@ -149,14 +149,6 @@ export function useInbox({
   const listCounts = React.useRef<NotificationUnreadCounts | null>(null);
   // Grows with each read by an open panel: a closed poll from before it is stale.
   const openReads = React.useRef(0);
-  // Ids removed on screen but maybe not on the server yet: a poll racing the
-  // DELETE must not bring them back.
-  const removing = React.useRef(new Set<string>());
-  const withoutRemoving = React.useCallback(
-    (list: NotificationItem[]) =>
-      removing.current.size ? list.filter((item) => !removing.current.has(item.id)) : list,
-    [],
-  );
 
   // Items read on screen but maybe not on the server yet, with their read time:
   // a list read racing the POST must not bring the dots back.
@@ -215,7 +207,7 @@ export function useInbox({
       .then((page) => {
         if (tabRef.current !== requested || read < listShown.current) return;
         listShown.current = read;
-        const head = withReading(withoutRemoving(page.items));
+        const head = withReading(page.items);
         setItems((prev) => (headLoaded.current ? mergeHead(prev, head) : head));
         // Once the user scrolled past the first page, keep the deeper cursor.
         if (!headLoaded.current) setCursor(page.next_cursor);
@@ -230,7 +222,7 @@ export function useInbox({
         // A failed background poll keeps what is on screen.
         if (!headLoaded.current) setStatus("error");
       });
-  }, [tab, identity, withoutRemoving, withReading]);
+  }, [tab, identity, withReading]);
 
   const refreshCounts = React.useCallback(() => {
     const requested = identity;
@@ -248,7 +240,6 @@ export function useInbox({
     headLoaded.current = false;
     headDue.current = true;
     listCounts.current = null;
-    removing.current.clear();
     reading.current.clear();
     setCounts(NO_UNREAD);
     setLoadingMore(false);
@@ -294,12 +285,12 @@ export function useInbox({
     listNotifications(tab, cursor)
       .then((page) => {
         if (tabRef.current !== requested) return;
-        setItems((prev) => appendPage(prev, withReading(withoutRemoving(page.items))));
+        setItems((prev) => appendPage(prev, withReading(page.items)));
         setCursor(page.next_cursor);
       })
       .catch(() => undefined)
       .finally(() => { if (tabRef.current === requested) setLoadingMore(false); });
-  }, [cursor, loadingMore, tab, identity, withoutRemoving, withReading]);
+  }, [cursor, loadingMore, tab, identity, withReading]);
 
   const retry = React.useCallback(() => {
     setStatus("loading");
@@ -329,43 +320,12 @@ export function useInbox({
     ).finally(refreshCounts);
   }, [items, tab, sendRead, refreshCounts]);
 
-  const remove = React.useCallback(
-    (item: NotificationItem) => {
-      const ids = removing.current;
-      if (ids.has(item.id)) return;
-      ids.add(item.id);
-      setItems((prev) => prev.filter((it) => it.id !== item.id));
-      if (!item.read_at) {
-        setCounts((prev) => ({
-          focused: item.focused ? Math.max(0, prev.focused - 1) : prev.focused,
-          everything: Math.max(0, prev.everything - 1),
-        }));
-      }
-      removeNotification(item.id)
-        .catch(() => {
-          if (tabRef.current === identity) {
-            setItems((prev) =>
-              prev.some((it) => it.id === item.id)
-                ? prev
-                : [...prev, item].sort((a, b) => b.created_at.localeCompare(a.created_at)),
-            );
-          }
-          toast.error(msg("notifications.remove_error"));
-        })
-        .finally(() => {
-          ids.delete(item.id);
-          void refreshCounts();
-        });
-    },
-    [tab, identity, refreshCounts],
-  );
-
   // The cleared items belong to the account and the side that the inbox left.
   React.useEffect(() => {
     for (const clear of clears) if (clear.side !== inboxSide(account)) cancelDelete(clear.id);
   }, [identity, account]);
 
-  // "Clear all" goes to the server when its Undo time ends.
+  // A removal and "Clear all" go to the server when their Undo time ends.
   // A cleared item stays in `items` and is left out of the view, so Undo puts it back in its place
   // and a poll in the undo time does not bring it back.
   const held = useHeldDeletes();
@@ -385,6 +345,64 @@ export function useInbox({
     ),
   };
 
+  /** Take the items of `clear` out of the view, and send it when its Undo time ends. */
+  const hold = (
+    clear: InboxClear,
+    event: React.MouseEvent<HTMLElement>,
+    parts: Pick<Parameters<typeof deleteWithUndo>[0], "message" | "failed" | "send" | "focusAfter">,
+  ) => {
+    const others = clears.filter(({ id }) => isDeleteHeld(id));
+    const started = deleteWithUndo({
+      ...parts,
+      id: clear.id,
+      send: async () => {
+        await parts.send();
+        if (!isDeleteHeld(clear.id)) return;
+        // From here the server's counts are without the cleared items.
+        const { unread } = clear;
+        clear.unread = { ...NO_UNREAD };
+        setCounts((prev) => ({
+          focused: Math.max(0, prev.focused - unread.focused),
+          everything: Math.max(0, prev.everything - unread.everything),
+        }));
+        void refreshCounts();
+      },
+      event,
+    });
+    if (started) clears = [...others, clear];
+  };
+
+  const remove = (item: NotificationItem, event: React.MouseEvent<HTMLElement>) => {
+    const panel = event.currentTarget.closest<HTMLElement>("[role=dialog]");
+    const label = event.currentTarget.getAttribute("aria-label");
+    const buttons = () =>
+      [...(panel?.querySelectorAll<HTMLElement>("button[aria-label]") ?? [])].filter(
+        (button) =>
+          button.getAttribute("aria-label") === label && !button.closest("[data-leaving]"),
+      );
+    const at = buttons().indexOf(event.currentTarget);
+    const unread = item.read_at ? 0 : 1;
+    hold(
+      {
+        id: `inbox:${item.id}`,
+        side: inboxSide(account),
+        tab: "everything",
+        ids: new Set([item.id]),
+        oldest: item.created_at,
+        older: false,
+        unread: { focused: item.focused ? unread : 0, everything: unread },
+      },
+      event,
+      {
+        message: msg("notifications.removed"),
+        failed: msg("notifications.remove_error"),
+        send: () => removeNotification(item.id),
+        // After Undo the row is back in its place; else the next row is there.
+        focusAfter: () => (buttons()[at] ?? buttons().at(-1) ?? panel)?.focus(),
+      },
+    );
+  };
+
   const clearAll = (event: React.MouseEvent<HTMLElement>) => {
     const oldest = shownItems.at(-1);
     if (!oldest) return;
@@ -398,10 +416,8 @@ export function useInbox({
       older: cursor !== null && !allCleared,
       unread: { focused, everything: tab === "everything" ? everything : focused },
     };
-    clears = [...clears.filter(({ id }) => isDeleteHeld(id)), clear];
     const panel = event.currentTarget.closest<HTMLElement>("[role=dialog]");
-    deleteWithUndo({
-      id: clear.id,
+    hold(clear, event, {
       message: msg("notifications.cleared"),
       failed: msg("notifications.clear_error"),
       send: async () => {
@@ -412,17 +428,7 @@ export function useInbox({
           for (const restart of restarts) restart();
           throw error;
         }
-        if (!isDeleteHeld(clear.id)) return;
-        // From here the server's counts are without the cleared items.
-        const { unread } = clear;
-        clear.unread = { ...NO_UNREAD };
-        setCounts((prev) => ({
-          focused: Math.max(0, prev.focused - unread.focused),
-          everything: Math.max(0, prev.everything - unread.everything),
-        }));
-        void refreshCounts();
       },
-      event,
       focusAfter: () => panel?.focus(),
     });
   };

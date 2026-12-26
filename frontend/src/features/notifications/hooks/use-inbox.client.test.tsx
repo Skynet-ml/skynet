@@ -277,8 +277,8 @@ void test("a failed list read is repaired by the next poll", async () => {
   assert.deepEqual(await tick(), ["counts"]);
 });
 
-/** Show the messages next to the inbox, press "Clear all", and give the message back. */
-async function clear() {
+/** Show the messages next to the inbox, press "Clear all" or remove one item, and give the message back. */
+async function clear(one?: string) {
   const host = document.createElement("div");
   document.body.append(host);
   const messages = createRoot(host);
@@ -286,12 +286,11 @@ async function clear() {
   await React.act(async () => messages.render(<ToastContainer />));
   const press = async () => {
     const button = document.createElement("button");
-    await React.act(async () =>
-      inbox.clearAll({
-        detail: 1,
-        currentTarget: button,
-      } as unknown as React.MouseEvent<HTMLElement>),
-    );
+    await React.act(async () => {
+      const event = { detail: 1, currentTarget: button } as unknown as React.MouseEvent<HTMLElement>;
+      if (one) inbox.remove(inbox.items.find((item) => item.id === one)!, event);
+      else inbox.clearAll(event);
+    });
     return settle();
   };
   const message = () => host.querySelector<HTMLElement>('.Toastify__toast[data-in="true"]')!;
@@ -394,6 +393,77 @@ void test("a refused clear puts the list back with an error", async () => {
     assert.deepEqual(shown(), ["one"]);
     assert.deepEqual(inbox.counts, { focused: 1, everything: 1 });
     assert.ok(cleared.error());
+  } finally {
+    await cleared.end();
+  }
+});
+
+void test("one removed item leaves at once, and Undo puts it back in its place", async () => {
+  ids = ["three", "two", "one"];
+  counts = { focused: 3, everything: 3 };
+  await render({ open: true });
+  const cleared = await clear("two");
+  try {
+    assert.deepEqual(shown(), ["three", "one"]);
+    assert.deepEqual(inbox.counts, { focused: 2, everything: 2 });
+    await tick();
+    assert.deepEqual(shown(), ["three", "one"]);
+    assert.deepEqual(removed, []);
+    await cleared.undo();
+    assert.deepEqual(shown(), ["three", "two", "one"]);
+    assert.deepEqual(inbox.counts, { focused: 3, everything: 3 });
+  } finally {
+    await cleared.end();
+  }
+});
+
+void test("a removed item goes to the server one time, when its message closes", async () => {
+  ids = ["two", "one"];
+  counts = { focused: 2, everything: 2 };
+  await render({ open: true });
+  const cleared = await clear("two");
+  try {
+    // The second press of a double-click lands on the row that moved up.
+    await React.act(async () =>
+      inbox.remove(inbox.items[0]!, {
+        detail: 2,
+        currentTarget: document.createElement("button"),
+      } as unknown as React.MouseEvent<HTMLElement>),
+    );
+    assert.deepEqual(shown(), ["one"]);
+    await cleared.timeEnds();
+    assert.deepEqual(removed, ["two"]);
+    assert.deepEqual(shown(), ["one"]);
+    assert.deepEqual(inbox.counts, { focused: 1, everything: 1 });
+  } finally {
+    await cleared.end();
+  }
+});
+
+void test("a refused removal puts the item back with an error", async () => {
+  ids = ["two", "one"];
+  counts = { focused: 2, everything: 2 };
+  await render({ open: true });
+  const cleared = await clear("two");
+  try {
+    clearDown = true;
+    await cleared.timeEnds();
+    assert.deepEqual(shown(), ["two", "one"]);
+    assert.deepEqual(inbox.counts, { focused: 2, everything: 2 });
+    assert.ok(cleared.error());
+  } finally {
+    await cleared.end();
+  }
+});
+
+void test("another account takes a removal back", async () => {
+  await render({ open: true });
+  const cleared = await clear("one");
+  try {
+    await render({ open: true, account: "b@example.test" });
+    assert.deepEqual(shown(), ["one"]);
+    await cleared.timeEnds();
+    assert.deepEqual(removed, []);
   } finally {
     await cleared.end();
   }
