@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import ipaddress
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import urlsplit
 
 from ..api.errors import DomainError
+from ..config import settings
 from ..provider_registry import LITELLM_TO_BYOK_PROVIDER
 from .operation_pricing import UnpricedOperationError
 
@@ -70,7 +72,10 @@ UPSTREAMS = {
 
 
 def validate_custom_base(base: str) -> None:
-    """Reject endpoint forms that cannot be safely scoped to one HTTPS origin.
+    """Reject endpoint forms that cannot be safely scoped to one origin.
+
+    The desktop app also accepts plain HTTP: a model server on the user's own
+    machine or network, such as Ollama, has no certificate.
 
     Args:
         base: Custom provider endpoint.
@@ -79,12 +84,13 @@ def validate_custom_base(base: str) -> None:
         None when the endpoint is valid.
 
     Raises:
-        ValueError: When the endpoint is not a safe HTTPS URL.
+        ValueError: When the endpoint is not a safe URL.
     """
+    schemes = {"http", "https"} if settings.local_mode else {"https"}
     try:
         parsed = urlsplit(base)
         if (
-            parsed.scheme != "https"
+            parsed.scheme not in schemes
             or not parsed.hostname
             or parsed.username is not None
             or parsed.password is not None
@@ -94,7 +100,45 @@ def validate_custom_base(base: str) -> None:
             raise ValueError
         _ = parsed.port
     except ValueError as error:
-        raise ValueError("Custom provider endpoints require HTTPS without credentials, query or fragment.") from error
+        allowed = "HTTP or HTTPS" if settings.local_mode else "HTTPS"
+        raise ValueError(
+            f"Custom provider endpoints require {allowed} without credentials, query or fragment."
+        ) from error
+
+
+def refuse_mapped_metadata(address: str) -> str:
+    """Refuse a metadata-service address in its IPv4-mapped IPv6 form.
+
+    The shared address check compares plain addresses only. The hosted app
+    refuses the mapped form as a private address, but the desktop app permits
+    private addresses, so the form needs its own check.
+
+    Args:
+        address: The pinned IP address that the shared check accepted.
+
+    Returns:
+        The same address.
+
+    Raises:
+        ValueError: When the address is a mapped link-local address.
+    """
+    mapped = getattr(ipaddress.ip_address(address), "ipv4_mapped", None)
+    if mapped is not None and mapped.is_link_local:
+        raise ValueError("The custom provider endpoint resolves to a blocked metadata-service address.")
+    return address
+
+
+def is_hosted_provider_base(base: str) -> bool:
+    """Return whether an endpoint is on the host of a known provider.
+
+    Args:
+        base: Custom provider endpoint.
+
+    Returns:
+        True when a fixed provider destination has the same host.
+    """
+    hosts = {urlsplit(upstream.base_url).hostname for upstream in UPSTREAMS.values()}
+    return (urlsplit(base).hostname or "").rstrip(".") in hosts
 
 
 def byok_model_prefix(name: str, explicit_provider: str | None, *, custom: bool = False) -> str | None:

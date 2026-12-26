@@ -1973,6 +1973,8 @@ export interface ProviderKeyResponse {
   provider: string;
   label?: string | null;
   last4: string;
+  /** How long the masked key looks: rounded down and capped. Absent from older backends. */
+  shown_length?: number;
   api_base?: string | null;
   status: "verified" | "unverified" | "invalid";
   added_at: string;
