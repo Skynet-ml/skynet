@@ -43,6 +43,8 @@ export function SlidingHighlight() {
         token++;
         return;
       }
+      // In Hebrew the scrollbar is on the left: offsetLeft counts it, but the fill starts after it.
+      x -= pill.offsetLeft;
       pill.style.translate = `${x}px ${y}px`;
       pill.style.width = `${row.offsetWidth}px`;
       pill.style.height = `${row.offsetHeight}px`;
