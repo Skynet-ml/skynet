@@ -1083,6 +1083,7 @@ async def test_a_fake_get_context_usage_answer_gives_the_same_rows_in_the_event(
     assert payload == {
         "event": "context_usage",
         "data": {
+            "count_method": "cli",
             "used_tokens": 41_000,
             "context_window": 200_000,
             "auto_compact_threshold": 167_000,
