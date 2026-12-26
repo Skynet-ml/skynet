@@ -87,6 +87,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
 
 from core.config import LOCAL_CONTAINER_IMAGE_PATTERN
 
+from ...service_gateway.agents.command_groups import process_alive
 from ..capabilities import EnvironmentCapabilities, NetworkMode, SandboxSpecError
 from ..egress_record import box_secrets, record_calls
 from ..environment import JOB_TAG, ExecResult, OutputSink, SandboxEnvironment
@@ -1247,13 +1248,9 @@ def _process_alive(owner: str | None) -> bool:
     if owner is None or not (owner.isascii() and owner.isdigit()) or int(owner) <= 0:
         return False
     try:
-        os.kill(int(owner), 0)
-    except (ProcessLookupError, OverflowError):
+        return process_alive(int(owner))
+    except OverflowError:
         return False
-    except PermissionError:
-        # The process exists but belongs to another user.
-        return True
-    return True
 
 
 async def _remove_job_box(container_bin: str, name: str) -> bool:

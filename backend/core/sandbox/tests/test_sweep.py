@@ -14,10 +14,12 @@ import sys
 import time
 from collections.abc import Iterator, Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import pytest
 
+from core.platform_compat import IS_WINDOWS
 from core.sandbox import factory, sweep
 from core.sandbox.errors import SandboxFatalError
 from core.sandbox.factory import PROVIDERS, ProviderEntry
@@ -27,6 +29,7 @@ from core.sandbox.providers.apple_container import JOB_LABEL, OWNER_LABEL, Apple
 from core.sandbox.providers.docker import DOCKER_JOB_LABEL, DockerEnvironment, _CliResult
 from core.sandbox.resources import SandboxSpec
 from core.sandbox.tests.fake_provider import InMemorySandbox
+from core.service_gateway.agents import command_groups
 from core.worker import engine
 
 _INSPECT = "network inspect --format {{len .Containers}} {{.Created.Unix}}"
@@ -335,17 +338,38 @@ def test_orphan_cleanup_keeps_the_vms_of_a_live_backend(monkeypatch: pytest.Monk
     job = {**_SKYNET, JOB_LABEL: "job-1"}
     listed = [
         _box("live-a", **job, **{OWNER_LABEL: str(os.getpid())}),
-        _box("other-user-a", **job, **{OWNER_LABEL: "1"}),
+        # Pid 4 is the Windows system process.
+        _box("other-user-a", **job, **{OWNER_LABEL: "4" if IS_WINDOWS else "1"}),
         _box("dead-a", **job, **{OWNER_LABEL: str(_dead_pid())}),
         _box("old-build-a", **job),
         _box("bad-owner-a", **job, **{OWNER_LABEL: "not-a-pid"}),
+        _box("huge-owner-a", **job, **{OWNER_LABEL: "9" * 30}),
     ]
     fake = _install_container(monkeypatch, listed)
 
-    assert sweep.remove_orphan_container_sandboxes("/opt/container") == 3
+    assert sweep.remove_orphan_container_sandboxes("/opt/container") == 4
 
-    assert fake.removed() == ["dead-a", "old-build-a", "bad-owner-a"]
+    assert fake.removed() == ["dead-a", "old-build-a", "bad-owner-a", "huge-owner-a"]
     assert ["network", "delete", "dead-a-net"] in [args for _, args in fake.calls]
+
+
+def test_orphan_cleanup_sends_no_signal_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On Windows the owner check opens the process, because ``os.kill(pid, 0)`` sends Ctrl+C there."""
+    signals: list[tuple[int, int]] = []
+    kernel32 = SimpleNamespace(
+        OpenProcess=lambda *_: 7,
+        WaitForSingleObject=lambda *_: command_groups._WAIT_TIMEOUT,
+        CloseHandle=lambda _: 1,
+    )
+    monkeypatch.setattr(command_groups, "IS_WINDOWS", True)
+    monkeypatch.setattr(command_groups, "_kernel32", kernel32)
+    monkeypatch.setattr(os, "kill", lambda pid, number: signals.append((pid, number)))
+    fake = _install_container(monkeypatch, [_box("live-a", **_SKYNET, **{JOB_LABEL: "job-1", OWNER_LABEL: "4321"})])
+
+    assert sweep.remove_orphan_container_sandboxes("/opt/container") == 0
+
+    assert fake.removed() == []
+    assert signals == []
 
 
 def test_orphan_cleanup_skips_a_mac_without_the_service(monkeypatch: pytest.MonkeyPatch) -> None:
