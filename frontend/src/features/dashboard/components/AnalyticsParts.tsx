@@ -68,17 +68,22 @@ export function KpiCard({
         compact ? "gap-2 rounded-xl p-3" : "min-h-[9.5rem] gap-4 p-5 sm:p-6",
       )}
     >
-      {/* Two lines are kept free in a narrow card, so a label that wraps moves no value. */}
+      {/* The label wraps in place of the cut that its own class makes. Two lines are kept free in a
+          narrow card, so a label that wraps moves no value. */}
       <div
         className={cn(
-          "flex min-h-[2lh] min-w-0 items-start gap-2 text-[0.625rem]",
+          "flex min-h-[2lh] min-w-0 items-start gap-2 text-[0.625rem] [&>p]:min-w-0 [&>p]:overflow-visible [&>p]:break-words [&>p]:whitespace-normal",
           compact ? "@min-[10rem]/kpi:min-h-0" : "@min-[15rem]/kpi:min-h-0",
         )}
       >
-        <span className="flex h-[1lh] shrink-0 items-center" aria-hidden>
-          <span className={`size-1.5 rounded-full ${ACCENT_DOT[accent]}`} />
-        </span>
-        <p className="min-w-0 break-words font-semibold uppercase tracking-[0.14em] text-muted-foreground/70">
+        <span
+          className={`mt-[calc((1lh-0.375rem)/2)] size-1.5 shrink-0 rounded-full ${ACCENT_DOT[accent]}`}
+          aria-hidden
+        />
+        <p
+          className="truncate text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70"
+          title={typeof label === "string" ? label : undefined}
+        >
           {label}
         </p>
       </div>

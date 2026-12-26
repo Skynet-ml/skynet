@@ -34,15 +34,15 @@ function StatCell({
         className,
       )}
     >
-      <div className="flex min-w-0 items-start gap-2 text-[0.625rem]">
-        <span className="flex h-[1lh] shrink-0 items-center" aria-hidden>
-          {icon ?? (
-            <span
-              className={`size-1.5 rounded-full ${ACCENT_DOT[accent]} ${pulse ? "animate-pulse" : ""}`}
-            />
-          )}
-        </span>
-        <p className="min-w-0 break-words font-semibold uppercase tracking-[0.14em] text-muted-foreground/70">
+      {/* The label wraps in place of the cut that its own class makes. */}
+      <div className="flex min-w-0 items-start gap-2 text-[0.625rem] [&>p]:min-w-0 [&>p]:overflow-visible [&>p]:break-words [&>p]:whitespace-normal">
+        {icon ?? (
+          <span
+            className={`mt-[calc((1lh-0.375rem)/2)] size-1.5 shrink-0 rounded-full ${ACCENT_DOT[accent]} ${pulse ? "animate-pulse" : ""}`}
+            aria-hidden
+          />
+        )}
+        <p className="truncate text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70">
           {label}
         </p>
       </div>

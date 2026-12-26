@@ -23,7 +23,6 @@ import { FadeIn } from "@/shared/ui/motion";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { sessionIdentity } from "@/shared/lib/session-identity";
-import { sentenceCase } from "@/shared/lib/formatters";
 import { TERMS } from "@/shared/lib/terms";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { useColumnFilters, useColumnResize } from "@/shared/ui/excel-filter";
@@ -469,7 +468,7 @@ export function DashboardView() {
                     )}
                     <span className="relative z-10 inline-flex items-center gap-1.5">
                       <Table className="size-3.5" />
-                      {sentenceCase(TERMS.optimizationPlural)}
+                      {TERMS.optimizationPlural}
                     </span>
                   </TabsTrigger>
                   <TabsTrigger value="analytics" className={UNDERLINE_TABS_TRIGGER_CLASS}>
