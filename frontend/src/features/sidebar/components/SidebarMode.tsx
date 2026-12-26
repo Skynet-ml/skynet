@@ -291,8 +291,9 @@ export function SidebarModeToggle({
             onClick={() => onChange(key)}
             className={cn(
               "group relative flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-lg px-2 transition-colors duration-200 lg:min-h-8",
-              FOCUS_RING_OFFSET,
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
               selected ? "text-primary-foreground" : "text-foreground/60 hover:text-foreground",
+              FOCUS_RING_OFFSET,
             )}
           >
             {selected && (

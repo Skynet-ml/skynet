@@ -1,8 +1,8 @@
 "use client";
 
 import * as React from "react";
-import { cn } from "@/shared/lib/utils";
 import { FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
+import { cn } from "@/shared/lib/utils";
 import { useIndicator } from "../lib/use-indicator";
 
 interface TocHeading {

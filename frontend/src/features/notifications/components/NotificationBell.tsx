@@ -12,7 +12,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { formatRelativeTime, formatScore } from "@/shared/lib/formatters";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { sessionIdentity } from "@/shared/lib/session-identity";
-import { FOCUS_RING_OFFSET } from "@/shared/lib/focus-ring";
+import { FOCUS_RING } from "@/shared/lib/focus-ring";
 import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 import { cn } from "@/shared/lib/utils";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
@@ -29,7 +29,9 @@ import { itemLine, type FactFormatters } from "../lib/catalog";
 import { EVENT_ICONS } from "./icons";
 
 const ICON_BUTTON =
-  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 relative inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors duration-150 ease-out motion-reduce:transition-none cursor-pointer hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40 any-pointer-coarse:size-11";
+  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 relative inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors duration-150 ease-out motion-reduce:transition-none cursor-pointer hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 disabled:cursor-not-allowed disabled:opacity-40 any-pointer-coarse:size-11";
+
+const RINGED_ICON_BUTTON = cn(ICON_BUTTON, FOCUS_RING);
 
 const TABS: ReadonlyArray<{
   value: NotificationTab;
@@ -152,7 +154,7 @@ function ItemRow({
           aria-label={msg("notifications.remove")}
           onClick={() => onRemove(item)}
           className={cn(
-            ICON_BUTTON,
+            RINGED_ICON_BUTTON,
             "me-2 mt-2 size-7 shrink-0 opacity-0 any-pointer-coarse:size-10 any-pointer-coarse:mt-1",
             "group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100",
           )}
@@ -184,7 +186,7 @@ function ClearAllButton({
         aria-label={label}
         disabled={disabled}
         onClick={onClear}
-        className={ICON_BUTTON}
+        className={RINGED_ICON_BUTTON}
       >
         <Trash className="size-4" aria-hidden="true" />
       </button>
@@ -249,14 +251,9 @@ function PanelBody({
   useRememberedCount(layoutKey, inbox.status === "ready" ? inbox.items.length : null);
   const unreadHere = tab === "focused" ? inbox.counts.focused : inbox.counts.everything;
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-0 flex-1 flex-col [&_[role=tab]:focus-visible]:ring-ring [&_[role=tab]:focus-visible]:ring-offset-2 [&_[role=tab]:focus-visible]:ring-offset-background">
       <div className="flex items-center justify-between gap-2 border-b border-border/40 px-3 py-2">
-        <div
-          role="tablist"
-          aria-label={msg("notifications.tab.label")}
-          onKeyDown={moveByArrowKeys}
-          className="flex gap-1"
-        >
+        <div role="tablist" aria-label={msg("notifications.tab.label")} className="flex gap-1">
           {TABS.map(({ value, icon: TabIcon, label, tip }) => {
             const active = value === tab;
             const unread = value === "focused" ? inbox.counts.focused : inbox.counts.everything;
@@ -267,15 +264,15 @@ function PanelBody({
                 tooltip={<TooltipBody title={msg(label)} detail={msg(tip)} centered />}
               >
                 <button
+                  tabIndex={active ? 0 : -1}
+                  onKeyDown={moveByArrowKeys}
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  tabIndex={active ? 0 : -1}
                   aria-label={msg(label)}
                   onClick={() => onTab(value)}
                   className={cn(
                     ICON_BUTTON,
-                    FOCUS_RING_OFFSET,
                     active && "bg-primary-fill text-white hover:bg-primary-fill hover:text-white",
                   )}
                 >
@@ -305,7 +302,7 @@ function PanelBody({
               aria-label={msg("notifications.mark_all_read")}
               onClick={inbox.markAllRead}
               disabled={unreadHere === 0}
-              className={ICON_BUTTON}
+              className={RINGED_ICON_BUTTON}
             >
               <Checks className="size-4" aria-hidden="true" />
             </button>
@@ -321,7 +318,7 @@ function PanelBody({
               type="button"
               aria-label={msg("notifications.open_settings")}
               onClick={onOpenSettings}
-              className={ICON_BUTTON}
+              className={RINGED_ICON_BUTTON}
             >
               <Gear className="size-4" aria-hidden="true" />
             </button>
@@ -438,7 +435,7 @@ export function NotificationBell({ className }: { className?: string }) {
       type="button"
       aria-label={bellLabel}
       onClick={isPhone ? () => setOpen(true) : undefined}
-      className={cn(ICON_BUTTON, className)}
+      className={cn(RINGED_ICON_BUTTON, className)}
     >
       <Bell className="size-[18px]" aria-hidden="true" />
       {unread > 0 && (

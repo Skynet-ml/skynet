@@ -915,8 +915,8 @@ export function AgenticIde({
 
   const tabClass = (active: boolean) =>
     cn(
-      "flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors",
       FOCUS_RING_INSET,
+      "flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors",
       active ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground",
     );
   const showPane = tabs ? tab === "pane" : paneOpen;
@@ -984,30 +984,30 @@ export function AgenticIde({
         rootRef.current = el;
         setRoot(el);
       }}
-      className="flex h-full min-h-0 flex-col"
+      className="flex h-full min-h-0 flex-col [@media(any-pointer:coarse)]:[&>[role=tablist]]:h-[46px]"
     >
       {tabs && (
         <div
-          className="flex h-10 shrink-0 items-center gap-1 border-b border-border/60 px-2 [@media(any-pointer:coarse)]:h-[46px]"
+          className="flex h-10 shrink-0 items-center gap-1 border-b border-border/60 px-2"
           role="tablist"
           onKeyDown={moveByArrowKeys}
         >
           <button
             ref={chatTab}
+            tabIndex={tab === "chat" ? 0 : -1}
             type="button"
             role="tab"
             aria-selected={tab === "chat"}
-            tabIndex={tab === "chat" ? 0 : -1}
             className={tabClass(tab === "chat")}
             onClick={() => setTab("chat")}
           >
             {msg("submit.agentic_ide.chat_tab")}
           </button>
           <button
+            tabIndex={tab === "pane" ? 0 : -1}
             type="button"
             role="tab"
             aria-selected={tab === "pane"}
-            tabIndex={tab === "pane" ? 0 : -1}
             className={tabClass(tab === "pane")}
             onClick={() => setTab("pane")}
           >
