@@ -1,14 +1,21 @@
-"""Tests for the Mac app's local secret store: the Keychain first, a private file second."""
+"""Tests for the desktop app's local secret store: the Keychain first, a private file second, an encrypted file on Windows.
+
+The ``windows`` cases use the real encryption of Windows. The other Windows cases use a fake.
+"""
 
 from __future__ import annotations
 
 import json
 import stat
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from .. import keychain
+from .test_vault_key import FakeDpapi, break_real_encryption, use_fake_dpapi
 
 LINE_LIMIT = 4096
 
@@ -166,3 +173,197 @@ def test_a_large_secret_stays_in_the_keychain_in_parts(tmp_path: Path) -> None:
     store.delete("MCP_OAUTH_E")
     assert security.items == {}
     assert store.load("MCP_OAUTH_E") is None
+
+
+def _no_security(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+    """Fail the test: Windows must not start the Mac tool.
+
+    Args:
+        argv: The command line.
+        **_kwargs: Unused options.
+
+    Raises:
+        AssertionError: Always.
+    """
+    raise AssertionError(argv)
+
+
+@pytest.fixture
+def dpapi(monkeypatch: pytest.MonkeyPatch) -> FakeDpapi:
+    """Give the store the Windows path with a fake encryption.
+
+    Args:
+        monkeypatch: Sets the fakes.
+
+    Returns:
+        The fake.
+    """
+    monkeypatch.setattr(keychain, "IS_WINDOWS", True)
+    return use_fake_dpapi(monkeypatch)
+
+
+def _files(directory: Path) -> dict[str, bytes]:
+    """Read every file of a folder but the lock file.
+
+    Args:
+        directory: The folder.
+
+    Returns:
+        The contents by name.
+    """
+    return {path.name: path.read_bytes() for path in directory.iterdir() if path.suffix != ".lock"}
+
+
+def test_windows_keeps_only_encrypted_secrets(tmp_path: Path, dpapi: FakeDpapi) -> None:
+    """Save, load, change and delete long secrets in one file that has no plain text, and never start ``security``."""
+    store = keychain.SecretStore(tmp_path, runner=_no_security)
+    value = "made-up-token-" * 800
+    assert store.load("MCP_OAUTH_A") is None
+
+    assert store.save("MCP_OAUTH_A", value)
+    assert store.save("MCP_OAUTH_B", "second-token", fallback=False)
+
+    files = _files(tmp_path)
+    assert list(files) == [keychain.FALLBACK_FILE]
+    assert b"token" not in files[keychain.FALLBACK_FILE]
+    assert (store.load("MCP_OAUTH_A"), store.load("MCP_OAUTH_B")) == (value, "second-token")
+    store.delete("MCP_OAUTH_A")
+    assert (store.load("MCP_OAUTH_A"), store.load("MCP_OAUTH_B")) == (None, "second-token")
+    assert dpapi.memory == {}
+
+
+def test_windows_save_fails_closed(tmp_path: Path, dpapi: FakeDpapi) -> None:
+    """Raise, or answer no to a caller that asks, and keep the file as it was when the encryption fails."""
+    store = keychain.SecretStore(tmp_path, runner=_no_security)
+    dpapi.broken = True
+    with pytest.raises(OSError, match="CryptProtectData failed") as caught:
+        store.save("MCP_OAUTH_A", "made-up-token")
+    assert "made-up-token" not in str(caught.value)
+    assert not store.save("MCP_OAUTH_A", "made-up-token", fallback=False)
+    assert _files(tmp_path) == {}
+
+    dpapi.broken = False
+    store.save("MCP_OAUTH_A", "first")
+    before = _files(tmp_path)
+    dpapi.broken = True
+    with pytest.raises(OSError, match="CryptProtectData failed"):
+        store.save("MCP_OAUTH_A", "made-up-token")
+    assert _files(tmp_path) == before
+
+
+def test_windows_does_not_use_plain_or_damaged_values(tmp_path: Path, dpapi: FakeDpapi) -> None:
+    """Give no secret for a value that Windows did not encrypt, and keep the other secrets."""
+    store = keychain.SecretStore(tmp_path, runner=_no_security)
+    store.save("MCP_OAUTH_A", "good")
+    path = tmp_path / keychain.FALLBACK_FILE
+    data = json.loads(path.read_text())
+    path.write_text(json.dumps({**data, "PLAIN": "plain-token", "BASE64": "cGxhaW4="}))
+
+    assert store.load("PLAIN") is None
+    assert store.load("BASE64") is None
+    assert store.load("MCP_OAUTH_A") == "good"
+
+
+def test_windows_save_keeps_a_file_that_it_cannot_read(
+    tmp_path: Path, dpapi: FakeDpapi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Do not replace the only store with a new one because another program has it open."""
+    store = keychain.SecretStore(tmp_path, runner=_no_security)
+    store.save("MCP_OAUTH_A", "good")
+    before = _files(tmp_path)
+
+    def refuse(*_args: Any, **_kwargs: Any) -> str:
+        """Fail as Windows does for a file that another program has open.
+
+        Args:
+            *_args: Unused.
+            **_kwargs: Unused.
+
+        Raises:
+            PermissionError: Always.
+        """
+        raise PermissionError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", refuse)
+        assert store.load("MCP_OAUTH_A") is None
+        with pytest.raises(PermissionError):
+            store.save("MCP_OAUTH_B", "new")
+    assert _files(tmp_path) == before
+
+
+@pytest.mark.parametrize("busy", [2, None], ids=["for_a_moment", "all_the_time"])
+def test_windows_waits_for_a_program_that_has_the_file(
+    busy: int | None, tmp_path: Path, dpapi: FakeDpapi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Try the replacement again for a short time, then fail and keep the old file.
+
+    Args:
+        busy: How many tries fail, or ``None`` for all of them.
+        tmp_path: The state folder.
+        dpapi: The fake encryption.
+        monkeypatch: Makes the replacement fail.
+    """
+    store = keychain.SecretStore(tmp_path, runner=_no_security)
+    store.save("MCP_OAUTH_A", "old")
+    before = _files(tmp_path)
+    real, tries = Path.replace, []
+
+    def replace(path: Path, target: Path) -> Path:
+        """Refuse the first tries.
+
+        Args:
+            path: The new file.
+            target: The old file.
+
+        Returns:
+            The new path.
+
+        Raises:
+            PermissionError: While the other program has the file.
+        """
+        tries.append(path)
+        if busy is None or len(tries) <= busy:
+            raise PermissionError
+        return real(path, target)
+
+    monkeypatch.setattr(Path, "replace", replace)
+    monkeypatch.setattr(keychain, "_REPLACE_POLL_SECONDS", 0.001)
+    monkeypatch.setattr(keychain, "_REPLACE_SECONDS", 30 if busy else 0.01)
+    if busy:
+        store.save("MCP_OAUTH_A", "new")
+        assert store.load("MCP_OAUTH_A") == "new"
+    else:
+        with pytest.raises(PermissionError):
+            store.save("MCP_OAUTH_A", "new")
+        assert _files(tmp_path) == before
+
+
+@pytest.mark.windows
+@pytest.mark.skipif(sys.platform != "win32", reason="needs real Windows")
+def test_real_windows_keeps_a_long_token_encrypted(tmp_path: Path) -> None:
+    """Save and read a token of 10,000 characters, which is not in any file."""
+    store = keychain.SecretStore(tmp_path, runner=_no_security)
+    token = ("made-up-token-" * 715)[:10_000]
+
+    assert store.save("MCP_OAUTH_A", token)
+
+    files = _files(tmp_path)
+    assert list(files) == [keychain.FALLBACK_FILE]
+    assert b"made-up-token" not in files[keychain.FALLBACK_FILE]
+    assert keychain.SecretStore(tmp_path, runner=_no_security).load("MCP_OAUTH_A") == token
+    store.delete("MCP_OAUTH_A")
+    assert store.load("MCP_OAUTH_A") is None
+
+
+@pytest.mark.windows
+@pytest.mark.skipif(sys.platform != "win32", reason="needs real Windows")
+def test_real_windows_failure_writes_no_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Raise and write nothing when the real encryption call fails."""
+    break_real_encryption(monkeypatch)
+    store = keychain.SecretStore(tmp_path, runner=_no_security)
+
+    with pytest.raises(OSError, match=r"CryptProtectData failed with Windows error [1-9]"):
+        store.save("MCP_OAUTH_A", "made-up-token")
+
+    assert _files(tmp_path) == {}
