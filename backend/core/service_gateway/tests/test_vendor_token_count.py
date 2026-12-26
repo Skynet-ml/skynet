@@ -7,6 +7,7 @@ import json
 import threading
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from typing import Any
@@ -37,13 +38,15 @@ from core.storage.models import AgentMessageModel, ModelPrivacyPreferenceModel
 
 _SECRET = "count-key-for-tests"
 _CHAT_TEXT = "please read the private report"
-_LISTING = "# Skills\n\n  - review: reads a diff\n    and reports"
+_LISTING = "# Skills\n\n- review: reads a diff\n    and reports"
 _PICKED = "Use this skill now:\n\n```\nstep one\n```"
 _BASE, _TOOLS = 7, 40
 _VENDORS = {
     "claude-sonnet-5.5": ("anthropic", "Anthropic", "anthropic_count_api_key"),
     "gpt-5.5": ("openai", "OpenAI", "openai_count_api_key"),
     "gemini-3-pro": ("google", "Google AI Studio", "gemini_count_api_key"),
+    "muse-spark-1.3": ("meta", "Meta", "meta_count_api_key"),
+    "grok-4.7": ("x-ai", "xAI", "xai_count_api_key"),
 }
 
 
@@ -76,11 +79,13 @@ def _fake_count(body: dict[str, Any]) -> int:
     """Count a request as a vendor would: a base, the system text, the tools and the messages.
 
     Args:
-        body: The request of any of the three vendors.
+        body: The request of any vendor.
 
     Returns:
         The tokens.
     """
+    if "text" in body:
+        return len(body["text"])
     request = body.get("generateContentRequest", body)
     system = request.get("system") or request.get("instructions") or ""
     if "systemInstruction" in request:
@@ -95,7 +100,7 @@ def _fake_count(body: dict[str, Any]) -> int:
 
 
 class _Server:
-    """A fake of the three count endpoints.
+    """A fake of the count endpoints.
 
     Attributes:
         requests: The path, headers and body of each request.
@@ -115,7 +120,7 @@ class _Server:
 
 @pytest.fixture
 def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Server]:
-    """Run the fake endpoints, set the three keys, and let the user's policy allow the count.
+    """Run the fake endpoints, set the keys, and let the user's policy allow the count.
 
     Args:
         monkeypatch: Points the module at the fake.
@@ -144,7 +149,8 @@ def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Server]:
             fake.waiting.set()
             fake.release.wait(10)
             count = _fake_count(body)
-            answer = json.dumps({"totalTokens": count} if "generateContentRequest" in body else {"input_tokens": count})
+            field = "totalTokens" if "generateContentRequest" in body else "input_tokens"
+            answer = json.dumps({"token_ids": [{"token_id": 1}] * count} if "text" in body else {field: count})
             try:
                 self.send_response(fake.status)
                 self.end_headers()
@@ -159,7 +165,11 @@ def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Server]:
     threading.Thread(target=http.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{http.server_port}"
     monkeypatch.setattr(vendor_token_count, "ANTHROPIC_URL", f"{url}/anthropic")
-    monkeypatch.setattr(vendor_token_count, "OPENAI_URL", f"{url}/openai")
+    for maker in ("openai", "meta"):
+        vendor = vendor_token_count._VENDORS[maker]
+        count = partial(vendor_token_count._count_responses, f"{url}/{maker}")
+        monkeypatch.setitem(vendor_token_count._VENDORS, maker, vendor._replace(count=count))
+    monkeypatch.setattr(vendor_token_count, "XAI_URL", f"{url}/x-ai")
     monkeypatch.setattr(vendor_token_count, "GEMINI_URL", url + "/gemini/{model}")
     for _, _, setting in _VENDORS.values():
         monkeypatch.setattr(settings, setting, SecretStr(_SECRET))
@@ -216,7 +226,7 @@ def _options(name: str = "claude-sonnet-5.5", **changes: Any) -> dict[str, Any]:
         "model": f"litellm_proxy/{_VENDORS[name][0]}/{name}",
         "connector_names": {"linear_search"},
         "skill_names": ["review"],
-        "skill_text": _LISTING + _PICKED,
+        "skill_texts": [_LISTING, _PICKED],
         "window": None,
         "max_output": None,
         **changes,
@@ -234,7 +244,7 @@ async def _report(call: dict[str, Any], **options: Any) -> tuple[dict[str, int],
         The rows, the stored state and the total.
     """
     events: list[dict[str, Any]] = []
-    report = {"sole_author": lambda: "ann", "skill_texts": [_LISTING, _PICKED], **options}
+    report: dict[str, Any] = {"sole_author": lambda: "ann", **options}
     await generalist._report_context_usage([call], emit=events.append, todo_counts={}, **report)
     usage, state = (event["data"] for event in events)
     return {row["id"]: row["tokens"] for row in usage["rows"]}, state, usage["used_tokens"]
@@ -267,7 +277,7 @@ def _full_count(server: _Server) -> int:
     return max(_fake_count(body) for _, _, body in server.requests)
 
 
-@pytest.mark.parametrize("name", _VENDORS)
+@pytest.mark.parametrize("name", [name for name in _VENDORS if name != "grok-4.7"])
 async def test_each_vendor_gives_exact_rows_that_sum_to_the_total(server: _Server, name: str) -> None:
     """The rows are the vendor's own counts, and the next turn reuses them with no request.
 
@@ -287,6 +297,13 @@ async def test_each_vendor_gives_exact_rows_that_sum_to_the_total(server: _Serve
     skills = len(_system()) - len(_without_skills())
     assert rows["skills"] == skills > 0
     assert rows["system_prompt"] == len(_system()) - skills
+    assert state["count_method"] == "vendor"
+    assert state["items"] == {
+        "builtin_tools": [{"name": "read_file", "tokens": rows["builtin_tools"]}],
+        "connector_tools": [{"name": "linear_search", "tokens": rows["connector_tools"]}],
+        "skills": state["items"]["skills"],
+    }
+    assert 0 < state["items"]["skills"][0]["tokens"] < rows["skills"]
     assert rows["builtin_tools"] == _TOOLS + len("read_file")
     assert rows["connector_tools"] == len("linear_search")
     assert sum(rows.values()) == used == total
@@ -301,6 +318,93 @@ async def test_each_vendor_gives_exact_rows_that_sum_to_the_total(server: _Serve
     next_rows, _, _ = await _report(later, **_options(name, previous=state))
     assert not server.requests
     assert next_rows == {**rows, "messages": rows["messages"] + 900}
+
+
+async def test_xai_counts_the_text_of_the_request(server: _Server) -> None:
+    """xAI's endpoint takes one text, and its answer lists the tokens.
+
+    Args:
+        server: The fake endpoints.
+    """
+    call, options = _call("grok-4.7"), _options("grok-4.7")
+    assert (await _report(call, **options))[0] == _local(call, **options)
+    call["usage"]["prompt_tokens"] = _full_count(server)
+
+    rows, state, used = await _report(call, **options)
+
+    assert state["count_method"] == "vendor"
+    assert rows["builtin_tools"] == len(json.dumps(_TOOL_SPECS[0]["function"])) + 1
+    assert sum(rows.values()) == used
+    path, headers, body = max(server.requests, key=lambda request: len(request[2]["text"]))
+    assert (path, headers["authorization"], body["model"]) == ("/x-ai", f"Bearer {_SECRET}", "grok-4.7")
+    assert body["text"].endswith(f'{_CHAT_TEXT}\nread_file{{"q":"a"}}\nreport text')
+
+
+_OWN_KEY = "own-key-for-tests"
+
+
+@pytest.mark.parametrize("model", ["anthropic/claude-sonnet-5-5", "openai/gpt-5.5", "gemini/gemini-3-pro"])
+async def test_a_direct_turn_counts_with_the_users_own_key(
+    server: _Server, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, model: str
+) -> None:
+    """The user's key counts at the vendor it already goes to, with no key of Skynet, and no log holds it.
+
+    Args:
+        server: The fake endpoints.
+        monkeypatch: Takes Skynet's keys away and denies the second, direct route.
+        caplog: The log.
+        model: The turn's model id.
+    """
+    for _, _, setting in _VENDORS.values():
+        monkeypatch.setattr(settings, setting, None)
+    monkeypatch.setattr(vendor_token_count, "data_policy_for", lambda _name: "deny")
+    call: dict[str, Any] = {**_call(), "provider": None}
+    options = _options(model=model)
+    await _report(call, own_key=_OWN_KEY, **options)
+    call["usage"]["prompt_tokens"] = _full_count(server)
+
+    _, state, _ = await _report(call, own_key=_OWN_KEY, **options)
+
+    assert state["count_method"] == "vendor"
+    assert all(_OWN_KEY in " ".join(headers.values()) for _, headers, _ in server.requests)
+    assert all(_OWN_KEY not in path for path, _, _ in server.requests)
+    server.status = 401
+    _, state, _ = await _report(call, own_key=_OWN_KEY, **options)
+    assert state["count_method"] != "vendor"
+    assert "HTTPStatusError" in caplog.text
+    assert _OWN_KEY not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("model", "provider", "author", "own_key"),
+    [
+        ("anthropic/claude-sonnet-5-5", None, None, _OWN_KEY),
+        ("anthropic/claude-sonnet-5-5", "Anthropic", "ann", _OWN_KEY),
+        ("openrouter/anthropic/claude-sonnet-5.5", None, "ann", _OWN_KEY),
+        ("xai/grok-4.7", None, "ann", _OWN_KEY),
+        ("meta_llama/muse-spark-1.3", None, "ann", _OWN_KEY),
+        ("openai/gpt-oss-120b", None, "ann", _OWN_KEY),
+        ("openrouter/openai/gpt-oss-120b", "OpenAI", "ann", None),
+        ("openrouter/google/gemma-4-31b-it", "Google AI Studio", "ann", None),
+        ("openrouter/meta/muse-glimmer-30b", "Meta", "ann", None),
+    ],
+)
+async def test_no_other_host_and_no_open_weight_model_gets_a_count(
+    server: _Server, model: str, provider: str | None, author: str | None, own_key: str | None
+) -> None:
+    """A user's key goes only to its own vendor, and an open-weight model never counts at an API.
+
+    Args:
+        server: The fake endpoints, which must get nothing.
+        model: The turn's model id.
+        provider: The host that the reply named.
+        author: The one author of the chat, or ``None``.
+        own_key: The user's own key, or ``None`` for a managed turn.
+    """
+    call = {**_call(), "provider": provider}
+    _, state, _ = await _report(call, own_key=own_key, **_options(model=model, sole_author=lambda: author))
+    assert server.requests == []
+    assert state["count_method"] != "vendor"
 
 
 def _without_skills() -> str:
@@ -412,7 +516,7 @@ async def test_a_count_that_fails_keeps_the_local_split(
         case: What goes wrong.
         error: The error that the log names.
     """
-    call, report = _call(), {}
+    call, options = _call(), _options()
     if case == "error":
         server.status = 500
     elif case == "timeout":
@@ -424,17 +528,17 @@ async def test_a_count_that_fails_keeps_the_local_split(
         image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}
         call["messages"][1] = {"role": "user", "content": [{"type": "text", "text": _CHAT_TEXT}, image]}
     elif case == "skills not found":
-        report["skill_texts"] = ["a text that the prompt does not hold"]
+        options["skill_texts"] = ["a text that the prompt does not hold"]
 
     async with asyncio.timeout(5):
-        rows, state, _ = await _report(call, **_options(), **report)
+        rows, state, _ = await _report(call, **options)
 
-    assert rows == _local(call, **_options())
+    assert rows == _local(call, **options)
     assert error.__name__ in caplog.text
     assert _CHAT_TEXT not in caplog.text
     assert _SECRET not in caplog.text
     server.requests.clear()
-    assert (await _report(call, **_options(previous=state), **report))[0] == rows
+    assert (await _report(call, **{**options, "previous": state}))[0] == rows
     assert not server.requests
 
 
@@ -480,7 +584,7 @@ async def test_a_stop_during_the_vendor_count_still_reports_the_local_split(serv
     call = _call()
     task = asyncio.create_task(
         generalist._report_context_usage(
-            [call], emit=events.append, todo_counts={}, sole_author=lambda: "ann", skill_texts=[_LISTING], **_options()
+            [call], emit=events.append, todo_counts={}, sole_author=lambda: "ann", **_options()
         )
     )
     assert await asyncio.to_thread(server.waiting.wait, 5)
@@ -625,32 +729,61 @@ def test_a_chat_goes_to_the_vendor_only_when_its_sole_author_allows_it(
     assert sum(rows.values()) == usage["used_tokens"]
 
 
+def _own(name: str, *, base_url: str | None = None, byok_provider: str | None = None, **extra: str) -> ModelConfig:
+    """Build the config of a turn on the user's own key.
+
+    Args:
+        name: The model id.
+        base_url: The user's own endpoint, or ``None``.
+        byok_provider: The saved connection, or ``None``.
+        **extra: More request arguments.
+
+    Returns:
+        The config.
+    """
+    key = {"api_key": _OWN_KEY, **extra}
+    return ModelConfig(name=name, token_source="byok", base_url=base_url, byok_provider=byok_provider, extra=key)
+
+
 @pytest.mark.parametrize(
-    ("config", "changes", "allowed"),
+    ("config", "changes", "allowed", "key"),
     [
-        (None, {}, True),
-        (ModelConfig(name="openrouter/anthropic/claude-sonnet-5.5", token_source="managed"), {}, True),
-        (ModelConfig(name="anthropic/claude-sonnet-5.5", token_source="byok"), {}, False),
-        (ModelConfig(name="anthropic/claude-sonnet-5.5", extra={"api_key": "user-key"}), {}, False),
-        (ModelConfig(name="anthropic/claude-sonnet-5.5", extra={HOSTED_INFERENCE_KEY: True}), {}, False),
-        (ModelConfig(name="openai/local", base_url="http://127.0.0.1:11434/v1"), {}, False),
-        (None, {"local_mode": True}, False),
-        (None, {"generalist_agent_base_url": "https://gateway.example"}, False),
-        (ModelConfig(name="claude-code/opus"), {}, False),
+        (None, {}, True, None),
+        (ModelConfig(name="openrouter/anthropic/claude-sonnet-5.5", token_source="managed"), {}, True, None),
+        (_own("anthropic/claude-sonnet-5.5"), {}, True, _OWN_KEY),
+        (_own("gemini/gemini-3-pro", byok_provider="google"), {"local_mode": True}, True, _OWN_KEY),
+        (_own("openrouter/anthropic/claude-sonnet-5.5"), {}, False, None),
+        (_own("xai/grok-4.7"), {}, False, None),
+        (_own("openai/gpt-5.5", base_url="https://gateway.example"), {}, False, None),
+        (_own("openai/gpt-5.5", api_base="https://gateway.example"), {}, False, None),
+        (_own("openai/gpt-5.5", byok_provider="my-endpoint"), {}, False, None),
+        (_own("openai/gpt-5.5"), {"OPENAI_BASE_URL": "https://gateway.example"}, False, None),
+        (ModelConfig(name="anthropic/claude-sonnet-5.5", token_source="byok"), {}, False, None),
+        (ModelConfig(name="anthropic/claude-sonnet-5.5", extra={"api_key": "user-key"}), {}, False, None),
+        (ModelConfig(name="anthropic/claude-sonnet-5.5", extra={HOSTED_INFERENCE_KEY: True}), {}, False, None),
+        (ModelConfig(name="openai/local", base_url="http://127.0.0.1:11434/v1"), {}, False, None),
+        (None, {"local_mode": True}, False, None),
+        (None, {"generalist_agent_base_url": "https://gateway.example"}, False, None),
+        (ModelConfig(name="claude-code/opus"), {}, False, None),
     ],
 )
-async def test_only_a_managed_turn_may_be_counted(
-    monkeypatch: pytest.MonkeyPatch, config: ModelConfig | None, changes: dict[str, Any], allowed: bool
+async def test_only_a_managed_or_direct_own_key_turn_may_be_counted(
+    monkeypatch: pytest.MonkeyPatch,
+    config: ModelConfig | None,
+    changes: dict[str, Any],
+    allowed: bool,
+    key: str | None,
 ) -> None:
-    """A user's own key, a CLI login, the Mac app and another endpoint never let the count leave.
+    """A CLI login, an OpenRouter key, a managed Mac app chat and another endpoint never let the count leave.
 
     Args:
         monkeypatch: Replaces the turn.
         config: The turn's model config.
-        changes: The settings of this case.
+        changes: The settings of this case, or an environment variable.
         allowed: Whether the vendor may count the turn.
+        key: The user's own key that counts, or ``None``.
     """
-    seen: list[bool] = []
+    seen: list[tuple[bool, str | None]] = []
 
     async def drive(**kwargs: Any) -> str:
         """Record the permission.
@@ -661,11 +794,17 @@ async def test_only_a_managed_turn_may_be_counted(
         Returns:
             The reply.
         """
-        seen.append(kwargs["sole_author"] is not None)
+        seen.append((kwargs["sole_author"] is not None, kwargs["own_count_key"]))
         return "done"
 
+    for prefix in ("ANTHROPIC", "OPENAI", "GEMINI"):
+        monkeypatch.delenv(f"{prefix}_API_BASE", raising=False)
+        monkeypatch.delenv(f"{prefix}_BASE_URL", raising=False)
     for name, value in changes.items():
-        monkeypatch.setattr(settings, name, value)
+        if name.isupper():
+            monkeypatch.setenv(name, value)
+        else:
+            monkeypatch.setattr(settings, name, value)
     monkeypatch.setattr(generalist, "_drive_generalist_agent", drive)
     monkeypatch.setattr(generalist, "build_turn_lm", lambda _config: _ScriptedLM([""]))
     async for _ in generalist.run_generalist_agent(
@@ -677,7 +816,7 @@ async def test_only_a_managed_turn_may_be_counted(
         command_variables=True,
     ):
         pass
-    assert seen == [allowed]
+    assert seen == [(allowed, key)]
 
 
 @pytest.mark.parametrize("prefix", ["openrouter", "litellm_proxy"])

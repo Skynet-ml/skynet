@@ -1,17 +1,21 @@
 """Count the tokens of prompt texts, to share a turn's input among its context rows (SKY-1333).
 
-Only the ratio between the parts matters: the provider's own total stays the
-total. So two tokenizers that the installed ``litellm`` package bundles serve
-every model. Claude models use the tokenizer that Anthropic published. All
-others use OpenAI's ``o200k_base``: it is the tokenizer of the OpenAI models,
-and the parts it gives for other vendors' models are close to those of their
-own tokenizers. The files are on the disk in the servers and in the desktop
-app, so nothing downloads and no prompt text leaves the process.
+The provider's own total stays the total. An open-weight model counts with its
+own tokenizer, from ``open_tokenizers``, in the helper process of
+``tokenizer_process``. Two tokenizers that the installed
+``litellm`` package bundles serve every other model. Claude models use the
+tokenizer that Anthropic published for its old models. All others use OpenAI's
+``o200k_base``. :func:`exact_tokenizer` names the models that read their text
+with the tokenizer they get here, and their rows show the counted tokens. For
+the rest only the ratio between the parts matters. The files are on the disk
+in the servers and in the desktop app, so nothing downloads and no prompt text
+leaves the machine.
 """
 
 from __future__ import annotations
 
 import base64
+import re
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -22,9 +26,22 @@ import litellm
 import tiktoken
 from tokenizers import Tokenizer
 
+from .open_tokenizers import _source_for
+from .tokenizer_process import tokenizer_process
+
 # tiktoken's time grows with the square of a run with no break (base64, "=====", Hebrew with no
-# spaces). Short pieces keep it linear, and add less than 1% to every part alike.
-_PIECE_CHARS = 1_000
+# spaces). Short pieces keep it linear. No ``o200k_base`` word goes on from a visible character
+# into a space, so a cut there changes no count. Only 1,000 characters with no such place get a
+# cut inside a word, which can add a few tokens.
+_PIECES = re.compile(r".{1,1000}(?<=\S)(?= )|.{1,1000}", re.DOTALL)
+
+# OpenAI's own list of the models that use ``o200k_base``: ``tiktoken/model.py`` of tiktoken 0.14.
+# The installed version is older and does not know all of them. OpenAI names no tokenizer for GPT-6.
+_O200K_MODELS = frozenset({"o1", "o3", "o4-mini", "gpt-4.1", "gpt-4o"})
+_O200K_PREFIXES = ("gpt-5", "o1-", "o3-", "o4-mini-", "gpt-4.5-", "gpt-4.1-", "gpt-4o-", "chatgpt-4o-")
+
+# How the rows are split. It changes when the models get other tokenizers, so a stored chat measures its rows again.
+SPLIT_VERSION = "items open_tokenizers"
 
 # ``cache`` does not stop parallel first calls from each loading the file, which is slow and takes much memory.
 _LOAD_LOCK = threading.Lock()
@@ -57,6 +74,53 @@ def tokenizer_name(model: str) -> str:
     return "claude" if "claude" in model.lower() else "o200k_base"
 
 
+def is_open_weight(model: str) -> bool:
+    """Tell whether a model counts with its own tokenizer in the helper process. This loads nothing.
+
+    Args:
+        model: The model id, with or without its provider prefix.
+
+    Returns:
+        ``True`` when this server has the tokenizer that the model's vendor published.
+    """
+    return _source_for(model) is not None
+
+
+def exact_tokenizer(model: str) -> bool:
+    """Tell whether :func:`count_parts` counts a model's text as the model itself reads it.
+
+    Args:
+        model: The model id with its provider prefix.
+
+    Returns:
+        ``True`` only for an open-weight model with its own tokenizer here, and
+        for the models that OpenAI's published list gives ``o200k_base``.
+    """
+    if is_open_weight(model):
+        return True
+    maker, _, name = model.removeprefix("litellm_proxy/").removeprefix("openrouter/").partition("/")
+    name = name.partition(":")[0]
+    return maker == "openai" and (name in _O200K_MODELS or name.startswith(_O200K_PREFIXES))
+
+
+def text_in_prompt(system: str, text: str) -> str | None:
+    """Find a text in the system prompt, as the prompt holds it.
+
+    DSPy dedents the instructions and indents them again, so the text's lines
+    are there with other white space, which has its own tokens.
+
+    Args:
+        system: The system prompt.
+        text: The text that a part of the prompt came from.
+
+    Returns:
+        That part of the prompt, or ``None`` when the prompt does not hold the text.
+    """
+    lines = [re.escape(line.strip()) for line in text.splitlines() if line.strip()]
+    found = re.search(r"\s+".join(lines), system)
+    return found[0] if found else None
+
+
 @cache
 def _encoder(name: str) -> Callable[[str], int]:
     """Load a bundled tokenizer once for the process.
@@ -78,11 +142,32 @@ def _encoder(name: str) -> Callable[[str], int]:
     return lambda text: len(encoding.encode_ordinary(text))
 
 
-def token_counter(model: str, seconds: float) -> Callable[[Iterable[str]], int]:
-    """Build the token counter of one report. Loading and counting block, so call both in a worker thread.
+def count_parts(model: str, parts: list[list[str]], seconds: float, ready: threading.Event | None = None) -> list[int]:
+    """Count the tokens of each part of one report. This blocks, so call it in a worker thread.
 
     Args:
         model: The model id.
+        parts: The texts of each part.
+        seconds: The time for all counts together, the load included.
+        ready: Set when an open-weight model's tokenizer starts the count at once.
+
+    Returns:
+        The tokens of each part.
+
+    Raises:
+        TimeoutError: If the time is over.
+    """
+    if is_open_weight(model):
+        return tokenizer_process.count(model, parts, seconds, ready)
+    count = token_counter(model, seconds)
+    return [count(texts) for texts in parts]
+
+
+def token_counter(model: str, seconds: float) -> Callable[[Iterable[str]], int]:
+    """Build the counter of a bundled tokenizer. Loading and counting block, so call both in a worker thread.
+
+    Args:
+        model: The model id. An open-weight model counts only in :func:`count_parts`.
         seconds: The time for all counts together, the load included.
 
     Returns:
@@ -109,10 +194,10 @@ def token_counter(model: str, seconds: float) -> Callable[[Iterable[str]], int]:
         for text in texts:
             # A lone surrogate, half of a cut emoji, has no UTF-8 form, and the Claude tokenizer refuses it.
             clean = text.encode("utf-8", "replace").decode("utf-8")
-            for start in range(0, len(clean), _PIECE_CHARS):
+            for piece in _PIECES.finditer(clean):
                 if time.monotonic() > deadline:
                     raise TimeoutError("The token count took too long")
-                tokens += encode(clean[start : start + _PIECE_CHARS])
+                tokens += encode(piece[0])
         return tokens
 
     return count

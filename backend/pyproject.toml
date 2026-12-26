@@ -16,6 +16,7 @@ include = ["core*"]
     "static/scalar/fonts/OFL.txt",
 ]
 "core.i18n_locales" = ["*.json"]
+"core.service_gateway.agents" = ["tokenizer_data/*.bz2", "tokenizer_data/LICENSES.txt"]
 "core.service_gateway.optimization.blackbox" = ["shinka_requirements.txt"]
 "core.sandbox.providers" = ["singularity_bootstrap.sh"]
 
