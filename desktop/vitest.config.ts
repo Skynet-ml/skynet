@@ -24,7 +24,7 @@ const NOT_ON_WINDOWS = [
   "test/pi.test.ts",
   // Starts a launcher that is a #!/bin/sh script.
   "test/sandbox-runtime.test.ts",
-  // Expects the file modes 0600 and 0700.
+  // Expects the file modes 0600 and 0700. The app also syncs a folder there, which Windows refuses with EPERM.
   "test/secrets.test.ts",
   // Starts /bin/zsh, and expects ":" between PATH entries.
   "test/shell-env.test.ts",
