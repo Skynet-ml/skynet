@@ -32,6 +32,9 @@ public struct RunSetupModel: Sendable, Equatable {
     /// The source in the setup. `nil` when the setup names none that the phone knows.
     let payment: RunSetupPayment?
     public let choices: [RunSetupPaymentChoice]
+
+    /// The person can choose this model on the phone.
+    public var isMain: Bool { role == RunSetupContract.mainRole }
 }
 
 public struct RunSetupSecret: Sendable, Equatable {

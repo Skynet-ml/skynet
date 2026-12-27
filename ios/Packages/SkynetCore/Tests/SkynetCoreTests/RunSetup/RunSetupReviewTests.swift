@@ -213,6 +213,7 @@ struct RunSetupReviewTests {
         model.setPayment(.key(provider: "openai"), role: "metric")
         model.setPayment(.key(provider: "openai"), role: "reflection")
         await model.setModel(.init(name: "openai/gpt-mini", label: "GPT", payment: .credit))
+        #expect(model.state.review?.models.map(\.isMain) == [true, false])
         #expect(model.state.payments == ["metric": .key(provider: "openai"), "reflection": .credit])
     }
 
@@ -314,6 +315,8 @@ struct RunSetupReviewTests {
         #expect(model.state.options?.engines.map(\.id) == ["auto", "gepa", "autoresearch"])
         #expect(model.state.options?.engines.map(\.isAvailable) == [true, true, false])
         #expect(model.state.options?.creditModels.map(\.name) == ["openai/gpt"])
+        #expect(model.state.options?.creditModels.first?.keyProvider == nil)
+        #expect(model.state.options?.keyModels.first?.keyProvider == "google")
         #expect(
             model.state.options?.keyModels
                 == [.init(name: "gemini/pro", label: "Pro", payment: .key(provider: "google"))])

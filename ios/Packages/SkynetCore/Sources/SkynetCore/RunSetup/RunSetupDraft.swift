@@ -67,7 +67,7 @@ enum RunSetupDraftEdit: Sendable, Equatable {
 }
 
 public struct RunSetupEngine: Sendable, Equatable, Identifiable {
-    static let autoID = "auto"
+    public static let autoID = "auto"
     static let shinkaID = "shinka_evolve"
 
     public let id: String
@@ -77,10 +77,15 @@ public struct RunSetupEngine: Sendable, Equatable, Identifiable {
 }
 
 /// A model with the one who pays for it.
-public struct RunSetupModelChoice: Sendable, Equatable {
+public struct RunSetupModelChoice: Sendable, Hashable {
     public let name: String
     public let label: String
     public let payment: RunSetupPayment
+
+    /// The connection of the person's key, when a key pays.
+    public var keyProvider: String? {
+        if case .key(let provider) = payment { provider } else { nil }
+    }
 }
 
 /// What the person can pick on the review.
