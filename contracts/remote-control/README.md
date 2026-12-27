@@ -357,6 +357,9 @@ sends the code `failed`, so that the phone never waits for nothing.
 
 To read a list again, the phone sends a new command id.
 
+A store on the disk must not keep the content hash in the open. A short body, such as one typed key, can be guessed from
+its hash. It keeps an HMAC of the hash, with a key that is not in the same store.
+
 ### Approvals
 
 The snapshot and the event `chat.approval` have exactly the fields that the phone shows and hashes. `arguments` is text:
