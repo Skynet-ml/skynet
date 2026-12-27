@@ -3,6 +3,7 @@ import {
   ChatCenteredDots,
   ChatText,
   Check,
+  DeviceMobile,
   Envelope,
   type FillableIcon,
   GoogleChromeLogo,
@@ -39,5 +40,6 @@ export const CHANNEL_ICONS: Record<GridChannel, FillableIcon> = {
   email: Envelope,
   chrome: GoogleChromeLogo,
   slack: SlackLogo,
+  ios: DeviceMobile,
   macos: AppleLogo,
 };
