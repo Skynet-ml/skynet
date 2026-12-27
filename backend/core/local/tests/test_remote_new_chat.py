@@ -401,7 +401,7 @@ async def test_a_listing_of_the_desk_fills_the_report(computer: Computer, monkey
         """Give the next answer."""
         return answers.pop(0)
 
-    monkeypatch.setattr(type(provider), "available", lambda _self: True)
+    monkeypatch.setattr(provider, "available", lambda: True)
     monkeypatch.setattr(provider, "list_models", listed)
     seen = []
     for _ in range(3):
@@ -764,7 +764,7 @@ async def test_the_list_of_another_claude_account_keeps_the_rows_of_the_default(
 ) -> None:
     """After a restart the phone sees what the default account can do."""
     provider = registry.PROVIDERS["claude-code"]
-    monkeypatch.setattr(type(provider), "available", lambda _self: True)
+    monkeypatch.setattr(provider, "available", lambda: True)
     monkeypatch.setattr(provider, "list_account_models", lambda *_: asyncio.sleep(0, [ProviderModel("m", "M")]))
     monkeypatch.setattr(registry, "_claude_folder", lambda account: {"account": account or "default"})
     real = registry._menu_rows
