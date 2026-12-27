@@ -23,27 +23,18 @@ extension ChatFailure {
     }
 }
 
-/// The message above content that is not up to date.
-public struct ChatNotUpToDate: Sendable, Equatable {
-    public let textKey: String
-    /// The app tries again by itself when the network is back.
-    public let offersRetry: Bool
-
-    init?(isOffline: Bool, failure: ChatFailure?) {
-        if isOffline || failure == .unreachable {
-            (textKey, offersRetry) = ("\(prefix)offline", false)
-        } else if let failure {
-            (textKey, offersRetry) = (failure.textKey, true)
-        } else {
-            return nil
-        }
-    }
+private func chatStaleTextKey(
+    _ phase: ChatPhase, hasNetwork: Bool, isOffline: Bool, _ failure: ChatFailure?
+) -> String? {
+    guard phase == .ready, hasNetwork else { return nil }
+    return (isOffline ? .unreachable : failure)?.textKey
 }
 
 extension ChatModel.State {
-    /// Nil also when there is no content yet: the reason then takes the place of the content.
-    public var notUpToDate: ChatNotUpToDate? {
-        phase == .ready ? ChatNotUpToDate(isOffline: isOffline, failure: failure) : nil
+    /// Why the chat is not up to date. Nil with no network, because the shell's banner says that, and before the
+    /// first content, because the reason then takes its place.
+    public var staleTextKey: String? {
+        chatStaleTextKey(phase, hasNetwork: hasNetwork, isOffline: isOffline, failure)
     }
 }
 
@@ -73,8 +64,9 @@ extension ChatListModel.State {
         return search.allSatisfy(\.isWhitespace) ? .empty : .noMatch
     }
 
-    public var notUpToDate: ChatNotUpToDate? {
-        phase == .ready ? ChatNotUpToDate(isOffline: isOffline, failure: failure) : nil
+    /// As in a chat.
+    public var staleTextKey: String? {
+        chatStaleTextKey(phase, hasNetwork: hasNetwork, isOffline: isOffline, failure)
     }
 }
 

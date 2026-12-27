@@ -20,8 +20,8 @@ struct ChatTranscriptScreen<Below: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if page.notUpToDate != nil {
-                ChatMessages(notUpToDate: page.notUpToDate, onRetry: { refresh() })
+            if page.staleTextKey != nil {
+                ChatMessages(staleTextKey: page.staleTextKey, onRetry: { refresh() })
                     .padding(.horizontal, SpacingTokens.lg)
                     .padding(.vertical, SpacingTokens.sm)
             }
@@ -46,6 +46,7 @@ struct ChatTranscriptScreen<Below: View>: View {
             ChatDetail(store: store)
         }
         .chatWhileOnScreen(start: { model.start() }, stop: { model.stop() })
+        .onChatNetworkChange { model.networkChanged(isOnline: $0) }
     }
 
     @ViewBuilder private var content: some View {
