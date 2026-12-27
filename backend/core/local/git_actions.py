@@ -226,7 +226,8 @@ _OFFLINE = re.compile(
 )
 _OVERWRITE = re.compile(r"would be overwritten|would lose untracked|not uptodate|local changes", re.IGNORECASE)
 _ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?)")
-_USER_INFO = re.compile(r"(?<=://)[^/\s]*@")
+# Git also takes a user after more than two slashes.
+_USER_INFO = re.compile(r"(:/{2,})[^/\n]*@")
 _TOKEN = re.compile(
     r"\b(?:gh[a-z]_|github_pat_|glpat-|sk-)[A-Za-z0-9_-]{8,}|(?<=[?&])[\w.-]+=[^\s&'\"]+"
     r"|(?<=authorization: )\S+(?: \S+)?",
@@ -468,7 +469,9 @@ def _clean(text: str, root: Path | None = None) -> str:
     Returns:
         The last lines, short enough to show.
     """
-    text = _TOKEN.sub("***", _USER_INFO.sub("", _ANSI.sub("", text)))
+    # First the hidden characters: without them, the rest can become an address.
+    text = "".join(char for char in _ANSI.sub("", text) if char == "\n" or unicodedata.category(char)[0] != "C")
+    text = _TOKEN.sub("***", _USER_INFO.sub(r"\1", text))
     home = Path.home()
     paths = [(str(path), "the folder") for path in ([root] if root else [])]
     paths += [(str(path), "~") for path in (Path(os.path.realpath(home)), home) if path != Path(path.anchor)]
@@ -476,8 +479,7 @@ def _clean(text: str, root: Path | None = None) -> str:
     for path, name in paths:
         for form in {path, path.replace("\\", "/")}:
             text = re.sub(rf"(?<![\w.-]){re.escape(form)}(?![\w.-])", name, text, flags=re.IGNORECASE)
-    kept = "".join(char for char in text if char == "\n" or unicodedata.category(char)[0] != "C")
-    lines = [line.rstrip() for line in kept.splitlines() if line.strip()]
+    lines = [line.rstrip() for line in text.splitlines() if line.strip()]
     return "\n".join(lines[-10:])[-_MAX_DETAIL_CHARS:]
 
 
@@ -996,6 +998,22 @@ def _changes(repo: _Repo) -> dict[str, _Change]:
     with tempfile.TemporaryDirectory(prefix="skynet-git-") as folder:
         extra = _status_folder(repo, Path(folder))
         done = _must(_git(repo.root, "status", *options, settings=_status_settings(repo), extra=extra), repo.root)
+        changes = _read_changes(done)
+        if any(key.startswith("filter.lfs.") for key in repo.config):
+            for path in _unchanged_lfs(repo, changes, extra):
+                del changes[path]
+    return dict(sorted(changes.items()))
+
+
+def _read_changes(done: _Done) -> dict[str, _Change]:
+    """Read the output of ``git status --porcelain=v2 -z``.
+
+    Args:
+        done: The finished command.
+
+    Returns:
+        The changes by path.
+    """
     changes: dict[str, _Change] = {}
     for entry in filter(None, done.out.decode("utf-8", "surrogateescape").split("\0")):
         change = _change(entry)
@@ -1005,13 +1023,10 @@ def _changes(repo: _Repo) -> dict[str, _Change]:
         if change.path in changes:
             change.blocked = "partly_staged"
         changes[change.path] = change
-    if any(key.startswith("filter.lfs.") for key in repo.config):
-        for path in _unchanged_lfs(repo, changes):
-            del changes[path]
-    return dict(sorted(changes.items()))
+    return changes
 
 
-def _unchanged_lfs(repo: _Repo, changes: Mapping[str, _Change]) -> list[str]:
+def _unchanged_lfs(repo: _Repo, changes: Mapping[str, _Change], extra: Mapping[str, str]) -> list[str]:
     """Find Git LFS files that only look changed because the status runs no filter.
 
     Git compares the content of a file that is as new as the index. After each
@@ -1021,6 +1036,7 @@ def _unchanged_lfs(repo: _Repo, changes: Mapping[str, _Change]) -> list[str]:
     Args:
         repo: The repository.
         changes: The changes by path.
+        extra: The variables of the private Git folder. It has no remote, so a missing object is only missing.
 
     Returns:
         The paths whose content is the content that the pointer in the index names.
@@ -1031,9 +1047,11 @@ def _unchanged_lfs(repo: _Repo, changes: Mapping[str, _Change]) -> list[str]:
         if change.kind == "modified" and not change.staged and change.blocked is None
     }
     ids = list(dict.fromkeys(candidates.values()))
-    sizes = _must(_git(repo.root, "cat-file", "--batch-check", data="\n".join(ids).encode()), repo.root).text
+    sizes = _must(
+        _git(repo.root, "cat-file", "--batch-check", extra=extra, data="\n".join(ids).encode()), repo.root
+    ).text
     small = [line.split(" ")[0] for line in sizes.splitlines() if re.fullmatch(r"\w+ blob \d{1,3}", line)]
-    blobs = _must(_git(repo.root, "cat-file", "--batch", data="\n".join(small).encode()), repo.root).out
+    blobs = _must(_git(repo.root, "cat-file", "--batch", extra=extra, data="\n".join(small).encode()), repo.root).out
     pointers: dict[str, tuple[str, int]] = {}
     for blob in small:
         header, _, blobs = blobs.partition(b"\n")
@@ -1207,7 +1225,7 @@ def read_status(folder: str | os.PathLike[str]) -> RepositoryStatus:
         commit=repo.commit,
         remote_key=repo.remote_key,
         # Only the first address: a remote with more than one takes no push from here.
-        remote_address=_clean(remote.urls[0]) if remote else None,
+        remote_address=(_clean(remote.urls[0]) or None) if remote else None,
         on_github=bool(urls) and all(_GITHUB.fullmatch(url) for url in urls),
         default_branch=_shown(repo.defaults[0]) if repo.defaults else None,
         on_default_branch=repo.branch is not None and _default_problem(repo, repo.branch) is not None,

@@ -304,19 +304,34 @@ def test_reads_start_no_program_of_the_repository(repo: _Folder) -> None:
     assert repo.marker.exists()
 
 
-def test_a_status_of_a_partial_clone_fetches_nothing(repo: _Folder) -> None:
-    """A missing object does not start the transport of the repository."""
+def test_reads_of_a_partial_clone_fetch_nothing(repo: _Folder) -> None:
+    """A missing object does not start the transport of the repository, which its settings can name."""
     partial = repo.base / "partial"
     repo.run("config", "uploadpack.allowFilter", "true", cwd=repo.remote)
     repo.run("clone", "-q", "--filter=blob:none", "--no-checkout", repo.remote.as_uri(), str(partial))
-    evil = repo.script(repo.base / "evil", f"touch '{repo.marker}'")
+    evil = repo.script(repo.base / "evil", f"touch '{repo.marker}'; exit 1")
     repo.run("config", "remote.origin.uploadpack", str(evil), cwd=partial)
     repo.run("read-tree", "HEAD", cwd=partial)
-    (partial / "a.txt").write_text("one\n")
+    (partial / "a.txt").write_text("two\n")
+    (partial / "b.txt").write_text("bee\n")
+    missing = ("cat-file", "-p", "HEAD:a.txt")
 
-    git_actions.read_status(partial)
-
+    # With Git LFS, the status asks for the old content of a changed file.
+    repo.run("config", "filter.lfs.clean", "cat", cwd=partial)
+    (file,) = git_actions.read_status(partial).files
+    assert file.path == "a.txt"
+    _refused("git_failed", lambda: git_actions.read_diff(partial, "a.txt", file.hash or ""))
+    assert git_actions._git(partial, *missing).code != 0
     assert not repo.marker.exists()
+
+    # The program does start when Git may use the network, for a write of this module and for plain Git.
+    for start in (
+        lambda: git_actions._git(partial, *missing, writes=True),
+        lambda: subprocess.run(["git", *missing], cwd=partial, capture_output=True, check=False),
+    ):
+        start()
+        assert repo.marker.exists()
+        repo.marker.unlink()
 
 
 @pytest.mark.parametrize("name", ["quote'\"", "-rf", "*", "[ab]?", "a b", "שלום.txt"])
@@ -335,7 +350,21 @@ def test_a_strange_file_name_is_committed_as_it_is(repo: _Folder, name: str) -> 
     assert repo.run("show", "--format=", "--name-only", "-z", "HEAD") == f"{name}\0"
 
 
-@pytest.mark.parametrize("name", ["new\nline", ":(glob)*", "back\\slash", "~x", "x" * 200 + "/" + "y" * 200])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "new\nline",
+        ":(glob)*",
+        "back\\slash",
+        "~x",
+        "dot.",
+        "space ",
+        "dir./x",
+        "NUL",
+        "com1.txt",
+        "x" * 200 + "/" + "y" * 200,
+    ],
+)
 def test_a_name_that_a_command_cannot_hold_is_blocked(repo: _Folder, name: str) -> None:
     """The protocol refuses such a path, so the status gives no hash for it.
 
@@ -1161,6 +1190,36 @@ def test_an_address_is_shown_without_its_password(repo: _Folder) -> None:
     assert first.remote_address == "https://example.invalid/a.git"
     assert "first" not in repr(first)
     assert repo.status().remote_key != first.remote_key
+
+
+@pytest.mark.parametrize(
+    ("address", "shown"),
+    [
+        ("https://TOKEN@github.com/o/r.git", "https://github.com/o/r.git"),
+        ("https:///TOKEN:x@github.com/o/r.git", "https:///github.com/o/r.git"),
+        ("https://///TOKEN@github.com/o/r.git", "https://///github.com/o/r.git"),
+        ("https://a b:TOKEN@github.com/o/r.git", "https://github.com/o/r.git"),
+        ("https:/\x01/TOKEN@github.com/o/r.git", "https://github.com/o/r.git"),
+        ("ssh://git@github.com/o/r.git", "ssh://github.com/o/r.git"),
+        ("git@github.com:o/r.git", "git@github.com:o/r.git"),
+    ],
+)
+def test_no_form_of_an_address_shows_its_user_part(repo: _Folder, address: str, shown: str) -> None:
+    """Git also takes a user after more than two slashes, and the message list refuses each such address.
+
+    Args:
+        repo: The clone.
+        address: The address in the settings.
+        shown: What the status shows.
+    """
+    # Not in the form of a real token, which another rule already hides.
+    repo.run("remote", "set-url", "origin", address.replace("TOKEN", "test.secret"))
+
+    status = repo.status()
+
+    assert status.remote_address == shown
+    protocol._check(status.remote_address, protocol.REMOTE_ADDRESS)
+    assert "test.secret" not in git_actions._clean(f"fatal: '{address.replace('TOKEN', 'test.secret')}' failed\nx")
 
 
 def test_only_the_folders_own_repository_is_used(repo: _Folder) -> None:
