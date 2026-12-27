@@ -1,4 +1,6 @@
-/// The types behind the generated `DesignTokens.swift`. No Apple UI framework, so Linux can test them.
+import Foundation
+
+// The types behind the generated `DesignTokens.swift`. No Apple UI framework, so Linux can test them.
 
 /// An sRGB color with an opacity.
 public struct RGBA: Hashable, Sendable {
@@ -62,11 +64,11 @@ public struct TypeToken: Hashable, Sendable {
     /// Brand font families, first choice first.
     public let faces: [String]
     /// Points at the default text size of the phone.
-    public let size: Double
+    public let size: CGFloat
     public let weight: TypeWeight
     public let textStyle: TypeScale
 
-    public init(faces: [String], size: Double, weight: TypeWeight, textStyle: TypeScale) {
+    public init(faces: [String], size: CGFloat, weight: TypeWeight, textStyle: TypeScale) {
         self.faces = faces
         self.size = size
         self.weight = weight
@@ -83,5 +85,5 @@ public struct TypeToken: Hashable, Sendable {
 
 public enum TouchTarget {
     /// The smallest width and height, in points, of a part that a person can tap.
-    public static let minimum: Double = 44
+    public static let minimum: CGFloat = 44
 }

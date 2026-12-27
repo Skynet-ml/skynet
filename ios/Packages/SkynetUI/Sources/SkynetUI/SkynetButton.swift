@@ -54,7 +54,7 @@ private struct SkynetButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .multilineTextAlignment(.center)
-            .padding(.horizontal, CGFloat(isIconOnly || kind == .plain ? 0 : SpacingTokens.lg))
+            .padding(.horizontal, isIconOnly || kind == .plain ? 0 : SpacingTokens.lg)
             .padding(.vertical, SpacingTokens.sm)
             .touchTarget()
             .foregroundStyle(foreground.color)

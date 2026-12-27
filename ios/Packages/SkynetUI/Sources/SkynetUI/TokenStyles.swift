@@ -54,7 +54,7 @@ private struct TypeTokenModifier: ViewModifier {
 
     init(token: TypeToken) {
         self.token = token
-        _size = ScaledMetric(wrappedValue: CGFloat(token.size), relativeTo: token.textStyle.textStyle)
+        _size = ScaledMetric(wrappedValue: token.size, relativeTo: token.textStyle.textStyle)
     }
 
     func body(content: Content) -> some View {
