@@ -67,7 +67,16 @@ private let delete = "DELETE /notifications/push/devices"
         await registrar.signedIn(notificationAnn)
         await registrar.tokenChanged("t1")
         await registrar.settled()
-        await #expect(throws: SessionError.signedOut) { try await registrar.signOut { throw SessionError.signedOut } }
+        system.setBadge(3)
+        await #expect(throws: SessionError.signedOut) {
+            try await registrar.signOut {
+                #expect(store.deviceOwner == "ann")
+                throw SessionError.signedOut
+            }
+        }
+        // The person is still signed in, so nothing on the phone goes.
+        #expect(system.cleared == 0)
+        #expect(system.badges.last == 3)
         await registrar.settled()
         #expect(await server.devices == ["t1": notificationAnn])
         #expect(store.deviceOwner == "ann")
@@ -82,14 +91,40 @@ private let delete = "DELETE /notifications/push/devices"
         #expect(system.badges.last == 0)
     }
 
+    /// The session ends on the phone before the server answers the revoke.
     @Test func aSlowRevokeDoesNotKeepTheOldNotifications() async {
         await registrar.signedIn(notificationAnn)
         await registrar.tokenChanged("t1")
         await registrar.settled()
         await registrar.signOut {
+            #expect(system.cleared == 0)
+            await registrar.sessionEnded()
             #expect(system.cleared == 1)
+            #expect(system.badges.last == 0)
             #expect(store.deviceOwner == nil)
         }
+        #expect(system.cleared == 1)
+    }
+
+    @Test(arguments: [notificationBen, SessionAccount(id: "link-2", email: "ann", name: "")])
+    func aSignInDuringTheRevokeKeepsItsItems(next: SessionAccount) async {
+        await registrar.signedIn(notificationAnn)
+        await registrar.tokenChanged("t1")
+        await registrar.settled()
+        await registrar.signOut {
+            await registrar.sessionEnded()
+            await registrar.signedIn(next)
+            await registrar.settled()
+            system.setBadge(3)
+        }
+        #expect(system.cleared == 1)
+        #expect(system.badges.last == 3)
+        #expect(store.deviceOwner == next.email)
+        #expect(await server.devices == ["t1": next])
+        // The end of this session is not a part of the old sign-out.
+        await registrar.sessionEnded()
+        #expect(system.cleared == 1)
+        #expect(store.deviceOwner == next.email)
     }
 
     @Test func aChangeDuringARequestIsSentAfterIt() async {

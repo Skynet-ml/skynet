@@ -22,6 +22,8 @@ public actor DeviceRegistrar {
     private let locale: String
 
     private var account: SessionAccount?
+    /// The session that `signOut` ends now, until it ended or another one began.
+    private var leaving: SessionAccount?
     private var token: String?
     private var allowed: Bool?
     private var registered: Registration?
@@ -48,6 +50,7 @@ public actor DeviceRegistrar {
             store.deviceOwner = nil
         }
         self.account = account
+        leaving = nil
         await refresh()
     }
 
@@ -69,41 +72,44 @@ public actor DeviceRegistrar {
     /// Removes the device, then revokes the link. After a failed removal the link is still
     /// revoked: the person must be able to sign out, and the server drops the device of a revoked link.
     ///
-    /// When `revokeLink` throws, the person is still signed in, so the device registers again.
+    /// When `revokeLink` throws, the person is still signed in. Then the notifications on the phone stay, and the
+    /// device registers again.
     public func signOut<Value: Sendable>(
         revokeLink: @Sendable () async throws -> Value
     ) async rethrows -> Value {
-        let leaving = account
+        let ending = account
+        leaving = ending
         account = nil
         request?.cancel()
         // A registration that arrives after the removal would bring the device back.
         await worker?.value
-        if let leaving, store.deviceOwner == leaving.email {
-            try? await NotificationClient(transport: transport, account: leaving).removeDevice()
+        if let ending, store.deviceOwner == ending.email {
+            try? await NotificationClient(transport: transport, account: ending).removeDevice()
         }
-        // Before the revoke: that call can be slow, and another person can sign in while it runs.
-        if account == nil {
-            registered = nil
-            store.deviceOwner = nil
-            system.removeDelivered()
-            system.setBadge(0)
-        }
+        if account == nil { registered = nil }
         do {
-            return try await revokeLink()
+            let value = try await revokeLink()
+            if let ending, leaving == ending { sessionEnded() }
+            return value
         } catch {
-            if let leaving, account == nil { await signedIn(leaving) }
+            if let ending, leaving == ending { await signedIn(ending) }
             throw error
         }
     }
 
     /// The session is gone, so no request can succeed. The owner and the delivered notifications stay:
-    /// a tap can still open its target after the same person signs in. They go with a deleted account.
+    /// a tap can still open its target after the same person signs in. They go after a sign-out and with a
+    /// deleted account.
+    ///
+    /// In a sign-out this comes before the server answers the revoke. That answer can be slow, and another person
+    /// can sign in while it is open.
     public func sessionEnded(accountDeleted: Bool = false) {
-        account = nil
+        let isSignOut = leaving != nil
+        (account, leaving) = (nil, nil)
         registered = nil
         request?.cancel()
         system.setBadge(0)
-        guard accountDeleted else { return }
+        guard accountDeleted || isSignOut else { return }
         store.deviceOwner = nil
         system.removeDelivered()
     }

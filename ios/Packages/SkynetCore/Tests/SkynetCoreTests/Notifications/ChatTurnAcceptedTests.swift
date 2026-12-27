@@ -79,6 +79,37 @@ import Testing
         composer.stop()
     }
 
+    /// The chat loads again and shows the message, so nobody taps "Send" a second time.
+    @Test func aLostTurnThatTheChatShowsTellsOneTime() async {
+        let composer = await composer()
+        server.fault = .losesReply
+        server.faultStays = true
+        await write("Fix the test", composer)
+        #expect(accepted.value == 0)
+        server.fault = nil
+        await composer.chat.refresh()
+        #expect(composer.state.text == "")
+        #expect(accepted.value == 1)
+        await composer.chat.refresh()
+        #expect(accepted.value == 1)
+        composer.stop()
+    }
+
+    /// "Send again" brought the same words, so the lost message goes without a word of its own.
+    @Test func theSameWordsInTwoSendsTellOneTime() async {
+        let composer = await composer()
+        server.fault = .neverArrives
+        server.faultStays = true
+        await write("Question 0", composer)
+        #expect(composer.state.notice == .notConfirmed)
+        server.fault = nil
+        await composer.sendLastAgain()
+        #expect(server.charges == 1)
+        await composer.chat.refresh()
+        #expect(accepted.value == 1)
+        composer.stop()
+    }
+
     @Test func aSteerAnApprovalAndAStopTellNothing() async {
         let composer = await composer()
         await write("Fix the test", composer)

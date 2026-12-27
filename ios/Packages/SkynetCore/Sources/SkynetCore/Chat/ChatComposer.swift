@@ -141,6 +141,8 @@ public final class ChatComposer {
         let turnID = UUID().uuidString.lowercased()
         let steerKey = UUID().uuidString.lowercased()
         var canHaveArrived = false
+        /// `onTurnAccepted` told about a message with the same words, which the chat then shows.
+        var isTold = false
         /// What the draft held.
         var draft: String?
     }
@@ -366,11 +368,22 @@ public final class ChatComposer {
         where sent.conversationID != nil
             && chat.hasMessage(sent.message.text, media: sent.mediaIDs, after: sent.after)
         {
+            let isTold = unsent.contains { $0.turnID == sent.turnID && $0.isTold }
             unsent.removeAll { $0.turnID == sent.turnID }
+            if !isTold { tellAccepted(sent) }
             guard sent.draft == state.text, state.files.map({ $0.stored?.id }) == sent.mediaIDs else { continue }
             emptyDraft(sent)
             if state.notice == .notConfirmed || state.notice == .newerMessages { state.notice = nil }
         }
+    }
+
+    /// One message in the chat can end several lost ones with its words, and it counts one time.
+    private func tellAccepted(_ sent: Unsent) {
+        for index in unsent.indices
+        where unsent[index].message == sent.message && unsent[index].mediaIDs == sent.mediaIDs {
+            unsent[index].isTold = true
+        }
+        onTurnAccepted?()
     }
 
     private func emptyDraft(_ sent: Unsent) {
@@ -432,7 +445,7 @@ public final class ChatComposer {
         state.approvals = []
         state.question = nil
         emptyDraft(sent)
-        onTurnAccepted?()
+        tellAccepted(sent)
     }
 
     private func refuse(_ failure: ChatFailure, _ sent: Unsent) async {
