@@ -894,7 +894,7 @@ async def test_a_new_turn_ends_the_mark_of_a_turn_whose_process_died(chat: _Runn
 
 @pytest.mark.usefixtures("store")
 async def test_an_editors_turn_goes_on_and_names_no_id(chat: _RunningChat) -> None:
-    """Only the owner of the chat can follow a turn, so the editor gets no id that never works."""
+    """Only the owner of the chat can follow a turn, and the owner may not see what the editor's turn cost."""
     editor = "mallory@example.com"
     with Session(chat.engine) as session:
         session.add(BillingCustomerModel(username=editor, stripe_customer_id="cus_2", balance_cents=10_000))
@@ -913,10 +913,31 @@ async def test_an_editors_turn_goes_on_and_names_no_id(chat: _RunningChat) -> No
     await client.leave()
     assert "event: conversation_meta" in client.text
     assert "turn_id" not in client.text
+    turn, _ = await _shown(chat)
+    assert turn is not None
+    for name in (editor, "alice@example.com"):
+        refused = _follow(chat, turn, name=name)
+        await refused.end()
+        assert refused.status == 404
     chat.gate.set()
     await _ended()
     assert _last_reply(chat) == (1, "re: slow")
     assert chat.charged == [editor]
+
+
+@pytest.mark.usefixtures("store")
+async def test_a_new_owner_cannot_follow_a_turn_from_before_the_transfer(chat: _RunningChat) -> None:
+    """The log outlives its turn for some minutes, and it holds what the turn cost its sender."""
+    chat.gate.set()
+    client = _start(chat)
+    await client.end()
+    with Session(chat.engine) as session:
+        session.get_one(AgentConversationModel, chat.conversation_id).username = "mallory@example.com"
+        session.commit()
+    for name in ("mallory@example.com", "alice@example.com"):
+        refused = _follow(chat, client.turn_id, name=name)
+        await refused.end()
+        assert refused.status == 404
 
 
 @pytest.mark.usefixtures("store")
