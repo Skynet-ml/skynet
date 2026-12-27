@@ -3,7 +3,8 @@
 One streaming POST that emits reasoning / tool / message events (framed by
 ``_helpers.sse_from_events``), plus a companion confirm POST so the client can
 respond to ``pending_approval`` events (the SSE channel is server → client
-only).
+only). With ``detach``, a server task runs the turn and the response only
+follows it, as any other client can (:mod:`.turn_events`).
 
 Persistence: when the caller is authenticated and ``job_store`` was wired
 in at router construction, every turn is mirrored into the
@@ -28,6 +29,7 @@ import logging
 import re
 import threading
 import time
+import traceback
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -244,6 +246,7 @@ from .agent_history import (
     ACTIVITY_STALE_SECONDS,
     ACTIVITY_WORKING,
     LOCAL_PROVIDER,
+    TURN_RUNS_KEY,
     ConversationWorkspace,
     ExtraRepository,
     _owns,
@@ -302,6 +305,7 @@ from .setup_draft import (
     hold_agent_setup_lock,
     release_agent_setup_lock,
 )
+from .turn_events import TURN_END, TurnLog, uses_turn_log
 
 if TYPE_CHECKING:
     # Its handlers import this module.
@@ -348,6 +352,13 @@ _WIZARD_KICKOFF_MARK = "[The wizard opened this screen; I typed nothing.]"
 _WIZARD_BACK_MARK = "[The wizard went back to this screen for your request; I typed nothing.]"
 # As long as the web app's own session token (``BACKEND_AUTH_TOKEN_TTL_SECONDS`` in ``shared/lib/auth.ts``).
 _WAKE_TOKEN_SECONDS = 900
+# A turn has no time limit of its own, and its tools send the turn's first token to the end. A token of the web app
+# lives for minutes, and one unanswered approval alone takes that long.
+_DETACHED_TOKEN_SECONDS = 24 * 60 * 60
+# How often a detached turn looks for a Stop that another API process stored. The user sees it within 2 seconds.
+_STORED_STOP_SECONDS = 1.0
+# The turns that run without their client, so each task needs a reference until it ends.
+_DETACHED_TASKS: set[asyncio.Task[None]] = set()
 _WAKE_FAILED = "Claude Code did not finish its reply to a background task that ended."
 # A wake turn runs with no client, so its task needs a reference until it ends.
 _WAKE_TASKS: set[asyncio.Task[Any]] = set()
@@ -759,6 +770,15 @@ class GeneralistAgentRequest(BaseModel):
             "turn keeps them."
         ),
     )
+    detach: bool = Field(
+        default=False,
+        description=(
+            "Whether the turn goes on when the client leaves. Its events then have an ``id``, and ``turn_end`` is the "
+            "last one. ``conversation_meta`` names the ``turn_id`` with which the chat's owner can follow the turn "
+            "again. It always needs a ``steer_key``, with which Stop finds the turn. A turn that is not saved, and the "
+            "desktop app, end with their client all the same."
+        ),
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -787,6 +807,20 @@ class GeneralistAgentRequest(BaseModel):
         """
         if not set(self.media_cards) <= set(self.media_ids):
             raise ValueError("media_cards keys must be in media_ids.")
+        return self
+
+    @model_validator(mode="after")
+    def _stop_reaches_a_detached_turn(self) -> GeneralistAgentRequest:
+        """Refuse a turn that goes on without its client and that Stop cannot find.
+
+        Returns:
+            The request.
+
+        Raises:
+            ValueError: ``detach`` is set without a ``steer_key``.
+        """
+        if self.detach and self.steer_key is None:
+            raise ValueError("detach needs a steer_key.")
         return self
 
 
@@ -1333,11 +1367,40 @@ def _turn_owner(
         if not claim.overlaps:
             # The new turn's own calls must never look like the ones of a turn that died.
             restore_lost_calls(session, conversation_id, partial(late_work_runs, session, conversation_id))
+            _end_dead_marks(session, conversation_id)
         chat_turns.mark(row, at, at)
         row.activity = ACTIVITY_WORKING
         row.activity_at = claim.beat
         session.commit()
     return claim
+
+
+def _end_dead_marks(session: Session, conversation_id: str) -> None:
+    """Take the running mark from the turns of a chat in which none runs: their process died before it did so.
+
+    Else such a turn looks like the running one as soon as the chat is busy again.
+
+    Args:
+        session: The open DB session, which holds the chat's lock.
+        conversation_id: The chat.
+    """
+    marked = select(AgentMessageModel).where(
+        AgentMessageModel.conversation_id == conversation_id,
+        AgentMessageModel.role == "user",
+        AgentMessageModel.router_metadata[TURN_RUNS_KEY].as_boolean().is_(True),
+    )
+    for message in session.scalars(marked.with_for_update()):
+        _drop_turn_mark(message)
+
+
+def _drop_turn_mark(message: AgentMessageModel) -> None:
+    """Take the mark of a running turn from a user row.
+
+    Args:
+        message: The row, which its session locks: the turn's other writes replace the same value.
+    """
+    kept = {key: value for key, value in (message.router_metadata or {}).items() if key != TURN_RUNS_KEY}
+    message.router_metadata = kept or None
 
 
 def _newest_message_asks(session: Session, conversation_id: str) -> bool:
@@ -1728,6 +1791,7 @@ class _TurnStreamingResponse(_ChatStreamingResponse):
         conversation_id: str | None,
         stages: Sequence[AsyncIterator[dict[str, Any]]],
         on_close: Callable[[], Awaitable[None]],
+        turn_id: str | None = None,
         **kwargs: Any,
     ) -> None:
         """Build the response.
@@ -1737,9 +1801,11 @@ class _TurnStreamingResponse(_ChatStreamingResponse):
             conversation_id: The chat, or ``None`` when it is not stored.
             stages: As in :class:`_ChatStreamingResponse`.
             on_close: Runs once the response ends or fails.
+            turn_id: The turn's id, or ``None`` when it is not stored.
             **kwargs: The :class:`StreamingResponse` options.
         """
         super().__init__(content, conversation_id, stages, **kwargs)
+        self.turn_id = turn_id
         self._on_close = on_close
         # Set while phone control is on; a task of the server then reads the turn.
         self.live: LiveTurn | None = None
@@ -1765,6 +1831,86 @@ class _TurnStreamingResponse(_ChatStreamingResponse):
         finally:
             while self._last_steps:
                 self._last_steps.pop()()
+
+
+async def _watch_stored_stop(turn_end: TurnEnd) -> None:
+    """End a detached turn within 2 seconds when another API process stored the user's Stop.
+
+    Args:
+        turn_end: The turn's end, with its owner and key.
+    """
+    if turn_end.steer_key is None:
+        return
+    stops = get_pi_subagent_stops()
+    while True:
+        await asyncio.sleep(_STORED_STOP_SECONDS)
+        if await asyncio.to_thread(stops.take_stored_stop, turn_end.steer_key, turn_end.owner):
+            stop_turn(turn_end.owner, turn_end.steer_key)
+            return
+
+
+async def _run_detached(response: _TurnStreamingResponse, log: TurnLog) -> None:
+    """Run a turn to its end with no client, and write its events to its log.
+
+    The turn ends on the same path as with a client: the response saves, charges and frees everything. Only
+    its receiver is another one.
+
+    Args:
+        response: The turn.
+        log: Its log.
+    """
+
+    async def receive() -> Message:
+        """Wait forever: no client can leave.
+
+        Returns:
+            Never.
+        """
+        return await asyncio.Future()
+
+    async def send(message: Message) -> None:
+        """Write one event to the log.
+
+        Args:
+            message: The ASGI message.
+        """
+        text = message.get("body", b"").decode()
+        # Each follower gets keep-alive comments of its own.
+        if text and not text.startswith(":"):
+            log.append(text)
+
+    writing = asyncio.create_task(log.write())
+    stopping = asyncio.create_task(_watch_stored_stop(response.turn_end))
+    try:
+        await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
+    except Exception as error:
+        # Without the error's own text, which can hold the user's words.
+        frames = "".join(traceback.format_tb(error.__traceback__))
+        logger.log(logging.ERROR, "A detached chat turn failed: %s\n%s", type(error).__name__, frames)
+    finally:
+        stopping.cancel()
+        # After the response, so a client that reads it finds the reply saved and charged.
+        log.append(TURN_END)
+        await asyncio.wait({writing})
+
+
+def _detach(response: _TurnStreamingResponse, turn_id: str) -> StreamingResponse:
+    """Give a turn to a task of its own, and answer its client with the turn's events.
+
+    Args:
+        response: The turn, which did not start.
+        turn_id: Its id.
+
+    Returns:
+        The response that follows the turn.
+    """
+    response.turn_end.detached = True
+    log = TurnLog(turn_id)
+    follower = log.follow()
+    task = asyncio.create_task(_run_detached(response, log))
+    _DETACHED_TASKS.add(task)
+    task.add_done_callback(_DETACHED_TASKS.discard)
+    return follower
 
 
 def _saved_times(before: datetime | None, after: datetime) -> dict[str, str | None]:
@@ -2126,7 +2272,7 @@ def _persist_user_turn(
             the caller checked the quota.
         HTTPException: 404 when an attached file is deleted before it attaches.
     """
-    metadata: dict[str, Any] = {**(remote or {}), **({"steer": True} if steer else {})}
+    metadata: dict[str, Any] = {**(remote or {}), **({"steer": True} if steer else {TURN_RUNS_KEY: True})}
     if compaction:
         metadata["compaction"] = compaction
     if author:
@@ -2791,6 +2937,24 @@ def _follows_wake_turn(job_store, conversation_id: str, user_message_id: int) ->
     return before == _WAKE_MARK
 
 
+def _end_turn_mark(job_store, user_message_id: int) -> None:
+    """Take the mark of a running turn from its user row; never raise.
+
+    Args:
+        job_store: Job-store instance whose engine backs the DB session.
+        user_message_id: The row.
+    """
+    try:
+        with Session(job_store.engine) as session:
+            message = session.get(AgentMessageModel, user_message_id, with_for_update=True)
+            if message is None:
+                return
+            _drop_turn_mark(message)
+            session.commit()
+    except Exception:
+        logger.exception("Failed to store that the turn ended")
+
+
 def _delete_message(job_store, message_id: int) -> None:
     """Delete one stored message.
 
@@ -3152,6 +3316,7 @@ async def _wrap_with_persistence(
     late_subagents: LateSubagents | None = None,
     turn_end: TurnEnd | None = None,
     live_turn: Callable[[], LiveTurn | None] = lambda: None,
+    turn_id: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Mirror upstream SSE events, accumulate state, persist on ``done``.
 
@@ -3201,6 +3366,7 @@ async def _wrap_with_persistence(
         late_subagents: Stores the ends of the subagents that work on after the reply.
         turn_end: Why the turn ended. A cut-off turn stores its open calls by it.
         live_turn: Gives the turn that phone control follows; the stored reply keeps who answered its requests.
+        turn_id: The id with which a client can follow the turn again, or ``None`` when none can.
 
     Yields:
         The same ``{event, data}`` mappings the SSE serializer expects, with
@@ -3351,6 +3517,8 @@ async def _wrap_with_persistence(
             except Exception:
                 logger.exception("Failed to release the agent's setup lease")
         if end_activity:
+            if user_message_id is not None:
+                _end_turn_mark(job_store, user_message_id)
             try:
                 _store_activity_sync(True)
             except Exception:
@@ -3608,6 +3776,8 @@ async def _wrap_with_persistence(
                     _follows_wake_turn, job_store, conversation_id, user_message_id
                 ):
                     meta["after_wake"] = True
+            if turn_id is not None:
+                meta["turn_id"] = turn_id
             yield {"event": "conversation_meta", "data": meta}
         await _mark(ACTIVITY_WORKING)
         if tracking:
@@ -5438,8 +5608,10 @@ def _merge_wizard_patch(state: dict[str, Any], result: Any) -> None:
             state[str(key)] = value
 
 
-def _wake_authorization(username: str, authorization: str | None, link_id: str | None = None) -> str | None:
-    """Return a header the platform tools of a wake turn can use.
+def _wake_authorization(
+    username: str, authorization: str | None, link_id: str | None = None, seconds: int = _WAKE_TOKEN_SECONDS
+) -> str | None:
+    """Return a header the platform tools of a turn without a client can use.
 
     Background work can run for hours, and the web app's session token of the message
     that started it lives for minutes, so the wake turn signs a new one for the account.
@@ -5448,6 +5620,7 @@ def _wake_authorization(username: str, authorization: str | None, link_id: str |
         username: The account the chat's turn ran for.
         authorization: The bearer header of the message that started the work.
         link_id: The Mac link that sent the message, or ``None`` for the web app.
+        seconds: How long a new token is valid.
 
     Returns:
         A new session header, or ``authorization`` when it is a personal access token.
@@ -5456,7 +5629,7 @@ def _wake_authorization(username: str, authorization: str | None, link_id: str |
     if is_api_token(token) or settings.backend_auth_secret is None:
         return authorization
     secret = settings.backend_auth_secret.get_secret_value()
-    return f"Bearer {session_token(username, secret, seconds=_WAKE_TOKEN_SECONDS, link_id=link_id)}"
+    return f"Bearer {session_token(username, secret, seconds=seconds, link_id=link_id)}"
 
 
 async def _followed_by_schedule(
@@ -5757,6 +5930,8 @@ def create_generalist_agent_router(
             raise
         for lock in held:
             response.then(lock.release)
+        if uses_turn_log(req.detach) and response.turn_id is not None:
+            return _detach(response, response.turn_id)
         return live_turns.detach(response, failed=_FAILED_EVENT, deleted=_CHAT_DELETED_EVENT)
 
     async def _start_turn(
@@ -5900,6 +6075,8 @@ def create_generalist_agent_router(
                         "conversation_id": conversation_id,
                         "chat_history": history,
                         "compaction_summary": summary,
+                        # No client asked for this turn, so nobody follows it.
+                        "detach": False,
                         "media_ids": [],
                         "model_tags": [],
                         "model_parts": [],
@@ -6151,6 +6328,7 @@ def create_generalist_agent_router(
         # The claim's ``working`` mark keeps an ownership transfer out until the
         # persistence wrapper takes it over; a turn that stops before then puts it
         # back, here or in the response when the stream never starts.
+        user_message_id: int | None = None
         try:
             # An editor's turn gets no tool that reaches the owner's command box, repository binding, folder,
             # files, saved secrets or connectors: the chat's runner is keyed by the chat, not by the caller.
@@ -6302,6 +6480,11 @@ def create_generalist_agent_router(
             if remote is not None and conversation_id and user_message_id is not None:
                 is_new = req.conversation_id is None
                 take_back = partial(_take_back_message, job_store, conversation_id, user_message_id, is_new)
+            if uses_turn_log(req.detach) and user_message_id is not None:
+                # The turn can outlive the caller's token. A turn that is not stored ends with its client.
+                authorization = _wake_authorization(
+                    current_user.username, authorization, current_user.link_id, _DETACHED_TOKEN_SECONDS
+                )
             if (
                 settings.local_mode
                 and conversation_id
@@ -6401,6 +6584,8 @@ def create_generalist_agent_router(
             if not conversation_id:
                 await asyncio.to_thread(_release_turn_claim, job_store, req.conversation_id, claim)
         except BaseException:
+            if user_message_id is not None:
+                await _finish_in_thread(_end_turn_mark, job_store, user_message_id)
             if take_back is not None:
                 await _finish_in_thread(take_back)
             if claim.beat is not None:
@@ -6801,6 +6986,8 @@ def create_generalist_agent_router(
             state = await _stop_for_context(turn_context)
             return {**state, **sent_state} if state else None
 
+        # The id of the user row, so any API process finds the turn's chat and owner by it.
+        turn_id = str(user_message_id) if user_message_id is not None else None
         stream_started = threading.Event()
         source = _turn_source()
         if own_key:
@@ -6850,6 +7037,9 @@ def create_generalist_agent_router(
             saved_times=saved_times,
             turn_end=turn_end,
             live_turn=lambda: live,
+            # Clients that do not send ``detach`` compare on the stream as it was, and their turn has no events to follow.
+            # Only the chat's owner can follow a turn.
+            turn_id=turn_id if uses_turn_log(req.detach) and not guest else None,
         )
         if title_task is not None and conversation_id:
             if cli_title:
@@ -6899,7 +7089,11 @@ def create_generalist_agent_router(
 
         async def _release_unstarted() -> None:
             """Put back the claim when the stream never started, so its wrapper never took the claim over."""
-            if claim.beat is not None and not stream_started.is_set():
+            if stream_started.is_set():
+                return
+            if user_message_id is not None:
+                await _finish_in_thread(_end_turn_mark, job_store, user_message_id)
+            if claim.beat is not None:
                 await _finish_in_thread(_release_turn_claim, job_store, req.conversation_id, claim)
 
         response = _TurnStreamingResponse(
@@ -6908,6 +7102,7 @@ def create_generalist_agent_router(
             # The reply is saved first, and the agent stops before the metering reads its usage.
             (persisted, source, metered, charged),
             _release_unstarted,
+            turn_id,
             turn_end=turn_end,
             media_type="text/event-stream",
             headers={

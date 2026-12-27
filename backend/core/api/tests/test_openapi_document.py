@@ -56,3 +56,26 @@ def test_the_document_has_no_route_of_phone_control(app_client) -> None:
     client = app_client[0]
     assert client.get("/local/remote-control").status_code in {401, 404}
     assert "remote-control" not in client.get("/openapi.json").text
+
+
+def test_the_document_shows_how_a_client_leaves_and_follows_a_turn(app_client) -> None:
+    """``detach`` and the running turn are optional, and the route that follows a turn names its resume header.
+
+    Args:
+        app_client: The real app with patched dependencies.
+    """
+    document = app_client[0].app.openapi()
+    schemas = document["components"]["schemas"]
+    assert schemas["GeneralistAgentRequest"]["properties"]["detach"]["default"] is False
+    for name, field in (
+        ("GeneralistAgentRequest", "detach"),
+        ("ConversationSummary", "turn_id"),
+        ("ConversationDetail", "turn_id"),
+    ):
+        assert field in schemas[name]["properties"]
+        assert field not in schemas[name]["required"]
+    route = document["paths"]["/optimizations/generalist-agent/turns/{turn_id}/events"]["get"]
+    assert {item["name"]: item["required"] for item in route["parameters"] if item["in"] != "header"} == {
+        "turn_id": True
+    }
+    assert "last-event-id" in {item["name"] for item in route["parameters"]}
