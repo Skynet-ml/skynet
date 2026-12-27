@@ -129,17 +129,6 @@ export function signedAmount(cents: number, amount: string): string {
 }
 
 /**
- * Format a 0–100-scale improvement delta with an explicit sign. A 0.3-point
- * gain renders "+0.3%", not "+30%": the value is already in percentage points,
- * so it is never rescaled.
- * @example 15 → "+15.0%", -5 → "-5.0%"
- */
-export function formatImprovement(v: number | undefined | null): string {
-  if (v == null) return "—";
-  return v >= 0 ? `+${v.toFixed(1)}%` : `${v.toFixed(1)}%`;
-}
-
-/**
  * Format a byte count as a compact human-readable size.
  * @example 0 → "0 B", 1536 → "1.5 KB", 5_242_880 → "5 MB"
  */

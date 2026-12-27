@@ -30,6 +30,7 @@ import {
 import { usePinchZoom } from "../lib/pinch-zoom";
 import { nextStop, type TreeStop } from "../lib/tree-keys";
 import { displayCandidateId, type RejectedNode, type TrajectoryNode } from "../lib/types";
+import { useFullscreenButtonFocus } from "../lib/use-fullscreen-button-focus";
 import { formatBlackboxScore, sentenceCase } from "@/shared/lib";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { TERMS } from "@/shared/lib/terms";
@@ -241,6 +242,7 @@ export function TrajectoryTree({
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
+  const fullscreenButton = useFullscreenButtonFocus(isMaximized);
   const [layers, setLayers] = useState<LayerVisibility>({
     score: true,
     winner: true,
@@ -712,15 +714,17 @@ export function TrajectoryTree({
           onClick={resetView}
         />
         <CanvasControlDivider />
-        <CanvasControlButton
-          icon={isMaximized ? ArrowsIn : ArrowsOut}
-          label={
-            isMaximized
-              ? msg("trajectory.controls.fullscreen_exit")
-              : msg("trajectory.controls.fullscreen_enter")
-          }
-          onClick={() => setIsMaximized((v) => !v)}
-        />
+        <span ref={fullscreenButton} className="contents">
+          <CanvasControlButton
+            icon={isMaximized ? ArrowsIn : ArrowsOut}
+            label={
+              isMaximized
+                ? msg("trajectory.controls.fullscreen_exit")
+                : msg("trajectory.controls.fullscreen_enter")
+            }
+            onClick={() => setIsMaximized((v) => !v)}
+          />
+        </span>
       </CanvasControlGroup>
 
       <div

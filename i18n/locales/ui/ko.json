@@ -5406,6 +5406,7 @@
   "sidebar.chats.deleted_count": "삭제된 채팅: {count}",
   "sidebar.chats.delete_failed_count": "삭제되지 않은 채팅: {count}",
   "sidebar.chats.delete_failed": "채팅을 삭제하지 못했습니다. 다시 시도하세요.",
+  "sidebar.chats.open_failed": "채팅을 열지 못했습니다. 다시 시도하세요.",
   "artifacts.tab_menu.close": "탭 닫기",
   "artifacts.tab_menu.close_others": "다른 탭 닫기",
   "artifacts.tab_menu.close_right": "오른쪽 탭 닫기",

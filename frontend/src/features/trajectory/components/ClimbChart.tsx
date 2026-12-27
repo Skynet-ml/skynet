@@ -47,6 +47,7 @@ import {
 } from "../lib/climb-view";
 import { usePinchZoom } from "../lib/pinch-zoom";
 import { displayCandidateId } from "../lib/types";
+import { useFullscreenButtonFocus } from "../lib/use-fullscreen-button-focus";
 import { drawerIsOpen, FocusRing } from "./TrajectoryTree";
 
 // The palette mirrors TrajectoryTree so a climb and a tree read as one family.
@@ -201,6 +202,7 @@ export function ClimbChart({
   const [view, setView] = useState<View>({ k: 1, tx: 0, ty: 0 });
   const [isDragging, setIsDragging] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
+  const fullscreenButton = useFullscreenButtonFocus(isMaximized);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [layers, setLayers] = useState<LayerVisibility>({
     improved: true,
@@ -632,15 +634,17 @@ export function ClimbChart({
           onClick={resetView}
         />
         <CanvasControlDivider />
-        <CanvasControlButton
-          icon={isMaximized ? ArrowsIn : ArrowsOut}
-          label={
-            isMaximized
-              ? msg("trajectory.controls.fullscreen_exit")
-              : msg("trajectory.controls.fullscreen_enter")
-          }
-          onClick={() => setIsMaximized((prev) => !prev)}
-        />
+        <span ref={fullscreenButton} className="contents">
+          <CanvasControlButton
+            icon={isMaximized ? ArrowsIn : ArrowsOut}
+            label={
+              isMaximized
+                ? msg("trajectory.controls.fullscreen_exit")
+                : msg("trajectory.controls.fullscreen_enter")
+            }
+            onClick={() => setIsMaximized((prev) => !prev)}
+          />
+        </span>
       </CanvasControlGroup>
 
       <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex justify-center px-3 pb-3">

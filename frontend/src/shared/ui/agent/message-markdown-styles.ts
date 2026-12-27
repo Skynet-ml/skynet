@@ -150,6 +150,16 @@ export const MARKDOWN_CSS = `
     text-decoration-color: currentColor;
   }
 
+  /* The keyboard focus mark. An outline follows a link that wraps over two lines. */
+  .md-root a:focus-visible,
+  .md-image-note:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  .md-root a:focus-visible {
+    border-radius: 2px;
+  }
+
   /* GFM footnotes: a small reference number, and the notes under a rule at the end. */
   .md-root sup a {
     text-decoration: none;
@@ -340,6 +350,9 @@ export const MARKDOWN_CSS = `
   .md-user a:hover {
     color: inherit;
     text-decoration-color: currentColor;
+  }
+  .md-user a:focus-visible {
+    outline-color: currentColor;
   }
 }
 

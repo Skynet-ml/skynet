@@ -219,7 +219,7 @@ export function WorkspaceStrip() {
               key={d.id}
               href={datasetHref(d.id)}
               name={d.name}
-              meta={formatMsg("datasets.count.rows", { count: d.row_count })}
+              meta={formatMsg("datasets.count.rows", { count: d.row_count.toLocaleString(locale) })}
             />
           ))
         )}

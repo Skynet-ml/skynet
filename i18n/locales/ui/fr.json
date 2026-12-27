@@ -5406,6 +5406,7 @@
   "sidebar.chats.deleted_count": "Chats supprimés : {count}",
   "sidebar.chats.delete_failed_count": "Chats non supprimés : {count}",
   "sidebar.chats.delete_failed": "Impossible de supprimer le chat. Réessayez.",
+  "sidebar.chats.open_failed": "Impossible d'ouvrir le chat. Réessayez.",
   "artifacts.tab_menu.close": "Fermer l’onglet",
   "artifacts.tab_menu.close_others": "Fermer les autres onglets",
   "artifacts.tab_menu.close_right": "Fermer les onglets suivants",

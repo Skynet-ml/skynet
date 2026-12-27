@@ -39,13 +39,13 @@ export function SearchSuggestions({
       {hasRecent && (
         <div className="flex flex-col gap-0.5">
           <div className="flex items-center justify-between px-2 py-1">
-            <span className="text-[11px] font-medium tracking-wide text-foreground/40">
+            <span className="text-[11px] font-medium tracking-wide text-muted-foreground">
               {msg("explore.suggest.recent")}
             </span>
             <button
               type="button"
               onClick={onClearRecent}
-              className="rounded px-1.5 py-0.5 text-[11px] text-foreground/45 transition-colors cursor-pointer hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+              className="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors cursor-pointer hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {msg("explore.suggest.clear")}
             </button>
@@ -61,7 +61,9 @@ export function SearchSuggestions({
                 className="size-3.5 shrink-0 text-foreground/35"
                 aria-hidden="true"
               />
-              <span className="min-w-0 truncate">{q}</span>
+              <span dir="auto" className="min-w-0 truncate">
+                {q}
+              </span>
             </button>
           ))}
         </div>
@@ -70,7 +72,7 @@ export function SearchSuggestions({
       {hasSuggestions && (
         <div className="flex flex-col gap-1 pt-1">
           {hasRecent && <div className="mx-2 mb-1 border-t border-border/60" aria-hidden="true" />}
-          <span className="px-2 py-1 text-[11px] font-medium tracking-wide text-foreground/40">
+          <span className="px-2 py-1 text-[11px] font-medium tracking-wide text-muted-foreground">
             {msg("explore.suggest.popular")}
           </span>
           <div className="flex flex-wrap gap-1.5 px-1 pb-1">
@@ -79,7 +81,7 @@ export function SearchSuggestions({
                 key={s}
                 type="button"
                 onClick={() => onSelect(s)}
-                className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-[12.5px] text-foreground/80 transition-colors cursor-pointer hover:border-foreground/30 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+                className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-[12.5px] text-foreground/80 transition-colors cursor-pointer hover:border-foreground/30 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <TrendUp className="size-3 shrink-0 text-foreground/35" aria-hidden="true" />
                 <span dir="auto" className="min-w-0 truncate">

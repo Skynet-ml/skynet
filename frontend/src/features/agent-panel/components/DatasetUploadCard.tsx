@@ -652,7 +652,7 @@ export function DatasetUploadCard({ call, disabled, onConfirm }: DatasetUploadCa
                 className={cn(
                   "group flex h-[164px] w-full flex-col items-center justify-center gap-3 rounded-md border-2 border-dashed px-4",
                   "cursor-pointer bg-muted outline-none transition-colors duration-150",
-                  "focus-visible:ring-2 focus-visible:ring-primary/45",
+                  "focus-visible:ring-2 focus-visible:ring-ring",
                   dragOver
                     ? "border-primary bg-primary-fill/10"
                     : "border-border hover:border-foreground/25",
