@@ -6,10 +6,12 @@ draft. A phone chat can run with no page open, so the server applies the patch
 to the chat's draft when the tool ends.
 
 Each save is one locked read, change and write of the current draft. It leaves
-the setup to an open page that holds the edit lease, and to a running submit.
-With no lease, the turn takes the agent's lease from its first save, so a page
-that opens during the turn waits and then loads the whole setup. A phone may
-save beside it: its save names a revision, so a stale one changes nothing.
+the setup to an open page that holds the edit lease, to a web or Mac turn, whose
+fields wait in its page, and to a running submit. With no lease, the turn takes
+the lease under ``PHONE_TURN_CLIENT_ID``
+from its first save, so a page that opens during the turn waits and then loads
+the whole setup. A phone may save beside it: its save names a revision, so a
+stale one changes nothing.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ from .routers.setup_draft import (
     AGENT_CLIENT_ID,
     AGENT_SETUP_LEASE_SECONDS,
     PAGE_WRITER_PREFIX,
+    PHONE_TURN_CLIENT_ID,
     SUBMIT_CLIENT_PREFIX,
     _holder,
     load_chat_setup_draft,
@@ -156,8 +159,6 @@ def _delete_files(workspace: dict[str, Any], paths: list[str]) -> None:
     left = {path: text for path, text in files.items() if path not in paths or path in _FIXED_FILES}
     if len(left) != len(files):
         workspace["files"] = left
-        if not left and not paths:
-            workspace.pop("filesBase", None)
 
 
 def _apply_key(state: dict[str, Any], patch: Mapping[str, Any], key: str) -> bool:
@@ -266,8 +267,8 @@ def save_turn_patch(
 
     Returns:
         ``{"revision", "fields"}`` of the draft, with ``skipped`` for the setup
-        keys that the server did not save; or ``None`` when an open page or a
-        submit has the setup, the setup became a run in this turn, or the patch
+        keys that the server did not save; or ``None`` when an open page, a
+        web or Mac turn or a submit has the setup, the setup became a run in this turn, or the patch
         has no setup key. Then whether the turn holds the agent's lease.
 
     Raises:
@@ -280,7 +281,7 @@ def save_turn_patch(
         assert row is not None
         now = datetime.now(UTC)
         holder = _holder(row, now)
-        if holder is not None and holder.startswith((PAGE_WRITER_PREFIX, SUBMIT_CLIENT_PREFIX)):
+        if holder == AGENT_CLIENT_ID or (holder or "").startswith((PAGE_WRITER_PREFIX, SUBMIT_CLIENT_PREFIX)):
             return None, False
         if row.deleted and (row.deleted_revision or 0) > deleted_before:
             return None, False
@@ -301,9 +302,9 @@ def save_turn_patch(
             "staged_dataset_id": (previous or {}).get("staged_dataset_id"),
         }
         revision = save_chat_setup_draft(session, username, conversation_id, draft, job_store=job_store)
-        held = lease and holder in (None, AGENT_CLIENT_ID)
+        held = lease and holder in (None, PHONE_TURN_CLIENT_ID)
         if held:
-            row.lock_client_id = AGENT_CLIENT_ID
+            row.lock_client_id = PHONE_TURN_CLIENT_ID
             row.lock_expires_at = now + timedelta(seconds=AGENT_SETUP_LEASE_SECONDS)
         session.commit()
     return {"revision": revision, "fields": fields, **unsaved}, held

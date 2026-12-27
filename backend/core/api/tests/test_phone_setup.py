@@ -645,13 +645,16 @@ def test_a_restored_draft_counts_its_whole_size(phone: _Phone, monkeypatch: pyte
     assert phone.save(seen).status_code == 413
 
 
-async def _turn(phone: _Phone, *patches: Any, phone_owner: str | None = ALICE) -> list[dict[str, Any]]:
+async def _turn(
+    phone: _Phone, *patches: Any, phone_owner: str | None = ALICE, tool: str = "update_wizard_state"
+) -> list[dict[str, Any]]:
     """Run a chat turn whose tools return wizard patches, and collect the tool results that the client gets.
 
     Args:
         phone: The phone whose chat runs.
         *patches: Each a patch, or a function to call between two tools.
         phone_owner: The account of a phone turn, or ``None`` for a web turn.
+        tool: The first tool's name; each later one is ``update_wizard_state``.
 
     Returns:
         The results.
@@ -663,12 +666,9 @@ async def _turn(phone: _Phone, *patches: Any, phone_owner: str | None = ALICE) -
             if callable(patch):
                 await asyncio.to_thread(patch)
                 continue
-            yield {"event": "tool_start", "data": {"id": f"t{number}", "tool": "update_wizard_state", "arguments": {}}}
-            result = {"wizard_state": patch}
-            yield {
-                "event": "tool_end",
-                "data": {"id": f"t{number}", "tool": "update_wizard_state", "status": "ok", "result": result},
-            }
+            data = {"id": f"t{number}", "tool": "update_wizard_state" if number else tool}
+            yield {"event": "tool_start", "data": {**data, "arguments": {}}}
+            yield {"event": "tool_end", "data": {**data, "status": "ok", "result": {"wizard_state": patch}}}
         yield {"event": "done", "data": {"assistant_message": "ok"}}
 
     store, chat = phone.setup.api.store, _CHAT["conversation_id"]
@@ -775,6 +775,62 @@ async def test_the_phones_own_lease_stays_and_the_turn_saves(phone: _Phone) -> N
     results = await _turn(phone, _PATCH)
     assert results[0]["setup_draft"]["revision"] == 1
     assert phone.setup.row_of("phone-chat", ALICE).lock_client_id == "phone-1"
+
+
+@pytest.mark.usefixtures("no_embed")
+@pytest.mark.parametrize("tool", ["start_optimization", "update_wizard_state"])
+async def test_a_phone_saves_beside_a_phone_turn_that_holds_the_lease(phone: _Phone, tool: str) -> None:
+    """The phone turn's lease lets the phone save, keeps each page out and reads as the agent's to an old page."""
+    seen: dict[str, Any] = {}
+
+    def other_clients() -> None:
+        """Save from the phone and try to edit from a page while the turn runs."""
+        page = {**_CHAT, "writer": "page-1", "take_over": True}
+        seen["page"] = phone.client.post(f"{_DRAFT}/lock", json=page, headers=phone.other).json()
+        body = {"left_at": 1, "values": _values(_state())}
+        params = {**_CHAT, "base_revision": 1, "writer": "page-1"}
+        seen["page save"] = phone.client.put(_DRAFT, params=params, json=body, headers=phone.other).status_code
+        seen["phone save"] = phone.save(_state(task={"background": "From the phone."})).status_code
+
+    first = {"start_optimization": {}, "update_wizard_state": _PATCH}[tool]
+    results = await _turn(phone, first, other_clients, {"job_description": "Later."}, tool=tool)
+    assert (seen["page"]["held"], seen["page"]["agent"]) == (False, True)
+    assert (seen["page save"], seen["phone save"]) == (409, 200)
+    assert results[-1]["setup_draft"]["fields"] == ["job_description"]
+    state = _stored(phone)
+    assert (state["task"]["background"], state["meta"]["description"]) == ("From the phone.", "Later.")
+    assert phone.setup.row_of("phone-chat", ALICE).lock_client_id is None
+
+
+@pytest.mark.usefixtures("no_embed")
+async def test_a_phone_cannot_save_during_a_web_turn_that_holds_the_lease(phone: _Phone) -> None:
+    """The open page saves a web turn's fields after the turn, so a phone's save would make that save stale."""
+    revision = phone.store(_state())
+    saves: list[Any] = []
+
+    def save() -> None:
+        """Save from the phone while the web turn runs."""
+        saves.append(phone.save(_state(task={"background": "From the phone."})))
+
+    await _turn(phone, {}, save, phone_owner=None, tool="start_optimization")
+    assert (saves[0].status_code, _code(saves[0])) == (409, "wizard.setup_draft.locked")
+    assert phone.setup.row_of("phone-chat", ALICE).revision == revision
+
+
+@pytest.mark.usefixtures("no_embed")
+async def test_a_phone_turn_saves_nothing_beside_a_web_turn(phone: _Phone) -> None:
+    """The agent's save of a phone turn also waits for the web turn's page, and neither turn frees the other's lease."""
+    revision = phone.store(_state())
+    setup_draft.hold_agent_setup_lock(phone.setup.engine, "phone-chat", 60)
+    assert await _turn(phone, _PATCH) == [{"wizard_state": _PATCH}]
+    row = phone.setup.row_of("phone-chat", ALICE)
+    assert (row.revision, row.lock_client_id) == (revision, setup_draft.AGENT_CLIENT_ID)
+    setup_draft.release_agent_setup_lock(phone.setup.engine, "phone-chat")
+
+    setup_draft.hold_agent_setup_lock(phone.setup.engine, "phone-chat", 60, setup_draft.PHONE_TURN_CLIENT_ID)
+    setup_draft.hold_agent_setup_lock(phone.setup.engine, "phone-chat", 60)
+    setup_draft.release_agent_setup_lock(phone.setup.engine, "phone-chat")
+    assert phone.setup.row_of("phone-chat", ALICE).lock_client_id == setup_draft.PHONE_TURN_CLIENT_ID
 
 
 @pytest.mark.usefixtures("no_embed")

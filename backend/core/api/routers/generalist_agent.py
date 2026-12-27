@@ -287,7 +287,9 @@ from .late_subagents import (
 )
 from .local_runtime import require_local_mode
 from .setup_draft import (
+    AGENT_CLIENT_ID,
     AGENT_SETUP_LEASE_SECONDS,
+    PHONE_TURN_CLIENT_ID,
     SETUP_DRAFT_WRITE_TOOLS,
     hold_agent_setup_lock,
     release_agent_setup_lock,
@@ -3219,6 +3221,7 @@ async def _wrap_with_persistence(
     # threads that a cancel does not stop, so this lock orders them, and a renew
     # that starts after the release writes nothing.
     lease_lock = threading.Lock()
+    lease_id = AGENT_CLIENT_ID if phone_owner is None else PHONE_TURN_CLIENT_ID
     lease_started = False
     lease_closed = False
     # A phone turn's save can take the lease in its thread, after a cancel read ``lease_started``.
@@ -3231,7 +3234,7 @@ async def _wrap_with_persistence(
         with lease_lock:
             if lease_closed or conversation_id is None:
                 return
-            hold_agent_setup_lock(job_store.engine, conversation_id, AGENT_SETUP_LEASE_SECONDS)
+            hold_agent_setup_lock(job_store.engine, conversation_id, AGENT_SETUP_LEASE_SECONDS, lease_id)
 
     def _release_lease_sync() -> None:
         """Release the agent's setup lease once; later renews write nothing.
@@ -3243,7 +3246,7 @@ async def _wrap_with_persistence(
         with lease_lock:
             lease_closed = True
             if conversation_id is not None:
-                release_agent_setup_lock(job_store.engine, conversation_id)
+                release_agent_setup_lock(job_store.engine, conversation_id, lease_id)
 
     async def _hold_lease() -> None:
         """Take or renew the agent's setup lease; never raise."""

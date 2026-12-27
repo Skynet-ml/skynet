@@ -24,6 +24,8 @@ fails while the lease is live, so a second page stays read-only until the
 user takes over. A page's lease id is its ``writer`` id. An agent turn that
 calls a tool in ``SETUP_DRAFT_WRITE_TOOLS`` holds the lease under
 ``AGENT_CLIENT_ID`` until the turn ends, and a page cannot take it over. A
+phone's turn, which saves its setup on the server, holds it under
+``PHONE_TURN_CLIENT_ID``, and only then may the phone save beside the turn. A
 submit on the server (``setup_draft_request``) holds the lease while it starts
 the run, and no other client takes it over. The revision check stays as the
 backstop.
@@ -65,6 +67,10 @@ SETUP_DRAFT_KEPT_WRITERS = 50
 SETUP_DRAFT_LOCK_SECONDS = 30
 # The client id of an agent turn's lease. A page id cannot hold a ':', so no page can pose as the agent.
 AGENT_CLIENT_ID = "agent:turn"
+# The client id of a phone turn's lease. Its fields are in the server's draft, while the fields of any other turn
+# are only in the open page until that page saves.
+PHONE_TURN_CLIENT_ID = "agent:phone-turn"
+AGENT_CLIENT_IDS = frozenset({AGENT_CLIENT_ID, PHONE_TURN_CLIENT_ID})
 CLIENT_ID_PATTERN = r"^[A-Za-z0-9_-]+$"
 CLIENT_ID_MAX_LENGTH = 64
 # A browser page names itself with this prefix (``newPageWriter`` in setup-draft-sync.ts), on the web and in the Mac
@@ -460,7 +466,7 @@ def _take_lease(
     assert row is not None
     now = datetime.now(UTC)
     holder = _holder(row, now)
-    fixed = holder is not None and (holder == AGENT_CLIENT_ID or holder.startswith(SUBMIT_CLIENT_PREFIX))
+    fixed = holder is not None and (holder in AGENT_CLIENT_IDS or holder.startswith(SUBMIT_CLIENT_PREFIX))
     if holder is not None and holder != client_id and (not take_over or fixed):
         return row, False
     row.lock_client_id = client_id
@@ -481,7 +487,7 @@ def _lock_state(row: SetupDraftModel | None, client_id: str) -> SetupDraftLock:
     holder = _holder(row, datetime.now(UTC))
     expires_at = _aware(row.lock_expires_at) if row is not None and holder and row.lock_expires_at else None
     return SetupDraftLock(
-        held=holder == client_id, holder=holder, agent=holder == AGENT_CLIENT_ID, expires_at=expires_at
+        held=holder == client_id, holder=holder, agent=holder in AGENT_CLIENT_IDS, expires_at=expires_at
     )
 
 
@@ -653,9 +659,9 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
             """
             _own_chat(session, user.username, conversation_id)
             row = session.get(SetupDraftModel, (user.username, conversation_id), with_for_update=True)
-            # An agent turn of a phone chat saves on the server, so the phone may save beside it: each write reads
-            # the current draft under the row lock, and a stale one changes nothing.
-            if not (user.phone and _holder(row, datetime.now(UTC)) == AGENT_CLIENT_ID):
+            # A phone's turn saves on the server, so the phone may save beside it: each write reads the current draft
+            # under the row lock, and a stale one changes nothing. Any other turn's fields wait in its open page.
+            if not (user.phone and _holder(row, datetime.now(UTC)) == PHONE_TURN_CLIENT_ID):
                 _check_lock(row, writer)
             if _revision(row) != base_revision:
                 return row, False
@@ -897,13 +903,16 @@ def load_chat_setup_draft(session: Session, username: str, conversation_id: str)
     }
 
 
-def hold_agent_setup_lock(engine: Engine, conversation_id: str, seconds: float) -> None:
+def hold_agent_setup_lock(
+    engine: Engine, conversation_id: str, seconds: float, client_id: str = AGENT_CLIENT_ID
+) -> None:
     """Take or renew the chat's edit lease for an agent turn; a page's lease gives way.
 
     Args:
         engine: The ORM engine that keeps the drafts.
         conversation_id: The turn's chat.
         seconds: How long the lease lasts unless renewed.
+        client_id: One of ``AGENT_CLIENT_IDS``.
     """
 
     def write(session: Session) -> tuple[SetupDraftModel | None, bool]:
@@ -918,24 +927,23 @@ def hold_agent_setup_lock(engine: Engine, conversation_id: str, seconds: float) 
         chat = _locked_chat(session, conversation_id)
         if chat is None:
             return None, False
-        return _take_lease(session, chat.username, conversation_id, AGENT_CLIENT_ID, seconds, take_over=True)
+        return _take_lease(session, chat.username, conversation_id, client_id, seconds, take_over=True)
 
     _commit(engine, write, lambda _row, changed: changed)
 
 
-def release_agent_setup_lock(engine: Engine, conversation_id: str) -> None:
-    """End an agent turn's edit lease on the chat; a page's lease stays.
+def release_agent_setup_lock(engine: Engine, conversation_id: str, client_id: str = AGENT_CLIENT_ID) -> None:
+    """End an agent turn's edit lease on the chat; any other client's lease stays.
 
     Args:
         engine: The ORM engine that keeps the drafts.
         conversation_id: The turn's chat.
+        client_id: The id that the turn held the lease under.
     """
     with Session(engine) as session:
         session.execute(
             update(SetupDraftModel)
-            .where(
-                SetupDraftModel.conversation_id == conversation_id, SetupDraftModel.lock_client_id == AGENT_CLIENT_ID
-            )
+            .where(SetupDraftModel.conversation_id == conversation_id, SetupDraftModel.lock_client_id == client_id)
             .values(lock_client_id=None, lock_expires_at=None)
         )
         session.commit()

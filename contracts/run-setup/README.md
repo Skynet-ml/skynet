@@ -26,8 +26,8 @@ page applies the patch and saves the draft. In a phone chat, the server applies
 it to the stored draft (`backend/core/api/phone_turn.py`). The tool result then
 has `setup_draft` with the new `revision` and the saved `fields`. `skipped` names
 each setup field that the server did not save. The result has
-no `setup_draft` when an open page holds the edit lease, because that page keeps
-its own setup.
+no `setup_draft` when an open page or a web or Mac turn holds the edit lease,
+because that page keeps its own setup.
 
 - A phone can also save the patch itself. A save from an old revision changes
   nothing and returns the current draft.
