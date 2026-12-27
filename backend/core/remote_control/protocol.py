@@ -157,7 +157,8 @@ def _pattern(pattern: str) -> Schema:
     Returns:
         The schema.
     """
-    return {"type": "string", "pattern": f"^{pattern}$"}
+    # In Python, ``$`` alone also matches before a line feed at the end.
+    return {"type": "string", "pattern": rf"^{pattern}(?!\n)$"}
 
 
 def _one_of(*values: str) -> Schema:
@@ -234,7 +235,7 @@ FILE_NAME: Schema = {
     ),
     "maxLength": 255,
 }
-BRANCH = _pattern(r"(?![-/])(?!.*(\.\.|//|@\{))[^\x00-\x20\x7f~^:?*\[\\]{1,255}")
+BRANCH = _pattern(r"(?![-/])(?![^\x00]*(\.\.|//|@\{))[^\x00-\x20\x7f~^:?*\[\\]{1,255}")
 MODEL = _pattern(r"[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}")
 # A short code, such as why a file is blocked or why a terminal ended.
 WORD = _pattern(r"[a-z_]{1,64}")
@@ -250,7 +251,7 @@ MODE = _one_of("supervised", "auto_accept_edits", "auto", "full_access")
 NAME = _text(256)
 SHOWN = _text(4096)
 # The address of a Git remote with no user part, because that part can be a token.
-REMOTE_ADDRESS = _pattern(r"(?!.*:/{2,}[^/]*@)[^\x00-\x1f\x7f]{1,2048}")
+REMOTE_ADDRESS = _pattern(r"(?![^\x00]*:/{2,}[^/]*@)[^\x00-\x1f\x7f]{1,2048}")
 MESSAGE_TEXT = _text(100_000, 1)
 CHOICE = _one_of("accept", "accept_for_session", "decline", "cancel")
 # JSON of another contract. This module carries the text and never reads it.
@@ -1434,7 +1435,7 @@ class ComputerChannel:
             except RemoteControlError as error:
                 if error.code != Code.TOO_LARGE:
                     raise
-                return self._seal("remote.result", {**head, "code": Code.TOO_LARGE}, b"{}")
+                return self._seal("remote.result", {**head, "code": Code.TOO_LARGE, "reason": "", "message": ""}, b"{}")
 
     def events(self, events: Sequence[Mapping[str, Any]]) -> list[str]:
         """Sign one batch of events.

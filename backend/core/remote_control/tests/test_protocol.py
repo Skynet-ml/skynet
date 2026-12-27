@@ -346,12 +346,20 @@ def test_no_remote_address_has_a_user_part() -> None:
 
 
 def test_the_published_patterns_mean_the_same_in_other_languages() -> None:
-    """JavaScript with the flag ``u`` refuses each other escape, and reads ``\\U`` as a letter without the flag."""
+    """Other readers of the schema use ``re.search`` or JavaScript with the flag ``u``.
+
+    JavaScript refuses each other escape. Its ``.`` stops at more characters
+    than in Python, and Python's ``$`` also matches before a last line feed.
+    """
     schemas = [part for spec in COMMANDS.values() for part in (spec.body, spec.result)]
     patterns = {inner["pattern"] for schema in schemas for _, inner in walk(schema) if "pattern" in inner}
     assert protocol.FILE_NAME["pattern"] in patterns
     for pattern in patterns:
-        assert "\\" not in re.sub(r"\\(?:x[0-9a-f]{2}|u[0-9a-f]{4}|[$()*+./?\[\\\]^{|}])", "", pattern)
+        rest = re.sub(r"\\(?:x[0-9a-f]{2}|u[0-9a-f]{4}|[n$()*+./?\[\\\]^{|}])", "", pattern)
+        assert "\\" not in rest
+        assert "." not in re.sub(r"\[[^\]]*\]", "", rest)
+        example = phone.EXAMPLES.get(pattern)
+        assert example is None or (re.search(pattern, example) and not re.search(pattern, example + "\n"))
 
 
 def test_every_object_refuses_unknown_fields() -> None:
@@ -627,6 +635,8 @@ def test_snapshot_of_50_long_messages_goes_in_parts() -> None:
     answer = phone.PhoneChannel(phone_session).receive(text)
     assert answer is not None
     assert (answer[1]["command_id"], answer[1]["code"], answer[2]) == ("id", "too_large", {})
+    long = "x" * (protocol.MAX_PARTS * protocol.MAX_PLAINTEXT_BYTES)
+    assert len(phone.channel().result("id", "git.push", Result(Code.FAILED, {}, "other", long))) == 1
 
 
 def test_the_largest_messages_fit_through_the_relay() -> None:
