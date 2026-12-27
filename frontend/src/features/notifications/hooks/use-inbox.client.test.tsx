@@ -485,6 +485,31 @@ void test("a refused Mark all as read keeps the cleared items out of the count",
   }
 });
 
+void test("a refused press does not undo a later Mark all as read that worked", async () => {
+  ids = ["two", "one"];
+  counts = { focused: 1, everything: 2 };
+  await render({ open: true, tab: "everything" });
+  const cleared = await clear();
+  try {
+    let refuse = () => {};
+    holdRead = new Promise((resolve) => (refuse = resolve));
+    await render({ open: true, tab: "focused" });
+    await React.act(async () => inbox.markAllRead());
+    await render({ open: true, tab: "everything" });
+    // The server marks all read, and then three items come.
+    counts = { focused: 3, everything: 3 };
+    await React.act(async () => inbox.markAllRead());
+    await settle();
+    readDown = true;
+    refuse();
+    await settle();
+    await render({ open: true, tab: "everything" });
+    assert.deepEqual(inbox.counts, { focused: 3, everything: 3 });
+  } finally {
+    await cleared.end();
+  }
+});
+
 void test("a list read from before the save that answers last does not bring the dot back", async () => {
   await render({ open: true });
   let list = () => {};

@@ -21,6 +21,17 @@ export interface InboxClear {
   older: boolean;
   /** The unread items it covers, while the server still counts them. */
   unread: NotificationUnreadCounts;
+  /** The "Mark all read" presses since then. A press that the server refuses leaves the set. */
+  reads: Set<{ tab: NotificationTab }>;
+}
+
+/** The unread items of a clear that the server still counts: it marks cleared items read too. */
+export function stillUnread({ unread, reads }: InboxClear): NotificationUnreadCounts {
+  const tabs = [...reads].map((press) => press.tab);
+  if (tabs.includes("everything")) return { focused: 0, everything: 0 };
+  if (tabs.includes("focused"))
+    return { focused: 0, everything: unread.everything - unread.focused };
+  return unread;
 }
 
 /** Whether the clear covers the item. */
