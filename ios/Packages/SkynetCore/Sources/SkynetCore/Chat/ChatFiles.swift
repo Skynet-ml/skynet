@@ -59,6 +59,48 @@ public enum ChatPhotoRule {
     }
 }
 
+/// The one name of a file: the draft shows it, and the file goes to the server under it. No two files of a draft
+/// have the same one, because the person and the model know a file only by its name.
+enum ChatFileName {
+    /// The server cuts a longer name, and with it the number and the ending.
+    private static let longest = 200
+
+    /// - Parameters:
+    ///   - data: The bytes that go to the server; nil while the app still reads the file.
+    ///   - names: The names of the other files of the draft.
+    static func make(_ name: String, _ kind: ChatFile.Kind, _ data: Data? = nil, beside names: [String]) -> String {
+        let parts = name as NSString
+        let stem = parts.deletingPathExtension
+        var ending = parts.pathExtension
+        if kind == .image { ending = imageEnding(data) ?? (ending.lowercased() == "gif" ? "gif" : "jpg") }
+        if !ending.isEmpty { ending = ".\(ending)" }
+        let used = Set(names.map { $0.lowercased() })
+        var (result, number) = (join(stem, ending), 1)
+        while used.contains(result.lowercased()) {
+            number += 1
+            result = join(stem, "-\(number)\(ending)")
+        }
+        return result
+    }
+
+    private static func join(_ stem: String, _ end: String) -> String {
+        var stem = stem
+        while !stem.isEmpty, stem.utf8.count + end.utf8.count > longest { stem.removeLast() }
+        return stem + end
+    }
+
+    /// Nil when the server does not take the bytes as an image.
+    private static func imageEnding(_ data: Data?) -> String? {
+        guard let data, ChatPhotoRule.isServerImage(data) else { return nil }
+        switch data.first {
+        case 0xFF: return "jpg"
+        case 0x89: return "png"
+        case 0x47: return "gif"
+        default: return "webp"
+        }
+    }
+}
+
 /// Names the photos of a draft, because the photo picker gives no names. A number never comes back, also not after
 /// its photo is removed: the person and the model know a photo only by its name.
 public struct ChatPhotoNames: Sendable {
@@ -111,7 +153,8 @@ public struct ChatDraftFile: Sendable, Equatable, Identifiable {
     }
 
     public let id: UUID
-    public let name: String
+    /// The name on the server too.
+    public internal(set) var name: String
     public let kind: ChatFile.Kind
     /// 0 while the app still reads the file.
     public internal(set) var byteCount = 0

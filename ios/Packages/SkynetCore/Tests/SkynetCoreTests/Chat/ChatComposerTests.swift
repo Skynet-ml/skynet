@@ -1153,6 +1153,94 @@ struct ChatComposerTests {
         composer.stop()
     }
 
+    // MARK: Names of files
+
+    /// The names that the server got, in the order of the uploads.
+    private var uploadedNames: [String] {
+        server.uploads.map { data in
+            let text = String(decoding: data, as: UTF8.self)
+            let start = text.range(of: "name=\"name\"\r\n\r\n")!.upperBound
+            return String(text[start...].prefix { $0 != "\r\n" })
+        }
+    }
+
+    /// Adds files one after the other, as the app does: it reads each one after it has its place.
+    private func pick(_ files: [(name: String, kind: ChatFile.Kind)], _ composer: ChatComposer) async {
+        for (name, kind) in files {
+            let id = composer.reserve(name, kind)!
+            let shown = composer.state.files.last!.name
+            composer.fill(id, .success(ChatFile(name: name, kind: kind, data: Self.jpeg)))
+            #expect(composer.state.files.last?.name == shown)
+            await chatEventually("stored") { composer.state.files.last?.status == .ready }
+        }
+    }
+
+    @Test(arguments: [
+        ([("IMG_1.HEIC", .image), ("img_1.png", .image)], ["IMG_1.jpg", "img_1-2.jpg"]),
+        ([("image.png", .image), ("image.png", .image), ("image.png", .image)],
+         ["image.jpg", "image-2.jpg", "image-3.jpg"]),
+        ([("photo-1", .image), ("photo-1.png", .image)], ["photo-1.jpg", "photo-1-2.jpg"]),
+        ([("notes.md", .document), ("Notes.md", .document)], ["notes.md", "Notes-2.md"]),
+        ([("Makefile", .document), ("Makefile", .document)], ["Makefile", "Makefile-2"]),
+        // The server cuts a name after 200 bytes. A Hebrew letter has two.
+        ([(String(repeating: "\u{05D0}", count: 120) + ".md", .document),
+          (String(repeating: "\u{05D0}", count: 120) + ".md", .document)],
+         [String(repeating: "\u{05D0}", count: 98) + ".md", String(repeating: "\u{05D0}", count: 97) + "-2.md"]),
+        // A name with a number can be there already.
+        ([("a-2.md", .document), ("a.md", .document), ("a.md", .document)], ["a-2.md", "a.md", "a-3.md"]),
+    ] as [([(name: String, kind: ChatFile.Kind)], [String])])
+    func eachFileGoesUnderItsOwnShownName(_ files: [(name: String, kind: ChatFile.Kind)], _ names: [String]) async {
+        let composer = await composer()
+        storing(composer)
+        await pick(files, composer)
+        #expect(composer.state.files.map(\.name) == names)
+        #expect(uploadedNames == names)
+        composer.stop()
+    }
+
+    @Test func theNameOfARemovedFileIsFree() async {
+        let composer = await composer()
+        storing(composer)
+        await pick([("image.png", .image), ("image.png", .image)], composer)
+        composer.removeFile(composer.state.files[0].id)
+        await pick([("image.heic", .image)], composer)
+        #expect(composer.state.files.map(\.name) == ["image-2.jpg", "image.jpg"])
+        composer.stop()
+    }
+
+    @Test func aRetryKeepsTheName() async {
+        let composer = await composer()
+        storing(composer)
+        await pick([("image.png", .image)], composer)
+        server.routes["/agent/media"] = { _ in throw FakeTurnServer.Lost() }
+        composer.add([ChatFile(name: "image.png", kind: .image, data: Self.jpeg)])
+        await chatEventually("failed") { composer.state.files[1].canRetry }
+        // The first name is free now, and another file with the same name comes.
+        composer.removeFile(composer.state.files[0].id)
+        storing(composer)
+        await pick([("image-2.png", .image)], composer)
+        composer.retryUpload(composer.state.files[0].id)
+        await chatEventually("stored") { composer.state.files[0].status == .ready }
+        #expect(composer.state.files.map(\.name) == ["image-2.jpg", "image-2-2.jpg"])
+        #expect(uploadedNames == ["image.jpg", "image-2.jpg", "image-2-2.jpg", "image-2.jpg"])
+        composer.stop()
+    }
+
+    /// The app does not write a GIF again. Its bytes say what it is, and not its name.
+    @Test func theBytesSayTheEnding() async {
+        let composer = await composer()
+        storing(composer)
+        composer.add([
+            ChatFile(name: "a.gif", kind: .image, data: Self.jpeg),
+            ChatFile(name: "a.jpg", kind: .image, data: Data("GIF89a".utf8)),
+            ChatFile(name: "b.gif", kind: .image, data: Data("GIF89a".utf8)),
+        ])
+        await chatEventually("stored") { composer.state.files.allSatisfy { $0.status == .ready } }
+        #expect(composer.state.files.map(\.name) == ["a.jpg", "a-2.gif", "b.gif"])
+        #expect(Set(uploadedNames) == ["a.jpg", "a-2.gif", "b.gif"])
+        composer.stop()
+    }
+
     // MARK: Send again after a failure
 
     @Test func aFailedMessageTakesItsOwnPlaceAgain() async {
