@@ -77,3 +77,26 @@ def test_the_setup_submit_takes_no_user_and_needs_a_key(app_client) -> None:
     body = document["components"]["schemas"]["SetupSubmitRequest"]
     assert "username" not in body["properties"]
     assert body["additionalProperties"] is False
+
+
+def test_the_document_shows_how_a_client_leaves_and_follows_a_turn(app_client) -> None:
+    """``detach`` and the running turn are optional, and the route that follows a turn names its resume header.
+
+    Args:
+        app_client: The real app with patched dependencies.
+    """
+    document = app_client[0].app.openapi()
+    schemas = document["components"]["schemas"]
+    assert schemas["GeneralistAgentRequest"]["properties"]["detach"]["default"] is False
+    for name, field in (
+        ("GeneralistAgentRequest", "detach"),
+        ("ConversationSummary", "turn_id"),
+        ("ConversationDetail", "turn_id"),
+    ):
+        assert field in schemas[name]["properties"]
+        assert field not in schemas[name]["required"]
+    route = document["paths"]["/optimizations/generalist-agent/turns/{turn_id}/events"]["get"]
+    assert {item["name"]: item["required"] for item in route["parameters"] if item["in"] != "header"} == {
+        "turn_id": True
+    }
+    assert "last-event-id" in {item["name"] for item in route["parameters"]}

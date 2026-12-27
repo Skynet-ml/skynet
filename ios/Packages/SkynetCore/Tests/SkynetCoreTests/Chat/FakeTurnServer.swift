@@ -68,13 +68,14 @@ final class FakeTurnServer: ChatRequestSender, EventStreamConnection {
         emit(name, try! JSONDecoder().decode(ChatJSON.self, from: Data(json.utf8)))
     }
 
-    /// End the turn with a stored answer. A stop sends no last event.
+    /// End the turn with a stored answer. After a stop, `turn_end` comes alone.
     func finish(_ text: String = "Done.", tools: [ChatJSON] = [], isStop: Bool = false) {
         if !isStop { emit("done", .object(["assistant_message": .string(text), "model": .string("acme/large")])) }
         turnID = nil
         rows.append(
             FakeChatBackend.message(
                 rows.count + 1, "assistant", text, ["tool_calls": .array(tools), "model": .string("acme/large")]))
+        emit("turn_end", "{}")
         streams.forEach { $0.finish() }
         streams = []
     }
