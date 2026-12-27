@@ -1,4 +1,13 @@
 {
+  "mobile.common.loading": "A carregar",
+  "mobile.banner.info": "Nota",
+  "mobile.licenses.intro": "{term.appName} utiliza estes tipos de letra, ícones e bibliotecas de código aberto.",
+  "mobile.content.diff.added": "Novo ficheiro",
+  "mobile.content.diff.deleted": "Ficheiro eliminado",
+  "mobile.content.diff.binary": "Ficheiro binário, não apresentado",
+  "mobile.content.diff.counts": "Linhas adicionadas: {added}. Linhas eliminadas: {deleted}.",
+  "mobile.content.diff.deleted_line": "Linha {line} eliminada: {text}",
+  "mobile.content.diff.no_line_end": "Sem quebra de linha no fim do ficheiro",
   "app.shell.search.kw.about": "sobre versão URL da API feedback redefinir preferências about version feedback reset",
   "app.shell.search.kw.account": "conta nome de utilizador função idioma interface opções avançadas account username role language",
   "app.shell.search.kw.admin": "administração armazenamento quota orçamentos utilizadores admin storage quota users",

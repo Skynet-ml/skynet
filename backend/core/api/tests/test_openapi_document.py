@@ -68,3 +68,19 @@ def test_the_document_shows_how_a_client_leaves_and_follows_a_turn(app_client) -
         "turn_id": True
     }
     assert "last-event-id" in {item["name"] for item in route["parameters"]}
+
+
+def test_the_setup_submit_takes_no_user_and_needs_a_key(app_client) -> None:
+    """The document shows clients that the run's owner is the session and that a submit has a dedup key.
+
+    Args:
+        app_client: The real app with patched dependencies.
+    """
+    document = app_client[0].app.openapi()
+    assert "get" in document["paths"]["/wizard/setup-draft/review"]
+    submit = document["paths"]["/wizard/setup-draft/submit"]["post"]
+    keys = [item["required"] for item in submit["parameters"] if item["name"] == "Idempotency-Key"]
+    assert keys == [True]
+    body = document["components"]["schemas"]["SetupSubmitRequest"]
+    assert "username" not in body["properties"]
+    assert body["additionalProperties"] is False
