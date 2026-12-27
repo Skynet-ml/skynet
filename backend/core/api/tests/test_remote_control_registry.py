@@ -293,7 +293,7 @@ def test_each_route_has_a_closed_list_of_callers(harness: Any) -> None:
         for method in route.methods
     }
     named = {
-        (method, path.replace("/x", "/{computer_id}").replace("/y", "/{phone_id}").replace("/z", "/{removal_id}"))
+        (method, path.replace("/x", "/{computer_id}").replace("/y", "/{pairing_id}").replace("/z", "/{removal_id}"))
         for method, path in COMPUTER_CALLS + PHONE_CALLS + WEB_CALLS
     }
     assert served == named
