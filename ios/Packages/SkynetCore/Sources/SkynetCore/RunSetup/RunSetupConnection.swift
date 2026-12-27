@@ -103,3 +103,14 @@ public struct RunSetupPace: Sendable {
 
     public static let live = RunSetupPace(sleep: { try await Task.sleep(for: .seconds($0)) })
 }
+
+extension ChatFailure {
+    init(_ failure: RunSetupFailure) {
+        self =
+            switch failure {
+            case .unreachable: .unreachable
+            case .refused(let status, let code): .refused(status: status, code: code)
+            case .unreadable: .unreadable
+            }
+    }
+}

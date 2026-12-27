@@ -34,6 +34,12 @@ setup draft. `patch-cases.json` tests that both give the same setup.
   `left_out` says why a phone does not write a name. `not_stored` says why no
   setup holds a name. `request_names` and `web_names` join two names of one field.
 
+- `agent_state`: the `wizard_state` that the next turn sends for each stored
+  setup, so that the agent knows what is set. `browser_only` says why the phone
+  does not send a field of the browser. A new field of the web form fails the
+  TypeScript test until it is here, and then the Swift test. The web form sends
+  no model and no limit after a reload, so the phone does not send them either.
+
 Readers:
 
 - TypeScript: `frontend/src/features/submit/lib/draft-patch.contract.test.ts`.

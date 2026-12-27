@@ -1,6 +1,6 @@
 /*
  * Checks contracts/run-setup/patch-cases.json against the web app's own path from
- * a tool result to the stored setup: the shared wizard state, the wizard provider
+ * a tool result to the stored setup, and from there to the agent's next turn: the shared wizard state, the wizard provider
  * and its draft sync, with a server that is only a fake `fetch`.
  *
  * node --test cannot load .tsx, so this file runs itself again through jiti.
@@ -32,6 +32,11 @@ interface Case {
 }
 
 interface Contract {
+  /** The `wizard_state` of the next turn, by the name of the stored session. */
+  agent_state: {
+    browser_only: Record<string, string>;
+    sessions: Record<string, Record<string, unknown>>;
+  };
   fields: {
     applied: string[];
     left_out: Record<string, string>;
@@ -68,10 +73,8 @@ function changed(state: Record<string, unknown>, changes: Change[]): Record<stri
   return next;
 }
 
-function storedState(item: Case): Record<string, unknown> | null {
-  return item.stored === null
-    ? null
-    : changed(contract.new_session, contract.sessions[item.stored]!);
+function storedState(name: string | null): Record<string, unknown> | null {
+  return name === null ? null : changed(contract.new_session, contract.sessions[name]!);
 }
 
 if (process.env[CHILD]) await checkCases();
@@ -242,10 +245,8 @@ async function checkCases(): Promise<void> {
 
   assert.deepEqual(contract.new_session, JSON.parse(JSON.stringify(initialWizardV2State())));
 
-  const failures: string[] = [];
-  for (const [index, item] of contract.cases.entries()) {
-    const chat = `chat-${index}`;
-    const before = storedState(item);
+  /** Open the wizard of a chat, as the chat's Setup tab does. */
+  const open = async (chat: string, before: Record<string, unknown> | null) => {
     slots.set(chat, {
       revision: before ? 1 : 0,
       changed: false,
@@ -300,9 +301,36 @@ async function checkCases(): Promise<void> {
       ),
     );
     await pause(40);
+    return { page, shared: () => shared! };
+  };
+
+  const failures: string[] = [];
+  const { browser_only, sessions } = contract.agent_state;
+  assert.deepEqual(
+    Object.keys(sessions).sort(),
+    ["new", ...Object.keys(contract.sessions)].sort(),
+    "each session needs its agent_state",
+  );
+  for (const [name, expected] of Object.entries(sessions)) {
+    const { page, shared } = await open(`agent-${name}`, storedState(name === "new" ? null : name));
+    // The chat sends this state with each message, without the fields that have no value.
+    const sent = JSON.parse(JSON.stringify(shared().state)) as Record<string, unknown>;
+    for (const field of Object.keys(browser_only)) delete sent[field];
+    try {
+      assert.deepEqual(sent, expected);
+    } catch (error) {
+      failures.push(`agent state of ${name}:\n${(error as Error).message}`);
+    }
+    await React.act(async () => page.unmount());
+  }
+
+  for (const [index, item] of contract.cases.entries()) {
+    const chat = `chat-${index}`;
+    const before = storedState(item.stored);
+    const { page, shared } = await open(chat, before);
     for (const { wizard_state } of item.results) {
       const patch = extractWizardPatch({ wizard_state });
-      await React.act(async () => shared!.applyAgentPatch(patch));
+      await React.act(async () => shared().applyAgentPatch(patch));
       await pause(10);
     }
     const expected = changed(before ?? contract.new_session, item.changes);

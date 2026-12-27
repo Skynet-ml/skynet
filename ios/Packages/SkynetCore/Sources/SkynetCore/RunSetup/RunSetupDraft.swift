@@ -62,6 +62,8 @@ struct RunSetupSession {
         state = setup.json
     }
 
+    var agentFields: [String: ChatJSON] { RunSetupState(state).agentFields }
+
     /// When a device last changed the setup, by its own clock.
     var changedAt: Date? {
         (draft["left_at"] as? Int).map { Date(timeIntervalSince1970: Double($0) / 1000) }

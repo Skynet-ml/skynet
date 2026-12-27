@@ -39,6 +39,11 @@ final class RunSetupScreenModel {
                 conversationID: id, connection: connection, writer: store.writer,
                 pendingStart: store.pendingStarts[id])
         }
+        // Weak: the page of the chat can stay longer than the setup.
+        chat.setup = { [weak flow] state in
+            guard let flow else { throw CancellationError() }
+            return try await flow.agentFields(state)
+        }
         state = flow.state
         self.gitHub = gitHub.state
         self.picker = picker.state

@@ -102,6 +102,15 @@ actor RunSetupClient {
             Self.save(edit.apply(to: draft), in: conversationID, revision: revision, writer: writer)).changed
     }
 
+    /// What the agent reads of the setup now; `nil` when the chat has none any more, because its run started.
+    func agentFields(
+        _ conversationID: String, account: String, pick: RunSetupPick?
+    ) async throws -> [String: ChatJSON]? {
+        let slot = try await draft(conversationID)
+        if let draft = slot.draft { return try RunSetupSession(draft).agentFields }
+        return slot.revision == 0 ? RunSetupSession(newFor: account, pick: pick).agentFields : nil
+    }
+
     /// Reads the stored setup and decides what the agent's changes make of it. Nothing is saved yet.
     func plan(
         _ patches: [RunSetupPatch], after record: RunSetupPatchRecord?, in conversationID: String,

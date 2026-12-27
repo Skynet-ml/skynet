@@ -102,6 +102,25 @@ struct RunSetupFlowTests {
         #expect(flow.state.step == .review)
     }
 
+    @Test func theFirstMessageNamesThePickedRepository() async throws {
+        let flow = flow()
+        await flow.begin()
+        await pick(flow)
+        let fields = try #require(try await flow.agentFields(ChatModel.State()))
+        #expect(fields["repository"] == .string("octo/parser"))
+        #expect(fields["repo_branch"] == .string("main"))
+        #expect(fields["data_mode"] == .string("single"))
+        #expect(!server.log.contains { $0.contains("setup-draft") })
+    }
+
+    @Test func aMessageOfAChatWithNoAnswerSaysWhy() async throws {
+        let flow = await atGoal()
+        server.isOnline = false
+        await #expect(throws: ChatFailure.unreachable) { try await flow.agentFields(Self.chat()) }
+        server.isOnline = true
+        #expect(try await flow.agentFields(Self.chat())?["optimizer_choice"] == .string("auto"))
+    }
+
     @Test func aSetupThatIsNotReadyOpensAtItsChat() async {
         let flow = flow(conversationID: "chat-1", opensChat: true)
         await flow.begin()

@@ -12,12 +12,15 @@ import SkynetUI
 final class RunSetupChatStore: RunSetupChat {
     private(set) var page: ChatPageStore?
     @ObservationIgnored private let pages: ChatPages
+    /// The setup for the agent. Each chat of a setup gets it, as long as the setup is on the screen.
+    @ObservationIgnored var setup: (@MainActor (ChatModel.State) async throws -> [String: ChatJSON]?)?
 
     init(pages: ChatPages) { self.pages = pages }
 
     func begin(_ brief: RunSetupBrief) async -> String? {
         let page = pages.newSetupChat()
         self.page = page
+        page.composer.setup = setup
         page.composer.start()
         page.composer.setRepository(brief.pick.repository)
         page.composer.setBranch(brief.pick.branch)
@@ -29,13 +32,17 @@ final class RunSetupChatStore: RunSetupChat {
     func leave() {
         guard let page else { return }
         page.composer.stop()
+        page.composer.setup = nil
         pages.leaveSetupChat(page)
         self.page = nil
     }
 
     /// Shows a chat that already exists, such as the one of a copied run.
     func open(_ id: String) {
-        if page?.id != id { page = pages.setupChat(id) }
+        guard page?.id != id else { return }
+        page?.composer.setup = nil
+        page = pages.setupChat(id)
+        page?.composer.setup = setup
     }
 
     /// The words of the form, so that the agent reads the same text as the person.

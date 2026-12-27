@@ -24,6 +24,8 @@ actor RunSetupFakeServer: RunSetupConnection {
             return try Self.json(["repositories": [["full_name": "octo/parser", "private": false]]])
         case "/connectors/github/branches":
             return try Self.json(["default_branch": "main", "branches": ["main"]])
+        case "/wizard/setup-draft":
+            return try Self.json(["revision": 0, "changed": false, "draft": NSNull()])
         case "/wizard/setup-draft/lock":
             return try Self.json(["held": true, "holder": "phone", "agent": false, "expires_at": NSNull()])
         case "/wizard/setup-draft/review":

@@ -149,6 +149,10 @@ public final class RunSetupPatches {
     /// The phone must read the setup again before the next turn changes it.
     private var needsLook = false
     private var work: Task<Void, Never>?
+    /// Why the last save failed.
+    private var failure: RunSetupFailure?
+    /// Sends that wait for the end of the work, or for its first wait.
+    private var waiters: [CheckedContinuation<Void, Never>] = []
 
     /// - Parameter pick: The repository of a new setup. The agent knows it from the chat, and the server drops a
     ///   write of a value that the agent knows, so no patch brings it.
@@ -194,6 +198,18 @@ public final class RunSetupPatches {
         if !new.isEmpty || needsLook { run() }
     }
 
+    /// What the agent reads of the setup at the start of a turn. Each change of an earlier turn is saved first.
+    func agentFields(_ chat: ChatModel.State) async throws -> [String: ChatJSON]? {
+        // The view can be late with the newest state of the chat.
+        follow(chat)
+        run()
+        while work != nil, !isWaiting { await withCheckedContinuation { waiters.append($0) } }
+        // Another device holds the setup, so nobody knows yet what it will be.
+        if isWaiting { throw RunSetupFailure.refused(status: 409, code: "wizard.setup_draft.locked") }
+        guard queue.isEmpty else { throw failure ?? .unreachable }
+        return try await client.agentFields(conversationID, account: store.account, pick: pick)
+    }
+
     /// Repeats a failed save.
     public func retry() { run() }
 
@@ -228,10 +244,16 @@ public final class RunSetupPatches {
         work = Task {
             await self.save()
             self.work = nil
+            self.wakeWaiters()
             // A change that came at the end.
             if case .failed = self.state.status { return }
             self.run()
         }
+    }
+
+    private func wakeWaiters() {
+        waiters.forEach { $0.resume() }
+        waiters = []
     }
 
     private func save() async {
@@ -272,6 +294,7 @@ public final class RunSetupPatches {
                 // Two devices that both save all the time must not keep the phone busy without an end.
                 if conflicts == 5 { throw RunSetupFailure.refused(status: 409, code: "wizard.setup_draft.changed") }
             } catch {
+                failure = RunSetupFailure(error)
                 let problem = RunSetupProblem(RunSetupFailure(error))
                 if problem == .openOnAnotherDevice {
                     await wait(.otherDevice)
@@ -293,6 +316,7 @@ public final class RunSetupPatches {
 
     private func wait(_ lease: RunSetupLease) async {
         state.status = .waiting(lease)
+        wakeWaiters()
         try? await pace.sleep(5)
     }
 

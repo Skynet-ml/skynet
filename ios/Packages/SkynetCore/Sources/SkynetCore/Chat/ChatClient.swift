@@ -28,6 +28,8 @@ public struct ChatTurnRequest: Sendable, Equatable {
     public var place: ChatPlace
     /// Put this turn in the place of the chat's last one, when that one has the same message.
     public var replacesLast: Bool
+    /// What the setup of a run holds now, for the agent of a setup chat. Nil in each other chat.
+    public var wizardState: [String: ChatJSON]?
 
     public init(
         message: String, conversationID: String?, clientTurnID: String = UUID().uuidString.lowercased(),
@@ -35,7 +37,7 @@ public struct ChatTurnRequest: Sendable, Equatable {
         trustMode: String = "supervised", allowedTools: Set<String> = [], locale: String? = nil,
         timeZone: String? = nil, mediaIDs: [String] = [], mediaCards: [String: String] = [:],
         modelParts: [ChatWrittenText.Part] = [], seenMessageID: Int? = nil, place: ChatPlace = ChatPlace(),
-        replacesLast: Bool = false
+        replacesLast: Bool = false, wizardState: [String: ChatJSON]? = nil
     ) {
         self.message = message
         self.conversationID = conversationID
@@ -53,6 +55,7 @@ public struct ChatTurnRequest: Sendable, Equatable {
         self.seenMessageID = seenMessageID
         self.place = place
         self.replacesLast = replacesLast
+        self.wizardState = wizardState
     }
 
     var json: ChatJSON {
@@ -72,6 +75,7 @@ public struct ChatTurnRequest: Sendable, Equatable {
         if !mediaCards.isEmpty { fields["media_cards"] = .object(mediaCards.mapValues(ChatJSON.string)) }
         if !modelParts.isEmpty { fields["model_parts"] = .array(modelParts.map(\.json)) }
         fields["seen_message_id"] = seenMessageID.map { .integer(Int64($0)) }
+        fields["wizard_state"] = wizardState.map(ChatJSON.object)
         if replacesLast { fields["regenerate"] = .bool(true) }
         if conversationID == nil { fields.merge(place.fields) { $1 } }
         return .object(fields)

@@ -404,6 +404,59 @@ struct RunSetupPatchesTests {
         #expect(phone.state.status == .failed(.setupChanged))
     }
 
+    // MARK: What the agent reads
+
+    @Test func theNextMessageHasTheChangesOfTheLastTurn() async throws {
+        let phone = await afterFirstTurn()
+        chat.begin()
+        await show(phone)
+        chat.write("call-2", ["job_name": "Site", "optimizer_choice": "best_of_n"])
+        chat.end()
+        // The person sends at once. The view did not tell the phone about the end of the turn yet.
+        let fields = try #require(try await phone.agentFields(chat.state()))
+        #expect(fields["job_name"] == .string("Site"))
+        #expect(fields["optimizer_choice"] == .string("best_of_n"))
+        #expect(fields["repository"] == .string("example/site"))
+        #expect(server["meta", "name"] as? String == "Site")
+    }
+
+    @Test func aMessageWaitsForAChangeThatIsNotSaved() async throws {
+        let phone = await afterFirstTurn()
+        chat.begin()
+        await show(phone)
+        chat.write("call-2", ["job_name": "Site"])
+        chat.end()
+        server.isOnline = false
+        await #expect(throws: RunSetupFailure.unreachable) { try await phone.agentFields(chat.state()) }
+        // The next tap saves the change first.
+        server.isOnline = true
+        #expect(try await phone.agentFields(chat.state())?["job_name"] == .string("Site"))
+        #expect(phone.state.isDone)
+    }
+
+    @Test func aMessageDoesNotGoWhileAnotherDeviceHoldsAnOpenChange() async throws {
+        let phone = await afterFirstTurn()
+        chat.begin()
+        await show(phone)
+        server.now += 31
+        server.web { $0.apply(.init(id: "", turnBegan: nil, fields: ["job_name": .string("Site")])) }
+        chat.write("call-2", ["optimizer_choice": "best_of_n"])
+        chat.end()
+        await #expect(throws: RunSetupFailure.refused(status: 409, code: "wizard.setup_draft.locked")) {
+            try await phone.agentFields(chat.state())
+        }
+        server.webLeaves()
+        clock.wake()
+        await setupEventually("the change is saved") { phone.state.isDone }
+        #expect(try await phone.agentFields(chat.state())?["optimizer_choice"] == .string("best_of_n"))
+    }
+
+    @Test func aChatWithAStartedRunSendsNoSetup() async throws {
+        let phone = await afterFirstTurn()
+        server.startsRun()
+        #expect(try await phone.agentFields(chat.state()) == nil)
+    }
+
     // MARK: What the phone may not write
 
     @Test func aClosedPartIsNamedAndTheRestIsSaved() async {

@@ -130,6 +130,63 @@ struct RunSetupState {
 
     private var deleted: [String] { self["workspace"]["deleted"] as? [String] ?? [] }
 
+    // MARK: Agent
+
+    /// What the agent reads of the setup at the start of a turn, with the names and the rules of the web form.
+    /// `patch-cases.json` has the same fields for each of its setups.
+    var agentFields: [String: ChatJSON] {
+        var fields: [String: ChatJSON] = [:]
+        func add(_ name: String, _ text: Any?) {
+            if let text = text as? String, !text.isEmpty { fields[name] = .string(text) }
+        }
+        func add(_ name: String, list: Any?) {
+            if let list = list as? [String], !list.isEmpty { fields[name] = .array(list.map(ChatJSON.string)) }
+        }
+        func trimmed(_ value: Any?) -> String? { (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+        let (meta, task, inputs, workspace) = (self["meta"], self["task"], self["inputs"], self["workspace"])
+        add("job_name", meta["name"])
+        add("job_description", meta["description"])
+        fields["is_private"] = (meta["isPrivate"] as? Bool).map(ChatJSON.bool)
+        add("task_objective", task["objective"])
+        add("task_background", task["background"])
+        add("optimizer_choice", self["optimizer"]["choice"])
+
+        let repo = task["repo"] as? [String: Any] ?? [:]
+        if let folder = repo["localPath"] {
+            fields["repo_provider"] = .string("local")
+            add("repo_path", trimmed(folder))
+            let choices = repo["envChoices"] as? [String: String] ?? [:]
+            add("env_secret_clashes", list: (repo["envClashes"] as? [String] ?? []).filter { choices[$0] == nil })
+        } else {
+            fields["repo_provider"] = .string(repo["provider"] as? String ?? "github")
+            add("repository", trimmed(repo["repository"]))
+            let commit = trimmed(repo["commit"]) ?? ""
+            add("repo_branch", commit.isEmpty ? trimmed(repo["branch"]) : commit)
+        }
+
+        add("data_mode", inputs["mode"])
+        add("staged_dataset_id", inputs["stagedDatasetId"])
+        add("source_dataset_id", inputs["sourceDatasetId"])
+        add("dataset_columns", list: inputs["columns"])
+        add("input_fields", list: inputs["inputFields"])
+        add("expected_field", inputs["expectedField"])
+        let cases = (inputs["cases"] as? [Any])?.count ?? 0
+        if cases > 0 { fields["dataset_ready"] = .bool(true) }
+        let isStored = fields["staged_dataset_id"] != nil || fields["source_dataset_id"] != nil
+        let rows = cases > 0 ? cases : isStored ? inputs["rowCount"] as? Int ?? 0 : 0
+        if rows > 0, fields["data_mode"] == .string("pairs") { fields["dataset_case_count"] = .integer(Int64(rows)) }
+
+        add("run_code", workspace["runCode"])
+        add("metric_code", workspace["metricCode"])
+        add("ascent_toml", files["ascent.toml"])
+        let others = files.filter { $0.key != "ascent.toml" }.compactMapValues { ($0 as? String).map(ChatJSON.string) }
+        if !others.isEmpty { fields["workspace_files"] = .object(others) }
+        add("workspace_deleted", list: deleted)
+        if !files.isEmpty || !deleted.isEmpty { add("workspace_base", workspace["filesBase"]) }
+        return fields
+    }
+
     // MARK: Apply
 
     /// Writes the agent's change as the web app does.

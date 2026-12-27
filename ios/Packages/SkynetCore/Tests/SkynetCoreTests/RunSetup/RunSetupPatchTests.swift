@@ -46,6 +46,17 @@ struct RunSetupPatchTests {
         if stored == nil { #expect(saved["account"] == .string("dana")) }
     }
 
+    @Test(arguments: contract["agent_state"]!["sessions"]!.object!.keys.sorted())
+    func theAgentReadsTheSetupAsInTheWebApp(_ name: String) throws {
+        let new = Self.contract["new_session"]!
+        let stored = name == "new" ? new : Self.changed(new, Self.contract["sessions"]![name]!)
+        let text = String(decoding: try JSONEncoder().encode(["state": stored]), as: UTF8.self)
+        let fields = try RunSetupSession(["values": ["skynet.wizard.session.v1": text]]).agentFields
+        #expect(ChatJSON.object(fields) == Self.contract["agent_state"]!["sessions"]![name]!)
+        // No model goes out, so no key and no endpoint of a model.
+        #expect(!"\(fields)".contains("models.example"))
+    }
+
     @Test func eachFieldHasACase() {
         let fields = Self.contract["fields"]!
         let known = Set(

@@ -136,6 +136,18 @@ public final class RunSetupFlow {
     /// The chat on the screen changed. The agent's changes in it go into the setup.
     public func chatChanged(_ chat: ChatModel.State) { patches?.follow(chat) }
 
+    /// The setup for the agent, just before a message starts a turn. It has each saved change of the last turn.
+    public func agentFields(_ chat: ChatModel.State) async throws -> [String: ChatJSON]? {
+        guard let id = chat.conversationID else { return firstFields() }
+        chatBegan(id)
+        do {
+            guard let patches, patches.conversationID == id else { throw RunSetupFailure.unreachable }
+            return try await patches.agentFields(chat)
+        } catch {
+            throw ChatFailure(RunSetupFailure(error))
+        }
+    }
+
     public func saveAgain() { patches?.retry() }
 
     public func dismissPatchNotes() { patches?.dismissNotes() }
@@ -220,6 +232,11 @@ public final class RunSetupFlow {
             if review.state.pendingStart != nil { state.place = .start }
         }
         review?.open()
+    }
+
+    /// The setup of a chat that the server does not have yet.
+    private func firstFields() -> [String: ChatJSON] {
+        RunSetupSession(newFor: "", pick: pick).agentFields
     }
 
     private func followPatches(_ id: String) {

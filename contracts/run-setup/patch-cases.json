@@ -1,4 +1,161 @@
 {
+  "agent_state": {
+    "browser_only": {
+      "github_connected": "The phone reads it only in its first step.",
+      "repo_check": "The answer of the browser's own check. The server also works without it.",
+      "repo_checked": "The repository of repo_check.",
+      "spending_floor_cents": "The browser's estimate. A phone shows no price.",
+      "wallet_balance_cents": "The server takes a missing balance as unknown.",
+      "cloned_run": "Only for a page that opened with ?clone=."
+    },
+    "sessions": {
+      "new": {
+        "is_private": true,
+        "repo_provider": "github",
+        "data_mode": "single",
+        "optimizer_choice": "auto"
+      },
+      "repository": {
+        "is_private": true,
+        "repo_provider": "github",
+        "repository": "example/site",
+        "repo_branch": "0123abc",
+        "data_mode": "single",
+        "optimizer_choice": "auto",
+        "job_description": "Old words",
+        "task_objective": "Make it faster.",
+        "task_background": "Old context"
+      },
+      "ready": {
+        "is_private": true,
+        "repo_provider": "github",
+        "repository": "example/site",
+        "repo_branch": "main",
+        "data_mode": "single",
+        "optimizer_choice": "auto",
+        "job_name": "Site speed",
+        "task_objective": "Make it faster."
+      },
+      "gitlab": {
+        "is_private": true,
+        "repo_provider": "gitlab",
+        "repository": "example/site",
+        "repo_branch": "0123abc",
+        "data_mode": "single",
+        "optimizer_choice": "auto"
+      },
+      "files": {
+        "is_private": true,
+        "repo_provider": "github",
+        "repository": "example/site",
+        "repo_branch": "0123abc",
+        "data_mode": "single",
+        "optimizer_choice": "auto",
+        "metric_code": "def metric(): ...",
+        "ascent_toml": "[run]\n",
+        "workspace_files": {
+          "src/a.py": "a = 1\n"
+        },
+        "workspace_base": "0123abcdef"
+      },
+      "deleted": {
+        "is_private": true,
+        "repo_provider": "github",
+        "repository": "example/site",
+        "repo_branch": "0123abc",
+        "data_mode": "single",
+        "optimizer_choice": "auto",
+        "workspace_files": {
+          "src/a.py": "a = 1\n"
+        },
+        "workspace_base": "0123abcdef",
+        "workspace_deleted": [
+          "old.py",
+          "src/b.py"
+        ]
+      },
+      "one_deleted": {
+        "is_private": true,
+        "repo_provider": "github",
+        "repository": "example/site",
+        "repo_branch": "0123abc",
+        "data_mode": "single",
+        "optimizer_choice": "auto",
+        "workspace_base": "0123abcdef",
+        "workspace_deleted": [
+          "old.py"
+        ]
+      },
+      "table": {
+        "is_private": true,
+        "repo_provider": "github",
+        "repository": "example/site",
+        "repo_branch": "0123abc",
+        "data_mode": "pairs",
+        "optimizer_choice": "auto",
+        "dataset_columns": [
+          "text",
+          "lang",
+          "label"
+        ],
+        "dataset_case_count": 2,
+        "input_fields": [
+          "text",
+          "lang"
+        ],
+        "expected_field": "label",
+        "dataset_ready": true
+      },
+      "library": {
+        "is_private": true,
+        "repo_provider": "github",
+        "repository": "example/site",
+        "repo_branch": "0123abc",
+        "data_mode": "pairs",
+        "optimizer_choice": "auto",
+        "source_dataset_id": "data-1",
+        "dataset_columns": [
+          "text",
+          "label"
+        ],
+        "dataset_case_count": 9,
+        "input_fields": [
+          "text"
+        ],
+        "expected_field": "label"
+      },
+      "folder": {
+        "is_private": true,
+        "repo_provider": "local",
+        "repo_path": "/home/ada/site",
+        "env_secret_clashes": [
+          "B_TOKEN"
+        ],
+        "data_mode": "single",
+        "optimizer_choice": "auto"
+      },
+      "staged": {
+        "is_private": false,
+        "repo_provider": "github",
+        "repository": "example/site",
+        "repo_branch": "dev",
+        "job_name": "Site",
+        "data_mode": "pairs",
+        "staged_dataset_id": "staged-1",
+        "optimizer_choice": "gepa",
+        "run_code": "print(1)\n",
+        "dataset_columns": [
+          "q",
+          "a"
+        ],
+        "dataset_case_count": 40,
+        "input_fields": [
+          "q"
+        ],
+        "expected_field": "a"
+      }
+    }
+  },
   "fields": {
     "applied": [
       "job_name",
@@ -257,6 +414,45 @@
         "value": {
           "kept": ""
         }
+      }
+    ],
+    "ready": [
+      {
+        "path": [
+          "task",
+          "repo",
+          "repository"
+        ],
+        "value": "example/site"
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "branch"
+        ],
+        "value": "main"
+      },
+      {
+        "path": [
+          "meta",
+          "name"
+        ],
+        "value": "Site speed"
+      },
+      {
+        "path": [
+          "task",
+          "objective"
+        ],
+        "value": "Make it faster."
+      },
+      {
+        "path": [
+          "optimizer",
+          "maxCostCents"
+        ],
+        "value": 700
       }
     ],
     "gitlab": [
@@ -753,7 +949,139 @@
           "repo",
           "localPath"
         ],
-        "value": "/home/ada/site"
+        "value": " /home/ada/site "
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "envClashes"
+        ],
+        "value": [
+          "A_TOKEN",
+          "B_TOKEN"
+        ]
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "envChoices"
+        ],
+        "value": {
+          "A_TOKEN": "keep"
+        }
+      }
+    ],
+    "staged": [
+      {
+        "path": [
+          "task",
+          "repo",
+          "repository"
+        ],
+        "value": " example/site "
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "branch"
+        ],
+        "value": " dev "
+      },
+      {
+        "path": [
+          "meta",
+          "name"
+        ],
+        "value": "Site"
+      },
+      {
+        "path": [
+          "meta",
+          "isPrivate"
+        ],
+        "value": false
+      },
+      {
+        "path": [
+          "inputs",
+          "mode"
+        ],
+        "value": "pairs"
+      },
+      {
+        "path": [
+          "inputs",
+          "stagedDatasetId"
+        ],
+        "value": "staged-1"
+      },
+      {
+        "path": [
+          "inputs",
+          "columns"
+        ],
+        "value": [
+          "q",
+          "a"
+        ]
+      },
+      {
+        "path": [
+          "inputs",
+          "rowCount"
+        ],
+        "value": 40
+      },
+      {
+        "path": [
+          "inputs",
+          "inputFields"
+        ],
+        "value": [
+          "q"
+        ]
+      },
+      {
+        "path": [
+          "inputs",
+          "expectedField"
+        ],
+        "value": "a"
+      },
+      {
+        "path": [
+          "workspace",
+          "runCode"
+        ],
+        "value": "print(1)\n"
+      },
+      {
+        "path": [
+          "workspace",
+          "filesBase"
+        ],
+        "value": "0123abcdef"
+      },
+      {
+        "path": [
+          "optimizer",
+          "choice"
+        ],
+        "value": "gepa"
+      },
+      {
+        "path": [
+          "optimizer",
+          "taskModel"
+        ],
+        "value": {
+          "name": "openai/gpt-own",
+          "token_source": "byok",
+          "api_base": "https://models.example"
+        }
       }
     ]
   },

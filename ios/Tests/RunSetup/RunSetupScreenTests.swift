@@ -127,6 +127,7 @@ private final class ClosedSheet: GitHubSignInSheet {
         #expect(page.input.state.place.branch == "main")
         #expect(model.state.conversationID == "chat")
         #expect(page.input.state.text == "")
+        #expect(page.composer.setup != nil)
         try await waitUntil { !page.input.state.approvals.isEmpty }
         await page.composer.choose(.once, approval: try #require(page.input.state.approvals.first?.id))
         try await waitUntil { !page.chat.page.isWorking && page.chat.page.turnID == nil }
@@ -168,6 +169,8 @@ private final class ClosedSheet: GitHubSignInSheet {
         #expect(model.chat.page === page)
         model.chat.leave()
         #expect(model.chat.page == nil)
+        // The page can stay for the Chat tab, where the chat is a normal one.
+        #expect(page.composer.setup == nil)
     }
 
     @Test func theChatTabCanStopTheTurnOfAClosedSetup() async throws {
