@@ -816,6 +816,55 @@ async def test_a_turn_whose_stages_never_start_frees_the_chat(
         )
 
 
+def _marked_rows(chat: _RunningChat) -> list[str]:
+    """Return the texts of the messages whose turn looks as if it runs.
+
+    Args:
+        chat: The served chat.
+
+    Returns:
+        The texts, the oldest first.
+    """
+    with Session(chat.engine) as session:
+        rows = session.scalars(select(AgentMessageModel).order_by(AgentMessageModel.id)).all()
+        return [row.content for row in rows if TURN_RUNS_KEY in (row.router_metadata or {})]
+
+
+@pytest.mark.usefixtures("store")
+async def test_a_turn_whose_start_fails_keeps_no_mark(chat: _RunningChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its message is stored before the start fails, and no turn may look as if it runs then."""
+
+    def fail(*_args: Any, **_kwargs: Any) -> Any:
+        """Fail after the message is stored."""
+        assert _marked_rows(chat) == ["slow"]
+        raise RuntimeError("no start")
+
+    monkeypatch.setattr(agent_mod, "_with_media_references", fail)
+    client = _start(chat)
+    with pytest.raises(RuntimeError, match="no start"):
+        await client.task
+    assert _marked_rows(chat) == []
+
+
+@pytest.mark.usefixtures("store")
+async def test_a_new_turn_ends_the_mark_of_a_turn_whose_process_died(chat: _RunningChat) -> None:
+    """The chat names the new turn, and names none when it ends while the chat still looks busy."""
+    with Session(chat.engine) as session:
+        dead = session.scalars(select(AgentMessageModel).where(AgentMessageModel.role == "user")).first()
+        assert dead is not None
+        dead.router_metadata = {TURN_RUNS_KEY: True, "model_tags": []}
+        session.commit()
+        died = dead.id
+    client = _start(chat)
+    await client.until("partial")
+    assert _marked_rows(chat) == ["slow"]
+    with Session(chat.engine) as session:
+        assert session.get_one(AgentMessageModel, died).router_metadata == {"model_tags": []}
+    chat.gate.set()
+    await client.end()
+    assert _marked_rows(chat) == []
+
+
 @pytest.mark.usefixtures("store")
 async def test_a_deleted_chat_ends_its_detached_turn(chat: _RunningChat) -> None:
     """The page that follows it learns why, and the turn is charged once."""

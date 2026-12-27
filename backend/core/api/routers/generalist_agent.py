@@ -1338,11 +1338,40 @@ def _turn_owner(
         if not claim.overlaps:
             # The new turn's own calls must never look like the ones of a turn that died.
             restore_lost_calls(session, conversation_id, partial(late_work_runs, session, conversation_id))
+            _end_dead_marks(session, conversation_id)
         chat_turns.mark(row, at, at)
         row.activity = ACTIVITY_WORKING
         row.activity_at = claim.beat
         session.commit()
     return claim
+
+
+def _end_dead_marks(session: Session, conversation_id: str) -> None:
+    """Take the running mark from the turns of a chat in which none runs: their process died before it did so.
+
+    Else such a turn looks like the running one as soon as the chat is busy again.
+
+    Args:
+        session: The open DB session, which holds the chat's lock.
+        conversation_id: The chat.
+    """
+    marked = select(AgentMessageModel).where(
+        AgentMessageModel.conversation_id == conversation_id,
+        AgentMessageModel.role == "user",
+        AgentMessageModel.router_metadata[TURN_RUNS_KEY].as_boolean().is_(True),
+    )
+    for message in session.scalars(marked.with_for_update()):
+        _drop_turn_mark(message)
+
+
+def _drop_turn_mark(message: AgentMessageModel) -> None:
+    """Take the mark of a running turn from a user row.
+
+    Args:
+        message: The row, which its session locks: the turn's other writes replace the same value.
+    """
+    kept = {key: value for key, value in (message.router_metadata or {}).items() if key != TURN_RUNS_KEY}
+    message.router_metadata = kept or None
 
 
 def _newest_message_asks(session: Session, conversation_id: str) -> bool:
@@ -2877,12 +2906,10 @@ def _end_turn_mark(job_store, user_message_id: int) -> None:
     """
     try:
         with Session(job_store.engine) as session:
-            # The turn's other writes replace the same value.
             message = session.get(AgentMessageModel, user_message_id, with_for_update=True)
             if message is None:
                 return
-            kept = {key: value for key, value in (message.router_metadata or {}).items() if key != TURN_RUNS_KEY}
-            message.router_metadata = kept or None
+            _drop_turn_mark(message)
             session.commit()
     except Exception:
         logger.exception("Failed to store that the turn ended")
@@ -6073,6 +6100,7 @@ def create_generalist_agent_router(
         # The claim's ``working`` mark keeps an ownership transfer out until the
         # persistence wrapper takes it over; a turn that stops before then puts it
         # back, here or in the response when the stream never starts.
+        user_message_id: int | None = None
         try:
             # An editor's turn gets no tool that reaches the owner's command box, repository binding, folder,
             # files, saved secrets or connectors: the chat's runner is keyed by the chat, not by the caller.
@@ -6318,6 +6346,8 @@ def create_generalist_agent_router(
             if not conversation_id:
                 await asyncio.to_thread(_release_turn_claim, job_store, req.conversation_id, claim)
         except BaseException:
+            if user_message_id is not None:
+                await _finish_in_thread(_end_turn_mark, job_store, user_message_id)
             if claim.beat is not None:
                 await _finish_in_thread(_release_turn_claim, job_store, req.conversation_id, claim)
             raise
