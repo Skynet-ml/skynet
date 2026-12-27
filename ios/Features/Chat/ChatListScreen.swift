@@ -62,7 +62,7 @@ struct ChatListScreen: View {
     }
 
     @ViewBuilder private var messages: some View {
-        // An empty view still takes the height of a row.
+        // An empty view still takes the height of a row. The row settings must go to each row, so a `Group` is right.
         Group {
             if balance.state == .empty { EmptyBalanceBanner(balance: balance) }
             if state.staleTextKey != nil || state.notice != nil {
@@ -96,11 +96,16 @@ struct ChatListScreen: View {
                 text: Localized.text("mobile.chat.no_match.body"))
         case .chats(let chats):
             ForEach(chats) { chat in row(chat) }
-            // The id changes with each page, so the row appears again and asks for the next one.
-            if !state.hasAllChats {
+            if state.olderFailed {
+                SkynetButton(Localized.text("mobile.common.retry"), kind: .plain) { model.loadMore() }
+                    .frame(maxWidth: .infinity)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(ColorTokens.background.color)
+            } else if !state.hasAllChats {
+                // The id changes with each page, so the row appears again and asks for the next one.
                 loading
                     .id(chats.count)
-                    .onAppear { model.loadMore() }
+                    .onAppear { model.loadMore(automatic: true) }
             }
         }
     }
@@ -155,7 +160,7 @@ struct ChatListScreen: View {
                 }
                 .tint(ColorTokens.info.color)
             }
-            .disabled(state.busyChatID == chat.id)
+            .disabled(state.busyChatIDs.contains(chat.id))
             .listRowBackground(ColorTokens.background.color)
             .listRowSeparatorTint(ColorTokens.border.color)
     }
