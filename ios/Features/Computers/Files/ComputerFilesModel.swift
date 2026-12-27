@@ -107,8 +107,9 @@ final class ComputerFilesModel {
 
     // MARK: - Folders
 
-    /// Call it with the limits that the computer sends, at the start and after each change.
-    func update(folders: [ComputerFileFolder]) async {
+    /// Call it with the limits that the computer sends, at the start and after each change. It reads nothing,
+    /// because a closed panel must not ask for Face ID.
+    func update(folders: [ComputerFileFolder]) {
         self.folders = folders
         if let folder {
             if let present = folders.first(where: { $0.id == folder.id }) {
@@ -117,16 +118,33 @@ final class ComputerFilesModel {
                 turnOff()
             }
         } else if let first = folders.first {
-            await choose(first)
+            select(first)
         }
     }
 
     func choose(_ folder: ComputerFileFolder) async {
         guard folders.contains(folder) else { return }
+        select(folder)
+        await start()
+    }
+
+    /// The tree is on the screen and has no content yet. A file on top of it loads first, so that
+    /// Face ID asks one time.
+    var needsTree: Bool { folder != nil && file == nil && listings[""] == nil }
+
+    func start() async {
+        if needsTree { await load("") }
+    }
+
+    /// Why the whole panel is closed.
+    var lock: UnlockFailure? {
+        if case .locked(let reason) = listings[""]?.failure { reason } else { nil }
+    }
+
+    private func select(_ folder: ComputerFileFolder) {
         clear()
         self.folder = folder
         wasTurnedOff = false
-        await load("")
     }
 
     // MARK: - Tree

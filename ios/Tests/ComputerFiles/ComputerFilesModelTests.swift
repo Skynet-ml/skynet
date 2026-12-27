@@ -93,7 +93,8 @@ private let web = ComputerFileFolder(id: "f2", name: "web")
 @MainActor
 private func openModel(_ computer: FakeComputer, _ folders: [ComputerFileFolder] = [app]) async -> ComputerFilesModel {
     let model = ComputerFilesModel(computer: computer)
-    await model.update(folders: folders)
+    model.update(folders: folders)
+    await model.start()
     return model
 }
 
@@ -163,7 +164,8 @@ private func openModel(_ computer: FakeComputer, _ folders: [ComputerFileFolder]
         let computer = FakeComputer(["": [file("a")]])
         await computer.hold()
         let model = ComputerFilesModel(computer: computer)
-        let first = Task { await model.update(folders: [app, web]) }
+        model.update(folders: [app, web])
+        let first = Task { await model.start() }
         try await computer.waitForHeld(1)
         let second = Task { await model.choose(web) }
         try await computer.waitForHeld(2)
@@ -312,6 +314,7 @@ private func openModel(_ computer: FakeComputer, _ folders: [ComputerFileFolder]
         ("src/main.py", "src/main.py", nil), ("src/main.py:12", "src/main.py", 12), ("a.py:12:5", "a.py", 12),
         ("./a.py#L7", "a.py", 7), ("a.py#L7-L9", "a.py", 7), ("src\\a.py:3", "src/a.py", 3),
         ("קבצים/קובץ.txt:4", "קבצים/קובץ.txt", 4), ("a.py:0", "a.py", nil),
+        ("./Makefile", "Makefile", nil), ("./Makefile:3", "Makefile", 3),
     ] as [(String, String, Int?)])
     func aPathInAChatNamesAFile(_ text: String, _ path: String, _ line: Int?) {
         let reference = ComputerFileReference(text)
@@ -321,7 +324,7 @@ private func openModel(_ computer: FakeComputer, _ folders: [ComputerFileFolder]
 
     @Test(arguments: [
         "", "main", "https://example.com/a.py", "/etc/passwd", "C:\\a.py", "\\\\server\\a.py", "~/a.py", "../a.py",
-        "src/../../a.py", "12:30", "src/",
+        "src/../../a.py", "12:30", "src/", "./", "./../a",
     ])
     func anotherTextNamesNoFile(_ text: String) {
         #expect(ComputerFileReference(text) == nil)
@@ -351,11 +354,12 @@ private func openModel(_ computer: FakeComputer, _ folders: [ComputerFileFolder]
         let computer = FakeComputer(["": [file("a")]], files: ["a": .init(data: Data("text".utf8))])
         let model = await openedModel(computer)
         #expect(model.file?.phase == .ready(.text(lines: ["text"], isCut: false)))
-        await model.update(folders: [])
+        model.update(folders: [])
         expectNothing(model)
 
-        await model.update(folders: [app])
-        #expect(!model.wasTurnedOff)
+        model.update(folders: [app])
+        #expect(!model.wasTurnedOff && model.needsTree)
+        await model.start()
         #expect(model.rows.map(\.path) == ["a"])
     }
 
@@ -378,19 +382,60 @@ private func openModel(_ computer: FakeComputer, _ folders: [ComputerFileFolder]
         await computer.hold()
         let read = Task { await model.open("a") }
         try await computer.waitForHeld(1)
-        await model.update(folders: [])
+        model.update(folders: [])
         await computer.release()
         await read.value
         expectNothing(model)
     }
 
+    @Test func aClosedPanelReadsNothing() async {
+        let computer = FakeComputer(["": [file("a")]], files: ["a": .init(data: Data("text".utf8))])
+        let model = ComputerFilesModel(computer: computer)
+        model.update(folders: [app])
+        #expect(model.needsTree && model.rows.isEmpty)
+        // The file on top of the tree loads first.
+        await model.open("a")
+        await model.start()
+        #expect(await computer.commands == ["read f1 a 0"])
+        model.closeFile()
+        await model.start()
+        #expect(await computer.commands.last == "list f1  -")
+        #expect(!model.needsTree)
+    }
+
+    @Test(arguments: [UnlockFailure.cancelled, .noPasscode])
+    func aClosedKeyLocksThePanelUntilThePersonOpensIt(_ reason: UnlockFailure) async {
+        let computer = FakeComputer(["": [file("a")]])
+        let model = await openModel(computer)
+        await computer.refuse(.locked(reason))
+        await model.refresh()
+        #expect(model.lock == reason)
+        #expect(!model.rows.contains { $0.kind == .file })
+        #expect(!model.needsTree && !model.wasTurnedOff)
+        await model.refresh()
+        #expect(model.lock == nil && model.rows.map(\.path) == ["a"])
+    }
+
+    @Test func aClosedKeyShowsAtTheFileAndTheSearch() async {
+        let computer = FakeComputer(["": [file("a")]], files: ["a": .init(data: Data("text".utf8))])
+        let model = await openModel(computer)
+        await computer.refuse(.locked(.cancelled), .locked(.cancelled))
+        await model.find("a")
+        await model.open("a")
+        #expect(model.search == .failed(.locked(.cancelled)))
+        #expect(model.file?.phase == .failed(.locked(.cancelled)))
+        #expect(ComputerFileFailure.locked(.cancelled).tryAgainKey == "mobile.computers.locked.unlock")
+        await model.tryFileAgain()
+        #expect(model.file?.phase == .ready(.text(lines: ["text"], isCut: false)))
+    }
+
     @Test func otherLimitsKeepTheOpenFile() async {
         let computer = FakeComputer(["": [file("a")]], files: ["a": .init(data: Data("text".utf8))])
         let model = await openedModel(computer)
-        await model.update(folders: [web, app])
+        model.update(folders: [web, app])
         #expect(model.file != nil)
         #expect(model.folder == app)
-        await model.update(folders: [web])
+        model.update(folders: [web])
         #expect(model.file == nil)
         #expect(model.wasTurnedOff)
         await model.choose(web)

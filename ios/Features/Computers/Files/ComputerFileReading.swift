@@ -52,6 +52,8 @@ enum ComputerFileError: Error, Equatable {
     case connectionLost
     /// The computer refused the command with this code.
     case refused(String)
+    /// The person did not open the command key, so nothing was sent.
+    case locked(UnlockFailure)
 }
 
 /// Sends the file commands to the computer. Each error is a `ComputerFileError`.

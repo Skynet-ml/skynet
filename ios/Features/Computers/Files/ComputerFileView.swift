@@ -1,4 +1,5 @@
 #if canImport(SwiftUI) && canImport(UIKit)
+import SkynetUI
 import SwiftUI
 import UIKit
 
@@ -33,15 +34,15 @@ struct ComputerFileView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .failed(let failure):
                     ContentUnavailableView {
-                        Label(LocalizedStringKey(failure.textKey), systemImage: "doc")
+                        Label(LocalizedStringKey(failure.textKey), systemImage: failure.symbol)
                     } actions: {
-                        Button("mobile.computer_files.try_again") { Task { await model.tryFileAgain() } }
+                        Button(LocalizedStringKey(failure.tryAgainKey)) { Task { await model.tryFileAgain() } }
                     }
                 case .ready(let content):
                     show(content, of: file)
                 }
             }
-            .navigationTitle(Text(verbatim: file.name))
+            .navigationTitle(Text(verbatim: ComputerText.path(file.name)))
             .toolbar {
                 if file.isMarkdown, case .ready(.text) = file.phase {
                     Button {
@@ -79,7 +80,7 @@ struct ComputerFileView: View {
             if let image = UIImage(data: data) {
                 Image(uiImage: image).resizable().scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityLabel(Text(verbatim: file.name))
+                    .accessibilityLabel(Text(verbatim: ComputerText.path(file.name)))
             } else {
                 size(of: file, note: "mobile.computer_files.binary")
             }
@@ -92,11 +93,17 @@ struct ComputerFileView: View {
 
     private func size(of file: ComputerFilesModel.OpenFile, note: LocalizedStringKey) -> some View {
         ContentUnavailableView {
-            Label { Text(verbatim: file.name) } icon: { Image(systemName: "doc") }
+            Label { Text(verbatim: ComputerText.path(file.name)) } icon: { Image(systemName: "doc") }
         } description: {
             Text(note)
-            Text(Int64(file.size), format: .byteCount(style: .file))
+            Text(verbatim: Int64(file.size).formatted(.byteCount(style: .file).locale(Localized.locale)))
         }
+    }
+}
+
+extension ComputerFileFailure {
+    fileprivate var symbol: String {
+        if case .locked = self { "lock" } else { "doc" }
     }
 }
 #endif

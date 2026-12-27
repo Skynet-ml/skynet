@@ -28,6 +28,7 @@ enum ComputerFileContent: Equatable, Sendable {
 
 enum ComputerFileFailure: Equatable, Sendable {
     case offline
+    case locked(UnlockFailure)
     /// No phone may read this file.
     case isPrivate
     case notFound
@@ -38,6 +39,7 @@ enum ComputerFileFailure: Equatable, Sendable {
     init(_ error: any Error) {
         self = switch error as? ComputerFileError {
         case .connectionLost: .offline
+        case .locked(let reason): .locked(reason)
         case .refused("private"): .isPrivate
         case .refused("not_found"): .notFound
         case .refused("unreadable"): .unreadable
@@ -50,11 +52,18 @@ enum ComputerFileFailure: Equatable, Sendable {
     var textKey: String {
         switch self {
         case .offline: "mobile.computer_files.error.offline"
+        case .locked(.cancelled): "mobile.computers.locked.text"
+        case .locked(.noPasscode): "mobile.computers.locked.no_passcode"
         case .isPrivate: "mobile.computer_files.error.private"
         case .notFound: "mobile.computer_files.error.not_found"
         case .unreadable: "mobile.computer_files.error.unreadable"
         case .changed: "mobile.computer_files.error.changed"
         case .other: "mobile.computer_files.error.other"
         }
+    }
+
+    /// The key of the text on the button for another try.
+    var tryAgainKey: String {
+        if case .locked = self { "mobile.computers.locked.unlock" } else { "mobile.computer_files.try_again" }
     }
 }

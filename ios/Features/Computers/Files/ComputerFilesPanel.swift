@@ -9,6 +9,34 @@ struct ComputerFilesPanel: View {
     @State private var query = ""
 
     var body: some View {
+        Group {
+            if let reason = model.lock {
+                ContentUnavailableView {
+                    Label("mobile.computers.locked.title", systemImage: "lock")
+                } description: {
+                    Text(LocalizedStringKey(ComputerFileFailure.locked(reason).textKey))
+                } actions: {
+                    Button("mobile.computers.locked.unlock") { Task { await model.refresh() } }
+                }
+            } else {
+                files
+            }
+        }
+        .navigationTitle("mobile.computer_files.title")
+        // Not `task(id:)`: the start of the load changes the value, and that would cancel the load.
+        .onChange(of: model.needsTree, initial: true) { _, needsTree in
+            if needsTree { Task { await model.start() } }
+        }
+        // The page closes by itself when the computer turns files off.
+        .navigationDestination(isPresented: Binding(
+            get: { model.file != nil },
+            set: { if !$0 { model.closeFile() } }
+        )) {
+            ComputerFileView(model: model, blocks: blocks)
+        }
+    }
+
+    private var files: some View {
         List {
             if model.wasTurnedOff || model.folders.isEmpty {
                 Text("mobile.computer_files.off")
@@ -24,10 +52,9 @@ struct ComputerFilesPanel: View {
                 results(matches)
             case .failed(let failure):
                 Text(LocalizedStringKey(failure.textKey))
-                Button("mobile.computer_files.try_again") { Task { await model.find(query) } }
+                Button(LocalizedStringKey(failure.tryAgainKey)) { Task { await model.find(query) } }
             }
         }
-        .navigationTitle("mobile.computer_files.title")
         .searchable(text: $query, prompt: Text("mobile.computer_files.search"))
         .onSubmit(of: .search) { Task { await model.find(query) } }
         .onChange(of: query) { _, text in
@@ -39,19 +66,12 @@ struct ComputerFilesPanel: View {
             if model.folders.count > 1 || (model.folder == nil && !model.folders.isEmpty) {
                 Menu {
                     ForEach(model.folders) { folder in
-                        Button { Task { await model.choose(folder) } } label: { Text(verbatim: folder.name) }
+                        Button { Task { await model.choose(folder) } } label: { Text(verbatim: ComputerText.path(folder.name)) }
                     }
                 } label: {
                     Label("mobile.computer_files.folders", systemImage: "folder")
                 }
             }
-        }
-        // The page closes by itself when the computer turns files off.
-        .navigationDestination(isPresented: Binding(
-            get: { model.file != nil },
-            set: { if !$0 { model.closeFile() } }
-        )) {
-            ComputerFileView(model: model, blocks: blocks)
         }
     }
 
@@ -60,7 +80,7 @@ struct ComputerFilesPanel: View {
         if matches.paths.isEmpty { Text("mobile.computer_files.no_results") }
         ForEach(matches.paths, id: \.self) { path in
             Button { Task { await model.open(path) } } label: {
-                Text(verbatim: path).environment(\.layoutDirection, .leftToRight)
+                Text(verbatim: ComputerText.path(path))
             }
         }
         if matches.isCut { Text("mobile.computer_files.more_results").foregroundStyle(.secondary) }
@@ -92,7 +112,7 @@ private struct ComputerFileRow: View {
         case .folder(let isOpen):
             Button(action: act) {
                 Label {
-                    Text(verbatim: row.name)
+                    Text(verbatim: ComputerText.path(row.name))
                 } icon: {
                     Image(systemName: isOpen ? "chevron.down" : "chevron.forward")
                 }
@@ -102,7 +122,7 @@ private struct ComputerFileRow: View {
                     isOpen ? "mobile.computer_files.folder_open" : "mobile.computer_files.folder_closed")))
         case .file:
             Button(action: act) {
-                Label { Text(verbatim: row.name) } icon: { Image(systemName: "doc") }
+                Label { Text(verbatim: ComputerText.path(row.name)) } icon: { Image(systemName: "doc") }
             }
         case .empty:
             Text("mobile.computer_files.folder_empty").foregroundStyle(.secondary)
@@ -113,7 +133,7 @@ private struct ComputerFileRow: View {
         case .failed(let failure):
             VStack(alignment: .leading) {
                 Text(LocalizedStringKey(failure.textKey))
-                Button("mobile.computer_files.try_again", action: act)
+                Button(LocalizedStringKey(failure.tryAgainKey), action: act)
             }
         }
     }
