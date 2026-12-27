@@ -107,11 +107,25 @@ class _Build:
         self._done = threading.Event()
 
     def start(self) -> None:
-        """Build in the background."""
+        """Build in the background.
+
+        Raises:
+            RuntimeError: When the server cannot start a thread. The attempt then has no beat, so it becomes lost.
+        """
         with _running_lock:
             _running[self.id] = self
-        threading.Thread(target=self._beat, name="account-export-beat", daemon=True).start()
-        threading.Thread(target=self._run, name="account-export", daemon=True).start()
+        try:
+            threading.Thread(target=self._beat, name="account-export-beat", daemon=True).start()
+            threading.Thread(target=self._run, name="account-export", daemon=True).start()
+        except RuntimeError:
+            self._end()
+            raise
+
+    def _end(self) -> None:
+        """Stop the beat, and forget the attempt."""
+        self._done.set()
+        with _running_lock:
+            _running.pop(self.id, None)
 
     def stop(self) -> None:
         """Mark the attempt as failed, so its owner can start again at once, and end its thread."""
@@ -199,9 +213,7 @@ class _Build:
             except Exception:
                 logger.exception("Could not record a failed account export; it shows as failed when its beat is old")
         finally:
-            self._done.set()
-            with _running_lock:
-                _running.pop(self.id, None)
+            self._end()
 
 
 def _change_building(engine: Any, username: str, export_id: str, **values: Any) -> bool:
@@ -238,9 +250,13 @@ def _lost(row: AccountExportModel) -> bool:
         row: The export.
 
     Returns:
-        Whether the row still builds and its beat is too old.
+        Whether the row still builds and its beat is too old. A build of this process is never lost: its beat is also
+        old after a sleep of the Mac, or after the database did not answer for a time.
     """
-    return row.state == "building" and as_utc(row.beat_at) < datetime.now(UTC) - BEAT_LOST
+    if row.state != "building" or as_utc(row.beat_at) >= datetime.now(UTC) - BEAT_LOST:
+        return False
+    with _running_lock:
+        return row.id not in _running
 
 
 def _fail_building(engine: Any, username: str, export_id: str, key: str | None) -> None:
@@ -271,11 +287,13 @@ def export_status(engine: Any, username: str) -> ExportStatus:
     """
     with Session(engine) as session:
         row = session.get(AccountExportModel, username)
+    if row is not None and _lost(row):
+        _fail_building(engine, row.username, row.id, row.storage_key)
+        # The build can end between the read and the change, and its file is then ready.
+        with Session(engine) as session:
+            row = session.get(AccountExportModel, username)
     if row is None:
         return ExportStatus("none")
-    if _lost(row):
-        _fail_building(engine, row.username, row.id, row.storage_key)
-        return ExportStatus("failed", row.format)
     if row.state == "building":
         return ExportStatus("building", row.format)
     if row.state == "ready" and row.expires_at is not None:

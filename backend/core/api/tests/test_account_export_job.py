@@ -546,6 +546,8 @@ def test_the_workbook_holds_every_byte_of_a_large_file(client: TestClient, engin
         "SKILL.md": "Say שלום 🎉 <&>\n" * 9000,
         "control.txt": "a\r\nb\x01",
         "empty.txt": "",
+        # Some readers take these for the escape of one character.
+        "escape.txt": "_x0041_ and _X000d_",
         "logo.bin": random.Random(1).randbytes(100_000),
     }
     upload = [(f"big/{path}", data.encode() if isinstance(data, str) else data) for path, data in files.items()]
@@ -565,9 +567,82 @@ def test_the_workbook_holds_every_byte_of_a_large_file(client: TestClient, engin
     got: dict[str, bytes] = {}
     for row in ({names[column]: value for column, value in cells.items()} for cells in rows[1:]):
         assert all(len(value.encode("utf-16-le")) // 2 <= 32767 for value in row.values())
+        assert not any(re.search("_x[0-9a-f]{4}_", value, re.IGNORECASE) for value in row.values())
         value = row.get("text", "").encode() or row.get("base64", "").encode()
         got[row["path"]] = got.get(row["path"], b"") + value
     want = {path.partition("/")[2]: data for path, data in upload}
     assert got.keys() == want.keys()
     for path, data in want.items():
         assert got[path] == data or base64.b64decode(got[path]) == data
+
+
+@pytest.mark.parametrize("reader", ["status", "start", "sweep"])
+def test_a_live_build_with_an_old_beat_is_not_lost(
+    client: TestClient, engine: Engine, gate: _Gate, reader: str
+) -> None:
+    """After a sleep of the Mac the beat is old, but the build still runs in this process."""
+    client.post(_START)
+    assert gate.arrived.acquire(timeout=30)
+    _set(engine, beat_at=_ago(seconds=600))
+    if reader == "start":
+        assert client.post(_START, params={"format": "csv"}).json()["format"] == "json"
+    elif reader == "sweep":
+        sweep_exports(engine)
+    assert client.get(_STATUS).json()["state"] == "building"
+    gate.open.set()
+    wait_for_builds()
+    assert client.get(_STATUS).json()["state"] == "ready"
+    assert gate.builds == 1
+
+
+@pytest.mark.parametrize("thread", ["account-export-beat", "account-export"])
+def test_a_build_whose_thread_cannot_start_does_not_block_the_account(
+    client: TestClient, engine: Engine, monkeypatch: pytest.MonkeyPatch, thread: str
+) -> None:
+    """No beat goes on, so the row becomes lost and the user can start again."""
+    monkeypatch.setattr(account_export_job, "BEAT_SECONDS", 0.02)
+    start = threading.Thread.start
+
+    def fail(self: threading.Thread) -> None:
+        """Fail for one thread of the build.
+
+        Raises:
+            RuntimeError: For that thread.
+        """
+        if self.name == thread:
+            raise RuntimeError("can't start new thread")
+        start(self)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", fail)
+        with pytest.raises(RuntimeError, match="new thread"):
+            start_export(engine, _OWNER, "json")
+    end = time.monotonic() + 30
+    while any(running.name == "account-export-beat" for running in threading.enumerate()):
+        assert time.monotonic() < end
+        time.sleep(0.01)
+    _set(engine, beat_at=_ago(seconds=91))
+    assert client.get(_STATUS).json()["state"] == "failed"
+    assert download_export(client).status_code == 200
+
+
+def test_a_build_that_ends_during_a_status_read_is_ready(
+    client: TestClient, engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another server finishes the build after the read and before the update."""
+    download_export(client)
+    _set(engine, state="building", beat_at=_ago(seconds=91))
+    fail_building = account_export_job._fail_building
+
+    def finish_first(*args: Any) -> None:
+        """Finish the build, then try to fail it.
+
+        Args:
+            *args: The attempt.
+        """
+        _set(engine, state="ready")
+        fail_building(*args)
+
+    monkeypatch.setattr(account_export_job, "_fail_building", finish_first)
+    assert client.get(_STATUS).json()["state"] == "ready"
+    assert client.post(_LINK).status_code == 200

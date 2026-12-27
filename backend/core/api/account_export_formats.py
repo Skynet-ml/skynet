@@ -50,6 +50,8 @@ _XLSX_TRUNCATED = "…[truncated, see the JSON export]"
 # The most rows that Excel opens, and a size below the 2 GiB that a ZIP member can have without ZIP64.
 _XLSX_ROW_LIMIT = 1_048_576
 _XLSX_SHEET_BYTES = 2_000_000_000
+# Excel and other readers take ``_x0041_`` for the escape of one character.
+_XLSX_ESCAPE = re.compile("_[xX][0-9A-Fa-f]{4}_")
 _XML_ILLEGAL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]")
 
 # The writer of the object store holds a part at a time, and a build can stop between two parts.
@@ -437,9 +439,10 @@ def _xlsx_cell(ref: str, value: Cell) -> str:
 
 
 def _xlsx_files(table: ExportTable) -> ExportTable:
-    """Cut the files of a skill table into cells that Excel accepts, so that no file loses a byte.
+    """Cut the files of a skill table into cells that Excel accepts, so that the content of no file loses a byte.
 
-    ``part`` counts the rows of one file. Joined in this order, their cells give the whole text or base64.
+    This is only true for the content: ``path`` is a normal cell of :func:`_xlsx_cell`. ``part`` counts the rows of
+    one file. Joined in this order, their cells give the whole text or base64.
 
     Args:
         table: The streamed files table.
@@ -463,7 +466,9 @@ def _xlsx_files(table: ExportTable) -> ExportTable:
                     cut.append({**row, "part": 0})
                     continue
                 # XML has no such characters, and it reads a carriage return as a line feed.
-                if text is not None and (_XML_ILLEGAL.search(str(text)) or "\r" in str(text)):
+                if text is not None and (
+                    _XML_ILLEGAL.search(str(text)) or "\r" in str(text) or _XLSX_ESCAPE.search(str(text))
+                ):
                     text, data = None, base64.b64encode(str(text).encode()).decode()
                 column, value = ("base64", str(data)) if text is None else ("text", str(text))
                 # Excel counts a character outside the basic plane as two.
