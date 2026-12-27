@@ -146,6 +146,82 @@ struct ComputerUnlockTests {
         #expect(world.key.isOpen)
     }
 
+    @Test func aSecondCallWaitsForTheSameQuestion() async throws {
+        let gate = Gate()
+        world.key.gates = ["c1": gate]
+        let first = Task { try await world.unlock.unlock("c1") }
+        await gate.isReached()
+        let second = Task { try await world.unlock.unlock("c1") }
+        for _ in 0..<50 { await Task.yield() }
+        gate.open()
+        try await first.value
+        try await second.value
+        #expect(world.key.questions == 1)
+        #expect(world.unlock.isOpen("c1"))
+    }
+
+    @Test func aSecondCallSharesTheRefusalAndTheNextOneAsksAgain() async throws {
+        let gate = Gate()
+        world.key.gates = ["c1": gate]
+        let first = Task { try await world.unlock.unlock("c1") }
+        await gate.isReached()
+        let second = Task { try await world.unlock.unlock("c1") }
+        for _ in 0..<50 { await Task.yield() }
+        gate.fail(UnlockFailure.noPasscode)
+        await #expect(throws: UnlockFailure.noPasscode) { try await first.value }
+        await #expect(throws: UnlockFailure.noPasscode) { try await second.value }
+        #expect(world.key.questions == 1)
+        world.key.gates = [:]
+        try await world.unlock.unlock("c1")
+        #expect(world.key.questions == 2)
+    }
+
+    @Test func aLockEndsTheQuestionForAllCallsAndTheNextOneAsksAgain() async throws {
+        let gate = Gate()
+        world.key.gates = ["c1": gate]
+        let first = Task { try await world.unlock.unlock("c1") }
+        await gate.isReached()
+        let second = Task { try await world.unlock.unlock("c1") }
+        for _ in 0..<50 { await Task.yield() }
+        world.unlock.lock()
+        world.key.gates = [:]
+        try await world.unlock.unlock("c1")
+        gate.open()
+        await #expect(throws: UnlockFailure.cancelled) { try await first.value }
+        await #expect(throws: UnlockFailure.cancelled) { try await second.value }
+        #expect(world.key.questions == 2)
+        #expect(world.unlock.isOpen("c1"))
+        #expect(world.key.isOpen)
+    }
+
+    @Test func anotherComputerEndsTheQuestionForAllCalls() async throws {
+        let gate = Gate()
+        world.key.gates = ["c1": gate]
+        let first = Task { try await world.unlock.unlock("c1") }
+        await gate.isReached()
+        let second = Task { try await world.unlock.unlock("c1") }
+        for _ in 0..<50 { await Task.yield() }
+        try await world.unlock.unlock("c2")
+        gate.open()
+        await #expect(throws: UnlockFailure.cancelled) { try await first.value }
+        await #expect(throws: UnlockFailure.cancelled) { try await second.value }
+        #expect(world.unlock.isOpen("c2"))
+        #expect(world.key.isOpen)
+    }
+
+    @Test func askAgainDoesNotShareAnOpenQuestion() async throws {
+        let gate = Gate()
+        world.key.gates = ["c1": gate]
+        let reading = Task { try await world.unlock.unlock("c1") }
+        await gate.isReached()
+        world.key.gates = [:]
+        try await world.unlock.askAgain("c1")
+        gate.open()
+        await #expect(throws: UnlockFailure.cancelled) { try await reading.value }
+        #expect(world.key.questions == 2)
+        #expect(world.unlock.isOpen("c1"))
+    }
+
     @Test func anotherComputerAsksAgain() async throws {
         try await world.unlock.unlock("c1")
         try await world.unlock.unlock("c2")
