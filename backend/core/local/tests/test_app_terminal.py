@@ -473,6 +473,18 @@ time.sleep(60)
 """
 
 
+_OTHER_KEYS = """
+flags = termios.tcgetattr(0)
+tty.setraw(0, termios.TCSANOW)
+flags[3] = (flags[3] | termios.ISIG) & ~(termios.ICANON | termios.ECHO)
+flags[0] &= ~(termios.ICRNL | termios.IXON)
+flags[6][termios.VINTR] = flags[6][termios.VQUIT] = b"\\x07"
+flags[6][termios.VSUSP] = b"\\x00"
+flags[6][termios.VMIN], flags[6][termios.VTIME] = 1, 0
+termios.tcsetattr(0, termios.TCSANOW, flags)
+"""
+
+
 @pytest.mark.skipif(IS_WINDOWS, reason="The console of Windows has no such limit")
 def test_a_long_first_line_arrives_whole(phones: _Phones, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Before the shell reads single keys, the kernel cuts a long line. So the first input waits for that.
@@ -582,8 +594,9 @@ def test_an_interrupt_works_when_much_input_waits(phones: _Phones, tmp_path: Pat
 
 @pytest.mark.skipif(IS_WINDOWS, reason="The console of Windows cannot drop its input")
 @pytest.mark.parametrize("key", ["\x03", "\x1a", "\x1c"])
+@pytest.mark.parametrize("signals", [False, True])
 def test_a_program_without_signals_gets_each_key_in_order(
-    phones: _Phones, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+    phones: _Phones, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, signals: bool
 ) -> None:
     """In an editor these are normal keys. They drop nothing, and they obey the limit.
 
@@ -592,8 +605,11 @@ def test_a_program_without_signals_gets_each_key_in_order(
         tmp_path: The start folder.
         monkeypatch: The patcher.
         key: The key.
+        signals: Whether the program keeps the signals on, but with other keys.
     """
     program = _READ_RAW.replace("time.sleep(1)", "").replace('got = b""', 'got = b""; time.sleep(2)')
+    if signals:
+        program = program.replace("tty.setraw(0, termios.TCSANOW)", _OTHER_KEYS)
     monkeypatch.setattr(app_terminal, "launch", lambda *_a, **_k: ([sys.executable, "-c", program], {}, None))
     info = phones.open("phone-1", tmp_path, 80, 24)
     shell = phones.shell(info.id)
@@ -608,6 +624,24 @@ def test_a_program_without_signals_gets_each_key_in_order(
     phones.type("phone-1", info.id, "!")
     assert _wait_until(lambda: "192002 b'xx'" in shell.output, 10)
     assert repr((key + "!").encode())[2:] in shell.output
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The console of Windows cannot drop its input")
+def test_the_interrupt_key_of_the_terminal_drops_the_input(phones: _Phones, tmp_path: Path) -> None:
+    """The person can choose another key for it."""
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    phones.type("phone-1", info.id, "stty intr ^G; echo re''ady; sleep 60\r")
+    assert _wait_until(lambda: "ready" in shell.output)
+    time.sleep(0.3)
+    with pytest.raises(app_terminal.PhoneTerminalError):
+        for _ in range(100):
+            phones.type("phone-1", info.id, ("y" * 50 + "\r") * 300)
+    phones.type("phone-1", info.id, "\x07")
+    assert shell.waiting_input() == 0
+    time.sleep(0.5)
+    phones.type("phone-1", info.id, "echo al''ive\r")
+    assert _wait_until(lambda: "alive" in shell.output)
 
 
 def test_a_phone_reaches_only_its_own_terminals(phones: _Phones, chat: str, tmp_path: Path) -> None:
@@ -1021,6 +1055,23 @@ def test_a_replay_in_an_open_sequence_goes_on_with_it(phones: _Phones, tmp_path:
         position = out.position
     shell.feed(b"#\x1b\\after")
     assert phones.read("phone-1", info.id, position).data == "#\x1b\\after"
+
+
+def test_a_replay_in_an_open_title_brings_all_of_it(phones: _Phones, tmp_path: Path) -> None:
+    """A character in the title that starts a sequence elsewhere does not cut the text, also not at the rate limit."""
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    assert _wait_until(lambda: bool(shell.output))
+    since = phones.read("phone-1", info.id).position
+    shell.feed(b"\x1b]0;")
+    since = phones.read("phone-1", info.id, since).position
+    phones.now += 1
+    shell.feed("ab\x9dcd\x9def".encode())
+    shell.window, shell.sent = phones.now, 256 * 1024 - 6
+    out = phones.read("phone-1", info.id, since, replay=True)
+    assert (out.data, out.position) == ("ab\x9dcd", since + 5)
+    phones.now += 1
+    assert phones.read("phone-1", info.id, out.position).data == "\x9def"
 
 
 @pytest.mark.parametrize("since", [0, 1])
@@ -1694,7 +1745,9 @@ def test_windows_phone_terminal_uses_the_console(tmp_path: Path) -> None:
     full = "ש" * (app_terminal.PHONE_INPUT_BYTES // 2)
     for _ in range(app_terminal.PHONE_WAITING_BYTES // app_terminal.PHONE_INPUT_BYTES):
         phones.type("phone-1", info.id, full)
-    _phone_error("busy", lambda: phones.type("phone-1", info.id, "x"))
+    # Nothing drops what waits here, so also an interrupt obeys the limit.
+    for key in ("x", "\x03", "\x1a", "\x1c"):
+        _phone_error("busy", lambda key=key: phones.type("phone-1", info.id, key))
     reads.set()
     _until(lambda: phones.shell(info.id).waiting_input() == 0)
     phones.type("phone-1", info.id, "x")

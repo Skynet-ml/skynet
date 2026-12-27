@@ -425,32 +425,36 @@ class TerminalSession:
         Returns:
             Always false on Windows and for a terminal that ended.
         """
-        return not IS_WINDOWS and self._has_flag(termios.ICANON)
+        flags = self._flags()
+        return bool(flags and flags[3] & termios.ICANON)
 
-    def has_signals(self) -> bool:
-        """Tell whether Ctrl+C is a signal now, not a key that a program reads.
+    def interrupt_keys(self) -> bytes:
+        """Return the keys that the kernel turns into a signal now, and that drop the input which no program read.
 
         Returns:
-            Always true on Windows, where nobody can ask.
+            Most often Ctrl+C, Ctrl+\\ and Ctrl+Z. Empty while a program has the signals off, and on Windows, where
+            nothing drops the input.
         """
-        return IS_WINDOWS or self._has_flag(termios.ISIG)
+        flags = self._flags()
+        if not flags or not flags[3] & termios.ISIG:
+            return b""
+        keys = b"".join(flags[6][name] for name in (termios.VINTR, termios.VQUIT, termios.VSUSP))
+        # Linux and macOS have these two values for no key.
+        return keys.replace(b"\x00", b"").replace(b"\xff", b"")
 
-    def _has_flag(self, flag: int) -> bool:
-        """Read one local flag of the terminal.
-
-        Args:
-            flag: The flag of ``termios``.
+    def _flags(self) -> list[Any]:
+        """Read the settings of the terminal.
 
         Returns:
-            False also for a terminal that ended.
+            As ``termios.tcgetattr``. Empty on Windows and for a terminal that ended.
         """
         with self.write_lock:
-            if self.master is None:
-                return False
+            if IS_WINDOWS or self.master is None:
+                return []
             try:
-                return bool(termios.tcgetattr(self.master)[3] & flag)
+                return termios.tcgetattr(self.master)
             except (OSError, termios.error):
-                return False
+                return []
 
     def drop_input(self) -> None:
         """Drop the keys that no program read. The caller holds ``write_lock``.

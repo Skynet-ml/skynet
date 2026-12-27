@@ -84,8 +84,6 @@ _NO_MODE = re.compile("(?:[^\\x1b\\x90\\x98\\x9b\\x9d-\\x9f]|\\x1b\\[[0-9;:]*[@-
 # The first input of a new shell waits until the shell reads single keys, but not longer than this.
 _HOLD_SECONDS = 3.0
 _HOLD_POLL_SECONDS = 0.05
-# Ctrl+C, Ctrl+Z and Ctrl+\ . While the terminal turns them into signals, they drop the input that no program read.
-_INTERRUPTS = b"\x03\x1a\x1c"
 # How an escape sequence ends, also with the one-character forms of the C1 controls.
 _CONTROL_END = re.compile("[^\x00-\x3f\x7f]|[\x18\x1a\x1b]")
 _STRING_END = re.compile("[\x07\x18\x1a\x1b\x9c]")
@@ -878,8 +876,8 @@ class _Modes:
     def __init__(self) -> None:
         """Start as a new view does."""
         self.found: dict[str, str] = {}
-        # Where the sequence that is still open starts, in the text of the last :meth:`advance`.
-        self.begun = 0
+        # Where the last sequence starts in the text of the last :meth:`advance`; -1 when none starts there.
+        self.begun = -1
         self._inside: Inside = ""
         self._text = ""
 
@@ -906,7 +904,7 @@ class _Modes:
         Returns:
             How many characters were read.
         """
-        at = self.begun = 0
+        at, self.begun = 0, -1
         while at < len(text) and (to_end or self._inside):
             if not self._inside:
                 match = _NO_MODE.match(text, at)
@@ -1082,7 +1080,7 @@ class PhoneTerminal(TerminalSession):
     def write(self, data: str) -> None:
         """Send keys to the shell, or keep them until it is ready. An interrupt drops what waits and goes first.
 
-        In a program that turned the signals off, such as an editor, the interrupts are normal keys.
+        A program such as an editor can turn the interrupts off or choose other keys. Then Ctrl+C is a normal key.
 
         Args:
             data: The keys.
@@ -1091,7 +1089,7 @@ class PhoneTerminal(TerminalSession):
             super().write(data)
             return
         text = data.encode()
-        after = max(text.rfind(key) for key in _INTERRUPTS) + 1 if self.has_signals() else 0
+        after = max((text.rfind(key) for key in self.interrupt_keys()), default=-1) + 1
         with self.write_lock:
             if after and (self.held is not None or self.pending):
                 self.drop_input()
@@ -1167,10 +1165,14 @@ class PhoneTerminal(TerminalSession):
             # After a gap, nobody knows whether the program that asked still waits.
             if replay or start > since:
                 self.live_from = end
+            is_old = start < self.live_from
+            if is_old:
                 modes.advance(self.output[: start - self.dropped], to_end=True)
-                rest = modes.advance(self.output[start - self.dropped :], to_end=False)
-                if not modes.is_open:
-                    start += rest
+            if is_old and (replay or start > since):
+                after = copy.deepcopy(modes)
+                rest = after.advance(self.output[start - self.dropped :], to_end=False)
+                if not after.is_open:
+                    start, modes = start + rest, after
                 elif start > since:
                     return "", since, 0, "", 0.0
             if now - self.window >= 1:
@@ -1179,11 +1181,12 @@ class PhoneTerminal(TerminalSession):
             part = data[: PHONE_OUTPUT_BYTES_PER_SECOND - self.sent]
             # The limit can cut a character in two; the next read sends it whole.
             text = part.decode(errors="ignore")
-            if start < (old := self.live_from):
-                ends = _Modes()
+            if is_old:
+                old, ends = self.live_from - start, copy.deepcopy(modes)
                 ends.advance(text, to_end=True)
-                text = text[: ends.begun] if ends.is_open else text
-                text = _QUERY.sub(lambda query: _blank(query, old - start), text)
+                # A sequence that the view already has in part goes on.
+                text = text[: ends.begun] if ends.is_open and ends.begun >= 0 else text
+                text = _QUERY.sub(lambda query: _blank(query, old), text)
             self.sent += len(text.encode())
             wait = max(self.window + 1 - now, 0.01) if len(part) < len(data) else 0.0
             if not text and wait:
@@ -1323,7 +1326,7 @@ class PhoneTerminals:
             if self._locked(terminal):
                 raise PhoneTerminalError("locked")
             # An interrupt frees the space, so it must always work.
-            frees = data in ("\x03", "\x1a", "\x1c") and terminal.has_signals()
+            frees = data.encode() in [bytes([key]) for key in terminal.interrupt_keys()]
             if not frees and terminal.waiting_input() + size > PHONE_WAITING_BYTES:
                 raise PhoneTerminalError("busy")
             # The view answers a program's questions by itself. That does not show that a person is there.
