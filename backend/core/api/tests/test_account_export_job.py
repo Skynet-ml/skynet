@@ -5,8 +5,10 @@ from __future__ import annotations
 import base64
 import io
 import json
+import logging
 import random
 import re
+import socket
 import threading
 import time
 import tracemalloc
@@ -20,7 +22,9 @@ from types import SimpleNamespace
 from typing import Any, cast
 from uuid import uuid4
 
+import httpx
 import pytest
+import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, create_engine, delete, select, text, update
@@ -31,7 +35,7 @@ from ...config import app_env
 from ...service_gateway.agents.web_skills import read_upload, store_skill
 from ...storage.account_files import EXPORT_PREFIX, account_store
 from ...storage.models import AccountExportModel, Base, UserModel
-from .. import account_export_job
+from .. import account_export_job, observability
 from ..account_export_formats import EXPORT_FORMATS
 from ..account_export_job import start_export, stop_exports, sweep_exports
 from ..app import SSEFriendlyGZipMiddleware
@@ -223,7 +227,7 @@ def test_two_starts_on_postgresql_build_one(monkeypatch: pytest.MonkeyPatch) -> 
     admin = create_engine(_POSTGRES)
     with admin.begin() as setup:
         setup.execute(text(f'CREATE SCHEMA "{schema}"'))
-    engine = create_engine(_POSTGRES, pool_size=10, connect_args={"options": f"-csearch_path={schema}"})
+    engine = create_engine(_POSTGRES, pool_size=10, connect_args={"options": f"-csearch_path={schema},public"})
     try:
         _seed(engine)
         for _ in range(2):
@@ -320,6 +324,60 @@ def test_a_download_continues_from_a_given_byte(client: TestClient) -> None:
     assert rest.headers["content-range"] == f"bytes {cut}-{len(whole.content) - 1}/{len(whole.content)}"
     assert whole.content[:cut] + rest.content == whole.content
     assert client.get(url, headers={**accepts, "Range": f"bytes={len(whole.content)}-"}).status_code == 416
+
+
+def test_a_real_server_logs_a_download_without_its_token(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Uvicorn writes a line for the download and for its rest, and no line holds the token."""
+    whole = download_export(client)
+    url = client.post(_LINK).json()["url"]
+    token = url.partition("token=")[2]
+    assert token
+    lines: list[str] = []
+
+    class Printed(logging.Handler):
+        """Keeps each line."""
+
+        def emit(self, record: logging.LogRecord) -> None:
+            """Keep the line.
+
+            Args:
+                record: The record.
+            """
+            lines.append(record.getMessage())
+
+    access, root = logging.getLogger("uvicorn.access"), logging.getLogger()
+    monkeypatch.setattr(access, "filters", [])
+    monkeypatch.setattr(access, "handlers", [Printed()])
+    monkeypatch.setattr(access, "level", logging.INFO)
+    monkeypatch.setattr(root, "handlers", list(root.handlers))
+    level = root.level
+    observability.configure_logging()
+    root.setLevel(level)
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        server = uvicorn.Server(uvicorn.Config(client.app, log_config=None, lifespan="off"))
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        thread.start()
+        try:
+            end = time.monotonic() + 10
+            while not server.started:
+                assert time.monotonic() < end, "the server did not start"
+                time.sleep(0.01)
+            with httpx.Client(base_url=f"http://127.0.0.1:{listener.getsockname()[1]}", trust_env=False) as browser:
+                first = browser.get(url)
+                rest = browser.get(url, headers={"Range": "bytes=100-"})
+        finally:
+            server.should_exit = True
+            thread.join(10)
+
+    assert (first.status_code, first.content) == (200, whole.content)
+    assert (rest.status_code, rest.content) == (206, whole.content[100:])
+    assert [line.partition(" - ")[2] for line in lines] == [
+        '"GET /account/export/file HTTP/1.1" 200',
+        '"GET /account/export/file HTTP/1.1" 206',
+    ]
+    assert token not in "".join(lines)
 
 
 def test_a_bucket_signs_its_own_link(client: TestClient, engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
