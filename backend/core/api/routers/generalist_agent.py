@@ -749,9 +749,9 @@ class GeneralistAgentRequest(BaseModel):
         default=False,
         description=(
             "Whether the turn goes on when the client leaves. Its events then have an ``id``, and ``turn_end`` is the "
-            "last one. ``conversation_meta`` names the ``turn_id`` with which a client can follow the turn again. "
-            "It always needs a ``steer_key``, with which Stop finds the turn. A turn that is not saved, and the desktop "
-            "app, end with their client all the same."
+            "last one. ``conversation_meta`` names the ``turn_id`` with which the chat's owner can follow the turn "
+            "again. It always needs a ``steer_key``, with which Stop finds the turn. A turn that is not saved, and the "
+            "desktop app, end with their client all the same."
         ),
     )
 
@@ -6793,7 +6793,8 @@ def create_generalist_agent_router(
             saved_times=saved_times,
             turn_end=turn_end,
             # Clients that do not send ``detach`` compare on the stream as it was, and their turn has no events to follow.
-            turn_id=turn_id if uses_turn_log(req.detach) else None,
+            # Only the chat's owner can follow a turn.
+            turn_id=turn_id if uses_turn_log(req.detach) and not guest else None,
         )
         if title_task is not None and conversation_id:
             if cli_title:
