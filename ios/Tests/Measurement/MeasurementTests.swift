@@ -3,9 +3,6 @@ import Foundation
 import SkynetCore
 import Testing
 @testable import Skynet
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 
 @Suite struct MeasurementTests {
     @Test func theFixtureIsAlwaysTheSame() {

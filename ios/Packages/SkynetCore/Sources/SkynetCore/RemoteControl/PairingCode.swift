@@ -56,6 +56,7 @@ public struct PairingCode: Sendable {
 
 /// Makes the name that the computer shows: NFC, at most 64 characters, one kind
 /// of space, and no control, direction or blank characters. The computer refuses others.
+/// A name of only spaces and marks becomes empty.
 func cleanPhoneName(_ name: String) -> String {
     var kept = String.UnicodeScalarView()
     for scalar in name.unicodeScalars where !isBlankInName(scalar) {
@@ -66,15 +67,23 @@ func cleanPhoneName(_ name: String) -> String {
         }
     }
     let normal = trimSpaces(String(kept).precomposedStringWithCanonicalMapping)
-    return trimSpaces(String(String.UnicodeScalarView(normal.unicodeScalars.prefix(64))))
+    let short = trimSpaces(String(String.UnicodeScalarView(normal.unicodeScalars.prefix(64))))
+    return short.unicodeScalars.allSatisfy(isSpaceOrMark) ? "" : short
 }
 
-/// Letters, marks and symbols that show as nothing. `pairing.py` has a copy.
+/// All that Unicode shows as nothing, and the empty Braille cell. `pairing.py` has a copy.
 private func isBlankInName(_ scalar: Unicode.Scalar) -> Bool {
     switch scalar.value {
-    case 0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B...0x180D, 0x180F, 0x2800, 0x3164, 0xFE00...0xFE0F, 0xFFA0,
-        0xE0100...0xE01EF:
+    case 0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B...0x180F, 0x2065, 0x2800, 0x3164, 0xFE00...0xFE0F, 0xFFA0,
+        0xFFF0...0xFFF8, 0xE0000...0xE0FFF:
         true
+    default: false
+    }
+}
+
+private func isSpaceOrMark(_ scalar: Unicode.Scalar) -> Bool {
+    switch scalar.properties.generalCategory {
+    case .spaceSeparator, .nonspacingMark, .spacingMark, .enclosingMark: true
     default: false
     }
 }
