@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import stat
 import subprocess
@@ -26,7 +27,7 @@ folder="${CLAUDE_CONFIG_DIR:-${CODEX_HOME:-$HOME/first}}"
 echo "$folder|$*|${CLAUDE_CODE_OAUTH_TOKEN:-none}" >> "%s"
 [ -f "$folder/broken" ] && exit 2
 case "$*" in
-  *status) [ -f "$folder/signed-in" ] || exit 1 ;;
+  *status) [ -f "$folder/signed-in" ] || exit 1; cat "$folder/signed-in" ;;
   *logout) [ -f "$folder/stuck" ] || rm -f "$folder/signed-in" ;;
   *login) touch "$folder/signed-in" ;;
 esac
@@ -97,30 +98,38 @@ def _reason(error: pytest.ExceptionInfo[AccountError]) -> str:
 @_BOTH
 def test_a_new_account_is_an_empty_private_folder(calls: Path, provider: str) -> None:
     """A new account gets its own empty folder that only the user can open, and is not the default."""
-    account = cli_accounts.add(provider, "  Work  ")
+    account = cli_accounts.add(provider)
     folder = cli_accounts.folder(provider, account.id)
     assert list(folder.iterdir()) == []
     assert stat.S_IMODE(folder.stat().st_mode) == 0o700
     first, added = cli_accounts.accounts(provider)
-    assert (first.id, first.default, added.name, added.default) == (FIRST, True, "Work", False)
+    assert (first.id, first.default, added.name, added.default) == (FIRST, True, "", False)
     assert cli_accounts.folder_env(provider, FIRST) == {}
     assert list(cli_accounts.folder_env(provider, account.id).values()) == [str(folder)]
     assert _calls(calls) == []
 
 
-@pytest.mark.parametrize("name", ["", "   ", "a\nb", "x" * 65])
-def test_a_bad_name_makes_no_account(calls: Path, name: str) -> None:
-    """A blank, long or multi-line name is refused and leaves no folder."""
-    with pytest.raises(AccountError) as error:
-        cli_accounts.add("codex-cli", name)
-    assert _reason(error) == "bad_name"
-    assert len(cli_accounts.accounts("codex-cli")) == 1
+def test_an_account_shows_its_email_or_its_older_name(calls: Path, tmp_path: Path) -> None:
+    """The email of the sign-in wins over a name from an older Skynet, and a new account has neither."""
+    work = cli_accounts.add("codex-cli").id
+    assert cli_accounts.find("codex-cli", work).label == ""
+    listed = tmp_path / "state" / "cli-accounts" / "accounts.json"
+    saved = json.loads(listed.read_text())
+    [row] = [row for row in saved["codex-cli"] if row["id"] == work]
+    row["name"] = "Work"
+    row.pop("email", None)
+    listed.write_text(json.dumps(saved))
+    assert cli_accounts.find("codex-cli", work).label == "Work"
+    cli_accounts.keep_email("codex-cli", work, "work@example.com")
+    assert cli_accounts.find("codex-cli", work).label == "work@example.com"
+    cli_accounts.keep_email("codex-cli", work, "")
+    assert cli_accounts.find("codex-cli", work).label == "Work"
 
 
 def test_a_cli_with_unchecked_terms_keeps_one_account(calls: Path) -> None:
     """Antigravity and the other CLIs take no second account, and a turn on them uses the first one."""
     with pytest.raises(AccountError) as error:
-        cli_accounts.add("antigravity", "Work")
+        cli_accounts.add("antigravity")
     assert _reason(error) == "unknown_provider"
     assert cli_accounts.choose("antigravity", "anything").id == FIRST
 
@@ -139,7 +148,7 @@ def test_a_cli_with_unchecked_terms_keeps_one_account(calls: Path) -> None:
 )
 async def test_an_unreadable_list_is_an_error_and_stays(calls: Path, tmp_path: Path, damage: str | None) -> None:
     """No chat, shell or change uses a damaged list, no CLI starts, and the file keeps its bytes."""
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
     chat = tmp_path / "chat"
     cli_accounts.remember("codex-cli", work, chat)
     path = tmp_path / "state" / "cli-accounts" / "accounts.json"
@@ -154,7 +163,7 @@ async def test_an_unreadable_list_is_an_error_and_stays(calls: Path, tmp_path: P
         lambda: cli_accounts.choose("codex-cli", None, chat),
         lambda: cli_accounts.account_env("codex-cli"),
         lambda: cli_accounts.chat_env(chat),
-        lambda: cli_accounts.add("codex-cli", "Second"),
+        lambda: cli_accounts.add("codex-cli"),
         lambda: cli_accounts.update("codex-cli", work, default=True),
         lambda: cli_accounts.signed_in("codex-cli", work),
     ]
@@ -186,7 +195,7 @@ _CHAT_DAMAGE = pytest.mark.parametrize(
 @_CHAT_DAMAGE
 def test_a_chat_with_a_damaged_file_waits_for_a_pick(calls: Path, tmp_path: Path, name: str, text: str) -> None:
     """The chat uses no account until the user picks; the pick keeps the file, and the other CLI still waits."""
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
     chat = tmp_path / "chat"
     chat.mkdir()
     (chat / name).write_text(text)
@@ -228,14 +237,14 @@ def test_a_linked_folder_is_refused_and_keeps_its_mode(calls: Path, tmp_path: Pa
     path.parent.mkdir(parents=True)
     path.symlink_to(target)
     with pytest.raises(AccountError):
-        cli_accounts.add("codex-cli", "Work")
+        cli_accounts.add("codex-cli")
     assert stat.S_IMODE(target.stat().st_mode) == 0o755
     assert list(target.iterdir()) == []
 
 
 def test_a_linked_root_names_no_account_folder(calls: Path, tmp_path: Path) -> None:
     """An account folder below a linked root is refused."""
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
     root = tmp_path / "state" / "cli-accounts"
     root.rename(tmp_path / "elsewhere")
     root.symlink_to(tmp_path / "elsewhere")
@@ -259,7 +268,7 @@ def test_an_add_that_is_not_saved_leaves_no_folder(
 
     monkeypatch.setattr(cli_accounts, "_write", full)
     with pytest.raises(OSError, match="full"):
-        cli_accounts.add("codex-cli", "Work")
+        cli_accounts.add("codex-cli")
     assert list((tmp_path / "state" / "cli-accounts" / "codex-cli").iterdir()) == []
 
 
@@ -272,25 +281,24 @@ def test_a_change_of_an_account_that_just_went_away_is_refused(calls: Path, monk
     assert [row.default for row in cli_accounts.accounts("codex-cli")] == [True]
 
 
-def test_rename_default_and_pause(calls: Path) -> None:
+def test_default_and_pause(calls: Path) -> None:
     """One account is the default; the default cannot pause, and a paused one resumes as the default."""
-    work = cli_accounts.add("codex-cli", "Work").id
-    cli_accounts.update("codex-cli", FIRST, name="Home")
+    work = cli_accounts.add("codex-cli").id
     with pytest.raises(AccountError) as error:
         cli_accounts.update("codex-cli", FIRST, paused=True)
     assert _reason(error) == "is_default"
     cli_accounts.update("codex-cli", work, paused=True)
-    assert [(row.name, row.default, row.paused) for row in cli_accounts.accounts("codex-cli")] == [
-        ("Home", True, False),
-        ("Work", False, True),
+    assert [(row.id, row.default, row.paused) for row in cli_accounts.accounts("codex-cli")] == [
+        (FIRST, True, False),
+        (work, False, True),
     ]
     rows = cli_accounts.update("codex-cli", work, default=True)
-    assert [(row.name, row.default, row.paused) for row in rows] == [("Home", False, False), ("Work", True, False)]
+    assert [(row.id, row.default, row.paused) for row in rows] == [(FIRST, False, False), (work, True, False)]
 
 
 def test_a_chat_keeps_its_account_when_the_default_changes(calls: Path, tmp_path: Path) -> None:
     """The pick wins, then the chat's own account, then the default."""
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
     chat = tmp_path / "chat"
     assert cli_accounts.choose("codex-cli", None, chat).id == FIRST
     cli_accounts.remember("codex-cli", FIRST, chat)
@@ -303,7 +311,7 @@ def test_a_chat_keeps_its_account_when_the_default_changes(calls: Path, tmp_path
 
 def test_a_chat_from_before_the_accounts_stays_on_the_first(calls: Path, tmp_path: Path) -> None:
     """A stored session of the same CLI belongs to the first account; another CLI's session says nothing."""
-    cli_accounts.update("codex-cli", cli_accounts.add("codex-cli", "Work").id, default=True)
+    cli_accounts.update("codex-cli", cli_accounts.add("codex-cli").id, default=True)
     (tmp_path / "cli-session.json").write_text('{"provider": "codex-cli", "resume_id": "s"}')
     assert cli_accounts.choose("codex-cli", None, tmp_path).id == FIRST
     (tmp_path / "cli-session.json").write_text('{"provider": "claude-code", "resume_id": "s"}')
@@ -312,8 +320,9 @@ def test_a_chat_from_before_the_accounts_stays_on_the_first(calls: Path, tmp_pat
 
 def test_a_paused_account_takes_no_new_chat_and_no_subagent(calls: Path, tmp_path: Path) -> None:
     """A chat that already uses the account continues; a new chat and a subagent do not start on it."""
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
     chat = tmp_path / "chat"
+    cli_accounts.keep_email("codex-cli", work, "work@example.com")
     cli_accounts.remember("codex-cli", work, chat)
     cli_accounts.update("codex-cli", work, paused=True)
     assert cli_accounts.choose("codex-cli", None, chat).id == work
@@ -323,12 +332,12 @@ def test_a_paused_account_takes_no_new_chat_and_no_subagent(calls: Path, tmp_pat
     ):
         with pytest.raises(AccountError) as error:
             refused()
-        assert (_reason(error), error.value.name) == ("paused", "Work")
+        assert (_reason(error), error.value.name) == ("paused", "work@example.com")
 
 
 async def test_a_removed_account_never_becomes_another_one(calls: Path, tmp_path: Path) -> None:
     """A chat on a removed account fails, and its terminal gets no other account."""
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
     chat = tmp_path / "chat"
     cli_accounts.remember("codex-cli", work, chat)
     assert list(cli_accounts.chat_env(chat)) == ["CODEX_HOME"]
@@ -344,7 +353,7 @@ async def test_a_removed_account_never_becomes_another_one(calls: Path, tmp_path
 @_BOTH
 async def test_remove_signs_out_and_moves_only_its_own_folder(calls: Path, tmp_path: Path, provider: str) -> None:
     """Remove runs the vendor's sign-out on the account's folder, then puts that folder in the Trash."""
-    work, other = (cli_accounts.add(provider, name).id for name in ("Work", "Other"))
+    work, other = (cli_accounts.add(provider).id for _ in range(2))
     folder = cli_accounts.folder(provider, work)
     for account in (work, other):
         (cli_accounts.folder(provider, account) / "signed-in").touch()
@@ -372,7 +381,7 @@ async def test_remove_stops_the_kept_clis_of_the_account(
         stopped.append((provider, account))
 
     monkeypatch.setattr(kept_clis, "stop_provider", stop)
-    work = cli_accounts.add("claude-code", "Work").id
+    work = cli_accounts.add("claude-code").id
     folder = cli_accounts.folder("claude-code", work)
     if by_hand:
         folder.rmdir()
@@ -382,7 +391,7 @@ async def test_remove_stops_the_kept_clis_of_the_account(
 
 async def test_remove_keeps_the_folder_when_the_sign_out_fails(calls: Path, tmp_path: Path) -> None:
     """The login would outlive its folder, so the account stays until the CLI says it is signed out."""
-    work = cli_accounts.add("claude-code", "Work").id
+    work = cli_accounts.add("claude-code").id
     folder = cli_accounts.folder("claude-code", work)
     for marker in ("signed-in", "stuck"):
         (folder / marker).touch()
@@ -390,12 +399,12 @@ async def test_remove_keeps_the_folder_when_the_sign_out_fails(calls: Path, tmp_
         await cli_accounts.remove("claude-code", work)
     assert _reason(error) == "logout_failed"
     assert folder.is_dir()
-    assert cli_accounts.find("claude-code", work).name == "Work"
+    assert cli_accounts.find("claude-code", work).id == work
 
 
 async def test_remove_refuses_the_first_the_default_and_a_used_account(calls: Path) -> None:
     """None of these removals runs a command."""
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
     with pytest.raises(AccountError) as error:
         await cli_accounts.remove("codex-cli", FIRST)
     assert _reason(error) == "first_account"
@@ -412,7 +421,7 @@ async def test_remove_refuses_the_first_the_default_and_a_used_account(calls: Pa
 @pytest.mark.parametrize("broken", [False, True], ids=["to_a_folder", "to_nothing"])
 async def test_remove_refuses_a_folder_that_is_a_symlink(calls: Path, tmp_path: Path, broken: bool) -> None:
     """A link in place of the folder is never followed, signed out or moved."""
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
     folder = cli_accounts.folder("codex-cli", work)
     folder.rmdir()
     target = tmp_path / ("missing" if broken else "home")
@@ -433,8 +442,8 @@ def test_an_id_from_elsewhere_names_no_folder(calls: Path) -> None:
 
 async def test_a_sign_out_ends_only_that_accounts_kept_clis(calls: Path) -> None:
     """The sign-out count of the other accounts does not change, so their warm CLIs stay."""
-    work = cli_accounts.add("claude-code", "Work").id
-    other = cli_accounts.add("claude-code", "Other").id
+    work = cli_accounts.add("claude-code").id
+    other = cli_accounts.add("claude-code").id
     folders = [str(cli_accounts.folder("claude-code", account)) for account in (work, other)]
     before = [kept_clis.login_count("claude-code", folder) for folder in ("", *folders)]
     await cli_accounts.sign_out("claude-code", work)
@@ -443,11 +452,13 @@ async def test_a_sign_out_ends_only_that_accounts_kept_clis(calls: Path) -> None
 
 
 @_BOTH
-def test_status_reads_only_the_exit_code(calls: Path, monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
+def test_the_exit_code_of_the_status_tells_the_sign_in(
+    calls: Path, monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
     """0 is signed in, 1 is signed out, and any other end is no answer; Skynet's token stays out."""
     monkeypatch.setattr(cli_accounts, "claude_login_token", lambda _settings: "skynet-token")
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "inherited-token")
-    work = cli_accounts.add(provider, "Work").id
+    work = cli_accounts.add(provider).id
     folder = cli_accounts.folder(provider, work)
     assert cli_accounts.signed_in(provider, work) is False
     (folder / "signed-in").touch()
@@ -455,6 +466,183 @@ def test_status_reads_only_the_exit_code(calls: Path, monkeypatch: pytest.Monkey
     (folder / "broken").touch()
     assert cli_accounts.signed_in(provider, work) is None
     assert "token" not in calls.read_text()
+
+
+@pytest.mark.parametrize("on_windows", [False, True])
+def test_claudes_status_updates_the_email(calls: Path, monkeypatch: pytest.MonkeyPatch, on_windows: bool) -> None:
+    """The email comes from the CLI's output on each system, stays without an answer, and goes at a sign-out.
+
+    Args:
+        calls: The folder of the fake CLI.
+        monkeypatch: The patcher.
+        on_windows: Whether the system is Windows.
+    """
+    monkeypatch.setattr(cli_accounts, "IS_WINDOWS", on_windows)
+    work = cli_accounts.add("claude-code").id
+    folder = cli_accounts.folder("claude-code", work)
+
+    def shown() -> str:
+        """Ask the CLI.
+
+        Returns:
+            The email that is then saved.
+        """
+        cli_accounts.own_sign_in("claude-code", work)
+        return cli_accounts.find("claude-code", work).email
+
+    (folder / "signed-in").write_text('{"loggedIn": true, "email": "work@example.com"}')
+    assert shown() == "work@example.com"
+    (folder / "broken").touch()
+    assert shown() == "work@example.com"
+    (folder / "broken").unlink()
+    (folder / "signed-in").unlink()
+    assert shown() == ""
+    # An API key has no email, and an older CLI prints plain text.
+    for printed in ('{"loggedIn": true}', "Logged in", "[]"):
+        cli_accounts.keep_email("claude-code", work, "work@example.com")
+        (folder / "signed-in").write_text(printed)
+        assert shown() == ""
+
+
+def _status_answers(
+    monkeypatch: pytest.MonkeyPatch, account: str, answers: list[tuple[int, str]], *, change: bool = True
+) -> list[int]:
+    """Give each status command its own answer, and change the sign-in during the first one.
+
+    Args:
+        monkeypatch: The patcher.
+        account: The Claude Code account.
+        answers: The exit code and the email of each command.
+        change: Whether the sign-in changes during the first command.
+
+    Returns:
+        A list that gets one item for each command.
+    """
+    asked: list[int] = []
+
+    def status(*_args: Any) -> subprocess.CompletedProcess[str]:
+        """Answer the next status command.
+
+        Args:
+            _args: Unused.
+
+        Returns:
+            The ended command.
+        """
+        code, email = answers[len(asked)]
+        asked.append(code)
+        if change and len(asked) == 1:
+            cli_accounts.login_changed("claude-code", account)
+        return subprocess.CompletedProcess([], code, json.dumps({"email": email}))
+
+    monkeypatch.setattr(cli_accounts, "_command", status)
+    return asked
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "email"),
+    [
+        ((0, "old@example.com"), (1, ""), ""),
+        ((0, "old@example.com"), (0, "new@example.com"), "new@example.com"),
+        ((1, ""), (0, "new@example.com"), "new@example.com"),
+    ],
+)
+def test_a_sign_in_that_changes_during_the_check_is_asked_again(
+    calls: Path, monkeypatch: pytest.MonkeyPatch, before: tuple[int, str], after: tuple[int, str], email: str
+) -> None:
+    """A sign-out or a new sign-in during the check leaves the answer and the email of the present sign-in.
+
+    Args:
+        calls: The folder of the fake CLI.
+        monkeypatch: The patcher.
+        before: The exit code and the email of the first answer.
+        after: The exit code and the email of the second answer.
+        email: The email that stays saved.
+    """
+    account = cli_accounts.add("claude-code").id
+    asked = _status_answers(monkeypatch, account, [before, after])
+    assert cli_accounts.signed_in("claude-code", account) is (after[0] == 0)
+    assert len(asked) == 2
+    assert cli_accounts.find("claude-code", account).email == email
+
+
+def test_a_check_during_a_sign_out_starts_no_second_cli(calls: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The account is leaving, so the old answer saves no email and no new CLI uses the login."""
+    account = cli_accounts.add("claude-code").id
+    asked = _status_answers(monkeypatch, account, [(0, "old@example.com")])
+    monkeypatch.setattr(cli_accounts, "is_leaving", lambda *_args: True)
+    cli_accounts.signed_in("claude-code", account)
+    assert len(asked) == 1
+    assert cli_accounts.find("claude-code", account).email == ""
+
+
+def test_an_email_from_before_a_change_is_not_saved(calls: Path) -> None:
+    """Neither an old email nor an old empty answer replaces the email of the new sign-in."""
+    account = cli_accounts.add("claude-code").id
+    before = cli_accounts.sign_in_generation("claude-code", account)
+    cli_accounts.login_changed("claude-code", account)
+    now = cli_accounts.sign_in_generation("claude-code", account)
+    cli_accounts.keep_email("claude-code", account, "new@example.com", now)
+    for old in ("old@example.com", ""):
+        cli_accounts.keep_email("claude-code", account, old, before)
+        assert cli_accounts.find("claude-code", account).email == "new@example.com"
+
+
+def test_a_sign_in_made_in_skynet_during_the_check_forgets_the_macs_email(
+    calls: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first Claude account then uses Skynet's own sign-in, so the email of the Mac's one does not stay."""
+    _status_answers(monkeypatch, cli_accounts.FIRST, [(0, "mac@example.com")], change=False)
+    tokens = iter([None, "skynet-token"])
+    monkeypatch.setattr(cli_accounts, "claude_login_token", lambda _settings: next(tokens))
+    assert cli_accounts.signed_in("claude-code", cli_accounts.FIRST) is True
+    assert cli_accounts.find("claude-code", cli_accounts.FIRST).email == ""
+
+
+def test_the_list_of_an_older_app_loads_whole_and_survives_a_change(calls: Path, tmp_path: Path) -> None:
+    """Accounts with user-given names and no email keep their ids, names and states, also after a new save."""
+    ids = [letter * 32 for letter in "abc"]
+    listed = tmp_path / "state" / "cli-accounts" / "accounts.json"
+    listed.parent.mkdir(parents=True)
+    old = {
+        "codex-cli": [
+            {"id": FIRST, "name": "", "default": False, "paused": False},
+            {"id": ids[0], "name": "Work", "default": True, "paused": False},
+            {"id": ids[1], "name": "עבודה", "default": False, "paused": True},
+        ],
+        "claude-code": [{"id": ids[2], "name": "Home", "default": False, "paused": False}],
+    }
+    listed.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
+
+    def shown(provider: str) -> list[tuple[str, str, bool, bool]]:
+        """Read the accounts.
+
+        Args:
+            provider: The provider.
+
+        Returns:
+            The id, label, default and pause of each account.
+        """
+        return [(row.id, row.label, row.default, row.paused) for row in cli_accounts.accounts(provider)]
+
+    codex = [(FIRST, "", False, False), (ids[0], "Work", True, False), (ids[1], "עבודה", False, True)]
+    claude = [(FIRST, "", True, False), (ids[2], "Home", False, False)]
+    assert (shown("codex-cli"), shown("claude-code")) == (codex, claude)
+    cli_accounts.keep_email("codex-cli", ids[0], "work@example.com")
+    cli_accounts.update("codex-cli", ids[1], paused=False)
+    codex[1:] = [(ids[0], "work@example.com", True, False), (ids[1], "עבודה", False, False)]
+    assert (shown("codex-cli"), shown("claude-code")) == (codex, claude)
+
+
+def test_an_email_that_is_not_saved_stays_out_of_the_log(
+    calls: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The log says that the save failed, and not for whom."""
+    work = cli_accounts.add("codex-cli").id
+    (tmp_path / "state" / "cli-accounts" / "accounts.json").write_text("{damaged")
+    cli_accounts.keep_email("codex-cli", work, "work@example.com")
+    assert "was not saved" in caplog.text
+    assert "@" not in caplog.text
 
 
 def test_skynets_own_sign_in_answers_only_for_the_first_claude_account(
@@ -471,7 +659,7 @@ def test_skynets_own_sign_in_answers_only_for_the_first_claude_account(
 @_BOTH
 def test_a_cli_that_cannot_run_gives_no_answer(calls: Path, tmp_path: Path, provider: str) -> None:
     """A status command that does not start is not a sign-out."""
-    work = cli_accounts.add(provider, "Work").id
+    work = cli_accounts.add(provider).id
     (tmp_path / "fake-cli").chmod(0o644)
     assert cli_accounts.signed_in(provider, work) is None
 
@@ -486,7 +674,7 @@ async def test_sign_in_types_the_vendors_command_on_the_accounts_folder(
     monkeypatch.setitem(registry.PROVIDERS, provider, object())
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "inherited-token")
     monkeypatch.setenv(vendor.folder_variable, str(tmp_path / "home" / "first"))
-    work = cli_accounts.add(provider, "Work").id
+    work = cli_accounts.add(provider).id
     key = f"{provider}@{work}"
     try:
         await host_login.start(key)
@@ -555,7 +743,7 @@ async def test_sign_in_refuses_an_account_that_is_not_there(
 
 def test_a_fork_gets_its_sources_accounts(calls: Path, tmp_path: Path) -> None:
     """A copied chat stays on the accounts of its source, also when the source is older than the accounts."""
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
     cli_accounts.remember("codex-cli", work, tmp_path / "source")
     (tmp_path / "source" / "cli-session.json").write_text('{"provider": "claude-code", "resume_id": "s"}')
     cli_accounts.copy_choices(tmp_path / "source", tmp_path / "fork")
@@ -565,7 +753,7 @@ def test_a_fork_gets_its_sources_accounts(calls: Path, tmp_path: Path) -> None:
 
 def test_the_latest_message_sets_the_picks_of_scheduled_runs(calls: Path, tmp_path: Path) -> None:
     """The picks replace each other, stay apart from the chat's own account, and go to a fork."""
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
     chat = tmp_path / "chat"
     cli_accounts.keep_picks({}, chat)
     assert not chat.exists()
@@ -590,7 +778,7 @@ def test_a_damaged_file_gives_scheduled_runs_no_account_until_a_pick(
     calls: Path, tmp_path: Path, name: str, text: str
 ) -> None:
     """A message without a pick changes nothing; a pick counts for its CLI only, and the file's text stays."""
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
     chat = tmp_path / "chat"
     chat.mkdir()
     (chat / name).write_text(text)
@@ -626,7 +814,7 @@ async def test_windows_moves_a_removed_account_to_the_apps_trash(
 ) -> None:
     """The folder leaves the list whole, goes to the app's own trash, and the Mac trash never runs."""
     monkeypatch.setattr(cli_accounts, "_TRASH_BINARY", str(tmp_path / "must-not-run"))
-    account = cli_accounts.add(provider, "Work")
+    account = cli_accounts.add(provider)
     folder = cli_accounts.folder(provider, account.id)
     (folder / "chat.jsonl").write_text("mine")
     assert [entry.id for entry in await cli_accounts.remove(provider, account.id)] == [FIRST]
@@ -645,7 +833,7 @@ async def test_windows_keeps_an_account_that_it_cannot_move(
         """Fail like Windows when a program holds a file."""
         raise PermissionError("in use")
 
-    account = cli_accounts.add("codex-cli", "Work")
+    account = cli_accounts.add("codex-cli")
     folder = cli_accounts.folder("codex-cli", account.id)
     (folder / "chat.jsonl").write_text("mine")
     with monkeypatch.context() as patch:
@@ -660,7 +848,7 @@ async def test_windows_keeps_an_account_that_it_cannot_move(
 @_BOTH
 def test_the_sign_in_command_sets_the_account_without_env(windows: Path, provider: str) -> None:
     """Python removes the old token and folder in any case, and sets the account's own folder."""
-    account = cli_accounts.add(provider, "Work")
+    account = cli_accounts.add(provider)
     variable = cli_accounts.VENDORS[provider].folder_variable
     base = {"PATH": "p", "Claude_Code_OAuth_Token": "old", variable.lower(): "elsewhere"}
     argv, env = cli_accounts.login_command(provider, account.id, "cli.exe", base)
@@ -672,7 +860,7 @@ def test_the_sign_in_command_sets_the_account_without_env(windows: Path, provide
 
 def test_windows_types_no_sign_in_line(windows: Path) -> None:
     """The line needs ``/usr/bin/env``; without it the sign-in could go to another account."""
-    account = cli_accounts.add("claude-code", "Work")
+    account = cli_accounts.add("claude-code")
     with pytest.raises(AccountError) as error:
         cli_accounts.login_line("claude-code", account.id, "claude.exe")
     assert _reason(error) == "not_available"
@@ -723,7 +911,7 @@ def test_windows_starts_an_account_command_with_the_system_variables_and_no_wind
         started.append(_FakeProcess(argv, **options))
         return started[-1]
 
-    account = cli_accounts.add("codex-cli", "Work")
+    account = cli_accounts.add("codex-cli")
     monkeypatch.setattr(subprocess, "Popen", popen)
     monkeypatch.setattr(cli_accounts, "new_group_kwargs", lambda: {"creationflags": 7})
     monkeypatch.setenv("SystemRoot", r"C:\Windows")
@@ -755,7 +943,7 @@ def _slow_command_ends_whole(shim: Path, beats: Path, monkeypatch: pytest.Monkey
         monkeypatch: The patcher.
         seconds: The time limit.
     """
-    account = cli_accounts.add("codex-cli", "Work")
+    account = cli_accounts.add("codex-cli")
     monkeypatch.setattr(cli_accounts, "find_cli", lambda _name: str(shim))
     start = time.monotonic()
     assert cli_accounts._command("codex-cli", account.id, ("logout",), seconds) is None
@@ -779,7 +967,7 @@ def test_windows_ends_a_slow_account_command_with_its_child(
 
 def test_a_junction_names_no_account_folder(calls: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Windows says that a junction is a folder, so the check must ask for a link too."""
-    account = cli_accounts.add("codex-cli", "Work")
+    account = cli_accounts.add("codex-cli")
     folder = cli_accounts.folder("codex-cli", account.id)
     monkeypatch.setattr(cli_accounts, "is_link", lambda path: Path(path) == folder)
     with pytest.raises(AccountError) as error:
@@ -831,10 +1019,12 @@ def test_real_account_command_starts_on_its_folder(tmp_path: Path, monkeypatch: 
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
     monkeypatch.setattr(cli_accounts, "find_cli", lambda _name: sys.executable)
     monkeypatch.setattr(cli_accounts, "search_path", lambda: os.environ["PATH"])
-    account = cli_accounts.add("codex-cli", "Work")
+    account = cli_accounts.add("codex-cli")
     folder = cli_accounts.folder("codex-cli", account.id)
     code = f"import os, socket, sys; socket.socket().close(); sys.exit(os.environ['CODEX_HOME'] != {str(folder)!r})"
-    assert cli_accounts._command("codex-cli", account.id, ("-c", code), 60) == 0
+    ended = cli_accounts._command("codex-cli", account.id, ("-c", code), 60)
+    assert ended is not None
+    assert ended.returncode == 0
 
 
 @pytest.mark.windows

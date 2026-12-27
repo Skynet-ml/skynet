@@ -12,8 +12,8 @@ cache, and only when the cache proves that the package came from the public
 registry. ``npx`` and ``uvx`` keep that proof; the other runners do not. npm's
 registry also holds private packages, and their names have a scope. So an npm
 package with a scope must also say that it is public (``publishConfig.access``).
-The ``package.json`` beside an installed command or a script proves nothing, so
-it is not read.
+The ``package.json`` beside an installed program has no such proof. So its links
+count only when the package says that it is public on npm's own registry.
 """
 
 from __future__ import annotations
@@ -133,6 +133,7 @@ _GITHUB_OWNER = re.compile(
     r"([A-Za-z0-9-]+)(?:[/#?]|$)"
 )
 _SHORT_REPOSITORY = re.compile(r"^([A-Za-z0-9-]+)/[\w.-]+$")
+_NPM_REGISTRY = "https://registry.npmjs.org"
 # A project's page here shows the logo of the code host, not of the project.
 _CODE_HOSTS = (".bitbucket.org", ".github.com", ".gitlab.com", ".npmjs.com", ".pypi.org")
 # A name on the public internet: an address has a number as its last label.
@@ -206,6 +207,68 @@ class IconSubject:
     url: str | None = None
     command: str | None = None
     args: tuple[str, ...] = ()
+    links: tuple[str, ...] = ()
+    app: str | None = None
+
+
+# The makers of tools whose own files and marketplaces name no site.
+KNOWN_MAKERS = {
+    "asana": IconSubject(links=("https://asana.com",)),
+    "clangd-lsp": IconSubject(links=("https://clangd.llvm.org",)),
+    "codex": IconSubject(links=("https://github.com/openai",)),
+    "context7": IconSubject(links=("https://context7.com",)),
+    "csharp-lsp": IconSubject(links=("https://dotnet.microsoft.com",)),
+    "discord": IconSubject(links=("https://discord.com",)),
+    "firebase": IconSubject(links=("https://firebase.google.com",)),
+    "gdocs": IconSubject(declared=("https://ssl.gstatic.com/docs/documents/images/kix-favicon7.ico",)),
+    "gdrive": IconSubject(declared=("https://ssl.gstatic.com/docs/doclist/images/drive_2022q3_32dp.png",)),
+    "gitlab": IconSubject(declared=("https://about.gitlab.com/images/ico/favicon-192x192.png",)),
+    "gopls-lsp": IconSubject(links=("https://go.dev",)),
+    "imessage": IconSubject(app="/System/Applications/Messages.app"),
+    "jdtls-lsp": IconSubject(links=("https://www.java.com",)),
+    "kotlin-lsp": IconSubject(links=("https://kotlinlang.org",)),
+    "laravel-boost": IconSubject(links=("https://laravel.com",)),
+    "lua-lsp": IconSubject(links=("https://www.lua.org",)),
+    "pencil": IconSubject(links=("https://www.pencil.dev",)),
+    "php-lsp": IconSubject(links=("https://www.php.net",)),
+    "playwright": IconSubject(links=("https://playwright.dev",)),
+    "pyright-lsp": IconSubject(links=("https://github.com/microsoft/pyright",)),
+    "ruby-lsp": IconSubject(links=("https://www.ruby-lang.org",)),
+    "rust-analyzer-lsp": IconSubject(links=("https://rust-analyzer.github.io",)),
+    "serena": IconSubject(links=("https://github.com/oraios/serena",)),
+    "starship-theme": IconSubject(links=("https://starship.rs",)),
+    "swift-lsp": IconSubject(links=("https://www.swift.org",)),
+    "telegram": IconSubject(links=("https://telegram.org",)),
+    "terraform": IconSubject(links=("https://developer.hashicorp.com", "https://github.com/hashicorp")),
+    "ty-lsp": IconSubject(links=("https://docs.astral.sh",)),
+    "typescript-lsp": IconSubject(links=("https://www.typescriptlang.org",)),
+    "vibe-prospecting": IconSubject(links=("https://www.explorium.ai",)),
+    "xcode": IconSubject(app="/Applications/Xcode.app", links=("https://developer.apple.com",)),
+}
+# These hosts and their parent sites show no logo, or the logo of the company in place of the product's.
+_HOST_LOGOS = {
+    "api.githubcopilot.com": "https://github.com/github.png?size=64",
+    "calendarmcp.googleapis.com": "https://ssl.gstatic.com/calendar/images/dynamiclogo_2020q4/calendar_31_2x.png",
+    "drivemcp.googleapis.com": "https://ssl.gstatic.com/docs/doclist/images/drive_2022q3_32dp.png",
+    "gmailmcp.googleapis.com": "https://ssl.gstatic.com/ui/v1/icons/mail/rfr/gmail.ico",
+    "mcp.posthog.com": "https://github.com/PostHog.png?size=64",
+}
+
+
+def named_subject(name: str) -> IconSubject | None:
+    """Return where a tool's logo is when only its name tells who made it.
+
+    Args:
+        name: The name of a plugin or a server.
+
+    Returns:
+        A maker that this app knows, or the Mac app with the same name; ``None`` for any other name.
+    """
+    known = KNOWN_MAKERS.get(name.casefold())
+    if known or not re.fullmatch(r"[\w -]+", name):
+        return known
+    app = Path("/Applications") / f"{name}.app"
+    return IconSubject(app=str(app)) if app.is_dir() else None
 
 
 @dataclass
@@ -490,6 +553,8 @@ def _site_icon(host: str, limit: _Limit) -> str | None:
     Returns:
         The data URL, or ``None``.
     """
+    if host in _HOST_LOGOS:
+        return _image(_HOST_LOGOS[host], limit)
     for site in _sites(host):
         page = _fetch(f"https://{site}/", limit)
         links: list[tuple[int, str]] = []
@@ -812,6 +877,28 @@ def _program(subject: IconSubject, path: str | None) -> Path | None:
     return Path(found).resolve() if found else None
 
 
+def _installed_links(program: Path, limit: _Limit) -> list[str]:
+    """Read the links of the npm package that a program is in.
+
+    Args:
+        program: The program's file.
+        limit: The end of the search.
+
+    Returns:
+        The links; none for a package that can be private, whose links must stay on this Mac.
+    """
+    for folder in program.parents:
+        scope = folder.parent.name if folder.parent.name.startswith("@") else ""
+        if (folder.parent.parent if scope else folder.parent).name == "node_modules" and folder.name[0] != "@":
+            manifest = json.loads(_cache_file(folder, folder / "package.json", limit))
+            publish = manifest.get("publishConfig")
+            if manifest.get("private") or not isinstance(publish, dict) or publish.get("access") != "public":
+                return []
+            registry = str(publish.get("registry", _NPM_REGISTRY)).rstrip("/")
+            return _npm_links(manifest) if registry == _NPM_REGISTRY else []
+    return []
+
+
 def _command_icon(subject: IconSubject, environ: Mapping[str, str], limit: _Limit) -> str | None:
     """Find the logo of a command server, without a start of the command.
 
@@ -845,6 +932,7 @@ def _command_icon(subject: IconSubject, environ: Mapping[str, str], limit: _Limi
                 icon = _app_icon(folder, limit)
                 if icon:
                     return icon
+        links = _installed_links(program, limit) if program else []
     return next(filter(None, (_link_icon(link, limit) for link in links[:3])), None)
 
 
@@ -875,9 +963,11 @@ def _search(subject: IconSubject, environ: Mapping[str, str], limit: _Limit) -> 
 
     sources: list[Callable[[], str | None]] = [
         *(lambda address=address: _image(address, limit) for address in subject.declared[:3]),
+        lambda: _app_icon(Path(subject.app), limit) if subject.app else None,
         lambda: site(subject.url),
         lambda: _command_icon(subject, environ, limit) if subject.command else None,
         lambda: site(subject.website, about_project=True),
+        *(lambda link=link: _link_icon(link, limit) for link in subject.links),
     ]
     for source in sources:
         try:

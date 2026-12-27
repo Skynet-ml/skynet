@@ -68,9 +68,10 @@ const field = (key: string, kind: CliSettingsField["kind"], value: CliSettingsFi
 
 const FIELDS = () => [
   field("chrome", "toggle", false),
-  field("autoCompactTokens", "number", 50_000, { min: 1, max: 900_000 }),
+  field("autoCompactTokens", "number", 50_000, { min: 1, max: 900_000, default: 400_000 }),
   field("extraFolders", "paths", ["/a"]),
   field("serverPassword", "secret", null, { stored: true }),
+  field("configFolder", "path", "/config"),
 ];
 
 function Rows() {
@@ -138,7 +139,7 @@ async function mount(answer: (change: number) => Promise<string | void> | string
   await act(async () => root.render(<Rows />));
   await flush();
   const named = (label: string, at = 0) => {
-    const el = host.querySelectorAll<HTMLElement>(`[aria-label="${label}"]`)[at];
+    const el = host.querySelectorAll<HTMLElement>(`[aria-label="${label}"]:not([role="group"])`)[at];
     assert.ok(el, `no ${label}`);
     return el;
   };
@@ -217,6 +218,57 @@ for (const [label, wrong, right] of [
     assert.deepEqual(m.alerts(), []);
   });
 }
+
+/** Give the page the Mac app's picker, which answers `path`. Returns the kinds that it was asked for. */
+function picker(path: string | null): string[] {
+  const kinds: string[] = [];
+  const bridge = {
+    pickPath: async (kind: string) => {
+      kinds.push(kind);
+      return path;
+    },
+  };
+  Object.assign(dom.window, { skynetDesktop: bridge });
+  return kinds;
+}
+afterEach(() => void Reflect.deleteProperty(dom.window, "skynetDesktop"));
+
+for (const [label, button, kind, change] of [
+  ["Program path", "Choose file…", "file", { program: "/picked" }],
+  ["Config folder", "Choose folder…", "folder", { values: { configFolder: "/picked" } }],
+  [FOLDERS, "Add folder", "folder", { values: { extraFolders: ["/a", "/picked"] } }],
+] as const) {
+  void test(`${label}: a picked path is saved at once, and a cancelled pick changes nothing`, async () => {
+    const kinds = picker("/picked");
+    const m = await mount();
+    await m.click(button);
+    assert.deepEqual(kinds, [kind]);
+    assert.deepEqual(m.sent, [change]);
+    assert.equal((m.named(label, label === FOLDERS ? 1 : 0) as HTMLInputElement).value, "/picked");
+    await unmount();
+    picker(null);
+    const again = await mount();
+    await again.click(button);
+    assert.deepEqual(again.sent, []);
+    assert.deepEqual(again.alerts(), []);
+  });
+}
+
+void test("an empty number field shows the CLI's default", async () => {
+  await mount();
+  assert.ok(document.querySelector('input[placeholder="400000"], input[placeholder="400,000"]'));
+});
+
+void test("without the Mac app's picker the user types the paths", async () => {
+  const m = await mount();
+  assert.throws(() => m.named("Choose file…"));
+  assert.throws(() => m.named("Choose folder…"));
+  await m.click("Add folder");
+  assert.deepEqual(m.sent, []);
+  assert.equal(document.activeElement, m.named(FOLDERS, 1));
+  await m.type(FOLDERS, "/b", 1);
+  assert.deepEqual(m.sent, [{ values: { extraFolders: ["/a", "/b"] } }]);
+});
 
 void test("changes reach the backend one after the other, and the last one shows", async () => {
   let release = () => {};

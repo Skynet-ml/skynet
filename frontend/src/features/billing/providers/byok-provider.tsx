@@ -68,6 +68,7 @@ function toProviderKey(r: ProviderKeyResponse): ByokKey {
     provider: r.provider,
     label: r.label ?? null,
     last4: r.last4,
+    shownLength: r.shown_length,
     apiBase: r.api_base ?? null,
     status: r.status,
     addedAt: r.added_at,

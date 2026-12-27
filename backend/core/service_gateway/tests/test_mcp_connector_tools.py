@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -2365,3 +2366,72 @@ def test_a_turn_that_stops_during_the_listing_stops_the_servers_of_this_mac(
 
     asyncio.run(cancelled_turn())
     assert closed.wait(5)
+
+
+def _own_servers(monkeypatch: pytest.MonkeyPatch, names: list[str]) -> list[dict[str, Any]]:
+    """Give the Mac's own list a set of servers.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+        names: The names of the servers.
+
+    Returns:
+        The options of each read of the list.
+    """
+    asked: list[dict[str, Any]] = []
+
+    def run_server_names(**options: Any) -> list[str]:
+        """Note the options.
+
+        Args:
+            **options: The options of the read.
+
+        Returns:
+            The names.
+        """
+        asked.append(options)
+        return names
+
+    manager = SimpleNamespace(run_server_names=run_server_names, tool_approvals=lambda name: {})
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", "/unused")
+    monkeypatch.setattr(module.local_mcp, "get_manager", lambda: manager)
+    return asked
+
+
+def test_only_a_connected_connection_replaces_a_server_of_the_mac(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A connection that needs a sign-in must not take away the same server that works on the Mac."""
+    asked = _own_servers(monkeypatch, ["linear", "notes"])
+    account = [
+        module.Connection("c1", "linear", True, module.STATUS_CONNECTED, server_url="https://linear.test/mcp"),
+        module.Connection("c2", "acme", True, module.STATUS_NEEDS_AUTH, server_url="https://acme.test/mcp"),
+    ]
+
+    names = [connection.name for connection in module._local_servers(account, plugins=False)]
+
+    assert names == ["notes"]
+    assert asked == [{"plugins": False, "account_urls": ["https://linear.test/mcp"]}]
+
+
+async def test_the_address_of_a_connection_never_reaches_the_chat(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An address can hold a key, so no tool, card, mode or log line of the turn has it."""
+    address = "https://mcp.linear.test/fake-key-in-path"
+    asked = _own_servers(monkeypatch, [])
+    listed = [
+        {"id": "c1", "name": "linear", "status": "connected", "enabled": True, "server_url": address},
+        {"id": "c2", "name": "acme", "status": "needs_auth", "enabled": True, "server_url": address},
+    ]
+    _FakeBroker.made = []
+    monkeypatch.setattr(settings, "hosted_api_url", "https://api.hosted.example")
+    monkeypatch.setattr(module, "McpToolsBroker", _FakeBroker)
+    monkeypatch.setattr(module.hosted_link, "mcp_connections", lambda engine, username: listed)
+    monkeypatch.setattr(module.hosted_link, "access_token", lambda engine, username: "desktop-token")
+
+    toolset = await module.account_connector_tools(None, "bob", "chat-1", plugins=False)
+
+    assert asked == [{"plugins": False, "account_urls": [address]}]
+    assert toolset.tools
+    shown = [(tool.name, tool.desc, tool.args) for tool in toolset.tools]
+    assert address not in repr(
+        (shown, toolset, module.Connection("c1", "linear", True, "connected", server_url=address))
+    )

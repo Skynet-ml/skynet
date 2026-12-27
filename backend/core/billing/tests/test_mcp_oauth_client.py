@@ -988,6 +988,21 @@ def test_a_passing_refresh_failure_keeps_the_connection(
     assert (_stored(connections).status, _stored(connections).last_error) == (client.STATUS_CONNECTED, None)
 
 
+@pytest.mark.parametrize("address", ["169.254.169.254", "fd00:ec2::254", "::ffff:169.254.169.254"])
+def test_a_metadata_server_is_refused_with_the_deployment_opt_in(
+    connections: Any, monkeypatch: pytest.MonkeyPatch, address: str
+) -> None:
+    """Refuse a typed server on a metadata address as bad input, also where private servers are allowed."""
+    monkeypatch.setattr(settings, "discover_allow_private", True)
+    monkeypatch.setattr(
+        "core.billing.mcp_broker.socket.getaddrinfo",
+        lambda *_args, **_kwargs: [(10, 1, 6, "", (address, 443, 0, 0))],
+    )
+    with pytest.raises(client.McpOAuthError) as blocked:
+        client.start_connection("alice", "tracker", "https://mcp.example/mcp", REDIRECT_URI)
+    assert (blocked.value.code, blocked.value.status) == ("mcp_connection.blocked_address", 422)
+
+
 def test_an_http_token_endpoint_is_refused_without_the_deployment_opt_in(
     oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

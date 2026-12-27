@@ -348,6 +348,7 @@ export function SavedSecretsSection() {
                 onChange={(event) => setName(event.target.value)}
                 aria-invalid={(name !== "" && !validName) || undefined}
                 placeholder="MAPS_KEY"
+                data-tab-fill
                 className="font-mono"
               />
             </div>
@@ -418,6 +419,7 @@ export function SavedSecretsSection() {
               aria-invalid={(host !== "" && !validHost) || undefined}
               aria-describedby="saved-secret-host-hint"
               placeholder="maps.googleapis.com"
+              data-tab-fill
               className="font-mono"
             />
             {showHostReason ? (
@@ -439,6 +441,7 @@ export function SavedSecretsSection() {
               onChange={(event) => setHeader(event.target.value)}
               aria-describedby="saved-secret-header-hint"
               placeholder="Authorization"
+              data-tab-fill
               className="font-mono"
             />
             <p id="saved-secret-header-hint" className="text-xs text-muted-foreground">

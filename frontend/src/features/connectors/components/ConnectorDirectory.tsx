@@ -15,7 +15,6 @@ import Tavily from "@lobehub/icons/es/Tavily";
 import Vercel from "@lobehub/icons/es/Vercel";
 import type { McpDirectoryEntry } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { cn } from "@/shared/lib/utils";
 import {
   BigQuery,
   Firecrawl,
@@ -27,12 +26,11 @@ import {
   Stripe,
   Supabase,
 } from "@/shared/ui/brand-marks";
-import { Plug } from "@/shared/ui/icons";
-import { PanelHeading } from "@/shared/ui/panel-heading";
-import { Button } from "@/shared/ui/primitives/button";
-import { SearchInput } from "@/shared/ui/search-input";
+import { BrowseCard, BrowseGroups, BrowseSection } from "@/shared/ui/browse";
+import { Plus } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import type { ProviderMeta } from "./providers";
+import { ServerLogo } from "./ServerLogo";
 
 type BrandMark = React.ComponentType<{ size: number }>;
 
@@ -62,6 +60,10 @@ export const PRESET_MARKS: Record<string, BrandMark> = {
   aws_knowledge: Aws.Color,
 };
 
+/** The host of a preset's server, which also names its logo. */
+export const presetHost = (preset: McpDirectoryEntry) =>
+  URL.canParse(preset.url) ? new URL(preset.url).hostname : undefined;
+
 /** The groups of the directory, in the order that the page shows them. */
 const CATEGORIES = [
   "issues",
@@ -79,13 +81,15 @@ const CATEGORIES = [
   "communication",
 ] as const;
 
-/** One button of the directory: a preset that signs in, or a provider that takes a key. */
+/** One card of the directory: a preset that signs in, or a provider that takes a key. */
 interface Entry {
   id: string;
   title: string;
   label: string;
   category: string | undefined;
   Mark: BrandMark | undefined;
+  /** Where the logo comes from when there is no mark. */
+  host?: string;
   onClick: () => void;
 }
 
@@ -126,6 +130,7 @@ export function ConnectorDirectory({
       label: formatMsg("connectors.mcp.connect", { name: preset.title }),
       category: preset.category,
       Mark: PRESET_MARKS[preset.name],
+      host: presetHost(preset),
       onClick: () => onConnect(preset),
     })),
   ];
@@ -151,60 +156,43 @@ export function ConnectorDirectory({
     .filter((group) => group.entries.length > 0);
 
   return (
-    <div className="flex flex-col gap-2.5">
-      <PanelHeading className="mb-0">{msg("connectors.mcp.directory")}</PanelHeading>
-      <SearchInput
-        size="sm"
-        type="search"
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-        onClear={() => setQuery("")}
-        placeholder={msg("connectors.mcp.search")}
-        aria-label={msg("connectors.mcp.search")}
-      />
-      {/* Above the groups: the button that opens it can be far down the list. */}
+    <BrowseSection
+      title={msg("connectors.mcp.directory")}
+      query={query}
+      onQuery={setQuery}
+      searchLabel={msg("connectors.mcp.search")}
+      noMatch={groups.length === 0 && msg("connectors.mcp.no_match")}
+    >
+      {/* Above the groups: the card that opens it can be far down the list. */}
       {children}
-      {groups.length === 0 && (
-        <p role="status" className="py-4 text-center text-sm text-muted-foreground">
-          {msg("connectors.mcp.no_match")}
-        </p>
-      )}
-      {groups.map((group) => (
-        <div key={group.id} className="flex flex-col gap-1.5">
-          {group.title && (
-            <h4 className="text-xs font-medium text-muted-foreground">{group.title}</h4>
-          )}
-          <ul className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-            {group.entries.map(({ id, title, label, Mark, onClick }) => (
-              <li key={id}>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  data-mcp-connect={id}
-                  onClick={onClick}
-                  disabled={starting !== null}
-                  className={cn(
-                    "w-full justify-start",
-                    spotlight === id && "ring-2 ring-primary motion-safe:animate-pulse",
-                  )}
-                  aria-label={label}
-                >
-                  <span className="flex size-4 items-center justify-center" aria-hidden="true">
-                    {starting === id ? (
-                      <Spinner />
-                    ) : Mark ? (
-                      <Mark size={14} />
-                    ) : (
-                      <Plug className="size-4" />
-                    )}
-                  </span>
-                  <span className="truncate">{title}</span>
-                </Button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ))}
-    </div>
+      <BrowseGroups groups={groups}>
+        {({ id, title, label, Mark, host, onClick }) => (
+          <BrowseCard
+            key={id}
+            data-mcp-connect={id}
+            aria-label={label}
+            disabled={starting !== null}
+            onClick={onClick}
+            className={
+              spotlight === id ? "ring-2 ring-primary motion-safe:animate-pulse" : undefined
+            }
+            logo={
+              <span className="flex size-7 shrink-0 items-center justify-center" aria-hidden="true">
+                {Mark ? <Mark size={22} /> : <ServerLogo host={host} className="size-6" />}
+              </span>
+            }
+            title={title}
+            description={host}
+            trailing={
+              starting === id ? (
+                <Spinner size="sm" />
+              ) : (
+                <Plus aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+              )
+            }
+          />
+        )}
+      </BrowseGroups>
+    </BrowseSection>
   );
 }

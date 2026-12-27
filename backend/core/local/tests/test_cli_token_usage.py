@@ -114,7 +114,7 @@ def test_claude_streamed_copies_count_once_with_the_largest_output(tmp_path: Pat
 def test_the_counts_add_up_every_account_of_a_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The transcripts of an added account count with those of the first account."""
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
-    work = cli_accounts.folder("claude-code", cli_accounts.add("claude-code", "Work").id)
+    work = cli_accounts.folder("claude-code", cli_accounts.add("claude-code").id)
     _write_jsonl(tmp_path / ".claude" / "projects" / "a.jsonl", [_claude_line("m1", 5)])
     _write_jsonl(work / "projects" / "b.jsonl", [_claude_line("m2", 9)])
     [bucket] = _report(tmp_path)["buckets"]

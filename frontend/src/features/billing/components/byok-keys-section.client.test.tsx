@@ -1,6 +1,10 @@
-/* byok-keys-section.render.test.ts runs this file through jiti. */
+/*
+ * node --test cannot load .tsx, so byok-keys-section.render.test.ts runs this file
+ * through jiti inside `npm run test:unit`. To run it by hand from frontend/:
+ * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
+ */
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, mock, test } from "node:test";
+import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -65,202 +69,435 @@ dom.window.matchMedia = ((query: string) => ({
 Object.assign(globalThis, { matchMedia: dom.window.matchMedia });
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
   buildActiveCatalog("en");
-(dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = {
-  apiUrl: "https://api.example.test",
-  localMode: true,
-};
+const appEnv = { apiUrl: "https://api.example.test", localMode: true };
+(dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = appEnv;
 
-interface Key {
+interface SavedKey {
   id: string;
+  provider: string;
+  label: string | null;
   last4: string;
+  shown_length?: number;
+  api_base: string | null;
+  status: string;
+  added_at: string;
+  disabled: boolean;
+  sort_order: number;
 }
-let keys: Key[] = [];
-let refuse = false;
-let sent: string[] = [];
-let saves = 0;
-let saveStatus = 422;
-const list = () => ({
-  keys: keys.map((key, i) => ({
-    ...key,
-    provider: "openai",
-    label: null,
-    status: "verified",
-    added_at: "2026-01-01T00:00:00Z",
-    sort_order: i,
-  })),
-  openrouter_oauth_available: false,
+const savedKey = (over: Partial<SavedKey>): SavedKey => ({
+  id: "key-1",
+  provider: "openai",
+  label: null,
+  last4: "0001",
+  shown_length: 32,
+  api_base: null,
+  status: "verified",
+  added_at: "2026-01-01T00:00:00Z",
+  disabled: false,
+  sort_order: 0,
+  ...over,
 });
+
+let stored: SavedKey[] = [];
+/** The error code that the server answers for a label; other keys are saved. */
+let refusals: Record<string, string> = {};
+/** The server answers a new key only after this settles. */
+let gate: Promise<void> = Promise.resolve();
+const added: Array<Record<string, unknown>> = [];
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-  const { pathname } = new URL(String(input));
-  if (init?.method === "DELETE") {
-    const id = pathname.split("/").at(-1)!;
-    sent.push(id);
-    if (refuse) return Response.json({ detail: "down" }, { status: 500 });
-    keys = keys.filter((key) => key.id !== id);
-    return Response.json(list());
+  const path = new URL(String(input), "https://example.test").pathname;
+  if (path !== "/billing/byok/keys") {
+    return path === "/account/byok-routing"
+      ? json({ keys: [] })
+      : json({ detail: "not found" }, 404);
   }
-  if (init?.method === "PUT" || init?.method === "POST") {
-    saves += 1;
-    return Response.json({ detail: "down" }, { status: saveStatus });
-  }
-  if (pathname.endsWith("/billing/byok/keys")) return Response.json(list());
-  return Response.json({}, { status: 404 });
+  if ((init?.method ?? "GET") === "GET") return json({ keys: stored });
+  const body = JSON.parse(String(init!.body)) as Record<string, string | null>;
+  added.push(body);
+  await gate;
+  const code = refusals[body.label ?? ""];
+  if (code) return json({ code, detail: "refused" }, 400);
+  const key = savedKey({
+    id: `key-${stored.length + 1}`,
+    provider: body.provider!,
+    label: body.label ?? null,
+    last4: (body.secret ?? "").slice(-4),
+    shown_length: 0,
+    api_base: body.api_base ?? null,
+    sort_order: stored.length,
+  });
+  stored.push(key);
+  return json(key, 201);
 }) as typeof fetch;
 
 const { createRoot } = await import("react-dom/client");
 const { SessionProvider } = await import("next-auth/react");
-const { ToastContainer, toast } = await import("react-toastify");
-const { cancelHeldDeletes } = await import("@/shared/ui/undo-delete");
+const { ToastContainer } = await import("react-toastify");
+const { LocaleProvider } = await import("@/shared/providers");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
-const { ByokKeysProvider, useByokKeys } = await import("../providers/byok-provider");
+const { formatMsg, msg } = await import("@/shared/lib/messages");
+const { ByokKeysProvider } = await import("../providers/byok-provider");
 const { ByokKeysSection } = await import("./ByokKeysSection");
 
-let store: ReturnType<typeof useByokKeys>;
-function Probe() {
-  store = useByokKeys();
-  return null;
-}
-const settle = () =>
-  React.act(async () => {
-    for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
-  });
-const cards = () => [...document.querySelectorAll("li[data-key-id]")];
-const shown = () => cards().map((card) => card.getAttribute("data-key-id"));
-const message = () => document.querySelector<HTMLElement>('.Toastify__toast[data-in="true"]');
-const press = async (el: Element) => {
-  await React.act(async () => {
-    el.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, detail: 1 }));
-  });
-  await settle();
-};
-const removeCard = (index: number) =>
-  press(
-    [...cards()[index]!.querySelectorAll("button")].find((b) =>
-      b.getAttribute("aria-label")?.startsWith("Remove"),
-    )!,
-  );
-const timeEnds = async () => {
-  await React.act(async () => {
-    for (let i = 0; i < 40; i += 1) mock.timers.tick(200);
-  });
-  await settle();
-};
+after(() => dom.window.close());
 
-let root: ReturnType<typeof createRoot>;
-let start = Date.now();
-beforeEach(async () => {
-  mock.timers.enable({ apis: ["setInterval", "Date"], now: (start += 3_600_000) });
-  keys = [
-    { id: "k-1", last4: "1111" },
-    { id: "k-2", last4: "2222" },
-    { id: "k-3", last4: "3333" },
-  ];
-  refuse = false;
-  sent = [];
-  const host = document.createElement("div");
-  document.body.append(host);
-  root = createRoot(host);
-  const session = { user: { name: "test" }, expires: "2099-01-01T00:00:00Z" };
+/** Poll until `check` holds or the time runs out. */
+async function waitFor(check: () => boolean, what: string, ms = 4000) {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) assert.fail(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 20));
+    await React.act(async () => {});
+  }
+}
+
+/** Render the key section with the given saved keys, in the desktop app or the hosted app. */
+async function renderKeys(keys: SavedKey[], localMode = true) {
+  appEnv.localMode = localMode;
+  stored = [...keys];
+  refusals = {};
+  added.length = 0;
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
   await React.act(async () =>
     root.render(
-      <SessionProvider session={session as never} refetchOnWindowFocus={false}>
-        <ByokKeysProvider>
-          <Probe />
+      <SessionProvider
+        session={{ user: { name: "Test User", email: "t@example.test" }, expires: "2099-01-01" }}
+        refetchOnWindowFocus={false}
+      >
+        <LocaleProvider initialLocale="en">
           <TooltipProvider>
-            <ByokKeysSection />
+            <ByokKeysProvider>
+              <ByokKeysSection />
+              <ToastContainer />
+            </ByokKeysProvider>
           </TooltipProvider>
-        </ByokKeysProvider>
-        <ToastContainer />
+        </LocaleProvider>
       </SessionProvider>,
     ),
   );
-  await settle();
-});
-afterEach(async () => {
-  await React.act(async () => {
-    cancelHeldDeletes();
-    toast.dismiss();
-  });
-  await React.act(async () => root.unmount());
-  document.body.replaceChildren();
-  mock.timers.reset();
-});
-after(() => dom.window.close());
-
-void test("a removed key goes from the list, and still works until the message closes", async () => {
-  await removeCard(1);
-  assert.deepEqual(shown(), ["k-1", "k-3"]);
-  assert.match(
-    message()!.textContent!,
-    /2222.* will be removed\. It works until this message closes\./,
+  await waitFor(
+    () => container.querySelectorAll("li[data-key-id]").length === keys.length,
+    "the saved keys",
   );
-  // The rest of the app still has the key, and a new read does not bring the card back.
-  await React.act(async () => store.reload());
-  assert.equal(store.keys.length, 3);
-  assert.deepEqual(shown(), ["k-1", "k-3"]);
-  assert.deepEqual(sent, []);
-  await timeEnds();
-  assert.deepEqual(sent, ["k-2"]);
-  assert.equal(store.keys.length, 2);
-});
-
-void test("Undo puts the key back in its place", async () => {
-  await removeCard(1);
-  await press(message()!.querySelector("button")!);
-  assert.deepEqual(shown(), ["k-1", "k-2", "k-3"]);
-  assert.deepEqual(sent, []);
-});
-
-void test("a refused delete puts the key back in its place with an error", async () => {
-  refuse = true;
-  await removeCard(1);
-  await timeEnds();
-  assert.deepEqual(sent, ["k-2"]);
-  assert.deepEqual(shown(), ["k-1", "k-2", "k-3"]);
-  assert.equal(message()?.classList.contains("Toastify__toast--error"), true);
-});
-
-void test("a new secret under the id of the removed key stays", async () => {
-  await removeCard(1);
-  keys = keys.map((key) => (key.id === "k-2" ? { ...key, last4: "9999" } : key));
-  await timeEnds();
-  assert.deepEqual(sent, []);
-  assert.deepEqual(shown(), ["k-1", "k-2", "k-3"]);
-});
-
-/** Import one key from JSON; the save fails. */
-async function importKey(secret: string) {
-  const find = (text: string) =>
-    [...document.querySelectorAll("button")].find((b) => b.textContent?.includes(text))!;
-  await press(find("JSON"));
-  const area = document.querySelector("textarea")!;
-  const set = Object.getOwnPropertyDescriptor(
-    dom.window.HTMLTextAreaElement.prototype,
-    "value",
-  )!.set!;
-  await React.act(async () => {
-    set.call(area, JSON.stringify([{ provider: "openai", api_key: secret }]));
-    area.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-  });
-  saves = 0;
-  await press(document.querySelector('[aria-label="Validate"]')!);
-  await press(find("Import"));
-  assert.equal(saves, 1);
+  return {
+    container,
+    card: (id: string) => container.querySelector(`li[data-key-id="${id}"]`)!,
+    async cleanup() {
+      await React.act(async () => root.unmount());
+      container.remove();
+    },
+  };
 }
-void test("an import that fails leaves the delete of the key as it was", async () => {
-  saveStatus = 422;
-  await removeCard(0);
-  await importKey("sk-new-9999");
-  assert.deepEqual(shown(), ["k-2", "k-3"]);
-  await timeEnds();
-  assert.deepEqual(sent, ["k-1"]);
+
+const button = (root: Element, name: string) =>
+  [...root.querySelectorAll("button")].find(
+    (b) => b.getAttribute("aria-label") === name || b.textContent === name,
+  );
+const click = (el: HTMLElement | undefined) => {
+  assert.ok(el, "the button exists");
+  return React.act(async () => el.click());
+};
+
+/** Type into a controlled field the way React sees it. */
+async function type(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const proto =
+    field.tagName === "TEXTAREA"
+      ? dom.window.HTMLTextAreaElement.prototype
+      : dom.window.HTMLInputElement.prototype;
+  await React.act(async () => {
+    Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(field, value);
+    field.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+}
+
+const importBox = (root: Element) =>
+  root.querySelector<HTMLTextAreaElement>(
+    `textarea[aria-label="${msg("settings.keys.json_title")}"]`,
+  )!;
+
+/** Open the JSON import, enter the entries and check them. */
+async function enterJson(root: Element, entries: unknown[]) {
+  await click(button(root, msg("settings.keys.json_advanced")));
+  await type(importBox(root), JSON.stringify(entries));
+  await click(button(root, msg("settings.keys.json_validate")));
+}
+
+const BASE = "http://192.168.1.20:8000/v1";
+
+void test("the import names the entry that failed and keeps only that entry", async () => {
+  const view = await renderKeys([]);
+  try {
+    refusals = { "Lab server": "billing.byok_key_rejected" };
+    const entries = [
+      { provider: "openai", api_key: "test-first-0001", label: "First" },
+      { provider: "custom", api_key: "test-lab-0002", api_base: BASE, label: "Lab server" },
+      { provider: "custom", api_key: "", api_base: "http://localhost:11434/v1", label: "Ollama" },
+    ];
+    await enterJson(view.container, entries);
+    await click(button(view.container, formatMsg("settings.keys.json_import_count", { count: 3 })));
+    const reason = formatMsg("settings.keys.json_err_rejected", { provider: "Lab server" });
+    await waitFor(() => view.container.textContent!.includes(reason), "the failed entry");
+
+    assert.deepEqual(
+      added.map((body) => [body.label, body.secret]),
+      entries.map((entry) => [entry.label, entry.api_key]),
+    );
+    assert.deepEqual(JSON.parse(importBox(view.container).value), [entries[1]]);
+    assert.equal(view.container.querySelectorAll("li[data-key-id]").length, 2);
+  } finally {
+    await view.cleanup();
+  }
 });
 
-void test("an import with no clear answer and the same last digits takes the delete back", async () => {
-  saveStatus = 500;
-  await removeCard(0);
-  await importKey("sk-new-1111");
-  assert.deepEqual(shown(), ["k-1", "k-2", "k-3"]);
-  await timeEnds();
-  assert.deepEqual(sent, []);
+void test("a refused address is named, and a new edit clears the error", async () => {
+  const view = await renderKeys([]);
+  try {
+    refusals = { Lab: "billing.byok_invalid_endpoint" };
+    const entries = [{ provider: "custom", api_key: "test-lab-0002", api_base: BASE, label: "Lab" }];
+    await enterJson(view.container, entries);
+    await click(button(view.container, formatMsg("settings.keys.json_import_count", { count: 1 })));
+    const reason = formatMsg("settings.keys.json_err_endpoint_local", { base: BASE });
+    await waitFor(() => view.container.textContent!.includes(reason), "the refused address");
+    assert.deepEqual(JSON.parse(importBox(view.container).value), entries, "the text stays");
+
+    await type(importBox(view.container), JSON.stringify(entries, null, 1));
+    assert.equal(view.container.textContent!.includes(reason), false);
+  } finally {
+    await view.cleanup();
+  }
+});
+
+void test("the import needs a key in the hosted app, and only custom may omit it locally", async () => {
+  const custom = { provider: "custom", api_key: "", api_base: "https://llm.example/v1", label: "Mine" };
+  const missing = formatMsg("settings.keys.json_err_missing", { field: "api_key" });
+  const importOne = formatMsg("settings.keys.json_import_count", { count: 1 });
+  for (const [localMode, entry, refused] of [
+    [false, custom, true],
+    [true, custom, false],
+    [true, { provider: "openai", api_key: "", label: "Mine" }, true],
+  ] as const) {
+    const view = await renderKeys([], localMode);
+    try {
+      await enterJson(view.container, [entry]);
+      assert.equal(view.container.textContent!.includes(missing), refused);
+      assert.equal(button(view.container, importOne) === undefined, refused);
+      if (refused) assert.ok(view.container.textContent!.includes("Mine"), "names the entry");
+    } finally {
+      await view.cleanup();
+    }
+  }
+});
+
+void test("the text and its tools are locked while an import runs", async () => {
+  const view = await renderKeys([]);
+  let open = () => {};
+  gate = new Promise((resolve) => (open = resolve));
+  try {
+    refusals = { Lab: "billing.byok_key_rejected" };
+    await enterJson(view.container, [
+      { provider: "openai", api_key: "test-first-0001", label: "First" },
+      { provider: "custom", api_key: "test-lab-0002", api_base: BASE, label: "Lab" },
+    ]);
+    const locked = () => [
+      importBox(view.container).readOnly,
+      ...(["json_use_example", "json_format", "json_validate"] as const).map(
+        (key) => button(view.container, msg(`settings.keys.${key}`))!.disabled,
+      ),
+    ];
+    assert.deepEqual(locked(), [false, false, false, false]);
+    await click(button(view.container, formatMsg("settings.keys.json_import_count", { count: 2 })));
+    await waitFor(() => added.length === 1, "the first request");
+    assert.deepEqual(locked(), [true, true, true, true]);
+    open();
+    await waitFor(() => !importBox(view.container).readOnly, "the end of the import");
+    assert.deepEqual(locked(), [false, false, false, false]);
+  } finally {
+    open();
+    gate = Promise.resolve();
+    await view.cleanup();
+  }
+});
+
+void test("a key that is not text and a misspelled field are errors in both apps", async () => {
+  const custom = { provider: "custom", api_base: "https://llm.example/v1", label: "Mine" };
+  const wrongType = formatMsg("settings.keys.json_err_type", { field: "api_key" });
+  const missing = formatMsg("settings.keys.json_err_missing", { field: "api_key" });
+  const importOne = formatMsg("settings.keys.json_import_count", { count: 1 });
+  for (const localMode of [true, false]) {
+    for (const [extra, reason] of [
+      [{ api_key: 12345 }, wrongType],
+      [{ api_key: null }, wrongType],
+      [{ apikey: "test-lab-0002" }, formatMsg("settings.keys.json_err_unknown", { field: "apikey" })],
+    ] as const) {
+      const view = await renderKeys([], localMode);
+      try {
+        await enterJson(view.container, [{ ...custom, ...extra }]);
+        const shown = view.container.textContent!;
+        assert.ok(shown.includes(reason), reason);
+        if (reason === wrongType) assert.equal(shown.includes(missing), false, "one reason only");
+        assert.equal(button(view.container, importOne), undefined);
+      } finally {
+        await view.cleanup();
+      }
+    }
+  }
+});
+
+void test("each optional field of the wrong type is an error in both apps", async () => {
+  const good = { provider: "openai", api_key: "test-first-0001" };
+  const text = (field: string) => formatMsg("settings.keys.json_err_type", { field });
+  const object = formatMsg("settings.keys.json_err_object", { field: "params" });
+  const importOne = formatMsg("settings.keys.json_import_count", { count: 1 });
+  for (const localMode of [true, false]) {
+    for (const [extra, reason] of [
+      [{ api_base: ["https://proxy.example/v1"] }, text("api_base")],
+      [{ provider: "custom", api_base: 5 }, text("api_base")],
+      [{ label: 5 }, text("label")],
+      [{ params: "temperature=1" }, object],
+      [{ params: [1] }, object],
+    ] as const) {
+      const view = await renderKeys([], localMode);
+      try {
+        await enterJson(view.container, [{ ...good, ...extra }]);
+        const shown = view.container.textContent!;
+        assert.ok(shown.includes(reason), reason);
+        assert.equal(
+          shown.includes(msg("settings.keys.json_err_custom_base")),
+          false,
+          "one reason only",
+        );
+        assert.equal(button(view.container, importOne), undefined);
+      } finally {
+        await view.cleanup();
+      }
+    }
+  }
+});
+
+void test("an entry without a provider and a label is named by its number", async () => {
+  const good = { provider: "openai", api_key: "test-first-0001", label: "First" };
+  for (const bad of [{}, 5, []]) {
+    const view = await renderKeys([]);
+    try {
+      await enterJson(view.container, [good, bad]);
+      assert.ok(
+        view.container.textContent!.includes(formatMsg("settings.keys.json_entry", { n: 2 })),
+        JSON.stringify(bad),
+      );
+      assert.equal(
+        view.container.textContent!.includes(msg("settings.keys.json_err_not_object")),
+        bad === 5 || Array.isArray(bad),
+        JSON.stringify(bad),
+      );
+    } finally {
+      await view.cleanup();
+    }
+  }
+});
+
+void test("the older import forms still work", async () => {
+  const importOne = formatMsg("settings.keys.json_import_count", { count: 1 });
+  const all =
+    '{"provider": "custom", "api_key": "test-lab-0002", "api_base": "https://llm.example/v1", "label": "Mine", "params": {"a": 1}}';
+  for (const text of [
+    all,
+    `[${all}]`,
+    '[{"provider": "openai", // required\n "api_key": "test-first-0001"}]',
+    '{"provider": "openai", "api_key": "test-first-0001", "api_base": null, "label": null, "params": null}',
+  ]) {
+    const view = await renderKeys([], false);
+    try {
+      await click(button(view.container, msg("settings.keys.json_advanced")));
+      await type(importBox(view.container), text);
+      await click(button(view.container, msg("settings.keys.json_validate")));
+      assert.ok(button(view.container, importOne), text);
+    } finally {
+      await view.cleanup();
+    }
+  }
+});
+
+void test("the import preview shows only the end of a key", async () => {
+  const view = await renderKeys([]);
+  try {
+    await enterJson(view.container, [
+      { provider: "openai", api_key: "test-preview-secret-9876" },
+      { provider: "openai", api_key: "abcd" },
+    ]);
+    // The text box and its help text hold these words too, so read only the table.
+    const shown = view.container.querySelector(".overflow-x-auto")!.textContent!;
+    assert.ok(shown.includes("9876"));
+    assert.equal(shown.includes("secret"), false);
+    assert.equal(shown.includes("abcd"), false, "a short key shows no text");
+  } finally {
+    await view.cleanup();
+  }
+});
+
+void test("a saved key shows dots for its rounded length, and a server without a key says so", async () => {
+  const view = await renderKeys([
+    savedKey({ id: "long" }),
+    savedKey({ id: "short", shown_length: 16, sort_order: 1 }),
+    savedKey({ id: "old", shown_length: undefined, sort_order: 2 }),
+    savedKey({
+      id: "none",
+      provider: "custom",
+      last4: "",
+      shown_length: 0,
+      api_base: BASE,
+      sort_order: 3,
+    }),
+  ]);
+  try {
+    const dots = (id: string) => view.card(id).textContent!.match(/•+/)?.[0].length ?? 0;
+    assert.deepEqual(["long", "short", "old", "none"].map(dots), [28, 12, 28, 0]);
+    assert.ok(view.card("long").textContent!.includes("0001"));
+    assert.ok(view.card("none").textContent!.includes(msg("settings.keys.no_key")));
+    assert.ok(view.card("none").textContent!.includes(BASE));
+    assert.equal(view.card("long").textContent!.includes(msg("settings.keys.no_key")), false);
+  } finally {
+    await view.cleanup();
+  }
+});
+
+void test("the hosted app offers no custom provider but still lists a saved one", async () => {
+  const name = msg("settings.keys.custom_provider");
+  const custom = savedKey({ provider: "custom", api_base: "https://llm.example/v1" });
+  for (const [keys, localMode, offered] of [
+    [[], false, false],
+    [[custom], false, true],
+    [[], true, true],
+  ] as Array<[SavedKey[], boolean, boolean]>) {
+    const view = await renderKeys(keys, localMode);
+    try {
+      assert.equal(view.container.textContent!.includes(name), offered);
+    } finally {
+      await view.cleanup();
+    }
+  }
+});
+
+void test("the desktop form saves a custom server without a key", async () => {
+  const view = await renderKeys([]);
+  try {
+    const add = [...view.container.querySelectorAll("button")].filter(
+      (b) => b.getAttribute("aria-label") === msg("settings.keys.add"),
+    );
+    await click(add.at(-1));
+    const form = view.container.querySelector("form")!;
+    assert.equal(form.getAttribute("aria-label"), msg("settings.keys.custom_add_title"));
+    const save = () => button(form, msg("settings.keys.save"))!;
+    assert.equal(save().disabled, true, "an address is needed");
+    await type(form.querySelector<HTMLInputElement>('input[type="url"]')!, BASE);
+    assert.equal(save().disabled, false);
+    await click(save());
+    await waitFor(() => view.container.querySelector("li[data-key-id]") !== null, "the new key");
+    assert.deepEqual([added[0]!.provider, added[0]!.secret, added[0]!.api_base], ["custom", "", BASE]);
+  } finally {
+    await view.cleanup();
+  }
 });

@@ -59,11 +59,12 @@ dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 dom.window.__APP_ENV__ = { apiUrl: "http://api.test", appVersion: "0", localMode: true };
 
 const { createRoot: createReactRoot } = await import("react-dom/client");
-const { useChatCliAccount, useChatCliAccounts } = await import("./use-cli-accounts");
+const { turnAccountName, useChatCliAccount, useChatCliAccounts } = await import("./use-cli-accounts");
 const { listPickedCli, localAgentModel, ModelNotSentError, noteTurnRefusal, useLocalAgentMenuModels } = await import(
   "./use-local-models"
 );
 const { tellAccountsChanged } = await import("../lib/cli-accounts");
+const { msg } = await import("@/shared/lib/messages");
 // The app enters this feature through its index. The deep modules import each other in a circle.
 await import("@/features/local-usage");
 const { SETUP_POLL_MS, setUpClis } = await import("@/features/local-usage/hooks/use-local-cli-usage");
@@ -1333,7 +1334,8 @@ void test("a turn that meets a sign-out marks its own account in the open menu, 
   await m.account("codex_account=turn-other");
   await m.account("codex_account=turn-out");
   modelCalls = [];
-  await failTurn(SIGNED_OUT, params);
+  // The backend sends this code when it does not know the account's email.
+  await failTurn(`${SIGNED_OUT}_unknown`, params);
   assert.deepEqual(m.view("codex-cli"), { ...good, signedOut: true });
   while (b.waits("codex-cli")) await b.codex(NEW);
   assert.deepEqual(m.view("codex-cli"), { ...good, signedOut: true });
@@ -1435,4 +1437,26 @@ void test("the skills menu never shows another account's skills", async () => {
     assert.equal(shown, undefined);
   }
   await act(async () => root.unmount());
+});
+
+void test("a stored turn shows the email that its account has now", async () => {
+  const rows = [
+    { ...row("first", true), name: "" },
+    { ...row("a1"), name: "now@example.com" },
+    { ...row("a2"), name: "" },
+  ];
+  const data = { accounts: { "codex-cli": rows }, chat: {} };
+  const shown = (account: object, from: typeof data | null = data) =>
+    turnAccountName(from, { provider: "codex-cli", ...account });
+  assert.equal(shown({ id: "a1" }), "now@example.com");
+  assert.equal(shown({ id: "a1", email: "before@example.com" }), "now@example.com");
+  assert.equal(shown({ id: "a2" }), msg("cli_accounts.new"));
+  assert.equal(shown({ id: "gone" }), msg("cli_accounts.error.removed"));
+  // An older version stored the email and no id.
+  assert.equal(shown({ email: "old@example.com" }), "old@example.com");
+  assert.equal(shown({ name: "Old name" }), "Old name");
+  // Nothing says that the account is gone while the list is not loaded.
+  assert.equal(shown({ id: "a1" }, null), null);
+  assert.equal(shown({ id: "a1", provider: "kiro" }), null);
+  assert.equal(shown({}), null);
 });

@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import os
 import uuid
 from pathlib import Path
 from typing import Any
@@ -26,6 +25,7 @@ import dspy
 import httpx
 
 from ...local.chat_providers.base import ChatMode
+from .command_groups import process_alive
 from .tool_images import MAX_IMAGES_PER_RESULT, ToolImageResult, model_image
 
 CONTROL_FILE = "agent-browser.json"
@@ -327,12 +327,8 @@ def read_control(state_dir: str, control_file: str = CONTROL_FILE) -> tuple[str,
     except (OSError, ValueError, KeyError, TypeError):
         return None
     # A desktop app that crashed leaves its file behind.
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
+    if not process_alive(pid):
         return None
-    except PermissionError:
-        pass
     if not url.startswith("http://127.0.0.1:") or not token:
         return None
     return url, token

@@ -49,6 +49,13 @@ export function serverHost(serverUrl: string): string {
   }
 }
 
+/** One text for each server address, so two spellings of the same URL compare equal. */
+export function serverKey(serverUrl: string): string {
+  if (!URL.canParse(serverUrl)) return serverUrl;
+  const url = new URL(serverUrl);
+  return `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, "")}${url.search}`;
+}
+
 /** A valid connector name from any text, or an empty string when nothing is left of it. */
 function slug(text: string): string {
   return text
@@ -69,3 +76,7 @@ export function nameFromUrl(raw: string, taken: ReadonlySet<string>): string {
   while (taken.has(`${base}-${next}`)) next += 1;
   return `${base}-${next}`;
 }
+
+/** Tell whether an error only asks the user to sign in to the server. */
+export const isSignInError = (code: string) =>
+  code === "mcp_connection.needs_auth" || code === "mcp_connection.reauth_required";
