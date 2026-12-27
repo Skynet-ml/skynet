@@ -154,6 +154,8 @@ async def kept_ends() -> AsyncIterator[dict[str, list[BackgroundEnded | Notice]]
     Yields:
         The ends that each provider's chat hears.
     """
+    # The count is global, and a test in another file can leave one.
+    kept_clis.sign_outs.clear()
     ends: dict[str, list[BackgroundEnded | Notice]] = {"muse": [], "codex-cli": []}
     for provider_id, heard in ends.items():
         kept_clis.kept[provider_id] = kept_clis.KeptCli(
