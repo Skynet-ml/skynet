@@ -43,7 +43,7 @@ SWIFT = json.loads((CONTRACT / "vectors" / "protocol-swift.json").read_text(enco
 NOW = phone.NOW
 APPROVAL = phone.APPROVAL
 
-# The table of the issue, written by hand.
+# The table of the issue, written by hand. The device key also signs what only stops work of the phone or reads it again.
 DEVICE_KEY_COMMANDS = {
     "chats.list",
     "chats.open",
@@ -57,6 +57,10 @@ DEVICE_KEY_COMMANDS = {
     "terminal.input",
     "terminal.resize",
     "attachments.cancel",
+    "controls.read",
+    "tasks.stop",
+    "terminal.end",
+    "terminal.follow",
 }
 ALL_COMMANDS = {
     "chats.list",
@@ -74,6 +78,7 @@ ALL_COMMANDS = {
     "limits.read",
     "new_chat.capabilities",
     "new_chat.start",
+    "controls.read",
     "controls.model",
     "controls.effort",
     "controls.fast",
@@ -91,6 +96,7 @@ ALL_COMMANDS = {
     "attachments.cancel",
     "terminal.list",
     "terminal.open",
+    "terminal.follow",
     "terminal.input",
     "terminal.resize",
     "terminal.end",
@@ -608,6 +614,7 @@ def test_push_signal_has_no_content() -> None:
     """The server learns the type, the chat id and the event id only."""
     signal = protocol.push_signal("needs_you", "chat-1", "event-1")
     assert signal == {"type": "needs_you", "chat_id": "chat-1", "event_id": "event-1"}
+    assert protocol.push_signal("answered", "chat-1", "event-1", ["phone-1"])["skip_phone_ids"] == ["phone-1"]
     refused("malformed", protocol.push_signal, "text of the chat", "chat-1", "event-1")
     refused("malformed", protocol.push_signal, "done", "My secret chat", "event-1")
 

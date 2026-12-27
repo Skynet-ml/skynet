@@ -307,7 +307,9 @@ others get `not_waiting`, and the event `chat.answered` with the name of the dev
   stream contract. This module carries it as text and never reads it. The app gives `data` of `chat.event` to the
   reducer of that contract. For the approval and question cards it uses `chat.approval` and `chat.question`, and not the
   matching events inside `data`.
-* The push signal goes to our server and is not encrypted. It has a type, the opaque chat id and the event id only.
+* The push signal goes to our server and is not encrypted. It has a type, the opaque chat id, the event id and the ids
+  of the phones that follow the chat now and need no push. `answered` has the event id of the earlier `needs_you`, so
+  that its notification goes away on each phone.
 
 **Size of a snapshot**, measured with 50 messages of one length:
 
@@ -323,6 +325,12 @@ The encrypted text is about one third larger.
 
 * **`chats.send` and `chats.steer`.** `send` during a running turn puts the text in the queue. The result has
   `queued_message_id`, and `chats.take_back` can take it out. `steer` puts the text into the running turn.
+* **Device key.** It also signs what only ends something or reads again what the phone already had: `chats.stop`,
+  `chats.deny`, `tasks.stop`, `attachments.cancel`, `terminal.end`, `terminal.follow` and `controls.read`. So a person
+  can always stop, and a reconnect does not ask for Face ID.
+* **`new_chat.start`.** `client_turn_id` names the chat. A second start with the same id, also in another command,
+  returns the first chat. If the first start made no chat, the id is free, also with another text.
+* **`controls.read`** gives the present choices of a chat and the models that its CLI or agent can change to.
 * **Files to send.** `attachments.begin` gives a `transfer_id`. `attachments.end` gives a `media_id`. `chats.send`,
   `chats.steer` and `new_chat.start` name at most 10 `media_ids`. `attachments.cancel` stops a transfer. The chat is
   optional in this group, because a file for a new chat comes before the chat.
@@ -333,6 +341,9 @@ The encrypted text is about one third larger.
   5 minutes with no input: the command key shows that the person is there. `position` counts code points from the start
   of the terminal to the end of `data`, and the phone sends the last one back to continue. `skipped` is the number of
   code points before `data` that are gone. If it is not 0, the screen shows "output skipped".
+  `terminal.follow` continues after `position` with the device key, for a reconnect. It does not unlock input. After a
+  gap, `modes` can have the control characters that set the terminal modes of now, such as the full screen. The view
+  gets them before `data`.
 * **Git.** Each command that writes has the folder, branch, commit and `remote_key` from the status. `git.commit` also
   has the hash of each file. `git.make_branch` makes the branch and switches to it. `git.commit` gives the id of the new
   commit. `git.open_pull_request` gives the pull request. `git.diff` gives the change of one file with the hash from

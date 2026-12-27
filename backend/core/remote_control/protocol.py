@@ -290,7 +290,7 @@ CHAT = _object(
         "state": _one_of("idle", "working", "needs_you", "done", "failed"),
         "updated_at": COUNT,
     },
-    {"folder_name": NAME, "model": MODEL, "model_label": NAME},
+    {"folder_id": OPAQUE_ID, "folder_name": NAME, "model": MODEL, "model_label": NAME},
 )
 _SUBAGENT: dict[str, Schema] = {"subagent": _object({"id": ID, "name": NAME})}
 APPROVAL = _object(
@@ -336,6 +336,7 @@ QUESTIONS = _object(
     },
     _SUBAGENT,
 )
+PLAN = _object({"turn_id": ID, "plan_id": ID, "text": _text(100_000)})
 SNAPSHOT = _object(
     {
         "chat": CHAT,
@@ -352,7 +353,7 @@ SNAPSHOT = _object(
     {
         "last_event_id": ID,
         "turn": _object({"turn_id": ID, "started_at": COUNT, "data": OPAQUE_JSON}),
-        "plan": _object({"turn_id": ID, "plan_id": ID, "text": _text(100_000)}),
+        "plan": PLAN,
         "effort": EFFORT,
     },
 )
@@ -369,6 +370,8 @@ TERMINAL_OUTPUT: dict[str, Schema] = {
     "data": _text(_MAX_LONG_TEXT),
     "skipped": COUNT,
 }
+# After a gap: the modes that programs set before ``data``, as control characters for the view.
+_TERMINAL_MODES: dict[str, Schema] = {"modes": _text(1024)}
 GIT_STATUS = _object(
     {
         "folder_id": OPAQUE_ID,
@@ -402,6 +405,21 @@ GIT_STATUS = _object(
     },
 )
 PULL_REQUEST: dict[str, Schema] = {"number": COUNT, "url": SHOWN, "draft": BOOL}
+MODELS = _list(
+    _object(
+        {
+            "model": MODEL,
+            "label": NAME,
+            "paid_by": _one_of("cli_plan", "skynet_credit", "own_key"),
+            "efforts": _list(EFFORT, 16),
+            "fast": BOOL,
+            "permission_modes": _list(MODE, 4),
+            "plan_mode": BOOL,
+        },
+        {"cli_id": ID, "default_effort": EFFORT},
+    ),
+    2000,
+)
 CAPABILITIES = _object(
     {
         "computer": _object(
@@ -425,21 +443,7 @@ CAPABILITIES = _object(
             ),
             100,
         ),
-        "models": _list(
-            _object(
-                {
-                    "model": MODEL,
-                    "label": NAME,
-                    "paid_by": _one_of("cli_plan", "skynet_credit", "own_key"),
-                    "efforts": _list(EFFORT, 16),
-                    "fast": BOOL,
-                    "permission_modes": _list(MODE, 4),
-                    "plan_mode": BOOL,
-                },
-                {"cli_id": ID, "default_effort": EFFORT},
-            ),
-            2000,
-        ),
+        "models": MODELS,
         "accounts": _list(
             _object(
                 {
@@ -449,7 +453,9 @@ CAPABILITIES = _object(
                     "default": BOOL,
                     "paused": BOOL,
                     "quota": _one_of("ok", "low", "used_up", "unknown"),
-                }
+                },
+                # When the account can work again, in milliseconds since 1970.
+                {"paused_until": COUNT},
             ),
             200,
         ),
@@ -472,7 +478,13 @@ CAPABILITIES = _object(
             1000,
         ),
         "limits": LIMITS,
-    }
+    },
+    {"default_model": MODEL, "default_permission_mode": MODE},
+)
+# The choices of one chat now, and what the person can change them to.
+CONTROLS = _object(
+    {"permission_mode": MODE, "plan_mode": BOOL, "fast": BOOL, "models": MODELS},
+    {"model": MODEL, "effort": EFFORT, "account_id": OPAQUE_ID, "plan": PLAN},
 )
 
 
@@ -613,6 +625,7 @@ COMMANDS: dict[str, CommandSpec] = {
         work=True,
         consent=True,
     ),
+    "controls.read": _device("chat", result=CONTROLS),
     "controls.model": _person("chat", _object({"model": MODEL}, {"effort": EFFORT, "account_id": OPAQUE_ID})),
     "controls.effort": _person("chat", _object({"effort": EFFORT})),
     "controls.fast": _person("chat", _object({"fast": BOOL})),
@@ -674,7 +687,7 @@ COMMANDS: dict[str, CommandSpec] = {
             }
         ),
     ),
-    "tasks.stop": _person("chat", _object({"task_id": ID}), _object({"state": _one_of("done", "failed", "stopped")})),
+    "tasks.stop": _device("chat", _object({"task_id": ID}), _object({"state": _one_of("done", "failed", "stopped")})),
     "attachments.begin": _person(
         body=_object({"name": FILE_NAME, "media_type": MEDIA_TYPE, "size": COUNT, "sha256": HASH}),
         result=_object(_TRANSFER),
@@ -691,12 +704,15 @@ COMMANDS: dict[str, CommandSpec] = {
             **_object(_SIZE, {**_FOLDER, **_TERMINAL, "position": COUNT}),
             "oneOf": [{"required": ["folder_id"]}, {"required": ["terminal_id"]}],
         },
-        result=_object(TERMINAL_OUTPUT),
+        result=_object(TERMINAL_OUTPUT, _TERMINAL_MODES),
         may="chat",
+    ),
+    "terminal.follow": _device(
+        body=_object({**_TERMINAL, "position": COUNT}), result=_object(TERMINAL_OUTPUT, _TERMINAL_MODES)
     ),
     "terminal.input": _device(body=_object({**_TERMINAL, "data": _text(16 * 1024, 1)}), rate=RATE_PARTS),
     "terminal.resize": _device(body=_object({**_TERMINAL, **_SIZE})),
-    "terminal.end": _person(body=_object(_TERMINAL)),
+    "terminal.end": _device(body=_object(_TERMINAL)),
     "files.list": _person(
         body=_object(_FOLDER, {"path": PROJECT_PATH, "after": PAGE_MARK}),
         result=_object(
@@ -822,11 +838,16 @@ EVENTS: dict[str, Schema] = {
     "list.snapshot": _object({"snapshot": CHAT_LIST}),
     "chat.snapshot": _object({"snapshot": SNAPSHOT}),
     "limits.changed": _object({"limits": LIMITS}),
-    "terminal.output": _object(TERMINAL_OUTPUT),
+    "terminal.output": _object(TERMINAL_OUTPUT, _TERMINAL_MODES),
     "terminal.ended": _object({"terminal_id": ID, "reason": WORD}),
 }
 # The one message that is not encrypted: the server needs it to send a push.
-SIGNAL = _object({"type": _one_of("needs_you", "done", "failed"), "chat_id": ID, "event_id": ID})
+# ``answered`` has the event id of the earlier ``needs_you``, so that its notification goes away.
+SIGNAL = _object(
+    {"type": _one_of("needs_you", "answered", "done", "failed"), "chat_id": ID, "event_id": ID},
+    # Phones that follow the chat now need no push.
+    {"skip_phone_ids": _list(ID, 20)},
+)
 
 
 def _check(value: object, schema: Schema) -> None:
@@ -1508,17 +1529,20 @@ def to_parts(data: bytes) -> list[bytes]:
     ]
 
 
-def push_signal(signal_type: str, chat_id: str, event_id: str) -> dict[str, str]:
+def push_signal(signal_type: str, chat_id: str, event_id: str, skip_phone_ids: Sequence[str] = ()) -> dict[str, Any]:
     """Make what the server gets to send a push. It has no content of the chat.
 
     Args:
-        signal_type: ``needs_you``, ``done`` or ``failed``.
+        signal_type: ``needs_you``, ``answered``, ``done`` or ``failed``.
         chat_id: The opaque chat id.
-        event_id: The id of the event.
+        event_id: The id of the event; for ``answered``, of the earlier ``needs_you``.
+        skip_phone_ids: The phones that follow the chat now.
 
     Returns:
         A value of :data:`SIGNAL`.
     """
-    signal = {"type": signal_type, "chat_id": chat_id, "event_id": event_id}
+    signal: dict[str, Any] = {"type": signal_type, "chat_id": chat_id, "event_id": event_id}
+    if skip_phone_ids:
+        signal["skip_phone_ids"] = list(skip_phone_ids)
     _check(signal, SIGNAL)
     return signal

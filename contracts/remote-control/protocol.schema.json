@@ -60,6 +60,10 @@
                   "minimum": 0,
                   "maximum": 9007199254740991
                 },
+                "folder_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
+                },
                 "folder_name": {
                   "type": "string",
                   "minLength": 0,
@@ -153,6 +157,10 @@
                       "minimum": 0,
                       "maximum": 9007199254740991
                     },
+                    "folder_id": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
+                    },
                     "folder_name": {
                       "type": "string",
                       "minLength": 0,
@@ -241,6 +249,10 @@
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 9007199254740991
+              },
+              "folder_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
               },
               "folder_name": {
                 "type": "string",
@@ -701,6 +713,10 @@
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 9007199254740991
+                  },
+                  "folder_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
                   },
                   "folder_name": {
                     "type": "string",
@@ -1639,6 +1655,11 @@
                     "used_up",
                     "unknown"
                   ]
+                },
+                "paused_until": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
                 }
               }
             },
@@ -1819,6 +1840,19 @@
                 "type": "boolean"
               }
             }
+          },
+          "default_model": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}(?!\\n)$"
+          },
+          "default_permission_mode": {
+            "type": "string",
+            "enum": [
+              "supervised",
+              "auto_accept_edits",
+              "auto",
+              "full_access"
+            ]
           }
         }
       }
@@ -1942,6 +1976,151 @@
           "turn_id": {
             "type": "string",
             "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
+          }
+        }
+      }
+    },
+    "controls.read": {
+      "body": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "permission_mode",
+          "plan_mode",
+          "fast",
+          "models"
+        ],
+        "properties": {
+          "permission_mode": {
+            "type": "string",
+            "enum": [
+              "supervised",
+              "auto_accept_edits",
+              "auto",
+              "full_access"
+            ]
+          },
+          "plan_mode": {
+            "type": "boolean"
+          },
+          "fast": {
+            "type": "boolean"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "model",
+                "label",
+                "paid_by",
+                "efforts",
+                "fast",
+                "permission_modes",
+                "plan_mode"
+              ],
+              "properties": {
+                "model": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}(?!\\n)$"
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 0,
+                  "maxLength": 256
+                },
+                "paid_by": {
+                  "type": "string",
+                  "enum": [
+                    "cli_plan",
+                    "skynet_credit",
+                    "own_key"
+                  ]
+                },
+                "efforts": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z]{1,16}(?!\\n)$"
+                  },
+                  "minItems": 0,
+                  "maxItems": 16
+                },
+                "fast": {
+                  "type": "boolean"
+                },
+                "permission_modes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "supervised",
+                      "auto_accept_edits",
+                      "auto",
+                      "full_access"
+                    ]
+                  },
+                  "minItems": 0,
+                  "maxItems": 4
+                },
+                "plan_mode": {
+                  "type": "boolean"
+                },
+                "cli_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
+                },
+                "default_effort": {
+                  "type": "string",
+                  "pattern": "^[a-z]{1,16}(?!\\n)$"
+                }
+              }
+            },
+            "minItems": 0,
+            "maxItems": 2000
+          },
+          "model": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}(?!\\n)$"
+          },
+          "effort": {
+            "type": "string",
+            "pattern": "^[a-z]{1,16}(?!\\n)$"
+          },
+          "account_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
+          },
+          "plan": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "turn_id",
+              "plan_id",
+              "text"
+            ],
+            "properties": {
+              "turn_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
+              },
+              "plan_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
+              },
+              "text": {
+                "type": "string",
+                "minLength": 0,
+                "maxLength": 100000
+              }
+            }
           }
         }
       }
@@ -2605,6 +2784,68 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991
+          },
+          "modes": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 1024
+          }
+        }
+      }
+    },
+    "terminal.follow": {
+      "body": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "terminal_id",
+          "position"
+        ],
+        "properties": {
+          "terminal_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
+          },
+          "position": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "terminal_id",
+          "position",
+          "data",
+          "skipped"
+        ],
+        "properties": {
+          "terminal_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
+          },
+          "position": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "data": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 12451840
+          },
+          "skipped": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "modes": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 1024
           }
         }
       }
@@ -4305,6 +4546,10 @@
               "minimum": 0,
               "maximum": 9007199254740991
             },
+            "folder_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
+            },
             "folder_name": {
               "type": "string",
               "minLength": 0,
@@ -4391,6 +4636,10 @@
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 9007199254740991
+                  },
+                  "folder_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
                   },
                   "folder_name": {
                     "type": "string",
@@ -4479,6 +4728,10 @@
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991
+                },
+                "folder_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
                 },
                 "folder_name": {
                   "type": "string",
@@ -4995,6 +5248,11 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "modes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1024
         }
       }
     },
@@ -5030,6 +5288,7 @@
         "type": "string",
         "enum": [
           "needs_you",
+          "answered",
           "done",
           "failed"
         ]
@@ -5041,6 +5300,15 @@
       "event_id": {
         "type": "string",
         "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
+      },
+      "skip_phone_ids": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
+        },
+        "minItems": 0,
+        "maxItems": 20
       }
     }
   }
