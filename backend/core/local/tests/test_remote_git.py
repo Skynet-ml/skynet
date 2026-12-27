@@ -1793,6 +1793,21 @@ def _set_chat_folder(desk: _Desk, folder: Path) -> Any:
     return SimpleNamespace(folder=None, command=SimpleNamespace(chat_id=bridge_tests.OUTSIDE))
 
 
+def _make_home(tmp_path: Path) -> Path:
+    """Make a home folder that is a repository, with an approved folder ``Code`` in it.
+
+    Args:
+        tmp_path: Pytest temporary folder.
+
+    Returns:
+        The real path of the home folder.
+    """
+    home = tmp_path.resolve() / "home"
+    for folder in (".git", "Code/notes", "Code/app/.git", "Code/app/src"):
+        (home / folder).mkdir(parents=True)
+    return home
+
+
 async def test_letter_case_leads_to_no_repository_above_the_approved_folder(
     desk: _Desk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1803,9 +1818,7 @@ async def test_letter_case_leads_to_no_repository_above_the_approved_folder(
         tmp_path: Pytest temporary folder.
         monkeypatch: Pytest monkeypatch.
     """
-    home = Path(os.path.realpath(tmp_path)) / "home"
-    for folder in (".git", "Code/notes", "Code/app/.git", "Code/app/src"):
-        (home / folder).mkdir(parents=True)
+    home = _make_home(tmp_path)
     for name in ("stat", "lstat"):
         real = getattr(os, name)
 
