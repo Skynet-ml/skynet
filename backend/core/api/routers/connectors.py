@@ -715,20 +715,23 @@ def create_connectors_router(*, job_store) -> APIRouter:
     library = DatasetLibraryStore(job_store.engine, PostgresDatasetBlobStore(job_store.engine))
     router = APIRouter()
 
-    def _status(username: str) -> ConnectorListResponse:
-        """Describe every provider's link state for ``username``.
+    def _status(user: AuthenticatedUser) -> ConnectorListResponse:
+        """Describe every provider's link state for the caller.
 
         Args:
-            username: The caller.
+            user: The caller.
 
         Returns:
-            The list envelope; one entry per supported provider.
+            The list envelope; one entry per supported provider, or only
+            GitHub for a phone.
         """
-        views = vault.views(username)
+        views = vault.views(user.username)
         entries: list[ConnectorStatus] = []
         for provider, available in [(hf.PROVIDER, hf.oauth_available())] + [
             (name, registry.oauth_available(name)) for name in registry.PROVIDERS
         ]:
+            if user.phone and provider != github.PROVIDER:
+                continue
             # The Mac never uses an old repository host token, so it does not show it as linked.
             view = None if settings.local_mode and provider in repo_hosts.HOSTS else views.get(provider)
             entries.append(
@@ -815,7 +818,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         Returns:
             The connector list.
         """
-        return _status(user.username)
+        return _status(user)
 
     @router.put(
         "/connectors/huggingface/token",
@@ -844,7 +847,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         known = _modes_to_keep(user.username, hf.PROVIDER)
         vault.save(user.username, hf.PROVIDER, access_token=token, auth_method="token", account_label=account)
         link_connection(vault.engine, user.username, hf.PROVIDER, approvals=known)
-        return _status(user.username)
+        return _status(user)
 
     @router.delete(
         "/connectors/huggingface",
@@ -864,7 +867,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         """
         vault.remove(user.username, hf.PROVIDER)
         unlink_connection(vault.engine, user.username, hf.PROVIDER)
-        return _status(user.username)
+        return _status(user)
 
     @router.post(
         "/connectors/huggingface/oauth/start",
@@ -967,7 +970,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
             scopes=tokens.scope,
         )
         link_connection(vault.engine, user.username, hf.PROVIDER, approvals=known)
-        return _status(user.username)
+        return _status(user)
 
     def _hub_read(
         username: str,
@@ -1852,7 +1855,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
             account_label=credential.account_label,
         )
         link_connection(vault.engine, user.username, provider, approvals=known)
-        return _status(user.username)
+        return _status(user)
 
     @router.delete(
         "/connectors/{provider}",
@@ -1875,7 +1878,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         registry.get_provider(provider)
         vault.remove(user.username, provider)
         unlink_connection(vault.engine, user.username, provider)
-        return _status(user.username)
+        return _status(user)
 
     @router.post(
         "/connectors/{provider}/oauth/start",
@@ -1900,8 +1903,8 @@ def create_connectors_router(*, job_store) -> APIRouter:
             The authorize URL.
 
         Raises:
-            DomainError: 400 when this deployment does not serve the phone app, or
-                its request has query parameters; 404 when the provider has no OAuth
+            DomainError: 400 when this deployment does not serve the phone app, its
+                request has query parameters, or a phone does not name its app; 404 when the provider has no OAuth
                 flow, or a phone asks for a provider other than GitHub; 409 for a
                 repository host in the desktop app; 503 when its OAuth app or the vault
                 is not configured.
@@ -1912,6 +1915,9 @@ def create_connectors_router(*, job_store) -> APIRouter:
         refuse_mac_repo_host(provider)
         client = body.client if body else None
         if client is None:
+            # Without its app, the sign-in of a phone would end in the web app.
+            if user.phone:
+                raise DomainError("connectors.phone_client_refused", status=400)
             url = generic_oauth.build_authorize_url(
                 module.oauth_app(), user.username, _provider_redirect_uri(request, provider)
             )
@@ -2003,7 +2009,8 @@ def create_connectors_router(*, job_store) -> APIRouter:
 
         Raises:
             DomainError: 400 for a forged, expired or other-provider state, a
-                phone state that was used before, or a refused code; 403 when another user started the sign-in;
+                phone state that was used before, a web state from a phone, or a
+                refused code; 403 when another user started the sign-in;
                 404 when the provider has no OAuth flow; 409 for a repository
                 host in the desktop app; 503 when its OAuth app or the vault is not configured.
         """
@@ -2018,6 +2025,9 @@ def create_connectors_router(*, job_store) -> APIRouter:
             raise DomainError("connectors.oauth_state_invalid", status=400)
         if payload["u"] != user.username:
             raise DomainError("connectors.oauth_state_invalid", status=403)
+        # Only a phone state works one time, so a phone finishes no other state.
+        if user.phone and "c" not in payload:
+            raise DomainError("connectors.oauth_state_invalid", status=400)
         # Spent before the exchange, so two requests at the same time cannot both use the state.
         if "c" in payload and not (
             generic_oauth.accepts_phone(payload["c"])
@@ -2037,7 +2047,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
             scopes=tokens.scope,
         )
         link_connection(vault.engine, user.username, provider, approvals=known)
-        return _status(user.username)
+        return _status(user)
 
     @router.get(
         "/connectors/{provider}/browse",
