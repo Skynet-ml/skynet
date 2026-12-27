@@ -371,8 +371,7 @@ struct ProviderKeysChatTests {
         composer.stop()
     }
 
-    /// "Skip" of a question is a send too.
-    @Test func skipObeysTheKeyAndTheLostMessage() async {
+    private func storeQuestion() {
         let question = #"""
             {"tool_calls":[{"id":"q-1","tool":"ask_user","status":"done","payload":{"result":
             {"questions":[{"question":"Which one?","options":[{"label":"A"},{"label":"B"}]}]}}}]}
@@ -381,13 +380,27 @@ struct ProviderKeysChatTests {
         server.rows = FakeChatBackend.turns(1)
         server.rows.append(FakeChatBackend.message(3, "user", "Go on"))
         server.rows.append(FakeChatBackend.message(4, "assistant", "Please choose.", fields))
-        let composer = await lost(onKey, .losesReply)
+    }
+
+    /// "Skip" of a question is a send too.
+    @Test func skipObeysTheKey() async {
+        storeQuestion()
+        let composer = await composer()
         #expect(composer.state.question != nil)
+        composer.setModel(onKey)
         saved.keys = []
         await composer.declineQuestion()
-        #expect(server.sends.count == 1)
-
+        #expect(server.sends.isEmpty)
         saved.keys = [Self.key("a")]
+        await composer.declineQuestion()
+        #expect(server.sends.map { $0["model"] } == [.string(onKey.id)])
+        composer.stop()
+    }
+
+    @Test func skipObeysTheLostMessage() async {
+        storeQuestion()
+        let composer = await lost(onKey, .losesReply)
+        #expect(composer.state.question != nil)
         await composer.declineQuestion()
         // The lost message is in the chat with its turn, so nothing goes before the person saw it.
         #expect(server.sends.count == 1 && server.charges == 1)
