@@ -8,6 +8,7 @@ struct ComputerTerminalView: View {
 
     @State private var isClosing = false
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationStack {
@@ -30,6 +31,8 @@ struct ComputerTerminalView: View {
             }
         }
         .coveredInAppSwitcher()
+        // An alert is above the cover, and the address in it can hold a secret.
+        .onChange(of: scenePhase) { _, phase in if phase != .active { terminal.closeLink() } }
         .onReceive(
             NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)
         ) { _ in terminals.phoneLocked() }

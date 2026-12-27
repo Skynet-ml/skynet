@@ -12,6 +12,16 @@ final class ComputerTerminalLibraryView: TerminalView {
         if let text = UIPasteboard.general.string { model?.paste(text) }
     }
 
+    /// The core of the library sends its answers, focus reports and taps here. The keys do not pass here:
+    /// they go to `terminalDelegate` at once.
+    override func send(source: Terminal, data: ArraySlice<UInt8>) { model?.reported(Array(data)) }
+
+    /// The library stops the repeat of a held key only in `pressesEnded`. iOS cancels a press when the app
+    /// is not active, and the key would then repeat with nobody at the keyboard.
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        pressesEnded(presses, with: event)
+    }
+
     @objc func pinched(_ pinch: UIPinchGestureRecognizer) {
         guard pinch.state == .changed else { return }
         model?.zoom(by: pinch.scale)
@@ -48,7 +58,8 @@ final class ComputerTerminalLibraryScreen: ComputerTerminalScreen {
 }
 
 extension ComputerTerminalLibraryScreen: @preconcurrency TerminalViewDelegate {
-    func send(source: TerminalView, data: ArraySlice<UInt8>) { terminal?.received(Array(data)) }
+    /// Only keys come here. See `ComputerTerminalLibraryView.send`.
+    func send(source: TerminalView, data: ArraySlice<UInt8>) { terminal?.typed(Array(data)) }
 
     func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
         terminal?.sizeChanged(ComputerTerminalSize(columns: newCols, rows: newRows))

@@ -75,6 +75,7 @@ final class ComputerTerminal: Identifiable {
     @ObservationIgnored private var showing: Showing?
 
     @ObservationIgnored private var input: [UInt8] = []
+    /// It changes when input is dropped. The result of an earlier call then counts no more.
     @ObservationIgnored private var inputNumber = 0
     @ObservationIgnored private var isSending = false
     @ObservationIgnored private var lastInput: ContinuousClock.Instant
@@ -83,6 +84,8 @@ final class ComputerTerminal: Identifiable {
     /// The size that the computer has. `nil` when it is not known.
     @ObservationIgnored private var sentSize: ComputerTerminalSize?
     @ObservationIgnored private var isResizing = false
+    /// The number of times that the terminal opened or connected again.
+    @ObservationIgnored private var connections = 0
 
     init(
         target: Target, screen: any ComputerTerminalScreen, commands: any ComputerTerminalCommanding,
@@ -149,6 +152,7 @@ final class ComputerTerminal: Identifiable {
         if endsAfterStart { try? await commands.end(opened.id) }
         guard !hasLeft, !isEnded else { return }
         sentSize = size
+        connections += 1
         if reader == nil {
             state = .running
             read(opened.id, after: position)
@@ -191,7 +195,10 @@ final class ComputerTerminal: Identifiable {
         dropInput()
         notice = .inputRefused
         lock = .noInput
-        Task { await open() }
+        Task {
+            // The phone can lock before this runs.
+            if lock == .noInput { await open() }
+        }
     }
 
     // MARK: - Close
@@ -302,6 +309,7 @@ final class ComputerTerminal: Identifiable {
             loseInput()
         case .connected:
             state = .running
+            connections += 1
             sendSize()
         case .ended(let reason):
             finish(reason)
@@ -340,15 +348,21 @@ final class ComputerTerminal: Identifiable {
 
     // MARK: - Input
 
-    /// Takes everything that the library sends: keys of the person, and its own answers to a program.
-    func received(_ bytes: [UInt8]) {
-        guard let showing else {
-            let isWithControl = isControlOn
-            isControlOn = false
-            return type(isWithControl ? ComputerTerminalKey.withControl(bytes) : bytes)
-        }
-        // The program got the answers to old output before. An answer also does not count as input of the person.
-        guard showing == .newOutput, canType, !isTooLongWithoutInput else { return }
+    /// Takes a key of the keyboard.
+    func typed(_ bytes: [UInt8]) {
+        let isWithControl = isControlOn
+        isControlOn = false
+        type(isWithControl ? ComputerTerminalKey.withControl(bytes) : bytes)
+    }
+
+    /// Takes what the library makes itself: answers to a program, focus reports, and taps for a program.
+    /// None of them is the key that Control waits for.
+    func reported(_ bytes: [UInt8]) {
+        let isFocus = bytes == Array("\u{1B}[I".utf8) || bytes == Array("\u{1B}[O".utf8)
+        // Only a tap comes from the person.
+        if showing == nil, !isFocus { return type(bytes) }
+        // The program got the answers to old output before.
+        guard showing != .oldOutput, canType, !isTooLongWithoutInput else { return }
         send(bytes)
     }
 
@@ -391,22 +405,22 @@ final class ComputerTerminal: Identifiable {
         input += bytes
         guard !isSending, let info else { return }
         isSending = true
-        let number = inputNumber
-        Task { await sendInput(to: info.id, number) }
+        Task { await sendInput(to: info.id) }
     }
 
-    private func sendInput(to id: String, _ number: Int) async {
-        while number == inputNumber, !input.isEmpty {
+    /// A new part waits for the end of the last call, also when its input counts no more.
+    private func sendInput(to id: String) async {
+        while !input.isEmpty {
+            let number = inputNumber
             let part = nextPart()
             do {
                 try await commands.send(part, to: id)
             } catch {
                 // The person can lock, leave or reconnect while the answer is on its way.
                 if number == inputNumber { inputFailed(ComputerTerminalProblem(error)) }
-                return
             }
         }
-        if number == inputNumber { isSending = false }
+        isSending = false
     }
 
     private func nextPart() -> [UInt8] {
@@ -433,7 +447,6 @@ final class ComputerTerminal: Identifiable {
     private func dropInput() {
         input = []
         inputNumber += 1
-        isSending = false
     }
 
     private func loseInput() {
@@ -454,6 +467,7 @@ final class ComputerTerminal: Identifiable {
         guard !isResizing, state == .running, lock == nil, let info, size != sentSize else { return }
         isResizing = true
         let size = size
+        let connection = connections
         Task {
             var isSent = false
             do {
@@ -464,8 +478,8 @@ final class ComputerTerminal: Identifiable {
             }
             isResizing = false
             sentSize = isSent ? size : nil
-            // After an error the next connection or the next size sends it again.
-            if isSent { sendSize() }
+            // After an error the next connection or the next size sends it again. That connection can be here already.
+            if isSent || connection != connections { sendSize() }
         }
     }
 

@@ -69,6 +69,9 @@ enum ComputerTerminalError: Error, Equatable {
 ///
 /// No function repeats a command by itself. `list`, `start`, `open` and `end` need the command
 /// key. `send` and `resize` need only the device key.
+///
+/// Each call ends: after 60 seconds, or at once when the connection is lost, with `.answerLost`. The
+/// message of a call that ended must not reach the computer later. The next input waits for this.
 protocol ComputerTerminalCommanding: Sendable {
     func list() async throws -> [ComputerTerminalInfo]
     func start(in folderID: String, size: ComputerTerminalSize) async throws -> ComputerTerminalInfo
@@ -116,6 +119,6 @@ protocol ComputerTerminalScreen: AnyObject {
     var usesBracketedPaste: Bool { get }
     /// Removes all output and sets each mode back.
     func reset()
-    /// Shows output. An answer of the library to the program must arrive before this returns.
+    /// Shows output. An answer of the library to the program must reach `reported` before this returns.
     func show(_ bytes: [UInt8])
 }

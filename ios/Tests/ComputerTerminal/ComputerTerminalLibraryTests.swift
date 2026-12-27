@@ -42,6 +42,14 @@ import Testing
         #expect(program.sent == "\u{1B}[1;1R")
     }
 
+    @Test func aFocusReportHasTheFormThatTheAppKnows() {
+        terminal.feed(text: "\u{1B}[?1004h")
+        program.sent = ""
+        terminal.setTerminalFocus(true)
+        terminal.setTerminalFocus(false)
+        #expect(program.sent == "\u{1B}[I\u{1B}[O")
+    }
+
     @Test func theModesFollowTheProgramAndAReset() {
         terminal.feed(text: "\u{1B}[?1h\u{1B}[?2004h")
         #expect(terminal.applicationCursor && terminal.bracketedPasteMode)
