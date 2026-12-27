@@ -37,19 +37,28 @@ import secrets
 import time
 from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Annotated, Any, NamedTuple, Protocol
 
 import anyio
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from redis import asyncio as aioredis
-from sqlalchemy import Engine
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
+from ...async_tasks import keep_until_closed, log_failure
 from ...config import settings
+from ...constants import WAKE_MARK
+from ...notifications.catalog import ANSWER_READY, QUESTION
+from ...notifications.dispatch import chat_dedupe_key, chat_link, notify_chat
+from ...notifications.inbox import mark_chat_read
+from ...notifications.preferences import notification_engine
 from ...service_gateway.agents.chat_stop import server_stops
+from ...service_gateway.agents.local_command_runner import chat_deleted
 from ...storage.models import AgentConversationModel, AgentMessageModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -90,6 +99,14 @@ _GONE = "The events of this turn are gone. Load the chat."
 _EVENT_ID = r"^[0-9a-f]{16}:[0-9]{1,12}$"
 # A store that is down can come back with a log that misses events, so its delete is tried again this often.
 _DROP_SECONDS = 0.5
+# A turn that ends sooner sends no "An answer is ready".
+ANSWER_READY_SECONDS = 60.0
+# How often a turn that has something to tell counts its followers, and how long nobody must follow it before it
+# tells: a client that lost its connection joins again within this time.
+_LOOK_SECONDS = 2.0
+_ALONE_SECONDS = 8.0
+# Its own threads, because a channel that hangs would take those that the turns run on. One turn uses one at a time.
+_NOTICE_THREADS = ThreadPoolExecutor(max_workers=8, thread_name_prefix="chat-notice")
 
 
 class Entry(NamedTuple):
@@ -182,6 +199,23 @@ class TurnLogStore(Protocol):
 
         Returns:
             Their number.
+        """
+
+    async def see_end(self, turn_id: str) -> None:
+        """Note that a follower got the turn's last event, for as long as the log stays.
+
+        Args:
+            turn_id: The turn.
+        """
+
+    async def end_seen(self, turn_id: str) -> bool:
+        """Tell whether a follower got the turn's last event.
+
+        Args:
+            turn_id: The turn.
+
+        Returns:
+            Whether one did.
         """
 
 
@@ -315,6 +349,27 @@ class RedisTurnLogs:
         async with asyncio.timeout(_REDIS_SECONDS):
             return await self._client.zcount(self._keys(turn_id)[2], time.time(), "+inf")
 
+    async def see_end(self, turn_id: str) -> None:
+        """Note that a follower got the turn's last event.
+
+        Args:
+            turn_id: The turn.
+        """
+        async with asyncio.timeout(_REDIS_SECONDS):
+            await self._client.set(f"skynet:turn:{turn_id}:seen", 1, ex=KEEP_SECONDS)
+
+    async def end_seen(self, turn_id: str) -> bool:
+        """Tell whether a follower got the turn's last event.
+
+        Args:
+            turn_id: The turn.
+
+        Returns:
+            Whether one did.
+        """
+        async with asyncio.timeout(_REDIS_SECONDS):
+            return bool(await self._client.exists(f"skynet:turn:{turn_id}:seen"))
+
 
 def _number(stream_id: str) -> int:
     """Return the event number of a Redis stream id.
@@ -336,6 +391,7 @@ class _MemoryLog:
     entries: list[Entry] = field(default_factory=list)
     changed: asyncio.Condition = field(default_factory=asyncio.Condition)
     followers: dict[str, float] = field(default_factory=dict)
+    end_seen: bool = False
 
 
 class MemoryTurnLogs:
@@ -458,6 +514,27 @@ class MemoryTurnLogs:
         """
         log = self._logs.get(turn_id)
         return 0 if log is None else sum(until > time.monotonic() for until in log.followers.values())
+
+    async def see_end(self, turn_id: str) -> None:
+        """Note that a follower got the turn's last event.
+
+        Args:
+            turn_id: The turn.
+        """
+        if (log := self._logs.get(turn_id)) is not None:
+            log.end_seen = True
+
+    async def end_seen(self, turn_id: str) -> bool:
+        """Tell whether a follower got the turn's last event.
+
+        Args:
+            turn_id: The turn.
+
+        Returns:
+            Whether one did.
+        """
+        log = self._logs.get(turn_id)
+        return log is not None and log.end_seen
 
 
 _store: TurnLogStore | None = None
@@ -728,11 +805,13 @@ async def _events(
     follower = secrets.token_hex(8)
     counting = asyncio.create_task(_count_follower(store, turn_id, follower))
     sent = time.monotonic()
+    saw_end = False
     try:
         while (entries := await read()) is not None:
             for entry in entries:
                 yield f"id: {log_id}:{entry.n}\n{entry.text}"
                 if entry.text == TURN_END:
+                    saw_end = True
                     return
             if entries:
                 sent = time.monotonic()
@@ -746,6 +825,9 @@ async def _events(
             await asyncio.wait({counting})
             with contextlib.suppress(Exception):
                 await store.unfollow(turn_id, follower)
+            if saw_end:
+                with contextlib.suppress(Exception):
+                    await store.see_end(turn_id)
 
 
 async def _open(store: TurnLogStore, turn_id: str, last_event_id: str | None) -> tuple[int, AsyncGenerator[str]]:
@@ -864,6 +946,246 @@ async def join_running_turn(turn_id: str) -> StreamingResponse | None:
     except Exception as error:
         logger.warning("Could not join a chat turn: %s", type(error).__name__)
         return None
+
+
+def _settled(
+    session: Session, conversation_id: str, username: str, reply_id: int | None, waits: Callable[[], bool]
+) -> bool:
+    """Tell whether a notification of a chat comes too late, and keep the chat as it is until the row is stored.
+
+    A new message locks the chat's row, and :func:`read_chat_notices` runs after it is stored. So either this sees
+    the message, or that call sees the notification.
+
+    Args:
+        session: The transaction that stores the notification.
+        conversation_id: The chat.
+        username: Who would get it.
+        reply_id: The reply that it tells of, or ``None`` for a call that waits.
+        waits: Tells whether the turn still has it to tell.
+
+    Returns:
+        Whether the chat is gone, the turn has it to tell no more, or the person wrote after the reply.
+    """
+    chat = select(AgentConversationModel.id).where(AgentConversationModel.id == conversation_id).with_for_update()
+    # The chat first: the wait for the lock can be long. Another API process can also have deleted it.
+    if session.scalar(chat) is None or not waits():
+        return True
+    if reply_id is None:
+        return False
+    meta = AgentMessageModel.router_metadata
+    newer = select(AgentMessageModel.id).where(
+        AgentMessageModel.conversation_id == conversation_id,
+        AgentMessageModel.id > reply_id,
+        AgentMessageModel.role == "user",
+        # Not the turns that Skynet starts in the person's name.
+        AgentMessageModel.content != WAKE_MARK,
+        meta["scheduled"].as_string().is_(None),
+        meta[AUTHOR_KEY].as_string() == author_mark(username),
+    )
+    return session.scalar(newer.limit(1)) is not None
+
+
+def _send_notice(
+    username: str, event_type: str, conversation_id: str, key: str, reply_id: int | None, waits: Callable[[], bool]
+) -> None:
+    """Send one notification of a chat, unless it comes too late. Runs in a thread and can take long.
+
+    Args:
+        username: Whose turn it is.
+        event_type: The chat event.
+        conversation_id: The chat.
+        key: The tool call or the reply.
+        reply_id: As in :func:`_settled`.
+        waits: As in :func:`_settled`.
+    """
+    if chat_deleted(conversation_id):
+        return
+    settled = partial(_settled, conversation_id=conversation_id, username=username, reply_id=reply_id, waits=waits)
+    notify_chat(username, event_type, conversation_id, key, settled=settled)
+
+
+def read_chat_notices(username: str, conversation_id: str, event_type: str = "", key: str = "") -> None:
+    """Mark the inbox items of a chat as read; never raise.
+
+    Args:
+        username: Whose items.
+        conversation_id: The chat.
+        event_type: With ``key``, the one item to mark. Without them, every item of the chat.
+        key: The tool call that waits no more.
+    """
+    engine = notification_engine()
+    if engine is None:
+        return
+    try:
+        with Session(engine) as session:
+            only = chat_dedupe_key(event_type, conversation_id, key) if key else None
+            mark_chat_read(session, username, chat_link(conversation_id), only)
+    except Exception as error:
+        logger.warning("Could not mark a chat's notifications as read: %s", type(error).__name__)
+
+
+class TurnNotices:
+    """Tells the person whose turn it is that the chat waits or is done, while nobody follows the turn.
+
+    The turn only notes what happens and never waits. One task, which starts with the first note, counts the
+    followers and sends one notification at a time, so a channel that hangs delays only this turn's next one.
+    A Redis that does not answer counts as no follower: a needless notification costs less than an approval
+    that ends because nobody knew of it.
+    """
+
+    def __init__(self, turn_id: str, conversation_id: str, username: str) -> None:
+        """Start the turn's clock.
+
+        Args:
+            turn_id: The turn, which writes a log.
+            conversation_id: Its chat.
+            username: Who started it, also in a chat of another person.
+        """
+        self._turn_id = turn_id
+        self._conversation_id = conversation_id
+        self._username = username
+        self._began = time.monotonic()
+        # The calls that wait now, with their event type.
+        self._open: dict[str, str] = {}
+        # The event type, the key and the reply of what the end of the turn has to tell.
+        self._result: tuple[str, str, int] | None = None
+        self._ended = False
+        self._stopped = False
+        self._wake = asyncio.Event()
+        self._task: asyncio.Task[None] | None = None
+
+    def waits(self, event_type: str, call_id: str) -> None:
+        """Note that a call waits for the person.
+
+        Args:
+            event_type: The chat event.
+            call_id: The call.
+        """
+        self._open[call_id] = event_type
+        self._tell()
+
+    def answered(self, call_id: str) -> None:
+        """Note that a call waits no more: it has an answer, its time is over, or it stopped.
+
+        Args:
+            call_id: The call.
+        """
+        if self._open.pop(call_id, None) is not None:
+            self._wake.set()
+
+    def finished(self, reply_id: int, question: str | None) -> None:
+        """Note that the turn's complete reply is stored.
+
+        Args:
+            reply_id: The reply's row.
+            question: The call whose question the reply ends on, or ``None``.
+        """
+        if question is not None:
+            self._result = (QUESTION, question, reply_id)
+        elif time.monotonic() - self._began > ANSWER_READY_SECONDS:
+            self._result = (ANSWER_READY, str(reply_id), reply_id)
+        else:
+            return
+        self._tell()
+
+    def end(self, stopped: bool) -> None:
+        """Note that the turn is over, so nothing of it waits.
+
+        Args:
+            stopped: Whether the person stopped it, who then needs no notification of its end.
+        """
+        self._open.clear()
+        self._ended = True
+        self._stopped = stopped
+        if stopped:
+            self._result = None
+        self._wake.set()
+
+    def _tell(self) -> None:
+        """Wake the task, and start it for the turn's first note."""
+        self._wake.set()
+        if self._task is None:
+            self._task = asyncio.create_task(self._run())
+            self._task.add_done_callback(log_failure)
+            # Holds the task, and lets the app's stop wait for it. It ends soon after its turn.
+            keep_until_closed(self._task)
+
+    async def _run(self) -> None:
+        """Send what the turn has to tell once nobody follows it, and mark it as read when it is settled."""
+        told: dict[str, str] = {}
+        result: tuple[str, str, int] | None = None
+        alone_since: float | None = None
+        while True:
+            self._wake.clear()
+            for call_id in [call_id for call_id in told if call_id not in self._open]:
+                await asyncio.to_thread(
+                    read_chat_notices, self._username, self._conversation_id, told.pop(call_id), call_id
+                )
+            untold = [(event_type, call_id) for call_id, event_type in self._open.items() if call_id not in told]
+            if not untold and self._result is None:
+                if self._ended and not told:
+                    if self._stopped and result is not None:
+                        # The stop came after the reply was told.
+                        await asyncio.to_thread(read_chat_notices, self._username, self._conversation_id, *result[:2])
+                    return
+                alone_since = None
+                await self._wake.wait()
+                continue
+            if await self._followed():
+                alone_since = None
+                # Who follows the turn at its end reads the reply there. A call can still wait when they leave.
+                self._result = None
+            else:
+                now = time.monotonic()
+                alone_since = now if alone_since is None else alone_since
+                if now - alone_since >= _ALONE_SECONDS or (self._ended and server_stops()):
+                    for event_type, call_id in untold:
+                        if call_id in self._open:
+                            # An end between this look and the insert sends nothing. One after it finds the call in
+                            # ``told``.
+                            await self._send(event_type, call_id, None, partial(self._open.__contains__, call_id))
+                            told[call_id] = event_type
+                    if self._result is not None:
+                        result, self._result = self._result, None
+                        await self._send(*result, lambda: not self._stopped)
+                    continue
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._wake.wait(), _LOOK_SECONDS)
+
+    async def _followed(self) -> bool:
+        """Tell whether a client follows the turn, or got its end just now.
+
+        Returns:
+            Whether one does.
+        """
+        if await follower_count(self._turn_id):
+            return True
+        with contextlib.suppress(Exception):
+            return self._ended and await turn_log_store().end_seen(self._turn_id)
+        return False
+
+    async def _send(self, event_type: str, key: str, reply_id: int | None, waits: Callable[[], bool]) -> None:
+        """Send one notification; never raise.
+
+        Args:
+            event_type: The chat event.
+            key: The tool call or the reply.
+            reply_id: As in :func:`_settled`.
+            waits: As in :func:`_settled`.
+        """
+        try:
+            await asyncio.get_running_loop().run_in_executor(
+                _NOTICE_THREADS,
+                _send_notice,
+                self._username,
+                event_type,
+                self._conversation_id,
+                key,
+                reply_id,
+                waits,
+            )
+        except Exception as error:
+            logger.warning("Could not send a chat's notification: %s", type(error).__name__)
 
 
 def owns_turn(engine: Engine, turn_id: str, username: str) -> bool:

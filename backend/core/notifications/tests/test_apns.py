@@ -38,7 +38,7 @@ from ...storage.models import (
     NotificationModel,
 )
 from .. import apns
-from ..catalog import EVENT_TYPES, PRODUCT_NEWS, PUSH_TEXTS
+from ..catalog import EVENT_TYPES, PHONE_PAIRED, PRODUCT_NEWS, PUSH_TEXTS
 from ..channels import Delivery, IosChannel, get_channel
 from ..dispatch import notify
 from ..notifier import notify_job_completed
@@ -433,8 +433,8 @@ def test_a_payload_never_holds_private_text(engine: Engine, servers: dict[str, _
     apns._queue.join()
 
     bodies = [request.body.decode() for request in servers["production"].requests]
-    # Three default events, each event but news on the channel, and the failed run.
-    assert len(bodies) == 3 + 6 + 1
+    # Six default events, each event but news on the channel, and the failed run.
+    assert len(bodies) == 6 + 9 + 1
     for body in bodies:
         assert set(json.loads(body)) == {"aps", "path"}
         assert set(json.loads(body)["aps"]) == {"alert", "badge", "thread-id"}
@@ -453,7 +453,7 @@ def test_the_text_is_in_the_language_of_the_phone(
         _send(event_type=event_type)
     messages = json.loads((CATALOG_PATH.parent / f"{locale}.json").read_text(encoding="utf-8"))["messages"]
     alerts = [json.loads(request.body)["aps"]["alert"] for request in servers["production"].requests]
-    assert len(alerts) == 12
+    assert len(alerts) == 18
     for number, event_type in enumerate(PUSH_TEXTS):
         named, plain = alerts[2 * number : 2 * number + 2]
         assert named["title"] == messages[f"email.event.{event_type}.headline"].replace("{title}", "Bot")
@@ -515,6 +515,7 @@ def test_product_news_and_unknown_events_never_go_to_a_phone(
     _phone(engine)
     assert _send(event_type=PRODUCT_NEWS) == "unavailable"
     assert _send(event_type="something_new", name="private title") == "unavailable"
+    assert _send(event_type=PHONE_PAIRED, name="Private Mac") == "unavailable"
     assert IosChannel().send(Delivery("n", ALICE, PRODUCT_NEWS, None, "News", "/news")) == "unavailable"
     notify(ALICE, PRODUCT_NEWS, title="News", link="/news")
     apns._queue.join()

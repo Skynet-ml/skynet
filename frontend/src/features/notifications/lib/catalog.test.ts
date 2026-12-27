@@ -118,6 +118,40 @@ test("a share line names who shared and the kind of share", () => {
   );
 });
 
+test("a paired phone is a notice by name, with no switch in the grid", () => {
+  assert.deepEqual(itemLine(item({ event_type: "phone_paired", facts: { phone: "Ada's phone" } }), fmt), {
+    key: "notifications.item.phone_paired",
+    params: { phone: "Ada's phone" },
+  });
+  assert.equal((EVENT_TYPES as readonly string[]).includes("phone_paired"), false);
+});
+
+test("a chat line has fixed wording, whatever the item carries", () => {
+  for (const event_type of ["approval_needed", "question", "answer_ready"] as const) {
+    const line = itemLine(item({ event_type, title: "secret", facts: { detail: "secret" } }), fmt);
+    assert.deepEqual(line, { key: `notifications.item.${event_type}`, params: {} });
+  }
+});
+
+test("a type from a newer server gets a plain line and not an error", () => {
+  const event_type = "from_the_future" as NotificationItem["event_type"];
+  assert.deepEqual(itemLine(item({ event_type }), fmt), {
+    key: "notifications.bell.label",
+    params: {},
+  });
+});
+
+test("a chat event has every hosted channel and no macOS cell", () => {
+  for (const event of ["approval_needed", "question", "answer_ready"] as const) {
+    assert.deepEqual(
+      LOCAL_CHANNELS.filter((c) => cellExists(event, c)),
+      CHANNELS,
+    );
+    assert.equal(cellEditable(event, "macos", false, localState()), false);
+    assert.equal(cellEditable(event, "ios", false, localState(), true), true);
+  }
+});
+
 test("news uses its headline as written", () => {
   assert.deepEqual(itemLine(item({ event_type: "product_news", title: "Inbox" }), fmt), {
     text: "Inbox",
