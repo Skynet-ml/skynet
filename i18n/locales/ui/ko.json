@@ -1,5 +1,5 @@
 {
-  "downloads.search_keywords": "다운로드 앱 설치 데스크톱 macOS Mac",
+  "downloads.search_keywords": "다운로드 앱 설치 데스크톱 macOS Mac Windows",
   "downloads.title": "다운로드",
   "downloads.back": "{term.appName}(으)로 돌아가기",
   "downloads.hero": "어디서 일하든, {term.appName}.",
@@ -12,6 +12,8 @@
   "downloads.web_description": "브라우저에서 바로 최적화하세요. 설치할 필요가 없습니다.",
   "downloads.browser": "웹 앱 열기",
   "downloads.mac_app": "Mac 앱",
+  "downloads.windows_app": "Windows 앱",
+  "downloads.windows_description": "전체 스택을 로컬에서 실행하세요. 모델 호출은 코딩 CLI 구독을 사용합니다. 실행하려면 Docker Desktop 또는 Rancher Desktop이 필요합니다.",
   "downloads.connect_agent": "에이전트 연결",
   "downloads.docs": "문서",
   "optimization.reward.not_held_out": "케이스가 너무 적어 따로 떼어 둘 수 없습니다. 최종 점수는 최적화기가 본 케이스를 사용하므로 보류 데이터 결과가 아닙니다.",
