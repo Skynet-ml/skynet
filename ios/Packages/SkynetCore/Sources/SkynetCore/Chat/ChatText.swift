@@ -228,7 +228,7 @@ extension ChatToolRow {
 extension ChatToolRow {
     /// The language for the colors of `result`: a word that a code block takes, or empty.
     public var resultLanguage: String {
-        if call.result.string == nil, call.result != .null { return "json" }
+        if call.result != .null, call.result.string.map({ $0.jsonOnMoreLines != nil }) ?? true { return "json" }
         // Only the result of a read is the text of the file that the call names.
         guard kind == .read, let target = wholeTarget else { return "" }
         return Self.language(ofFile: target)
