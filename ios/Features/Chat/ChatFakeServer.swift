@@ -69,6 +69,7 @@ actor ChatFakeServer: ChatRequestSender, EventStreamConnection {
         emit("done", ["assistant_message": Self.answer, "model": "test"])
         messages.append(["id": messages.count + 1, "role": "assistant", "content": Self.answer, "model": "test"])
         turnID = nil
+        emit("turn_end", [:])
         streams.forEach { $0.finish() }
         streams = []
     }

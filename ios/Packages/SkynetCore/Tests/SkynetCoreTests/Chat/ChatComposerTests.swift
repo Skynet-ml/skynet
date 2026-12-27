@@ -213,6 +213,23 @@ struct ChatComposerTests {
         composer.stop()
     }
 
+    /// The server stored the message, but it ended the turn before the turn's first event.
+    @Test(arguments: [true, false]) func aTurnThatEndsBeforeItsFirstEventLeavesNoTurnHere(isNew: Bool) async {
+        let composer = await composer(isNew: isNew)
+        server.routes[FakeTurnServer.root] = { _ in
+            server.rows.append(FakeChatBackend.message(server.rows.count + 1, "user", "Fix the test"))
+            return (200, .array([.object(["event": .string("turn_end"), "data": .object([:])])]))
+        }
+        await write("Fix the test", composer)
+        #expect(!composer.chat.state.isWorking)
+        #expect(composer.chat.state.turnID == nil)
+        #expect(composer.action == .none(.empty))
+        #expect(composer.state.notice == (isNew ? .sentBefore : nil))
+        #expect(texts(composer).last == (isNew ? nil : "Fix the test"))
+        #expect(server.sends.count == 1)
+        composer.stop()
+    }
+
     @Test func anEmptyBalanceIsAFact() async {
         let composer = await composer()
         server.fault = .status(402)
@@ -474,6 +491,10 @@ struct ChatComposerTests {
         await chatEventually("again") { composer.chat.state.isWorking }
         // The person can stop it again.
         #expect(composer.action == .stop)
+        // The first stop works late.
+        server.finish("I start", isStop: true)
+        await chatEventually("over") { composer.action == .none(.empty) && clock.sleeping == [15] }
+        #expect(texts(composer).suffix(2) == ["Fix the test", "I start"])
         composer.stop()
     }
 
