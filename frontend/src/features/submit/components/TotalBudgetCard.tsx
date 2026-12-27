@@ -103,7 +103,7 @@ export function shortBalanceMessage(neededCents: number): string {
     amount: formatCentsUsd(neededCents, getActiveIntlLocale()),
   });
 }
-const BUDGET_STEP_BUTTON_CLASS = `${FOCUS_RING_INSET} flex h-full w-12 shrink-0 cursor-pointer items-center justify-center text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent/60 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30 motion-reduce:transition-none`;
+const BUDGET_STEP_BUTTON_CLASS = `${FOCUS_RING_INSET} flex h-full w-12 shrink-0 cursor-pointer items-center justify-center text-muted-foreground press duration-150 ease-out hover:bg-accent/60 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30 motion-reduce:transition-none`;
 const ISOLATE_START = "⁦";
 const ISOLATE_END = "⁩";
 

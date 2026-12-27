@@ -31,9 +31,9 @@ const WORD_GLYPH = "W";
 const REGEX_GLYPH = ".*";
 
 const ICON_BUTTON_CLASS =
-  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-[24px] shrink-0 items-center justify-center rounded text-[var(--text-2)] transition-[transform,background-color] duration-150 ease-out hover:bg-black/5 dark:hover:bg-white/10 enabled:active:scale-95 motion-reduce:transform-none motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40";
+  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-[24px] shrink-0 items-center justify-center rounded text-[var(--text-2)] press duration-150 ease-out hover:bg-black/5 dark:hover:bg-white/10 motion-reduce:transform-none motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40";
 const TEXT_BUTTON_CLASS =
-  "shrink-0 rounded px-1.5 py-0.5 font-medium text-[var(--text-2)] transition-[transform,background-color] duration-150 ease-out hover:bg-black/5 dark:hover:bg-white/10 enabled:active:scale-95 motion-reduce:transform-none motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40";
+  "shrink-0 rounded px-1.5 py-0.5 font-medium text-[var(--text-2)] press duration-150 ease-out hover:bg-black/5 dark:hover:bg-white/10 motion-reduce:transform-none motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40";
 const FIELD_CLASS =
   "min-w-0 flex-1 bg-transparent py-1 font-mono text-[11.5px] text-primary outline-none placeholder:text-[#B09878] dark:placeholder:text-[#d2b998]";
 
@@ -222,7 +222,7 @@ function FindPanel({ view, listeners, replaceOpen, onReplaceOpenChange }: FindPa
             "focus-within:ring-2",
             invalid
               ? "border-[#B5654A] hover:border-[#B5654A] focus-within:ring-[#B5654A]/40"
-              : "has-[input:focus]:border-primary/50 focus-within:ring-primary/15",
+              : "has-[input:focus]:border-ring focus-within:ring-ring/50",
           )}
         >
           <MagnifyingGlass

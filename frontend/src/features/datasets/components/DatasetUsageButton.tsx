@@ -51,7 +51,7 @@ export function DatasetUsageButton({
             title={msg("datasets.detail.used_by_empty")}
           />
         ) : (
-          <ul className="max-h-80 overflow-y-auto">
+          <ul className="max-h-80 overflow-y-auto edge-fade-y">
             {optimizations.map((opt) => (
               <li key={opt.optimization_id}>
                 <Link

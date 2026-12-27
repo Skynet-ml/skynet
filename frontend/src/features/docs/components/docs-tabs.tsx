@@ -48,7 +48,7 @@ export function DocsTabs({
         role="tablist"
         aria-label={ariaLabel}
         onKeyDown={onKeyDown}
-        className="relative flex gap-1 overflow-x-auto shadow-[inset_0_-1px_0_var(--border)] [scrollbar-width:none]"
+        className="relative flex gap-1 overflow-x-auto edge-fade-x shadow-[inset_0_-1px_0_var(--border)] [scrollbar-width:none]"
       >
         {labels.map((label, i) => (
           <button

@@ -341,7 +341,7 @@ function PanelBody({
         </div>
       </div>
 
-      <div role="tabpanel" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div role="tabpanel" className="min-h-0 flex-1 overflow-y-auto overscroll-contain edge-fade-y">
         {inbox.status === "loading" ? (
           <SkeletonRows layoutKey={layoutKey} />
         ) : inbox.status === "error" ? (

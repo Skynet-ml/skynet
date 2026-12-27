@@ -145,7 +145,7 @@ export function DocsLanguagePicker({
           aria-label={chrome.language}
           className="mb-1 w-full border-b border-border/60 bg-transparent p-2 text-sm text-foreground outline-none placeholder:text-muted-foreground/90"
         />
-        <div ref={listRef} role="listbox" className="relative isolate max-h-72 overflow-y-auto">
+        <div ref={listRef} role="listbox" className="relative isolate max-h-72 overflow-y-auto edge-fade-y">
           {/* In the list, so the list clips the fill. The empty list has no fill: it would be taller than the text. */}
           {results.length > 0 && <SlidingHighlight />}
           {results.length === 0 ? (

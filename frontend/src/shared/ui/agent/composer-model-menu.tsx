@@ -634,7 +634,7 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
           )}
         </div>
       ))}
-      <div ref={resultsRef} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain pb-1">
+      <div ref={resultsRef} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain edge-fade-y [--edge-fade-start:0px] pb-1">
         <div key={query ? "" : activeSection} className="model-view" data-slide={slide ?? undefined}>
         <div key={query} className="model-search-results">
           {visibleExtra && (
@@ -655,7 +655,7 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
                 aria-busy={connecting}
                 onClick={() => void connectOpenRouter()}
                 onKeyDown={(e) => { if (e.key === "Tab") e.stopPropagation(); }}
-                className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 font-medium text-primary transition-colors duration-150 hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60 motion-reduce:transition-none"
+                className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 font-medium text-primary press duration-150 hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 motion-reduce:transition-none"
               >
                 {connecting ? <Spinner className="size-3.5" /> : <SignIn aria-hidden className="size-3.5" />}
                 {msg("agent.model_menu.free_connect")}
@@ -788,7 +788,7 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
           className={cn(
             "flex h-7 max-w-[110px] min-w-0 items-center gap-1 rounded-lg px-2 text-xs text-foreground sm:max-w-none [@media(hover:none)_and_(pointer:coarse)]:h-11",
             "cursor-pointer transition-colors hover:bg-accent/60",
-            "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             "disabled:pointer-events-none disabled:opacity-50",
             open && "bg-accent/60",
           )}

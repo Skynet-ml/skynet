@@ -46,7 +46,7 @@ function ScheduleList({
     );
   }
   return (
-    <RowList className="max-h-[60vh] divide-y divide-border/60 overflow-y-auto">
+    <RowList className="max-h-[60vh] divide-y divide-border/60 overflow-y-auto edge-fade-y">
       {sortSchedules(schedules).map((schedule) => (
         <RemovableRow key={schedule.id} className="py-3 pe-1">
           <ScheduleItem

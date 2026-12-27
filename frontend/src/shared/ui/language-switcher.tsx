@@ -126,7 +126,7 @@ export function LanguageSwitcher({ className }: { className?: string }) {
           </span>
           <CaretDown
             aria-hidden="true"
-            className="size-3.5 opacity-50 transition-[transform,opacity] duration-120 ease-[cubic-bezier(0.2,0.8,0.2,1)] group-hover/select-trigger:opacity-80 group-data-[state=open]/select-trigger:rotate-180 group-data-[state=open]/select-trigger:opacity-80 motion-reduce:transition-none"
+            className="size-3.5 opacity-50 transition-[rotate,opacity] duration-120 ease-[cubic-bezier(0.2,0.8,0.2,1)] group-hover/select-trigger:opacity-80 group-data-[state=open]/select-trigger:rotate-180 group-data-[state=open]/select-trigger:opacity-80 motion-reduce:transition-none"
           />
         </button>
       </PopoverTrigger>
@@ -175,7 +175,7 @@ export function LanguageSwitcher({ className }: { className?: string }) {
             {isAuto && <Check className="size-4 shrink-0 text-primary" aria-hidden="true" />}
           </button>
         )}
-        <div ref={listRef} role="listbox" className="max-h-72 overflow-y-auto">
+        <div ref={listRef} role="listbox" className="max-h-72 overflow-y-auto edge-fade-y">
           {results.length === 0 ? (
             <EmptyState
               variant="compact"

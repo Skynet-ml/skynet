@@ -454,7 +454,7 @@ export const DiffView = memo(function DiffView({
         });
       }}
       className={cn(
-        "relative max-h-[32rem] overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/45 rounded-lg border border-border/50 bg-muted/30 py-2 font-mono text-[0.8125rem] leading-relaxed",
+        "relative max-h-[32rem] overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring rounded-lg border border-border/50 bg-muted/30 py-2 font-mono text-[0.8125rem] leading-relaxed",
         className,
       )}
       dir="ltr"
@@ -473,7 +473,7 @@ export const DiffView = memo(function DiffView({
                   ? formatMsg("optimization.blackbox.repo.browser.fold_aria", { from, to })
                   : undefined
               }
-              className="my-0.5 flex min-h-8 w-full cursor-pointer items-center gap-2 bg-muted/60 ps-4 pe-3 text-start font-sans text-[0.6875rem] text-foreground/70 transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/45 lg:min-h-6"
+              className="my-0.5 flex min-h-8 w-full cursor-pointer items-center gap-2 bg-muted/60 ps-4 pe-3 text-start font-sans text-[0.6875rem] text-foreground/70 transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring lg:min-h-6"
             >
               <DotsThree className="size-3.5 shrink-0" aria-hidden="true" />
               <span dir="auto">

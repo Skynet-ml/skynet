@@ -203,7 +203,7 @@ function AddFundsControls() {
               tabIndex={active || (customActive && index === 0) ? 0 : -1}
               onClick={() => setSelection(p.id)}
               className={cn(
-                "relative rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
+                "relative rounded-md px-2.5 py-1 text-xs font-medium tabular-nums press duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
                 active ? "text-foreground" : "text-foreground/70 hover:text-foreground",
               )}
             >

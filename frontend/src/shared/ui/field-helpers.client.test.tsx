@@ -120,7 +120,7 @@ void test("the find bar of the code editor has a red border for a bad pattern, a
   // Tailwind puts has-[] after hover, but focus-within before it: only has-[] keeps the focus border on hover.
   assert.deepEqual(borders(), [
     "border-border/70",
-    "has-[input:focus]:border-primary/50",
+    "has-[input:focus]:border-ring",
     "hover:border-border",
   ]);
 

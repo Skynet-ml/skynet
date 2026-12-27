@@ -922,7 +922,7 @@ export function AgenticIde({
   const tabClass = (active: boolean) =>
     cn(
       FOCUS_RING_INSET,
-      "flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors",
+      "flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium press",
       active ? "text-foreground" : "text-muted-foreground hover:text-foreground",
     );
   const showPane = tabs ? tab === "pane" : paneOpen;

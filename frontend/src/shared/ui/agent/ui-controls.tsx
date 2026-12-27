@@ -436,7 +436,7 @@ export function UiCheckbox({ node }: { node: UiElement }) {
         checked={checked}
         disabled={flag(props.disabled)}
         onChange={(e) => setChecked(e.target.checked)}
-        className="size-4 accent-primary-fill outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+        className="size-4 accent-primary-fill outline-none focus-visible:ring-2 focus-visible:ring-ring"
       />
       <label htmlFor={id} dir="auto" className="text-sm">
         {label}
@@ -521,7 +521,7 @@ export function UiChoice({ node }: { node: UiElement }) {
               dir="auto"
               onClick={() => setValue(choice.value)}
               className={cn(
-                "rounded-md px-3 py-1 text-sm transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
+                "rounded-md px-3 py-1 text-sm press outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 choice.value === value
                   ? "bg-background font-medium shadow-sm"
                   : "text-muted-foreground hover:text-foreground",
@@ -556,7 +556,7 @@ export function UiChoice({ node }: { node: UiElement }) {
             value={choice.value}
             checked={choice.value === value}
             onChange={() => setValue(choice.value)}
-            className="size-4 accent-primary-fill outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            className="size-4 accent-primary-fill outline-none focus-visible:ring-2 focus-visible:ring-ring"
           />
           {choice.label}
         </label>
@@ -606,7 +606,7 @@ export function UiSlider({ node }: { node: UiElement }) {
           value={value}
           disabled={flag(props.disabled)}
           onChange={(e) => setValue(Number(e.target.value))}
-          className="min-w-0 flex-1 accent-primary-fill outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          className="min-w-0 flex-1 accent-primary-fill outline-none focus-visible:ring-2 focus-visible:ring-ring"
         />
         <output htmlFor={id} className="min-w-8 text-end text-sm tabular-nums">
           {value}

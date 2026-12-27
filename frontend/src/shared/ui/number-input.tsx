@@ -10,7 +10,7 @@ import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 // Inset: the box clips what its buttons paint outside themselves.
 const STEP_BUTTON_CLASS = cn(
-  "flex items-center justify-center h-full aspect-square shrink-0 text-muted-foreground hover:text-foreground hover:bg-accent/60 transition-colors duration-150 ease-out motion-reduce:transition-none disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer",
+  "flex items-center justify-center h-full aspect-square shrink-0 text-muted-foreground hover:text-foreground hover:bg-accent/60 press duration-150 ease-out motion-reduce:transition-none disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer",
   FOCUS_RING_INSET,
 );
 

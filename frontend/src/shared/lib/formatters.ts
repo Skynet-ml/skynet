@@ -1,5 +1,7 @@
+import { isolateValue } from "@/shared/lib/i18n";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
+import { formatStorageSize as storageSize } from "@/shared/lib/storage-size";
 
 /**
  * Format ISO date string in the active locale
@@ -147,10 +149,13 @@ export function formatBytes(bytes: number | undefined | null): string {
   const exp = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
   const value = bytes / 1024 ** exp;
   const rounded = value >= 100 || exp === 0 ? Math.round(value) : Math.round(value * 10) / 10;
-  return `${rounded} ${units[exp]}`;
+  return isolateValue(`${rounded} ${units[exp]}`);
 }
 
-export { formatStorageSize } from "@/shared/lib/storage-size";
+/** Format a byte count of the storage budget; the number stays before its unit in Hebrew too. */
+export function formatStorageSize(bytes: number | undefined | null): string {
+  return isolateValue(storageSize(bytes));
+}
 
 export function formatId(id: string): string {
   return id;

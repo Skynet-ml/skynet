@@ -132,7 +132,7 @@ export function OpenFilePicker({
             className="min-w-0 flex-1 bg-transparent text-[0.9rem] text-foreground outline-none placeholder:text-muted-foreground"
           />
         </label>
-        <div ref={list} role="listbox" aria-label={label} className="ide-scroll min-h-0 flex-1 overflow-y-auto p-1.5">
+        <div ref={list} role="listbox" aria-label={label} className="ide-scroll min-h-0 flex-1 overflow-y-auto edge-fade-y p-1.5">
           {groups.changed.length > 0 && heading(msg("submit.agentic_ide.review.changed_files"))}
           {groups.changed.map((f, i) => row(f, i))}
           {groups.changed.length > 0 && groups.rest.length > 0 && heading(msg("submit.agentic_ide.review.all_files"))}
