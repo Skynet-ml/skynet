@@ -1,0 +1,311 @@
+import PhosphorSwift
+import SkynetCore
+import SkynetUI
+import SwiftUI
+
+/// One row of the transcript. It knows nothing about the list around it.
+struct ChatFeedRow: View {
+    let item: ChatFeedItem
+    /// Whether the row belongs to the newest turn. Only that turn can run again.
+    let isNewest: Bool
+    let store: ChatStore
+
+    var body: some View {
+        content.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private var content: some View {
+        switch item {
+        case .row(let row, let isOpen):
+            switch row.content {
+            case .compaction:
+                SkynetListRow(Localized.text("mobile.chat.compaction"), icon: .chatText) {
+                    store.openDetail(item, title: Localized.text("mobile.chat.compaction"))
+                }
+            case .user(let message): ChatUserRow(message: message)
+            case .startSteps(let steps): ChatStartRow(steps: steps)
+            case .work(let work): ChatWorkRow(work: work, isOpen: isOpen) { store.toggle(row.id) }
+            case .plan(let text): ChatPlanRow(text: text)
+            case .todos(let todos): ChatTodosRow(todos: todos)
+            case .notice(let notice): ChatNoticeRow(notice: notice)
+            case .answer(let text): ChatAnswerText(text: text)
+            case .working(let since): ChatWorkingRow(since: since)
+            case .ending(let ending): ChatEndingRow(ending: ending, onRetry: retry(ending))
+            }
+        case .step(_, let step, let depth):
+            ChatStepRow(step: step) { store.openDetail(item, title: $0) }
+                .padding(.leading, SpacingTokens.lg * CGFloat(depth + 1))
+        }
+    }
+
+    private func retry(_ ending: ChatEnding) -> (() -> Void)? {
+        guard isNewest else { return nil }
+        switch ending.retry {
+        case .load: return { Task { await store.model.refresh() } }
+        case .send: return store.onSendAgain
+        case nil: return nil
+        }
+    }
+}
+
+/// The text of an answer. SKY-1743 puts its Markdown block here, and nowhere else: until then it is plain text.
+struct ChatAnswerText: View {
+    let text: String
+
+    var body: some View {
+        SkynetText(text)
+    }
+}
+
+private struct ChatUserRow: View {
+    let message: ChatMessage
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: SpacingTokens.sm) {
+            if !message.shownText.isEmpty { SkynetText(message.shownText) }
+            ForEach(Array(message.media.enumerated()), id: \.offset) { _, file in
+                HStack(spacing: SpacingTokens.sm) {
+                    SkynetIcon(.paperclip, size: 16)
+                    SkynetText(
+                        chatLeftToRight(file.name ?? file.kind), style: TypeTokens.secondary, color: ColorTokens.text2)
+                }
+            }
+        }
+        .padding(SpacingTokens.md)
+        .background(ColorTokens.muted.color, in: RoundedRectangle(cornerRadius: RadiusTokens.xl))
+        .accessibilityElement(children: .combine)
+        // On the screen, the place of the row says who wrote it.
+        .accessibilityLabel(
+            ([Localized.text("mobile.chat.you"), message.shownText] + message.media.compactMap(\.name))
+                .joined(separator: ", "))
+        .padding(.leading, SpacingTokens.xxl)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
+/// The work of one answer, folded. A tap opens its steps.
+private struct ChatWorkRow: View {
+    let work: ChatWork
+    let isOpen: Bool
+    let onToggle: () -> Void
+
+    var body: some View {
+        Button(action: onToggle) {
+            HStack(spacing: SpacingTokens.sm) {
+                VStack(alignment: .leading, spacing: SpacingTokens.xs) {
+                    SkynetText(title, style: TypeTokens.secondary, color: ColorTokens.text2)
+                    if let current { SkynetText(current, style: TypeTokens.caption, color: ColorTokens.text3) }
+                }
+                SkynetIcon(isOpen ? .caretDown : .caretRight, size: 16).foregroundStyle(ColorTokens.text3.color)
+            }
+            .frame(maxWidth: .infinity, minHeight: TouchTarget.minimum, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(Localized.text(isOpen ? "mobile.chat.work.hide" : "mobile.chat.work.show"))
+    }
+
+    private var title: String {
+        if !work.isRunning, let seconds = work.seconds {
+            return Localized.text("mobile.chat.work.ended", chatDuration(seconds, locale: Localized.locale))
+        }
+        return Localized.text("mobile.chat.work.steps", work.items.count)
+    }
+
+    private var current: String? { work.current.map { ChatStepText($0).title } }
+}
+
+private struct ChatStepRow: View {
+    let step: ChatWork.Item
+    let onOpen: (_ title: String) -> Void
+
+    var body: some View {
+        switch step {
+        case .narration(_, let part):
+            SkynetText(part.text, style: TypeTokens.secondary, color: ColorTokens.text2)
+        case .unknown(let name):
+            VStack(alignment: .leading, spacing: SpacingTokens.xs) {
+                SkynetText(
+                    Localized.text("mobile.chat.unknown"), style: TypeTokens.secondary, color: ColorTokens.text2)
+                SkynetText(chatLeftToRight(name), style: TypeTokens.caption, color: ColorTokens.text3)
+            }
+            .accessibilityElement(children: .combine)
+        case .thinking, .tool:
+            let text = ChatStepText(step)
+            SkynetListRow(text.title, detail: text.detail, value: text.state, icon: text.icon) { onOpen(text.title) }
+        }
+    }
+}
+
+/// The words and the icon of one step.
+struct ChatStepText {
+    let title: String
+    let detail: String?
+    /// Nil for a call that went well, because that needs no word.
+    let state: String?
+    let icon: Ph
+
+    init(_ step: ChatWork.Item) {
+        switch step {
+        case .thinking(_, let part):
+            (title, detail, state, icon) = (Localized.text("mobile.chat.thinking"), part.headline, nil, .brain)
+        case .narration(_, let part):
+            (title, detail, state, icon) = (part.text, nil, nil, .chatText)
+        case .unknown:
+            (title, detail, state, icon) = (Localized.text("mobile.chat.unknown"), nil, nil, .question)
+        case .tool(let tool):
+            title = tool.kind.map { Localized.text($0.textKey) } ?? chatLeftToRight(tool.plainName)
+            detail = tool.target.map(chatLeftToRight)
+            state = tool.state == .done ? nil : Localized.text(tool.state.textKey)
+            icon = Self.icon(tool.kind)
+        }
+    }
+
+    private static func icon(_ kind: ChatToolKind?) -> Ph {
+        switch kind {
+        case .read: .fileText
+        case .list: .folderOpen
+        case .search: .magnifyingGlass
+        case .web: .globe
+        case .edit: .pencilSimple
+        case .run: .terminalWindow
+        case .code: .code
+        case .image: .image
+        case .agent: .robot
+        case nil: .wrench
+        }
+    }
+}
+
+private struct ChatPlanRow: View {
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: SpacingTokens.sm) {
+            SkynetText(Localized.text("mobile.chat.plan"), style: TypeTokens.heading)
+                .accessibilityAddTraits(.isHeader)
+            ChatAnswerText(text: text)
+        }
+        .chatCard()
+    }
+}
+
+private struct ChatTodosRow: View {
+    let todos: ChatMessage.Todos
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: SpacingTokens.sm) {
+            SkynetText(Localized.text("mobile.chat.todos.title"), style: TypeTokens.heading)
+                .accessibilityAddTraits(.isHeader)
+            if !todos.explanation.isEmpty {
+                SkynetText(todos.explanation, style: TypeTokens.secondary, color: ColorTokens.text2)
+            }
+            ForEach(Array(todos.steps.enumerated()), id: \.offset) { _, step in
+                HStack(alignment: .top, spacing: SpacingTokens.sm) {
+                    SkynetIcon(icon(step.status), label: Localized.text(step.status.textKey))
+                        .foregroundStyle((step.status == .completed ? ColorTokens.success : ColorTokens.text3).color)
+                    SkynetText(
+                        step.status == .inProgress ? step.activeForm ?? step.step : step.step,
+                        style: TypeTokens.secondary)
+                }
+                .accessibilityElement(children: .combine)
+            }
+            if todos.cutShort {
+                SkynetText(
+                    Localized.text("mobile.chat.todos.cut"), style: TypeTokens.caption, color: ColorTokens.text2)
+            }
+        }
+        .chatCard()
+    }
+
+    private func icon(_ status: ChatTodoStep.Status) -> Ph {
+        switch status {
+        case .pending: .circle
+        case .inProgress: .circleDashed
+        case .completed: .checkCircle
+        }
+    }
+}
+
+private struct ChatStartRow: View {
+    let steps: [ChatStartStep]
+
+    var body: some View {
+        if let start = ChatStart(steps) {
+            if start.hasFailed {
+                SkynetBanner(Localized.text(start.textKey), kind: .error)
+            } else {
+                ChatBusyLine(text: Localized.text(start.textKey))
+            }
+        }
+    }
+}
+
+private struct ChatNoticeRow: View {
+    let notice: ChatNotice
+
+    var body: some View {
+        SkynetBanner(notice.message.isEmpty ? Localized.text(notice.textKey ?? "") : notice.message, kind: kind)
+    }
+
+    private var kind: BannerKind {
+        switch notice.level {
+        case "warning": .warning
+        case "error": .error
+        default: .info
+        }
+    }
+}
+
+/// The turn runs. The time counts up.
+private struct ChatWorkingRow: View {
+    let since: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: since, by: 1)) { context in
+            ChatBusyLine(
+                text: Localized.text(
+                    "mobile.chat.work.running",
+                    chatDuration(context.date.timeIntervalSince(since), locale: Localized.locale)))
+        }
+        .accessibilityAddTraits(.updatesFrequently)
+    }
+}
+
+private struct ChatBusyLine: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: SpacingTokens.sm) {
+            ProgressView().accessibilityHidden(true)
+            SkynetText(text, style: TypeTokens.secondary, color: ColorTokens.text2)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct ChatEndingRow: View {
+    let ending: ChatEnding
+    let onRetry: (() -> Void)?
+
+    var body: some View {
+        let text = Localized.text(ending.textKey)
+        let kind: BannerKind = ending.isError ? .error : .warning
+        if let onRetry {
+            SkynetBanner(text, kind: kind, actionTitle: Localized.text("mobile.common.retry"), action: onRetry)
+        } else if ending == .cut || ending == .unanswered {
+            SkynetText(text, style: TypeTokens.caption, color: ColorTokens.text2)
+        } else {
+            SkynetBanner(text, kind: kind)
+        }
+    }
+}
+
+extension View {
+    func chatCard() -> some View {
+        frame(maxWidth: .infinity, alignment: .leading)
+            .padding(SpacingTokens.md)
+            .overlay(RoundedRectangle(cornerRadius: RadiusTokens.xl).stroke(ColorTokens.border.color))
+    }
+}

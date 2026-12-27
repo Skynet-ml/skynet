@@ -1,0 +1,481 @@
+import Foundation
+import Testing
+
+@testable import SkynetCore
+
+@MainActor
+struct ChatModelTests {
+    let server = FakeChatBackend()
+    let clock = FakeChatClock()
+
+    private func model() -> ChatModel { ChatModel(source: server.source, pace: clock.pace) }
+
+    private func texts(_ model: ChatModel) -> [String] {
+        model.state.rows.compactMap { row in
+            switch row.content {
+            case let .user(message): message.text
+            case let .answer(text): text
+            default: nil
+            }
+        }
+    }
+
+    private func ending(_ model: ChatModel) -> ChatEnding? {
+        if case let .ending(ending)? = model.state.rows.last?.content { ending } else { nil }
+    }
+
+    /// A chat with one old turn, and the fixture's turn that runs now.
+    private func run(_ fixture: ChatFixture) {
+        server.turnID = "t-1"
+        server.log = fixture.log
+        server.rows = FakeChatBackend.turns(1)
+        // The server stores the person's messages at once, and the reply only at the end.
+        server.rows += StoredChats.rows(fixture.name).filter { $0.object?["role"] == .string("user") }
+        server.endsStreams = false
+    }
+
+    /// The turn ended on the server.
+    private func end(_ fixture: ChatFixture) {
+        server.turnID = nil
+        server.version += 1
+        server.rows = FakeChatBackend.turns(1) + StoredChats.rows(fixture.name)
+    }
+
+    private func isQuiet(_ model: ChatModel) -> Bool {
+        model.state.phase == .ready && model.state.connection == .idle && !model.state.isWorking
+    }
+
+    // MARK: Read
+
+    @Test func theNewestPageComesFirstAndOlderPagesKeepTheirPlace() async {
+        server.rows = FakeChatBackend.turns(100)
+        let model = model()
+        await model.refresh()
+        #expect(server.requests == ["GET /agent/conversations/c-1?limit=40"])
+        #expect(texts(model).first == "Question 80")
+        #expect(texts(model).last == "Answer 99")
+        while model.state.hasOlder {
+            let before = model.state.rows
+            await model.loadOlder()
+            // The old rows are the end of the new ones, and the anchor is the row that was the first one.
+            #expect(Array(model.state.rows.suffix(before.count)) == before)
+            #expect(model.state.olderAnchor == before.first?.id)
+        }
+        #expect(texts(model) == (0..<100).flatMap { ["Question \($0)", "Answer \($0)"] })
+        #expect(Set(model.state.rows.map(\.id)).count == model.state.rows.count)
+        #expect(server.requests.last == "GET /agent/conversations/c-1?limit=40&before_id=41")
+        #expect(!model.state.end.hasNewMessages)
+    }
+
+    /// The page can begin in the middle of a turn. Its rows keep their names when the rest comes.
+    @Test func aPageThatCutsATurnKeepsItsRows() async {
+        let steps = ChatJSON.array([.object(["id": .string("agent"), "state": .string("done")])])
+        server.rows = [FakeChatBackend.message(1, "user", "First", ["start_steps": steps])]
+        server.rows += [FakeChatBackend.message(2, "assistant", "Hi", ["model": .string("m")])]
+        server.rows += FakeChatBackend.turns(19, first: 3)
+        server.rows += [FakeChatBackend.message(41, "user", "Last")]
+        let model = model()
+        await model.refresh()
+        let before = model.state.rows
+        #expect(texts(model).first == "Hi")
+        await model.loadOlder()
+        #expect(Array(model.state.rows.suffix(before.count)) == before)
+        #expect(texts(model).prefix(2) == ["First", "Hi"])
+    }
+
+    @Test func aMessageBetweenTwoPagesMakesNoGapAndNoRepeat() async {
+        server.rows = FakeChatBackend.turns(50)
+        let model = model()
+        await model.refresh()
+        server.rows += FakeChatBackend.turns(1, first: 101)
+        server.version += 1
+        await model.loadOlder()
+        await model.refresh()
+        #expect(texts(model).count == 82)
+        #expect(Set(model.state.rows.map(\.id)).count == model.state.rows.count)
+        await model.loadOlder()
+        #expect(texts(model).count == 102)
+        #expect(!model.state.hasOlder)
+    }
+
+    @Test func aLongAbsenceLeavesNoGap() async {
+        server.rows = FakeChatBackend.turns(50)
+        let model = model()
+        await model.refresh()
+        server.rows = FakeChatBackend.turns(100)
+        await model.refresh()
+        #expect(texts(model).count == 40)
+        #expect(model.state.hasOlder)
+        while model.state.hasOlder { await model.loadOlder() }
+        #expect(texts(model) == (0..<100).flatMap { ["Question \($0)", "Answer \($0)"] })
+    }
+
+    @Test func aLateOlderPageDoesNotReplaceNewerState() async {
+        server.rows = FakeChatBackend.turns(50)
+        let model = model()
+        await model.refresh()
+        let gate = ChatGate()
+        server.beforeDetail = { if $0["before_id"] != nil { await gate.pass() } }
+        let load = Task { await model.loadOlder() }
+        await chatEventually("older page waits") { gate.isReached }
+        // The person changed the chat on the web, so the old page is no part of it any more.
+        server.rows = FakeChatBackend.turns(1, first: 201)
+        await model.refresh()
+        gate.open()
+        await load.value
+        #expect(texts(model) == ["Question 0", "Answer 0"])
+        #expect(!model.state.hasOlder)
+        #expect(!model.state.isLoadingOlder)
+    }
+
+    @Test func aFailedOlderPageCanTryAgain() async {
+        server.rows = FakeChatBackend.turns(50)
+        let model = model()
+        await model.refresh()
+        server.isOnline = false
+        await model.loadOlder()
+        #expect(model.state.olderFailure == .unreachable)
+        server.isOnline = true
+        await model.loadOlder()
+        #expect(model.state.olderFailure == nil)
+        #expect(texts(model).count == 80)
+    }
+
+    @Test func aFailedFirstLoadCanTryAgainAndADeletedChatSaysSo() async {
+        server.isOnline = false
+        let model = model()
+        await model.refresh()
+        #expect(model.state.phase == .failed(.unreachable))
+        server.isOnline = true
+        server.rows = FakeChatBackend.turns(1)
+        await model.refresh()
+        #expect(model.state.phase == .ready)
+        server.detailStatus = 404
+        await model.refresh()
+        #expect(model.state.phase == .notFound)
+        #expect(model.state.rows.isEmpty)
+    }
+
+    // MARK: Live turn
+
+    /// The app goes to the background after each event. The turn ends in the meantime, and the app comes back.
+    @Test(arguments: StoredChats.names.filter { !["cut", "stop"].contains($0) }.map(ChatFixture.named))
+    func aPauseAtEachEventLosesAndRepeatsNothing(_ fixture: ChatFixture) async throws {
+        let end = try #require(fixture.log.firstIndex { ["done", "error"].contains($0.name) })
+        for cut in 0...fixture.log.count {
+            let test = ChatModelTests()
+            let (server, model) = (test.server, test.model())
+            test.run(fixture)
+            server.log = Array(fixture.log.prefix(cut))
+            let last = server.log.last?.lastEventID
+            model.start()
+            await chatEventually("\(cut) events") { server.streams.count == 1 && model.place == last }
+            model.stop()
+            test.end(fixture)
+            server.log = fixture.log
+            server.endsStreams = true
+            model.start()
+            await chatEventually("whole after \(cut)") { test.isQuiet(model) && test.clock.sleeps.contains(15) }
+            // With no event yet, or after the last one, the stored chat has it all.
+            let rejoins = cut > 0 && cut <= end
+            #expect(server.streams.map(\.after) == (rejoins ? [nil, last] : [nil]))
+            // Of this one, the server stores a text that came after the error.
+            if rejoins || fixture.name != "error" {
+                #expect(test.texts(model) == test.wholeTexts(fixture), "cut after \(cut)")
+            }
+            model.stop()
+        }
+    }
+
+    /// The visible texts of the chat after the turn, from the contract.
+    private func wholeTexts(_ fixture: ChatFixture) -> [String] {
+        ["Question 0", "Answer 0"]
+            + fixture.transcript.object!["messages"]!.array!.compactMap { $0.object!["text"]?.string }
+    }
+
+    @Test func aLiveTurnShowsItsTextAndItsWork() async {
+        let fixture = ChatFixture.named("rejoin")
+        run(fixture)
+        server.log = Array(fixture.log.prefix(3))
+        let model = model()
+        model.start()
+        await chatEventually("three events") { model.place == "3" }
+        #expect(texts(model) == ["Question 0", "Answer 0", "Count to four", "one, "])
+        #expect(model.state.earlierRows.map(\.id) == ["m1/user", "m2/answer"])
+        #expect(model.state.connection == .live)
+        #expect(model.state.isWorking)
+        #expect(
+            model.state.turnRows.last?.content == .working(since: Date(timeIntervalSince1970: 1_798_365_600.25)))
+        let work = model.state.turnRows.compactMap { if case let .work(work) = $0.content { work } else { nil } }
+        #expect(work.map(\.isRunning) == [true])
+
+        // The person reads older text.
+        model.setAtEnd(false)
+        #expect(!model.state.end.hasNewMessages)
+        server.streams[0].send(fixture.log[3])
+        server.streams[0].send(fixture.log[4])
+        await chatEventually("new text") { model.state.end.hasNewMessages }
+        model.setAtEnd(true)
+        #expect(!model.state.end.hasNewMessages)
+
+        // The connection breaks two times, and the server sends the last events again.
+        for _ in 0..<2 {
+            let count = server.streams.count
+            server.log = Array(fixture.log.dropFirst(5).prefix(count))
+            server.streams.last?.drop()
+            await chatEventually("rejoined") { server.streams.count == count + 1 }
+        }
+        await chatEventually("seven events") { model.place == "7" }
+        #expect(server.streams.map(\.after) == [nil, "5", "6"])
+        #expect(texts(model).last == "one, two, three, four.")
+        server.log = []
+        end(fixture)
+        server.streams.last?.send(fixture.log[7])
+        await chatEventually("done") { !model.state.isWorking }
+        #expect(texts(model).last == "two, three, four.")
+        server.streams.last?.close()
+        await chatEventually("quiet") { clock.sleeps.last == 15 }
+        #expect(ending(model) == nil)
+    }
+
+    /// The stored copy of a turn takes the place of the live one, and no row gets another name.
+    @Test func theStoredTurnKeepsTheNamesOfTheLiveRows() async {
+        let fixture = ChatFixture.named("steer")
+        run(fixture)
+        server.log = Array(fixture.log.dropLast())
+        let model = model()
+        model.start()
+        await chatEventually("live") { model.place == "9" }
+        let live = model.state.rows.map(\.id)
+        #expect(texts(model) == wholeTexts(fixture))
+        model.stop()
+        end(fixture)
+        server.streamStatus = 410
+        model.start()
+        await chatEventually("stored") { isQuiet(model) }
+        #expect(texts(model) == wholeTexts(fixture))
+        #expect(model.state.rows.map(\.id) == live.filter { !$0.hasSuffix("/working") })
+    }
+
+    /// The server lost the log, but the turn goes on.
+    @Test func aTurnThatNobodyCanFollowShowsItsAnswerAtTheEnd() async {
+        let fixture = ChatFixture.named("text")
+        run(fixture)
+        server.streamStatus = 410
+        let model = model()
+        model.start()
+        await chatEventually("waits") { clock.sleeps == [5] }
+        #expect(model.state.isWorking)
+        #expect(texts(model).last == fixture.userMessage)
+        clock.wake()
+        await chatEventually("asks again") { clock.sleeps == [5, 5] }
+        // One join, and then only short questions.
+        #expect(server.requests.filter { $0.contains("/turns/") }.count == 1)
+        #expect(server.requests.last == "GET /agent/conversations/c-1?limit=1")
+        end(fixture)
+        clock.wake()
+        await chatEventually("whole") { !model.state.isWorking }
+        #expect(texts(model) == wholeTexts(fixture))
+        model.stop()
+    }
+
+    @Test func aLogThatIsLostInTheTurnKeepsTheTextSoFar() async {
+        let fixture = ChatFixture.named("rejoin")
+        run(fixture)
+        server.log = Array(fixture.log.prefix(5))
+        let model = model()
+        model.start()
+        await chatEventually("live") { model.place == "5" }
+        server.streamStatus = 410
+        server.streams[0].drop()
+        await chatEventually("waits") { clock.sleeps.last == 5 }
+        #expect(texts(model).last == "one, two, ")
+        #expect(model.state.isWorking)
+        #expect(model.state.connection == .idle)
+        model.stop()
+        end(fixture)
+        model.start()
+        await chatEventually("whole") { isQuiet(model) }
+        #expect(texts(model) == wholeTexts(fixture))
+    }
+
+    @Test(arguments: [true, false])
+    func aNewLogStartsTheTurnAgain(detailWorks: Bool) async {
+        let fixture = ChatFixture.named("tools")
+        func log(_ name: String) -> [ServerSentEvent] {
+            fixture.log.map { .init(name: $0.name, data: $0.data, lastEventID: "\(name):\($0.lastEventID)") }
+        }
+        run(fixture)
+        server.log = Array(log("a").prefix(9))
+        let model = model()
+        model.start()
+        await chatEventually("live") { model.place == "a:9" }
+        server.log = log("b")
+        // The new connection first sends the end of the new log, because it asked for the events after 9.
+        if !detailWorks { server.detailStatus = 500 }
+        server.streams[0].drop()
+        await chatEventually("again") { !model.state.isWorking }
+        #expect(server.streams.map(\.after) == [nil, "a:9", nil])
+        #expect(texts(model) == wholeTexts(fixture))
+        model.stop()
+    }
+
+    /// A stop on the web sends no last event. The stream only ends.
+    @Test func aTurnThatWasStoppedOnTheWebEndsHereToo() async {
+        let fixture = ChatFixture.named("stop")
+        run(fixture)
+        server.log = Array(fixture.log.prefix(8))
+        let model = model()
+        model.start()
+        await chatEventually("live") { model.place == "8" }
+        end(fixture)
+        server.endsStreams = true
+        server.streams[0].close()
+        await chatEventually("ended") { isQuiet(model) }
+        #expect(ending(model) == .cut)
+        #expect(texts(model).last == "I found one ")
+    }
+
+    @Test func aLostConnectionSaysSoAndComesBack() async {
+        let fixture = ChatFixture.named("text")
+        run(fixture)
+        server.log = Array(fixture.log.prefix(4))
+        let model = model()
+        model.start()
+        await chatEventually("live") { model.place == "4" }
+        server.isOnline = false
+        server.streams[0].drop()
+        await chatEventually("lost") { clock.sleeps.last == 15 }
+        #expect(ending(model) == .lost)
+        #expect(model.state.isOffline)
+        server.isOnline = true
+        server.log = fixture.log
+        server.endsStreams = true
+        clock.wake()
+        await chatEventually("whole") { texts(model) == wholeTexts(fixture) && !model.state.isWorking }
+        #expect(!model.state.isOffline)
+        #expect(ending(model) == nil)
+        model.stop()
+    }
+
+    @Test func theNetworkComesBackInATurn() async {
+        let fixture = ChatFixture.named("text")
+        run(fixture)
+        server.log = Array(fixture.log.prefix(4))
+        let model = model()
+        model.start()
+        await chatEventually("live") { model.place == "4" }
+        model.networkChanged(isOnline: false)
+        #expect(!model.state.hasNetwork)
+        server.log = fixture.log
+        model.networkChanged(isOnline: true)
+        await chatEventually("done") { !model.state.isWorking }
+        #expect(server.streams.map(\.after) == [nil, "4"])
+        // The first connection is closed, so its events change nothing.
+        server.streams[0].send(fixture.log[2])
+        await chatSettle()
+        #expect(texts(model) == wholeTexts(fixture))
+        model.stop()
+    }
+
+    /// The stored chat does not know why a turn failed.
+    @Test func aFailedTurnKeepsItsCode() async {
+        let fixture = ChatFixture.named("error")
+        run(fixture)
+        server.endsStreams = true
+        let model = model()
+        model.start()
+        await chatEventually("failed") { clock.sleeps.last == 15 && isQuiet(model) }
+        let code = fixture.transcript.object?["error_code"]?.string
+        #expect(ending(model) == .failed(code: code))
+        end(fixture)
+        await model.refresh()
+        #expect(ending(model) == .failed(code: code))
+        // The next message is newer than the failure.
+        server.rows += FakeChatBackend.turns(1, first: 201)
+        await model.refresh()
+        #expect(ending(model) == nil)
+        model.stop()
+    }
+
+    @Test func aTurnOfAnotherDeviceShowsWithNoTouch() async {
+        server.rows = FakeChatBackend.turns(1)
+        let model = model()
+        model.start()
+        await chatEventually("quiet") { clock.sleeps == [15] }
+        clock.wake()
+        await chatEventually("nothing new") { clock.sleeps == [15, 15] }
+        #expect(server.requests.suffix(1) == ["GET /agent/conversations/c-1?limit=1"])
+        run(ChatFixture.named("text"))
+        server.version += 1
+        clock.wake()
+        await chatEventually("live") { model.state.isWorking && model.state.connection == .live }
+        model.stop()
+        #expect(model.state.connection == .idle)
+    }
+
+    @Test func anUnknownEventShowsARow() async {
+        let fixture = ChatFixture.named("unknown")
+        run(fixture)
+        server.endsStreams = true
+        let model = model()
+        model.start()
+        await chatEventually("done") { isQuiet(model) }
+        let items = model.state.turnRows.flatMap { row -> [ChatWork.Item] in
+            if case let .work(work) = row.content { work.items } else { [] }
+        }
+        #expect(items.map(\.id) == ["unknown-x_future_event", "tool-j1", "unknown-x_future_empty"])
+        #expect(texts(model).last == "Hi there.")
+        model.stop()
+    }
+
+    @Test func aCallThatAsksThePersonWaits() async throws {
+        let fixture = ChatFixture.named("approval")
+        let ask = try #require(fixture.log.firstIndex { $0.name == "pending_approval" })
+        run(fixture)
+        server.log = Array(fixture.log.prefix(ask + 1))
+        let model = model()
+        model.start()
+        await chatEventually("asks") { model.place == fixture.log[ask].lastEventID }
+        let states = model.state.turnRows.flatMap { row -> [ChatToolRow.State] in
+            guard case let .work(work) = row.content else { return [] }
+            return work.items.compactMap { if case let .tool(tool) = $0 { tool.state } else { nil } }
+        }
+        #expect(states.last == .waiting)
+        model.stop()
+    }
+
+    /// A newer message can be stored while the turn of an earlier one still runs.
+    @Test func theTurnAnswersTheMessageThatItNames() async {
+        let fixture = ChatFixture.named("text")
+        run(fixture)
+        server.rows += [FakeChatBackend.message(150, "user", "And this?")]
+        let model = model()
+        model.start()
+        await chatEventually("done") { !model.state.isWorking && model.state.phase == .ready }
+        #expect(texts(model) == wholeTexts(fixture))
+        end(fixture)
+        server.rows += [FakeChatBackend.message(150, "user", "And this?")]
+        server.streams[0].close()
+        await chatEventually("both") { texts(model) == wholeTexts(fixture) + ["And this?"] }
+        #expect(ending(model) == .unanswered)
+        model.stop()
+    }
+
+    @Test func aLateLoadAfterStopChangesNothing() async {
+        server.rows = FakeChatBackend.turns(1)
+        let gate = ChatGate()
+        server.beforeDetail = { _ in await gate.pass() }
+        let model = model()
+        model.start()
+        await chatEventually("waits") { gate.isReached }
+        model.stop()
+        gate.open()
+        await chatSettle()
+        #expect(model.state.phase == .loading)
+        #expect(clock.sleeps.isEmpty)
+        model.start()
+        await chatEventually("loaded") { texts(model) == ["Question 0", "Answer 0"] }
+        model.stop()
+    }
+}

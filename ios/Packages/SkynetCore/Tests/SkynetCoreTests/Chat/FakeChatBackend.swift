@@ -1,0 +1,213 @@
+import Foundation
+import Testing
+
+@testable import SkynetCore
+
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+/// The chat routes with one stored chat, its running turn and a list. A test changes them between requests.
+@MainActor
+final class FakeChatBackend: ChatRequestSender, EventStreamConnection {
+    struct Offline: Error {}
+
+    final class Stream {
+        let turnID: String
+        let after: String?
+        private let events: EventStream.Continuation
+
+        init(_ turnID: String, _ after: String?, _ events: EventStream.Continuation) {
+            (self.turnID, self.after, self.events) = (turnID, after, events)
+        }
+
+        func send(_ event: ServerSentEvent) { events.yield(event) }
+        func close() { events.finish() }
+        func drop() { events.finish(throwing: Offline()) }
+    }
+
+    var isOnline = true
+    private(set) var requests: [String] = []
+    private(set) var bodies: [ChatJSON] = []
+
+    // The open chat.
+    var rows: [ChatJSON] = []
+    var title = "Fix the test"
+    var version = 1
+    var turnID: String?
+    var detailStatus = 200
+    /// Holds an answer of the detail route back, or changes something before it.
+    var beforeDetail: @MainActor (_ query: [String: String]) async -> Void = { _ in }
+
+    // The running turn.
+    /// The events that a new connection gets at once.
+    var log: [ServerSentEvent] = []
+    var streamStatus = 200
+    var endsStreams = true
+    private(set) var streams: [Stream] = []
+
+    // The list.
+    var chats: [String] = []
+    var activity: [String: String] = [:]
+    var titles: [String: String] = [:]
+    var beforeList: @MainActor (_ query: [String: String]) async -> Void = { _ in }
+    var changeStatus = 200
+
+    var source: CloudChatSource {
+        let host = URL(string: "https://api.example.com")!
+        return CloudChatSource(
+            conversationID: "c-1", history: ChatHistoryClient(host: host, sender: self),
+            client: ChatClient(host: host, streams: self, sender: self, pause: { _ in }))
+    }
+
+    nonisolated func send(_ request: URLRequest) async throws -> (status: Int, body: Data) {
+        let (status, body) = try await answer(request)
+        return (status, body == .null ? Data() : try JSONEncoder().encode(body))
+    }
+
+    private func answer(_ request: URLRequest) async throws -> (Int, ChatJSON) {
+        let url = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
+        let query = Dictionary(uniqueKeysWithValues: (url.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        requests.append("\(request.httpMethod!) \(url.path)\(url.percentEncodedQuery.map { "?\($0)" } ?? "")")
+        guard isOnline else { throw Offline() }
+        if let body = request.httpBody { bodies.append(try JSONDecoder().decode(ChatJSON.self, from: body)) }
+        let id = url.path.split(separator: "/").last.map(String.init) ?? ""
+        switch (request.httpMethod!, id) {
+        case ("GET", "conversations"):
+            // Python counts code points.
+            guard (query["q"] ?? "").unicodeScalars.count <= 200 else { return (422, .object([:])) }
+            let found = chats.filter { matches($0, query["q"]) }
+            let answer = found.dropFirst(Int(query["offset"]!)!).prefix(Int(query["limit"]!)!).map(row)
+            await beforeList(query)
+            return (200, .array(answer))
+        case ("PATCH", _):
+            guard changeStatus == 200 else { return (changeStatus, .object(["code": .string("x")])) }
+            titles[id] = bodies.last?.object?["title"]?.string
+            return (200, row(id))
+        case ("DELETE", _):
+            guard changeStatus < 300 else { return (changeStatus, .object(["code": .string("x")])) }
+            chats.removeAll { $0 == id }
+            return (204, .null)
+        default:
+            let answer = detail(query)
+            await beforeDetail(query)
+            return answer
+        }
+    }
+
+    private func matches(_ id: String, _ search: String?) -> Bool {
+        search.map { (titles[id] ?? "Chat \(id)").localizedCaseInsensitiveContains($0) } ?? true
+    }
+
+    private func row(_ id: String) -> ChatJSON {
+        .object([
+            "id": .string(id), "title": .string(titles[id] ?? "Chat \(id)"), "pinned": .bool(false),
+            "updated_at": .string("2026-12-27T10:00:00.250000Z"), "activity": .string(activity[id] ?? "idle"),
+        ])
+    }
+
+    /// The paged detail route (SKY-1717): the newest messages before `before_id`, oldest first.
+    private func detail(_ query: [String: String]) -> (Int, ChatJSON) {
+        guard detailStatus == 200 else { return (detailStatus, .object(["code": .string("x")])) }
+        let end = query["before_id"].flatMap { before in rows.firstIndex { "\($0.object!["id"]!.int!)" == before } }
+        let earlier = rows[..<(end ?? rows.count)]
+        let page = earlier.suffix(Int(query["limit"]!)!)
+        return (
+            200,
+            .object([
+                "id": .string("c-1"), "title": .string(title), "updated_at": .string("v\(version)"),
+                "messages": .array(Array(page)), "has_more": .bool(page.count < earlier.count),
+                "turn_id": .text(turnID),
+            ])
+        )
+    }
+
+    nonisolated func open(_ request: URLRequest) async throws -> EventStream { try await openStream(request) }
+
+    private func openStream(_ request: URLRequest) throws -> EventStream {
+        let after = request.value(forHTTPHeaderField: "Last-Event-ID")
+        requests.append("GET \(request.url!.path)" + (after.map { " after \($0)" } ?? ""))
+        guard isOnline else { throw Offline() }
+        guard streamStatus == 200 else { throw EventStreamError.status(streamStatus) }
+        let (events, continuation) = EventStream.makeStream()
+        let stream = Stream(request.url!.pathComponents.dropLast().last!, after, continuation)
+        streams.append(stream)
+        func number(_ id: String) -> Int { Int(id.split(separator: ":").last!)! }
+        for event in log where after.map({ number(event.lastEventID) > number($0) }) ?? true { stream.send(event) }
+        if endsStreams { stream.close() }
+        return events
+    }
+
+    func detailRequests() -> [String] { requests.filter { $0.contains("/agent/conversations/") } }
+
+    // MARK: Stored messages
+
+    /// Whole turns with the message ids from `first`.
+    nonisolated static func turns(_ count: Int, first: Int = 1) -> [ChatJSON] {
+        (0..<count).flatMap { turn in
+            [
+                message(first + 2 * turn, "user", "Question \(turn)"),
+                message(first + 2 * turn + 1, "assistant", "Answer \(turn)", ["model": .string("acme/large")]),
+            ]
+        }
+    }
+
+    nonisolated static func message(
+        _ id: Int, _ role: String, _ text: String, _ more: [String: ChatJSON] = [:]
+    ) -> ChatJSON {
+        .object(
+            [
+                "id": .integer(Int64(id)), "role": .string(role), "content": .string(text),
+                "created_at": .string("2026-12-27T10:00:00Z"),
+            ].merging(more) { $1 })
+    }
+}
+
+/// A clock that moves only when the test says so. A sleeper waits for `wake()`.
+@MainActor
+final class FakeChatClock {
+    nonisolated static let start = Date(timeIntervalSince1970: 1_798_365_660)  // 10:01:00
+    private(set) var sleeps: [Double] = []
+    private var waiting: [AsyncStream<Void>.Continuation] = []
+
+    var pace: ChatPace { ChatPace(now: { Self.start }, sleep: { [weak self] in try await self?.wait($0) }) }
+
+    private func wait(_ seconds: Double) async throws {
+        sleeps.append(seconds)
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        waiting.append(continuation)
+        for await _ in stream {}
+        try Task.checkCancellation()
+    }
+
+    func wake() {
+        waiting.forEach { $0.finish() }
+        waiting = []
+    }
+}
+
+/// Holds an answer back until the test lets it go.
+@MainActor
+final class ChatGate {
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var isOpen = false
+    var isReached: Bool { !waiting.isEmpty }
+    func pass() async { if !isOpen { await withCheckedContinuation { waiting.append($0) } } }
+    func open() {
+        isOpen = true
+        waiting.forEach { $0.resume() }
+        waiting = []
+    }
+}
+
+@MainActor
+func chatEventually(_ what: Comment, sourceLocation: SourceLocation = #_sourceLocation, _ check: () -> Bool) async {
+    for _ in 0..<4000 {
+        if check() { return }
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+    Issue.record(what, sourceLocation: sourceLocation)
+}
+
+/// Gives work that must not happen the time to happen.
+func chatSettle() async { try? await Task.sleep(for: .milliseconds(40)) }

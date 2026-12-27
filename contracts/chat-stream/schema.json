@@ -1,0 +1,2177 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://skynetml.com/contracts/chat-stream/schema.json",
+  "title": "Skynet chat stream frame",
+  "description": "One frame of the chat stream. `$defs` has one entry with the name of each event. The server never sends an event or a field that starts with `x_`: the fixtures use such names for things that a client does not know.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "The SSE `id:` line."
+    },
+    "event": {
+      "anyOf": [
+        {
+          "enum": [
+            "conversation_meta",
+            "conversation_title",
+            "tool_names",
+            "media_notice",
+            "start_steps",
+            "message_patch",
+            "message_reset",
+            "reasoning_patch",
+            "thinking_summary",
+            "plan",
+            "todo_update",
+            "tool_pending",
+            "tool_args_patch",
+            "tool_pending_clear",
+            "tool_start",
+            "tool_output",
+            "tool_end",
+            "background_end",
+            "subagent_waiting",
+            "pending_approval",
+            "approval_resolved",
+            "approval_expired",
+            "user_input_request",
+            "user_input_resolved",
+            "user_input_undelivered",
+            "steer_applied",
+            "context_usage",
+            "compaction_start",
+            "compaction",
+            "compaction_error",
+            "provider_notice",
+            "prompt_suggestions",
+            "goal_update",
+            "done",
+            "turn_stats",
+            "turn_billed",
+            "error"
+          ]
+        },
+        {
+          "pattern": "^x_"
+        }
+      ]
+    },
+    "data": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "event",
+    "data"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "conversation_meta"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/conversation_meta"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "conversation_title"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/conversation_title"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "tool_names"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/tool_names"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "media_notice"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/media_notice"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "start_steps"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/start_steps"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "message_patch"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/message_patch"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "message_reset"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/message_reset"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "reasoning_patch"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/reasoning_patch"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "thinking_summary"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/thinking_summary"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "plan"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/plan"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "todo_update"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/todo_update"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "tool_pending"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/tool_pending"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "tool_args_patch"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/tool_args_patch"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "tool_pending_clear"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/tool_pending_clear"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "tool_start"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/tool_start"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "tool_output"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/tool_output"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "tool_end"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/tool_end"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "background_end"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/background_end"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "subagent_waiting"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/subagent_waiting"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "pending_approval"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/pending_approval"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "approval_resolved"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/approval_resolved"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "approval_expired"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/approval_expired"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "user_input_request"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/user_input_request"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "user_input_resolved"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/user_input_resolved"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "user_input_undelivered"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/user_input_undelivered"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "steer_applied"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/steer_applied"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "context_usage"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/context_usage"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "compaction_start"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/compaction_start"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "compaction"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/compaction"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "compaction_error"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/compaction_error"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "provider_notice"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/provider_notice"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "prompt_suggestions"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/prompt_suggestions"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "goal_update"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/goal_update"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "done"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/done"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "turn_stats"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/turn_stats"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "turn_billed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/turn_billed"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "error"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/error"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "conversation_meta": {
+      "description": "The first event of a stored chat's turn.",
+      "type": "object",
+      "properties": {
+        "conversation_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "user_message_id": {
+          "type": "integer"
+        },
+        "after_wake": {
+          "type": "boolean"
+        },
+        "updated_from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updated_at": {
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string",
+          "description": "The id for the turn events route. SKY-1699 adds it."
+        }
+      },
+      "required": [
+        "conversation_id",
+        "title"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "conversation_title": {
+      "description": "The model's title of a new chat. It can come after `done`. An empty title means that there is none.",
+      "type": "object",
+      "properties": {
+        "conversation_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "cut_title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "conversation_id",
+        "title",
+        "cut_title"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "tool_names": {
+      "description": "The tools that the agent can call.",
+      "type": "object",
+      "properties": {
+        "names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "names"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "media_notice": {
+      "description": "The model cannot view these attached files.",
+      "type": "object",
+      "properties": {
+        "reference_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "reference_ids"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "start_steps": {
+      "description": "Every step of the sandbox start, each time one changes.",
+      "type": "object",
+      "properties": {
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StartStep"
+          }
+        }
+      },
+      "required": [
+        "steps"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "message_patch": {
+      "description": "More of the reply. `commentary` is progress text and not the reply. With `parent_id` it is a subagent's text.",
+      "type": "object",
+      "properties": {
+        "chunk": {
+          "type": "string"
+        },
+        "phase": {
+          "enum": [
+            "commentary",
+            "final"
+          ]
+        },
+        "parent_id": {
+          "type": "string",
+          "description": "The id of the tool call of the subagent or the script that this belongs to."
+        },
+        "replace": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How many UTF-16 units at the end of the earlier text this chunk replaces."
+        }
+      },
+      "required": [
+        "chunk"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "message_reset": {
+      "description": "The reply so far came before a tool call and is not the reply.",
+      "type": "object",
+      "properties": {},
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "reasoning_patch": {
+      "description": "More of the model's thinking.",
+      "type": "object",
+      "properties": {
+        "chunk": {
+          "type": "string"
+        },
+        "parent_id": {
+          "type": "string",
+          "description": "The id of the tool call of the subagent or the script that this belongs to."
+        },
+        "replace": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How many UTF-16 units at the end of the earlier text this chunk replaces."
+        }
+      },
+      "required": [
+        "chunk"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "thinking_summary": {
+      "description": "One line on the turn's `index`-th stretch of thinking. It can come after `done`.",
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "text"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "plan": {
+      "description": "The plan that the agent proposes. Only a turn that a command line agent (CLI) runs sends it.",
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "todo_update": {
+      "description": "The whole to-do list. The status `superseded` clears it.",
+      "type": "object",
+      "properties": {
+        "explanation": {
+          "type": "string"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TodoStep"
+          }
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "explanation",
+        "steps",
+        "status"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "tool_pending": {
+      "description": "The model writes a call. The call did not start.",
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "integer"
+        },
+        "tool": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "tool"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "tool_args_patch": {
+      "description": "More of the `content` argument of the pending call at `index`.",
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "integer"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "chunk": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "tool",
+        "chunk"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "tool_pending_clear": {
+      "description": "A new model step starts. Pending calls that did not start never run.",
+      "type": "object",
+      "properties": {},
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "tool_start": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "arguments": {
+          "type": "object"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "parent_id": {
+          "type": "string",
+          "description": "The id of the tool call of the subagent or the script that this belongs to."
+        },
+        "stoppable": {
+          "type": "boolean"
+        },
+        "native": {
+          "type": "boolean"
+        },
+        "uncollected": {
+          "type": "boolean"
+        },
+        "not_started": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "tool",
+        "reason",
+        "arguments"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "tool_output": {
+      "description": "New output of a running call. `skipped` marks lost text before `chunk`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "chunk": {
+          "type": "string"
+        },
+        "skipped": {
+          "const": true
+        }
+      },
+      "required": [
+        "id",
+        "chunk"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "tool_end": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "error",
+            "stopped"
+          ]
+        },
+        "result": {},
+        "parent_id": {
+          "type": "string",
+          "description": "The id of the tool call of the subagent or the script that this belongs to."
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileChange"
+          }
+        },
+        "exit_code": {
+          "type": "integer"
+        },
+        "media": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolMedia"
+          }
+        },
+        "background": {
+          "type": "boolean"
+        },
+        "stoppable": {
+          "type": "boolean"
+        },
+        "outcome": {
+          "type": "object"
+        },
+        "startFailure": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "tool",
+        "status",
+        "result"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "background_end": {
+      "description": "Work that the call `id` left running ended.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "backgroundEnd": {
+          "enum": [
+            "completed",
+            "cancelled",
+            "failed",
+            "lost"
+          ]
+        },
+        "backgroundEndedAt": {
+          "type": "integer"
+        },
+        "backgroundReason": {
+          "type": "string"
+        },
+        "backgroundExitCode": {
+          "type": "integer"
+        },
+        "backgroundOutput": {
+          "type": "string"
+        },
+        "backgroundReport": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "backgroundEnd"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "subagent_waiting": {
+      "description": "A subagent waits for free memory on the server, or its wait ended.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "waiting": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "waiting"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "pending_approval": {
+      "description": "The turn waits for the user's decision.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "arguments": {
+          "type": "object"
+        },
+        "exact_numbers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The exact text of each number that JavaScript changes, by its JSON pointer in `arguments`."
+        },
+        "chat_rule": {
+          "type": "boolean"
+        },
+        "comment": {
+          "type": "boolean"
+        },
+        "auto_review": {
+          "type": "object",
+          "properties": {
+            "denied": {
+              "const": true
+            }
+          },
+          "required": [
+            "denied"
+          ],
+          "patternProperties": {
+            "^x_": {}
+          },
+          "additionalProperties": false
+        },
+        "schedule": {
+          "type": "object"
+        },
+        "pull_request": {
+          "type": "object"
+        },
+        "parent_id": {
+          "type": "string",
+          "description": "The id of the tool call of the subagent or the script that this belongs to."
+        },
+        "native": {
+          "type": "boolean"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "session_scope": {
+          "type": "boolean"
+        },
+        "session_warning": {
+          "type": "string"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "accept",
+              "accept_for_session",
+              "decline",
+              "cancel"
+            ]
+          }
+        }
+      },
+      "required": [
+        "id",
+        "tool",
+        "arguments"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "approval_resolved": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "approved": {
+          "type": "boolean"
+        },
+        "scope": {
+          "enum": [
+            "once",
+            "conversation",
+            "cancel"
+          ]
+        },
+        "note": {
+          "type": "string"
+        },
+        "auto_review_denied": {
+          "type": "boolean"
+        },
+        "expired": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "tool",
+        "approved",
+        "scope"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "approval_expired": {
+      "description": "The approval ended with no answer.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "user_input_request": {
+      "description": "The turn waits for the user's answers.",
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "type": "string"
+        },
+        "questions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Question"
+          }
+        },
+        "parent_id": {
+          "type": "string",
+          "description": "The id of the tool call of the subagent or the script that this belongs to."
+        }
+      },
+      "required": [
+        "request_id",
+        "questions"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "user_input_resolved": {
+      "description": "The request ended. `expired`: with no answer.",
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "type": "string"
+        },
+        "expired": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "request_id"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "user_input_undelivered": {
+      "description": "The agent could not take these answers any more. The client can send them as a message.",
+      "type": "object",
+      "properties": {
+        "questions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Question"
+          }
+        },
+        "answers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "required": [
+        "questions",
+        "answers"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "steer_applied": {
+      "description": "The agent read these messages that the user sent into the running turn.",
+      "type": "object",
+      "properties": {
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "text": {
+          "type": "string"
+        },
+        "model_parts": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "message_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ids",
+        "text"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "context_usage": {
+      "type": "object",
+      "properties": {
+        "used_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "context_window": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "auto_compact_threshold": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "buffer_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ContextRow"
+          }
+        },
+        "count_method": {
+          "type": "string"
+        },
+        "input_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cached_input_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "output_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reasoning_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cost_usd": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "live": {
+          "type": "boolean"
+        },
+        "turn_tokens": {
+          "type": "object",
+          "properties": {
+            "input_tokens": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "cached_input_tokens": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "output_tokens": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "reasoning_tokens": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "patternProperties": {
+            "^x_": {}
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "used_tokens",
+        "context_window"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "compaction_start": {
+      "description": "The server starts to condense older messages.",
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "summarized_turns": {
+          "type": "integer"
+        },
+        "kept_turns": {
+          "type": "integer"
+        },
+        "tokens_before": {
+          "type": "integer"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "compaction": {
+      "description": "The older messages are condensed. With the source `cli`, a CLI condensed its own context, and there is no summary to store.",
+      "type": "object",
+      "properties": {
+        "summary": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "summarized_turns": {
+          "type": "integer"
+        },
+        "kept_turns": {
+          "type": "integer"
+        },
+        "tokens_before": {
+          "type": "integer"
+        },
+        "tokens_after": {
+          "type": "integer"
+        },
+        "context_window": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "input_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "output_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cents": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "trigger": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "summary"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "compaction_error": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "cents": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "provider_notice": {
+      "type": "object",
+      "properties": {
+        "level": {
+          "enum": [
+            "info",
+            "warning",
+            "error"
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "retry_in_s": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "limit": {
+          "$ref": "#/$defs/AccountLimit"
+        },
+        "at": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "level",
+        "kind",
+        "message"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "prompt_suggestions": {
+      "description": "Only a turn that a command line agent (CLI) runs sends it.",
+      "type": "object",
+      "properties": {
+        "suggestions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "suggestions"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "goal_update": {
+      "description": "An empty objective clears the goal. Only a turn that a command line agent (CLI) runs sends it.",
+      "type": "object",
+      "properties": {
+        "objective": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "objective",
+        "status"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "done": {
+      "description": "The turn ended well. A compaction on request sends only `stats`.",
+      "type": "object",
+      "properties": {
+        "assistant_message": {
+          "type": "string"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "served_model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stats": {
+          "$ref": "#/$defs/Stats"
+        },
+        "updated_from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "stats"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "turn_stats": {
+      "description": "The final use and cost, after `done`.",
+      "type": "object",
+      "properties": {
+        "stats": {
+          "$ref": "#/$defs/Stats"
+        }
+      },
+      "required": [
+        "stats"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "turn_billed": {
+      "description": "The server charged the turn. The balance is new.",
+      "type": "object",
+      "properties": {},
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "error": {
+      "description": "The turn failed. With no field, the client uses its own words.",
+      "type": "object",
+      "properties": {
+        "error": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        },
+        "params": {
+          "type": "object"
+        }
+      },
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "Stats": {
+      "description": "The use and the cost of a turn. Null means not known.",
+      "type": "object",
+      "properties": {
+        "input_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cached_input_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "output_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reasoning_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "own_key_usd": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "cost_partial": {
+          "type": "boolean"
+        },
+        "reply_output_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cents": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "compaction_cents": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "duration_ms": {
+          "type": "integer"
+        },
+        "ttft_ms": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "final_answer_at": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Epoch ms of the first reply token after the last tool call."
+        },
+        "account": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Who pays for the model calls. Its fields depend on `kind`."
+        }
+      },
+      "required": [
+        "input_tokens",
+        "output_tokens",
+        "cents",
+        "duration_ms"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "TodoStep": {
+      "type": "object",
+      "properties": {
+        "step": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "in_progress",
+            "completed"
+          ]
+        },
+        "active_form": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "step",
+        "status"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "FileChange": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "change": {
+          "type": "string"
+        },
+        "diff": {
+          "type": "string"
+        },
+        "old_path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "change",
+        "diff"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "ToolMedia": {
+      "description": "A stored image, or why there is none (`problem`).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "image"
+        },
+        "width": {
+          "type": "integer"
+        },
+        "height": {
+          "type": "integer"
+        },
+        "problem": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "StartStep": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "enum": [
+            "repository",
+            "setup",
+            "sandbox",
+            "agent",
+            "traffic",
+            "traffic_unknown"
+          ]
+        },
+        "state": {
+          "enum": [
+            "waiting",
+            "active",
+            "done",
+            "skipped",
+            "failed"
+          ]
+        },
+        "new": {
+          "type": "boolean"
+        },
+        "saved_copy": {
+          "type": "boolean"
+        },
+        "problem": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "state"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "Question": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "question": {
+          "type": "string"
+        },
+        "header": {
+          "type": "string"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "label"
+            ],
+            "patternProperties": {
+              "^x_": {}
+            },
+            "additionalProperties": false
+          }
+        },
+        "multi_select": {
+          "type": "boolean"
+        },
+        "optional": {
+          "type": "boolean"
+        },
+        "skippable": {
+          "type": "boolean"
+        },
+        "confirm": {
+          "type": "boolean"
+        },
+        "link": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "question"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "ContextItem": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "tokens": {
+          "type": "integer"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "tokens"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "ContextRow": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "tokens": {
+          "type": "integer"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ContextItem"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "tokens"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "AccountLimit": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "account": {
+          "$ref": "#/$defs/LimitAccount"
+        },
+        "others": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LimitAccount"
+          }
+        },
+        "resets_at": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "provider",
+        "account",
+        "others"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "LimitAccount": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    }
+  }
+}
