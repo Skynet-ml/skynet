@@ -125,6 +125,7 @@ class StoredCommandLog(CommandLog):
 
         Raises:
             RemoteControlError: ``removed`` when the phone is not paired any more.
+            DomainError: 503 when there is no vault key.
         """
         clean_up(self._engine)
         try:
@@ -190,6 +191,9 @@ class StoredCommandLog(CommandLog):
 
         Returns:
             The entry. The body of its result has only ids.
+
+        Raises:
+            DomainError: 503 when there is no vault key.
         """
         with Session(self._engine) as session:
             row = session.get_one(RemoteControlCommandModel, (self._username, phone_id, command.command_id))
