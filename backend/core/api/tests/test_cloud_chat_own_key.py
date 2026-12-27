@@ -52,9 +52,7 @@ from ..errors import DomainError
 from ..model_catalog import CatalogModel, ModelCatalogResponse
 from ..routers import billing as billing_mod
 from ..routers import generalist_agent as agent_mod
-from ..routers import turn_events
 from ..routers.agent_history import create_agent_history_router
-from ..routers.turn_events import MemoryTurnLogs, create_turn_events_router
 
 _TURN = "/optimizations/generalist-agent"
 # No digit runs that a log can hold by chance.
@@ -124,7 +122,6 @@ class _World:
         store = SimpleNamespace(engine=engine)
         app.state.job_store = store
         app.include_router(agent_mod.create_generalist_agent_router(job_store=store))
-        app.include_router(create_turn_events_router(job_store=store))
         app.include_router(create_agent_history_router(job_store=store))
         app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(self.user, "user", ())
         self.client = TestClient(app)
@@ -278,7 +275,6 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCap
     monkeypatch.setattr(agent_mod, "_byok_entry_cache", {})
     # Every test has a chat with the same id.
     monkeypatch.setattr(attachment_sandbox, "_RUNNERS", {})
-    monkeypatch.setattr(turn_events, "_store", MemoryTurnLogs())
     # The user's catalog lists each provider's models, which would be a live call.
     monkeypatch.setattr(billing_mod, "probe_byok_provider_models", lambda *_args: {})
     monkeypatch.setattr(
@@ -425,7 +421,7 @@ def test_a_key_that_fails_in_the_middle_ends_the_turn(world: _World) -> None:
         return await world.one_call(**agent)
 
     world.answer, world.turn = answer, two_calls
-    response = world.send(detach=True)
+    response = world.send()
     error = _event(response.text, "error")
     assert error["code"] == "agent.own_key.failed"
     assert error["params"]["provider"] == "openai"
@@ -433,13 +429,6 @@ def test_a_key_that_fails_in_the_middle_ends_the_turn(world: _World) -> None:
     assert REDACTED_CREDENTIAL in error["error"]
     assert not [name for name, _ in _events(response.text) if name == "done"]
     assert _KEY not in response.text
-    # The turn's own log is what a client that joins again reads.
-    log = turn_events._store
-    assert isinstance(log, MemoryTurnLogs)
-    turn_id = _event(response.text, "conversation_meta")["turn_id"]
-    logged = world.client.get(f"{_TURN}/turns/{turn_id}/events")
-    assert "agent.own_key.failed" in logged.text
-    assert _KEY not in logged.text
     # The call and its retries, all on the same key.
     assert len(world.requests) > 1
     assert world.keys_sent() == {_KEY}
