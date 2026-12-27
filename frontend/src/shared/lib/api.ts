@@ -1161,10 +1161,12 @@ export type NotificationEventType =
   | "shared"
   | "product_news"
   | "phone_paired";
+/** An event with a row in the preference grid. A paired phone is a security notice, so it has no switch. */
+export type NotificationGridEvent = Exclude<NotificationEventType, "phone_paired">;
 export type NotificationChannel = "inbox" | "email" | "chrome" | "slack";
 /** The channels a non-urgent event may wait on before it goes out. */
 export type NotificationHeldChannel = Exclude<NotificationChannel, "inbox">;
-type NotificationGrid = Record<NotificationEventType, Record<NotificationChannel, boolean>>;
+type NotificationGrid = Record<NotificationGridEvent, Record<NotificationChannel, boolean>>;
 
 export interface NotificationPreferences {
   /** Event type -> channel -> on. */
@@ -1179,7 +1181,7 @@ export interface NotificationPreferences {
 
 export interface NotificationPreferencesPatch {
   /** Only the cells to change. */
-  grid?: Partial<Record<NotificationEventType, Partial<Record<NotificationChannel, boolean>>>>;
+  grid?: Partial<Record<NotificationGridEvent, Partial<Record<NotificationChannel, boolean>>>>;
   hold_minutes?: number;
   held_channels?: NotificationHeldChannel[];
 }
@@ -1201,7 +1203,7 @@ export interface LocalNotificationChannels {
   /** Delivery channel -> whether this Mac can deliver on it now. */
   channels: Record<NotificationHeldChannel | "macos", boolean>;
   /** Event type -> whether it shows as a macOS notification. */
-  macos: Record<NotificationEventType, boolean>;
+  macos: Record<NotificationGridEvent, boolean>;
   /** Whether non-urgent macOS notifications wait the hold. */
   macos_held: boolean;
 }
@@ -1231,7 +1233,7 @@ export async function getLocalNotificationChannels(): Promise<LocalNotificationC
 }
 
 /** Change macOS cells in the Mac app; untouched cells keep their value. */
-export function updateLocalMacosCells(grid: Partial<Record<NotificationEventType, boolean>>) {
+export function updateLocalMacosCells(grid: Partial<Record<NotificationGridEvent, boolean>>) {
   return request<LocalNotificationChannels>("/local/notifications/macos", {
     method: "PATCH",
     body: JSON.stringify({ grid }),

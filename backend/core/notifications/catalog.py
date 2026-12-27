@@ -45,9 +45,11 @@ EVENT_TYPES: Final[tuple[str, ...]] = (
 FOCUSED_EVENTS: Final[frozenset[str]] = frozenset({BUDGET_NEAR, FAILED, FINISHED, PHONE_PAIRED})
 # Urgent events skip the hold and go out at once on every enabled channel.
 URGENT_EVENTS: Final[frozenset[str]] = frozenset({BUDGET_NEAR})
-# Events that only ever land in the inbox, whatever the grid says. A paired phone also sends a security
-# email, outside the grid, so no setting can hide it.
-INBOX_ONLY_EVENTS: Final[frozenset[str]] = frozenset({PRODUCT_NEWS, PHONE_PAIRED})
+# Events that only ever land in the inbox, whatever the grid says.
+INBOX_ONLY_EVENTS: Final[frozenset[str]] = frozenset({PRODUCT_NEWS})
+# Security notices. They always land in the inbox and have no grid row, so no preference can hide them.
+# The caller sends the security email itself.
+SECURITY_EVENTS: Final[frozenset[str]] = frozenset({PHONE_PAIRED})
 
 
 def _row(inbox: bool, email: bool, chrome: bool, slack: bool) -> dict[str, bool]:
@@ -76,7 +78,6 @@ DEFAULT_GRID: Final[dict[str, dict[str, bool]]] = {
     STUCK: _row(True, False, False, False),
     SHARED: _row(True, False, False, False),
     PRODUCT_NEWS: _row(True, False, False, False),
-    PHONE_PAIRED: _row(True, False, False, False),
 }
 
 # A local-mode channel's default cells: the same events Chrome push gets by default.

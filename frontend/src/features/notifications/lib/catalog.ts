@@ -8,13 +8,13 @@ import type {
   LocalNotificationChannels,
   NotificationChannel,
   NotificationEventType,
+  NotificationGridEvent,
   NotificationHeldChannel,
   NotificationItem,
 } from "@/shared/lib/api";
 import type { MessageKey } from "@/shared/lib/messages";
 
-/** An event with a row in the settings grid. A paired phone is a security notice, so it has no switch. */
-export type GridEventType = Exclude<NotificationEventType, "phone_paired">;
+export type GridEventType = NotificationGridEvent;
 
 /** Grid row order: what needs the user first, product news last. */
 export const EVENT_TYPES: readonly GridEventType[] = [
