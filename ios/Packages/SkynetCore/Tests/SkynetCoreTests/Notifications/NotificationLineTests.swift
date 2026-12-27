@@ -72,16 +72,15 @@ import Testing
     @Test func theScreenFollowsTheSnapshot() throws {
         var snapshot = InboxSnapshot.initial
         #expect(snapshot.content == .loading)
-        #expect(!snapshot.canClear(isOffline: false))
+        #expect(!snapshot.canClear)
         snapshot.status = .failed
         #expect(snapshot.content == .failed)
         snapshot.status = .ready
         #expect(snapshot.content == .empty)
         snapshot.items = [try item("finished")]
         #expect(snapshot.content == .items)
-        #expect(snapshot.canClear(isOffline: false))
-        #expect(!snapshot.canClear(isOffline: true))
+        #expect(snapshot.canClear)
         snapshot.clearing = true
-        #expect(!snapshot.canClear(isOffline: false))
+        #expect(!snapshot.canClear)
     }
 }

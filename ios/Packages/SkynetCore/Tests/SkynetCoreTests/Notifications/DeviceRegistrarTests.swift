@@ -7,12 +7,12 @@ private let put = "PUT /notifications/push/devices"
 private let delete = "DELETE /notifications/push/devices"
 
 @Suite(.timeLimit(.minutes(1))) struct DeviceRegistrarTests {
-    let server = FakeServer()
-    let system = FakeSystem(.allowed)
-    let store = FakeStore()
+    let server = NotificationFakeServer()
+    let system = NotificationFakeSystem(.allowed)
+    let store = NotificationFakeStore()
     let registrar: DeviceRegistrar
 
-    init() { registrar = makeRegistrar(server, system, store) }
+    init() { registrar = makeNotificationRegistrar(server, system, store) }
 
     @Test func tokenIsLowercaseHex() {
         #expect(PushDevice.hex(Data([0x00, 0x0f, 0xa0, 0xff])) == "000fa0ff")
@@ -22,7 +22,7 @@ private let delete = "DELETE /notifications/push/devices"
         await registrar.tokenChanged("t1")
         await registrar.settled()
         #expect(await server.log == [])
-        await registrar.signedIn(ann)
+        await registrar.signedIn(notificationAnn)
         await registrar.settled()
         #expect(await server.log == ["\(put) ann"])
         let body = try JSONSerialization.jsonObject(with: Data(await server.bodies[0].utf8)) as? [String: String]
@@ -31,26 +31,62 @@ private let delete = "DELETE /notifications/push/devices"
     }
 
     @Test func registersAgainOnlyForAChange() async {
-        await registrar.signedIn(ann)
+        await registrar.signedIn(notificationAnn)
         await registrar.tokenChanged("t1")
         await registrar.settled()
         await registrar.tokenChanged("t1")
-        await registrar.localeChanged("en")
         await registrar.refresh()
         await registrar.settled()
         #expect(await server.count(put) == 1)
         await registrar.tokenChanged("t2")
         await registrar.settled()
-        #expect(await server.devices == ["t2": ann])
-        await registrar.localeChanged("he")
+        #expect(await server.devices == ["t2": notificationAnn])
+    }
+
+    @Test func aStartInAnotherLanguageRegistersAgain() async {
+        await registrar.signedIn(notificationAnn)
+        await registrar.tokenChanged("t1")
         await registrar.settled()
-        #expect(await server.count(put) == 3)
+        let next = makeNotificationRegistrar(server, system, store, locale: "he")
+        await next.signedIn(notificationAnn)
+        await next.tokenChanged("t1")
+        await next.settled()
         #expect(await server.bodies.last?.contains(#""locale":"he""#) == true)
+        #expect(await server.devices == ["t1": notificationAnn])
+    }
+
+    @Test func aFailedSignOutRegistersAgain() async {
+        await registrar.signedIn(notificationAnn)
+        await registrar.tokenChanged("t1")
+        await registrar.settled()
+        await #expect(throws: SessionError.signedOut) { try await registrar.signOut { throw SessionError.signedOut } }
+        await registrar.settled()
+        #expect(await server.devices == ["t1": notificationAnn])
+        #expect(store.deviceOwner == "ann")
+    }
+
+    @Test func aDeletedAccountLeavesNothingOnThePhone() async {
+        store.deviceOwner = "ann"
+        await registrar.signedIn(notificationAnn)
+        await registrar.sessionEnded(accountDeleted: true)
+        #expect(store.deviceOwner == nil)
+        #expect(system.cleared == 1)
+        #expect(system.badges.last == 0)
+    }
+
+    @Test func aSlowRevokeDoesNotKeepTheOldNotifications() async {
+        await registrar.signedIn(notificationAnn)
+        await registrar.tokenChanged("t1")
+        await registrar.settled()
+        await registrar.signOut {
+            #expect(system.cleared == 1)
+            #expect(store.deviceOwner == nil)
+        }
     }
 
     @Test func aChangeDuringARequestIsSentAfterIt() async {
         await server.hold(put)
-        await registrar.signedIn(ann)
+        await registrar.signedIn(notificationAnn)
         await registrar.tokenChanged("t1")
         await server.waitFor(put)
         await registrar.tokenChanged("t2")
@@ -59,26 +95,26 @@ private let delete = "DELETE /notifications/push/devices"
         await server.release()
         await registrar.settled()
         #expect(await server.count(put) == 2)
-        #expect(await server.devices == ["t3": ann])
+        #expect(await server.devices == ["t3": notificationAnn])
     }
 
     @Test func aFailureIsRepeatedOnRefreshAndNotInALoop() async {
         await server.fail(put, 503)
-        await registrar.signedIn(ann)
+        await registrar.signedIn(notificationAnn)
         await registrar.tokenChanged("t1")
         await registrar.settled()
         #expect(await server.count(put) == 1)
         await server.fail(put, nil)
         await registrar.refresh()
         await registrar.settled()
-        #expect(await server.devices == ["t1": ann])
+        #expect(await server.devices == ["t1": notificationAnn])
     }
 
     @Test func signOutRemovesTheDeviceBeforeTheRevoke() async {
-        await registrar.signedIn(ann)
+        await registrar.signedIn(notificationAnn)
         await registrar.tokenChanged("t1")
         await registrar.settled()
-        await registrar.signOut { await server.revoke(ann) }
+        await registrar.signOut { await server.revoke(notificationAnn) }
         #expect(await server.log == ["\(put) ann", "\(delete) ann", "revoke ann"])
         #expect(await server.timeouts.last == 5)
         #expect(await server.devices == [:])
@@ -93,27 +129,27 @@ private let delete = "DELETE /notifications/push/devices"
 
     @Test func signOutRemovesADeviceFromAnEarlierStart() async {
         store.deviceOwner = "ann"
-        await registrar.signedIn(ann)
-        await registrar.signOut { await server.revoke(ann) }
+        await registrar.signedIn(notificationAnn)
+        await registrar.signOut { await server.revoke(notificationAnn) }
         #expect(await server.log == ["\(delete) ann", "revoke ann"])
     }
 
     @Test func signOutStillRevokesWhenTheRemovalFails() async {
-        await registrar.signedIn(ann)
+        await registrar.signedIn(notificationAnn)
         await registrar.tokenChanged("t1")
         await registrar.settled()
         await server.fail(delete, 503)
-        await registrar.signOut { await server.revoke(ann) }
+        await registrar.signOut { await server.revoke(notificationAnn) }
         #expect(await server.log.last == "revoke ann")
         #expect(await server.devices == [:])
     }
 
     @Test func signOutWaitsForARegistrationInFlight() async {
         await server.hold(put)
-        await registrar.signedIn(ann)
+        await registrar.signedIn(notificationAnn)
         await registrar.tokenChanged("t1")
         await server.waitFor(put)
-        async let out: Void = registrar.signOut { await server.revoke(ann) }
+        async let out: Void = registrar.signOut { await server.revoke(notificationAnn) }
         for _ in 0..<50 { await Task.yield() }
         #expect(await server.log == ["\(put) ann"])
         await server.release()
@@ -123,40 +159,40 @@ private let delete = "DELETE /notifications/push/devices"
     }
 
     @Test func aSecondAccountTakesThePhone() async {
-        await registrar.signedIn(ann)
+        await registrar.signedIn(notificationAnn)
         await registrar.tokenChanged("t1")
         await registrar.settled()
-        await registrar.signOut { await server.revoke(ann) }
-        await registrar.signedIn(ben)
+        await registrar.signOut { await server.revoke(notificationAnn) }
+        await registrar.signedIn(notificationBen)
         await registrar.settled()
-        #expect(await server.devices == ["t1": ben])
+        #expect(await server.devices == ["t1": notificationBen])
         #expect(store.deviceOwner == "ben")
     }
 
     @Test func aLateAnswerDoesNotRegisterTheOldAccount() async {
         await server.hold(put)
-        await registrar.signedIn(ann)
+        await registrar.signedIn(notificationAnn)
         await registrar.tokenChanged("t1")
         await server.waitFor(put)
         // The session of ann ends without a sign-out, and the old request still reaches the server.
         await registrar.sessionEnded()
-        await registrar.signedIn(ben)
+        await registrar.signedIn(notificationBen)
         #expect(await server.count(put) == 1)
         await server.release()
         await registrar.settled()
         #expect(await server.log == ["\(put) ann", "\(put) ben"])
-        #expect(await server.devices == ["t1": ben])
+        #expect(await server.devices == ["t1": notificationBen])
         #expect(store.deviceOwner == "ben")
     }
 
     @Test func aNewSessionOfTheSamePersonRegistersAgain() async {
-        await registrar.signedIn(ann)
+        await registrar.signedIn(notificationAnn)
         await registrar.tokenChanged("t1")
         await registrar.settled()
         await registrar.sessionEnded()
         #expect(store.deviceOwner == "ann")
         #expect(system.cleared == 0)
-        let again = NotificationAccount(username: "ann", sessionID: "link-2")
+        let again = SessionAccount(id: "link-2", email: "ann", name: "")
         await registrar.signedIn(again)
         await registrar.settled()
         #expect(await server.devices == ["t1": again])
@@ -166,13 +202,13 @@ private let delete = "DELETE /notifications/push/devices"
     @Test func anotherAccountDoesNotKeepOldNotifications() async {
         store.deviceOwner = "ann"
         system.set(.denied)
-        await registrar.signedIn(ben)
+        await registrar.signedIn(notificationBen)
         #expect(system.cleared == 1)
         #expect(store.deviceOwner == nil)
     }
 
     @Test func permissionOffInSettingsRemovesTheDevice() async {
-        await registrar.signedIn(ann)
+        await registrar.signedIn(notificationAnn)
         await registrar.tokenChanged("t1")
         await registrar.settled()
         system.set(.denied)
@@ -185,6 +221,6 @@ private let delete = "DELETE /notifications/push/devices"
         system.set(.allowed)
         await registrar.refresh()
         await registrar.settled()
-        #expect(await server.devices == ["t1": ann])
+        #expect(await server.devices == ["t1": notificationAnn])
     }
 }

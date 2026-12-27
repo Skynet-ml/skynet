@@ -35,7 +35,7 @@ public actor PushPreferences {
     private var saving: [String: (isOn: Bool, press: Int)] = [:]
     private var presses = 0
 
-    public init(account: NotificationAccount, transport: any NotificationTransport) {
+    public init(account: SessionAccount, transport: any NotificationTransport) {
         client = NotificationClient(transport: transport, account: account)
     }
 

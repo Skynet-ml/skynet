@@ -32,9 +32,7 @@ public struct InboxSnapshot: Equatable, Sendable {
         }
     }
 
-    public func canClear(isOffline: Bool) -> Bool {
-        !items.isEmpty && !clearing && !isOffline
-    }
+    public var canClear: Bool { !items.isEmpty && !clearing }
 }
 
 /// The inbox of one account. Make a new one for each sign-in and `close` it at sign-out,
@@ -61,7 +59,7 @@ public actor Inbox {
     private var closed = false
 
     public init(
-        account: NotificationAccount, transport: any NotificationTransport, system: any NotificationSystem
+        account: SessionAccount, transport: any NotificationTransport, system: any NotificationSystem
     ) {
         client = NotificationClient(transport: transport, account: account)
         self.system = system

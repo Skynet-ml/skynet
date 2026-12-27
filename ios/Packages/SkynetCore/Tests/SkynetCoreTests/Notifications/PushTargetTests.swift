@@ -35,16 +35,16 @@ private let run = "3f0c1a52-7f7e-4a07-9f0b-0d3a1f2b4c5d"
     }
 
     @Test func noBannerForTheScreenInFront() {
-        #expect(!PushTarget.chat("a").showsBanner(visible: .chat("a"), owner: "ann", account: ann))
-        #expect(!PushTarget.run("a").showsBanner(visible: .run("a"), owner: "ann", account: ann))
-        #expect(PushTarget.chat("a").showsBanner(visible: .chat("b"), owner: "ann", account: ann))
-        #expect(PushTarget.chat("a").showsBanner(visible: .run("a"), owner: "ann", account: ann))
-        #expect(PushTarget.chat("a").showsBanner(visible: nil, owner: "ann", account: ann))
-        #expect(PushTarget.inbox.showsBanner(visible: .inbox, owner: "ann", account: ann))
+        #expect(!PushTarget.chat("a").showsBanner(visible: .chat("a"), owner: "ann", account: notificationAnn))
+        #expect(!PushTarget.run("a").showsBanner(visible: .run("a"), owner: "ann", account: notificationAnn))
+        #expect(PushTarget.chat("a").showsBanner(visible: .chat("b"), owner: "ann", account: notificationAnn))
+        #expect(PushTarget.chat("a").showsBanner(visible: .run("a"), owner: "ann", account: notificationAnn))
+        #expect(PushTarget.chat("a").showsBanner(visible: nil, owner: "ann", account: notificationAnn))
+        #expect(PushTarget.inbox.showsBanner(visible: .inbox, owner: "ann", account: notificationAnn))
     }
 
     @Test func noBannerForAnotherAccount() {
-        #expect(!PushTarget.chat("a").showsBanner(visible: nil, owner: "ann", account: ben))
+        #expect(!PushTarget.chat("a").showsBanner(visible: nil, owner: "ann", account: notificationBen))
         #expect(!PushTarget.chat("a").showsBanner(visible: nil, owner: "ann", account: nil))
     }
 }
@@ -54,7 +54,7 @@ private let run = "3f0c1a52-7f7e-4a07-9f0b-0d3a1f2b4c5d"
         var pending = PendingPush()
         pending.tapped(.chat("a"), owner: "ann")
         #expect(pending.take(for: nil) == nil)
-        let newSignIn = NotificationAccount(username: "ann", sessionID: "link-2")
+        let newSignIn = SessionAccount(id: "link-2", email: "ann", name: "")
         #expect(pending.take(for: newSignIn) == .chat("a"))
         #expect(pending.take(for: newSignIn) == nil)
     }
@@ -62,16 +62,16 @@ private let run = "3f0c1a52-7f7e-4a07-9f0b-0d3a1f2b4c5d"
     @Test func isDroppedForAnotherAccount() {
         var pending = PendingPush()
         pending.tapped(.chat("a"), owner: "ann")
-        #expect(pending.take(for: ben) == nil)
-        #expect(pending.take(for: ann) == nil)
+        #expect(pending.take(for: notificationBen) == nil)
+        #expect(pending.take(for: notificationAnn) == nil)
     }
 
     @Test func theLastTapWinsAndAnUnknownOwnerOpensTheInbox() {
         var pending = PendingPush()
         pending.tapped(.chat("a"), owner: "ann")
         pending.tapped(.run("b"), owner: "ann")
-        #expect(pending.take(for: ann) == .run("b"))
+        #expect(pending.take(for: notificationAnn) == .run("b"))
         pending.tapped(.run("b"), owner: nil)
-        #expect(pending.take(for: ann) == .inbox)
+        #expect(pending.take(for: notificationAnn) == .inbox)
     }
 }

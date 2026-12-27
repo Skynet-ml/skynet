@@ -48,8 +48,8 @@ extension PushTarget {
     ///   - visible: the chat or run on the screen.
     ///   - owner: `NotificationStore.deviceOwner`.
     ///   - account: the account that is signed in.
-    public func showsBanner(visible: PushTarget?, owner: String?, account: NotificationAccount?) -> Bool {
-        guard let account, owner == account.username else { return false }
+    public func showsBanner(visible: PushTarget?, owner: String?, account: SessionAccount?) -> Bool {
+        guard let account, owner == account.email else { return false }
         return self == .inbox || self != visible
     }
 }
@@ -67,10 +67,10 @@ public struct PendingPush: Sendable {
 
     /// Call when the screens are ready, and again after a sign-in. Gives each target one time.
     /// A target of another account is dropped. Without a known owner, the Inbox opens.
-    public mutating func take(for account: NotificationAccount?) -> PushTarget? {
+    public mutating func take(for account: SessionAccount?) -> PushTarget? {
         guard let account, let (target, owner) = waiting else { return nil }
         waiting = nil
         guard let owner else { return .inbox }
-        return owner == account.username ? target : nil
+        return owner == account.email ? target : nil
     }
 }

@@ -4,13 +4,13 @@
 /// a request, the next request starts after it. So the newest state is always the last one sent.
 public actor DeviceRegistrar {
     private struct Registration: Equatable {
-        let account: NotificationAccount
+        let account: SessionAccount
         let device: PushDevice
     }
 
     private enum Step: Equatable {
         case register(Registration)
-        case remove(NotificationAccount)
+        case remove(SessionAccount)
     }
 
     private let transport: any NotificationTransport
@@ -18,10 +18,11 @@ public actor DeviceRegistrar {
     private let store: any NotificationStore
     private let environment: PushDevice.Environment
     private let appVersion: String
+    /// Fixed: iOS starts the app again after a change of its language, and each start registers again.
+    private let locale: String
 
-    private var account: NotificationAccount?
+    private var account: SessionAccount?
     private var token: String?
-    private var locale: String
     private var allowed: Bool?
     private var registered: Registration?
     private var worker: Task<Void, Never>?
@@ -40,9 +41,9 @@ public actor DeviceRegistrar {
     }
 
     /// Call after a sign-in, and at each start with a kept session.
-    public func signedIn(_ account: NotificationAccount) async {
+    public func signedIn(_ account: SessionAccount) async {
         if self.account != account { request?.cancel() }
-        if let owner = store.deviceOwner, owner != account.username {
+        if let owner = store.deviceOwner, owner != account.email {
             system.removeDelivered()
             store.deviceOwner = nil
         }
@@ -52,11 +53,6 @@ public actor DeviceRegistrar {
 
     public func tokenChanged(_ token: String) {
         self.token = token
-        reconcile()
-    }
-
-    public func localeChanged(_ locale: String) {
-        self.locale = locale
         reconcile()
     }
 
@@ -72,30 +68,44 @@ public actor DeviceRegistrar {
 
     /// Removes the device, then revokes the link. After a failed removal the link is still
     /// revoked: the person must be able to sign out, and the server drops the device of a revoked link.
-    public func signOut(revokeLink: @Sendable () async -> Void) async {
+    ///
+    /// When `revokeLink` throws, the person is still signed in, so the device registers again.
+    public func signOut<Value: Sendable>(
+        revokeLink: @Sendable () async throws -> Value
+    ) async rethrows -> Value {
         let leaving = account
         account = nil
         request?.cancel()
         // A registration that arrives after the removal would bring the device back.
         await worker?.value
-        if let leaving, store.deviceOwner == leaving.username {
+        if let leaving, store.deviceOwner == leaving.email {
             try? await NotificationClient(transport: transport, account: leaving).removeDevice()
         }
-        await revokeLink()
-        guard account == nil else { return }
-        registered = nil
-        store.deviceOwner = nil
-        system.removeDelivered()
-        system.setBadge(0)
+        // Before the revoke: that call can be slow, and another person can sign in while it runs.
+        if account == nil {
+            registered = nil
+            store.deviceOwner = nil
+            system.removeDelivered()
+            system.setBadge(0)
+        }
+        do {
+            return try await revokeLink()
+        } catch {
+            if let leaving, account == nil { await signedIn(leaving) }
+            throw error
+        }
     }
 
-    /// The server ended the session, so no request can succeed. The owner and the delivered
-    /// notifications stay: a tap can still open its target after the same person signs in.
-    public func sessionEnded() {
+    /// The session is gone, so no request can succeed. The owner and the delivered notifications stay:
+    /// a tap can still open its target after the same person signs in. They go with a deleted account.
+    public func sessionEnded(accountDeleted: Bool = false) {
         account = nil
         registered = nil
         request?.cancel()
         system.setBadge(0)
+        guard accountDeleted else { return }
+        store.deviceOwner = nil
+        system.removeDelivered()
     }
 
     /// Waits until no request runs.
@@ -128,7 +138,7 @@ public actor DeviceRegistrar {
     private func nextStep() -> Step? {
         guard let account, let allowed else { return nil }
         guard allowed else {
-            return store.deviceOwner == account.username ? .remove(account) : nil
+            return store.deviceOwner == account.email ? .remove(account) : nil
         }
         guard let token else { return nil }
         let wanted = Registration(
@@ -141,7 +151,7 @@ public actor DeviceRegistrar {
         switch step {
         case .register(let wanted):
             // Before the request: a push can arrive before the answer does.
-            if account == wanted.account { store.deviceOwner = wanted.account.username }
+            if account == wanted.account { store.deviceOwner = wanted.account.email }
             try await NotificationClient(transport: transport, account: wanted.account)
                 .registerDevice(wanted.device)
         case .remove(let account):
@@ -155,7 +165,7 @@ public actor DeviceRegistrar {
             registered = done
         case .remove(let done):
             registered = nil
-            if store.deviceOwner == done.username { store.deviceOwner = nil }
+            if store.deviceOwner == done.email { store.deviceOwner = nil }
         }
     }
 }

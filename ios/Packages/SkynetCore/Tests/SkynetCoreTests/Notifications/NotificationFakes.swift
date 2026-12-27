@@ -3,11 +3,11 @@ import Testing
 
 @testable import SkynetCore
 
-let ann = NotificationAccount(username: "ann", sessionID: "link-a")
-let ben = NotificationAccount(username: "ben", sessionID: "link-b")
+let notificationAnn = SessionAccount(id: "link-a", email: "ann", name: "")
+let notificationBen = SessionAccount(id: "link-b", email: "ben", name: "")
 
 /// A server in memory with the rules of the notification routes that these tests need.
-actor FakeServer: NotificationTransport {
+actor NotificationFakeServer: NotificationTransport {
     struct Item {
         var id: String
         var event = "finished"
@@ -19,11 +19,11 @@ actor FakeServer: NotificationTransport {
     var items: [Item] = []
     var grid: [String: [String: Bool]] = [:]
     /// Token -> session, as the unique token column gives it.
-    private(set) var devices: [String: NotificationAccount] = [:]
+    private(set) var devices: [String: SessionAccount] = [:]
     private(set) var log: [String] = []
     private(set) var bodies: [String] = []
     private(set) var timeouts: [TimeInterval] = []
-    private var revoked: Set<NotificationAccount> = []
+    private var revoked: Set<SessionAccount> = []
     private var failures: [String: Int] = [:]
     private var held: Set<String> = []
     private var waiting: [CheckedContinuation<Void, Never>] = []
@@ -42,19 +42,20 @@ actor FakeServer: NotificationTransport {
         waiting.forEach { $0.resume() }
         waiting = []
     }
-    func revoke(_ account: NotificationAccount) {
-        log.append("revoke \(account.username)")
+    func revoke(_ account: SessionAccount) {
+        log.append("revoke \(account.email)")
         revoked.insert(account)
         devices = devices.filter { $0.value != account }
     }
     func count(_ call: String) -> Int { log.filter { $0.hasPrefix(call) }.count }
     func waitFor(_ call: String, times: Int = 1) async {
-        await eventually { await self.count(call) >= times }
+        await notificationEventually { await self.count(call) >= times }
     }
 
-    func send(_ request: NotificationRequest, as account: NotificationAccount) async throws -> Data {
-        let call = "\(request.method) \(request.path)"
-        log.append("\(call) \(account.username)")
+    func send(_ request: SessionRequest, as account: SessionAccount) async throws -> Data {
+        let parts = request.path.split(separator: "?")
+        let call = "\(request.method) \(parts[0])"
+        log.append("\(call) \(account.email)")
         bodies.append(request.body.map { String(decoding: $0, as: UTF8.self) } ?? "")
         timeouts.append(request.timeout)
         if held.contains(where: call.hasPrefix) { await withCheckedContinuation { waiting.append($0) } }
@@ -65,10 +66,10 @@ actor FakeServer: NotificationTransport {
         return try answer(request, call, account)
     }
 
-    private func answer(_ request: NotificationRequest, _ call: String, _ account: NotificationAccount) throws -> Data {
+    private func answer(_ request: SessionRequest, _ call: String, _ account: SessionAccount) throws -> Data {
         switch call {
         case "GET /notifications":
-            let cursor = request.query.first { $0.name == "cursor" }?.value
+            let cursor = request.path.split(separator: "=").dropFirst().first.map(String.init)
             // A cursor is a position and not an index, as on the server.
             let start = cursor.map { mark in items.firstIndex { $0.id < mark } ?? items.count } ?? 0
             let page = Array(items[start...].prefix(pageSize))
@@ -121,7 +122,7 @@ actor FakeServer: NotificationTransport {
     }
 }
 
-final class FakeSystem: NotificationSystem, @unchecked Sendable {
+final class NotificationFakeSystem: NotificationSystem, @unchecked Sendable {
     private let lock = NSLock()
     private var status: PushAuthorization
     private var grants: Bool
@@ -154,7 +155,7 @@ final class FakeSystem: NotificationSystem, @unchecked Sendable {
     func removeDelivered() { lock.withLock { _cleared += 1 } }
 }
 
-final class FakeStore: NotificationStore, @unchecked Sendable {
+final class NotificationFakeStore: NotificationStore, @unchecked Sendable {
     private let lock = NSLock()
     private var _declined = false
     private var _owner: String?
@@ -170,7 +171,7 @@ final class FakeStore: NotificationStore, @unchecked Sendable {
 }
 
 /// Waits up to five seconds, so that a broken rule fails a test and does not stop the suite.
-func eventually(_ condition: @Sendable () async -> Bool) async {
+func notificationEventually(_ condition: @Sendable () async -> Bool) async {
     for _ in 0..<5000 {
         if await condition() { return }
         try? await Task.sleep(for: .milliseconds(1))
@@ -178,7 +179,10 @@ func eventually(_ condition: @Sendable () async -> Bool) async {
     Issue.record("The condition did not become true")
 }
 
-func makeRegistrar(_ server: FakeServer, _ system: FakeSystem, _ store: FakeStore) -> DeviceRegistrar {
+func makeNotificationRegistrar(
+    _ server: NotificationFakeServer, _ system: NotificationFakeSystem, _ store: NotificationFakeStore,
+    locale: String = "en"
+) -> DeviceRegistrar {
     DeviceRegistrar(
-        transport: server, system: system, store: store, environment: .sandbox, appVersion: "1.0", locale: "en")
+        transport: server, system: system, store: store, environment: .sandbox, appVersion: "1.0", locale: locale)
 }

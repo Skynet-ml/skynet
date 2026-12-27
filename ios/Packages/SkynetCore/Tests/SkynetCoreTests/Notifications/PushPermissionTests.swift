@@ -3,18 +3,18 @@ import Testing
 @testable import SkynetCore
 
 @Suite(.timeLimit(.minutes(1))) struct PushPermissionTests {
-    let server = FakeServer()
-    let store = FakeStore()
+    let server = NotificationFakeServer()
+    let store = NotificationFakeStore()
 
-    func make(_ system: FakeSystem) -> (PushPermission, DeviceRegistrar) {
-        let registrar = makeRegistrar(server, system, store)
+    func make(_ system: NotificationFakeSystem) -> (PushPermission, DeviceRegistrar) {
+        let registrar = makeNotificationRegistrar(server, system, store)
         return (PushPermission(system: system, store: store, registrar: registrar), registrar)
     }
 
     @Test func startAndSignInDoNotAsk() async {
-        let system = FakeSystem(.notDetermined)
+        let system = NotificationFakeSystem(.notDetermined)
         let (_, registrar) = make(system)
-        await registrar.signedIn(ann)
+        await registrar.signedIn(notificationAnn)
         await registrar.refresh()
         await registrar.settled()
         #expect(system.prompts == 0)
@@ -24,9 +24,9 @@ import Testing
 
     @Test(arguments: [PushPermission.Moment.chatTurnStarted, .activeRunOpened])
     func asksAtTheMomentAndRegisters(moment: PushPermission.Moment) async {
-        let system = FakeSystem(.notDetermined)
+        let system = NotificationFakeSystem(.notDetermined)
         let (permission, registrar) = make(system)
-        await registrar.signedIn(ann)
+        await registrar.signedIn(notificationAnn)
         #expect(await permission.shouldExplain(at: moment))
         #expect(system.prompts == 0)
         await permission.answer(accepted: true)
@@ -34,13 +34,13 @@ import Testing
         #expect(system.registrations == 1)
         await registrar.tokenChanged("t1")
         await registrar.settled()
-        #expect(await server.devices == ["t1": ann])
+        #expect(await server.devices == ["t1": notificationAnn])
         #expect(await permission.state() == .on)
         #expect(await !permission.shouldExplain(at: moment))
     }
 
     @Test func showsOneSentenceAtATime() async {
-        let (permission, _) = make(FakeSystem(.notDetermined))
+        let (permission, _) = make(NotificationFakeSystem(.notDetermined))
         #expect(await permission.shouldExplain(at: .chatTurnStarted))
         #expect(await !permission.shouldExplain(at: .activeRunOpened))
         await permission.dismissed()
@@ -48,7 +48,7 @@ import Testing
     }
 
     @Test func neverAsksAgainAfterANoToTheSentence() async {
-        let system = FakeSystem(.notDetermined)
+        let system = NotificationFakeSystem(.notDetermined)
         let (permission, _) = make(system)
         _ = await permission.shouldExplain(at: .chatTurnStarted)
         await permission.answer(accepted: false)
@@ -61,9 +61,9 @@ import Testing
     }
 
     @Test func neverAsksAgainAfterASystemRefusal() async {
-        let system = FakeSystem(.notDetermined, grants: false)
+        let system = NotificationFakeSystem(.notDetermined, grants: false)
         let (permission, registrar) = make(system)
-        await registrar.signedIn(ann)
+        await registrar.signedIn(notificationAnn)
         _ = await permission.shouldExplain(at: .chatTurnStarted)
         await permission.answer(accepted: true)
         #expect(await !permission.shouldExplain(at: .chatTurnStarted))
@@ -74,18 +74,18 @@ import Testing
     }
 
     @Test func inboxAndPreferencesWorkAfterARefusal() async throws {
-        let system = FakeSystem(.denied)
+        let system = NotificationFakeSystem(.denied)
         let (_, registrar) = make(system)
         await server.set(items: [.init(id: "1", link: "/chat?chat=c")])
         await server.set(grid: ["finished": ["ios": true]])
-        await registrar.signedIn(ann)
+        await registrar.signedIn(notificationAnn)
         await registrar.tokenChanged("t1")
         await registrar.settled()
-        let inbox = Inbox(account: ann, transport: server, system: system)
+        let inbox = Inbox(account: notificationAnn, transport: server, system: system)
         await inbox.refresh()
         #expect(await inbox.open(inbox.snapshot.items[0]) == .chat("c"))
         #expect(await inbox.snapshot.unread == 0)
-        let preferences = PushPreferences(account: ann, transport: server)
+        let preferences = PushPreferences(account: notificationAnn, transport: server)
         try await preferences.load()
         try await preferences.set("finished", isOn: false)
         #expect(await preferences.rows == [.init(eventType: "finished", isOn: false)])

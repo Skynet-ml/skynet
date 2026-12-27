@@ -4,16 +4,16 @@ import Testing
 @testable import SkynetCore
 
 /// Ids that sort as time does: "09" is the newest of nine.
-private func items(_ count: Int) -> [FakeServer.Item] {
+private func items(_ count: Int) -> [NotificationFakeServer.Item] {
     (1...count).reversed().map { .init(id: String(format: "%02d", $0)) }
 }
 
 @Suite(.timeLimit(.minutes(1))) struct InboxTests {
-    let server = FakeServer()
-    let system = FakeSystem(.allowed)
+    let server = NotificationFakeServer()
+    let system = NotificationFakeSystem(.allowed)
     let inbox: Inbox
 
-    init() { inbox = Inbox(account: ann, transport: server, system: system) }
+    init() { inbox = Inbox(account: notificationAnn, transport: server, system: system) }
 
     func ids() async -> [String] { await inbox.snapshot.items.map(\.id) }
 
@@ -136,7 +136,7 @@ private func items(_ count: Int) -> [FakeServer.Item] {
         await server.waitFor("GET /notifications ann", times: 2)
         let first = await inbox.snapshot.items[0]
         async let open = inbox.open(first)
-        await eventually { await !inbox.snapshot.items[0].isUnread }
+        await notificationEventually { await !inbox.snapshot.items[0].isUnread }
         await server.release()
         await refresh
         #expect(await !inbox.snapshot.items[0].isUnread)

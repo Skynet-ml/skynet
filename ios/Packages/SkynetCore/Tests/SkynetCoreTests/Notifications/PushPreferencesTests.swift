@@ -3,10 +3,10 @@ import Testing
 @testable import SkynetCore
 
 @Suite(.timeLimit(.minutes(1))) struct PushPreferencesTests {
-    let server = FakeServer()
+    let server = NotificationFakeServer()
     let preferences: PushPreferences
 
-    init() { preferences = PushPreferences(account: ann, transport: server) }
+    init() { preferences = PushPreferences(account: notificationAnn, transport: server) }
 
     @Test func showsTheIPhoneColumnWithoutNews() async throws {
         await server.set(grid: [
@@ -55,7 +55,7 @@ import Testing
         async let off: Void = preferences.set("finished", isOn: false)
         await server.waitFor("PATCH")
         async let on: Void = preferences.set("finished", isOn: true)
-        await eventually { await preferences.rows == [.init(eventType: "finished", isOn: true)] }
+        await notificationEventually { await preferences.rows == [.init(eventType: "finished", isOn: true)] }
         await server.release()
         try await off
         try await on
