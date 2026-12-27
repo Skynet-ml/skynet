@@ -1079,6 +1079,14 @@ def test_nobody_can_guess_a_short_text_from_the_log(ready: Engine) -> None:
         assert form not in stored
 
 
+def test_the_same_key_two_times_does_not_look_the_same_in_the_log(ready: Engine) -> None:
+    """Equal rows would show which letters of a password are equal."""
+    for number in ("one", "two"):
+        assert earlier_result(_log(ready), PHONE, _command("terminal.input", "", number, data="q")) is None
+    with Session(ready) as session:
+        assert len(set(session.scalars(select(RemoteControlCommandModel.content_hash)))) == 2
+
+
 def test_the_log_is_per_account(ready: Engine) -> None:
     """The same phone and command id under another account is a new command, and shows nothing of the first."""
     command = _command("chats.send")

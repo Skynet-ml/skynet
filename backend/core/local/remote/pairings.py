@@ -54,6 +54,8 @@ class Pairing:
     digits: str | None = field(default=None, repr=False)
     messages: int = 0
     guesses: int = 0
+    # The sign-in of the phone whose request was right. The relay names it, and only the server uses it.
+    phone_link_id: str = ""
     # What ``allow`` gave: the phone and the message for it. The message goes out after the phone is stored.
     allowed: tuple[PairedPhone, str] | None = field(default=None, repr=False)
 
@@ -225,12 +227,13 @@ class Pairings:
         """
         return self._now is not None and self._now.id == pairing_id and self._now.state == "waiting"
 
-    async def receive(self, pairing_id: str, text: str) -> None:
+    async def receive(self, pairing_id: str, text: str, phone_link_id: str) -> None:
         """Take a message of the phone.
 
         Args:
             pairing_id: The pairing that the relay names.
             text: The message.
+            phone_link_id: The sign-in of the phone that the relay names.
         """
         now = self._now
         if now is None or not self.expects(pairing_id):
@@ -246,6 +249,7 @@ class Pairings:
                 self._finish(now, "expired" if error.code == "expired" else "failed")
             return
         now.state = "asking"
+        now.phone_link_id = phone_link_id
         now.phone_name, now.digits = request.phone_name, request.digits
         loop = asyncio.get_running_loop()
 
@@ -305,7 +309,7 @@ class Pairings:
             return
         phone, result = now.allowed
         try:
-            await self._relay.transport.add_phone(phone)
+            await self._relay.transport.add_phone(phone, now.phone_link_id)
         except RelayError as error:
             # The server does not pass a message of a phone that it does not know.
             logger.warning("The server did not take a new phone (%s)", error.code)

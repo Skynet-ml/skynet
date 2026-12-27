@@ -72,6 +72,9 @@ describe("KeepAwake", () => {
     fs.rmSync(dir, { recursive: true });
     expect(() => awake.setEnabled(false)).toThrow();
     expect(locks.size).toBe(0);
+    expect(() => awake.setEnabled(true)).toThrow();
+    expect(awake.enabled).toBe(false);
+    expect(locks.size).toBe(0);
   });
 
   it.each([

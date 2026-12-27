@@ -6345,7 +6345,7 @@ def create_generalist_agent_router(
             if feedback_target is not None:
                 feedback_target.user_message_id = None
             clean, parts = split_model_text(text)
-            device = live.steers.get(clean) if live is not None else None
+            device = live.steer_device(clean) if live is not None else None
             message_id = _persist_user_turn(
                 job_store,
                 cast(str, conversation_id),

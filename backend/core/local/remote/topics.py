@@ -11,7 +11,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -52,6 +52,7 @@ _CUT_CONTENT_CHARS = 100_000
 _NAME_CHARS = 256
 # The fields with a real model value, in a stored message, in its tool calls and in an event of a turn.
 _MODEL_FIELDS = frozenset({"model", "served_model"})
+_FILE_FIELDS = ("name", "kind", "problem")
 
 
 class Follower(Protocol):
@@ -71,6 +72,8 @@ class QueuedText:
     # Starts the turn with the settings that the chat has then. It asks the limits again.
     start: Callable[[TurnSettings], Awaitable[Any]] = field(repr=False)
     text: str = field(repr=False)
+    # The name of the phone.
+    device: str
     id: str = field(default_factory=lambda: str(uuid4()))
 
 
@@ -154,6 +157,20 @@ class Topics:
             elif now - feed.used_at >= FEED_SECONDS:
                 del self._feeds[chat_id]
 
+    def kept_chats(self) -> set[str]:
+        """Return the chats that have something in a feed."""
+        return self._feeds.keys() | self._list.chat_ids()
+
+    def hide(self, chat_ids: Iterable[str]) -> None:
+        """Forget the events of chats that no phone may see now.
+
+        Args:
+            chat_ids: The chats.
+        """
+        for chat_id in chat_ids:
+            self._feeds.pop(chat_id, None)
+            self._list.forget_chat(chat_id)
+
     def clear(self) -> None:
         """Forget all feeds and queued texts, when phone control goes off."""
         self._feeds.clear()
@@ -210,7 +227,7 @@ class Topics:
             text: Its JSON text.
         """
         chat_id = turn.chat_id
-        text = self._without_models(text)
+        text = self._for_phone(text)
         if len(text) > _MAX_EVENT_CHARS:
             self.refresh_chat(chat_id)
         else:
@@ -232,8 +249,8 @@ class Topics:
             return
         self.refresh_list()
 
-    def _without_models(self, text: str) -> str:
-        """Replace each real model value in the JSON of an event.
+    def _for_phone(self, text: str) -> str:
+        """Leave out of the JSON of an event what stays on the computer.
 
         Args:
             text: The JSON.
@@ -241,10 +258,10 @@ class Topics:
         Returns:
             The JSON for a phone.
         """
-        # Most events are small pieces of text with no model, and need no second read.
-        if not any(f'"{name}"' in text for name in (*_MODEL_FIELDS, "model_tags")):
+        # Most events are small pieces of text with none of these fields, and need no second read.
+        if not any(f'"{name}"' in text for name in (*_MODEL_FIELDS, "model_tags", "media", "reference_ids")):
             return text
-        return json.dumps(_show_models(json.loads(text), self.shown_model), ensure_ascii=False)
+        return json.dumps(_shown_value(json.loads(text), self.shown_model), ensure_ascii=False)
 
     def _tell_waiting(self, turn: LiveTurn, call_id: str) -> None:
         """Tell the push listener about a request.
@@ -254,7 +271,7 @@ class Topics:
             call_id: The request.
         """
         if self.push is not None:
-            self.push.waiting(turn.chat_id, call_id, f"{turn.id}:{turn.dropped + len(turn.texts)}")
+            self.push.waiting(turn.chat_id, call_id, turn.event_id())
 
     def answered(self, turn: LiveTurn, call_id: str, *, expired: bool) -> None:
         """Tell the followers who answered a request.
@@ -284,7 +301,7 @@ class Topics:
         self.refresh_chat(turn.chat_id)
         if self.push is not None:
             end = "failed" if self._turns.outcome(turn.chat_id) == "failed" else "done"
-            self.push.ended(turn.chat_id, f"{turn.id}:end", None if turn.end.cause == "stopped" else end)
+            self.push.ended(turn.chat_id, f"{turn.log_id}:end", None if turn.end.cause == "stopped" else end)
         self.after_turn(turn)
 
     async def chat_list(self, limits: Limits, cursor: str | None = None) -> dict[str, Any]:
@@ -317,6 +334,7 @@ class Topics:
         changed = False
         for chat_id in gone:
             del self._known[chat_id]
+            self._list.forget_chat(chat_id)
             self._list.add({"type": "list.removed", "chat_id": chat_id})
             changed = True
         # Oldest first, so that the newest chat is the last change.
@@ -492,7 +510,7 @@ class Topics:
         turns = self._turns.running(chat_id)
         # Read before the messages: what comes later is after this number, and a turn that ends writes a mark.
         position = feed.position
-        live = _describe_turn(turns[-1], self._without_models) if turns else None
+        live = _describe_turn(turns[-1], self._for_phone) if turns else None
         fields: dict[str, Any] = {
             "log_id": feed.log_id,
             "last_event_id": feed.event_id(position),
@@ -558,8 +576,47 @@ def approved_folder(limits: Limits, path: str) -> Folder | None:
     return next((folder for folder in limits.folders if _holds(folder.path, path)), None)
 
 
-def _show_models(value: Any, shown: Callable[[str], tuple[str, str] | None]) -> Any:
-    """Replace each real model value by what a phone may see.
+def chat_ids(value: Any) -> set[str]:
+    """Find the chats whose content is in events or in an answer.
+
+    Args:
+        value: Events of ``EVENTS``, or the body of a result.
+
+    Returns:
+        The ids. A ``list.removed`` event has none: it only says that a chat is gone.
+    """
+    if isinstance(value, list):
+        return set().union(*map(chat_ids, value))
+    if not isinstance(value, dict) or value.get("type") == "list.removed":
+        return set()
+    own = {value["chat_id"]} if isinstance(value.get("chat_id"), str) else set()
+    return own.union(*map(chat_ids, value.values()))
+
+
+def without_chats(value: Any, hidden: Collection[str]) -> Any:
+    """Leave hidden chats out of events or of an answer.
+
+    Args:
+        value: What :func:`chat_ids` read.
+        hidden: The chats.
+
+    Returns:
+        A list without the items of these chats. ``None`` for a value that is itself about one.
+    """
+    if isinstance(value, list):
+        return [item for item in (without_chats(item, hidden) for item in value) if item is not None]
+    if not isinstance(value, dict) or value.get("type") == "list.removed":
+        return value
+    if value.get("chat_id") in hidden:
+        return None
+    found = {name: without_chats(item, hidden) for name, item in value.items()}
+    return None if any(item is None for item in found.values()) else found
+
+
+def _shown_value(value: Any, shown: Callable[[str], tuple[str, str] | None]) -> Any:
+    """Replace each real model value by what a phone may see, and leave out the ids of files.
+
+    No command takes the id of a file from a chat, so a phone has no use for one.
 
     Args:
         value: The JSON value of a message or an event.
@@ -569,7 +626,7 @@ def _show_models(value: Any, shown: Callable[[str], tuple[str, str] | None]) -> 
         A new value. A field or a tag whose model must stay on the computer is not in it.
     """
     if isinstance(value, list):
-        return [_show_models(item, shown) for item in value]
+        return [_shown_value(item, shown) for item in value]
     if not isinstance(value, dict):
         return value
     found: dict[str, Any] = {}
@@ -577,11 +634,16 @@ def _show_models(value: Any, shown: Callable[[str], tuple[str, str] | None]) -> 
         if name == "model_tags" and isinstance(item, list):
             pairs = [shown(str(tag.get("value"))) for tag in item if isinstance(tag, dict)]
             found[name] = [{"value": pair[0], "label": pair[1]} for pair in pairs if pair is not None]
+        elif name == "media" and isinstance(item, list):
+            files = [file for file in item if isinstance(file, dict)]
+            found[name] = [{key: file[key] for key in _FILE_FIELDS if key in file} for file in files]
+        elif name == "reference_ids":
+            continue
         elif name in _MODEL_FIELDS and isinstance(item, str):
             if (pair := shown(item)) is not None:
                 found[name] = pair[0]
         else:
-            found[name] = _show_models(item, shown)
+            found[name] = _shown_value(item, shown)
     return found
 
 
@@ -598,7 +660,7 @@ def _message(index: int, message: Any, most: int, shown: Callable[[str], tuple[s
         The id and the JSON of the message. A message that is too large comes without its tool calls and is marked
         with ``cut``.
     """
-    value = _show_models(message.model_dump(mode="json", exclude_none=True), shown)
+    value = _shown_value(message.model_dump(mode="json", exclude_none=True), shown)
     text = json.dumps(value, ensure_ascii=False)
     if len(text) > most:
         kept = {name: value[name] for name in ("role", "model", "id", "created_at", "from_device") if name in value}

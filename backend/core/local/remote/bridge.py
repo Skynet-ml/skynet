@@ -22,6 +22,7 @@ from collections import defaultdict
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import Engine
@@ -50,7 +51,7 @@ from . import computer_key, policy
 from .command_log import StoredCommandLog, _is_id
 from .dialog_proof import Change
 from .handlers import attachments, changes, chats, controls, files, git, new_chat, route, tasks, terminal
-from .handlers.base import AgentRoutes, CommandContext, ComputerFacts, GroupHandler, PhoneEnd, Services
+from .handlers.base import AgentRoutes, CommandContext, ComputerFacts, GroupHandler, PhoneEnd, Services, failed
 from .pairings import Pairings
 from .phone_session import PhoneLink, PhoneSession, Route
 from .policy import SWITCHED_GROUPS, ChatMissingError, LimitError, Limits, chat_folders
@@ -66,7 +67,7 @@ from .relay import (
     SessionWanted,
     Transport,
 )
-from .topics import PushListener, Topics, approved_folder
+from .topics import PushListener, Topics, approved_folder, chat_ids, without_chats
 from .turns import LiveTurn, LiveTurns, RemoteTurn, TurnSettings, live_turns
 
 logger = logging.getLogger(__name__)
@@ -88,6 +89,8 @@ DIRECT_ROOM_BYTES = 1024 * 1024
 # The desktop app gives it. The bundle id is no source: a release sets the version after the bundle is made.
 APP_VERSION = (app_env("APP_DESKTOP_VERSION") or "")[:256]
 _APPLY_SECONDS = 5.0
+# Shorter, because a route waits for it.
+_TURN_OFF_SECONDS = 3.0
 
 
 @dataclass(eq=False)
@@ -180,6 +183,8 @@ class Bridge:
         self._gate = threading.RLock()
         # The limits from the last read. ``None`` allows nothing.
         self._limits: Limits | None = None
+        # When this process first saw each pairing, on the monotonic clock. No feed is older than the process.
+        self._paired_at: dict[tuple[str, datetime], float] = {}
         self._key: Any = None
         self._account = ""
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -354,6 +359,9 @@ class Bridge:
                     self._account = (link.account_label or "") if link is not None else ""
                     if self._key is None:
                         self._key = computer_key.signing_key(self._engine, self.username)
+                now = time.monotonic()
+                pairings = [(phone.phone_id, phone.paired_at) for phone in limits.phones]
+                self._paired_at = {pairing: self._paired_at.get(pairing, now) for pairing in pairings}
                 self._limits = limits
             except Exception:
                 self._limits = None
@@ -374,6 +382,8 @@ class Bridge:
             for phone_id in list(self._phones):
                 if not self._is_paired_id(phone_id):
                     self._drop_phone(phone_id)
+            assert isinstance(self._chats, chats.Handler)
+            await self._chats.drop_unpaired()
             await asyncio.to_thread(self._tell_change, limits)
             if limits is not None:
                 paired = {phone.phone_id for phone in limits.phones}
@@ -396,6 +406,8 @@ class Bridge:
                 self._on = []
                 self._topics.clear()
                 self._turns.listener = None
+                if limits is not None:
+                    await self._turn_off_at_server()
             if is_on and limits is not None:
                 await self._show_limits(limits)
                 if self.relay.state == "online":
@@ -423,6 +435,17 @@ class Bridge:
                 self._tell_ended(phone_id, "quit" if self._is_quitting else "off")
         self._told, self._told_phones = limits, paired
 
+    async def _turn_off_at_server(self) -> None:
+        """Tell the server that the person turned phone control off, so that no phone tries this computer.
+
+        A server that does not hear it still sees after 45 seconds that this computer is offline.
+        """
+        try:
+            async with asyncio.timeout(_TURN_OFF_SECONDS):
+                await self._transport.turn_off()
+        except (RelayError, TimeoutError) as error:
+            logger.info("The server did not hear that phone control is off (%s)", type(error).__name__)
+
     async def _tell_phones(self) -> None:
         """Tell the server which phones are paired, so that it drops one that the person removed here.
 
@@ -430,8 +453,8 @@ class Bridge:
         """
         try:
             await self._transport.keep_phones(self.paired_ids())
-        except RelayError as error:
-            logger.info("The server did not take the list of phones (%s)", error.code)
+        except (RelayError, LimitError) as error:
+            logger.info("The server did not take the list of phones (%s)", type(error).__name__)
 
     async def _stop_refused(self) -> None:
         """Cancel each running command that the limits do not allow any more. One with no context is checked later."""
@@ -462,7 +485,9 @@ class Bridge:
         """
         sessions = self._sessions()
         followed = {session.chat_id for session in sessions if session.chat_id is not None}
-        allowed = await asyncio.to_thread(self._allowed_chats, limits, followed) if followed else set()
+        needed = followed | self._topics.kept_chats()
+        allowed = await asyncio.to_thread(self._allowed_chats, limits, needed) if needed else set()
+        self._topics.hide(needed - allowed)
         for session in sessions:
             if session.chat_id is not None and session.chat_id not in allowed:
                 session.follow_chat(None)
@@ -483,6 +508,25 @@ class Bridge:
         with Session(self._engine) as session:
             rows = [session.get(AgentConversationModel, chat_id) for chat_id in chat_ids]
             return {row.id for row in rows if row is not None and limits.allows_chat(row)}
+
+    async def _visible(self, value: Any) -> Any:
+        """Leave out what the limits hide now. Nothing may wait between this and the send.
+
+        Args:
+            value: Events, or the body of an answer.
+
+        Returns:
+            The rest, or ``None`` when the value itself is about a hidden chat.
+        """
+        found = chat_ids(value)
+        while found:
+            limits = self._limits
+            allowed = await asyncio.to_thread(self._allowed_chats, limits, found) if limits is not None else set()
+            # A change in the meantime wins.
+            if limits is self._limits:
+                hidden = found - allowed
+                return without_chats(value, hidden) if hidden else value
+        return value
 
     async def _keep_house(self) -> None:
         """End old sessions, and see changes that another process stored."""
@@ -853,10 +897,21 @@ class Bridge:
             link.close()
             return
         channel = ComputerChannel(opened, self._key, paired, _now_ms)
+        # The limits can be newer than the ones of the check above, and then the phone starts with no old event.
+        seen = [at for (known, _), at in self._paired_at.items() if known == phone_id]
         old = phone.sessions.get(route_name)
         phone.gone_at = None
         session = PhoneSession(
-            paired, link, opened, channel, self._topics, self._session_ended, self._shown_limits, self._limits_or_refuse
+            paired,
+            link,
+            opened,
+            channel,
+            self._topics,
+            self._session_ended,
+            self._shown_limits,
+            self._limits_or_refuse,
+            max(seen, default=time.monotonic()),
+            self._visible,
         )
         phone.sessions[route_name] = session
         if old is not None:
@@ -910,8 +965,6 @@ class Bridge:
             if running.phone_id == phone_id:
                 self._cancel(running)
         self.relay.forget("phone", phone_id)
-        assert isinstance(self._chats, chats.Handler)
-        self._chats.drop_phone(phone_id)
 
     def _tell_ended(self, phone_id: str, reason: PhoneEnd) -> None:
         """Let each handler end what a phone left. It runs in a worker thread.
@@ -1011,6 +1064,14 @@ class Bridge:
                 # The commands of one group keep their order, for example the input of a terminal.
                 async with phone.lanes[handler.group]:
                     result = await self._logged(session, command, running, then)
+            if result.code == Code.OK and not result.repeated:
+                shown = await self._visible(dict(result.body))
+                if shown is not None:
+                    result = replace(result, body=shown)
+                else:
+                    running.is_refused = True
+                    if running.context is None or not running.context.is_committed:
+                        result = Result(Code.NOT_ALLOWED)
         except RemoteControlError:
             # The phone was removed.
             session.end()
@@ -1104,6 +1165,10 @@ class Bridge:
         running.context = context
         # A change that came during the first check found no context, so it could not cancel this command.
         await asyncio.to_thread(self._check_again, context)
+        own = self.handlers["attachments"].is_own_file
+        for media_id in command.body.get("media_ids", ()):
+            if not await asyncio.to_thread(own, context.phone_id, media_id):
+                return failed("unknown_file", "Your computer does not have this file. Send it again.")
         if inspect.iscoroutinefunction(run):
             return await run(context)
         found = await asyncio.to_thread(run, context)
@@ -1242,8 +1307,12 @@ class Bridge:
         self.on_change()
 
     def paired_ids(self) -> list[str]:
-        """Return the ids of all paired phones."""
-        return [phone.phone_id for phone in self.paired_phones()]
+        """Return the ids of all paired phones.
+
+        Raises:
+            LimitError: Phone control is off, or nobody can read the limits.
+        """
+        return [phone.phone_id for phone in self._limits_or_refuse().phones]
 
     def relay_frame(self, frame: Frame) -> None:
         """Take a frame of the relay.
@@ -1261,7 +1330,7 @@ class Bridge:
             if session is not None:
                 session.lost_at = None if frame.connected else session.lost_at or time.monotonic()
         elif isinstance(frame, PairingText) and self.pairings.expects(frame.pairing_id):
-            self._run(self.pairings.receive(frame.pairing_id, frame.text))
+            self._run(self.pairings.receive(frame.pairing_id, frame.text, frame.phone_link_id))
 
     def relay_overflow(self, phone_id: str) -> None:
         """End the relay session of a phone that lost texts.

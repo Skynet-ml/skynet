@@ -374,16 +374,22 @@ function ItemRow({
 function PowerRows({ bridge }: { bridge: PhoneControlBridge }) {
   const [power, setPower] = React.useState<PhonePowerState | null>(null);
   const latest = React.useRef(0);
-  const ask = React.useCallback(async (send: () => Promise<PhonePowerState | null>) => {
-    const turn = ++latest.current;
-    try {
-      const answer = await send();
-      // An answer that comes after a newer question is old.
-      if (answer && turn === latest.current) setPower(answer);
-    } catch (err) {
-      toast.error(userErrorMessage(err, msg("settings.phone.failed")));
-    }
-  }, []);
+  const ask = React.useCallback(
+    async (send: () => Promise<PhonePowerState | null>) => {
+      const turn = ++latest.current;
+      try {
+        const answer = await send();
+        // An answer that comes after a newer question is old.
+        if (answer && turn === latest.current) setPower(answer);
+      } catch (err) {
+        toast.error(userErrorMessage(err, msg("settings.phone.failed")));
+        // A refused change can still hold, so show what the desktop app says now.
+        const now = await bridge.power().catch(() => null);
+        if (now && turn === latest.current) setPower(now);
+      }
+    },
+    [bridge],
+  );
   React.useEffect(() => {
     // The person can change the login items in the settings of the system, and then come back.
     const read = () => void ask(bridge.power);

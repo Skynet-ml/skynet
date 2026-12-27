@@ -38,7 +38,18 @@ from ...api.routers.local_remote_control import create_local_remote_control_rout
 from ...config import settings
 from ...connectors.vault import ConnectorVault
 from ...remote_control.pairing import RemoteControlError
-from ...remote_control.protocol import COMMANDS, GROUPS, Code, Result, approval_hash
+from ...remote_control.protocol import (
+    COMMANDS,
+    EVENTS,
+    GROUPS,
+    MAX_PARTS,
+    MAX_PLAINTEXT_BYTES,
+    MAX_WIRE_BYTES,
+    Code,
+    Result,
+    _check,
+    approval_hash,
+)
 from ...service_gateway.agents import cli_turn, generalist
 from ...service_gateway.agents.chat_stop import TurnEnd
 from ...service_gateway.tests.test_cli_turn import _FakeFactory, _FakeProvider, _program
@@ -74,7 +85,15 @@ from ..remote.bridge import Bridge
 from ..remote.feed import Feed
 from ..remote.handlers import chats
 from ..remote.handlers.base import GroupHandler
-from ..remote.relay import PairingText, PhonePresence, PhoneText, SessionWanted
+from ..remote.relay import (
+    MAX_ALL_UNSENT_BYTES,
+    MAX_UNSENT_BYTES,
+    PairingText,
+    PhonePresence,
+    PhoneText,
+    RelayConnection,
+    SessionWanted,
+)
 from ..remote.turns import LiveTurn, LiveTurns, RemoteTurn, TurnSettings, live_turns
 from .fake_phone import FakePhone, FakeRelay, base
 
@@ -979,6 +998,16 @@ PRIVATE_MODELS = (
     "ollama/private-weights latest",
     "openrouter/a/b/private-weights",
     "~/private-weights",
+    "openrouter::openrouter/org/private-weights",
+    "openai::openai/private-weights",
+)
+# No real keys: each one only has the form of a key.
+KEY_FORMS = (
+    "openai/sk-test-abcdef1234567890",
+    "gsk_testtesttest1234567890testtest",
+    "xai-testtesttest1234567890test",
+    "0123456789abcdef0123456789abcdef",
+    "openai/00000000-0000-4000-8000-000000000000",
 )
 
 
@@ -988,9 +1017,9 @@ PRIVATE_MODELS = (
         ("claude/opus-5", ("claude/opus-5", "opus-5")),
         ("gpt-5.5", ("gpt-5.5", "gpt-5.5")),
         ("openrouter/org/model:free", ("openrouter/org/model:free", "model:free")),
-        ("openrouter::openrouter/org/model", ("openrouter::openrouter/org/model", "model")),
+        ("claude/claude-sonnet-4-5-20250929", ("claude/claude-sonnet-4-5-20250929", "claude-sonnet-4-5-20250929")),
         ("", None),
-        *((value, None) for value in PRIVATE_MODELS),
+        *((value, None) for value in (*PRIVATE_MODELS, *KEY_FORMS)),
     ],
 )
 def test_only_a_plain_model_name_is_shown(value: str, shown: tuple[str, str] | None) -> None:
@@ -1006,6 +1035,7 @@ async def test_a_private_model_never_reaches_the_phone(world: World, value: str)
     meta = {
         "turn_settings": TurnSettings(model=value).stored(),
         "model_tags": [{"value": value, "label": "private-weights"}, {"value": MODEL, "label": "M1"}],
+        "media": [{"id": "secret-file-id", "name": "a.png", "kind": "image", "card": "secret-file-id"}],
     }
     with Session(world.engine) as session, session.begin():
         session.add(AgentMessageModel(conversation_id=CHAT, role="user", content="hi", router_metadata=meta))
@@ -1046,9 +1076,11 @@ async def test_a_private_model_never_reaches_the_phone(world: World, value: str)
         live_turns._turns.pop(CHAT)
     text = json.dumps([opened, event], ensure_ascii=False)
     assert "private-weights" not in text
+    assert "secret-file-id" not in text
     assert "early" in text
     assert "model" not in opened["chat"]
     messages = [json.loads(message["data"]) for message in opened["messages"]]
+    assert messages[0]["media"] == [{"name": "a.png", "kind": "image"}]
     assert messages[0]["model_tags"] == [{"value": MODEL, "label": "m1"}]
     assert "model" not in messages[1]
     assert json.loads(event["data"])["data"] == {"assistant_message": "late", "served_model": MODEL}
@@ -1064,6 +1096,343 @@ async def test_a_handler_names_the_models(world: World) -> None:
     opened = (await phone.ask("chats.open", {}, chat=CHAT))["body"]
     assert (opened["chat"]["model"], opened["chat"]["model_label"]) == ("m-123", "My model")
     assert json.loads(opened["messages"][0]["data"])["model"] == "m-123"
+
+
+async def take_out(world: World, chat: str = CHAT) -> None:
+    """Take a chat out as the route does.
+
+    Args:
+        world: The computer.
+        chat: The chat.
+    """
+    await on_thread(policy.set_chat, world.engine, USER, chat, False)
+    await on_thread(world.bridge.limits_changed)
+
+
+def other_phone(relay: FakeRelay) -> FakePhone:
+    """Make a second phone.
+
+    Args:
+        relay: The way to the computer.
+
+    Returns:
+        The phone with its own test keys.
+    """
+    return FakePhone(relay, "Second phone", ec.generate_private_key(ec.SECP256R1()), base.COMMAND_KEY)
+
+
+@pytest.mark.parametrize("is_taken_out", [True, False])
+async def test_a_new_phone_gets_no_event_from_before_its_pairing(world: World, is_taken_out: bool) -> None:
+    """Neither the start of the list feed nor the one of a chat feed gives it an old title or an old event."""
+    first = await world.phone()
+    after = (await first.ask("chats.list"))["body"]["last_event_id"]
+    assert (await first.ask("chats.follow_list", {"after": after}))["code"] == "ok"
+    opened = (await first.ask("chats.open", chat=CHAT))["body"]
+    world.bridge._topics.add(CHAT, {"type": "chat.event", "data": json.dumps(MARKER)})
+    with Session(world.engine) as session, session.begin():
+        session.get_one(AgentConversationModel, CHAT).title = MARKER
+    world.bridge._topics.refresh_list()
+    assert (await first.event("list.changed"))["chat"]["title"] == MARKER
+    with Session(world.engine) as session, session.begin():
+        session.get_one(AgentConversationModel, CHAT).title = "new title"
+    world.bridge._topics.refresh_list()
+    assert (await first.event("list.changed"))["chat"]["title"] == "new title"
+    if is_taken_out:
+        await take_out(world)
+        # Nothing of the chat stays, also for a phone that could read it before.
+        assert CHAT not in world.bridge._topics.kept_chats()
+    second = await world.phone(other_phone(world.relay))
+    log_id = after.partition(":")[0]
+    await second.ask("chats.follow_list", {"after": f"{log_id}:0"})
+    shown = await second.event("list.snapshot")
+    code = (await second.ask("chats.follow", {"log_id": opened["log_id"]}, chat=CHAT))["code"]
+    assert code == ("not_allowed" if is_taken_out else "ok")
+    if not is_taken_out:
+        shown = [shown, await second.event("chat.snapshot")]
+    await second.ask("limits.read")
+    assert MARKER not in json.dumps([shown, second.events, second.results])
+
+
+async def test_a_phone_that_was_away_gets_no_old_card_of_a_hidden_chat(world: World) -> None:
+    """The events of the other chats keep their numbers, and the phone hears only that the chat is gone."""
+    phone = await world.phone()
+    after = (await phone.ask("chats.list"))["body"]["last_event_id"]
+    with Session(world.engine) as session, session.begin():
+        session.get_one(AgentConversationModel, CHAT).title = MARKER
+    await phone.ask("chats.list")
+    await take_out(world)
+    await phone.ask("chats.list")
+    assert (await phone.ask("chats.follow_list", {"after": after}))["code"] == "ok"
+    assert (await phone.event("list.removed"))["chat_id"] == CHAT
+    assert MARKER not in json.dumps(phone.events)
+
+
+@pytest.mark.parametrize("command", ["chats.send", "chats.steer", "new_chat.start"])
+async def test_a_phone_names_only_files_that_it_sent(
+    world: World, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """Without the store of the files each id is refused. With it, only the files of this phone reach the handler."""
+    ran: list[str] = []
+    phone = await world.phone()
+    world.bridge._commands[command] = lambda context: ran.append(context.phone_id) or Result(Code.FAILED, reason="ran")
+    ids: dict[str, str] = {"chat": CHAT, "turn": "t"} if command == "chats.steer" else {"chat": CHAT}
+    body: dict[str, Any] = {"text": "look", "client_turn_id": "t"}
+    if command == "chats.steer":
+        del body["client_turn_id"]
+    elif command == "new_chat.start":
+        ids = {}
+        body = {**NEW_CHAT}
+        monkeypatch.setattr(world.bridge.handlers["new_chat"], "policy_folder", lambda *_: str(world.project))
+    refused = await phone.ask(command, {**body, "media_ids": ["file-1"]}, **ids)
+    assert (refused["code"], refused["reason"], ran) == ("failed", "unknown_file", [])
+    files = world.bridge.handlers["attachments"]
+    replace_part(files, "is_own_file", lambda phone_id, media_id: (phone_id, media_id) == (phone.id, "file-1"))
+    assert (await phone.ask(command, {**body, "media_ids": ["file-1", "file-2"]}, **ids))["reason"] == "unknown_file"
+    assert (await phone.ask(command, {**body, "media_ids": ["file-1"]}, **ids))["reason"] == "ran"
+    assert ran == [phone.id]
+
+
+@pytest.mark.parametrize("moment", ["later", "in the post"])
+async def test_a_removed_phone_takes_its_unread_steer_along(
+    world: World, monkeypatch: pytest.MonkeyPatch, moment: str
+) -> None:
+    """The turn of the desk goes on, and never reads the text. The text of another phone stays."""
+    release = asyncio.Event()
+    world.script = holding(release)
+    phone = await world.phone()
+    second = await world.phone(other_phone(world.relay))
+    window = world.desk()
+    turn = await world.turn()
+    assert (await second.ask("chats.steer", {"text": "stays"}, chat=CHAT, turn=turn.id))["code"] == "ok"
+    store = chats.get_steer_store()
+
+    async def remove() -> None:
+        """Remove the first phone as the route does."""
+        await on_thread(policy.remove_phone, world.engine, USER, phone.id)
+        await on_thread(world.bridge.limits_changed)
+
+    if moment == "later":
+        assert (await phone.ask("chats.steer", {"text": MARKER}, chat=CHAT, turn=turn.id))["code"] == "ok"
+        await remove()
+    else:
+        real = asyncio.to_thread
+
+        async def slow(call: Any, *args: Any, **named: Any) -> Any:
+            """Remove the phone after the post, before the handler knows the id."""
+            found = await real(call, *args, **named)
+            if getattr(call, "__name__", "") == "post" and turn.steer_device(MARKER):
+                monkeypatch.setattr(asyncio, "to_thread", real)
+                await remove()
+            return found
+
+        monkeypatch.setattr(asyncio, "to_thread", slow)
+        phone.command("chats.steer", {"text": MARKER}, chat=CHAT, turn=turn.id)
+        await until(lambda: turn.steer_device(MARKER))
+    await until(lambda: turn.steer_device(MARKER) is None)
+    left, _ = store.withdraw(USER, turn.steer_key, None)
+    assert left == list(turn.steer_ids)
+    assert [text.text for text in turn.steer_ids.values()] == ["stays"]
+    release.set()
+    await asyncio.wait_for(window.task, 10)
+    assert MARKER not in repr([row.content for row in world.messages()])
+
+
+@pytest.mark.parametrize("removed_first", [True, False])
+async def test_the_same_steer_of_two_phones_keeps_the_right_name(world: World, removed_first: bool) -> None:
+    """The text of the phone that stays has its name, whichever phone sent first. A failed one changes no name."""
+    release = asyncio.Event()
+    world.script = holding(release)
+    gone = await world.phone()
+    stays = await world.phone(other_phone(world.relay))
+    world.desk()
+    turn = await world.turn()
+    for phone in (gone, stays) if removed_first else (stays, gone):
+        assert (await phone.ask("chats.steer", {"text": "ok"}, chat=CHAT, turn=turn.id))["code"] == "ok"
+    first = gone if removed_first else stays
+    assert turn.steer_device("ok") == first.name
+    await on_thread(policy.remove_phone, world.engine, USER, gone.id)
+    await on_thread(world.bridge.limits_changed)
+    assert turn.steer_device("ok") == stays.name
+    assert [text.device for text in turn.steer_ids.values()] == [stays.name]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(chats.get_steer_store(), "post", lambda *_: (_ for _ in ()).throw(chats.SteerLimitError("full")))
+        assert (await stays.ask("chats.steer", {"text": "ok"}, chat=CHAT, turn=turn.id))["reason"] == "queue_full"
+    assert turn.steers["ok"] == [stays.name]
+    release.set()
+
+
+def test_each_steer_takes_its_own_name() -> None:
+    """Two phones sent the same text, and the turn reads one after the other."""
+    turn = LiveTurn(CHAT, USER, TurnSettings(), TurnEnd())
+    turn.add_steer("ok", "A")
+    turn.add_steer("ok", "B")
+    applied = {"event": "steer_applied", "data": {"ids": ["1"], "text": "ok"}}
+    named = [live_turns._with_device(turn, applied)["data"].get("from_device") for _ in range(3)]
+    assert named == ["A", "B", None]
+
+
+# These say nothing about a chat. A new event needs a ``chat_id``, or a place here after a decision.
+EVENTS_WITH_NO_CHAT = {"limits.changed", "terminal.output", "terminal.ended"}
+
+
+def sample(schema: Any, chat: str) -> Any:
+    """Make the smallest value that a schema of the contract allows.
+
+    Args:
+        schema: The schema.
+        chat: The value of each ``chat_id``.
+
+    Returns:
+        The value.
+    """
+    if schema["type"] == "object":
+        names = [*schema["required"], *schema.get("oneOf", [{"required": []}])[0]["required"]]
+        # An optional card can hold a chat too.
+        names += [name for name in schema["properties"] if name == "snapshot"]
+        return {name: chat if name == "chat_id" else sample(schema["properties"][name], chat) for name in names}
+    if schema["type"] == "array":
+        return [sample(schema["items"], chat) for _ in range(max(schema["minItems"], 1))]
+    if schema["type"] == "integer":
+        return schema["minimum"]
+    if schema["type"] == "boolean":
+        return False
+    texts = [
+        *schema.get("enum", ()),
+        "a",
+        "a" * 40,
+        "A" * 43,
+        "UTC",
+        "a/b",
+        "{}",
+        "YQ",
+        "",
+        "a" * 22,
+        "a" * 64,
+        "192.168.1.2",
+    ]
+    for text in texts:
+        try:
+            _check(text, schema)
+        except RemoteControlError:
+            continue
+        return text
+    raise AssertionError(schema)
+
+
+def test_each_event_names_its_chat() -> None:
+    """The one filter for hidden chats reads ``chat_id``, so each event about a chat must have it."""
+    for name, schema in EVENTS.items():
+        found = topics.chat_ids({"type": name, **sample(schema, CHAT)})
+        assert found == (set() if name in EVENTS_WITH_NO_CHAT | {"list.removed"} else {CHAT}), name
+
+
+async def test_nothing_of_a_hidden_chat_goes_out_and_nothing_to_a_removed_phone(world: World) -> None:
+    """Walk each event, each answer and each command of the contract, so that a later handler opens no hole."""
+    ran: list[str] = []
+    secret = TAKEN
+    phone = await world.phone()
+
+    def answer(name: str) -> Callable[[Any], Result]:
+        """Build a handler that answers with a hidden chat wherever the contract has a place for one.
+
+        Args:
+            name: The command.
+
+        Returns:
+            The handler.
+        """
+
+        def run(_context: Any) -> Result:
+            """Answer."""
+            ran.append(name)
+            return Result(Code.OK, sample(COMMANDS[name].result, secret))
+
+        return run
+
+    world.bridge._commands = {name: answer(name) for name in COMMANDS}
+    for handler in world.bridge.handlers.values():
+        replace_part(handler, "policy_folder", lambda _command, _limits: str(world.project))
+    await world.change(terminal=True, files=True, git=True, route=True, session_approval=True)
+    with Session(world.engine) as session:
+        folder_id = session.scalars(select(RemoteControlFolderModel.id)).one()
+
+    # Each event, as a handler sends it, and as a feed gives it.
+    world.bridge.emit(phone.id, [{"type": name, **sample(schema, secret)} for name, schema in EVENTS.items()])
+    world.bridge.emit(phone.id, [{"type": name, **sample(schema, CHAT)} for name, schema in EVENTS.items()])
+    await until(lambda: not next(iter(world.bridge._phones[phone.id].sessions.values()))._pushed)
+    session_now = next(iter(world.bridge._phones[phone.id].sessions.values()))
+    world.bridge._topics.chat_feed(secret)
+    session_now.follow_chat(secret)
+    world.bridge._topics.add(secret, {"type": "chat.event", "data": json.dumps(MARKER)})
+    await asyncio.sleep(0.1)
+    session_now.follow_chat(None)
+
+    # Each command: about the hidden chat, and about another one with an answer that has the hidden one.
+    refused, answered = set(), {}
+    for name, spec in COMMANDS.items():
+        body = sample(spec.body, secret)
+        if "folder_id" in body:
+            body["folder_id"] = folder_id
+        body.pop("media_ids", None)
+        for chat in (secret, CHAT):
+            ids = dict.fromkeys(spec.ids, "id-1") | ({"chat": chat} if "chat" in spec.ids else {})
+            found = await phone.ask(name, body, **ids)
+            if "chat" in spec.ids and chat == secret:
+                assert (found["code"], found["body"]) == ("not_allowed", {}), name
+                refused.add(name)
+            else:
+                answered[name] = found
+    assert refused == {name for name, spec in COMMANDS.items() if "chat" in spec.ids}
+    assert set(ran) == set(COMMANDS)
+    assert {found["reason"] for found in answered.values()} == {""}
+    # The answer of ``chats.list`` loses the row, and an answer that is itself about the chat is refused.
+    assert answered["chats.list"]["body"]["chats"] == []
+    assert (answered["chats.open"]["code"], answered["new_chat.start"]["code"]) == ("not_allowed", "not_allowed")
+    events, phone.events = phone.events, []
+    names = [event["type"] for event in events]
+    assert {name for name in EVENTS if name not in names} == set()
+    hidden = [event for event in events if secret in json.dumps(event) or MARKER in json.dumps(event)]
+    assert {event["type"] for event in hidden} == {"list.removed"}
+    assert not any(secret in json.dumps(found) for found in answered.values())
+
+    # After the removal, no source has a way to the phone.
+    ran.clear()
+    await on_thread(policy.remove_phone, world.engine, USER, phone.id)
+    await on_thread(world.bridge.limits_changed)
+    waiting = world.relay.posted[phone.id]
+    while not waiting.empty():
+        waiting.get_nowait()
+    world.bridge.emit(phone.id, [{"type": name, **sample(schema, CHAT)} for name, schema in EVENTS.items()])
+    world.bridge._topics.chat_feed(CHAT)
+    world.bridge._topics.add(CHAT, {"type": "chat.event", "data": json.dumps(MARKER)})
+    for name, spec in COMMANDS.items():
+        ids: dict[str, Any] = {field: CHAT if field == "chat" else "id-1" for field in spec.ids}
+        phone.command(name, sample(spec.body, CHAT), **ids)
+    world.relay.frames_in.put_nowait(SessionWanted(phone.id))
+    await until(world.relay.frames_in.empty)
+    await asyncio.sleep(0.2)
+    assert (waiting.empty(), ran) == (True, [])
+
+
+async def test_a_change_during_the_last_check_wins(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A chat that is taken out while the events wait for their check gives nothing."""
+    phone = await world.phone()
+    real = world.bridge._allowed_chats
+
+    def late(limits: Any, chat_ids: set[str]) -> set[str]:
+        """Take the chat out after the first read."""
+        found = real(limits, chat_ids)
+        monkeypatch.setattr(world.bridge, "_allowed_chats", real)
+        policy.set_chat(world.engine, USER, CHAT, False)
+        world.bridge._read_state()
+        return found
+
+    monkeypatch.setattr(world.bridge, "_allowed_chats", late)
+    event = {"type": "chat.event", "chat_id": CHAT, "event_id": "e", "data": json.dumps(MARKER)}
+    world.bridge.emit(phone.id, [event])
+    await until(lambda: world.bridge._allowed_chats == real)
+    await phone.ask("limits.read")
+    assert phone.events == []
 
 
 async def test_the_facts_for_a_handler(world: World) -> None:
@@ -1123,7 +1492,7 @@ async def test_a_steer_that_nobody_read_is_the_next_message(world: World) -> Non
     assert wrong["code"] == "not_waiting"
     assert (await phone.ask("chats.steer", {"text": "also this"}, chat=CHAT, turn=turn_id))["code"] == "ok"
     turn = await world.turn()
-    assert turn.steers == {"also this": phone.name}
+    assert turn.steer_device("also this") == phone.name
     world.script = finish_turn
     release.set()
     await until(lambda: len(world.messages()) == 4)
@@ -1138,7 +1507,7 @@ async def test_a_refused_steer_leaves_nothing(world: World) -> None:
     turn = await world.turn()
     answer = await phone.ask("chats.steer", {"text": "x" * 30_000}, chat=CHAT, turn=turn.id)
     assert answer["reason"] == "too_long"
-    assert (turn.steers, turn.steer_ids) == ({}, {})
+    assert (turn.steer_device("x" * 30_000), turn.steer_ids) == (None, {})
 
 
 async def test_compact_is_only_for_a_waiting_chat_on_a_skynet_model(world: World) -> None:
@@ -1462,7 +1831,7 @@ async def test_the_subagent_of_a_request_reaches_the_phone(world: World) -> None
     assert shown["data"]["subagent"] == {"id": "sub-1", "name": "Tester"}
     assert turn.approvals["c"]["subagent"] == {"id": "sub-1", "name": "Tester"}
     feed = world.bridge._topics.chat_feed(CHAT)
-    events, _ = feed.read(0) or ([], 0)
+    events, _ = feed.read(0, 0) or ([], 0)
     assert events[-1]["approval"]["subagent"]["name"] == "Tester"
 
 
@@ -1723,6 +2092,30 @@ async def test_off_ends_the_session_and_nothing_goes_out(world: World) -> None:
     with pytest.raises(RemoteControlError):
         session.channel.events([])
     assert (world.bridge.connection, session.is_open) == ("off", False)
+    assert world.relay.times_off == 1
+    # An empty list would remove each phone at the server.
+    with pytest.raises(policy.LimitError):
+        world.bridge.paired_ids()
+
+
+async def test_a_quit_leaves_phone_control_on_at_the_server(world: World) -> None:
+    """Only the person turns it off. A server that does not answer does not hold the switch."""
+    await until(lambda: world.bridge.connection == "online")
+    await world.bridge.stop()
+    assert world.relay.times_off == 0
+    await world.bridge.start()
+
+    async def never() -> None:
+        """Do not answer."""
+        await asyncio.Event().wait()
+
+    replace_part(world.relay, "turn_off", never)
+    replace_part(bridge_module, "_TURN_OFF_SECONDS", 0.05)
+    try:
+        await asyncio.wait_for(world.change(enabled=False), 5)
+    finally:
+        replace_part(bridge_module, "_TURN_OFF_SECONDS", 3.0)
+    assert world.bridge.connection == "off"
 
 
 async def test_disconnect_now_holds_the_phone_off(world: World) -> None:
@@ -1885,6 +2278,49 @@ async def test_a_phone_that_does_not_read_loses_its_session(world: World) -> Non
     assert world.bridge.relay._sizes == {}
 
 
+async def test_the_largest_answer_reaches_the_phone(world: World) -> None:
+    """An answer of 64 parts fits, also with other texts before it, and one more large answer ends the session."""
+    phone = await world.phone()
+    diff = "\x01" * ((MAX_PARTS * (MAX_PLAINTEXT_BYTES - 8) - 200) // 6)
+    world.bridge._commands["changes.diff"] = lambda _context: Result(Code.OK, {"diff": diff, "truncated": False})
+    [session] = world.bridge._phones[phone.id].sessions.values()
+    size = 0
+    send = session.link.send
+
+    def count(texts: Any) -> None:
+        """Measure what goes to the relay."""
+        nonlocal size
+        size = max(size, sum(map(len, texts)))
+        send(texts)
+
+    replace_part(session.link, "send", count)
+    answer = await phone.ask("changes.diff", {"path": "a"}, chat=CHAT)
+    assert (answer["code"], answer["body"]["diff"] == diff) == ("ok", True)
+    # Near the most that the contract allows, and above the limit of before.
+    assert 15 * 1024 * 1024 < size <= MAX_PARTS * MAX_WIRE_BYTES
+    assert size + 4 * 1024 * 1024 <= MAX_UNSENT_BYTES
+    # Now the relay takes nothing, so the second answer is above the limit.
+    world.relay.is_down = True
+    for _ in range(3):
+        phone.command("changes.diff", {"path": "a"}, chat=CHAT)
+    await until(lambda: not session.is_open, 30)
+    assert sum(world.bridge.relay._sizes.values()) <= MAX_UNSENT_BYTES
+
+
+async def test_what_waits_for_all_phones_has_one_limit() -> None:
+    """The phone with the most loses its texts, and the others keep theirs."""
+    ended: list[str] = []
+    host: Any = SimpleNamespace(relay_overflow=ended.append)
+    relay = RelayConnection(FakeRelay(), host)
+    text = "x" * MAX_WIRE_BYTES
+    for number in range(4):
+        relay.send("phone", f"phone-{number}", [text] * (79 if number == 1 else 60))
+    relay.send("phone", "phone-4", [text])
+    assert ended == ["phone-1"]
+    assert sum(relay._sizes.values()) <= MAX_ALL_UNSENT_BYTES
+    assert ("phone", "phone-1") not in relay._waiting
+
+
 async def test_a_bad_answer_of_a_handler_is_a_failure(world: World) -> None:
     """A result that the contract does not allow becomes ``failed``, and the session goes on."""
     phone = await world.phone()
@@ -1963,8 +2399,8 @@ def test_a_feed_forgets_the_oldest_events(monkeypatch: pytest.MonkeyPatch) -> No
     first = feed.event_id()
     for number in range(5):
         feed.add({"type": "x", "number": number})
-    assert (feed.find(first), feed.read(1)) == (None, None)
-    events, position = feed.read(2) or ([], 0)
+    assert (feed.find(first), feed.read(1, 0)) == (None, None)
+    events, position = feed.read(2, 0) or ([], 0)
     assert ([event["number"] for event in events], position) == ([2, 3, 4], 5)
     assert feed.find(events[0]["event_id"]) == 3
     other = Feed()
@@ -2047,6 +2483,23 @@ async def test_a_window_that_reads_late_gets_the_end_of_a_fast_turn(world: World
     assert [item["event"] async for item in turn.follow()] == ["done"]
     turn.leave()
     assert len(turn.texts) == 0
+
+
+async def test_a_follower_joins_after_a_number() -> None:
+    """The numbers start at 1 and have no gap, and the end of the log does not hide how the turn ended."""
+    turn = LiveTurn(CHAT, USER, TurnSettings(), TurnEnd())
+    ids = []
+    for name in ("a", "error", "turn_end"):
+        turn.add({"event": name, "data": {}})
+        ids.append(turn.event_id())
+    assert ids == [f"{turn.log_id}:{number}" for number in (1, 2, 3)]
+    assert turn.last_event == "error"
+    turn.ended = True
+    assert [item["event"] async for item in turn.follow(1)] == ["error", "turn_end"]
+    turn.forget_oldest()
+    assert turn.event_id() == ids[-1]
+    with pytest.raises(RuntimeError):
+        _ = [item async for item in turn.follow()]
 
 
 async def test_push_signals_are_known_but_not_sent(world: World) -> None:
@@ -2175,7 +2628,7 @@ async def test_a_phone_pairs_after_allow(world: World) -> None:
     await until(lambda: world.bridge.connection == "online")
     code, offer = await start_pairing(world)
     phone = phone_pairing(code)
-    world.relay.frames_in.put_nowait(PairingText(code["id"], phone.request(offer)))
+    world.relay.frames_in.put_nowait(PairingText(code["id"], phone.request(offer), "phone-link"))
     asking = await state_of(world, code["id"], "asking")
     posted = world.relay.posted[code["id"]]
     digits = phone.digits(await asyncio.wait_for(posted.get(), 10))
@@ -2188,6 +2641,8 @@ async def test_a_phone_pairs_after_allow(world: World) -> None:
     phone.finish(await asyncio.wait_for(posted.get(), 10), digits_confirmed=True)
     assert (await state_of(world, code["id"], "paired"))["change_id"] == asking["change_id"]
     assert [added.name for added in world.relay.added] == ["New phone"]
+    # The server gave the sign-in of the phone with its request, and needs it back.
+    assert world.relay.added_links == ["phone-link"]
     await until(lambda: world.relay.closed_pairings == [code["id"]])
     assert (await FakePhone(world.relay).connect()).ready["limits"]["all_chats"] is True
 

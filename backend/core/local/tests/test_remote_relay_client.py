@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -16,17 +18,19 @@ from ...remote_control.pairing import (
     PairedPhone,
     canonical,
     computer_id_for,
+    phone_id_for,
     public_key_bytes,
     read_base64,
     to_base64,
     verify_signature,
 )
 from ..remote import relay_client
-from ..remote.relay import PairingText, PhonePresence, PhoneText, RelayError, RemovedPhones, SessionWanted
+from ..remote.relay import PairingText, PhoneText, RelayError, RemovedPhones, SessionWanted
 from ..remote.relay_client import MAX_EVENT_BYTES, HostedRelay, read_events, read_frame
 
-PHONE = "a" * 32
+PHONE, OTHER = "a" * 32, "b" * 32
 _KEY = ec.generate_private_key(ec.SECP256R1())
+ID = computer_id_for(public_key_bytes(_KEY))
 
 
 async def chunks(parts: Iterable[bytes]) -> AsyncIterator[bytes]:
@@ -42,16 +46,47 @@ async def chunks(parts: Iterable[bytes]) -> AsyncIterator[bytes]:
         yield part
 
 
+# The fields of each body that SKY-1736 fixes, and the ones that this client proposes for SKY-1700.
+FIELDS = {
+    "challenge": None,
+    "register": {"challenge", "public_key", "signature", "name", "platform"},
+    "add": {"phone_link_id", "name", "device_public_key", "command_public_key"},
+    "off": None,
+    "removed": None,
+    "beat": {"batch_id", "messages"},
+    "phone": {"batch_id", "phone_id", "messages"},
+    "pairing": {"batch_id", "pairing_id", "messages"},
+}
+
+
 class Server:
-    """A fake server that keeps each request."""
+    """A fake server with the rules of the registry of SKY-1736 and of the relay of SKY-1700. It keeps each request."""
 
     def __init__(self) -> None:
-        """Start with no request."""
+        """Start with no computer."""
         self.requests: list[tuple[str, str, Any, httpx.Headers]] = []
-        self.stream = b""
-        self.answer: Callable[[httpx.Request], httpx.Response] | None = None
+        self.streams: list[bytes] = []
+        self.phones: list[dict[str, Any]] = []
+        self.challenge: str | None = None
+        self.is_on = False
+        self.link_id = "link-1"
+        self.computer_link: str | None = None
+        # Stays open after its content, as the real stream does.
+        self.is_open = False
+        self.answer: Callable[[httpx.Request], httpx.Response | None] = lambda _request: None
 
-    def handle(self, request: httpx.Request) -> httpx.Response:
+    def paths(self, method: str) -> list[str]:
+        """Return the paths of the requests with a verb.
+
+        Args:
+            method: The verb.
+
+        Returns:
+            The paths, in order.
+        """
+        return [path for verb, path, _body, _headers in self.requests if verb == method]
+
+    async def handle(self, request: httpx.Request) -> httpx.Response:
         """Answer a request.
 
         Args:
@@ -62,18 +97,154 @@ class Server:
         """
         body = json.loads(request.content) if request.content else None
         self.requests.append((request.method, request.url.path, body, request.headers))
-        if self.answer is not None:
-            return self.answer(request)
-        if request.url.path.endswith("/challenge"):
-            return httpx.Response(200, json={"challenge": to_base64(b"n" * 32)})
-        if request.url.path.endswith("/events"):
-            return httpx.Response(200, content=self.stream)
-        return httpx.Response(204)
+        return self.answer(request) or self.route(request, body)
+
+    def route(self, request: httpx.Request, body: Any) -> httpx.Response:
+        """Do what the server does for a path.
+
+        Args:
+            request: The request.
+            body: Its JSON.
+
+        Returns:
+            The answer.
+        """
+        call = request.method, request.url.path
+        if call == ("GET", "/desktop/v1/whoami"):
+            return httpx.Response(200, json={"link_id": self.link_id, "email": "person@example.test"})
+        if call == ("POST", "/remote-control/challenge"):
+            assert body is FIELDS["challenge"]
+            self.challenge = to_base64(uuid4().bytes * 2)
+            return httpx.Response(200, json={"challenge": self.challenge, "expires_in": 120})
+        if call == ("POST", "/remote-control/computers"):
+            return self.register(body)
+        place = f"/remote-control/computers/{ID}"
+        assert request.url.path.startswith(place)
+        if self.computer_link != self.link_id:
+            return refusal(404, "remote.computer_not_found")
+        rest = request.url.path.removeprefix(place)
+        if (request.method, rest) == ("POST", "/off"):
+            assert body is FIELDS["off"]
+            self.is_on = False
+            return httpx.Response(204)
+        if (request.method, rest) == ("GET", "/phones"):
+            return httpx.Response(200, json=self.phones)
+        if (request.method, rest) == ("POST", "/phones"):
+            return self.add(body)
+        if request.method == "POST" and rest.startswith("/phones/"):
+            assert body is FIELDS["removed"]
+            pairing_id = rest.removeprefix("/phones/").removesuffix("/removed")
+            left = [row for row in self.phones if row["id"] != pairing_id]
+            is_known, self.phones = len(left) < len(self.phones), left
+            return httpx.Response(204) if is_known else refusal(404, "remote.phone_not_found")
+        if (request.method, rest) == ("POST", "/events"):
+            assert set(body) in (FIELDS["beat"], FIELDS["phone"], FIELDS["pairing"])
+            assert body["messages"] or set(body) == FIELDS["beat"]
+            return httpx.Response(204)
+        assert (request.method, rest) == ("GET", "/commands")
+        return httpx.Response(200, content=self.stream(self.streams.pop(0)))
+
+    async def stream(self, content: bytes) -> AsyncIterator[bytes]:
+        """Give the content of a stream.
+
+        Args:
+            content: The bytes.
+
+        Yields:
+            The bytes. An open stream then waits.
+        """
+        yield content
+        if self.is_open:
+            await asyncio.Event().wait()
+
+    def register(self, body: Any) -> httpx.Response:
+        """Check the proof of the key as the registry does.
+
+        Args:
+            body: The body.
+
+        Returns:
+            The answer.
+        """
+        assert set(body) == FIELDS["register"]
+        if body["challenge"] != self.challenge:
+            return refusal(400, "remote.challenge_invalid")
+        self.challenge = None
+        key = read_base64(body["public_key"])
+        signed = canonical(
+            "skynet-remote/server/register", read_base64(body["challenge"]), computer_id_for(key), self.link_id
+        )
+        verify_signature(key, read_base64(body["signature"]), signed)
+        assert body["platform"] in ("mac", "windows")
+        assert 0 < len(body["name"]) <= 128
+        assert body["name"].isprintable()
+        self.is_on, self.computer_link = True, self.link_id
+        return httpx.Response(200, json={"id": computer_id_for(key), "name": body["name"], "enabled": True})
+
+    def add(self, body: Any) -> httpx.Response:
+        """Store a phone as the registry does.
+
+        Args:
+            body: The body.
+
+        Returns:
+            The answer.
+        """
+        assert set(body) == FIELDS["add"]
+        assert len(body["phone_link_id"]) <= 40
+        keys = read_base64(body["device_public_key"]), read_base64(body["command_public_key"])
+        self.phones.append(row(f"rp_{len(self.phones) + 1}", phone_id_for(*keys), phone_link_id=body["phone_link_id"]))
+        return httpx.Response(200, json=self.phones[-1])
+
+
+def refusal(status: int, code: str) -> httpx.Response:
+    """Build a refusal of the server.
+
+    Args:
+        status: The status.
+        code: The code.
+
+    Returns:
+        The answer.
+    """
+    return httpx.Response(status, json={"code": code, "detail": "text"})
+
+
+def row(pairing_id: str, phone_id: str, *, removed: bool = False, phone_link_id: str = "l") -> dict[str, Any]:
+    """Build a phone as the list of the registry has it.
+
+    Args:
+        pairing_id: The id of the pairing at the server.
+        phone_id: The id of the pairing contract.
+        removed: Whether the computer must delete it.
+        phone_link_id: The sign-in of the phone.
+
+    Returns:
+        The row.
+    """
+    keys = {"device_public_key": "d", "command_public_key": "c"}
+    ids = {"id": pairing_id, "phone_id": phone_id, "phone_link_id": phone_link_id}
+    return {**ids, **keys, "name": "Phone", "created_at": "2026-12-27T00:00:00Z", "removed": removed}
+
+
+def event(name: str, data: Any, event_id: str | None = None) -> bytes:
+    """Write one event of the stream.
+
+    Args:
+        name: Its name.
+        data: Its JSON value.
+        event_id: Its id.
+
+    Returns:
+        The bytes.
+    """
+    head = f"id: {event_id}\n" if event_id else ""
+    return f"{head}event: {name}\ndata: {json.dumps(data)}\n\n".encode()
 
 
 @pytest.fixture
 def server(monkeypatch: pytest.MonkeyPatch) -> Server:
-    """Give the client a fake server, key and token.
+    """Give the client a fake server, key, token, name and platform.
 
     Args:
         monkeypatch: Pytest monkeypatch.
@@ -85,6 +256,8 @@ def server(monkeypatch: pytest.MonkeyPatch) -> Server:
     monkeypatch.setattr(relay_client.computer_key, "signing_key", lambda *_: _KEY)
     fake_link = SimpleNamespace(access_token=lambda *_: "old", refresh_after=lambda *_a, stale_access_token: "new")
     monkeypatch.setattr(relay_client, "hosted_link", fake_link)
+    monkeypatch.setattr(relay_client, "_mac_name", lambda: "\u202e My\nMac " + "x" * 200)
+    monkeypatch.setattr(relay_client.platform, "system", lambda: "Darwin")
     return Server()
 
 
@@ -101,36 +274,175 @@ def client(server: Server) -> HostedRelay:
     return HostedRelay(no_database, "user", make_transport=lambda: httpx.MockTransport(server.handle))
 
 
-async def test_the_computer_proves_its_key_and_reads_the_stream(server: Server) -> None:
-    """It signs the challenge with its own label, reads each frame, and continues after the last id."""
-    server.stream = (
-        b': hello\n\nevent: removed\ndata: {"phone_ids": []}\n\nid: 7\nevent: session\ndata: {"phone_id": "'
-        + PHONE.encode()
-        + b'"}\n\nevent: later\ndata: {}\n\n'
-    )
+async def test_the_computer_proves_its_key_one_time_and_reads_the_stream(server: Server) -> None:
+    """It signs the challenge with its link, reads each event, and continues after the last id with no new proof."""
+    server.phones = [row("rp_1", PHONE, removed=True), row("rp_2", OTHER)]
+    connected = event("phone_connected", {"phone_id": OTHER}, "7")
+    server.streams = [b": hello\n\n" + event("ready", {}) + connected + event("later", {}), event("removed_phones", {})]
     relay = client(server)
-    for _ in range(2):
-        assert [frame async for frame in relay.frames()] == [RemovedPhones(()), SessionWanted(PHONE)]
-    register = next(body for _method, path, body, _ in server.requests if path == "/remote-control/computers")
-    key = public_key_bytes(_KEY)
-    signed = canonical("skynet-remote/register", b"n" * 32, computer_id_for(key), key)
-    verify_signature(key, read_base64(register["signature"]), signed)
-    resumed = [headers.get("last-event-id") for _m, path, _b, headers in server.requests if path.endswith("/events")]
+    assert [frame async for frame in relay.frames()] == [RemovedPhones((PHONE,)), SessionWanted(OTHER)]
+    assert [frame async for frame in relay.frames()] == [RemovedPhones((PHONE,))]
+    assert server.paths("POST").count("/remote-control/challenge") == 1
+    resumed = [headers.get("last-event-id") for _m, path, _b, headers in server.requests if path.endswith("/commands")]
     assert resumed == [None, "7"]
 
 
-async def test_what_goes_out(server: Server) -> None:
-    """Each call goes to the path of this computer with the desktop token."""
+async def test_another_link_needs_a_new_proof(server: Server) -> None:
+    """After a new sign-in the server does not know the computer on this link, and the next connection proves the key."""
+    server.streams = [event("ready", {}), event("ready", {})]
     relay = client(server)
+    assert [frame async for frame in relay.frames()] == [RemovedPhones(())]
+    server.link_id = "link-2"
+    with pytest.raises(RelayError) as refused:
+        _ = [frame async for frame in relay.frames()]
+    assert refused.value.code == "remote.computer_not_found"
+    assert [frame async for frame in relay.frames()] == [RemovedPhones(())]
+    assert server.computer_link == "link-2"
+
+
+async def test_a_lost_place_starts_again_at_the_newest_command(server: Server) -> None:
+    """Only ``410`` drops the id. After another error the same place still counts."""
+    ready = event("ready", {})
+    server.streams = [ready + event("other", {}, "7"), ready]
+    relay = client(server)
+    _ = [frame async for frame in relay.frames()]
+    seen: list[str | None] = []
+    for answer in (refusal(503, "remote.unavailable"), refusal(410, "remote.cursor_expired")):
+
+        def refuse(request: httpx.Request, found: httpx.Response = answer) -> httpx.Response | None:
+            """Refuse the stream."""
+            if not request.url.path.endswith("/commands"):
+                return None
+            seen.append(request.headers.get("last-event-id"))
+            return found
+
+        server.answer = refuse
+        with pytest.raises(RelayError) as refused:
+            _ = [frame async for frame in relay.frames()]
+        assert refused.value.code in ("remote.unavailable", "remote.cursor_expired")
+    server.answer = lambda _request: None
+    assert [frame async for frame in relay.frames()] == [RemovedPhones(())]
+    assert seen == ["7", "7"]
+    last = [headers for _m, path, _b, headers in server.requests if path.endswith("/commands")][-1]
+    assert "last-event-id" not in last
+
+
+async def test_a_command_that_the_bridge_did_not_get_comes_again(server: Server) -> None:
+    """The bridge can fail at the list of removed phones while the next command waits. That command is not lost."""
+    message = event("message", {"phone_id": PHONE, "text": "sealed"}, "7")
+    server.streams = [event("ready", {}, "6") + message, event("ready", {}) + message]
+    relay = client(server)
+    frames = cast(AsyncGenerator[Any], relay.frames())
+    assert await anext(frames) == RemovedPhones(())
+    await asyncio.sleep(0.05)
+    await frames.aclose()
+    assert [type(frame) for frame in [frame async for frame in relay.frames()]] == [RemovedPhones, PhoneText]
+    resumed = [headers.get("last-event-id") for _m, path, _b, headers in server.requests if path.endswith("/commands")]
+    assert resumed == [None, "6"]
+
+
+async def test_the_server_takes_no_other_system(server: Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On Linux no request goes out."""
+    monkeypatch.setattr(relay_client.platform, "system", lambda: "Linux")
+    with pytest.raises(RelayError) as refused:
+        _ = [frame async for frame in client(server).frames()]
+    assert (refused.value.code, refused.value.final) == ("unsupported_platform", True)
+    assert server.requests == []
+
+
+async def test_the_computer_stays_online(server: Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An empty batch goes out again and again while the stream is silent, and the list comes again after a time."""
+    monkeypatch.setattr(relay_client, "BEAT_SECONDS", 0.01)
+    monkeypatch.setattr(relay_client, "LIST_SECONDS", 0.05)
+    server.streams, server.is_open = [event("ready", {})], True
+    frames: Any = client(server).frames()
+    assert await anext(frames) == RemovedPhones(())
+    server.phones = [row("rp_1", PHONE, removed=True)]
+    assert await asyncio.wait_for(anext(frames), 5) == RemovedPhones((PHONE,))
+    beats = [body for _m, path, body, _h in server.requests if path.endswith("/events")]
+    assert len(beats) >= 3
+    assert all(body["messages"] == [] for body in beats)
+    assert len({body["batch_id"] for body in beats}) == len(beats)
+    await frames.aclose()
+    count = len(server.requests)
+    await asyncio.sleep(0.05)
+    assert len(server.requests) == count
+
+
+def test_the_beat_is_fast_enough() -> None:
+    """One lost batch does not make the computer offline after 45 seconds."""
+    assert 2 * relay_client.BEAT_SECONDS + 10 < 45
+
+
+async def test_the_server_ends_the_stream(server: Server) -> None:
+    """``closed`` ends the connection with its code, and a wrong list of phones does too."""
+    server.streams = [event("ready", {}) + event("closed", {"code": "remote.removed"}) + event("ready", {})]
+    with pytest.raises(RelayError) as closed:
+        _ = [frame async for frame in client(server).frames()]
+    assert closed.value.code == "remote.removed"
+    good = row("rp_1", PHONE)
+    for phones in (
+        {},
+        [{}],
+        [{**good, "phone_id": "../x"}],
+        [{**good, "id": ""}],
+        [{**good, "removed": 1}],
+        [good] * 1001,
+    ):
+        server.streams = [event("ready", {})]
+        server.answer = lambda request, found=phones: (
+            httpx.Response(200, json=found) if request.url.path.endswith("/phones") else None
+        )
+        with pytest.raises(RelayError) as wrong:
+            _ = [frame async for frame in client(server).frames()]
+        assert wrong.value.code == "bad_answer"
+
+
+async def test_what_goes_out(server: Server) -> None:
+    """Each call goes to the path of this computer with the desktop token and exactly the fields of the server."""
+    server.streams = [event("ready", {})]
+    relay = client(server)
+    _ = [frame async for frame in relay.frames()]
+    start = len(server.requests)
     await relay.post("b-1", "phone", PHONE, ["one", "two"])
-    await relay.add_phone(PairedPhone(PHONE, "Phone", "account", b"d", b"c"))
-    await relay.close_pairing("../x")
-    method, path, body, headers = server.requests[0]
-    assert (method, path) == ("POST", f"/remote-control/computers/{computer_id_for(public_key_bytes(_KEY))}/messages")
+    await relay.post("b-2", "pairing", "p", ["three"])
+    device, command = (public_key_bytes(ec.generate_private_key(ec.SECP256R1())) for _ in range(2))
+    phone = PairedPhone(phone_id_for(device, command), "Phone", "account", device, command)
+    await relay.add_phone(phone, "phone-link")
+    assert server.phones[0]["phone_link_id"] == "phone-link"
+    # The id of the server names the pairing in the path, and a phone that stays gets no call.
+    await relay.keep_phones([phone.phone_id])
+    await relay.confirm_removed([OTHER])
+    assert len(server.requests) == start + 3
+    await relay.keep_phones([])
+    assert server.requests[-1][1] == f"/remote-control/computers/{ID}/phones/rp_1/removed"
+    assert server.phones == []
+    await relay.turn_off()
+    assert (server.is_on, relay._is_proved) == (False, False)
+    _method, _path, body, headers = server.requests[start]
     assert body == {"batch_id": "b-1", "phone_id": PHONE, "messages": ["one", "two"]}
     assert headers["authorization"] == "Bearer old"
-    assert "account" not in server.requests[1][2]
-    assert server.requests[2][1].endswith("/pairings/../x")
+
+
+async def test_a_removal_that_the_server_does_not_know_is_done(server: Server) -> None:
+    """A second confirmation is no error, but another refusal is."""
+    server.phones = [row("rp_1", PHONE), row("rp_2", OTHER)]
+    server.streams = [event("ready", {})]
+    relay = client(server)
+    _ = [frame async for frame in relay.frames()]
+    server.phones = []
+    await relay.keep_phones([OTHER])
+    server.answer = lambda _request: refusal(503, "remote.unavailable")
+    with pytest.raises(RelayError):
+        await relay.keep_phones([])
+
+
+async def test_a_large_answer_is_cut_off(server: Server) -> None:
+    """The memory for an answer has a limit."""
+    server.answer = lambda _request: httpx.Response(200, content=b"x" * (relay_client.MAX_ANSWER_BYTES + 1))
+    with pytest.raises(RelayError) as refused:
+        await client(server).post("b", "phone", PHONE, ["x"])
+    assert refused.value.code == "too_large"
 
 
 async def test_a_refused_token_is_renewed_one_time(server: Server) -> None:
@@ -138,11 +450,11 @@ async def test_a_refused_token_is_renewed_one_time(server: Server) -> None:
     server.answer = lambda request: httpx.Response(
         204 if request.headers["authorization"] == "Bearer new" else 401, json={"code": "desktop.token_expired"}
     )
-    await client(server).keep_phones([PHONE])
+    await client(server).post("b", "phone", PHONE, ["x"])
     assert len(server.requests) == 2
     server.answer = lambda _request: httpx.Response(401, json={"code": "desktop.token_expired"})
     with pytest.raises(RelayError) as refused:
-        await client(server).keep_phones([PHONE])
+        await client(server).post("b", "phone", PHONE, ["x"])
     assert (refused.value.code, refused.value.final) == ("desktop.token_expired", False)
 
 
@@ -187,13 +499,12 @@ async def test_events_in_any_pieces() -> None:
 
 
 def test_frames() -> None:
-    """Each frame has its own type. A wrong frame is skipped, and a wrong list of removed phones ends the stream."""
+    """Each frame has its own type, and a wrong one is skipped."""
     assert read_frame("message", json.dumps({"phone_id": PHONE, "text": "t"})) == PhoneText(PHONE, "t")
-    assert read_frame("pairing", json.dumps({"pairing_id": "p", "text": "t"})) == PairingText("p", "t")
-    assert read_frame("presence", json.dumps({"phone_id": PHONE, "connected": 1})) == PhonePresence(PHONE, False)
+    pairing = {"pairing_id": "p", "phone_link_id": "l", "text": "t"}
+    assert read_frame("message", json.dumps(pairing)) == PairingText("p", "t", "l")
+    assert read_frame("phone_connected", json.dumps({"phone_id": PHONE})) == SessionWanted(PHONE)
     wrong = ("", "[]", "null", "{}", '{"phone_id": "../x", "text": "t"}', '{"phone_id": 1, "text": 2}', "[" * 10_000)
-    for name in ("message", "pairing", "presence", "session", "other"):
+    wrong += (json.dumps({**pairing, "phone_link_id": None}), json.dumps({**pairing, "pairing_id": "x" * 129}))
+    for name in ("message", "phone_connected", "other"):
         assert [read_frame(name, data) for data in wrong] == [None] * len(wrong)
-    for data in (*wrong, json.dumps({"phone_ids": ["x"]}), json.dumps({"phone_ids": [PHONE] * 1_001})):
-        with pytest.raises(RelayError):
-            read_frame("removed", data)

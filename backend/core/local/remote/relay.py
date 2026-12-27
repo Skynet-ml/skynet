@@ -19,7 +19,7 @@ from typing import Any, Literal, Protocol, cast
 from uuid import uuid4
 
 from ...remote_control.pairing import PairedPhone
-from ...remote_control.protocol import MAX_WIRE_BYTES
+from ...remote_control.protocol import MAX_PARTS, MAX_WIRE_BYTES
 
 logger = logging.getLogger(__name__)
 
@@ -28,8 +28,11 @@ RelayState = Literal["off", "connecting", "online", "offline"]
 SILENCE_SECONDS = 45.0
 MAX_BATCH_BYTES = MAX_WIRE_BYTES
 MAX_BATCH_TEXTS = 50
-# What waits for one phone. A phone that reads slower than this loses its session.
-MAX_UNSENT_BYTES = 8 * 1024 * 1024
+# What waits for one phone. The largest answer has 64 parts, which is 16 MB, and 4 MB can wait before it. A phone that
+# reads slower than this loses its session.
+MAX_UNSENT_BYTES = (MAX_PARTS + 16) * MAX_WIRE_BYTES
+# What waits for all phones together, for example while the relay is away. The phone with the most loses its session.
+MAX_ALL_UNSENT_BYTES = 3 * MAX_UNSENT_BYTES
 _ROOM_BYTES = 1024 * 1024
 _MAX_RECEIVERS = 20
 _FIRST_DELAY = 1.0
@@ -57,8 +60,8 @@ class RelayError(Exception):
 class RemovedPhones:
     """Phones that a person removed on the web. The first frame of each connection is the full list.
 
-    The server sends the full list again at least each hour, also when it is empty: a connection can live for days, and
-    the direct route refuses all commands without a list of the last 24 hours.
+    The transport gives the full list again each hour, also when it is empty: a connection can live for days, and the
+    direct route refuses all commands without a list of the last 24 hours.
     """
 
     phone_ids: tuple[str, ...]
@@ -89,10 +92,11 @@ class PhoneText:
 
 @dataclass(frozen=True)
 class PairingText:
-    """A message of a phone for the pairing that is open."""
+    """A message of a phone for the pairing that is open. ``phone_link_id`` is its sign-in, as the server knows it."""
 
     pairing_id: str
     text: str = field(repr=False)
+    phone_link_id: str = ""
 
 
 Frame = RemovedPhones | SessionWanted | PhonePresence | PhoneText | PairingText
@@ -141,11 +145,12 @@ class Transport(Protocol):
         """
         ...
 
-    async def add_phone(self, phone: PairedPhone) -> None:
+    async def add_phone(self, phone: PairedPhone, phone_link_id: str) -> None:
         """Tell the server about a phone that the person allowed.
 
         Args:
             phone: The phone.
+            phone_link_id: The one of its pairing message.
         """
         ...
 
@@ -163,6 +168,10 @@ class Transport(Protocol):
         Args:
             phone_ids: All phones.
         """
+        ...
+
+    async def turn_off(self) -> None:
+        """Tell the server that the person turned phone control off here."""
         ...
 
     async def signal(self, signal: Mapping[str, Any]) -> None:
@@ -185,7 +194,11 @@ class RelayHost(Protocol):
         """
 
     def paired_ids(self) -> list[str]:
-        """Return the ids of all paired phones."""
+        """Return the ids of all paired phones.
+
+        Raises:
+            LimitError: Nobody can read them now. An empty list would remove each phone at the server.
+        """
         ...
 
     def relay_frame(self, frame: Frame) -> None:
@@ -319,13 +332,24 @@ class RelayConnection:
         if self._sizes.get(key, 0) + size > MAX_UNSENT_BYTES or (
             key not in self._waiting and len(self._waiting) >= _MAX_RECEIVERS
         ):
-            self.forget(kind, to)
-            if kind == "phone":
-                self._host.relay_overflow(to)
+            self._give_up(kind, to)
             return
         self._waiting.setdefault(key, deque()).extend(texts)
         self._sizes[key] = self._sizes.get(key, 0) + size
+        while sum(self._sizes.values()) > MAX_ALL_UNSENT_BYTES:
+            self._give_up(*max(self._sizes, key=lambda other: self._sizes[other]))
         self._news.set()
+
+    def _give_up(self, kind: Receiver, to: str) -> None:
+        """Drop what waits for a receiver, and end the session of a phone: it sees a gap as an attack.
+
+        Args:
+            kind: What ``to`` names.
+            to: The phone or the pairing.
+        """
+        self.forget(kind, to)
+        if kind == "phone":
+            self._host.relay_overflow(to)
 
     def forget(self, kind: Receiver, to: str) -> None:
         """Drop what waits for a receiver.
@@ -403,10 +427,7 @@ class RelayConnection:
             self._posting = None
             self._wake_waiters()
             if not arrived:
-                self.forget(kind, to)
-                if kind == "phone":
-                    # A phone sees a gap as an attack, so its session cannot go on.
-                    self._host.relay_overflow(to)
+                self._give_up(kind, to)
 
     async def _post(self, batch_id: str, kind: Receiver, to: str, texts: list[str]) -> bool:
         """Post one batch, and try again after an error that can pass.
