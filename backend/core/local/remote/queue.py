@@ -39,11 +39,18 @@ class QueuedMessage:
     settings: TurnSettings
     # The ids of the files, and their names for the screens.
     media: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+    # The phone that sent the files, when another one edited the text.
+    files_from: str = ""
     language: str | None = None
     time_zone: str | None = None
     id: str = field(default_factory=lambda: str(uuid4()))
     queued_at: int = field(default_factory=lambda: int(time.time() * 1000))
     problem: str = ""
+
+    @property
+    def file_owner(self) -> str:
+        """Return the phone that sent the files. Only this one can use their ids again."""
+        return self.files_from or self.phone_id
 
     def stored(self) -> dict[str, Any]:
         """Return the form that the database keeps."""
@@ -54,6 +61,7 @@ class QueuedMessage:
             "text": self.text,
             "settings": self.settings.stored(),
             "media": [list(file) for file in self.media],
+            "files_from": self.files_from,
             "language": self.language,
             "time_zone": self.time_zone,
             "queued_at": self.queued_at,
