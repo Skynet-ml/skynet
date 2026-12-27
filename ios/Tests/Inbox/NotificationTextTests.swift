@@ -12,6 +12,7 @@ import Testing
         ("new_best", 1), ("new_best_delta", 2), ("new_best_plain", 0), ("failed", 1), ("failed_plain", 0),
         ("stuck", 1), ("stuck_plain", 0), ("budget_near", 2), ("budget_near_plain", 0),
         ("shared_invite", 1), ("shared_role", 1), ("shared_transfer", 1), ("shared_plain", 0), ("other", 0),
+        ("approval_needed", 0), ("question", 0), ("answer_ready", 0),
     ]
 
     @Test func eachLineHasItsTextAndItsArguments() {

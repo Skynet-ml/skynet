@@ -1,11 +1,11 @@
 {
   "aps": {
     "alert": {
-      "title": "Skynet",
+      "title": "Answer ready",
       "body": "An answer is ready"
     },
     "badge": 3,
-    "thread-id": "chat:8d2b6c1e-0f4a-4e57-b1c9-5a7e3d9f2b10"
+    "thread-id": "8d2b6c1e-0f4a-4e57-b1c9-5a7e3d9f2b10"
   },
   "path": "/chat?chat=8d2b6c1e-0f4a-4e57-b1c9-5a7e3d9f2b10"
 }

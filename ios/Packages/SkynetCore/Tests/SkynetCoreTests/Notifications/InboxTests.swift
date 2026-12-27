@@ -171,6 +171,20 @@ private func items(_ count: Int) -> [NotificationFakeServer.Item] {
         #expect(await server.count("POST") == 2)
     }
 
+    @Test func aReadOnAnotherDeviceFollowsWithTheNextRefresh() async {
+        var chat = NotificationFakeServer.Item(id: "2", event: "approval_needed", link: "/chat?chat=c")
+        await server.set(items: [chat, .init(id: "1")])
+        await inbox.refresh()
+        #expect(system.badges.last == 2)
+        #expect(await inbox.snapshot.items[0].target == .chat("c"))
+        chat.read = true
+        await server.set(items: [chat, .init(id: "1")])
+        await inbox.refresh()
+        #expect(await inbox.snapshot.items.map(\.isUnread) == [false, true])
+        #expect(await inbox.snapshot.unread == 1)
+        #expect(system.badges.last == 1)
+    }
+
     @Test func aReadShowsAtOnceAndGoesBackWhenRefused() async {
         await server.set(items: items(2))
         await inbox.refresh()

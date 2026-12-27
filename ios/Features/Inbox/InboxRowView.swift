@@ -52,9 +52,9 @@ struct InboxRowView: View {
         case "stuck": SkynetIcon(.hourglass)
         case "shared": SkynetIcon(.shareNetwork)
         case "product_news": SkynetIcon(.megaphone)
-        case "approval_needed": SkynetIcon(.handPalm)
-        case "question": SkynetIcon(.question)
-        case "answer_ready": SkynetIcon(.chatCircle)
+        case "approval_needed": SkynetIcon(.shieldCheck)
+        case "question": SkynetIcon(.chatCenteredDots)
+        case "answer_ready": SkynetIcon(.chatText)
         default: SkynetIcon(.bell)
         }
     }

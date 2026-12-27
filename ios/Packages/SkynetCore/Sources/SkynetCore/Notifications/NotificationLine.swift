@@ -45,7 +45,7 @@ extension NotificationItem {
         case "product_news":
             .text(title)
         case _ where PushPreferences.chatEventTypes.contains(eventType):
-            .catalog(PushPreferences.labelKey(eventType), [])
+            Self.item(eventType)
         default:
             Self.item("other")
         }

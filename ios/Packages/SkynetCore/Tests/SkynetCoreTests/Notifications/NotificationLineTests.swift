@@ -65,7 +65,7 @@ import Testing
     @Test(arguments: ["approval_needed", "question", "answer_ready"])
     func aChatEventHasOnlyItsFixedText(event: String) throws {
         let chat = try item(event, title: "First prompt", facts: #"{"detail": "rm -rf"}"#)
-        #expect(chat.line(locale: english) == .catalog("mobile.push.event.\(event)", []))
+        #expect(chat.line(locale: english) == .catalog("mobile.inbox.item.\(event)", []))
         #expect(chat.secondLine == nil)
     }
 
