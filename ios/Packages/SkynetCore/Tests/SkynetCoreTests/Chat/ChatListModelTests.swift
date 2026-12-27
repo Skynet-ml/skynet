@@ -310,4 +310,183 @@ struct ChatListModelTests {
         await chatEventually("older page") { model.state.chats.count > count + 1 }
         model.stop()
     }
+
+    // MARK: Long lists
+
+    private static let time = Date(timeIntervalSince1970: 1_798_300_000)
+
+    /// Loads all chats, as a person who scrolls to the end.
+    private func longList(_ count: Int, pinned: Int = 0) async {
+        server.chats = (0..<count).map { "c\($0)" }
+        server.pinned = Set((0..<pinned).map { "c\($0)" })
+        for number in 0..<count { server.updatedAt["c\(number)"] = Self.time.addingTimeInterval(-Double(number)) }
+        model.start()
+        await chatEventually("first page") { model.state.phase == .ready && !model.state.isLoading }
+        while !model.state.hasAllChats {
+            model.loadMore()
+            await chatEventually("page") { !model.state.isLoading }
+        }
+        #expect(ids == server.sortedChats)
+    }
+
+    private func touch(_ id: String, _ seconds: Double) {
+        server.updatedAt[id] = Self.time.addingTimeInterval(seconds)
+    }
+
+    /// Lets the quiet wait end, and returns how many requests the poll made.
+    private func poll() async -> Int {
+        await chatEventually("waits") { clock.isSleeping && !model.state.isLoading }
+        let count = server.requests.count
+        clock.wake()
+        await chatEventually("poll") { server.requests.count > count }
+        await chatEventually("waits again") { clock.isSleeping && !model.state.isLoading }
+        return server.requests.count - count
+    }
+
+    @Test func aPollOfALongListReadsOnlyItsHead() async {
+        await longList(500)
+        server.chats.append("new")
+        touch("new", 1)
+        // An old chat got a message and works now.
+        touch("c400", 2)
+        server.activity["c400"] = "working"
+        #expect(await poll() == 1)
+        #expect(ids.prefix(3) == ["c400", "new", "c0"])
+        #expect(ids == server.sortedChats)
+        #expect(model.state.chats[0].activity == .working)
+        #expect(model.state.hasAllChats)
+        #expect(await poll() == 1)
+        #expect(ids == server.sortedChats)
+        model.stop()
+    }
+
+    @Test func aMarkOfAnOldChatFollowsTheServerWithOneRequestMore() async {
+        server.activity = ["c300": "working", "c450": "waiting"]
+        await longList(500)
+        server.activity = [:]
+        #expect(await poll() <= 2)
+        #expect(await poll() <= 2)
+        #expect(model.state.chats.allSatisfy { $0.activity == .idle })
+        #expect(await poll() == 1)
+        #expect(ids == server.sortedChats)
+        model.stop()
+    }
+
+    @Test func aPinChangesTheOrderWithNoGapAndNoRepeat() async {
+        await longList(300, pinned: 3)
+        server.pinned = ["c0", "c2", "c250"]
+        _ = await poll()
+        #expect(ids == server.sortedChats)
+        #expect(model.state.chats.filter(\.isPinned).map(\.id) == ["c0", "c2", "c250"])
+        // The time of this one puts it on an older page after it loses its pin.
+        server.pinned = ["c0", "c2"]
+        _ = await poll()
+        #expect(ids == server.sortedChats)
+        #expect(!model.state.chats[250].isPinned)
+        model.stop()
+    }
+
+    @Test func aNewChatBelowManyPinnedOnesShows() async {
+        await longList(300, pinned: 120)
+        server.chats.append("new")
+        touch("new", 1)
+        #expect(await poll() <= 4)
+        #expect(ids[120] == "new")
+        #expect(ids == server.sortedChats)
+        model.stop()
+    }
+
+    @Test func manyNewChatsStartTheListAgain() async {
+        await longList(300)
+        for number in 0..<80 {
+            server.chats.append("new\(number)")
+            touch("new\(number)", Double(number + 1))
+        }
+        #expect(await poll() == 1)
+        #expect(ids == Array(server.sortedChats.prefix(ids.count)))
+        #expect(!model.state.hasAllChats)
+        while !model.state.hasAllChats {
+            model.loadMore()
+            await chatEventually("page") { !model.state.isLoading }
+        }
+        #expect(ids == server.sortedChats)
+        model.stop()
+    }
+
+    @Test func aChatThatIsDeletedElsewhereGoesAwayAtTheNextRefresh() async {
+        await longList(300)
+        server.chats.removeAll { $0 == "c2" || $0 == "c200" }
+        _ = await poll()
+        #expect(!ids.contains("c2"))
+        #expect(ids.contains("c200"))
+        await model.refresh()
+        while !model.state.hasAllChats {
+            model.loadMore()
+            await chatEventually("page") { !model.state.isLoading }
+        }
+        #expect(ids == server.sortedChats)
+        model.stop()
+    }
+
+    @Test func anOldChatThatThePersonDeletesOrRenamesStaysSo() async {
+        await longList(300)
+        await model.confirmDelete(model.state.chats[200])
+        await model.rename(model.state.chats[250], to: "New")
+        _ = await poll()
+        #expect(ids == server.sortedChats)
+        #expect(model.state.chats[250].title == "New")
+        model.stop()
+    }
+
+    @Test func aPollOfASearchReadsOnePageAndKeepsTheOrder() async {
+        await longList(300)
+        model.setSearch("Chat")
+        await chatEventually("key wait") { clock.sleeps.last == 0.3 }
+        clock.wake()
+        await chatEventually("found") { !model.state.isLoading }
+        while !model.state.hasAllChats {
+            model.loadMore()
+            await chatEventually("page") { !model.state.isLoading }
+        }
+        let before = ids
+        touch("c5", 9)
+        server.activity["c5"] = "waiting"
+        #expect(await poll() == 1)
+        #expect(ids == before)
+        #expect(model.state.chats[5].activity == .waiting)
+        model.stop()
+    }
+
+    @Test func aListThatIsNotOnTheScreenDoesNotPoll() async {
+        await longList(40)
+        model.stop()
+        // A change that ends late, and a refresh, must not start the poll again.
+        await model.rename(model.state.chats[0], to: "New")
+        await model.refresh()
+        #expect(!clock.isSleeping)
+        let count = server.requests.count
+        clock.wake()
+        await chatSettle()
+        #expect(server.requests.count == count)
+    }
+
+    @Test func anOpenChatThatIsNotOnTheScreenDoesNotPoll() async {
+        server.rows = FakeChatBackend.turns(2)
+        let chat = ChatModel(source: server.source, pace: clock.pace)
+        chat.start()
+        await chatEventually("waits") { chat.state.phase == .ready && clock.isSleeping }
+        let first = server.requests.count
+        clock.wake()
+        await chatEventually("small poll") { server.requests.count == first + 1 }
+        #expect(server.requests.last?.contains("limit=1") == true)
+        await chatEventually("waits again") { clock.isSleeping }
+        chat.stop()
+        await chatEventually("the wait ends") { !clock.isSleeping }
+        await chat.refresh()
+        let count = server.requests.count
+        clock.wake()
+        await chatSettle()
+        #expect(server.requests.count == count)
+        #expect(!clock.isSleeping)
+    }
 }

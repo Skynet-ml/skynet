@@ -11,9 +11,9 @@ public struct ChatSummary: Sendable, Equatable, Identifiable {
     public let id: String
     public internal(set) var title: String
     /// The server puts pinned chats before all others.
-    public let isPinned: Bool
+    public internal(set) var isPinned: Bool
     public let updatedAt: Date?
-    public let activity: Activity
+    public internal(set) var activity: Activity
     /// The turn that runs now.
     public let turnID: String?
 
