@@ -2,14 +2,29 @@
 
 from __future__ import annotations
 
+import sys
+import time
 from collections import deque
 from typing import Any
 from uuid import uuid4
 
 MAX_EVENTS = 5_000
-MAX_CHARS = 16 * 1024 * 1024
 BATCH_EVENTS = 64
-BATCH_CHARS = 256 * 1024
+BATCH_BYTES = 512 * 1024
+# What Python needs for one small event beside its texts.
+_EVENT_BYTES = 1024
+
+
+def held_bytes(text: str) -> int:
+    """Return the memory of a text. Python needs 1, 2 or 4 bytes for each character.
+
+    Args:
+        text: The text.
+
+    Returns:
+        The bytes.
+    """
+    return sys.getsizeof(text)
 
 
 class Feed:
@@ -23,7 +38,10 @@ class Feed:
         """Start an empty feed with a new name."""
         self.log_id = uuid4().hex
         self._events: deque[tuple[dict[str, Any], int]] = deque()
-        self._chars = 0
+        # The memory of the events, in bytes.
+        self.size = 0
+        # When a phone last used the feed, on the monotonic clock.
+        self.used_at = time.monotonic()
         # The number of the newest event.
         self.position = 0
 
@@ -38,18 +56,30 @@ class Feed:
         """
         return f"{self.log_id}:{self.position if position is None else position}"
 
-    def add(self, event: dict[str, Any], chars: int = 200) -> None:
-        """Append an event, and forget the oldest ones above the limits.
+    def add(self, event: dict[str, Any], *texts: str) -> None:
+        """Append an event.
 
         Args:
             event: The event with its ``type``. It gets its ``event_id`` here.
-            chars: The size of its texts.
+            *texts: Its long texts, which count for the size.
         """
         self.position += 1
-        self._events.append(({**event, "event_id": self.event_id()}, chars))
-        self._chars += chars
-        while len(self._events) > MAX_EVENTS or self._chars > MAX_CHARS:
-            self._chars -= self._events.popleft()[1]
+        size = _EVENT_BYTES + sum(map(held_bytes, texts))
+        self._events.append(({**event, "event_id": self.event_id()}, size))
+        self.size += size
+        while len(self._events) > MAX_EVENTS:
+            self.forget_oldest()
+
+    def forget_oldest(self) -> bool:
+        """Forget the oldest event. A reader that is not that far then loads the chat again.
+
+        Returns:
+            False for an empty feed.
+        """
+        if not self._events:
+            return False
+        self.size -= self._events.popleft()[1]
+        return True
 
     def find(self, event_id: str) -> int | None:
         """Read an id that a phone sends back.
@@ -79,11 +109,11 @@ class Feed:
         if position < first:
             return None
         batch: list[dict[str, Any]] = []
-        chars = 0
+        size = 0
         for index in range(position - first, len(self._events)):
-            event, size = self._events[index]
-            if batch and (len(batch) >= BATCH_EVENTS or chars + size > BATCH_CHARS):
+            event, needed = self._events[index]
+            if batch and (len(batch) >= BATCH_EVENTS or size + needed > BATCH_BYTES):
                 break
             batch.append(event)
-            chars += size
+            size += needed
         return batch, position + len(batch)

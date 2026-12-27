@@ -1,6 +1,6 @@
 """Build what a phone reads: the chat list, the snapshot of a chat, and the events after them (SKY-1706).
 
-Each chat and the list has a :class:`~.feed.Feed`. A turn writes into the feed of its chat. The start and the end of a
+The list and each chat that a phone needs have a :class:`~.feed.Feed`. A turn writes into the feed of its chat. The start and the end of a
 turn write a mark, and the session replaces the mark with a new snapshot, because the chat then has new messages.
 All state is only for the event loop. The database is read in worker threads.
 """
@@ -10,12 +10,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections import OrderedDict
+import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 from uuid import uuid4
 
 from fastapi.routing import APIRoute
@@ -28,7 +28,7 @@ from ...api.errors import DomainError
 from ...api.routers.agent_history import create_agent_history_router, row_activity
 from ...api.routers.chat_turns import chat_turns
 from ...remote_control.pairing import RemoteControlError
-from ...remote_control.protocol import CHAT, EFFORT, MAX_SNAPSHOT_MESSAGES, MODEL, _check, approval_to_show
+from ...remote_control.protocol import CHAT, EFFORT, MAX_SNAPSHOT_MESSAGES, MODEL, _check
 from ...storage.models import AgentConversationModel, AgentMessageModel
 from .feed import Feed
 from .policy import ChatMissingError, Folder, Limits, _holds, chat_folders
@@ -40,13 +40,18 @@ logger = logging.getLogger(__name__)
 SNAPSHOT_MARK = "snapshot"
 LIST_PAGE = 200
 MAX_QUEUED = 20
-_FEEDS_KEPT = 100
+# What all feeds together hold, in bytes of memory. The turns have their own limit.
+MAX_FEED_BYTES = 16 * 1024 * 1024
+# How long a feed stays after the last phone left its chat.
+FEED_SECONDS = 300.0
 # A direct connection ends above 4 MB that the phone did not read, and base64 adds a third.
 _MESSAGES_CHARS = 1_000_000
 _TURN_CHARS = 500_000
 _MAX_EVENT_CHARS = 1_000_000
 _CUT_CONTENT_CHARS = 100_000
 _NAME_CHARS = 256
+# The fields with a real model value, in a stored message, in its tool calls and in an event of a turn.
+_MODEL_FIELDS = frozenset({"model", "served_model"})
 
 
 class Follower(Protocol):
@@ -69,6 +74,22 @@ class QueuedText:
     id: str = field(default_factory=lambda: str(uuid4()))
 
 
+class PushListener(Protocol):
+    """What decides about push signals (SKY-1738). All calls come on the event loop, and must not block.
+
+    An event id is unique, also after a restart of the app.
+    """
+
+    def waiting(self, chat_id: str, call_id: str, event_id: str) -> None:
+        """Learn that an approval or a question waits for the person."""
+
+    def answered(self, chat_id: str, call_id: str) -> None:
+        """Learn that a request does not wait any more: an answer from any device, or the end of its time."""
+
+    def ended(self, chat_id: str, event_id: str, end: Literal["done", "failed"] | None) -> None:
+        """Learn that a turn ended. ``None`` is a turn that the person stopped."""
+
+
 class Topics:
     """The chats of the local user, as the paired phones may see them."""
 
@@ -89,18 +110,21 @@ class Topics:
         self._read_chat = next(
             route.endpoint for route in routes if isinstance(route, APIRoute) and route.name == "get_conversation"
         )
-        self._feeds: OrderedDict[str, Feed] = OrderedDict()
+        self._feeds: dict[str, Feed] = {}
         self._list = Feed()
         self._known: dict[str, dict[str, Any]] = {}
         self._list_lock = asyncio.Lock()
         self._list_dirty = asyncio.Event()
         self.followers: set[Follower] = set()
         self.queued: dict[str, list[QueuedText]] = {}
+        # Without a listener, nobody sends a push.
+        self.push: PushListener | None = None
         # Set by the bridge.
         self.settings_of: Callable[[str], TurnSettings] = self.stored_settings
         self.limits_now: Callable[[], Limits | None] = lambda: None
         self.snapshot_fields: Callable[[str, Sequence[Any], bool], Mapping[str, Any]] = lambda *_: {}
         self.after_turn: Callable[[LiveTurn], None] = lambda _turn: None
+        self.shown_model: Callable[[str], tuple[str, str] | None] = lambda _value: None
 
     @property
     def list_feed(self) -> Feed:
@@ -108,7 +132,7 @@ class Topics:
         return self._list
 
     def chat_feed(self, chat_id: str) -> Feed:
-        """Return the feed of a chat, and forget old feeds that nobody uses.
+        """Return the feed of a chat for a phone, and start one when there is none.
 
         Args:
             chat_id: The chat.
@@ -117,13 +141,18 @@ class Topics:
             The feed.
         """
         feed = self._feeds.setdefault(chat_id, Feed())
-        self._feeds.move_to_end(chat_id)
-        if len(self._feeds) > _FEEDS_KEPT:
-            used = {follower.chat_id for follower in self.followers} | {chat_id}
-            old = next((key for key in self._feeds if key not in used and not self._turns.running(key)), None)
-            if old is not None:
-                del self._feeds[old]
+        feed.used_at = time.monotonic()
         return feed
+
+    def forget_old(self) -> None:
+        """Forget each feed that no phone follows and that no phone used for a time."""
+        now = time.monotonic()
+        followed = {follower.chat_id for follower in self.followers}
+        for chat_id, feed in list(self._feeds.items()):
+            if chat_id in followed:
+                feed.used_at = now
+            elif now - feed.used_at >= FEED_SECONDS:
+                del self._feeds[chat_id]
 
     def clear(self) -> None:
         """Forget all feeds and queued texts, when phone control goes off."""
@@ -132,15 +161,21 @@ class Topics:
         self._known = {}
         self.queued.clear()
 
-    def add(self, chat_id: str, event: dict[str, Any], chars: int = 200) -> None:
-        """Write an event of a chat, and wake its followers.
+    def add(self, chat_id: str, event: dict[str, Any], *texts: str) -> None:
+        """Write an event of a chat, and wake its followers. A chat that no phone needs keeps nothing.
 
         Args:
             chat_id: The chat.
             event: The event with its type.
-            chars: The size of its texts.
+            *texts: Its long texts, which count for the memory.
         """
-        self.chat_feed(chat_id).add({**event, "chat_id": chat_id}, chars)
+        feed = self._feeds.get(chat_id)
+        if feed is None:
+            return
+        feed.add({**event, "chat_id": chat_id}, *texts)
+        while sum(other.size for other in self._feeds.values()) > MAX_FEED_BYTES:
+            if not max(self._feeds.values(), key=lambda other: other.size).forget_oldest():
+                break
         for follower in tuple(self.followers):
             if follower.chat_id == chat_id:
                 follower.wake()
@@ -175,23 +210,51 @@ class Topics:
             text: Its JSON text.
         """
         chat_id = turn.chat_id
+        text = self._without_models(text)
         if len(text) > _MAX_EVENT_CHARS:
             self.refresh_chat(chat_id)
         else:
-            self.add(chat_id, {"type": "chat.event", "data": text}, len(text))
+            self.add(chat_id, {"type": "chat.event", "data": text}, text)
         name, data = event.get("event"), event.get("data")
         call_id = str(data.get("id") or data.get("request_id")) if isinstance(data, dict) else ""
         if name == "pending_approval" and call_id in turn.approvals:
-            approval = approval_to_show(turn.approvals[call_id])
-            self.add(chat_id, {"type": "chat.approval", "approval": approval}, 20_000)
+            # The event and the request hold their own copies of the same texts.
+            self.add(chat_id, {"type": "chat.approval", "approval": turn.approvals[call_id]}, text)
+            self._tell_waiting(turn, call_id)
         elif name == "user_input_request" and call_id in turn.questions:
-            question = turn.questions[call_id]
-            self.add(chat_id, {"type": "chat.question", "question": question}, len(text))
+            self.add(chat_id, {"type": "chat.question", "question": turn.questions[call_id]}, text)
+            self._tell_waiting(turn, call_id)
         elif name in ("approval_resolved", "approval_expired", "user_input_resolved"):
             self.answered(turn, call_id, expired=name == "approval_expired" or bool((data or {}).get("expired")))
+        elif name == "tool_end" and call_id in turn.withdrawn:
+            self.answered(turn, call_id, expired=True)
         else:
             return
         self.refresh_list()
+
+    def _without_models(self, text: str) -> str:
+        """Replace each real model value in the JSON of an event.
+
+        Args:
+            text: The JSON.
+
+        Returns:
+            The JSON for a phone.
+        """
+        # Most events are small pieces of text with no model, and need no second read.
+        if not any(f'"{name}"' in text for name in (*_MODEL_FIELDS, "model_tags")):
+            return text
+        return json.dumps(_show_models(json.loads(text), self.shown_model), ensure_ascii=False)
+
+    def _tell_waiting(self, turn: LiveTurn, call_id: str) -> None:
+        """Tell the push listener about a request.
+
+        Args:
+            turn: The turn.
+            call_id: The request.
+        """
+        if self.push is not None:
+            self.push.waiting(turn.chat_id, call_id, f"{turn.id}:{turn.dropped + len(turn.texts)}")
 
     def answered(self, turn: LiveTurn, call_id: str, *, expired: bool) -> None:
         """Tell the followers who answered a request.
@@ -209,6 +272,8 @@ class Topics:
             "expired": expired,
         }
         self.add(turn.chat_id, event)
+        if self.push is not None:
+            self.push.answered(turn.chat_id, call_id)
 
     def turn_ended(self, turn: LiveTurn) -> None:
         """Give the followers the stored reply.
@@ -217,6 +282,9 @@ class Topics:
             turn: The turn.
         """
         self.refresh_chat(turn.chat_id)
+        if self.push is not None:
+            end = "failed" if self._turns.outcome(turn.chat_id) == "failed" else "done"
+            self.push.ended(turn.chat_id, f"{turn.id}:end", None if turn.end.cause == "stopped" else end)
         self.after_turn(turn)
 
     async def chat_list(self, limits: Limits, cursor: str | None = None) -> dict[str, Any]:
@@ -255,7 +323,7 @@ class Topics:
         for chat in reversed(chats):
             if self._known.get(chat["chat_id"]) != chat:
                 self._known[chat["chat_id"]] = chat
-                self._list.add({"type": "list.changed", "chat": chat}, 1_000)
+                self._list.add({"type": "list.changed", "chat": chat})
                 changed = True
         if changed:
             for follower in tuple(self.followers):
@@ -424,11 +492,11 @@ class Topics:
         turns = self._turns.running(chat_id)
         # Read before the messages: what comes later is after this number, and a turn that ends writes a mark.
         position = feed.position
-        live = _describe_turn(turns[-1]) if turns else None
+        live = _describe_turn(turns[-1], self._without_models) if turns else None
         fields: dict[str, Any] = {
             "log_id": feed.log_id,
             "last_event_id": feed.event_id(position),
-            "approvals": [approval_to_show(value) for turn in turns for value in turn.approvals.values()][:50],
+            "approvals": [value for turn in turns for value in turn.approvals.values()][:50],
             "questions": [value for turn in turns for value in turn.questions.values()][:50],
             "queued": [
                 {"queued_message_id": queued.id, "text": queued.text} for queued in self.queued.get(chat_id, ())
@@ -454,12 +522,12 @@ class Topics:
         except (DomainError, NoResultFound):
             raise ChatMissingError from None
         settings = turns[-1].settings if turns else self.settings_of(chat_id)
-        if settings.model and _is(settings.model, MODEL):
-            chat["model"] = settings.model
+        if settings.model and (known := self.shown_model(settings.model)) and _is(known[0], MODEL):
+            chat["model"], chat["model_label"] = known[0], _plain(known[1])[:_NAME_CHARS]
         shown: list[dict[str, Any]] = []
         left = _MESSAGES_CHARS
         for index in range(len(messages) - 1, max(-1, len(messages) - 1 - MAX_SNAPSHOT_MESSAGES), -1):
-            item = _message(index, messages[index], _MESSAGES_CHARS)
+            item = _message(index, messages[index], _MESSAGES_CHARS, self.shown_model)
             left -= len(item["data"])
             if shown and left < 0:
                 break
@@ -490,19 +558,47 @@ def approved_folder(limits: Limits, path: str) -> Folder | None:
     return next((folder for folder in limits.folders if _holds(folder.path, path)), None)
 
 
-def _message(index: int, message: Any, most: int) -> dict[str, Any]:
+def _show_models(value: Any, shown: Callable[[str], tuple[str, str] | None]) -> Any:
+    """Replace each real model value by what a phone may see.
+
+    Args:
+        value: The JSON value of a message or an event.
+        shown: Gives the id and the label of a value, or ``None``.
+
+    Returns:
+        A new value. A field or a tag whose model must stay on the computer is not in it.
+    """
+    if isinstance(value, list):
+        return [_show_models(item, shown) for item in value]
+    if not isinstance(value, dict):
+        return value
+    found: dict[str, Any] = {}
+    for name, item in value.items():
+        if name == "model_tags" and isinstance(item, list):
+            pairs = [shown(str(tag.get("value"))) for tag in item if isinstance(tag, dict)]
+            found[name] = [{"value": pair[0], "label": pair[1]} for pair in pairs if pair is not None]
+        elif name in _MODEL_FIELDS and isinstance(item, str):
+            if (pair := shown(item)) is not None:
+                found[name] = pair[0]
+        else:
+            found[name] = _show_models(item, shown)
+    return found
+
+
+def _message(index: int, message: Any, most: int, shown: Callable[[str], tuple[str, str] | None]) -> dict[str, Any]:
     """Write one stored message for a phone.
 
     Args:
         index: Its place in the chat.
         message: The ``ConversationMessage``.
         most: The most characters.
+        shown: Gives the id and the label of a real model value, or ``None``.
 
     Returns:
         The id and the JSON of the message. A message that is too large comes without its tool calls and is marked
         with ``cut``.
     """
-    value = message.model_dump(mode="json", exclude_none=True)
+    value = _show_models(message.model_dump(mode="json", exclude_none=True), shown)
     text = json.dumps(value, ensure_ascii=False)
     if len(text) > most:
         kept = {name: value[name] for name in ("role", "model", "id", "created_at", "from_device") if name in value}
@@ -510,21 +606,25 @@ def _message(index: int, message: Any, most: int) -> dict[str, Any]:
     return {"message_id": str(message.id) if message.id is not None else f"lost-{index}", "data": _plain(text)}
 
 
-def _describe_turn(turn: LiveTurn) -> dict[str, Any]:
+def _describe_turn(turn: LiveTurn, shown: Callable[[str], str]) -> dict[str, Any]:
     """Write a running turn with its newest events.
 
     Args:
         turn: The turn.
+        shown: Writes the JSON of an event for a phone.
 
     Returns:
         The id, the start and the JSON ``{"events": [...], "cut": bool}``. ``cut`` tells that older events are gone.
     """
-    first, chars = len(turn.texts), 0
-    while first > 0 and chars + len(turn.texts[first - 1]) <= _TURN_CHARS:
-        first -= 1
-        chars += len(turn.texts[first])
-    cut = "true" if first or turn.dropped else "false"
-    data = '{"events":[' + ",".join(turn.texts[first:]) + f'],"cut":{cut}}}'
+    newest: list[str] = []
+    left = _TURN_CHARS
+    for text in reversed(turn.texts):
+        left -= len(text)
+        if left < 0:
+            break
+        newest.append(shown(text))
+    cut = "true" if turn.dropped or len(newest) < len(turn.texts) else "false"
+    data = '{"events":[' + ",".join(reversed(newest)) + f'],"cut":{cut}}}'
     return {"turn_id": turn.id, "started_at": turn.started_at, "data": data}
 
 

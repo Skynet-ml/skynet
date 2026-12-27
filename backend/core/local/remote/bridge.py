@@ -21,7 +21,7 @@ import time
 from collections import defaultdict
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from sqlalchemy import Engine
@@ -31,15 +31,23 @@ from ...api.auth import AuthenticatedUser
 from ...api.errors import DomainError
 from ...api.local_model_menu import key_and_managed_models
 from ...api.routers.local_hosted_link import _mac_name
-from ...config import settings
+from ...config import app_env, settings
 from ...remote_control.pairing import PairedPhone, RemoteControlError, computer_id_for, public_key_bytes
-from ...remote_control.protocol import Code, Command, CommandRefusedError, ComputerChannel, Result, earlier_result
+from ...remote_control.protocol import (
+    Code,
+    Command,
+    CommandRefusedError,
+    ComputerChannel,
+    Result,
+    earlier_result,
+    push_signal,
+)
 from ...remote_control.session import ComputerHandshake
 from ...storage.models import AgentConversationModel
 from .. import hosted_link
 from ..chat_providers.base import ChatMode
 from . import computer_key, policy
-from .command_log import StoredCommandLog
+from .command_log import StoredCommandLog, _is_id
 from .dialog_proof import Change
 from .handlers import attachments, changes, chats, controls, files, git, new_chat, route, tasks, terminal
 from .handlers.base import AgentRoutes, CommandContext, ComputerFacts, GroupHandler, PhoneEnd, Services
@@ -58,8 +66,8 @@ from .relay import (
     SessionWanted,
     Transport,
 )
-from .topics import Topics, approved_folder
-from .turns import LiveTurn, LiveTurns, TurnSettings, live_turns
+from .topics import PushListener, Topics, approved_folder
+from .turns import LiveTurn, LiveTurns, RemoteTurn, TurnSettings, live_turns
 
 logger = logging.getLogger(__name__)
 
@@ -76,8 +84,9 @@ DISCONNECT_SECONDS = 60.0
 # The direct connection refuses all commands without a list of removed phones for this time.
 REMOVED_LIST_SECONDS = 24 * 60 * 60
 _HANDSHAKE_CHARS = 8 * 1024
-# The desktop app does not tell the backend its version yet, and the contract allows an empty text.
-APP_VERSION = ""
+DIRECT_ROOM_BYTES = 1024 * 1024
+# The desktop app gives it. The bundle id is no source: a release sets the version after the bundle is made.
+APP_VERSION = (app_env("APP_DESKTOP_VERSION") or "")[:256]
 _APPLY_SECONDS = 5.0
 
 
@@ -129,8 +138,11 @@ class DirectLink:
             self._connection.send(text)
 
     async def has_room(self) -> None:
-        """Let other work run. The listener has its own limit."""
-        await asyncio.sleep(0)
+        """Wait until the phone read most of what was sent. The listener ends a connection above 4 MB."""
+        # A connection that cannot tell its size never waits.
+        unsent = getattr(self._connection, "unsent_bytes", None)
+        while unsent is not None and unsent() > DIRECT_ROOM_BYTES:  # noqa: ASYNC110 - the socket is in another loop
+            await asyncio.sleep(0.05)
 
     def close(self) -> None:
         """End the connection."""
@@ -176,6 +188,10 @@ class Bridge:
         self._tasks: set[asyncio.Task[Any]] = set()
         self._on: list[asyncio.Task[Any]] = []
         self._applying: asyncio.Lock
+        # What the handlers heard last: the limits, and the phones that are paired.
+        self._told: Limits | None = None
+        self._told_phones: set[str] = set()
+        self._is_quitting = False
         self._agent: AgentRoutes | None = None
         self.relay: RelayConnection
         self.pairings: Pairings
@@ -211,7 +227,9 @@ class Bridge:
         self._topics.settings_of = self._settings_of
         self._topics.limits_now = lambda: self._limits
         self._topics.snapshot_fields = self._snapshot_fields
+        self._topics.shown_model = self.handlers["new_chat"].shown_model
         self._topics.after_turn = self._after_turn
+        self._turns.is_known_phone = self._is_known_phone
 
     def attach_agent(self, routes: AgentRoutes) -> None:
         """Get the functions of the chat routes.
@@ -219,7 +237,27 @@ class Bridge:
         Args:
             routes: The functions.
         """
-        self._agent = routes
+
+        async def start(message: RemoteTurn) -> LiveTurn:
+            """Start a turn, and learn a new chat at once: its row allows it also while "all chats" is off.
+
+            Args:
+                message: The message of the phone.
+
+            Returns:
+                The turn.
+            """
+            turn = await routes.start(message)
+            if message.new_chat is not None:
+                try:
+                    await asyncio.to_thread(self._read_state)
+                except Exception as error:
+                    # The turn runs, so the phone gets its answer. Nothing else is allowed until the next good read.
+                    logger.warning("The limits for phones were not read (%s)", type(error).__name__)
+                self._topics.refresh_list()
+            return turn
+
+        self._agent = replace(routes, start=start)
 
     def _agent_routes(self) -> AgentRoutes:
         """Return the functions of the chat routes.
@@ -233,6 +271,7 @@ class Bridge:
 
     async def start(self) -> None:
         """Read the limits when the app starts, and connect if phone control is on."""
+        self._is_quitting = False
         self._loop = asyncio.get_running_loop()
         self._applying = asyncio.Lock()
         self.relay = RelayConnection(self._transport, self, first_delay=self._first_delay)
@@ -248,6 +287,7 @@ class Bridge:
     async def stop(self) -> None:
         """Close each connection when the app stops. The limits and the phones stay."""
         hosted_link.on_sign_out(None)
+        self._is_quitting = True
         with self._gate:
             self._limits = None
         self._turns.set_user(None)
@@ -333,7 +373,8 @@ class Bridge:
             await self._stop_refused()
             for phone_id in list(self._phones):
                 if not self._is_paired_id(phone_id):
-                    self._drop_phone(phone_id, "removed" if is_on else "off")
+                    self._drop_phone(phone_id)
+            await asyncio.to_thread(self._tell_change, limits)
             if limits is not None:
                 paired = {phone.phone_id for phone in limits.phones}
                 for turn in self._turns.all_running():
@@ -361,6 +402,27 @@ class Bridge:
                     self._run(self._tell_phones())
             self.on_change()
 
+    def _tell_change(self, limits: Limits | None) -> None:
+        """Tell the handlers what changed, also about phones with no session. It runs in a worker thread.
+
+        Args:
+            limits: The limits now. ``None`` when the app quits, or when nobody can read them.
+        """
+        if limits is not None and limits != self._told:
+            for handler in self.handlers.values():
+                try:
+                    handler.limits_changed(limits)
+                except Exception as error:
+                    logger.warning("The group %s did not take the limits (%s)", handler.group, type(error).__name__)
+        was_on = self._told is not None and self._told.enabled
+        paired = self._told_phones if limits is None else {phone.phone_id for phone in limits.phones}
+        for phone_id in self._told_phones - paired:
+            self._tell_ended(phone_id, "removed")
+        if was_on and (limits is None or not limits.enabled):
+            for phone_id in self._told_phones & paired:
+                self._tell_ended(phone_id, "quit" if self._is_quitting else "off")
+        self._told, self._told_phones = limits, paired
+
     async def _tell_phones(self) -> None:
         """Tell the server which phones are paired, so that it drops one that the person removed here.
 
@@ -372,17 +434,25 @@ class Bridge:
             logger.info("The server did not take the list of phones (%s)", error.code)
 
     async def _stop_refused(self) -> None:
-        """Cancel each running command that the limits do not allow any more."""
+        """Cancel each running command that the limits do not allow any more. One with no context is checked later."""
         for running in tuple(self._running):
-            if running.context is None or running.task is None:
-                if not self._is_paired_id(running.phone_id) and running.task is not None:
-                    running.task.cancel()
+            if running.context is None:
                 continue
             try:
                 await asyncio.to_thread(self._recheck, running.context, None)
             except Exception:
                 running.is_refused = True
-                running.task.cancel()
+                self._cancel(running)
+
+    @staticmethod
+    def _cancel(running: _Running) -> None:
+        """Cancel a command, but not after its commit: what it stored must get its end.
+
+        Args:
+            running: The command.
+        """
+        if running.task is not None and not (running.context is not None and running.context.is_committed):
+            running.task.cancel()
 
     async def _show_limits(self, limits: Limits) -> None:
         """Send the limits to the phones, and end each view of a chat that is not allowed now.
@@ -396,7 +466,8 @@ class Bridge:
         for session in sessions:
             if session.chat_id is not None and session.chat_id not in allowed:
                 session.follow_chat(None)
-            session.push([{"type": "limits.changed", "limits": self._shown_limits(limits)}])
+            if session.link.route == "relay" or self._has_fresh_list():
+                session.push([{"type": "limits.changed", "limits": self._shown_limits(limits)}])
         self._topics.refresh_list()
 
     def _allowed_chats(self, limits: Limits, chat_ids: set[str]) -> set[str]:
@@ -431,6 +502,7 @@ class Bridge:
                         if session.chat_id is not None and session.chat_id not in allowed:
                             session.follow_chat(None)
                 self._end_old()
+                self._topics.forget_old()
             except Exception as error:
                 logger.warning("The check of the phone sessions failed (%s)", type(error).__name__)
 
@@ -487,6 +559,45 @@ class Bridge:
             Whether it may have a session.
         """
         return self._paired(phone_id) is not None
+
+    def _is_known_phone(self, phone_id: str) -> bool:
+        """Tell whether a phone was not removed, also while phone control is off.
+
+        Args:
+            phone_id: The phone.
+
+        Returns:
+            True also while the limits cannot be read.
+        """
+        return self._limits is None or any(phone.phone_id == phone_id for phone in self._limits.phones)
+
+    @property
+    def push(self) -> PushListener | None:
+        """Return what decides about push signals (SKY-1738). Nobody sends one while it is ``None``."""
+        return self._topics.push
+
+    @push.setter
+    def push(self, listener: PushListener | None) -> None:
+        """Set what decides about push signals.
+
+        Args:
+            listener: It learns each request, answer and end, and calls :meth:`send_signal`.
+        """
+        self._topics.push = listener
+
+    async def send_signal(self, signal_type: str, chat_id: str, event_id: str) -> None:
+        """Ask the server for a push to the phones that do not follow the chat now.
+
+        Args:
+            signal_type: ``needs_you``, ``answered``, ``done`` or ``failed``.
+            chat_id: The chat.
+            event_id: The id from the push listener.
+
+        Raises:
+            RelayError: The server did not take it.
+        """
+        following = sorted({session.phone.phone_id for session in self._sessions() if session.chat_id == chat_id})
+        await self._transport.signal(push_signal(signal_type, chat_id, event_id, following))
 
     def is_group_allowed(self, phone_id: str, group: str) -> bool:
         """Tell whether a phone may use a command group now.
@@ -754,7 +865,11 @@ class Bridge:
                 # The phone cannot read the texts of the old session any more.
                 self.relay.forget("phone", phone_id)
         link.send([finish])
-        session.send_ready(self._shown_limits(limits), APP_VERSION)
+        shown = self._shown_limits(limits)
+        if route_name == "direct" and not self._has_fresh_list():
+            # The phone can be one that the person removed on the web.
+            shown["folders"] = []
+        session.send_ready(shown, APP_VERSION)
 
     def _limits_or_refuse(self) -> Limits:
         """Return the limits from memory.
@@ -780,12 +895,11 @@ class Bridge:
         if not phone.sessions:
             phone.gone_at = time.monotonic()
 
-    def _drop_phone(self, phone_id: str, reason: PhoneEnd) -> None:
-        """End everything of a phone at once.
+    def _drop_phone(self, phone_id: str) -> None:
+        """End everything of a phone in the bridge at once. The handlers hear it from :meth:`_tell_change`.
 
         Args:
             phone_id: The phone.
-            reason: Why.
         """
         phone = self._phones.pop(phone_id)
         for _handshake, link in phone.handshakes.values():
@@ -793,12 +907,11 @@ class Bridge:
         for session in list(phone.sessions.values()):
             session.end()
         for running in tuple(self._running):
-            if running.phone_id == phone_id and running.task is not None:
-                running.task.cancel()
+            if running.phone_id == phone_id:
+                self._cancel(running)
         self.relay.forget("phone", phone_id)
         assert isinstance(self._chats, chats.Handler)
         self._chats.drop_phone(phone_id)
-        self._run(asyncio.to_thread(self._tell_ended, phone_id, reason))
 
     def _tell_ended(self, phone_id: str, reason: PhoneEnd) -> None:
         """Let each handler end what a phone left. It runs in a worker thread.
@@ -902,11 +1015,20 @@ class Bridge:
             # The phone was removed.
             session.end()
             return
+        except asyncio.CancelledError:
+            if not running.is_refused or not session.is_open:
+                raise
+            # A limit went down while the log stored the result.
+            result = Result(Code.NOT_ALLOWED)
         except Exception as error:
             logger.warning("The log of phone commands failed (%s)", type(error).__name__)
             result = Result(Code.FAILED, reason="error")
+        if running.is_refused and result.code == Code.OK:
+            # The command won, but its chat or folder is hidden now. The phone gets only what a repeat gets.
+            ids = {name: value for name, value in result.body.items() if _is_id(name, value)}
+            result = Result(Code.OK, ids, repeated=True)
         session.send_result(command.command_id, command.type, result)
-        if session.is_open:
+        if session.is_open and not running.is_refused:
             for step in then:
                 step()
 
@@ -980,6 +1102,8 @@ class Bridge:
             return Result(Code.NOT_SUPPORTED)
         context = await asyncio.to_thread(self._context, session, command, then)
         running.context = context
+        # A change that came during the first check found no context, so it could not cancel this command.
+        await asyncio.to_thread(self._check_again, context)
         if inspect.iscoroutinefunction(run):
             return await run(context)
         found = await asyncio.to_thread(run, context)
@@ -1067,6 +1191,18 @@ class Bridge:
             # A turn that starts now has its own mode, also beside a narrower one.
             policy.check(self._engine, self.username, context.phone_id, command, mode=mode, folder=folder)
 
+    def _check_again(self, context: CommandContext) -> None:
+        """Check the limits under the lock of their changes.
+
+        Args:
+            context: The command.
+
+        Raises:
+            LimitError: The limits do not allow the command any more.
+        """
+        with self._gate:
+            self._recheck(context, None)
+
     @contextmanager
     def _commit(self, context: CommandContext, mode: str | None = None) -> Generator[None]:
         """Check the limits again, and hold back their changes until the block ends.
@@ -1086,6 +1222,8 @@ class Bridge:
                 raise LimitError("phone")
             self._recheck(context, mode)
             yield
+            # Under the lock, so each later change sees it.
+            context.is_committed = True
 
     async def phones_removed(self, phone_ids: Sequence[str]) -> None:
         """Remove phones that a person removed on the web.
