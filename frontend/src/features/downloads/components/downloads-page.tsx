@@ -111,13 +111,14 @@ function DownloadsContent({ headingId }: { headingId: string }) {
           >
             {msg("downloads.hero")}
           </h1>
-          {/* Keeps its height while GitHub answers, so the cards below do not move. */}
-          <div className="mt-4 min-h-5 text-sm">
+          {/* Keeps its height while GitHub answers, so the cards below do not move.
+              On touch screens globals.css makes each link 44px high. */}
+          <div className="mt-4 flex min-h-5 justify-center text-sm any-pointer-coarse:min-h-[44px]">
             {release && (
               <a
                 href={release.url}
                 dir="ltr"
-                className="inline-block rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                className="flex items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
               >
                 {`v${release.version}`}
               </a>
