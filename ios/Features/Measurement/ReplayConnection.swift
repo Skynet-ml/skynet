@@ -1,9 +1,6 @@
 #if DEVELOPMENT
 import Foundation
 import SkynetCore
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 
 /// Replays `answer` in the shape and at the speed of a fast model: 40 events in one second.
 struct ReplayConnection: EventStreamConnection {
