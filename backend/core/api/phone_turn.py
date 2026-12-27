@@ -227,6 +227,9 @@ def _apply_key(state: dict[str, Any], patch: Mapping[str, Any], key: str) -> boo
     value, optimizer, workspace = patch[key], state["optimizer"], state["workspace"]
     if key in _FOLDER_CODE and "localPath" in (state["task"].get("repo") or {}):
         return False
+    if key == "max_cost_cents" and _is_limit(value) and "localPath" in (state["task"].get("repo") or {}):
+        # A run on the person's computer can have no limit, so its limit is a choice (``writeChosenLimit``).
+        optimizer |= {"budgetUncapped": value is None, "budgetUncappedForced": False}
     if key == "repository":
         return _is_text(value) and value != "" and _patch_source(state, repository=value)
     if key == "repo_branch":

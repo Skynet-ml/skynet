@@ -1175,6 +1175,20 @@ async def test_a_phone_turn_changes_no_code_of_a_mac_folder(phone: _Phone, patch
     assert _stored(phone) == before
 
 
+@pytest.mark.usefixtures("no_embed")
+@pytest.mark.parametrize(("cents", "uncapped"), [(500, False), (None, True)])
+async def test_the_agents_limit_holds_on_a_mac_folder(phone: _Phone, cents: int | None, uncapped: bool) -> None:
+    """Such a setup starts at "No limit", so the agent's limit also sets that choice, as in the Mac app."""
+    state = _state(optimizer={"budgetUncapped": not uncapped, "budgetUncappedForced": True, "maxCostCents": 100})
+    state["task"]["repo"] |= _FOLDER
+    phone.store(state)
+    results = await _turn(phone, {"max_cost_cents": cents})
+    assert results[0]["setup_draft"]["fields"] == ["max_cost_cents"]
+    optimizer = _stored(phone)["optimizer"]
+    limit = (optimizer["maxCostCents"], optimizer["budgetUncapped"], optimizer["budgetUncappedForced"])
+    assert limit == (cents, uncapped, False)
+
+
 @pytest.mark.parametrize(
     ("part", "fields"),
     [
