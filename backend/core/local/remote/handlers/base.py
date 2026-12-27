@@ -2,8 +2,9 @@
 
 A later issue fills one file of this folder. Its class ``Handler`` returns its commands from :meth:`GroupHandler.commands`,
 and the rest of the app then reports the group as built. The bridge checks the signature, the log and the limits
-before it calls a command. Immediately before the first effect, the command enters :meth:`CommandContext.commit`, so
-that a limit that changed in between wins.
+before it calls a command, and again before it sends the answer. A command that changes something enters
+:meth:`CommandContext.commit` around its first effect. Without a commit, a change of a limit cancels the command, and
+the phone gets ``not_allowed``. After a commit the command won: it runs to its end, and the phone gets its result.
 """
 
 from __future__ import annotations
@@ -21,8 +22,28 @@ from ...chat_providers.base import ChatMode
 from ..policy import LimitError, Limits
 from ..turns import LiveTurn, LiveTurns, RemoteTurn, TurnSettings
 
-# Why a phone is gone: it did not come back in time, a person removed it, or phone control is off.
-PhoneEnd = Literal["ended", "removed", "off"]
+# Why a phone is gone: it did not come back in time, a person removed it, phone control is off, or the app quits.
+PhoneEnd = Literal["ended", "removed", "off", "quit"]
+
+
+class PhoneStream(Protocol):
+    """The open session of a phone, for a handler that sends many events, on each route. It is for the event loop.
+
+    A handler with much output waits for :meth:`has_room` before it reads the next piece. So a slow phone gets one
+    larger gap, and holds no copy here. A session with too many events that nobody read ends.
+    """
+
+    is_open: bool
+
+    def push(self, events: Sequence[Mapping[str, Any]]) -> None:
+        """Send events after the ones before them.
+
+        Args:
+            events: Values of ``EVENTS`` with their ``type``.
+        """
+
+    async def has_room(self) -> None:
+        """Wait until the phone read most of what was sent, or until its session ended."""
 
 
 @dataclass(frozen=True)
@@ -106,10 +127,12 @@ class CommandContext:
     commit: Commit = field(repr=False)
     # Runs a function on the event loop after the result went to the phone.
     then: Callable[[Callable[[], None]], None] = field(repr=False)
-    # The open session of the phone. Only ``chats`` uses it.
+    # The open session of the phone, a :class:`PhoneStream`. ``chats`` also uses its other methods.
     session: Any = field(repr=False)
     # What the row of the local log keeps for the person, such as ``mode``, ``folder`` and ``branch``. Never a text of the chat.
     detail: dict[str, str] = field(default_factory=dict, repr=False)
+    # The first commit ended. The bridge sets it.
+    is_committed: bool = field(default=False, init=False)
 
     @property
     def body(self) -> dict[str, Any]:
@@ -179,9 +202,21 @@ class GroupHandler:
     def phone_ended(self, phone_id: str, reason: PhoneEnd) -> None:
         """End what a phone left here. It runs in a worker thread, and not after a short network change.
 
+        "removed", "off" and "quit" come for each paired phone, also for one with no session. After "off", a phone that
+        a person removes gets "removed" too.
+
         Args:
             phone_id: The phone.
             reason: Why it is gone.
+        """
+
+    def limits_changed(self, limits: Limits) -> None:
+        """Follow a change of a limit, such as a group switch that goes off. It runs in a worker thread.
+
+        The route that changed the limit waits for it, so it must be short. It also comes one time at the start.
+
+        Args:
+            limits: The limits now. ``enabled`` is false when phone control went off.
         """
 
     def desk_message(self, chat_id: str, request: Any) -> None:

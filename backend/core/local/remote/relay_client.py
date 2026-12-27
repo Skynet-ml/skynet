@@ -70,6 +70,7 @@ class Routes:
     messages: str = "/remote-control/computers/{computer_id}/messages"
     phones: str = "/remote-control/computers/{computer_id}/phones"
     removed: str = "/remote-control/computers/{computer_id}/phones/removed"
+    signals: str = "/remote-control/computers/{computer_id}/signals"
     pairings: str = "/remote-control/computers/{computer_id}/pairings"
 
 
@@ -288,6 +289,14 @@ class HostedRelay:
             phone_ids: All phones.
         """
         await self._call("PUT", await self._path(self._routes.phones), {"phone_ids": list(phone_ids)})
+
+    async def signal(self, signal: Mapping[str, Any]) -> None:
+        """Ask the server for a push.
+
+        Args:
+            signal: A value of ``SIGNAL``.
+        """
+        await self._call("POST", await self._path(self._routes.signals), signal)
 
 
 def _code(body: bytes) -> str:
