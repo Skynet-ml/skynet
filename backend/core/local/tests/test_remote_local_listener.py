@@ -802,6 +802,36 @@ def test_slow_caller_is_closed(host: FakeHost, step: str) -> None:
     assert host.connections == []
 
 
+def test_flood_of_pings_before_the_proof_fills_no_memory(host: FakeHost, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stranger sends pings and reads no answer. The computer keeps almost nothing for the caller."""
+    waiting: list[int] = []
+    flush = local_listener.DirectConnection._flush
+
+    def recorded(connection: local_listener.DirectConnection) -> None:
+        """Send as usual, and note what waits.
+
+        Args:
+            connection: The connection.
+        """
+        flush(connection)
+        waiting.append(connection._transport.get_write_buffer_size())
+
+    monkeypatch.setattr(local_listener.DirectConnection, "_flush", recorded)
+    # A client masks its frames; this mask is zero.
+    pings = (b"\x89\xfd" + bytes(4) + bytes(125)) * 500
+    with running(host) as listener:
+        port = open_route(listener).port
+        with client_tls().wrap_socket(socket.create_connection((LOOPBACK, port), timeout=5)) as caller:
+            caller.sendall(request_for(listener))
+            with pytest.raises(OSError):
+                for _ in range(1000):
+                    caller.sendall(pings)
+        wait_for(lambda: not listener._unauthenticated)
+    # One read of the listener can hold some hundred pings before it looks at the limit.
+    assert max(waiting) < 256 * 1024
+    assert host.connections == []
+
+
 def test_callers_that_wait_are_closed_when_it_goes_off(host: FakeHost) -> None:
     """A caller in the middle of a step does not keep its connection."""
     with running(host) as listener:

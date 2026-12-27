@@ -85,6 +85,8 @@ MAX_TRACKED_ADDRESSES = 1024
 # The largest answer has 64 parts, which is 16 MB, and 4 MB can wait before it. A phone that reads slower loses the
 # connection.
 MAX_UNSENT_BYTES = (MAX_PARTS + 16) * MAX_MESSAGE_WIRE_BYTES
+# Before the proof, a caller gets only the answer to its request, the challenge and pongs.
+MAX_UNSENT_BEFORE_PROOF = 16 * 1024
 _READ_BYTES = 64 * 1024
 _GOODBYE_SECONDS = 1.0
 
@@ -438,6 +440,7 @@ class DirectConnection:
         self._is_closed = False
         # Texts that other threads gave to the event loop, and that it did not take yet.
         self._waiting_bytes = 0
+        self._max_unsent = MAX_UNSENT_BEFORE_PROOF
         self._lock = threading.Lock()
         self._protocol = WebSocketProtocol(Side.SERVER, max_size=MAX_ANSWER_BYTES, logger=_SILENT_LOGGER)
 
@@ -507,7 +510,7 @@ class DirectConnection:
         return None
 
     def admit(self, phone: PairedPhone, is_allowed: Callable[[], bool]) -> None:
-        """Give the connection to a phone that proved its key, with the larger message limit.
+        """Give the connection to a phone that proved its key, with the larger limits.
 
         Args:
             phone: The phone.
@@ -516,6 +519,7 @@ class DirectConnection:
         self.phone = phone
         self._is_allowed = is_allowed
         self._protocol.max_message_size = MAX_MESSAGE_WIRE_BYTES
+        self._max_unsent = MAX_UNSENT_BYTES
 
     def abort(self) -> None:
         """End the connection at once. Only for the event loop of the listener."""
@@ -565,7 +569,7 @@ class DirectConnection:
     def _flush(self) -> None:
         """Give the frames of the library to the transport. End a connection that does not read them."""
         self._transport.write(b"".join(self._protocol.data_to_send()))
-        if self._transport.get_write_buffer_size() > MAX_UNSENT_BYTES:
+        if self._transport.get_write_buffer_size() > self._max_unsent:
             self.abort()
 
 

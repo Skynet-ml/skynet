@@ -212,6 +212,7 @@ route then.
 | Message before the answer is correct | 4 KB |
 | Message after it | 256 KB (262,144 bytes) of text, which is a body of 190 KB |
 | Silent phone | a ping after 20 seconds, the end after 20 more |
+| Data that a caller does not read before its proof | 16 KB, then the end |
 | Messages that the phone does not read | 20 MB, then the end. The largest answer has 64 parts, which is 16 MB. |
 | Connections of one phone | 1. A new one ends the old one. |
 
