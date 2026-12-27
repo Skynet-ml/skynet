@@ -318,7 +318,8 @@ async def _rows(
         kept = rows
         if is_claude and account:
             # The next start shows the default account, whose folder can allow more or less.
-            kept = _menu_rows(provider, label, models, await asyncio.to_thread(_claude_folder, None))
+            default = await asyncio.to_thread(_claude_folder, None)
+            kept = await asyncio.to_thread(_menu_rows, provider, label, models, default)
         await asyncio.to_thread(_keep_rows, provider.provider_id, account, kept)
     return rows, out
 
