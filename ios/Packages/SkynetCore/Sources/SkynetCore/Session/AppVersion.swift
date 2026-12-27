@@ -24,6 +24,12 @@ public struct MinimumVersionCheck: Sendable {
         let minimumVersion: String?
 
         private enum CodingKeys: String, CodingKey { case minimumVersion = "minimum_version" }
+
+        init(from decoder: any Decoder) throws {
+            // Null refuses no version. An answer without the key is not the answer of this route.
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            minimumVersion = try values.decode(String?.self, forKey: .minimumVersion)
+        }
     }
 
     private let transport: any SessionTransport
@@ -32,15 +38,15 @@ public struct MinimumVersionCheck: Sendable {
         self.transport = transport
     }
 
-    /// Returns true only when the server names a higher version. Each failure returns false, because
-    /// a broken check must not lock people out. Run it beside the normal start; do not wait for it.
-    public func updateIsRequired(installed: String) async -> Bool {
+    /// Returns nil when the check failed. That must not lock people out, so treat it as "no answer".
+    /// Run the check beside the normal start; do not wait for it.
+    public func updateIsRequired(installed: String) async -> Bool? {
         guard let response = try? await transport.send(.mobileConfig),
             response.status == 200,
-            let config = try? JSONDecoder().decode(Config.self, from: response.body),
-            let minimum = config.minimumVersion.flatMap(AppVersion.init),
-            let installed = AppVersion(installed)
-        else { return false }
+            let config = try? JSONDecoder().decode(Config.self, from: response.body)
+        else { return nil }
+        guard let minimum = config.minimumVersion else { return false }
+        guard let minimum = AppVersion(minimum), let installed = AppVersion(installed) else { return nil }
         return installed < minimum
     }
 }

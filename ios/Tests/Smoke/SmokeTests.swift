@@ -51,7 +51,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["submit-code"].waitForExistence(timeout: Self.wait))
         type("123456", in: app)
         app.buttons["submit-code"].tap()
-        XCTAssertTrue(app.staticTexts["Your account was deleted."].waitForExistence(timeout: Self.wait))
+        XCTAssertTrue(app.element(saying: "Your account was deleted.").waitForExistence(timeout: Self.wait))
     }
 
     @MainActor func testAnOldVersionSeesOnlyTheUpdateScreen() {
@@ -61,15 +61,20 @@ final class SmokeTests: XCTestCase {
     }
 
     @MainActor func testAMoneyErrorShowsNoServerText() {
-        let codes = [
-            "billing.insufficient_funds", "budget.insufficient", "artifacts.runtime.cap_reached", "billing.later",
+        let facts = [
+            "billing.insufficient_funds": "Your balance is too low for this.",
+            "budget.insufficient": "Your balance or the spending limit doesn't cover this.",
+            "artifacts.runtime.cap_reached": "This reached its spending limit and stopped.",
+            "billing.later": "Your balance or the spending limit doesn't cover this.",
         ]
-        for code in codes {
+        for (code, fact) in facts {
             let app = launch("-fakeWalletError", code)
             signIn(app)
             app.tabBars.buttons["Account"].tap()
-            XCTAssertTrue(app.buttons["Try again"].waitForExistence(timeout: Self.wait))
-            let texts = app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: "\n").lowercased()
+            XCTAssertTrue(app.element(saying: fact).waitForExistence(timeout: Self.wait))
+            // Each kind of element: a banner is one combined element and not a static text.
+            let texts = app.descendants(matching: .any).allElementsBoundByIndex
+                .map(\.label).joined(separator: "\n").lowercased()
             for word in ["add funds", "add credit", "top up", "price", "$", "http"] {
                 XCTAssertFalse(texts.contains(word), "\(code): \(word)")
             }
@@ -79,11 +84,17 @@ final class SmokeTests: XCTestCase {
 }
 
 extension XCUIApplication {
-    /// Returns the button with this identifier after it is on the visible part of the screen.
+    /// Finds a text also inside a combined element. A banner reads as "Note, Your account was deleted.".
+    @MainActor fileprivate func element(saying text: String) -> XCUIElement {
+        descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
+    /// Returns the list row with this identifier after it is on the visible part of the screen.
+    /// A row is a combined element, so its type is not certain.
     @MainActor fileprivate func scrollUntilHittable(_ identifier: String) -> XCUIElement {
-        let button = buttons[identifier]
-        XCTAssertTrue(button.waitForExistence(timeout: 30))
-        for _ in 0..<5 where !button.isHittable { swipeUp() }
-        return button
+        let row = descendants(matching: .any).matching(identifier: identifier).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        for _ in 0..<5 where !row.isHittable { swipeUp() }
+        return row
     }
 }

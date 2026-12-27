@@ -9,20 +9,25 @@ final class AccountExportModel {
     private(set) var failure: RequestFailure?
 
     private let client: SignedInClient
+    private var loads = AnswerOrder()
 
     init(client: SignedInClient) {
         self.client = client
     }
 
     func load() async {
+        let number = loads.start()
         failure = nil
         do {
             let response = try await client.send(.accountExport)
             guard response.status == 200 else { throw RequestFailure(response) }
             // The person can close the sheet while the file loads.
-            if !Task.isCancelled { file = response.body }
+            guard !Task.isCancelled, loads.accepts(number) else { return }
+            file = response.body
+            failure = nil
         } catch {
-            if !Task.isCancelled { failure = RequestFailure(thrown: error) }
+            guard !Task.isCancelled, loads.accepts(number) else { return }
+            failure = RequestFailure(thrown: error)
         }
     }
 }

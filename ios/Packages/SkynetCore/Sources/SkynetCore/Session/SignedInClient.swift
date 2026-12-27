@@ -43,7 +43,7 @@ public struct SignedInClient: Sendable {
     }
 
     func accountWasDeleted() async {
-        await session.accountWasDeleted()
+        await session.accountWasDeleted(account.id)
     }
 }
 
@@ -67,9 +67,10 @@ public enum RequestFailure: Error, Equatable, Sendable {
         self = notice.map(Self.money) ?? .server
     }
 
-    /// For the `catch` after `SignedInClient.send`. An answer that does not decode is a fault of the server.
+    /// For the `catch` after `SignedInClient.send`. Only a `URLError` is about the network: a refused refresh or
+    /// an answer that does not decode came from the server.
     public init(thrown error: any Error) {
-        self = error as? RequestFailure ?? (error is DecodingError ? .server : .offline)
+        self = error as? RequestFailure ?? (error is URLError ? .offline : .server)
     }
 
     /// The key of the text that the screen shows.

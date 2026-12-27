@@ -61,6 +61,31 @@ import Testing
         #expect(await flow.submitCode("123456").step == .deleted)
     }
 
+    @Test func aRefusedRefreshIsNotAMissingNetwork() async throws {
+        let (_, flow) = try await open()
+        _ = await flow.sendCode()
+        await server.forgetAccessToken()
+        await server.fail("/desktop/link/token", .answer(503, "{}"))
+        #expect(await flow.submitCode("123456").failure == .code(.other))
+    }
+
+    @Test func aLateDeletionDoesNotEndANewerSession() async throws {
+        let (session, flow) = try await open()
+        _ = await flow.sendCode()
+        let server = server
+        await server.beforeAnswer { request in
+            guard request.path == "/account/delete" else { return }
+            _ = try? await session.signOut()
+            try? await session.begin(server.mintTokens())
+        }
+        _ = await flow.submitCode("123456")
+        guard case .signedIn(let account) = try await session.start() else {
+            Issue.record("The new session ended")
+            return
+        }
+        #expect(account.id == "dl_2")
+    }
+
     @Test func noNetworkKeepsTheStep() async throws {
         let (_, flow) = try await open()
         await server.fail("/desktop/link/email/start", .requestIsLost)

@@ -7,7 +7,6 @@ let testClient = PhoneClient(
 /// Stands in for SHA-256, which Foundation does not have on Linux.
 func fakeChallenge(_ verifier: String) -> String { "challenge-of-" + verifier }
 
-struct NoAnswer: Error {}
 struct StoreLocked: Error {}
 
 final class FakeClock: @unchecked Sendable {
@@ -119,7 +118,7 @@ actor FakeServer: SessionTransport {
     func send(_ request: SessionRequest) async throws -> SessionResponse {
         requests.append(request)
         let fault = faults.removeValue(forKey: request.path)
-        if case .requestIsLost = fault { throw NoAnswer() }
+        if case .requestIsLost = fault { throw URLError(.timedOut) }
         if case .answer(let status, let body) = fault {
             return SessionResponse(status: status, body: Data(body.utf8))
         }
@@ -127,7 +126,7 @@ actor FakeServer: SessionTransport {
         await onRequest?(request)
         // Leaves time for other callers to arrive while the request is open.
         try await Task.sleep(for: .milliseconds(20))
-        if case .answerIsLost = fault { throw NoAnswer() }
+        if case .answerIsLost = fault { throw URLError(.timedOut) }
         return response
     }
 

@@ -35,15 +35,16 @@ public actor AccountDeletionFlow {
     /// Sends the first code or a new one to the email of the account.
     public func sendCode() async -> AccountDeletionState {
         await work {
-            guard let response = try? await client.send(.startEmailSignIn(email: client.account.email)) else {
-                state.failure = .code(.offline)
-                return
+            do {
+                let response = try await client.send(.startEmailSignIn(email: client.account.email))
+                guard response.status == 200 else {
+                    state.failure = .code(SignInFailure(ServerProblem(body: response.body)))
+                    return
+                }
+                state.step = .code
+            } catch {
+                state.failure = .code(SignInFailure(thrown: error))
             }
-            guard response.status == 200 else {
-                state.failure = .code(SignInFailure(ServerProblem(body: response.body)))
-                return
-            }
-            state.step = .code
         }
     }
 
@@ -81,8 +82,11 @@ public actor AccountDeletionFlow {
 
     private func delete(factor: SecondFactor?) async {
         // A lost answer can hide a finished deletion. The next call then ends the session by itself.
-        guard let response = try? await client.send(.deleteAccount(code: emailCode, factor: factor)) else {
-            state.failure = .code(.offline)
+        let response: SessionResponse
+        do {
+            response = try await client.send(.deleteAccount(code: emailCode, factor: factor))
+        } catch {
+            state.failure = .code(SignInFailure(thrown: error))
             return
         }
         guard response.status != 200 else {

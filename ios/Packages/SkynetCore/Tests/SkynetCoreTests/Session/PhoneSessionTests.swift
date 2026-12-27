@@ -90,7 +90,7 @@ private struct Phone {
         let session = try await phone.signIn()
         phone.clock.advance(3600)
         await phone.server.fail(tokenPath, .answerIsLost)
-        await #expect(throws: NoAnswer.self) { try await session.accessToken(of: "dl_1") }
+        await #expect(throws: URLError.self) { try await session.accessToken(of: "dl_1") }
 
         let next = phone.launch()
         #expect(try await next.accessToken(of: "dl_1") == "access-3")
@@ -270,7 +270,7 @@ private struct Phone {
 
     @Test func aDeletedAccountEndsTheSessionWithoutARevoke() async throws {
         let session = try await phone.signIn()
-        await session.accountWasDeleted()
+        await session.accountWasDeleted("dl_1")
         #expect(try await session.start() == .signedOut(.accountDeleted))
         #expect(phone.store.isEmpty)
         #expect(await phone.server.requests.isEmpty)

@@ -35,6 +35,18 @@ import Testing
         #expect(await server.count("/billing/wallet") == 2)
     }
 
+    @Test(arguments: [503, 429]) func aRefusedRefreshIsNotAMissingNetwork(status: Int) async throws {
+        let (_, client) = try await signIn()
+        await server.forgetAccessToken()
+        await server.fail("/desktop/link/token", .answer(status, "{}"))
+        do {
+            _ = try await client.send(.wallet)
+            Issue.record("The refresh was refused")
+        } catch {
+            #expect(RequestFailure(thrown: error) == .server)
+        }
+    }
+
     @Test func aRevokedLinkEndsTheSession() async throws {
         let (session, client) = try await signIn()
         await server.revokeLink()
@@ -68,8 +80,10 @@ import Testing
     }
 
     @Test func aThrownErrorHasAFailure() {
-        #expect(RequestFailure(thrown: NoAnswer()) == .offline)
+        #expect(RequestFailure(thrown: URLError(.timedOut)) == .offline)
         #expect(RequestFailure(thrown: RequestFailure.server) == .server)
+        #expect(RequestFailure(thrown: SessionError.server(status: 503, code: nil)) == .server)
+        #expect(RequestFailure(thrown: StoreLocked()) == .server)
         #expect(throws: DecodingError.self) { try JSONDecoder().decode(BalanceState.self, from: Data("{}".utf8)) }
     }
 

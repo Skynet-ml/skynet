@@ -40,6 +40,52 @@ import Testing
         }
     }
 
+    @Test(arguments: [(200, #"{"balance_cents": 1}"#), nil] as [(Int, String)?])
+    func anOlderBalanceDoesNotReplaceANewerOne(older: (Int, String)?) async throws {
+        let path = "/billing/wallet"
+        try await signedIn { session in
+            await launch.server.hold(path)
+            let first = Task { await session.balance.load() }
+            await launch.server.waitForHeld(path, 1)
+            let second = Task { await session.balance.load() }
+            await launch.server.waitForHeld(path, 2)
+            await launch.server.answer(path, call: 1, (200, #"{"balance_cents": 200}"#))
+            await second.value
+            await launch.server.answer(path, call: 0, older)
+            await first.value
+            #expect(session.balance.state == .available(2))
+            #expect(session.balance.failure == nil)
+        }
+    }
+
+    @Test func anOlderExportDoesNotReplaceANewerOne() async throws {
+        let path = "/account/export?format=json"
+        try await signedIn { session in
+            await launch.server.hold(path)
+            let export = AccountExportModel(client: session.client)
+            let first = Task { await export.load() }
+            await launch.server.waitForHeld(path, 1)
+            let second = Task { await export.load() }
+            await launch.server.waitForHeld(path, 2)
+            await launch.server.answer(path, call: 1, (200, "new"))
+            await second.value
+            await launch.server.answer(path, call: 0, nil)
+            await first.value
+            #expect(export.file == Data("new".utf8))
+            #expect(export.failure == nil)
+        }
+    }
+
+    @Test func aRefusedRefreshIsNotAMissingNetwork() async throws {
+        try await signedIn { session in
+            await launch.server.set("/billing/wallet", 401, #"{"code": "desktop.token_expired"}"#)
+            await launch.server.set("/desktop/link/token", 503, "{}")
+            await session.balance.load()
+            #expect(session.balance.failure == .server)
+            #expect(session.balance.failure?.textKey == "errors.server")
+        }
+    }
+
     @Test func theExportStaysInMemory() async throws {
         try await signedIn { session in
             let export = AccountExportModel(client: session.client)

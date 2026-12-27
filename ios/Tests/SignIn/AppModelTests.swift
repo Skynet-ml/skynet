@@ -98,6 +98,52 @@ import Testing
         }
     }
 
+    @Test(arguments: [(200, #"{"minimum_version": null}"#), nil] as [(Int, String)?])
+    func anOlderVersionAnswerDoesNotReplaceANewerOne(older: (Int, String)?) async throws {
+        let path = "/mobile/config"
+        let launch = Launch()
+        await launch.server.hold(path)
+        let first = Task { await launch.model.checkVersion() }
+        await launch.server.waitForHeld(path, 1)
+        let second = Task { await launch.model.checkVersion() }
+        await launch.server.waitForHeld(path, 2)
+        await launch.server.answer(path, call: 1, (200, #"{"minimum_version": "2.0.0"}"#))
+        await second.value
+        await launch.server.answer(path, call: 0, older)
+        await first.value
+        #expect(launch.model.screen == .updateRequired)
+    }
+
+    @Test func aFailedCheckKeepsTheLastAnswer() async throws {
+        let launch = Launch()
+        await launch.server.set("/mobile/config", 200, #"{"minimum_version": "2.0.0"}"#)
+        await launch.model.checkVersion()
+        await launch.server.drop("/mobile/config")
+        await launch.model.checkVersion()
+        #expect(launch.model.screen == .updateRequired)
+        await launch.server.set("/mobile/config", 200, #"{"minimum_version": null}"#)
+        await launch.model.checkVersion()
+        #expect(launch.model.screen == .starting)
+    }
+
+    @Test func aLateSignOutAnswerSaysNothingAboutANewerSession() async throws {
+        let path = "/desktop/link/revoke"
+        let launch = Launch()
+        try await launch.run {
+            try await launch.signIn()
+            await launch.server.hold(path)
+            let signOut = Task { await launch.model.signOut() }
+            await launch.server.waitForHeld(path, 1)
+            try await launch.signIn()
+            await launch.server.set("/billing/wallet", 401, #"{"code": "desktop.link_revoked"}"#)
+            await launch.model.signedIn?.balance.load()
+            try await launch.wait { launch.model.screen == .signIn }
+            await launch.server.answer(path, call: 0, nil)
+            #expect(await signOut.value)
+            #expect(launch.model.notice == .revoked)
+        }
+    }
+
     @Test func aFailedVersionCheckDoesNotBlock() async throws {
         let launch = Launch()
         await launch.server.drop("/mobile/config")

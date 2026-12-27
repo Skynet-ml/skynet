@@ -32,7 +32,7 @@ public struct SessionResponse: Equatable, Sendable {
 }
 
 /// The network below the session. It adds no token: a signed-in screen uses `SignedInClient`.
-/// It throws only when no answer arrived.
+/// It throws a `URLError`, and only when no answer arrived.
 public protocol SessionTransport: Sendable {
     func send(_ request: SessionRequest) async throws -> SessionResponse
 }

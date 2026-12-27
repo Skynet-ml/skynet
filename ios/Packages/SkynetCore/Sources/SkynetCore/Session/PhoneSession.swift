@@ -151,8 +151,10 @@ public actor PhoneSession {
         return response?.status == 200
     }
 
-    /// Forgets the session after the server deleted the account and its links.
-    public func accountWasDeleted() {
+    /// Forgets the session after the server deleted the account and its links. A late answer for an earlier
+    /// session changes nothing.
+    public func accountWasDeleted(_ sessionID: String) {
+        guard stored?.account.id == sessionID else { return }
         end(.accountDeleted)
     }
 

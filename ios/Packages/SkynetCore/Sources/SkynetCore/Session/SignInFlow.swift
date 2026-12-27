@@ -36,6 +36,10 @@ public enum SignInFailure: Equatable, Sendable {
     case interrupted
     case other
 
+    init(thrown error: any Error) {
+        self = RequestFailure(thrown: error) == .offline ? .offline : .other
+    }
+
     init(_ problem: ServerProblem) {
         switch problem.code {
         case "accounts.invalid_email": self = .invalidEmail

@@ -9,20 +9,24 @@ final class BalanceModel {
     private(set) var failure: RequestFailure?
 
     private let client: SignedInClient
+    private var loads = AnswerOrder()
 
     init(client: SignedInClient) {
         self.client = client
     }
 
     func load() async {
+        let number = loads.start()
         do {
             let response = try await client.send(.wallet)
             guard response.status == 200 else { throw RequestFailure(response) }
-            state = try JSONDecoder().decode(BalanceState.self, from: response.body)
+            let new = try JSONDecoder().decode(BalanceState.self, from: response.body)
+            guard loads.accepts(number) else { return }
+            state = new
             failure = nil
         } catch {
             // A tab that closes cancels its load. That is not a failure.
-            if Task.isCancelled { return }
+            if Task.isCancelled || !loads.accepts(number) { return }
             failure = RequestFailure(thrown: error)
         }
     }

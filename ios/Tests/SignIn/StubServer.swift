@@ -2,7 +2,6 @@ import Foundation
 import SkynetCore
 @testable import Skynet
 
-struct NoAnswer: Error {}
 
 /// Answers each path with a fixed answer. Without one, the call gets no answer.
 actor StubServer: SessionTransport {
@@ -21,13 +20,32 @@ actor StubServer: SessionTransport {
         "/billing/wallet": (200, #"{"balance_cents": 1234}"#),
     ]
     private(set) var paths: [String] = []
+    private var isHeld: Set<String> = []
+    private var held: [String: [CheckedContinuation<(Int, String)?, Never>]] = [:]
 
     func set(_ path: String, _ status: Int, _ body: String) { answers[path] = (status, body) }
     func drop(_ path: String) { answers[path] = nil }
 
-    func send(_ request: SessionRequest) throws -> SessionResponse {
+    /// Keeps the next calls of `path` open until `answer` ends each one, in any order.
+    func hold(_ path: String) { isHeld.insert(path) }
+
+    /// Waits until `count` calls of `path` are open.
+    func waitForHeld(_ path: String, _ count: Int) async {
+        while (held[path]?.count ?? 0) < count { await Task.yield() }
+    }
+
+    /// Ends a held call. Nil means that no answer arrives.
+    func answer(_ path: String, call: Int, _ answer: (Int, String)?) { held[path]?[call].resume(returning: answer) }
+
+    func send(_ request: SessionRequest) async throws -> SessionResponse {
         paths.append(request.path)
-        guard let (status, body) = answers[request.path] else { throw NoAnswer() }
+        let answer: (Int, String)?
+        if isHeld.contains(request.path) {
+            answer = await withCheckedContinuation { held[request.path, default: []].append($0) }
+        } else {
+            answer = answers[request.path]
+        }
+        guard let (status, body) = answer else { throw URLError(.timedOut) }
         return SessionResponse(status: status, body: Data(body.utf8))
     }
 }
@@ -110,6 +128,6 @@ struct Launch {
 
     func wait(_ condition: () -> Bool) async throws {
         for _ in 0..<1000 where !condition() { try await Task.sleep(for: .milliseconds(2)) }
-        if !condition() { throw NoAnswer() }
+        if !condition() { throw URLError(.timedOut) }
     }
 }

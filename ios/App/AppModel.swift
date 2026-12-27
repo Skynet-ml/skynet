@@ -28,6 +28,9 @@ final class AppModel {
     private(set) var notice: Notice?
 
     private let environment: AppEnvironment
+    private var versionChecks = AnswerOrder()
+    /// Counts the sign-ins since the start of the app.
+    private var signIns = 0
 
     init(environment: AppEnvironment) {
         self.environment = environment
@@ -45,6 +48,7 @@ final class AppModel {
         for await state in await environment.session.states() {
             switch state {
             case .signedIn(let account):
+                signIns += 1
                 signIn = nil
                 notice = nil
                 signedIn = AppSession(account: account, environment: environment)
@@ -69,17 +73,21 @@ final class AppModel {
 
     /// Runs beside the start and never delays it.
     func checkVersion() async {
-        isUpdateRequired = await MinimumVersionCheck(transport: environment.transport)
+        let number = versionChecks.start()
+        let answer = await MinimumVersionCheck(transport: environment.transport)
             .updateIsRequired(installed: environment.appVersion)
+        // A failed check tells nothing, so the last answer stays.
+        guard let answer, versionChecks.accepts(number) else { return }
+        isUpdateRequired = answer
     }
 
     /// - Returns: False when the phone could not delete the session, so the person is still signed in.
     func signOut() async -> Bool {
-        let ending = signedIn?.account
+        let ending = signIns
         do {
             let isRevoked = try await environment.session.signOut()
-            // The answer can come late, when the person is already signed in again.
-            if !isRevoked, signedIn == nil || signedIn?.account == ending { notice = .linkNotRevoked }
+            // The answer can come late, after the person signed in again.
+            if !isRevoked, signIns == ending { notice = .linkNotRevoked }
             return true
         } catch {
             return false
