@@ -65,6 +65,7 @@ private struct RunsRoot: View {
                 }
                 .navigationDestination(for: RunRoute.self) { route in
                     RunPage(runID: route.id, connection: connection, session: session) {
+                        starts.model.copied(into: $0)
                         setup = RunSetupEntry(conversationID: $0)
                     }
                         // Another run at the same place gets its own store.

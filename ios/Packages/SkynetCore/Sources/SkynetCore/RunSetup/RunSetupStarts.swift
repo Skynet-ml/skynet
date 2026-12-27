@@ -74,6 +74,16 @@ public final class RunSetupStarts {
         forgetEnded()
     }
 
+    /// The chat has a new setup, so the revision of an older start is gone: it can only have made the run that the
+    /// person copied. Without this, the copy would open at the older start.
+    public func copied(into conversationID: String) {
+        guard known[conversationID] != .sending else { return }
+        known[conversationID] = nil
+        store.keep(nil, conversationID: conversationID)
+        store.endSetup(conversationID)
+        update()
+    }
+
     private func forgetEnded() {
         known = known.filter { $0.value == .sending || $0.value == .noAnswer }
         update()

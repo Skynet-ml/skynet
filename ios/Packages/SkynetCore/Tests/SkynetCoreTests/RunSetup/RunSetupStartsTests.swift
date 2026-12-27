@@ -104,6 +104,16 @@ struct RunSetupStartsTests {
         #expect(server.runs.count == 1)
     }
 
+    @Test func aCopyIntoTheChatEndsItsStartWithNoAnswer() async throws {
+        let starts = RunSetupStarts(store: try store())
+        await closeDuringTheStart(starts) { .error(503, "x") }
+        starts.copied(into: "chat-1")
+        #expect(starts.shown == nil)
+        #expect(starts.store.pendingStarts.isEmpty)
+        server.intercept = { _ in nil }
+        #expect(await opened(starts).state.review != nil)
+    }
+
     @Test func aReviewWithNoStartIsNoNews() async throws {
         let starts = RunSetupStarts(store: try store())
         let model = await opened(starts)
