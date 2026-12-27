@@ -45,6 +45,7 @@ from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ._helpers import SSE_KEEPALIVE_SECONDS
 from .agent_history import is_steer
+from .late_subagents import AUTHOR_KEY, author_mark
 
 logger = logging.getLogger(__name__)
 
@@ -787,8 +788,11 @@ async def _join(store: TurnLogStore, turn_id: str, last_event_id: str | None) ->
     return _events(store, turn_id, state.log_id, read)
 
 
-def _owns_turn(engine: Engine, turn_id: str, username: str) -> bool:
-    """Tell whether a turn exists in a chat of the user. A turn has the id of its user message.
+def _may_follow(engine: Engine, turn_id: str, username: str) -> bool:
+    """Tell whether a turn exists that the user sent in a chat of their own. A turn has the id of its user message.
+
+    The events hold what only the sender may see, as the costs and the account that paid. So the owner cannot follow
+    the turn of an editor, and nobody can follow one from before the chat went to them.
 
     Args:
         engine: The chat database.
@@ -806,7 +810,8 @@ def _owns_turn(engine: Engine, turn_id: str, username: str) -> bool:
         if message is None or message.role != "user" or is_steer(message) or str(message.id) != turn_id:
             return False
         chat = session.get(AgentConversationModel, message.conversation_id)
-        return chat is not None and chat.username == username
+        sent = (message.router_metadata or {}).get(AUTHOR_KEY) == author_mark(username)
+        return sent and chat is not None and chat.username == username
 
 
 def create_turn_events_router(*, job_store: Any) -> APIRouter:
@@ -833,7 +838,8 @@ def create_turn_events_router(*, job_store: Any) -> APIRouter:
 
         Args:
             turn_id: The turn's id, from ``conversation_meta`` or the conversation.
-            current_user: The authenticated caller; only the owner of the conversation can follow.
+            current_user: The authenticated caller; only the owner of the conversation can follow, and only a turn of
+                their own.
             last_event_id: The id of the last event that the client has; absent sends the turn from its start.
 
         Returns:
@@ -844,7 +850,7 @@ def create_turn_events_router(*, job_store: Any) -> APIRouter:
             HTTPException: 410 when the events after ``Last-Event-ID`` are gone, so the client loads the chat.
         """
         engine = getattr(job_store, "engine", None)
-        if engine is None or not await asyncio.to_thread(_owns_turn, engine, turn_id, current_user.username):
+        if engine is None or not await asyncio.to_thread(_may_follow, engine, turn_id, current_user.username):
             raise DomainError("agent.conversation.not_found", status=404)
         return _FollowerResponse(await _join(turn_log_store(), turn_id, last_event_id))
 
