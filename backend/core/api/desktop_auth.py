@@ -169,6 +169,8 @@ class DesktopPrincipal:
     link_id: str
     scopes: frozenset[str]
     device_name: str
+    # True when the link belongs to a phone (SKY-1709).
+    phone: bool = False
 
 
 def as_utc(value: datetime) -> datetime:
@@ -242,6 +244,9 @@ def link_is_live(session: Session, link: DesktopLinkModel, now: datetime) -> boo
 def link_client_kind(request: Request, *, link_id: str | None = None, token: str | None = None) -> str | None:
     """Return the stored client kind of a link, found by its id or by one of its tokens.
 
+    The kind of a link never changes, so the request keeps the kind of its
+    token: the app guard and the token check then share one read.
+
     Args:
         request: Incoming request, used to reach ``app.state.job_store``.
         link_id: The link that a signed session token names.
@@ -256,13 +261,17 @@ def link_client_kind(request: Request, *, link_id: str | None = None, token: str
         return None
     query = select(DesktopLinkModel.client_kind)
     if link_id is not None:
-        query = query.where(DesktopLinkModel.id == link_id)
-    else:
-        query = query.join(DesktopTokenModel, DesktopTokenModel.link_id == DesktopLinkModel.id).where(
-            DesktopTokenModel.token_hash == hash_api_token(token or "")
-        )
+        with Session(job_store.engine) as session:
+            return session.scalar(query.where(DesktopLinkModel.id == link_id))
+    token_hash = hash_api_token(token or "")
+    kept_hash, kind = getattr(request.state, "link_client_kind", (None, None))
+    if kept_hash == token_hash:
+        return kind
+    query = query.join(DesktopTokenModel, DesktopTokenModel.link_id == DesktopLinkModel.id)
     with Session(job_store.engine) as session:
-        return session.scalar(query)
+        kind = session.scalar(query.where(DesktopTokenModel.token_hash == token_hash))
+    request.state.link_client_kind = (token_hash, kind)
+    return kind
 
 
 def require_live_link(request: Request, link_id: str) -> str:
@@ -293,13 +302,16 @@ def require_live_link(request: Request, link_id: str) -> str:
     return client_kind
 
 
-def resolve_desktop_principal(request: Request, token: str, scope: str) -> DesktopPrincipal:
+def resolve_desktop_principal(
+    request: Request, token: str, scope: str, *, phone_scope: str | None = None
+) -> DesktopPrincipal:
     """Check a desktop access token and return its principal.
 
     Args:
         request: Incoming request, used to reach ``app.state.job_store``.
         token: Raw bearer token.
         scope: Scope the route needs.
+        phone_scope: Scope that a phone needs instead, when it is another one.
 
     Returns:
         The principal behind the token.
@@ -328,6 +340,7 @@ def resolve_desktop_principal(request: Request, token: str, scope: str) -> Deskt
         phone = is_phone(link.client_kind)
         if phone:
             require_phone_route(request)
+            scope = phone_scope or scope
         scopes = frozenset(link.scopes.split())
         if scope not in scopes:
             raise DomainError("desktop.scope_missing", status=403, scope=scope)
@@ -336,6 +349,7 @@ def resolve_desktop_principal(request: Request, token: str, scope: str) -> Deskt
             link_id=link.id,
             scopes=scopes,
             device_name=link.device_name,
+            phone=phone,
         )
         # A Core UPDATE, because account deletion can delete the link while
         # this call waits for its row lock; the ORM would raise StaleDataError

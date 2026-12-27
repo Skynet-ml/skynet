@@ -20,12 +20,12 @@ from unittest.mock import MagicMock, patch
 import pyotp
 import pytest
 from cryptography.fernet import Fernet
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from fastmcp import Client, FastMCP
 from pydantic import SecretStr
-from sqlalchemy import Engine, create_engine, select, update
+from sqlalchemy import Engine, create_engine, event, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -43,6 +43,7 @@ from ...storage.models import (
 from ..account_data_service import AccountRunsActiveError, export_account
 from ..app import create_app
 from ..auth import AuthenticatedUser, get_authenticated_user, is_admin, refuse_phone_off_list
+from ..desktop_auth import link_client_kind
 from ..errors import DomainError
 from ..mcp_mount import AGENT_TAG, _fastmcp_openapi_components, mount_mcp_on_app
 from ..passwords import hash_password
@@ -393,6 +394,70 @@ def test_each_line_of_the_list_opens_its_route(harness: Any, monkeypatch: pytest
         ), (method, path)
 
 
+def _kind_reads(engine: Engine, call: Callable[[], Any]) -> tuple[Any, int]:
+    """Make one call and count the times it reads a link row.
+
+    Args:
+        engine: The database of the app.
+        call: The call to make.
+
+    Returns:
+        The answer, and the number of SELECT statements that return a client kind.
+    """
+    reads: list[str] = []
+
+    def count(_connection: Any, _cursor: Any, statement: str, *_: Any) -> None:
+        """Keep each statement that reads a client kind."""
+        if statement.startswith("SELECT") and "client_kind" in statement.partition("FROM")[0]:
+            reads.append(statement)
+
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        return call(), len(reads)
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
+
+
+@pytest.mark.parametrize(
+    ("kind", "path", "status", "reads"),
+    [
+        # The principal check reads the link row one time. The app guard adds one read off the phone list.
+        ("desktop", "/optimizations", 200, 1),
+        ("desktop", "/datasets/library", 200, 2),
+        ("desktop", "/admin/quotas", 401, 1),
+        ("phone", "/optimizations", 200, 1),
+        ("phone", "/account/export", 200, 2),
+        ("phone", "/datasets/library", 403, 1),
+    ],
+)
+def test_a_request_adds_at_most_one_read_of_the_kind(
+    harness: Any, kind: str, path: str, status: int, reads: int
+) -> None:
+    """The guard and the token check share one read, so a Mac poll costs little more than before."""
+    client, engine = harness
+    pair = (_phone if kind == "phone" else _mac)(client, engine)
+    app = _stub_app(engine)
+
+    @app.get("/datasets/library")
+    @app.get("/admin/quotas")
+    def off_the_list(user: _UserDep) -> dict[str, str]:
+        """Stand in for a session route that the phone list does not hold."""
+        return {"username": user.username}
+
+    stubs = TestClient(app)
+    response, seen = _kind_reads(engine, lambda: stubs.get(path, headers=_headers("link", pair)))
+    assert (response.status_code, seen) == (status, reads)
+
+
+def test_the_kind_of_one_token_is_not_used_for_another(harness: Any) -> None:
+    """The kept kind belongs to its token, so a second token of the same request gets its own read."""
+    client, engine = harness
+    mac, phone = _mac(client, engine), _phone(client, engine)
+    request = Request({"type": "http", "app": client.app, "headers": []})
+    tokens = [pair["access_token"] for pair in (mac, phone, mac)]
+    assert [link_client_kind(request, token=token) for token in tokens] == ["desktop", "phone", "desktop"]
+
+
 def test_a_phone_needs_the_phone_scope(harness: Any) -> None:
     """A phone link without the ``phone`` scope opens no session route."""
     client, engine = harness
@@ -648,6 +713,23 @@ def test_any_other_reuse_ends_the_phone_link(harness: Any, mailbox: list[Any], c
     assert (reuse.status_code, _code(reuse)) == (401, "desktop.link_revoked")
     assert [mail[1] for mail in mailbox[mails:]] == ["Skynet removed a linked iPhone"]
     assert _code(_refresh(client, new["refresh_token"], refresh_id)) == "desktop.link_revoked"
+
+
+def test_a_refresh_with_no_id_keeps_the_grace_of_the_mac(harness: Any, mailbox: list[Any]) -> None:
+    """A phone that sends no id at all gets the 30 seconds of a Mac, and no more."""
+    client, engine = harness
+    pair = _phone(client, engine)
+    _refresh(client, pair["refresh_token"])
+    mails = len(mailbox)
+    _age_rotation(engine, timedelta(seconds=25))
+    retry = _refresh(client, pair["refresh_token"])
+    assert retry.status_code == 200, retry.text
+    assert len(mailbox) == mails
+    assert client.get("/desktop/v1/whoami", headers=_bearer(retry.json()["access_token"])).status_code == 200
+
+    _age_rotation(engine, timedelta(seconds=31))
+    assert _code(_refresh(client, pair["refresh_token"])) == "desktop.link_revoked"
+    assert mailbox[-1][1] == "Skynet removed a linked iPhone"
 
 
 def test_the_database_holds_only_the_hash_of_the_refresh_id(harness: Any) -> None:
