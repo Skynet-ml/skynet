@@ -111,6 +111,7 @@ registerHooks({ load(url, context, nextLoad) {
 const { createRoot } = await import("react-dom/client");
 const { SessionProvider, useSession } = await import("next-auth/react");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+const { LocaleProvider, ThemeProvider } = await import("@/shared/providers");
 const { NotificationsTab } = await import("./NotificationsTab");
 const { SettingsModal } = await import("./SettingsModal");
 const { SettingsModalProvider } = await import("../hooks/use-settings-modal");
@@ -249,7 +250,11 @@ async function mountSettings(email: string) {
   await React.act(async () => root.render(
     <SessionProvider session={signedIn(email)} refetchOnWindowFocus={false}>
       <TooltipProvider>
-        <SettingsModalProvider><Session /><SettingsModal /></SettingsModalProvider>
+        <LocaleProvider initialLocale="en">
+          <ThemeProvider>
+            <SettingsModalProvider><Session /><SettingsModal /></SettingsModalProvider>
+          </ThemeProvider>
+        </LocaleProvider>
       </TooltipProvider>
     </SessionProvider>,
   ));

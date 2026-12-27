@@ -356,7 +356,7 @@ async function mountColored() {
     },
   };
 }
-const REMOVE = msg("settings.account.custom_theme.remove");
+const removeLabel = () => msg("settings.account.custom_theme.remove");
 
 void test("a deleted mod goes with its colors at once, and Undo brings both back", async () => {
   const view = await mountColored();
@@ -421,7 +421,7 @@ void test("a mod that was saved again in the Undo time stays", async () => {
 void test("Remove colors acts at once, and the account forgets them when the message closes", async () => {
   const view = await mountColored();
   try {
-    await view.press(REMOVE);
+    await view.press(removeLabel());
     assert.equal(view.colors(), false);
     assert.deepEqual(view.on(), [false, false], "no mod colors the app");
     await view.press("Undo");
@@ -429,14 +429,14 @@ void test("Remove colors acts at once, and the account forgets them when the mes
     assert.equal(changes.length, 0);
 
     await React.act(async () => mock.timers.tick(1000));
-    await view.press(REMOVE);
+    await view.press(removeLabel());
     await view.timeEnds();
     assert.equal(changes.at(-1)!.path, "/account/app-theme");
     await view.answer({ detail: "down" }, 500);
     assert.equal(view.colors(), true, "a refused removal brings the colors back");
     assert.match(view.message(), /Couldn't remove the colors/);
 
-    await view.press(REMOVE);
+    await view.press(removeLabel());
     await view.timeEnds();
     await view.answer({ custom_theme: null });
     assert.equal(view.colors(), false);
@@ -448,7 +448,7 @@ void test("Remove colors acts at once, and the account forgets them when the mes
 void test("colors that come in the Undo time stay, on screen and on the account", async () => {
   const view = await mountColored();
   try {
-    await view.press(REMOVE);
+    await view.press(removeLabel());
     await React.act(async () =>
       document.querySelector<HTMLElement>('li button[role="switch"]')!.click(),
     );
@@ -460,7 +460,7 @@ void test("colors that come in the Undo time stay, on screen and on the account"
     assert.equal(changes.length, sent);
 
     // Another device saved other colors: only the check before the request can see them.
-    await view.press(REMOVE);
+    await view.press(removeLabel());
     serverTheme = { ...LOOK, label: "Ocean dawn" };
     await view.timeEnds();
     assert.equal(changes.length, sent);
@@ -473,7 +473,7 @@ void test("colors that come in the Undo time stay, on screen and on the account"
 void test("another account gets neither the removal nor the colors of the former one", async () => {
   const view = await mountColored();
   try {
-    await view.press(REMOVE);
+    await view.press(removeLabel());
     await view.show("second");
     assert.equal(view.message(), "");
     assert.equal(view.colors(), false);
