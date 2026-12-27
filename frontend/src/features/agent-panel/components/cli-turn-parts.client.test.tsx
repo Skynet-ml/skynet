@@ -925,10 +925,16 @@ void test("the limit card offers an account when another screen reads it after t
 });
 
 /** Mount the limit card of a chat at work, and record each account it continues with. */
-const mountAtWork = async (accounts = rows) => {
+const mountAtWork = async ({ message = limited, place }: { message?: AgentMessage; place?: string } = {}) => {
   const picks: string[] = [];
   const m = await mount(
-    <parts.CliTurnParts message={limited} accounts={accounts} live onContinueWith={(_, id) => picks.push(id)} />,
+    <parts.CliTurnParts
+      message={message}
+      accounts={rows}
+      live
+      place={place}
+      onContinueWith={(_, id) => picks.push(id)}
+    />,
   );
   return { ...m, picks, buttons: () => [...m.container.querySelectorAll("button")].map((b) => b.textContent) };
 };
@@ -964,6 +970,41 @@ void test("a chat at work that no account can take keeps its choice, and does no
   assert.deepEqual(m.picks, []);
   assert.deepEqual(m.buttons(), ["Wait", "Continue with Account 2 (work@example.com)"]);
   await m.unmount();
+});
+
+void test("a reply with two limit notices moves the chat one time", async () => {
+  Object.assign(signedIn, { a1: true, a2: true });
+  const [notice] = limited.notices!;
+  const m = await mountAtWork({ message: { ...limited, notices: [notice!, notice!] } });
+  await flush();
+  assert.deepEqual(m.picks, ["a1"]);
+  await m.unmount();
+});
+
+void test("two windows on one chat move it one time, and a later limit moves it again", async () => {
+  Object.assign(signedIn, { a1: true, a2: true });
+  const first = await mountAtWork({ place: "moved:1" });
+  const second = await mountAtWork({ place: "moved:1" });
+  await flush();
+  assert.deepEqual([...first.picks, ...second.picks], ["a1"]);
+  // The window that did not move the chat still lets the user choose.
+  assert.equal(second.buttons().length, 3);
+  const later = await mountAtWork({ place: "moved:2" });
+  await flush();
+  assert.deepEqual(later.picks, ["a1"]);
+  for (const m of [first, second, later]) await m.unmount();
+});
+
+void test("Wait in one window holds the chat in the other windows", async () => {
+  Object.assign(signedIn, { a1: false, a2: false });
+  const first = await mountAtWork({ place: "waits:1" });
+  await flush();
+  await click(first.container.querySelector("button"));
+  Object.assign(signedIn, { a1: true, a2: true });
+  const second = await mountAtWork({ place: "waits:1" });
+  await flush();
+  assert.deepEqual([...first.picks, ...second.picks], []);
+  for (const m of [first, second]) await m.unmount();
 });
 
 void test("Wait stops the move while the accounts are still being asked", async () => {
