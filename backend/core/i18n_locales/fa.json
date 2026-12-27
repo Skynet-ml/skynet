@@ -128,6 +128,7 @@
     "connectors.oauth_failed": "ورود با {provider} کامل نشد. دوباره امتحان کنید.",
     "connectors.oauth_not_configured": "ورود با {provider} در این استقرار تنظیم نشده است. در عوض اطلاعات ورود را بچسبانید.",
     "connectors.oauth_state_invalid": "پیوند ورود نامعتبر یا منقضی شده است. دوباره شروع کنید.",
+    "connectors.phone_client_refused": "این نسخهٔ برنامهٔ تلفن نمی‌تواند به این سرور متصل شود. نسخهٔ درست را نصب کنید و دوباره امتحان کنید.",
     "connectors.provider_error": "{provider} خطایی غیرمنتظره برگرداند (HTTP {status_code}). کمی بعد دوباره امتحان کنید.",
     "connectors.rejected": "{provider} درخواست را رد کرد. ممکن است اطلاعات ورود شما به این مورد دسترسی نداشته باشد.",
     "connectors.unknown_provider": "کانکتور ناشناخته: {provider}.",

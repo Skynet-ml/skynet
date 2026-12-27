@@ -128,6 +128,7 @@
     "connectors.oauth_failed": "Не удалось завершить вход через {provider}. Попробуйте снова.",
     "connectors.oauth_not_configured": "Вход через {provider} не настроен для этого развёртывания. Введите учётные данные вручную.",
     "connectors.oauth_state_invalid": "Ссылка для входа недействительна или устарела. Начните заново.",
+    "connectors.phone_client_refused": "Эта версия приложения для телефона не может подключиться к этому серверу. Установите правильную версию и попробуйте снова.",
     "connectors.provider_error": "{provider} вернул неожиданную ошибку (HTTP {status_code}). Попробуйте ещё раз через некоторое время.",
     "connectors.rejected": "{provider} отклонил запрос. Возможно, у ваших учётных данных нет доступа к этому элементу.",
     "connectors.unknown_provider": "Неизвестный коннектор: {provider}.",

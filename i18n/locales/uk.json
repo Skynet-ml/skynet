@@ -128,6 +128,7 @@
     "connectors.oauth_failed": "Не вдалося завершити вхід через {provider}. Спробуйте ще раз.",
     "connectors.oauth_not_configured": "Вхід через {provider} не налаштовано для цього розгортання. Введіть облікові дані вручну.",
     "connectors.oauth_state_invalid": "Посилання для входу недійсне або застаріле. Почніть спочатку.",
+    "connectors.phone_client_refused": "Ця версія застосунку для телефона не може підключитися до цього сервера. Установіть правильну версію та спробуйте ще раз.",
     "connectors.provider_error": "{provider} повернув неочікувану помилку (HTTP {status_code}). Спробуйте ще раз за хвилину.",
     "connectors.rejected": "{provider} відхилив запит. Можливо, ваші облікові дані не мають доступу до цього елемента.",
     "connectors.unknown_provider": "Невідомий конектор: {provider}.",

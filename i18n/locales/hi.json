@@ -128,6 +128,7 @@
     "connectors.oauth_failed": "{provider} साइन-इन पूरा नहीं हो सका। दोबारा कोशिश करें।",
     "connectors.oauth_not_configured": "इस डिप्लॉयमेंट पर {provider} से साइन-इन सेट अप नहीं है। इसके बजाय क्रेडेंशियल पेस्ट करें।",
     "connectors.oauth_state_invalid": "साइन-इन लिंक अमान्य है या समाप्त हो चुका है। फिर से शुरू करें।",
+    "connectors.phone_client_refused": "फ़ोन ऐप का यह संस्करण इस सर्वर से कनेक्ट नहीं हो सकता। सही संस्करण इंस्टॉल करें और दोबारा कोशिश करें।",
     "connectors.provider_error": "{provider} ने एक अनपेक्षित एरर दिया (HTTP {status_code})। कुछ देर बाद दोबारा कोशिश करें।",
     "connectors.rejected": "{provider} ने रिक्वेस्ट अस्वीकार कर दी। हो सकता है आपके क्रेडेंशियल के पास इस आइटम की एक्सेस न हो।",
     "connectors.unknown_provider": "अज्ञात कनेक्टर: {provider}।",
