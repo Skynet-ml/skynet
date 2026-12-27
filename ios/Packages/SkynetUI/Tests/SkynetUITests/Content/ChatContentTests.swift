@@ -20,7 +20,9 @@ extension MarkdownDocument.Section: ChatMarkdownSection {}
 
         func load(limit: Int, before: Int?) async throws -> ChatPage { page }
 
-        func follow(turnID: String, after place: String?) -> AsyncThrowingStream<ChatUpdate, any Error> {
+        func follow(
+            turnID: String, after place: String?, replayUntil: Int
+        ) -> AsyncThrowingStream<ChatUpdate, any Error> {
             AsyncThrowingStream { events in for update in updates { events.yield(update) } }
         }
     }

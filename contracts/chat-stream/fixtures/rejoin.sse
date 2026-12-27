@@ -18,14 +18,6 @@ id: 5
 event: message_patch
 data: {"chunk": "two, "}
 
-id: 4
-event: tool_end
-data: {"id": "i1", "tool": "read_file", "status": "ok", "result": "4"}
-
-id: 5
-event: message_patch
-data: {"chunk": "two, "}
-
 id: 6
 event: message_patch
 data: {"chunk": "three, "}

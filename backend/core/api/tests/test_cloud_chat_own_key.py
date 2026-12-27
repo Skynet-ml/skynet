@@ -36,6 +36,7 @@ from ...constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ...models import ModelConfig
 from ...service_gateway import language_models
 from ...service_gateway.agents import attachment_sandbox, auto_review, generalist
+from ...service_gateway.agents.chat_stop import allow_detached_turns
 from ...service_gateway.agents.subagents import SubagentCatalog, SubagentPickError
 from ...service_gateway.tests.chat_shell_box import ShellBox, chat_database, fund, open_holds, wallet_charges
 from ...storage.models import (
@@ -279,6 +280,8 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCap
     # Every test has a chat with the same id.
     monkeypatch.setattr(attachment_sandbox, "_RUNNERS", {})
     monkeypatch.setattr(turn_events, "_store", MemoryTurnLogs())
+    # Another test of this process can stop a server.
+    allow_detached_turns()
     # The user's catalog lists each provider's models, which would be a live call.
     monkeypatch.setattr(billing_mod, "probe_byok_provider_models", lambda *_args: {})
     monkeypatch.setattr(
@@ -778,6 +781,34 @@ def test_a_key_pick_starts_only_its_senders_composer(world: _World) -> None:
     assert world.send().status_code == 200
     assert _own_key_model(world, "bob") == _PICK
     assert _own_key_model(world, "alice") is None
+
+
+def test_each_page_names_the_pick_of_the_whole_chat(world: _World) -> None:
+    """The last reply and its message can be on another page."""
+
+    def on_credit() -> int:
+        """Store an exchange that ran on credit.
+
+        Returns:
+            The id of its reply.
+        """
+        with Session(world.engine) as session:
+            asked = AgentMessageModel(conversation_id="chat-1", role="user", content="a")
+            reply = AgentMessageModel(conversation_id="chat-1", role="assistant", content="b", model="openrouter/x")
+            session.add(asked)
+            session.flush()
+            session.add(reply)
+            session.commit()
+            return reply.id
+
+    first = on_credit()
+    assert world.send().status_code == 200
+    pages = ({"limit": 1}, {"limit": 1, "before_id": first}, {"limit": 200})
+    for expected in (_PICK, None):
+        for page in pages:
+            chat = world.client.get("/agent/conversations/chat-1", params=page).json()
+            assert chat["own_key_model"] == expected
+        on_credit()
 
 
 def test_an_unsigned_key_pick_starts_the_owners_composer_in_a_private_chat_only(world: _World) -> None:

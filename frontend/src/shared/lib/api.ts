@@ -1127,7 +1127,7 @@ export type NotificationEventType =
   | "stuck"
   | "shared"
   | "product_news";
-export type NotificationChannel = "inbox" | "email" | "chrome" | "slack";
+export type NotificationChannel = "inbox" | "email" | "chrome" | "slack" | "ios";
 /** The channels a non-urgent event may wait on before it goes out. */
 export type NotificationHeldChannel = Exclude<NotificationChannel, "inbox">;
 type NotificationGrid = Record<NotificationEventType, Record<NotificationChannel, boolean>>;
@@ -1141,6 +1141,8 @@ export interface NotificationPreferences {
   held_channels: NotificationHeldChannel[];
   stuck_fraction: number;
   budget_alert_fraction: number;
+  /** Whether the server can send to an iPhone; an older server does not say. */
+  ios_configured?: boolean;
 }
 
 export interface NotificationPreferencesPatch {
@@ -1165,7 +1167,7 @@ export function updateNotificationPreferences(patch: NotificationPreferencesPatc
 
 export interface LocalNotificationChannels {
   /** Delivery channel -> whether this Mac can deliver on it now. */
-  channels: Record<NotificationHeldChannel | "macos", boolean>;
+  channels: Record<Exclude<NotificationHeldChannel, "ios"> | "macos", boolean>;
   /** Event type -> whether it shows as a macOS notification. */
   macos: Record<NotificationEventType, boolean>;
   /** Whether non-urgent macOS notifications wait the hold. */

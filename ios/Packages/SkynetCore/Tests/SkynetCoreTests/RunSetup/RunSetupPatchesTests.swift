@@ -502,6 +502,24 @@ struct RunSetupPatchesTests {
         #expect(self.phone().state.unsaved.isEmpty)
     }
 
+    /// A repeat of a lost message gives only the ids of a turn that is over. Its changes come with the load.
+    @Test func aTurnThatDidNotLoadYetIsNotDone() async {
+        let phone = phone()
+        chat.begin()
+        chat.write("call-1", ["job_name": "Site"])
+        chat.end()
+        var state = chat.state(last: 0)
+        state.isWhole = false
+        phone.follow(state)
+        await settle(phone)
+        #expect(!phone.state.isDone)
+        await #expect(throws: RunSetupFailure.unreachable) { try await phone.agentFields(state) }
+        #expect(server.requests.isEmpty)
+        await show(phone)
+        #expect(phone.state.isDone)
+        #expect(server["meta", "name"] as? String == "Site")
+    }
+
     // MARK: A chat that this phone does not know
 
     @Test func anOlderTurnOfAnotherDeviceStaysAsItIs() async {

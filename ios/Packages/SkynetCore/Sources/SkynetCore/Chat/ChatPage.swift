@@ -12,13 +12,15 @@ public struct ChatPage: Sendable, Equatable {
     public var messages: [ChatMessage]
     /// Whether older messages exist.
     public var hasMore: Bool
+    /// The messages from the one with this id on can still change, because a turn or a subagent works.
+    public var openFrom: Int?
     /// The pick on a key of the newest answer, when this person sent that turn. The model of a message can name the
     /// key of another person.
     var ownKeyModel: String?
 
     public init(
         id: String, title: String = "", version: String? = nil, turnID: String? = nil, messages: [ChatMessage] = [],
-        hasMore: Bool = false
+        hasMore: Bool = false, openFrom: Int? = nil
     ) {
         self.id = id
         self.title = title
@@ -26,6 +28,7 @@ public struct ChatPage: Sendable, Equatable {
         self.turnID = turnID
         self.messages = messages
         self.hasMore = hasMore
+        self.openFrom = openFrom
     }
 
     /// Read the answer of `GET /agent/conversations/{id}`.
@@ -36,7 +39,7 @@ public struct ChatPage: Sendable, Equatable {
         self.init(
             id: id, title: object["title"]?.string ?? "", version: object["updated_at"]?.string,
             turnID: object["turn_id"]?.string, messages: Self.messages(rows),
-            hasMore: object["has_more"]?.bool ?? false)
+            hasMore: object["has_more"]?.bool ?? false, openFrom: object["open_from"]?.int)
         ownKeyModel = object["own_key_model"]?.string
     }
 

@@ -23,14 +23,14 @@ struct ChatComposerSetupTests {
     let clock = FakeChatClock()
     let setup = Setup()
 
-    private func composer(isNew: Bool = false, repeatsSends: Bool = false) async -> ChatComposer {
+    private func composer(isNew: Bool = false) async -> ChatComposer {
         let chat =
             isNew
             ? ChatModel(newChat: { server.source($0) }, pace: clock.pace)
             : ChatModel(source: server.source("c-1"), pace: clock.pace)
         if !isNew { server.rows = FakeChatBackend.turns(1) }
         let composer = ChatComposer(
-            chat: chat, client: server.client(repeatsSends: repeatsSends), locale: { "en" }, timeZone: { "UTC" })
+            chat: chat, client: server.client(), locale: { "en" }, timeZone: { "UTC" })
         composer.setup = setup.read
         composer.start()
         await chatEventually("loaded") { chat.state.phase == .ready }
@@ -101,37 +101,62 @@ struct ChatComposerSetupTests {
         composer.stop()
     }
 
-    /// The first send never arrived, so no turn saw its setup. The setup can be newer now.
+    /// A tap sends the message again with its id. When no turn ran, the newest setup counts.
     @Test(arguments: [false, true]) func aTapAfterALostMessageSendsTheNewestSetup(isNew: Bool) async {
-        server.isIdempotent = false
         let composer = await composer(isNew: isNew)
-        server.fault = .neverArrives
+        (server.fault, server.faultStays) = (.neverArrives, true)
         await write("Hello", composer)
         #expect(composer.state.notice == .notConfirmed)
+        (server.fault, server.faultStays) = (nil, false)
         setup.name = "Second"
         await composer.tap()
-        if isNew { await composer.sendAgain() }
-        #expect(names == ["First", "Second"])
-        #expect(server.charges == 1)
+        #expect(names.first == "First" && names.last == "Second")
+        #expect(server.ids("Hello").count == 1 && server.charges == 1)
+        #expect(composer.chat.state.conversationID == "c-1")
+        #expect(composer.state.text == "")
         composer.stop()
     }
 
-    /// The server took the message. The phone sends nothing, so it does not read the setup either.
-    @Test func aMessageThatArrivedIsNotSentWithAnotherSetup() async {
-        server.isIdempotent = false
-        let composer = await composer()
-        server.fault = .losesReply
+    /// The server gives the first turn and does not read the setup of the repeat. A new chat gets its id here.
+    @Test(arguments: [(false, false), (false, true), (true, false), (true, true)])
+    func aRepeatOfAMessageThatArrivedGivesItsTurn(isNew: Bool, hasNoLog: Bool) async {
+        let composer = await composer(isNew: isNew)
+        (server.fault, server.faultStays) = (.losesReply, true)
         await write("Hello", composer)
+        (server.fault, server.faultStays) = (nil, false)
+        server.hasNoLog = hasNoLog
         setup.name = "Second"
         await composer.tap()
-        #expect(names == ["First"])
-        #expect(setup.chats.count == 1)
+        #expect(server.ids("Hello").count == 1 && server.charges == 1)
+        #expect(composer.chat.state.conversationID == "c-1")
+        #expect(composer.state.text == "")
+        #expect(composer.state.notice == nil)
+        await chatEventually("loaded") { composer.chat.state.isWhole }
+        #expect(composer.chat.state.isWorking)
         composer.stop()
     }
 
-    /// With one id for one message, the server gives the first turn. A repeat by the client itself is the same.
+    /// Nobody knows whether the first send arrived, so "not sent" would be wrong.
+    @Test func aRepeatWithNoSetupStaysNotConfirmed() async {
+        let composer = await composer()
+        (server.fault, server.faultStays) = (.losesReply, true)
+        await write("Hello", composer)
+        (server.fault, server.faultStays) = (nil, false)
+        let count = server.sends.count
+        setup.failure = .unreachable
+        await composer.tap()
+        #expect(server.sends.count == count)
+        #expect(composer.state.notice == .notConfirmed)
+        #expect(composer.state.text == "Hello")
+        setup.failure = nil
+        await composer.tap()
+        #expect(server.ids("Hello").count == 1 && server.charges == 1)
+        composer.stop()
+    }
+
+    /// The client repeats by itself with the same request.
     @Test func anAutomaticRepeatIsTheSameRequest() async {
-        let composer = await composer(repeatsSends: true)
+        let composer = await composer()
         server.fault = .losesReply
         await write("Hello", composer)
         #expect(server.sends.count == 2)

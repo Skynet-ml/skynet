@@ -187,6 +187,11 @@ public final class RunSetupPatches {
     /// The chat of the setup changed.
     public func follow(_ chat: ChatModel.State) {
         guard chat.conversationID == conversationID, chat.phase == .ready else { return }
+        guard chat.isWhole else {
+            // The last turn is not here yet, and it can have changes.
+            state.isAgentWorking = true
+            return
+        }
         let isFirst = state.status == .unknown
         let new = newPatches(chat.rows)
         // The setup as it is before the agent works: later differences are from another device. The phone must
@@ -202,6 +207,7 @@ public final class RunSetupPatches {
     func agentFields(_ chat: ChatModel.State) async throws -> [String: ChatJSON]? {
         // The view can be late with the newest state of the chat.
         follow(chat)
+        guard chat.isWhole else { throw RunSetupFailure.unreachable }
         run()
         while work != nil, !isWaiting { await withCheckedContinuation { waiters.append($0) } }
         // Another device holds the setup, so nobody knows yet what it will be.
