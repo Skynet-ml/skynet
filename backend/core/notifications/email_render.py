@@ -28,7 +28,7 @@ import html
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal, NamedTuple
+from typing import Literal, NamedTuple, get_args
 
 from ..brand import APP_NAME
 from ..i18n import t_locale
@@ -50,8 +50,18 @@ NOTIFICATION_SETTINGS_PATH = "/?settings=notifications"
 # and must hold every key, and English reads from its overlay.
 EMAIL_LOCALE = "en"
 
-EventType = Literal["budget_near", "failed", "finished", "new_best", "stuck", "shared"]
-EVENT_TYPES: tuple[EventType, ...] = ("budget_near", "failed", "finished", "new_best", "stuck", "shared")
+EventType = Literal[
+    "budget_near",
+    "failed",
+    "finished",
+    "new_best",
+    "stuck",
+    "shared",
+    "approval_needed",
+    "question",
+    "answer_ready",
+]
+EVENT_TYPES: tuple[EventType, ...] = get_args(EventType)
 AccountEmailKind = Literal["verification", "password_reset", "sign_in"]
 ACCOUNT_EMAIL_KINDS: tuple[AccountEmailKind, ...] = ("verification", "password_reset", "sign_in")
 _ACCOUNT_CODE_MINUTES: dict[str, int] = {"verification": 30, "password_reset": 30, "sign_in": 10}
@@ -70,6 +80,9 @@ _EVENT_FACTS: dict[str, frozenset[str]] = {
     "new_best": frozenset({"score", "delta", "spent", "duration"}),
     "stuck": frozenset({"score", "spent", "duration"}),
     "shared": frozenset({"score", "delta"}),
+    "approval_needed": frozenset(),
+    "question": frozenset(),
+    "answer_ready": frozenset(),
 }
 _EVENT_TONES: dict[str, Tone] = {
     "budget_near": "warn",
@@ -78,6 +91,9 @@ _EVENT_TONES: dict[str, Tone] = {
     "new_best": "good",
     "stuck": "warn",
     "shared": "neutral",
+    "approval_needed": "warn",
+    "question": "neutral",
+    "answer_ready": "good",
 }
 
 _RTL_LANGUAGES = frozenset({"he", "ar", "fa", "ur", "yi"})
@@ -705,8 +721,7 @@ def render_notification_email(
     """Render a run or sharing notification in English.
 
     Args:
-        event_type: One of :data:`EVENT_TYPES` (``budget_near``,
-            ``failed``, ``finished``, ``new_best``, ``stuck``, ``shared``).
+        event_type: One of :data:`EVENT_TYPES`.
         title: The run's display name, inserted into the headline.
         facts: Optional ``score`` / ``delta`` / ``spent`` (+ ``limit``) /
             ``duration`` values; see :func:`build_facts`. Only the facts the

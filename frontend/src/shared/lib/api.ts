@@ -39,6 +39,7 @@ import {
   hostedRouteOpen,
   isHostedPath,
   resolveSource,
+  sourceKey,
 } from "@/shared/lib/api-route";
 import type { ApiSource } from "@/shared/lib/api-route";
 // A cycle (use-linked-account imports this module), safe because both sides
@@ -1170,6 +1171,9 @@ export type NotificationEventType =
   | "new_best"
   | "stuck"
   | "shared"
+  | "approval_needed"
+  | "question"
+  | "answer_ready"
   | "product_news"
   | "phone_paired";
 /** An event with a row in the preference grid. A paired phone is a security notice, so it has no switch. */
@@ -1622,7 +1626,8 @@ export interface NotificationUnreadCounts {
 
 /** One page of the inbox, newest first. Never cached: it is polled. */
 export function listNotifications(tab: NotificationTab, cursor?: string | null) {
-  const q = new URLSearchParams({ tab });
+  // The server hides the chat events from a Mac app that does not say that it can show them.
+  const q = new URLSearchParams({ tab, chat_events: "true" });
   if (cursor) q.set("cursor", cursor);
   const source = inboxSource();
   return inboxRequest<NotificationPage>(`/notifications?${q.toString()}`, undefined, source).then(
@@ -1631,9 +1636,12 @@ export function listNotifications(tab: NotificationTab, cursor?: string | null) 
       return {
         ...page,
         items: page.items.map((item) => {
-          if (!item.link?.startsWith("/optimizations/")) return item;
+          if (!item.link) return item;
           const link = new URL(item.link, "https://skynet.invalid");
-          link.searchParams.set("source", "hosted");
+          const chat = link.pathname === "/chat" ? link.searchParams.get("chat") : null;
+          if (chat) link.searchParams.set("chat", sourceKey("hosted", chat));
+          else if (item.link.startsWith("/optimizations/")) link.searchParams.set("source", "hosted");
+          else return item;
           return { ...item, link: `${link.pathname}${link.search}${link.hash}` };
         }),
       };
@@ -1642,7 +1650,7 @@ export function listNotifications(tab: NotificationTab, cursor?: string | null) 
 }
 
 export function getNotificationUnreadCount() {
-  return inboxRequest<NotificationUnreadCounts>("/notifications/unread-count");
+  return inboxRequest<NotificationUnreadCounts>("/notifications/unread-count?chat_events=true");
 }
 
 export function markNotificationRead(id: string) {

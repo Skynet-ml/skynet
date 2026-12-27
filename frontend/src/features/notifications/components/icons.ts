@@ -1,5 +1,7 @@
 import {
   AppleLogo,
+  ChatCenteredDots,
+  ChatText,
   Check,
   DeviceMobile,
   Envelope,
@@ -9,6 +11,7 @@ import {
   type Icon,
   Megaphone,
   ShareNetwork,
+  ShieldCheck,
   SlackLogo,
   Tray,
   Trophy,
@@ -26,6 +29,9 @@ export const EVENT_ICONS: Record<NotificationEventType, Icon> = {
   new_best: Trophy,
   stuck: Hourglass,
   shared: ShareNetwork,
+  approval_needed: ShieldCheck,
+  question: ChatCenteredDots,
+  answer_ready: ChatText,
   product_news: Megaphone,
   phone_paired: DeviceMobile,
 };
