@@ -1,5 +1,6 @@
 #if canImport(SwiftUI) && canImport(UIKit)
 import SkynetCore
+import SkynetUI
 import SwiftUI
 
 enum ComputerNewChatPicker: String, Identifiable {
@@ -39,7 +40,7 @@ struct ComputerNewChatPickerView: View {
     }
 
     @ViewBuilder private var places: some View {
-        option(computerText("mobile.computer_new_chat.cloud"), isSelected: model.place == .cloud) {
+        option(Localized.text("mobile.computer_new_chat.cloud"), isSelected: model.place == .cloud) {
             Task { await model.select(.cloud) }
         }
         Section {
@@ -53,7 +54,7 @@ struct ComputerNewChatPickerView: View {
                 .disabled(!model.canSelect(.computer(row.id)))
                 .accessibilityAddTraits(model.place == .computer(row.id) ? .isSelected : [])
             }
-            if let failure = model.computers.loadFailure { Text(computerText(failure.textKey)) }
+            if let failure = model.computers.loadFailure { Text(Localized.text(failure.textKey)) }
             Button("mobile.computer_new_chat.check_again") { Task { await model.computers.load() } }
         } header: {
             Text("mobile.computers.title")
@@ -118,9 +119,9 @@ struct ComputerNewChatPickerView: View {
 
     private func title(of group: ComputerNewChatGroup) -> String {
         switch group.id {
-        case .cli: computerText("mobile.computer_new_chat.payer.cli", ComputerText.name(group.name ?? ""))
-        case .credit: computerText("mobile.computer_new_chat.payer.credit")
-        case .keys: computerText("mobile.computer_new_chat.payer.keys")
+        case .cli: Localized.text("mobile.computer_new_chat.payer.cli", ComputerText.name(group.name ?? ""))
+        case .credit: Localized.text("mobile.computer_new_chat.payer.credit")
+        case .keys: Localized.text("mobile.computer_new_chat.payer.keys")
         }
     }
 
@@ -131,7 +132,7 @@ struct ComputerNewChatPickerView: View {
         var parts: [String] = []
         if let key = model.report?.key(of: item) {
             parts.append(ComputerText.name("\(key.label) ••••\(key.lastCharacters)"))
-            if key.works == .unknown { parts.append(computerText("mobile.computer_new_chat.key_unknown")) }
+            if key.works == .unknown { parts.append(Localized.text("mobile.computer_new_chat.key_unknown")) }
         }
         if let block, group.block == nil { parts.append(text(of: block)) }
         return parts.isEmpty ? nil : parts.joined(separator: "\n")
@@ -139,12 +140,12 @@ struct ComputerNewChatPickerView: View {
 
     private func text(of block: ComputerNewChatBlock) -> String {
         if case .paused(let pause) = block { return text(of: pause) }
-        return computerText(block.textKey)
+        return Localized.text(block.textKey)
     }
 
     private func text(of pause: ComputerNewChatReport.Pause) -> String {
-        guard case .limitReached(let end?) = pause else { return computerText(pause.textKey) }
-        return computerText(pause.textKey, end.formatted(date: .abbreviated, time: .shortened))
+        guard case .limitReached(let end?) = pause else { return Localized.text(pause.textKey) }
+        return Localized.text(pause.textKey, end.formatted(date: .abbreviated, time: .shortened))
     }
 
     private var accounts: some View {
@@ -166,8 +167,8 @@ struct ComputerNewChatPickerView: View {
     }
 
     static func effortName(_ level: String?) -> String {
-        guard let level else { return computerText("mobile.computer_new_chat.effort.default") }
-        return ComputerNewChatEffort.textKey(level).map { computerText($0) } ?? ComputerText.name(level)
+        guard let level else { return Localized.text("mobile.computer_new_chat.effort.default") }
+        return ComputerNewChatEffort.textKey(level).map { Localized.text($0) } ?? ComputerText.name(level)
     }
 
     private var modes: some View {
@@ -175,8 +176,8 @@ struct ComputerNewChatPickerView: View {
             let isAboveLimit = model.isAboveLimit(mode)
             let reason = isAboveLimit ? "mobile.computer_new_chat.mode.above_limit" : nil
             option(
-                computerText(mode.textKey),
-                detail: [mode.effectKey, reason].compactMap { $0.map { computerText($0) } }.joined(separator: "\n"),
+                Localized.text(mode.textKey),
+                detail: [mode.effectKey, reason].compactMap { $0.map { Localized.text($0) } }.joined(separator: "\n"),
                 isSelected: mode == model.settings?.mode, isDisabled: isAboveLimit
             ) { model.choose(mode: mode) }
         }

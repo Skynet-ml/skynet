@@ -1,5 +1,6 @@
 #if canImport(SwiftUI) && canImport(UIKit)
 import SkynetCore
+import SkynetUI
 import SwiftUI
 
 /// The "New chat" sheet. The place is first. Cloud shows the cloud composer of the Chat tab, which
@@ -41,7 +42,7 @@ struct ComputerNewChatView<Cloud: View>: View {
     }
 
     private var placeName: String {
-        guard case .computer(let id) = model.place else { return computerText("mobile.computer_new_chat.cloud") }
+        guard case .computer(let id) = model.place else { return Localized.text("mobile.computer_new_chat.cloud") }
         return model.rows.first { $0.id == id }.map { ComputerText.name($0.name) } ?? ""
     }
 
@@ -92,7 +93,7 @@ struct ComputerNewChatNotices: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let failure = model.failure {
-                Text(computerText(failure.textKey))
+                Text(Localized.text(failure.textKey))
                 // After these the person must pair again first.
                 if failure != .removed, failure != .keyChanged {
                     Button("mobile.computers.try_again") { Task { await model.retry() } }
@@ -105,13 +106,13 @@ struct ComputerNewChatNotices: View {
                 Button("mobile.computer_new_chat.ask_again") { Task { await model.askAgain() } }
             }
             if let problem = model.problem {
-                Text(computerText(problem.textKey)).foregroundStyle(.red)
+                Text(Localized.text(problem.textKey)).foregroundStyle(.red)
             }
             ForEach(ComputerNewChatPart.allCases.filter(model.gone.contains), id: \.self) { part in
-                Text(verbatim: computerText(model.goneKey(part), computerText(part.textKey)))
+                Text(verbatim: Localized.text(model.goneKey(part), Localized.text(part.textKey)))
             }
             if let key = model.obstacle?.textKey {
-                Text(computerText(key)).foregroundStyle(.secondary)
+                Text(Localized.text(key)).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -158,7 +159,7 @@ struct ComputerNewChatChips: View {
                     if model.model?.efforts.isEmpty == false {
                         chip(.effort, ComputerNewChatPickerView.effortName(settings.effort))
                     }
-                    chip(.mode, settings.mode.map { computerText($0.textKey) })
+                    chip(.mode, settings.mode.map { Localized.text($0.textKey) })
                     if model.model?.hasFastAnswers == true {
                         toggle("mobile.computer_new_chat.fast", isOn: settings.isFast) { model.set(fast: $0) }
                     }
@@ -187,7 +188,7 @@ struct ComputerNewChatChips: View {
     /// Without a value the chip shows the name of the choice.
     private func chip(_ picker: ComputerNewChatPicker, _ value: String?) -> some View {
         ComputerNewChatChip(
-            title: LocalizedStringKey(picker.titleKey), value: value ?? computerText(picker.titleKey)
+            title: LocalizedStringKey(picker.titleKey), value: value ?? Localized.text(picker.titleKey)
         ) { open(picker) }
     }
 
