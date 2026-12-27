@@ -13,14 +13,13 @@ import Testing
     private let clock = FakeChatClock()
     private let accepted = Count()
 
-    private func composer(isNew: Bool = false, repeatsSends: Bool = true) async -> ChatComposer {
-        server.isIdempotent = repeatsSends
+    private func composer(isNew: Bool = false) async -> ChatComposer {
         let chat =
             isNew
             ? ChatModel(newChat: { server.source($0) }, pace: clock.pace)
             : ChatModel(source: server.source("c-1"), pace: clock.pace)
         if !isNew { server.rows = FakeChatBackend.turns(1) }
-        let composer = ChatComposer(chat: chat, client: server.client(repeatsSends: repeatsSends), locale: { "en" })
+        let composer = ChatComposer(chat: chat, client: server.client(), locale: { "en" })
         composer.onTurnAccepted = { [accepted] in accepted.value += 1 }
         composer.start()
         await chatEventually("loaded") { chat.state.phase == .ready }
@@ -66,14 +65,16 @@ import Testing
         composer.stop()
     }
 
-    @Test(arguments: [false, true]) func aTurnThatIsFoundAfterALostReplyTellsOneTime(isNew: Bool) async {
-        let composer = await composer(isNew: isNew, repeatsSends: false)
+    @Test(arguments: [false, true]) func aTurnThatThePersonRepeatsAfterLostRepliesTellsOneTime(isNew: Bool) async {
+        let composer = await composer(isNew: isNew)
         server.fault = .losesReply
+        server.faultStays = true
         await write("Fix the test", composer)
         #expect(composer.state.notice == .notConfirmed)
         #expect(accepted.value == 0)
+        server.fault = nil
         await composer.tap()
-        #expect(server.sends.count == 1)
+        #expect(server.charges == 1)
         #expect(accepted.value == 1)
         composer.stop()
     }
