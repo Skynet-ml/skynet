@@ -936,6 +936,8 @@ def test_a_hostile_output_costs_little_time() -> None:
     for text in ("\x1b[\x00", "\x1b[1;", "\x9d", "\x9d;?", "\x9fG", "\x9fa=", "\x90$q", "\x1b\x00", "\x1b[?6"):
         for full in (text * (40_000 // len(text)), text[:2] + text[-1] * 40_000):
             started = time.monotonic()
+            app_terminal._Modes().advance(f"\x1bP{text[-1] * 40_000}\u00e9", to_end=True)
+            app_terminal._Modes().advance(f"\x1bP{'1?' * 20_000}\u00e9", to_end=True)
             app_terminal._QUERY.sub("", full)
             app_terminal._Modes().advance(full, to_end=True)
             assert time.monotonic() - started < 1, repr(text)
@@ -1074,7 +1076,9 @@ def test_a_replay_in_an_open_title_brings_all_of_it(phones: _Phones, tmp_path: P
     assert phones.read("phone-1", info.id, out.position).data == ";ef"
 
 
-@pytest.mark.parametrize("start", ["\x1b_", "\x1b^", "\x1bX", "\x9f", "\x1bP", "\x1bP1;", "\x90"])
+@pytest.mark.parametrize(
+    "start", ["\x1b_", "\x1b^", "\x1bX", "\x9f", "\x1bP", "\x1bP1;", "\x1bP1:2", "\x1bP<1 ", "\x90"]
+)
 def test_a_string_that_never_ends_does_not_stop_the_output(phones: _Phones, tmp_path: Path, start: str) -> None:
     """A view leaves it at the first letter that is not ASCII. So must the app, or a phone after a gap gets nothing.
 
@@ -1093,7 +1097,7 @@ def test_a_string_that_never_ends_does_not_stop_the_output(phones: _Phones, tmp_
     assert out.data.endswith("plain text\r\n")
 
 
-@pytest.mark.parametrize("start", ["\x1bP1?", "\x1bP $1", "\x1bP1:2", "\x1bP1$r"])
+@pytest.mark.parametrize("start", ["\x1bP1?", "\x1bP $1", "\x1bP<?", "\x1bP" + "1" * 300 + "?", "\x1bP1$r"])
 def test_a_view_that_ignores_a_string_does_not_get_it_as_text(phones: _Phones, tmp_path: Path, start: str) -> None:
     """After a wrong start, a letter that is not ASCII does not end the string.
 

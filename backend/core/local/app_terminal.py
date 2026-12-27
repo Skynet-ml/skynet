@@ -98,8 +98,9 @@ _C1_STARTS: dict[str, Inside] = {
 }
 # A device control has numbers and then one ASCII letter, and its string comes after that letter.
 _DEVICE_END = re.compile("[^\x00-\x17\x19\x1c-\x3f\x7f]")
-# A view ignores such a start, and then it also ignores all letters until the end of the string.
-_BAD_DEVICE = re.compile(":|[0-9;].*[<=>?]|[ -/].*[0-9;<=>?]", re.DOTALL)
+# What can come before that letter, after :func:`_short_device`. After another start, a view ignores all letters until
+# the end of the string.
+_DEVICE_START = re.compile("[<=>?]?0?[ ]?")
 _ENDS = {
     "control": _CONTROL_END,
     "title": _STRING_END,
@@ -887,6 +888,21 @@ def _awake_or_asleep() -> float:
     return time.monotonic()
 
 
+def _short_device(start: str) -> str:
+    """Shorten the start of a device control, so that a long one costs no time and no memory.
+
+    Args:
+        start: The characters before its letter.
+
+    Returns:
+        One ``0`` for a row of numbers and one space for a row of other signs. A wrong start is ``x``, also with
+        more characters after it.
+    """
+    short = re.sub("[\x00-\x1f\x7f]+", "", start)
+    short = re.sub("[ -/]+", " ", re.sub("[0-9:;]+", "0", short))
+    return short if _DEVICE_START.fullmatch(short) else "x"
+
+
 class _Modes:
     """Follow the terminal modes in an output, so that a view that missed a part can get them.
 
@@ -940,7 +956,9 @@ class _Modes:
                 at += 1
             else:
                 match = _ENDS[self._inside].search(text, at)
-                if self._inside in ("control", "device") and len(self._text) < _PARAMETERS_MAX:
+                if self._inside == "device":
+                    self._text = _short_device(self._text + text[at : match.start() if match else len(text)])
+                if self._inside == "control" and len(self._text) < _PARAMETERS_MAX:
                     self._text += text[at : match.start() if match else len(text)]
                 if match is None:
                     return len(text)
@@ -1000,7 +1018,9 @@ class _Modes:
         """
         if char == "\x07" and self._inside in ("string", "note"):
             return
-        if self._inside == "device" and ("@" <= char <= "~" or (char > "\x9f" and _BAD_DEVICE.search(self._text))):
+        if self._inside == "device" and (
+            "@" <= char <= "~" or (char > "\x9f" and not _DEVICE_START.fullmatch(self._text))
+        ):
             self._start("string")
             return
         if self._inside == "control":
