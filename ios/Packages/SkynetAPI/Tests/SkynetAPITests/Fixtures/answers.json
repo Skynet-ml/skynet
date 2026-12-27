@@ -1,0 +1,2681 @@
+{
+ "POST /account/delete": [
+  {
+   "deleted_rows": 3,
+   "anonymized_rows": 3
+  },
+  {
+   "deleted_rows": 3,
+   "anonymized_rows": 3
+  }
+ ],
+ "GET /account/notification-preferences": [
+  {
+   "grid": {
+    "budget_near": {
+     "inbox": true,
+     "email": true,
+     "chrome": true,
+     "slack": true,
+     "ios": true
+    },
+    "failed": {
+     "inbox": true,
+     "email": true,
+     "chrome": true,
+     "slack": true,
+     "ios": true
+    },
+    "finished": {
+     "inbox": true,
+     "email": true,
+     "chrome": true,
+     "slack": true,
+     "ios": true
+    },
+    "new_best": {
+     "inbox": true,
+     "email": true,
+     "chrome": true,
+     "slack": true,
+     "ios": true
+    },
+    "stuck": {
+     "inbox": true,
+     "email": true,
+     "chrome": true,
+     "slack": true,
+     "ios": true
+    },
+    "shared": {
+     "inbox": true,
+     "email": true,
+     "chrome": true,
+     "slack": true,
+     "ios": true
+    },
+    "product_news": {
+     "inbox": true,
+     "email": true,
+     "chrome": true,
+     "slack": true,
+     "ios": true
+    }
+   },
+   "hold_minutes": 3,
+   "held_channels": [
+    "email"
+   ],
+   "stuck_fraction": 0.25,
+   "budget_alert_fraction": 0.25,
+   "ios_configured": true
+  },
+  {
+   "grid": {},
+   "hold_minutes": 3,
+   "held_channels": [],
+   "stuck_fraction": 0.25,
+   "budget_alert_fraction": 0.8,
+   "ios_configured": false
+  }
+ ],
+ "PATCH /account/notification-preferences": [
+  {
+   "grid": {
+    "budget_near": {
+     "inbox": true,
+     "email": true,
+     "chrome": true,
+     "slack": true,
+     "ios": true
+    },
+    "failed": {
+     "inbox": true,
+     "email": true,
+     "chrome": true,
+     "slack": true,
+     "ios": true
+    },
+    "finished": {
+     "inbox": true,
+     "email": true,
+     "chrome": true,
+     "slack": true,
+     "ios": true
+    },
+    "new_best": {
+     "inbox": true,
+     "email": true,
+     "chrome": true,
+     "slack": true,
+     "ios": true
+    },
+    "stuck": {
+     "inbox": true,
+     "email": true,
+     "chrome": true,
+     "slack": true,
+     "ios": true
+    },
+    "shared": {
+     "inbox": true,
+     "email": true,
+     "chrome": true,
+     "slack": true,
+     "ios": true
+    },
+    "product_news": {
+     "inbox": true,
+     "email": true,
+     "chrome": true,
+     "slack": true,
+     "ios": true
+    }
+   },
+   "hold_minutes": 3,
+   "held_channels": [
+    "email"
+   ],
+   "stuck_fraction": 0.25,
+   "budget_alert_fraction": 0.25,
+   "ios_configured": true
+  },
+  {
+   "grid": {},
+   "hold_minutes": 3,
+   "held_channels": [],
+   "stuck_fraction": 0.25,
+   "budget_alert_fraction": 0.8,
+   "ios_configured": false
+  }
+ ],
+ "GET /ai-consent": [
+  {
+   "text_version": 3,
+   "accepted": true,
+   "accepted_version": 3,
+   "accepted_at": "2026-12-27T10:00:00.123456Z"
+  },
+  {
+   "text_version": 3,
+   "accepted": false,
+   "accepted_version": null,
+   "accepted_at": null
+  }
+ ],
+ "PUT /ai-consent": [
+  {
+   "text_version": 3,
+   "accepted": true,
+   "accepted_version": 3,
+   "accepted_at": "2026-12-27T10:00:00.123456Z"
+  },
+  {
+   "text_version": 3,
+   "accepted": false,
+   "accepted_version": null,
+   "accepted_at": null
+  }
+ ],
+ "DELETE /ai-consent": [
+  {
+   "text_version": 3,
+   "accepted": false,
+   "accepted_version": 3,
+   "accepted_at": "2026-12-27T10:00:00.123456Z"
+  },
+  {
+   "text_version": 3,
+   "accepted": false,
+   "accepted_version": null,
+   "accepted_at": null
+  }
+ ],
+ "GET /agent/conversations": [
+  [
+   {
+    "id": "id שלום",
+    "title": "title שלום",
+    "pinned": true,
+    "archived_at": "2026-12-27T10:00:00.123456Z",
+    "created_at": "2026-12-27T10:00:00.123456Z",
+    "updated_at": "2026-12-27T10:00:00.123456Z",
+    "preview": "preview שלום",
+    "workspace": {
+     "repo_provider": "github",
+     "repository": "octo/app",
+     "repo_path": null,
+     "repo_branch": "repo_branch שלום"
+    },
+    "environment_id": "environment_id שלום",
+    "extra_repositories": [
+     {
+      "repository": "octo/app",
+      "repo_branch": "repo_branch שלום"
+     }
+    ],
+    "activity": "idle",
+    "last_seen_at": "2026-12-27T10:00:00.123456Z",
+    "background_running": 3,
+    "schedule": "active",
+    "start_mark": "start_mark שלום",
+    "turn_id": "turn_id שלום"
+   }
+  ],
+  []
+ ],
+ "GET /agent/conversations/{conversation_id}": [
+  {
+   "id": "id שלום",
+   "title": "title שלום",
+   "pinned": true,
+   "archived_at": "2026-12-27T10:00:00.123456Z",
+   "created_at": "2026-12-27T10:00:00.123456Z",
+   "updated_at": "2026-12-27T10:00:00.123456Z",
+   "messages": [
+    {
+     "role": "role שלום",
+     "content": "content שלום",
+     "tool_calls": [
+      {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     ],
+     "model": "model שלום",
+     "served_model": "served_model שלום",
+     "stats": {
+      "count": 1,
+      "none": null,
+      "list": [
+       1.5,
+       "x",
+       true,
+       {
+        "deep": {}
+       }
+      ]
+     },
+     "plan": "plan שלום",
+     "proposed_plan": true,
+     "commentary": "commentary שלום",
+     "scheduled": {
+      "key": "key שלום"
+     },
+     "steer": true,
+     "narration": [
+      {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     ],
+     "todos": {
+      "count": 1,
+      "none": null,
+      "list": [
+       1.5,
+       "x",
+       true,
+       {
+        "deep": {}
+       }
+      ]
+     },
+     "thinking": [
+      {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     ],
+     "notices": [
+      {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     ],
+     "compaction": {
+      "count": 1,
+      "none": null,
+      "list": [
+       1.5,
+       "x",
+       true,
+       {
+        "deep": {}
+       }
+      ]
+     },
+     "side_cents": 0.25,
+     "media": [
+      {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     ],
+     "model_tags": [
+      {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     ],
+     "model_parts": [
+      [
+       3
+      ]
+     ],
+     "start_steps": [
+      {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     ],
+     "id": 3,
+     "created_at": "2026-12-27T10:00:00.123456Z"
+    }
+   ],
+   "workspace": {
+    "repo_provider": "github",
+    "repository": "octo/app",
+    "repo_path": null,
+    "repo_branch": "repo_branch שלום"
+   },
+   "environment_id": "environment_id שלום",
+   "extra_repositories": [
+    {
+     "repository": "octo/app",
+     "repo_branch": "repo_branch שלום"
+    }
+   ],
+   "pane_tabs": {
+    "tabs": [
+     {
+      "id": "id שלום",
+      "kind": "kind שלום",
+      "ref": "ref שלום",
+      "pinned": true,
+      "preview": true
+     }
+    ],
+    "active": "active שלום"
+   },
+   "tool_names": [
+    "tool_names שלום"
+   ],
+   "owned": true,
+   "turn_id": "turn_id שלום",
+   "own_key_model": "own_key_model שלום"
+  },
+  {
+   "id": "id שלום",
+   "title": "title שלום",
+   "pinned": false,
+   "archived_at": null,
+   "created_at": "2026-12-27T10:00:00Z",
+   "updated_at": "2026-12-27T10:00:00Z",
+   "messages": [],
+   "workspace": null,
+   "environment_id": null,
+   "extra_repositories": null,
+   "pane_tabs": null,
+   "tool_names": [],
+   "owned": false,
+   "turn_id": null,
+   "own_key_model": null
+  }
+ ],
+ "PATCH /agent/conversations/{conversation_id}": [
+  {
+   "id": "id שלום",
+   "title": "title שלום",
+   "pinned": true,
+   "archived_at": "2026-12-27T10:00:00.123456Z",
+   "created_at": "2026-12-27T10:00:00.123456Z",
+   "updated_at": "2026-12-27T10:00:00.123456Z",
+   "preview": "preview שלום",
+   "workspace": {
+    "repo_provider": "github",
+    "repository": "octo/app",
+    "repo_path": null,
+    "repo_branch": "repo_branch שלום"
+   },
+   "environment_id": "environment_id שלום",
+   "extra_repositories": [
+    {
+     "repository": "octo/app",
+     "repo_branch": "repo_branch שלום"
+    }
+   ],
+   "activity": "idle",
+   "last_seen_at": "2026-12-27T10:00:00.123456Z",
+   "background_running": 3,
+   "schedule": "active",
+   "start_mark": "start_mark שלום",
+   "turn_id": "turn_id שלום"
+  },
+  {
+   "id": "id שלום",
+   "title": "title שלום",
+   "pinned": false,
+   "archived_at": null,
+   "created_at": "2026-12-27T10:00:00Z",
+   "updated_at": "2026-12-27T10:00:00Z",
+   "preview": null,
+   "workspace": null,
+   "environment_id": null,
+   "extra_repositories": null,
+   "activity": "idle",
+   "last_seen_at": null,
+   "background_running": 0,
+   "schedule": null,
+   "start_mark": null,
+   "turn_id": null
+  }
+ ],
+ "GET /agent/environments": [
+  {
+   "environments": [
+    {
+     "name": "name שלום",
+     "setup_script": "setup_script שלום",
+     "variables": "variables שלום",
+     "allowed_hosts": [
+      "allowed_hosts שלום"
+     ],
+     "network_level": "none",
+     "allow_package_managers": true,
+     "image": "image שלום",
+     "dockerfile": "dockerfile שלום",
+     "repository_config": {
+      "instructions": true,
+      "skills": true,
+      "hooks": true,
+      "mcp_servers": true
+     },
+     "id": "id שלום",
+     "is_default": true,
+     "saved_at": "2026-12-27T10:00:00.123456Z",
+     "setup": {
+      "state": "state שלום",
+      "reason": "reason שלום",
+      "output": "output שלום",
+      "at": "2026-12-27T10:00:00.123456Z"
+     }
+    }
+   ]
+  },
+  {
+   "environments": []
+  }
+ ],
+ "POST /agent/media": [
+  {
+   "id": "id שלום",
+   "name": "name שלום",
+   "kind": "kind שלום",
+   "mime_type": "mime_type שלום",
+   "byte_size": 3
+  },
+  {
+   "id": "id שלום",
+   "name": "name שלום",
+   "kind": "kind שלום",
+   "mime_type": "mime_type שלום",
+   "byte_size": 3
+  }
+ ],
+ "GET /billing/byok/keys": [
+  {
+   "keys": [
+    {
+     "id": "id שלום",
+     "provider": "provider שלום",
+     "label": "label שלום",
+     "last4": "last4 שלום",
+     "api_base": "api_base שלום",
+     "status": "status שלום",
+     "added_at": "added_at שלום",
+     "disabled": true,
+     "sort_order": 3,
+     "shown_length": 3
+    }
+   ],
+   "openrouter_oauth_available": true
+  },
+  {
+   "keys": [],
+   "openrouter_oauth_available": false
+  }
+ ],
+ "POST /billing/byok/keys": [
+  {
+   "id": "id שלום",
+   "provider": "provider שלום",
+   "label": "label שלום",
+   "last4": "last4 שלום",
+   "api_base": "api_base שלום",
+   "status": "status שלום",
+   "added_at": "added_at שלום",
+   "disabled": true,
+   "sort_order": 3,
+   "shown_length": 3
+  },
+  {
+   "id": "id שלום",
+   "provider": "provider שלום",
+   "label": null,
+   "last4": "last4 שלום",
+   "api_base": null,
+   "status": "status שלום",
+   "added_at": "added_at שלום",
+   "disabled": false,
+   "sort_order": 0,
+   "shown_length": 0
+  }
+ ],
+ "DELETE /billing/byok/keys/{key_id}": [
+  {
+   "keys": [
+    {
+     "id": "id שלום",
+     "provider": "provider שלום",
+     "label": "label שלום",
+     "last4": "last4 שלום",
+     "api_base": "api_base שלום",
+     "status": "status שלום",
+     "added_at": "added_at שלום",
+     "disabled": true,
+     "sort_order": 3,
+     "shown_length": 3
+    }
+   ],
+   "openrouter_oauth_available": true
+  },
+  {
+   "keys": [],
+   "openrouter_oauth_available": false
+  }
+ ],
+ "POST /billing/byok/keys/{key_id}/verify": [
+  {
+   "id": "id שלום",
+   "provider": "provider שלום",
+   "label": "label שלום",
+   "last4": "last4 שלום",
+   "api_base": "api_base שלום",
+   "status": "status שלום",
+   "added_at": "added_at שלום",
+   "disabled": true,
+   "sort_order": 3,
+   "shown_length": 3
+  },
+  {
+   "id": "id שלום",
+   "provider": "provider שלום",
+   "label": null,
+   "last4": "last4 שלום",
+   "api_base": null,
+   "status": "status שלום",
+   "added_at": "added_at שלום",
+   "disabled": false,
+   "sort_order": 0,
+   "shown_length": 0
+  }
+ ],
+ "GET /billing/byok/models": [
+  {
+   "providers": [
+    {
+     "slug": "slug שלום",
+     "label": "label שלום",
+     "data_center": "data_center שלום",
+     "env_var": "env_var שלום",
+     "default_base_url": "default_base_url שלום",
+     "has_env_key": true
+    }
+   ],
+   "models": [
+    {
+     "value": "value שלום",
+     "label": "label שלום",
+     "provider": "provider שלום",
+     "byok_provider": "byok_provider שלום",
+     "data_center": "data_center שלום",
+     "supports_thinking": true,
+     "reasoning_efforts": [
+      "reasoning_efforts שלום"
+     ],
+     "default_reasoning_effort": "default_reasoning_effort שלום",
+     "reasoning_mandatory": true,
+     "reasoning_default_enabled": true,
+     "featured": true,
+     "is_default": true,
+     "is_interview_default": true,
+     "is_strongest": true,
+     "display_name": "display_name שלום",
+     "supports_vision": true,
+     "lab_tier": 3,
+     "available": true,
+     "max_input_tokens": 3,
+     "max_output_tokens": 3,
+     "default_temperature": 0.25,
+     "takes_temperature": true,
+     "input_cost_per_token": 0.25,
+     "output_cost_per_token": 0.25,
+     "intelligence_index": 0.25,
+     "artificial_analysis_url": "artificial_analysis_url שלום",
+     "throughput_tps": 0.25,
+     "ttft_ms": 0.25,
+     "latency_ms": 0.25,
+     "zero_retention": true
+    }
+   ],
+   "free": [
+    {
+     "value": "value שלום",
+     "label": "label שלום",
+     "provider": "provider שלום",
+     "byok_provider": "byok_provider שלום",
+     "data_center": "data_center שלום",
+     "supports_thinking": true,
+     "reasoning_efforts": [
+      "reasoning_efforts שלום"
+     ],
+     "default_reasoning_effort": "default_reasoning_effort שלום",
+     "reasoning_mandatory": true,
+     "reasoning_default_enabled": true,
+     "featured": true,
+     "is_default": true,
+     "is_interview_default": true,
+     "is_strongest": true,
+     "display_name": "display_name שלום",
+     "supports_vision": true,
+     "lab_tier": 3,
+     "available": true,
+     "max_input_tokens": 3,
+     "max_output_tokens": 3,
+     "default_temperature": 0.25,
+     "takes_temperature": true,
+     "input_cost_per_token": 0.25,
+     "output_cost_per_token": 0.25,
+     "intelligence_index": 0.25,
+     "artificial_analysis_url": "artificial_analysis_url שלום",
+     "throughput_tps": 0.25,
+     "ttft_ms": 0.25,
+     "latency_ms": 0.25,
+     "zero_retention": true
+    }
+   ],
+   "without_tokenizer": {
+    "key": "key שלום"
+   }
+  },
+  {
+   "providers": [],
+   "models": [],
+   "free": [],
+   "without_tokenizer": {}
+  }
+ ],
+ "GET /billing/wallet": [
+  {
+   "balance_cents": 3,
+   "usage": [
+    {
+     "id": "id שלום",
+     "at": "at שלום",
+     "label": "label שלום",
+     "model": "model שלום",
+     "cents": 3,
+     "kind": "kind שלום"
+    }
+   ],
+   "pricing": {
+    "usage_markup": 0.25,
+    "sandbox_markup": 0.25,
+    "byok_fee_fraction": 0.25,
+    "purchase_fee_rate": 0.25,
+    "purchase_fee_fixed_cents": 3
+   }
+  },
+  {
+   "balance_cents": 3,
+   "usage": [],
+   "pricing": {
+    "usage_markup": 1.055,
+    "sandbox_markup": 1.0,
+    "byok_fee_fraction": 0.0,
+    "purchase_fee_rate": 0.054,
+    "purchase_fee_fixed_cents": 30
+   }
+  }
+ ],
+ "GET /blackbox/engines": [
+  {
+   "target_kind": "repo",
+   "sandbox_available": true,
+   "sandbox_reason": "sandbox_reason שלום",
+   "engines": [
+    {
+     "id": "id שלום",
+     "label": "label שלום",
+     "description": "description שלום",
+     "available": true,
+     "unavailable_reason": "unavailable_reason שלום",
+     "checkpoint_recovery_supported": true,
+     "checkpoint_recovery_reason": "checkpoint_recovery_reason שלום"
+    }
+   ],
+   "auto_engines": [
+    "auto_engines שלום"
+   ],
+   "auto_available": true,
+   "auto_unavailable_reason": "auto_unavailable_reason שלום",
+   "auto_checkpoint_recovery_supported": true,
+   "auto_checkpoint_recovery_reason": "auto_checkpoint_recovery_reason שלום",
+   "proposer_runtimes": [
+    {
+     "id": "vercel",
+     "available": true,
+     "unavailable_reason": "unavailable_reason שלום",
+     "cost": {
+      "billing_basis": "at_cost",
+      "minimum_session_cents": "minimum_session_cents שלום",
+      "maximum_session_cents": "maximum_session_cents שלום",
+      "maximum_lifetime_seconds": 0.25,
+      "vcpus": 3
+     },
+     "checkpoint_restore_supported": true,
+     "checkpoint_restore_reason": "checkpoint_restore_reason שלום"
+    }
+   ],
+   "upstream_revision": "upstream_revision שלום",
+   "run_recovery_eligibility": "run_recovery_eligibility שלום"
+  },
+  {
+   "target_kind": "repo",
+   "sandbox_available": false,
+   "sandbox_reason": null,
+   "engines": [],
+   "auto_engines": [],
+   "auto_available": false,
+   "auto_unavailable_reason": null,
+   "auto_checkpoint_recovery_supported": false,
+   "auto_checkpoint_recovery_reason": null,
+   "proposer_runtimes": [],
+   "upstream_revision": null,
+   "run_recovery_eligibility": "Requires a supported engine, a compatible saved checkpoint, and funded headroom."
+  }
+ ],
+ "GET /connectors": [
+  {
+   "connectors": [
+    {
+     "provider": "provider שלום",
+     "connected": true,
+     "status": "status שלום",
+     "account_label": "account_label שלום",
+     "auth_method": "auth_method שלום",
+     "oauth_available": true,
+     "connected_at": "connected_at שלום"
+    }
+   ]
+  },
+  {
+   "connectors": []
+  }
+ ],
+ "GET /connectors/github/branches": [
+  {
+   "default_branch": "default_branch שלום",
+   "branches": [
+    "branches שלום"
+   ]
+  },
+  {
+   "default_branch": null,
+   "branches": []
+  }
+ ],
+ "GET /connectors/github/repos": [
+  {
+   "repositories": [
+    {
+     "full_name": "full_name שלום",
+     "private": true,
+     "description": "description שלום",
+     "language": "language שלום",
+     "default_branch": "default_branch שלום",
+     "pushed_at": "pushed_at שלום"
+    }
+   ]
+  },
+  {
+   "repositories": []
+  }
+ ],
+ "DELETE /connectors/{provider}": [
+  {
+   "connectors": [
+    {
+     "provider": "provider שלום",
+     "connected": true,
+     "status": "status שלום",
+     "account_label": "account_label שלום",
+     "auth_method": "auth_method שלום",
+     "oauth_available": true,
+     "connected_at": "connected_at שלום"
+    }
+   ]
+  },
+  {
+   "connectors": []
+  }
+ ],
+ "POST /connectors/{provider}/oauth/finish": [
+  {
+   "connectors": [
+    {
+     "provider": "provider שלום",
+     "connected": true,
+     "status": "status שלום",
+     "account_label": "account_label שלום",
+     "auth_method": "auth_method שלום",
+     "oauth_available": true,
+     "connected_at": "connected_at שלום"
+    }
+   ]
+  },
+  {
+   "connectors": []
+  }
+ ],
+ "POST /connectors/{provider}/oauth/start": [
+  {
+   "authorize_url": "authorize_url שלום"
+  },
+  {
+   "authorize_url": "authorize_url שלום"
+  }
+ ],
+ "GET /datasets/library": [
+  {
+   "datasets": [
+    {
+     "id": "id שלום",
+     "name": "name שלום",
+     "source": "source שלום",
+     "row_count": 3,
+     "column_count": 3,
+     "byte_size": 3,
+     "content_hash": "content_hash שלום",
+     "owner_username": "owner_username שלום",
+     "role": "role שלום",
+     "created_at": "created_at שלום",
+     "updated_at": "updated_at שלום"
+    }
+   ],
+   "usage": {
+    "used_bytes": 3,
+    "quota_bytes": 3
+   }
+  },
+  {
+   "datasets": [],
+   "usage": null
+  }
+ ],
+ "GET /datasets/library/{dataset_id}": [
+  {
+   "id": "id שלום",
+   "name": "name שלום",
+   "source": "source שלום",
+   "row_count": 3,
+   "column_count": 3,
+   "byte_size": 3,
+   "content_hash": "content_hash שלום",
+   "owner_username": "owner_username שלום",
+   "role": "role שלום",
+   "created_at": "created_at שלום",
+   "updated_at": "updated_at שלום"
+  },
+  {
+   "id": "id שלום",
+   "name": "name שלום",
+   "source": "source שלום",
+   "row_count": 3,
+   "column_count": 3,
+   "byte_size": 3,
+   "content_hash": "content_hash שלום",
+   "owner_username": "owner_username שלום",
+   "role": "role שלום",
+   "created_at": "created_at שלום",
+   "updated_at": "updated_at שלום"
+  }
+ ],
+ "GET /datasets/library/{dataset_id}/rows": [
+  {
+   "id": "id שלום",
+   "columns": [
+    "columns שלום"
+   ],
+   "rows": [
+    {
+     "count": 1,
+     "none": null,
+     "list": [
+      1.5,
+      "x",
+      true,
+      {
+       "deep": {}
+      }
+     ]
+    }
+   ],
+   "row_count": 3,
+   "column_schema": {
+    "count": 1,
+    "none": null,
+    "list": [
+     1.5,
+     "x",
+     true,
+     {
+      "deep": {}
+     }
+    ]
+   }
+  },
+  {
+   "id": "id שלום",
+   "columns": [],
+   "rows": [],
+   "row_count": 3,
+   "column_schema": {}
+  }
+ ],
+ "POST /desktop/link/email/start": [
+  {
+   "expires_in": 3
+  },
+  {
+   "expires_in": 3
+  }
+ ],
+ "POST /desktop/link/email/verify": [
+  {
+   "code": "code שלום",
+   "expires_in": 3
+  },
+  {
+   "code": "code שלום",
+   "expires_in": 3
+  }
+ ],
+ "POST /desktop/link/revoke": [
+  {
+   "key": true
+  },
+  {}
+ ],
+ "POST /desktop/link/token": [
+  {
+   "token_type": "Bearer",
+   "access_token": "access_token שלום",
+   "expires_in": 3,
+   "refresh_token": "refresh_token שלום",
+   "refresh_expires_in": 3,
+   "scope": "scope שלום",
+   "link_id": "link_id שלום",
+   "account": {
+    "email": "email שלום",
+    "name": "name שלום"
+   }
+  },
+  {
+   "token_type": "Bearer",
+   "access_token": "access_token שלום",
+   "expires_in": 3,
+   "refresh_token": "refresh_token שלום",
+   "refresh_expires_in": 3,
+   "scope": "scope שלום",
+   "link_id": "link_id שלום",
+   "account": {
+    "email": "email שלום",
+    "name": "name שלום"
+   }
+  }
+ ],
+ "GET /desktop/v1/balance": [
+  {
+   "available_cents": 3,
+   "currency": "usd",
+   "low_balance": true
+  },
+  {
+   "available_cents": 3,
+   "currency": "usd",
+   "low_balance": false
+  }
+ ],
+ "GET /desktop/v1/whoami": [
+  {
+   "email": "email שלום",
+   "name": "name שלום",
+   "image": "image שלום",
+   "link_id": "link_id שלום",
+   "scopes": [
+    "scopes שלום"
+   ],
+   "device_name": "device_name שלום"
+  },
+  {
+   "email": "email שלום",
+   "name": "name שלום",
+   "image": null,
+   "link_id": "link_id שלום",
+   "scopes": [],
+   "device_name": "device_name שלום"
+  }
+ ],
+ "GET /models": [
+  {
+   "providers": [
+    {
+     "slug": "slug שלום",
+     "label": "label שלום",
+     "data_center": "data_center שלום",
+     "env_var": "env_var שלום",
+     "default_base_url": "default_base_url שלום",
+     "has_env_key": true
+    }
+   ],
+   "models": [
+    {
+     "value": "value שלום",
+     "label": "label שלום",
+     "provider": "provider שלום",
+     "byok_provider": "byok_provider שלום",
+     "data_center": "data_center שלום",
+     "supports_thinking": true,
+     "reasoning_efforts": [
+      "reasoning_efforts שלום"
+     ],
+     "default_reasoning_effort": "default_reasoning_effort שלום",
+     "reasoning_mandatory": true,
+     "reasoning_default_enabled": true,
+     "featured": true,
+     "is_default": true,
+     "is_interview_default": true,
+     "is_strongest": true,
+     "display_name": "display_name שלום",
+     "supports_vision": true,
+     "lab_tier": 3,
+     "available": true,
+     "max_input_tokens": 3,
+     "max_output_tokens": 3,
+     "default_temperature": 0.25,
+     "takes_temperature": true,
+     "input_cost_per_token": 0.25,
+     "output_cost_per_token": 0.25,
+     "intelligence_index": 0.25,
+     "artificial_analysis_url": "artificial_analysis_url שלום",
+     "throughput_tps": 0.25,
+     "ttft_ms": 0.25,
+     "latency_ms": 0.25,
+     "zero_retention": true
+    }
+   ],
+   "free": [
+    {
+     "value": "value שלום",
+     "label": "label שלום",
+     "provider": "provider שלום",
+     "byok_provider": "byok_provider שלום",
+     "data_center": "data_center שלום",
+     "supports_thinking": true,
+     "reasoning_efforts": [
+      "reasoning_efforts שלום"
+     ],
+     "default_reasoning_effort": "default_reasoning_effort שלום",
+     "reasoning_mandatory": true,
+     "reasoning_default_enabled": true,
+     "featured": true,
+     "is_default": true,
+     "is_interview_default": true,
+     "is_strongest": true,
+     "display_name": "display_name שלום",
+     "supports_vision": true,
+     "lab_tier": 3,
+     "available": true,
+     "max_input_tokens": 3,
+     "max_output_tokens": 3,
+     "default_temperature": 0.25,
+     "takes_temperature": true,
+     "input_cost_per_token": 0.25,
+     "output_cost_per_token": 0.25,
+     "intelligence_index": 0.25,
+     "artificial_analysis_url": "artificial_analysis_url שלום",
+     "throughput_tps": 0.25,
+     "ttft_ms": 0.25,
+     "latency_ms": 0.25,
+     "zero_retention": true
+    }
+   ],
+   "without_tokenizer": {
+    "key": "key שלום"
+   }
+  },
+  {
+   "providers": [],
+   "models": [],
+   "free": [],
+   "without_tokenizer": {}
+  }
+ ],
+ "GET /models/for-agent": [
+  {
+   "models": [
+    {
+     "name": "name שלום",
+     "provider": "provider שלום",
+     "supports_thinking": true,
+     "supports_vision": true,
+     "max_input_tokens": 3,
+     "recommended_for": [
+      "model_config"
+     ]
+    }
+   ]
+  },
+  {
+   "models": []
+  }
+ ],
+ "DELETE /notifications": [
+  {
+   "removed": 3
+  },
+  {
+   "removed": 3
+  }
+ ],
+ "GET /notifications": [
+  {
+   "items": [
+    {
+     "id": "id שלום",
+     "event_type": "event_type שלום",
+     "optimization_id": "optimization_id שלום",
+     "title": "title שלום",
+     "facts": {
+      "count": 1,
+      "none": null,
+      "list": [
+       1.5,
+       "x",
+       true,
+       {
+        "deep": {}
+       }
+      ]
+     },
+     "link": "link שלום",
+     "focused": true,
+     "urgent": true,
+     "created_at": "2026-12-27T10:00:00.123456Z",
+     "read_at": "2026-12-27T10:00:00.123456Z"
+    }
+   ],
+   "next_cursor": "next_cursor שלום"
+  },
+  {
+   "items": [],
+   "next_cursor": null
+  }
+ ],
+ "DELETE /notifications/push/devices": [
+  {
+   "registered": true
+  },
+  {
+   "registered": false
+  }
+ ],
+ "PUT /notifications/push/devices": [
+  {
+   "registered": true
+  },
+  {
+   "registered": false
+  }
+ ],
+ "POST /notifications/read-all": [
+  {
+   "marked": 3
+  },
+  {
+   "marked": 3
+  }
+ ],
+ "GET /notifications/unread-count": [
+  {
+   "focused": 3,
+   "everything": 3
+  },
+  {
+   "focused": 3,
+   "everything": 3
+  }
+ ],
+ "DELETE /notifications/{notification_id}": [
+  {
+   "removed": 3
+  },
+  {
+   "removed": 3
+  }
+ ],
+ "POST /notifications/{notification_id}/read": [
+  {
+   "marked": 3
+  },
+  {
+   "marked": 3
+  }
+ ],
+ "GET /optimizations": [
+  {
+   "items": [
+    {
+     "optimization_id": "optimization_id שלום",
+     "optimization_type": "blackbox",
+     "status": "pending",
+     "message": "message שלום",
+     "stop_reason": "stop_reason שלום",
+     "result_availability": "result_availability שלום",
+     "terminal_evidence": {
+      "count": 1,
+      "none": null,
+      "list": [
+       1.5,
+       "x",
+       true,
+       {
+        "deep": {}
+       }
+      ]
+     },
+     "execution_budget": {
+      "count": 1,
+      "none": null,
+      "list": [
+       1.5,
+       "x",
+       true,
+       {
+        "deep": {}
+       }
+      ]
+     },
+     "recovery": {
+      "count": 1,
+      "none": null,
+      "list": [
+       1.5,
+       "x",
+       true,
+       {
+        "deep": {}
+       }
+      ],
+      "state": "unavailable",
+      "reason": "This run has an unsupported recovery state."
+     },
+     "name": "name שלום",
+     "description": "description שלום",
+     "pinned": true,
+     "created_at": "2026-12-27T10:00:00.123456Z",
+     "started_at": "2026-12-27T10:00:00.123456Z",
+     "completed_at": "2026-12-27T10:00:00.123456Z",
+     "elapsed": "elapsed שלום",
+     "elapsed_seconds": 0.25,
+     "username": "username שלום",
+     "module_name": "module_name שלום",
+     "composition": "single",
+     "module_kwargs": {
+      "count": 1,
+      "none": null,
+      "list": [
+       1.5,
+       "x",
+       true,
+       {
+        "deep": {}
+       }
+      ]
+     },
+     "optimizer_name": "optimizer_name שלום",
+     "column_mapping": {
+      "inputs": {
+       "key": "key שלום"
+      },
+      "outputs": {
+       "answer": "answer שלום"
+      }
+     },
+     "dataset_rows": 3,
+     "stored_bytes": 3,
+     "source_dataset_id": "source_dataset_id שלום",
+     "resumable": true,
+     "pausable": true,
+     "latest_metrics": {
+      "count": 1,
+      "none": null,
+      "list": [
+       1.5,
+       "x",
+       true,
+       {
+        "deep": {}
+       }
+      ]
+     },
+     "model_name": "model_name שלום",
+     "model_settings": {
+      "count": 1,
+      "none": null,
+      "list": [
+       1.5,
+       "x",
+       true,
+       {
+        "deep": {}
+       }
+      ]
+     },
+     "reflection_model_name": "reflection_model_name שלום",
+     "task_model_name": "task_model_name שלום",
+     "seed": 3,
+     "progress_count": 3,
+     "log_count": 3,
+     "baseline_test_metric": 0.25,
+     "optimized_test_metric": 0.25,
+     "metric_improvement": 0.25,
+     "summary_text": "summary_text שלום",
+     "role": "role שלום"
+    }
+   ],
+   "total": 3,
+   "limit": 3,
+   "offset": 3
+  },
+  {
+   "items": [],
+   "total": 0,
+   "limit": 50,
+   "offset": 0
+  }
+ ],
+ "POST /optimizations/agent-steer": [
+  {
+   "id": "id שלום"
+  },
+  {
+   "id": "id שלום"
+  }
+ ],
+ "POST /optimizations/agent-steer/withdraw": [
+  {
+   "ids": [
+    "ids שלום"
+   ],
+   "delivered": [
+    "delivered שלום"
+   ]
+  },
+  {
+   "ids": [],
+   "delivered": []
+  }
+ ],
+ "GET /optimizations/counts": [
+  {
+   "total": 3,
+   "pending": 3,
+   "validating": 3,
+   "running": 3,
+   "success": 3,
+   "failed": 3,
+   "stopped": 3,
+   "cancelled": 3,
+   "shared": 3
+  },
+  {
+   "total": 0,
+   "pending": 0,
+   "validating": 0,
+   "running": 0,
+   "success": 0,
+   "failed": 0,
+   "stopped": 0,
+   "cancelled": 0,
+   "shared": 0
+  }
+ ],
+ "POST /optimizations/generalist-agent/confirm": [
+  {
+   "resolved": true
+  },
+  {
+   "resolved": false
+  }
+ ],
+ "POST /optimizations/generalist-agent/input": [
+  {
+   "resolved": true
+  },
+  {
+   "resolved": false
+  }
+ ],
+ "POST /optimizations/generalist-agent/subagent-stop": [
+  {
+   "outcome": "completed"
+  },
+  {
+   "outcome": "completed"
+  }
+ ],
+ "GET /optimizations/{optimization_id}": [
+  {
+   "optimization_id": "optimization_id שלום",
+   "optimization_type": "blackbox",
+   "status": "pending",
+   "message": "message שלום",
+   "stop_reason": "stop_reason שלום",
+   "result_availability": "result_availability שלום",
+   "terminal_evidence": {
+    "count": 1,
+    "none": null,
+    "list": [
+     1.5,
+     "x",
+     true,
+     {
+      "deep": {}
+     }
+    ]
+   },
+   "execution_budget": {
+    "count": 1,
+    "none": null,
+    "list": [
+     1.5,
+     "x",
+     true,
+     {
+      "deep": {}
+     }
+    ]
+   },
+   "recovery": {
+    "count": 1,
+    "none": null,
+    "list": [
+     1.5,
+     "x",
+     true,
+     {
+      "deep": {}
+     }
+    ],
+    "state": "unavailable",
+    "reason": "This run has an unsupported recovery state."
+   },
+   "name": "name שלום",
+   "description": "description שלום",
+   "pinned": true,
+   "created_at": "2026-12-27T10:00:00.123456Z",
+   "started_at": "2026-12-27T10:00:00.123456Z",
+   "completed_at": "2026-12-27T10:00:00.123456Z",
+   "elapsed": "elapsed שלום",
+   "elapsed_seconds": 0.25,
+   "username": "username שלום",
+   "module_name": "module_name שלום",
+   "composition": "single",
+   "module_kwargs": {
+    "count": 1,
+    "none": null,
+    "list": [
+     1.5,
+     "x",
+     true,
+     {
+      "deep": {}
+     }
+    ]
+   },
+   "optimizer_name": "optimizer_name שלום",
+   "column_mapping": {
+    "inputs": {
+     "key": "key שלום"
+    },
+    "outputs": {
+     "answer": "answer שלום"
+    }
+   },
+   "dataset_rows": 3,
+   "stored_bytes": 3,
+   "source_dataset_id": "source_dataset_id שלום",
+   "resumable": true,
+   "pausable": true,
+   "latest_metrics": {
+    "count": 1,
+    "none": null,
+    "list": [
+     1.5,
+     "x",
+     true,
+     {
+      "deep": {}
+     }
+    ]
+   },
+   "model_name": "model_name שלום",
+   "model_settings": {
+    "count": 1,
+    "none": null,
+    "list": [
+     1.5,
+     "x",
+     true,
+     {
+      "deep": {}
+     }
+    ]
+   },
+   "reflection_model_name": "reflection_model_name שלום",
+   "task_model_name": "task_model_name שלום",
+   "progress_events": [
+    {
+     "timestamp": "2026-12-27T10:00:00.123456Z",
+     "event": "event שלום",
+     "metrics": {
+      "count": 1,
+      "none": null,
+      "list": [
+       1.5,
+       "x",
+       true,
+       {
+        "deep": {}
+       }
+      ]
+     }
+    }
+   ],
+   "logs": [
+    {
+     "timestamp": "2026-12-27T10:00:00.123456Z",
+     "level": "level שלום",
+     "logger": "logger שלום",
+     "message": "message שלום",
+     "id": 3,
+     "source": "source שלום",
+     "event": "event שלום",
+     "fields": {
+      "count": 1,
+      "none": null,
+      "list": [
+       1.5,
+       "x",
+       true,
+       {
+        "deep": {}
+       }
+      ]
+     },
+     "candidate": "candidate שלום",
+     "case": "case שלום"
+    }
+   ],
+   "progress_offset": 3,
+   "logs_offset": 3,
+   "blackbox_result": {
+    "optimizer_name": "optimizer_name שלום",
+    "strategy_mode": "auto",
+    "engine_used": "engine_used שלום",
+    "baseline_score": 0.25,
+    "best_score": 0.25,
+    "metric_improvement": 0.25,
+    "direction": "maximize",
+    "baseline_feedback": "baseline_feedback שלום",
+    "best_feedback": "best_feedback שלום",
+    "baseline_named_scores": {
+     "key": {
+      "score": 0.25,
+      "feedback": "feedback שלום"
+     }
+    },
+    "best_named_scores": {
+     "key": {
+      "score": 0.25,
+      "feedback": "feedback שלום"
+     }
+    },
+    "case_results": [
+     {
+      "index": 3,
+      "baseline_score": 0.25,
+      "best_score": 0.25,
+      "baseline_feedback": "baseline_feedback שלום",
+      "best_feedback": "best_feedback שלום",
+      "baseline_observation": {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      },
+      "best_observation": {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     }
+    ],
+    "case_count": 3,
+    "final_scorer_runs": 3,
+    "seed_candidate": "seed_candidate שלום",
+    "best_candidate": "best_candidate שלום",
+    "regression_guard_applied": true,
+    "lanes": [
+     {
+      "engine": "engine שלום",
+      "phase": "explore",
+      "status": "completed",
+      "best_score": 0.25,
+      "scorer_runs": 3,
+      "error": "error שלום"
+     }
+    ],
+    "versions": [
+     {
+      "candidate": "candidate שלום",
+      "score": 0.25,
+      "mean_score": 0.25,
+      "evals": 3,
+      "first_run": 3,
+      "side_info": {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     }
+    ],
+    "candidate_tree": [
+     {
+      "candidate": "candidate שלום",
+      "parents": [
+       3
+      ],
+      "val_score": 0.25,
+      "discovery_evals": 3
+     }
+    ],
+    "total_scorer_runs": 3,
+    "runtime_seconds": 0.25,
+    "total_tokens": 3,
+    "usage_by_model": [
+     {
+      "model": "model שלום",
+      "input_tokens": 3,
+      "output_tokens": 3,
+      "reported_cost_usd": 0.25,
+      "reported_input_tokens": 3,
+      "reported_output_tokens": 3,
+      "cache_read_tokens": 3,
+      "cache_write_tokens": 3,
+      "reasoning_tokens": 3
+     }
+    ],
+    "lm_activity": {
+     "generation": {
+      "key": {
+       "calls": 3,
+       "avg_response_time_ms": 0.25
+      }
+     },
+     "reflection": {
+      "key": {
+       "calls": 3,
+       "avg_response_time_ms": 0.25
+      }
+     }
+    },
+    "optimization_metadata": {
+     "count": 1,
+     "none": null,
+     "list": [
+      1.5,
+      "x",
+      true,
+      {
+       "deep": {}
+      }
+     ]
+    },
+    "details": {
+     "count": 1,
+     "none": null,
+     "list": [
+      1.5,
+      "x",
+      true,
+      {
+       "deep": {}
+      }
+     ]
+    },
+    "split_counts": {
+     "train": 3,
+     "val": 3,
+     "test": 3,
+     "held_out": true,
+     "selection_split": "val",
+     "report_split": "test"
+    },
+    "baseline_val_score": 0.25,
+    "best_val_score": 0.25
+   },
+   "effective_role": "effective_role שלום"
+  },
+  {
+   "optimization_id": "optimization_id שלום",
+   "optimization_type": "blackbox",
+   "status": "pending",
+   "message": null,
+   "stop_reason": null,
+   "result_availability": null,
+   "terminal_evidence": null,
+   "execution_budget": null,
+   "recovery": null,
+   "name": null,
+   "description": null,
+   "pinned": false,
+   "created_at": "2026-12-27T10:00:00Z",
+   "started_at": null,
+   "completed_at": null,
+   "elapsed": null,
+   "elapsed_seconds": null,
+   "username": null,
+   "module_name": null,
+   "composition": null,
+   "module_kwargs": {},
+   "optimizer_name": null,
+   "column_mapping": null,
+   "dataset_rows": null,
+   "stored_bytes": 0,
+   "source_dataset_id": null,
+   "resumable": false,
+   "pausable": false,
+   "latest_metrics": {},
+   "model_name": null,
+   "model_settings": null,
+   "reflection_model_name": null,
+   "task_model_name": null,
+   "progress_events": [],
+   "logs": [],
+   "progress_offset": 0,
+   "logs_offset": 0,
+   "blackbox_result": null,
+   "effective_role": null
+  }
+ ],
+ "POST /optimizations/{optimization_id}/cancel": [
+  {
+   "optimization_id": "optimization_id שלום",
+   "status": "status שלום"
+  },
+  {
+   "optimization_id": "optimization_id שלום",
+   "status": "status שלום"
+  }
+ ],
+ "GET /optimizations/{optimization_id}/candidates": [
+  {
+   "optimization_id": "optimization_id שלום",
+   "candidates": [
+    {
+     "candidate_id": "candidate_id שלום",
+     "role": "role שלום",
+     "state": "running",
+     "call_count": 3,
+     "cost_usd": 0.25,
+     "started_at": "started_at שלום",
+     "updated_at": "updated_at שלום"
+    }
+   ],
+   "next_offset": 3,
+   "has_more": true
+  },
+  {
+   "optimization_id": "optimization_id שלום",
+   "candidates": [],
+   "next_offset": 0,
+   "has_more": false
+  }
+ ],
+ "GET /optimizations/{optimization_id}/chat": [
+  {
+   "id": "id שלום",
+   "title": "title שלום",
+   "pinned": true,
+   "archived_at": "2026-12-27T10:00:00.123456Z",
+   "created_at": "2026-12-27T10:00:00.123456Z",
+   "updated_at": "2026-12-27T10:00:00.123456Z",
+   "messages": [
+    {
+     "role": "role שלום",
+     "content": "content שלום",
+     "tool_calls": [
+      {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     ],
+     "model": "model שלום",
+     "served_model": "served_model שלום",
+     "stats": {
+      "count": 1,
+      "none": null,
+      "list": [
+       1.5,
+       "x",
+       true,
+       {
+        "deep": {}
+       }
+      ]
+     },
+     "plan": "plan שלום",
+     "proposed_plan": true,
+     "commentary": "commentary שלום",
+     "scheduled": {
+      "key": "key שלום"
+     },
+     "steer": true,
+     "narration": [
+      {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     ],
+     "todos": {
+      "count": 1,
+      "none": null,
+      "list": [
+       1.5,
+       "x",
+       true,
+       {
+        "deep": {}
+       }
+      ]
+     },
+     "thinking": [
+      {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     ],
+     "notices": [
+      {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     ],
+     "compaction": {
+      "count": 1,
+      "none": null,
+      "list": [
+       1.5,
+       "x",
+       true,
+       {
+        "deep": {}
+       }
+      ]
+     },
+     "side_cents": 0.25,
+     "media": [
+      {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     ],
+     "model_tags": [
+      {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     ],
+     "model_parts": [
+      [
+       3
+      ]
+     ],
+     "start_steps": [
+      {
+       "count": 1,
+       "none": null,
+       "list": [
+        1.5,
+        "x",
+        true,
+        {
+         "deep": {}
+        }
+       ]
+      }
+     ],
+     "id": 3,
+     "created_at": "2026-12-27T10:00:00.123456Z"
+    }
+   ],
+   "workspace": {
+    "repo_provider": "github",
+    "repository": "octo/app",
+    "repo_path": null,
+    "repo_branch": "repo_branch שלום"
+   },
+   "environment_id": "environment_id שלום",
+   "extra_repositories": [
+    {
+     "repository": "octo/app",
+     "repo_branch": "repo_branch שלום"
+    }
+   ],
+   "pane_tabs": {
+    "tabs": [
+     {
+      "id": "id שלום",
+      "kind": "kind שלום",
+      "ref": "ref שלום",
+      "pinned": true,
+      "preview": true
+     }
+    ],
+    "active": "active שלום"
+   },
+   "tool_names": [
+    "tool_names שלום"
+   ],
+   "owned": true,
+   "turn_id": "turn_id שלום",
+   "own_key_model": "own_key_model שלום"
+  },
+  {
+   "id": "id שלום",
+   "title": "title שלום",
+   "pinned": false,
+   "archived_at": null,
+   "created_at": "2026-12-27T10:00:00Z",
+   "updated_at": "2026-12-27T10:00:00Z",
+   "messages": [],
+   "workspace": null,
+   "environment_id": null,
+   "extra_repositories": null,
+   "pane_tabs": null,
+   "tool_names": [],
+   "owned": false,
+   "turn_id": null,
+   "own_key_model": null
+  }
+ ],
+ "GET /optimizations/{optimization_id}/logs": [
+  [
+   {
+    "timestamp": "2026-12-27T10:00:00.123456Z",
+    "level": "level שלום",
+    "logger": "logger שלום",
+    "message": "message שלום",
+    "id": 3,
+    "source": "source שלום",
+    "event": "event שלום",
+    "fields": {
+     "count": 1,
+     "none": null,
+     "list": [
+      1.5,
+      "x",
+      true,
+      {
+       "deep": {}
+      }
+     ]
+    },
+    "candidate": "candidate שלום",
+    "case": "case שלום"
+   }
+  ],
+  []
+ ],
+ "POST /optimizations/{optimization_id}/pause": [
+  {
+   "optimization_id": "optimization_id שלום",
+   "status": "status שלום"
+  },
+  {
+   "optimization_id": "optimization_id שלום",
+   "status": "status שלום"
+  }
+ ],
+ "GET /optimizations/{optimization_id}/repository/file": [
+  {
+   "path": "path שלום",
+   "content": "content שלום",
+   "binary": true,
+   "too_large": true,
+   "missing": true,
+   "size": 3
+  },
+  {
+   "path": "path שלום",
+   "content": null,
+   "binary": false,
+   "too_large": false,
+   "missing": false,
+   "size": null
+  }
+ ],
+ "GET /optimizations/{optimization_id}/repository/tree": [
+  {
+   "repository": "octo/app",
+   "commit": "commit שלום",
+   "entries": [
+    {
+     "path": "path שלום",
+     "type": "file",
+     "size": 3
+    }
+   ],
+   "truncated": true
+  },
+  {
+   "repository": "octo/app",
+   "commit": "commit שלום",
+   "entries": [],
+   "truncated": false
+  }
+ ],
+ "POST /optimizations/{optimization_id}/restart": [
+  {
+   "optimization_id": "optimization_id שלום",
+   "status": "status שלום"
+  },
+  {
+   "optimization_id": "optimization_id שלום",
+   "status": "status שלום"
+  }
+ ],
+ "POST /optimizations/{optimization_id}/resume": [
+  {
+   "optimization_id": "optimization_id שלום",
+   "status": "status שלום"
+  },
+  {
+   "optimization_id": "optimization_id שלום",
+   "status": "status שלום"
+  }
+ ],
+ "GET /optimizations/{optimization_id}/summary": [
+  {
+   "optimization_id": "optimization_id שלום",
+   "optimization_type": "blackbox",
+   "status": "pending",
+   "message": "message שלום",
+   "stop_reason": "stop_reason שלום",
+   "result_availability": "result_availability שלום",
+   "terminal_evidence": {
+    "count": 1,
+    "none": null,
+    "list": [
+     1.5,
+     "x",
+     true,
+     {
+      "deep": {}
+     }
+    ]
+   },
+   "execution_budget": {
+    "count": 1,
+    "none": null,
+    "list": [
+     1.5,
+     "x",
+     true,
+     {
+      "deep": {}
+     }
+    ]
+   },
+   "recovery": {
+    "count": 1,
+    "none": null,
+    "list": [
+     1.5,
+     "x",
+     true,
+     {
+      "deep": {}
+     }
+    ],
+    "state": "unavailable",
+    "reason": "This run has an unsupported recovery state."
+   },
+   "name": "name שלום",
+   "description": "description שלום",
+   "pinned": true,
+   "created_at": "2026-12-27T10:00:00.123456Z",
+   "started_at": "2026-12-27T10:00:00.123456Z",
+   "completed_at": "2026-12-27T10:00:00.123456Z",
+   "elapsed": "elapsed שלום",
+   "elapsed_seconds": 0.25,
+   "username": "username שלום",
+   "module_name": "module_name שלום",
+   "composition": "single",
+   "module_kwargs": {
+    "count": 1,
+    "none": null,
+    "list": [
+     1.5,
+     "x",
+     true,
+     {
+      "deep": {}
+     }
+    ]
+   },
+   "optimizer_name": "optimizer_name שלום",
+   "column_mapping": {
+    "inputs": {
+     "key": "key שלום"
+    },
+    "outputs": {
+     "answer": "answer שלום"
+    }
+   },
+   "dataset_rows": 3,
+   "stored_bytes": 3,
+   "source_dataset_id": "source_dataset_id שלום",
+   "resumable": true,
+   "pausable": true,
+   "latest_metrics": {
+    "count": 1,
+    "none": null,
+    "list": [
+     1.5,
+     "x",
+     true,
+     {
+      "deep": {}
+     }
+    ]
+   },
+   "model_name": "model_name שלום",
+   "model_settings": {
+    "count": 1,
+    "none": null,
+    "list": [
+     1.5,
+     "x",
+     true,
+     {
+      "deep": {}
+     }
+    ]
+   },
+   "reflection_model_name": "reflection_model_name שלום",
+   "task_model_name": "task_model_name שלום",
+   "seed": 3,
+   "progress_count": 3,
+   "log_count": 3,
+   "baseline_test_metric": 0.25,
+   "optimized_test_metric": 0.25,
+   "metric_improvement": 0.25,
+   "summary_text": "summary_text שלום",
+   "role": "role שלום"
+  },
+  {
+   "optimization_id": "optimization_id שלום",
+   "optimization_type": "blackbox",
+   "status": "pending",
+   "message": null,
+   "stop_reason": null,
+   "result_availability": null,
+   "terminal_evidence": null,
+   "execution_budget": null,
+   "recovery": null,
+   "name": null,
+   "description": null,
+   "pinned": false,
+   "created_at": "2026-12-27T10:00:00Z",
+   "started_at": null,
+   "completed_at": null,
+   "elapsed": null,
+   "elapsed_seconds": null,
+   "username": null,
+   "module_name": null,
+   "composition": null,
+   "module_kwargs": {},
+   "optimizer_name": null,
+   "column_mapping": null,
+   "dataset_rows": null,
+   "stored_bytes": 0,
+   "source_dataset_id": null,
+   "resumable": false,
+   "pausable": false,
+   "latest_metrics": {},
+   "model_name": null,
+   "model_settings": null,
+   "reflection_model_name": null,
+   "task_model_name": null,
+   "seed": null,
+   "progress_count": 0,
+   "log_count": 0,
+   "baseline_test_metric": null,
+   "optimized_test_metric": null,
+   "metric_improvement": null,
+   "summary_text": null,
+   "role": null
+  }
+ ],
+ "GET /optimizers": [
+  {
+   "data_mode": "single",
+   "run_entry": "run_entry שלום",
+   "metric_signature": "metric_signature שלום",
+   "default": "auto",
+   "options": [
+    {
+     "id": "auto",
+     "family": "auto",
+     "available": true,
+     "unavailable_reason": "unavailable_reason שלום",
+     "needs_reflection_model": true,
+     "uses_feedback": true,
+     "supports_iteration_limit": true,
+     "native_proposer": true
+    }
+   ],
+   "auto_resolves_to": [
+    "auto_resolves_to שלום"
+   ],
+   "sandbox_available": true,
+   "sandbox_reason": "sandbox_reason שלום"
+  },
+  {
+   "data_mode": "single",
+   "run_entry": "run_entry שלום",
+   "metric_signature": "metric_signature שלום",
+   "default": "auto",
+   "options": [],
+   "auto_resolves_to": [],
+   "sandbox_available": false,
+   "sandbox_reason": null
+  }
+ ],
+ "GET /remote-control/computers": [
+  [
+   {
+    "name": "name שלום",
+    "removal_id": "removal_id שלום",
+    "paired": true,
+    "id": "id שלום",
+    "pairing_id": "pairing_id שלום",
+    "platform": "platform שלום",
+    "enabled": true,
+    "last_seen_at": "2026-12-27T10:00:00.123456Z"
+   }
+  ],
+  [
+   {
+    "name": "name שלום",
+    "removal_id": "removal_id שלום",
+    "paired": false,
+    "id": null,
+    "pairing_id": null,
+    "platform": null,
+    "enabled": null,
+    "last_seen_at": null
+   }
+  ]
+ ],
+ "GET /wizard/setup-draft": [
+  {
+   "revision": 3,
+   "changed": true,
+   "draft": {
+    "left_at": 3,
+    "values": {
+     "key": "key שלום"
+    },
+    "chat": {
+     "count": 1,
+     "none": null,
+     "list": [
+      1.5,
+      "x",
+      true,
+      {
+       "deep": {}
+      }
+     ]
+    },
+    "staged_dataset_id": "staged_dataset_id שלום"
+   },
+   "writer": "writer שלום",
+   "seq": 3
+  },
+  {
+   "revision": 3,
+   "changed": false,
+   "draft": null,
+   "writer": null,
+   "seq": null
+  }
+ ],
+ "PUT /wizard/setup-draft": [
+  {
+   "revision": 3,
+   "changed": true,
+   "draft": {
+    "left_at": 3,
+    "values": {
+     "key": "key שלום"
+    },
+    "chat": {
+     "count": 1,
+     "none": null,
+     "list": [
+      1.5,
+      "x",
+      true,
+      {
+       "deep": {}
+      }
+     ]
+    },
+    "staged_dataset_id": "staged_dataset_id שלום"
+   },
+   "writer": "writer שלום",
+   "seq": 3
+  },
+  {
+   "revision": 3,
+   "changed": false,
+   "draft": null,
+   "writer": null,
+   "seq": null
+  }
+ ],
+ "POST /wizard/setup-draft/lock": [
+  {
+   "held": true,
+   "holder": "holder שלום",
+   "agent": true,
+   "expires_at": "2026-12-27T10:00:00.123456Z"
+  },
+  {
+   "held": false,
+   "holder": null,
+   "agent": false,
+   "expires_at": null
+  }
+ ],
+ "GET /wizard/setup-draft/review": [
+  {
+   "conversation_id": "conversation_id שלום",
+   "revision": 3,
+   "name": "name שלום",
+   "goal": "goal שלום",
+   "background": "background שלום",
+   "repository": "octo/app",
+   "repo_provider": "repo_provider שלום",
+   "branch": "branch שלום",
+   "commit": "commit שלום",
+   "editable_paths": [
+    "editable_paths שלום"
+   ],
+   "changed_files": [
+    "changed_files שלום"
+   ],
+   "setup_command": "setup_command שלום",
+   "metric": {
+    "kind": "python",
+    "source": "draft",
+    "text": "text שלום",
+    "command": [
+     "command שלום"
+    ],
+    "model": "model שלום"
+   },
+   "inputs": {
+    "needed": true,
+    "mode": "mode שלום",
+    "source": "inline",
+    "label": "label שלום",
+    "rows": 3,
+    "input_fields": [
+     "input_fields שלום"
+    ],
+    "expected_field": "expected_field שלום"
+   },
+   "engine": "engine שלום",
+   "sandbox_provider": "sandbox_provider שלום",
+   "models": [
+    {
+     "role": "reflection_model",
+     "name": "name שלום",
+     "current": {
+      "token_source": "managed",
+      "byok_provider": "byok_provider שלום"
+     },
+     "choices": [
+      {
+       "token_source": "managed",
+       "byok_provider": "byok_provider שלום"
+      }
+     ]
+    }
+   ],
+   "secrets": [
+    {
+     "name": "name שלום",
+     "host": "host שלום",
+     "saved_secret_id": "saved_secret_id שלום",
+     "issue": "not_saved"
+    }
+   ],
+   "is_private": true,
+   "max_cost_cents": 3,
+   "missing": [
+    "missing שלום"
+   ],
+   "unsupported": [
+    "unsupported שלום"
+   ],
+   "repository_error": "repository_error שלום",
+   "ready": true
+  },
+  {
+   "conversation_id": "conversation_id שלום",
+   "revision": 3,
+   "name": "name שלום",
+   "goal": "goal שלום",
+   "background": "background שלום",
+   "repository": "octo/app",
+   "repo_provider": "repo_provider שלום",
+   "branch": "branch שלום",
+   "commit": "commit שלום",
+   "editable_paths": [],
+   "changed_files": [],
+   "setup_command": "setup_command שלום",
+   "metric": {
+    "kind": null,
+    "source": null,
+    "text": null,
+    "command": null,
+    "model": null
+   },
+   "inputs": {
+    "needed": false,
+    "mode": null,
+    "source": null,
+    "label": null,
+    "rows": 3,
+    "input_fields": [],
+    "expected_field": null
+   },
+   "engine": "engine שלום",
+   "sandbox_provider": null,
+   "models": [],
+   "secrets": [],
+   "is_private": false,
+   "max_cost_cents": null,
+   "missing": [],
+   "unsupported": [],
+   "repository_error": null,
+   "ready": false
+  }
+ ],
+ "POST /wizard/setup-draft/submit": [
+  {
+   "optimization_id": "optimization_id שלום",
+   "optimization_type": "blackbox",
+   "status": "pending",
+   "created_at": "2026-12-27T10:00:00.123456Z",
+   "name": "name שלום",
+   "description": "description שלום",
+   "username": "username שלום",
+   "module_name": "module_name שלום",
+   "optimizer_name": "optimizer_name שלום"
+  },
+  {
+   "optimization_id": "optimization_id שלום",
+   "optimization_type": "blackbox",
+   "status": "pending",
+   "created_at": "2026-12-27T10:00:00Z",
+   "name": null,
+   "description": null,
+   "username": "username שלום",
+   "module_name": "module_name שלום",
+   "optimizer_name": "optimizer_name שלום"
+  }
+ ],
+ "POST /wizard/update": [
+  {
+   "wizard_state": {
+    "count": 1,
+    "none": null,
+    "list": [
+     1.5,
+     "x",
+     true,
+     {
+      "deep": {}
+     }
+    ]
+   }
+  },
+  {
+   "wizard_state": {}
+  }
+ ]
+}

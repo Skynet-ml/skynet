@@ -35,7 +35,7 @@ import { noteTools } from "./known-tools";
 import { parseStartSteps } from "./start-steps";
 import { parseStoredMedia } from "./stored-media";
 import { parseStoredModelParts, parseStoredModelTags } from "./stored-model-tags";
-import { storedNotices, storedTodos } from "./stream-events";
+import { noteRunningTurn, storedNotices, storedTodos } from "./stream-events";
 
 // Resolve lazily — a module-load const races the injected window.__APP_ENV__
 // and freezes the build-time localhost fallback. See shared/lib/api.ts.
@@ -72,6 +72,8 @@ export type ConversationActivity = "idle" | "working" | "waiting";
 
 export interface ConversationDetail extends ConversationSummary {
   messages: AgentMessage[];
+  /** The saved-key model that the last reply ran on, when the reader sent that turn; else null. */
+  keyPick: string | null;
 }
 
 interface RawSummary {
@@ -120,13 +122,17 @@ interface RawMessage {
 
 interface RawDetail extends RawSummary {
   owned?: unknown;
+  /** The turn that runs now; null when none runs or the reader does not own the chat. */
+  turn_id?: string | null;
+  own_key_model?: string | null;
   messages: RawMessage[];
   tool_names?: string[];
 }
 
-/** Read a chat's messages, and note the tools that its text names. */
+/** Read a chat's messages, and note the tools that its text names and the turn that runs. */
 function readMessages(raw: RawDetail, source: ApiSource = "local"): AgentMessage[] {
   noteTools(sourceKey(source, raw.id), raw.tool_names ?? []);
+  noteRunningTurn(sourceKey(source, raw.id), raw.turn_id ?? null);
   return toMessages(raw.messages);
 }
 
@@ -373,7 +379,11 @@ export async function loadConversation(
     notePaneTabs(conversationId, (raw as { pane_tabs?: unknown }).pane_tabs, mark);
     noteGuestChat(conversationId, raw.owned);
     return {
-      detail: { ...toSummary(raw, source), messages: readMessages(raw, source) },
+      detail: {
+        ...toSummary(raw, source),
+        messages: readMessages(raw, source),
+        keyPick: raw.own_key_model ?? null,
+      },
       missing: false,
     };
   } catch {
@@ -556,6 +566,7 @@ export async function getSharedChat(token: string): Promise<SharedChat | null> {
       conversation: {
         ...toSummary(raw.conversation),
         messages: hideKickoffs(readMessages(raw.conversation)),
+        keyPick: null,
       },
     };
   } catch {

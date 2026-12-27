@@ -41,7 +41,8 @@ const stubs: Record<string, string> = {
     "export const knownErrorCodeMessage = (c, p) => (c === 'agent.cli.updating' ? `${c}:${p?.cli}` :" +
     " c === 'agent.cli.account_signed_out' ? `${c}:${p?.name}` : undefined);",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
-  "@/shared/lib/runtime-env": "export const isLocalMode = () => true; export const getRuntimeEnv = () => ({ apiUrl: '' });",
+  "@/shared/lib/model-catalog": "export const isSavedKeyPick = (pick) => !!pick && pick.includes('::');",
+  "@/shared/lib/runtime-env": "export const isLocalMode = () => globalThis.hostedWeb !== true; export const getRuntimeEnv = () => ({ apiUrl: '' });",
   "@/shared/lib/api":
     "export const webPicked = () => globalThis.onWeb === true; export const hostedRunsAvailable = () => false;" +
     "export const apiUrl = (p) => p; export const fetchWithAuthRetry = async () => Response.json(globalThis.storedChat);" +
@@ -65,7 +66,8 @@ const stubs: Record<string, string> = {
     " (globalThis.turnStops ??= []).push(args); await globalThis.turnStopGate; };" +
     "export const prewarmHostCli = async (body) => { (globalThis.prewarmed ??= []).push(body); };",
   "../lib/conversation-api":
-    "export const loadConversation = async () => ({ detail: globalThis.savedDetail ?? null });",
+    "export const loadConversation = async () => { await globalThis.loadGate;" +
+    " return { detail: globalThis.savedDetail ?? null, missing: globalThis.savedMissing === true }; };",
   "../lib/chat-media": "export const deleteChatMedia = async () => {};",
 };
 const src = new URL("../../../", import.meta.url);
@@ -4750,6 +4752,581 @@ test("a background chat's tool names go to that chat, not to the one on screen",
     assert.equal(agent().conversationId, "names-2");
     assert.deepEqual([...knownTools("names-1").keys()], ["tool_one"]);
     assert.deepEqual([...knownTools("names-2").keys()], ["tool_two"]);
+  } finally {
+    await unmount();
+  }
+});
+
+// --- Detached turns of the web app (SKY-1714) ---
+
+const { noteRunningTurn } = await import("../lib/stream-events.ts");
+
+type HostedGlobals = {
+  hostedWeb?: boolean;
+  turnStops?: unknown[][];
+  steers?: unknown[][];
+  savedDetail?: unknown;
+  savedMissing?: boolean;
+  loadGate?: Promise<void>;
+};
+const hosted = globalThis as HostedGlobals;
+
+/** A saved chat whose turn 7 runs, with what the server keeps of it so far. */
+const RUNNING = [
+  { role: "user", content: "before", id: 5 },
+  { role: "assistant", content: "an answer", id: 6 },
+  { role: "user", content: "now", id: 7 },
+  { role: "assistant", content: "", startSteps: [{ id: "box", state: "done" }] },
+  { role: "user", content: "steered", id: 8, steer: true },
+] as never[];
+
+/** Mount the hook as the web app, with a fresh record of the stops. */
+async function mountHosted() {
+  hosted.hostedWeb = true;
+  hosted.turnStops = [];
+  const mounted = await mount();
+  const { agent, act, calls } = mounted;
+  return {
+    ...mounted,
+    texts: () => agent().messages.map((m) => `${m.role}: ${m.content}`),
+    /** Open chat c1, whose turn 7 runs, and return the join. */
+    open: async (messages = RUNNING) => {
+      noteRunningTurn("c1", "7");
+      await act(() => agent().openConversation("c1", messages, { savedAt: "2026-01-01T00:00:00Z" }));
+      return calls.at(-1)!;
+    },
+    done: async () => {
+      await mounted.unmount();
+      for (const key of ["hostedWeb", "turnStops", "steers", "savedDetail", "savedMissing", "loadGate"] as const) delete hosted[key];
+      noteRunningTurn("c1", null);
+    },
+  };
+}
+
+const metaOf = (turnId = "7") => ({ conversation_id: "c1", title: "old title", user_message_id: Number(turnId), turn_id: turnId });
+const saved = (messages: unknown[]) => ({ id: "c1", title: "Saved", updatedAt: "2026-01-02T00:00:00Z", messages });
+
+test("only the web app detaches its turns, and each message has an id of its own", async () => {
+  const { agent, calls, act, done: end } = await mountHosted();
+  try {
+    await act(() => agent().send("one"));
+    await act(() => calls[0]!.handlers.onDone!(done));
+    await act(() => agent().send("two"));
+    const [one, two] = calls.map(({ req }) => req);
+    assert.equal(one!.detach, true);
+    assert.match(String(one!.client_turn_id), /^[A-Za-z0-9_-]{16,64}$/);
+    assert.equal(one!.steer_key, one!.client_turn_id);
+    assert.notEqual(one!.client_turn_id, two!.client_turn_id);
+  } finally {
+    await end();
+  }
+  const local = await mount();
+  try {
+    await local.act(() => local.agent().send("one"));
+    assert.ok(!("detach" in local.calls[0]!.req) && !("client_turn_id" in local.calls[0]!.req));
+    // The Mac app opens a chat as before, also when its server names a turn.
+    noteRunningTurn("c1", "7");
+    await local.act(() => local.agent().openConversation("c1", RUNNING));
+    assert.equal(local.calls.length, 1);
+  } finally {
+    noteRunningTurn("c1", null);
+    await local.unmount();
+  }
+});
+
+test("a chat that opens with a running turn shows it live, with nothing double", async () => {
+  const { agent, act, texts, open, turnStarts, done: end } = await mountHosted();
+  try {
+    const { req, handlers } = await open();
+    assert.deepEqual(req, { turnId: "7" });
+    // The saved chat stays until the server answers.
+    assert.equal(agent().status, "idle");
+    assert.equal(agent().messages.length, 5);
+    await act(() => {
+      handlers.onFollow!();
+      handlers.onConversationMeta!(metaOf());
+      handlers.onMessagePatch!("Look");
+      handlers.onSteerApplied!({ ids: ["s1"], text: "steered", message_id: 8 });
+      handlers.onMessagePatch!("ing on");
+    });
+    const live = ["user: before", "assistant: an answer", "user: now", "assistant: Look", "user: steered", "assistant: ing on"];
+    assert.deepEqual(texts(), live);
+    assert.equal(agent().status, "streaming");
+    assert.deepEqual(agent().messages.map((m) => m.id), [5, 6, 7, undefined, 8, undefined]);
+    await act(() => handlers.onDone!({ ...done, assistant_message: "Looking on" }));
+    assert.deepEqual(texts(), live);
+    assert.equal(agent().status, "done");
+    assert.deepEqual(turnStarts, [], "this tab started no turn, so its composer's pick says nothing about it");
+  } finally {
+    await end();
+  }
+});
+
+test("old events only show, and new ones act", async () => {
+  const { act, open, done: end } = await mountHosted();
+  const changed: string[] = [];
+  const nodeEvent = globalThis.Event;
+  try {
+    globalThis.Event = (window as unknown as typeof globalThis).Event;
+    const { handlers } = await open();
+    window.addEventListener("optimizations-changed", () => changed.push("changed"));
+    const run = (id: string) => {
+      handlers.onToolStart!({ id, tool: "delete_job_optimizations", arguments: {}, reason: "" });
+      handlers.onToolEnd!({ id, tool: "delete_job_optimizations", status: "ok", result: {} });
+    };
+    await act(() => {
+      handlers.onFollow!();
+      handlers.onReplay!(true);
+      run("t1");
+    });
+    assert.deepEqual(changed, []);
+    await act(() => {
+      handlers.onReplay!(false);
+      run("t2");
+    });
+    assert.deepEqual(changed, ["changed"]);
+  } finally {
+    globalThis.Event = nodeEvent;
+    await end();
+  }
+});
+
+test("a turn that the server cannot replay leaves the saved chat as it is, and is not asked for again", async () => {
+  const { agent, calls, act, open, done: end } = await mountHosted();
+  try {
+    const { handlers, close } = await open();
+    await act(() => {
+      void handlers.onGone!({ hadEvents: false });
+      close();
+    });
+    assert.equal(agent().status, "idle");
+    assert.equal(agent().messages.length, 5);
+    await act(async () => {
+      await agent().reloadConversation("c1", async () => {
+        noteRunningTurn("c1", "7");
+        return { messages: RUNNING, updatedAt: "2026-01-02T00:00:00Z" };
+      });
+    });
+    assert.equal(calls.length, 1);
+  } finally {
+    await end();
+  }
+});
+
+test("a chat on view joins a turn that another tab starts", async () => {
+  const { agent, calls, act, done: end } = await mountHosted();
+  try {
+    await act(() => agent().openConversation("c1", RUNNING.slice(0, 2)));
+    assert.equal(calls.length, 0);
+    await act(async () => {
+      await agent().reloadConversation("c1", async () => {
+        noteRunningTurn("c1", "7");
+        return { messages: RUNNING.slice(0, 3), updatedAt: "2026-01-02T00:00:00Z" };
+      });
+    });
+    assert.deepEqual(calls.map(({ req }) => req), [{ turnId: "7" }]);
+  } finally {
+    await end();
+  }
+});
+
+test("a reload of the setup does not ask again for the kickoff that still runs", async () => {
+  const { agent, calls, act, open, done: end } = await mountHosted();
+  try {
+    const kickoff = { role: "user", content: SCREEN_KICKOFF, id: 7, hidden: true };
+    const { handlers } = await open([kickoff] as never[]);
+    await act(() => assert.equal(agent().send(SCREEN_KICKOFF, undefined, { hidden: true }), true));
+    assert.equal(calls.length, 1);
+    assert.equal(handlers.signal.aborted, false);
+    // The user's own message goes at once.
+    await act(() => agent().send("hello"));
+    assert.equal(calls[1]!.req.user_message, "hello");
+    assert.deepEqual(hosted.turnStops, [], "the kickoff's turn is not this tab's to stop");
+  } finally {
+    await end();
+  }
+});
+
+test("a message after the running turn keeps the chat as it is saved", async () => {
+  const { agent, calls, open, done: end } = await mountHosted();
+  try {
+    await open([...RUNNING, { role: "user", content: "newer", id: 9 }] as never[]);
+    assert.equal(calls.length, 0);
+    assert.equal(agent().messages.length, 6);
+  } finally {
+    await end();
+  }
+});
+
+test("a tab that joined a turn stops and steers it by the turn's id", async () => {
+  const { agent, act, open, done: end } = await mountHosted();
+  try {
+    const { handlers } = await open();
+    await act(() => handlers.onFollow!());
+    await act(() => agent().midTurn.steer!(written("faster")));
+    assert.equal(hosted.steers?.at(-1)?.[0], "turn:7");
+    await act(() => agent().stop());
+    assert.deepEqual(hosted.turnStops, [["turn:7", "local", true]]);
+    assert.equal(handlers.signal.aborted, true);
+    assert.equal(agent().status, "idle");
+  } finally {
+    await end();
+  }
+});
+
+test("a stop before the first event also reaches the server, and a page that closes stops nothing", async () => {
+  const { agent, calls, act, done: end } = await mountHosted();
+  try {
+    await act(() => agent().send("one"));
+    await act(() => agent().stop());
+    assert.deepEqual(hosted.turnStops, [[calls[0]!.req.client_turn_id, "local", true]]);
+    assert.equal(calls[0]!.handlers.signal.aborted, true);
+    await act(() => agent().send("two"));
+    await act(() => calls[1]!.handlers.onConversationMeta!(metaOf("9")));
+    // Another chat on view follows on in the background.
+    await act(() => agent().newSession());
+    assert.equal(calls[1]!.handlers.signal.aborted, false);
+  } finally {
+    const stops = hosted.turnStops!;
+    await end();
+    assert.equal(calls[1]!.handlers.signal.aborted, true);
+    assert.equal(stops.length, 1);
+  }
+});
+
+test("lost events show the saved chat, and the turn goes on from its first event", async () => {
+  const { agent, calls, act, texts, done: end } = await mountHosted();
+  try {
+    await act(() => agent().openConversation("c1", RUNNING.slice(0, 2)));
+    await act(() => agent().send("now"));
+    await act(() => {
+      calls[0]!.handlers.onConversationMeta!(metaOf());
+      calls[0]!.handlers.onMessagePatch!("half");
+    });
+    await act(() => agent().midTurn.queue!(written("later")));
+    noteRunningTurn("c1", "7");
+    hosted.savedDetail = saved(RUNNING);
+    await act(async () => void (await calls[0]!.handlers.onGone!({ hadEvents: true })));
+    assert.deepEqual(calls.map(({ req }) => req.turnId), [undefined, "7"], "the waiting message starts no turn");
+    assert.equal(agent().status, "streaming");
+    assert.deepEqual(texts(), ["user: before", "assistant: an answer", "user: now", "assistant: "]);
+    // An event of the old stream comes late.
+    await act(() => calls[0]!.handlers.onMessagePatch!("late"));
+    // The new log is gone too: the saved chat stays, and nothing asks again or starts the waiting message.
+    noteRunningTurn("c1", "7");
+    await act(async () => void (await calls[1]!.handlers.onGone!({ hadEvents: false })));
+    assert.equal(agent().status, "idle");
+    assert.equal(agent().messages.length, 5);
+    assert.equal(calls.length, 2);
+  } finally {
+    await end();
+  }
+});
+
+test("a repeated first message of a new chat takes the chat that the server already made", async () => {
+  const { agent, calls, act, done: end } = await mountHosted();
+  try {
+    await act(() => agent().send("now"));
+    hosted.savedDetail = saved([{ role: "user", content: "now", id: 7 }, { role: "assistant", content: "ready", id: 8 }]);
+    await act(async () => void (await calls[0]!.handlers.onGone!({ hadEvents: false, conversationId: "c1" })));
+    assert.equal(agent().conversationId, "c1");
+    assert.equal(agent().messages.at(-1)!.content, "ready");
+    assert.equal(agent().status, "idle");
+  } finally {
+    await end();
+  }
+});
+
+test("a stop or a new message during the read of the saved chat wins", async () => {
+  const { agent, calls, act, texts, done: end } = await mountHosted();
+  try {
+    for (const next of ["stop", "send"] as const) {
+      let answer = () => {};
+      await act(() => agent().openConversation("c1", RUNNING.slice(0, 2)));
+      await act(() => agent().send("now"));
+      const { handlers } = calls.at(-1)!;
+      await act(() => handlers.onConversationMeta!(metaOf()));
+      hosted.loadGate = new Promise((resolve) => (answer = resolve));
+      hosted.savedDetail = saved([{ role: "user", content: "stale" }]);
+      let gone: unknown;
+      await act(() => void (gone = handlers.onGone!({ hadEvents: true })));
+      await act(() => agent().stop());
+      if (next === "send") await act(() => agent().send("again"));
+      const shown = texts();
+      await act(async () => {
+        answer();
+        await gone;
+      });
+      assert.deepEqual(texts(), shown);
+      assert.equal(agent().status, next === "send" ? "streaming" : "idle");
+      delete hosted.loadGate;
+    }
+  } finally {
+    await end();
+  }
+});
+
+test("a retry after a lost connection takes the first turn and pays for no second one", async () => {
+  const { agent, calls, act, texts, done: end } = await mountHosted();
+  const lose = (call: Call) => act(() => call.handlers.onError!("lost", "connection_lost"));
+  try {
+    // No answer at all: the same message goes with the same id.
+    await act(() => agent().send("now"));
+    await lose(calls[0]!);
+    await act(() => agent().retry());
+    assert.equal(calls[1]!.req.client_turn_id, calls[0]!.req.client_turn_id);
+    assert.equal(calls[1]!.req.steer_key, calls[0]!.req.steer_key);
+    // The server named the turn: the saved chat tells how it goes on.
+    await act(() => calls[1]!.handlers.onConversationMeta!(metaOf()));
+    await lose(calls[1]!);
+    hosted.savedDetail = saved([{ role: "user", content: "now", id: 7 }, { role: "assistant", content: "ready", id: 8 }]);
+    await act(() => agent().retry());
+    assert.equal(calls.length, 2);
+    assert.deepEqual(texts(), ["user: now", "assistant: ready"]);
+    assert.equal(agent().error, null);
+    // A regenerate of an answer is a new message for the server.
+    await act(() => agent().retry());
+    assert.notEqual(calls[2]!.req.client_turn_id, calls[0]!.req.client_turn_id);
+    assert.deepEqual(hosted.turnStops, []);
+    // An edit takes the place of a lost turn, which can still run.
+    await act(() => calls[2]!.handlers.onConversationMeta!(metaOf("9")));
+    await lose(calls[2]!);
+    await act(() => void agent().editAndResend(0, written("changed")));
+    assert.deepEqual(hosted.turnStops, [[calls[2]!.req.client_turn_id, "local", true]]);
+  } finally {
+    await end();
+  }
+});
+
+test("a turn that another tab stopped does not stay running here", async () => {
+  const { agent, calls, act, texts, done: end } = await mountHosted();
+  try {
+    await act(() => agent().send("now"));
+    await act(() => {
+      calls[0]!.handlers.onConversationMeta!(metaOf());
+      calls[0]!.handlers.onMessagePatch!("half");
+    });
+    assert.equal(agent().status, "streaming");
+    hosted.savedDetail = saved([{ role: "user", content: "now", id: 7 }, { role: "assistant", content: "half", id: 8 }]);
+    await act(async () => assert.equal(await calls[0]!.handlers.onGone!({ hadEvents: true }), null));
+    assert.equal(agent().status, "idle");
+    assert.equal(agent().error, null);
+    assert.deepEqual(texts(), ["user: now", "assistant: half"]);
+    assert.equal(calls.length, 1);
+  } finally {
+    await end();
+  }
+});
+
+test("a retry that cannot read the lost turn's chat says why", async () => {
+  const { agent, calls, act, done: end } = await mountHosted();
+  const g = globalThis as { toastErrors?: string[] };
+  try {
+    await act(() => agent().send("now"));
+    await act(() => calls[0]!.handlers.onConversationMeta!(metaOf()));
+    await act(() => calls[0]!.handlers.onError!("lost", "connection_lost"));
+    g.toastErrors = [];
+    // The network is still down: the error and its Retry stay.
+    await act(() => agent().retry());
+    assert.deepEqual(g.toastErrors, ["auto.features.agent.panel.lib.stream.literal.1"]);
+    assert.equal(agent().errorCode, "connection_lost");
+    // Another tab deleted the chat.
+    hosted.savedMissing = true;
+    await act(() => agent().retry());
+    assert.equal(g.toastErrors.length, 1);
+    assert.equal(agent().errorCode, "agent.conversation.deleted");
+    assert.equal(calls.length, 1);
+  } finally {
+    delete g.toastErrors;
+    await end();
+  }
+});
+
+test("a deleted chat says so when its turn cannot go on", async () => {
+  const { agent, calls, act, done: end } = await mountHosted();
+  try {
+    await act(() => agent().send("now"));
+    await act(() => calls[0]!.handlers.onConversationMeta!(metaOf()));
+    hosted.savedMissing = true;
+    assert.equal(await calls[0]!.handlers.onGone!({ hadEvents: true }), "agent.conversation.deleted");
+    hosted.savedMissing = false;
+    assert.equal(await calls[0]!.handlers.onGone!({ hadEvents: true }), "connection_lost");
+  } finally {
+    await end();
+  }
+});
+
+const KEY_PICK = "openai::openai/gpt-4o";
+
+/** Mount the hook as the web app, where a chat brings its own key's model. */
+async function mountWebApp() {
+  Object.assign(globalThis, { hostedWeb: true });
+  const chat = await mount();
+  return {
+    ...chat,
+    unmount: async () => {
+      await chat.unmount();
+      delete (globalThis as { hostedWeb?: boolean }).hostedWeb;
+    },
+  };
+}
+
+test("a chat's key pick leaves the composer with the chat", async () => {
+  const { agent, act, unmount } = await mountWebApp();
+  try {
+    await act(() => {
+      agent().setModel("openrouter/acme/credit");
+      agent().setReasoningEffort("high");
+    });
+    await act(() => agent().openConversation("a", [], { keyPick: KEY_PICK }));
+    assert.equal(agent().model, KEY_PICK);
+    assert.equal(agent().reasoningEffort, null);
+    await act(() => agent().openConversation("b", []));
+    assert.equal(agent().model, "openrouter/acme/credit");
+    assert.equal(agent().reasoningEffort, "high");
+    await act(() => agent().openConversation("a", [], { keyPick: KEY_PICK }));
+    await act(() => agent().newSession());
+    assert.equal(agent().model, "openrouter/acme/credit");
+  } finally {
+    await unmount();
+  }
+});
+
+test("a pick made by hand in a chat with a key pick goes on to the next chat", async () => {
+  const { agent, act, unmount } = await mountWebApp();
+  try {
+    await act(() => agent().openConversation("a", [], { keyPick: KEY_PICK }));
+    await act(() => agent().setModel("openrouter/acme/other"));
+    await act(() => agent().newSession());
+    assert.equal(agent().model, "openrouter/acme/other");
+  } finally {
+    await unmount();
+  }
+});
+
+test("a chat that sent a turn on a key gets the key pick back when it opens again", async () => {
+  const { agent, calls, act, unmount } = await mountWebApp();
+  try {
+    await act(() => agent().openConversation("a", []));
+    await act(() => agent().setModel(KEY_PICK));
+    await act(() => void agent().send("one"));
+    assert.equal(calls.length, 1);
+    await act(() => agent().openConversation("b", []));
+    await act(() => agent().setModel("openrouter/acme/credit"));
+    await act(() => void agent().activateConversation("a"));
+    assert.equal(agent().model, KEY_PICK);
+  } finally {
+    await unmount();
+  }
+});
+
+const CREDIT_PICK = "openrouter/acme/credit";
+const askedModel = () => (globalThis as any).modelAsks.at(-1)[0];
+
+/** Chat "a" streams with a follow-up in its queue, the user opens chat "b", and "a" then ends its turn. */
+async function followUpBehind(chatA: { keyPick?: string }, chatB: { keyPick?: string }) {
+  const { agent, calls, act, unmount } = await mountWebApp();
+  try {
+    await act(() => agent().setModel(CREDIT_PICK));
+    await act(() => agent().openConversation("a", [], chatA));
+    await act(() => void agent().send("one"));
+    await act(() => void agent().midTurn.queue("follow-up"));
+    await act(() => agent().openConversation("b", [], chatB));
+    const composer = agent().model;
+    await act(() =>
+      calls[0]!.handlers.onDone!({ assistant_message: "hi", model: null, served_model: null, stats: null } as any),
+    );
+    await act(() => calls[0]!.close());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)) as any);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1]!.req.conversation_id, "a");
+    return { composer, followUp: askedModel() };
+  } finally {
+    await unmount();
+  }
+}
+
+test("a queued follow-up of a chat on a key stays on the key when a chat on credit is open", async () => {
+  assert.deepEqual(await followUpBehind({ keyPick: KEY_PICK }, {}), { composer: CREDIT_PICK, followUp: KEY_PICK });
+});
+
+test("a queued follow-up of a chat on credit stays on credit when a chat on a key is open", async () => {
+  assert.deepEqual(await followUpBehind({}, { keyPick: KEY_PICK }), { composer: KEY_PICK, followUp: CREDIT_PICK });
+});
+
+/** Chat "b" waits for a free stream after a send on `sentOn`; the user then picks `later` in `pickedIn`. */
+async function waitsForAStream(sentOn: string, later: string, pickedIn: "b" | "d") {
+  const { agent, calls, act, unmount } = await mountWebApp();
+  try {
+    await act(() => agent().setModel(sentOn));
+    for (const id of ["s1", "s2", "s3", "s4"]) {
+      await act(() => agent().openConversation(id, []));
+      await act(() => void agent().send("x"));
+    }
+    await act(() => agent().openConversation("b", []));
+    await act(() => void agent().send("waits"));
+    assert.equal(agent().status, "queued");
+    if (pickedIn === "d") await act(() => agent().openConversation("d", []));
+    await act(() => agent().setModel(later));
+    if (pickedIn === "d") await act(() => void agent().activateConversation("b"));
+    await act(() =>
+      calls[0]!.handlers.onDone!({ assistant_message: "hi", model: null, served_model: null, stats: null } as any),
+    );
+    await act(() => calls[0]!.close());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)) as any);
+    assert.equal(calls.length, 5);
+    assert.equal(calls[4]!.req.conversation_id, "b");
+    const ranOn = askedModel();
+    await act(() => agent().openConversation("e", []));
+    await act(() => void agent().activateConversation("b"));
+    return { ranOn, composer: agent().model };
+  } finally {
+    await unmount();
+  }
+}
+
+test("a message that waits for a free stream runs on the pick it was sent with", async () => {
+  assert.equal((await waitsForAStream(KEY_PICK, CREDIT_PICK, "d")).ranOn, KEY_PICK);
+  assert.equal((await waitsForAStream(CREDIT_PICK, KEY_PICK, "d")).ranOn, CREDIT_PICK);
+});
+
+test("a pick made while a message waits is for the next message and stays in the chat", async () => {
+  assert.deepEqual(await waitsForAStream(KEY_PICK, CREDIT_PICK, "b"), { ranOn: KEY_PICK, composer: CREDIT_PICK });
+  assert.deepEqual(await waitsForAStream(CREDIT_PICK, KEY_PICK, "b"), { ranOn: CREDIT_PICK, composer: KEY_PICK });
+});
+
+test("a key picked by hand stays in the composer for a new chat", async () => {
+  const { agent, act, unmount } = await mountWebApp();
+  try {
+    await act(() => agent().openConversation("a", []));
+    await act(() => agent().setModel(KEY_PICK));
+    await act(() => void agent().send("one"));
+    await act(() => agent().newSession());
+    assert.equal(agent().model, KEY_PICK);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a chat on a key that the user moves to credit does not take the key back", async () => {
+  const { agent, act, unmount } = await mountWebApp();
+  try {
+    await act(() => agent().openConversation("a", [], { keyPick: KEY_PICK }));
+    await act(() => void agent().send("one"));
+    await act(() => agent().setModel(CREDIT_PICK));
+    await act(() => agent().openConversation("b", []));
+    await act(() => void agent().activateConversation("a"));
+    assert.equal(agent().model, CREDIT_PICK);
+  } finally {
+    await unmount();
+  }
+});
+
+test("the Mac app keeps one pick for all chats", async () => {
+  const { agent, act, unmount } = await mount();
+  try {
+    await act(() => agent().openConversation("a", [], { keyPick: KEY_PICK }));
+    assert.equal(agent().model, null);
   } finally {
     await unmount();
   }

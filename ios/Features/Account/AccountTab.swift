@@ -15,6 +15,7 @@ struct AccountTab: View {
     @State private var sheet: Sheet?
     @State private var asksSignOut = false
     @State private var signOutFailed = false
+    @State private var isSigningOut = false
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -23,7 +24,10 @@ struct AccountTab: View {
                 VStack(alignment: .leading, spacing: SpacingTokens.xs) {
                     if signOutFailed { StepFailure(textKey: "errors.generic") }
                     SkynetListRow(Localized.text("mobile.signin.email"), detail: session.account.email, icon: .user)
-                    BalanceRow(balance: session.balance)
+                    BalanceRow(balance: session.balance) { Task { await session.retryBalance() } }
+                    ProviderKeysRow(session: session)
+                    Divider()
+                    PushSettingsView(model: session.pushSettings, hasOwnRetry: session.settingsHaveOwnRetry)
                     Divider()
                     SkynetListRow(Localized.text("mobile.account.language"), value: language, icon: .globe) {
                         if let settings = URL(string: UIApplication.openSettingsURLString) { openURL(settings) }
@@ -49,6 +53,8 @@ struct AccountTab: View {
                 }
                 .padding(SpacingTokens.lg)
             }
+            .disabled(isSigningOut)
+            .overlay { if isSigningOut { WorkingIndicator() } }
             .background(ColorTokens.background.color)
             .navigationTitle(Localized.text("mobile.nav.account"))
             .refreshable {
@@ -58,10 +64,18 @@ struct AccountTab: View {
             }
             .alert(Localized.text("mobile.account.sign_out_question"), isPresented: $asksSignOut) {
                 Button(Localized.text("mobile.account.sign_out"), role: .destructive) {
-                    Task { signOutFailed = await !signOut() }
+                    Task {
+                        isSigningOut = true
+                        signOutFailed = await !signOut()
+                        isSigningOut = false
+                    }
                 }
                 Button(Localized.text("mobile.common.cancel"), role: .cancel) {}
             }
+            .closesForNewScreen($asksSignOut)
+            // `AccountDeletionView` closes itself: a deletion that runs must stay.
+            .closesForNewScreen(
+                Binding(get: { sheet != nil && sheet != .delete }, set: { if !$0 { sheet = nil } }))
             .sheet(item: $sheet) { sheet in
                 switch sheet {
                 case .licenses:
@@ -102,6 +116,7 @@ struct AccountTab: View {
 
 private struct BalanceRow: View {
     let balance: BalanceModel
+    let retry: () -> Void
 
     var body: some View {
         if let failure = balance.failure {
@@ -109,8 +124,9 @@ private struct BalanceRow: View {
                 Localized.text(failure.textKey),
                 kind: .warning,
                 actionTitle: Localized.text("mobile.common.retry"),
-                action: { Task { await balance.load() } }
+                action: retry
             )
+            .accessibilityIdentifier("balance-failure")
         }
         SkynetListRow(
             Localized.text("mobile.account.balance"),

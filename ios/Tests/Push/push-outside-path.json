@@ -1,0 +1,11 @@
+{
+  "aps": {
+    "alert": {
+      "title": "Skynet",
+      "body": "New notification"
+    },
+    "badge": 1,
+    "thread-id": "other"
+  },
+  "path": "https://example.com/optimizations/3f0c1a52-7f7e-4a07-9f0b-0d3a1f2b4c5d"
+}

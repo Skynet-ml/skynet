@@ -18,6 +18,7 @@ from typing import Annotated, Any
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
+import httpx
 import pyotp
 import pytest
 from cryptography.fernet import Fernet
@@ -31,11 +32,13 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ...billing.byok_vault import ProviderKeyVault, SyncedKey
+from ...billing.credential_safety import REDACTED_CREDENTIAL
 from ...config import settings
 from ...connectors import github
 from ...connectors import oauth as provider_oauth
 from ...connectors.vault import ConnectorVault, vault_cipher
 from ...registry.core import ServiceRegistry
+from ...service_gateway.agents.chat_stop import allow_detached_turns
 from ...storage.models import (
     AgentConversationModel,
     AgentMessageModel,
@@ -46,6 +49,8 @@ from ...storage.models import (
     DesktopLinkModel,
     DesktopTokenModel,
     EmailVerificationCodeModel,
+    JobModel,
+    OptimizationShareGrantModel,
     UserModel,
 )
 from ..account_data_service import AccountRunsActiveError, export_account
@@ -64,11 +69,18 @@ from ..phone_auth import (
     is_phone,
 )
 from ..remote_mcp_routes import session_token
-from ..routers import account_data, desktop_link
+from ..routers import account_data, billing, desktop_link
 from ..routers.account_data import create_account_data_router
 from ..routers.desktop_link import create_desktop_link_router
+from ..routers.generalist_agent import create_generalist_agent_router
 from ..routers.local_runtime import require_local_mode
+from ..routers.optimizations import create_optimizations_router
+from ..routers.optimizations import repository as repository_module
+from ..routers.turn_events import create_turn_events_router
+from .test_cloud_chat_own_key import _KEY, _PICK, _PLATFORM_KEY, _completion, _event, world  # noqa: F401
 from .test_desktop_link import _bearer, _code, _domain_error_json, _Store
+from .test_optimization_repository import COMMIT, _FakeGithub
+from .test_run_setup_chat import _MemStore
 
 ALICE = "alice@example.test"
 PHONE_REDIRECT = "skynet-ios://link/callback"
@@ -79,12 +91,15 @@ MAC_SCOPE_TEXT = "identity balance:read sync models connectors web"
 _PROVIDER_SECRET = "sk-test-phone-never-0001"
 REFUSED = (403, "auth.phone_route_not_allowed")
 FORMS = ("link", "session")
+BOB = "bob@example.test"
+_HOST_TOKEN = "gho_test_phone_never_0002"
+_RUN_READS = ("repository/tree", "repository/file?path=src/main.py", "chat")
 
 # No issue may open these to a phone (SKY-1709).
 _ALWAYS_REFUSED = re.compile(
     r"^/(desktop/v1/byok-keys|desktop/v1/connectors|desktop/link/authorize|admin|auth/security"
     r"|settings/api-token|settings/desktop-links|billing/(checkout|embedded-checkout|portal|payment-methods|webhook)"
-    r"|account/byok-routing|secrets|oauth|v1/mcp)(/|$)"
+    r"|billing/byok/(openrouter|keys/reorder|keys/\{key_id\}/routing)|account/byok-routing|secrets|oauth|v1/mcp)(/|$)"
 )
 
 # Each open route that writes and starts no model work, so a phone needs no consent to outside AI for it (SKY-1740).
@@ -116,6 +131,16 @@ _NO_MODEL_WORK = frozenset(
         ("POST", "/notifications/{notification_id}/read"),
         ("DELETE", "/notifications/{notification_id}"),
         ("DELETE", "/notifications"),
+        # Registers the phone for push. A push carries no text of a chat to a model.
+        ("PUT", "/notifications/push/devices"),
+        ("DELETE", "/notifications/push/devices"),
+        # Stores or removes a key. The check of a key reads the provider's key or model list and sends no prompt.
+        ("POST", "/billing/byok/keys"),
+        ("POST", "/billing/byok/keys/{key_id}/verify"),
+        ("DELETE", "/billing/byok/keys/{key_id}"),
+        # Ends a pairing.
+        ("DELETE", "/remote-control/phones/{pairing_id}"),
+        ("DELETE", "/remote-control/computers/{removal_id}"),
         ("PATCH", "/account/notification-preferences"),
         ("POST", "/account/delete"),
         # Store the setup and its edit lease. The update tool only checks fields and gives them back.
@@ -242,13 +267,13 @@ def _refresh(client: TestClient, token: str, refresh_id: str | None = None) -> A
     return client.post("/desktop/link/token", json=body | ({"refresh_id": refresh_id} if refresh_id else {}))
 
 
-def _headers(form: str, pair: dict[str, Any]) -> dict[str, str]:
-    """Return the bearer header of one token form of a link."""
+def _headers(form: str, pair: dict[str, Any], user: str = ALICE) -> dict[str, str]:
+    """Return the bearer header of one token form of a user's link."""
     if form == "link":
         return _bearer(pair["access_token"])
     assert settings.backend_auth_secret is not None
     key = settings.backend_auth_secret.get_secret_value()
-    return _bearer(session_token(ALICE, key, link_id=pair["link_id"]))
+    return _bearer(session_token(user, key, link_id=pair["link_id"]))
 
 
 def _age_rotation(engine: Engine, age: timedelta) -> None:
@@ -405,8 +430,26 @@ def test_the_list_holds_only_live_routes_and_no_closed_one(full_app: FastAPI) ->
     assert live >= PHONE_ROUTES
     assert [call for call in PHONE_ROUTES if _ALWAYS_REFUSED.match(call[1])] == []
     assert {call for call in PHONE_ROUTES if "{provider}" in call[1]} == set(PHONE_FIXED_PARAMS)
-    # A later issue opens a small part of the provider key routes; none is open now.
-    assert [call for call in PHONE_ROUTES if "byok" in call[1]] == []
+    # Only these key routes are open (SKY-1735). Their answers are in test_phone_provider_keys.py.
+    assert {call for call in PHONE_ROUTES if "byok" in call[1]} == {
+        ("GET", "/billing/byok/keys"),
+        ("GET", "/billing/byok/models"),
+        ("POST", "/billing/byok/keys"),
+        ("POST", "/billing/byok/keys/{key_id}/verify"),
+        ("DELETE", "/billing/byok/keys/{key_id}"),
+    }
+
+
+def test_phone_control_opens_only_the_list_and_the_removals(full_app: FastAPI) -> None:
+    """The routes of the computer and of the web stay closed to a phone, and its scopes hold no ``remote`` (SKY-1736)."""
+    served = {(method, path) for method, path, _ in _calls(full_app) if path.startswith("/remote-control/")}
+    assert len(served) == 11
+    assert served & PHONE_ROUTES == {
+        ("GET", "/remote-control/computers"),
+        ("DELETE", "/remote-control/phones/{pairing_id}"),
+        ("DELETE", "/remote-control/computers/{removal_id}"),
+    }
+    assert "remote" not in PHONE_SCOPES
 
 
 def test_each_open_route_that_writes_needs_the_consent_or_is_named_as_no_model_work() -> None:
@@ -566,6 +609,8 @@ def test_no_allowed_answer_holds_a_raw_provider_key(walk: Any, monkeypatch: pyte
     client, pair = walk
     engine = client.app.state.job_store.engine
     monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
+    # The key model route asks the provider for its models.
+    monkeypatch.setattr(billing, "probe_byok_provider_models", lambda prefix, secret: None)
     key = SyncedKey(
         id="",
         provider="openai",
@@ -604,6 +649,201 @@ def test_no_allowed_answer_holds_a_raw_provider_key(walk: Any, monkeypatch: pyte
     ):
         response = client.request(method, path, json=body, headers=headers)
         assert (response.status_code, _PROVIDER_SECRET in response.text) == (status, False), path
+
+
+# --- A turn that goes on without the phone (SKY-1699) ---
+
+
+@pytest.fixture
+def turns(
+    world: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    mailbox: list[Any],
+) -> tuple[TestClient, Any]:
+    """Serve the chat turn and its events to phones. Alice allowed AI and has a chat and a key. Bob has an account."""
+    monkeypatch.setattr(settings, "backend_auth_secret", SecretStr(secrets.token_hex(16)))
+    with Session(world.engine) as session, session.begin():
+        session.add_all(UserModel(email=email, name=email, password_hash="x") for email in (ALICE, BOB))
+        session.add(AgentConversationModel(id="c-phone", username=ALICE, title="one"))
+        session.add(AiConsentModel(username=ALICE, text_version=AI_CONSENT_TEXT_VERSION, accepted_at=datetime.now(UTC)))
+    world.save_key(ALICE, "openai", _KEY)
+    # Another test of this process can stop a server.
+    allow_detached_turns()
+    store = _Store(world.engine)
+    app = FastAPI(dependencies=[Depends(refuse_phone_off_list)])
+    app.state.job_store = store
+    app.add_exception_handler(DomainError, _domain_error_json)
+    for create in (create_desktop_link_router, create_generalist_agent_router, create_turn_events_router):
+        app.include_router(create(job_store=store))
+    return TestClient(app), world
+
+
+@pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_phone_follows_only_its_own_turn_and_gets_no_key(turns: Any, form: str, fails: bool) -> None:
+    """The sender reads the turn again, another account's phone does not find it, and no frame holds a key.
+
+    Args:
+        turns: The served chat with fake providers.
+        form: The token form.
+        fails: Whether the provider refuses the key. Both answers quote the key.
+    """
+    client, fakes = turns
+    quote = f"Incorrect API key provided: {_KEY}."
+    refusal = httpx.Response(401, json={"error": {"message": quote, "code": "invalid_api_key"}})
+    fakes.answer = lambda _request: refusal if fails else _completion(quote)
+    alice = _headers(form, _phone(client, fakes.engine))
+    bob = _headers(form, _phone(client, fakes.engine, email=BOB, code=_set_code(fakes.engine, email=BOB)), BOB)
+
+    body = {"user_message": "hello", "model": _PICK, "conversation_id": "c-phone", "detach": True, "steer_key": "k1"}
+    sent = client.post("/optimizations/generalist-agent", json=body, headers=alice)
+    assert sent.status_code == 200, sent.text
+    route = f"/optimizations/generalist-agent/turns/{_event(sent.text, 'conversation_meta')['turn_id']}/events"
+    followed = client.get(route, headers=alice)
+    last = re.findall(r"^id: .+:(\d+)$", sent.text, re.MULTILINE)[-1]
+    replay = f'event: turn_replay\ndata: {{"last": {last}}}\n\n'
+    assert (followed.status_code, followed.text) == (200, replay + sent.text)
+    assert _event(followed.text, "error" if fails else "done")
+    assert followed.text.endswith("event: turn_end\ndata: {}\n\n")
+
+    first = re.findall(r"^id: (.+)$", sent.text, re.MULTILINE)[0]
+    rest = client.get(route, headers={**alice, "Last-Event-ID": first})
+    assert rest.text == sent.text.partition("\n\n")[2]
+
+    refused = client.get(route, headers=bob)
+    assert (refused.status_code, _code(refused)) == (404, "agent.conversation.not_found")
+
+    # The provider got the key and quoted it, so the text above shows that the server took it out.
+    assert fakes.keys_sent() == {_KEY}
+    for answer in (sent, followed, rest, refused):
+        assert REDACTED_CREDENTIAL in answer.text or answer is refused
+        for secret in (_KEY, _PLATFORM_KEY):
+            assert secret not in answer.text + str(answer.headers)
+
+
+# --- The files and the setup chat of a run (SKY-1698) ---
+
+
+@pytest.fixture
+def runs(monkeypatch: pytest.MonkeyPatch, mailbox: list[Any]) -> Iterator[tuple[TestClient, _MemStore, _FakeGithub]]:
+    """Serve the real run routes over a run of Alice, one of Bob, and one of Bob that he shares with Alice.
+
+    Yields:
+        The client, the store, and the fake GitHub behind the owner's connection.
+    """
+    monkeypatch.setattr(settings, "backend_auth_secret", SecretStr(secrets.token_hex(16)))
+    monkeypatch.setattr(repository_module, "github_token", lambda engine, owner: _HOST_TOKEN)
+    store = _MemStore()
+    now = datetime.now(UTC)
+    with Session(store.engine) as session, session.begin():
+        session.add(UserModel(email=ALICE, name="Alice Example", password_hash="x"))
+        for run, owner in (("own", ALICE), ("other", BOB), ("shared", BOB)):
+            repo = {"repository": "acme/app", "commit": COMMIT, "editable_paths": ["."]}
+            session.add(AgentConversationModel(id=f"c-{run}", username=owner, title=run))
+            session.flush()
+            session.add(
+                AgentMessageModel(
+                    conversation_id=f"c-{run}",
+                    role="user",
+                    created_at=now - timedelta(minutes=1),
+                    content=f"set up {run}",
+                )
+            )
+            session.add(
+                JobModel(
+                    optimization_id=run,
+                    status="success",
+                    created_at=now,
+                    latest_metrics={},
+                    payload_overview={"optimization_type": "blackbox", "username": owner},
+                    payload={"username": owner, "target": {"kind": "repo", "repo": repo}},
+                    username=owner,
+                    conversation_id=f"c-{run}",
+                )
+            )
+        session.flush()
+        session.add(
+            OptimizationShareGrantModel(
+                optimization_id="shared", grantee_username=ALICE, role="viewer", created_by=BOB, created_at=now
+            )
+        )
+    app = FastAPI(dependencies=[Depends(refuse_phone_off_list)])
+    app.state.job_store = store
+    app.add_exception_handler(DomainError, _domain_error_json)
+    app.include_router(create_desktop_link_router(job_store=store))
+    app.include_router(create_optimizations_router(job_store=store, get_worker_ref=lambda: None))
+    github = _FakeGithub()
+    for cache in (repository_module._trees, repository_module._files):
+        cache.clear()
+    with patch("core.connectors.transport.CLIENT.request", side_effect=github):
+        yield TestClient(app), store, github
+    for cache in (repository_module._trees, repository_module._files):
+        cache.clear()
+
+
+def _web() -> dict[str, str]:
+    """Return the bearer header of Alice's web session."""
+    assert settings.backend_auth_secret is not None
+    return _bearer(session_token(ALICE, settings.backend_auth_secret.get_secret_value()))
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_a_phone_reads_the_files_and_the_chat_of_its_own_run(runs: Any, form: str) -> None:
+    """The phone gets the answers of the web, and none holds the token that reads the repository."""
+    client, store, github = runs
+    headers = _headers(form, _phone(client, store.engine))
+    answers = {read: client.get(f"/optimizations/own/{read}", headers=headers) for read in _RUN_READS}
+    assert [answer.status_code for answer in answers.values()] == [200] * 3
+    tree, file, chat = (answer.json() for answer in answers.values())
+    assert [entry["path"] for entry in tree["entries"]] == ["README.md", "src", "src/main.py"]
+    assert file["content"] == "print('hi')\n"
+    assert [message["content"] for message in chat["messages"]] == ["set up own"]
+
+    # The server read the private repository with the owner's token, and kept it.
+    assert {auth for _, _, auth in github.calls} == {f"Bearer {_HOST_TOKEN}"}
+    for read, answer in answers.items():
+        assert _HOST_TOKEN not in answer.text + str(answer.headers), read
+        assert answer.json() == client.get(f"/optimizations/own/{read}", headers=_web()).json(), read
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_a_phone_never_reads_the_files_or_the_chat_of_another_run(
+    runs: Any, monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    """Another person's run is not found, also for an administrator, whose web session can open it."""
+    client, store, github = runs
+    headers = _headers(form, _phone(client, store.engine))
+    monkeypatch.setattr(settings, "admin_usernames", ALICE)
+    for read in _RUN_READS:
+        for run in ("other", "missing"):
+            response = client.get(f"/optimizations/{run}/{read}", headers=headers)
+            assert (response.status_code, _code(response)) == (404, "optimization.not_found"), (run, read)
+    assert github.calls == []
+
+
+def test_a_shared_run_opens_on_a_phone_as_on_the_web(runs: Any) -> None:
+    """A viewer grant opens the files, and the setup chat stays with its own user."""
+    client, store, _ = runs
+    headers = _headers("link", _phone(client, store.engine))
+    for read, status in zip(_RUN_READS, (200, 200, 404), strict=True):
+        phone, web = (client.get(f"/optimizations/shared/{read}", headers=caller) for caller in (headers, _web()))
+        assert (phone.status_code, phone.json()) == (web.status_code, web.json()), read
+        assert phone.status_code == status, read
+
+
+def test_a_repository_that_does_not_open_gives_no_token_away(runs: Any) -> None:
+    """The refusal of the repository host reaches the phone without the token of the owner."""
+    client, store, _ = runs
+    headers = _headers("link", _phone(client, store.engine))
+    with Session(store.engine) as session, session.begin():
+        run = session.get_one(JobModel, "own")
+        repo = {"repository": "acme/secret", "commit": COMMIT}
+        run.payload = {"username": ALICE, "target": {"kind": "repo", "repo": repo}}
+    tree = client.get("/optimizations/own/repository/tree", headers=headers)
+    assert (tree.status_code, _code(tree)) == (404, "connectors.not_found")
+    file = client.get("/optimizations/own/repository/file?path=.env", headers=headers)
+    assert (file.status_code, file.json()["missing"], file.json()["content"]) == (200, True, None)
+    assert _HOST_TOKEN not in tree.text + file.text
 
 
 # --- Sign-in ---

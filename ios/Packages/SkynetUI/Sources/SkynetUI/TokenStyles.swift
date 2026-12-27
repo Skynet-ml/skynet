@@ -39,11 +39,16 @@ enum BrandFonts {
         }
     }()
 
-    static func font(_ token: TypeToken, size: CGFloat) -> Font {
+    static func font(_ token: TypeToken, size: CGFloat, isItalic: Bool = false) -> Font {
         _ = registered
         let descriptors = token.fontNames.map { UIFontDescriptor(name: $0, size: size) }
         // SwiftUI's own custom font has no cascade, so Hebrew would leave the brand font.
-        let descriptor = descriptors[0].addingAttributes([.cascadeList: Array(descriptors.dropFirst())])
+        var descriptor = descriptors[0].addingAttributes([.cascadeList: Array(descriptors.dropFirst())])
+        if isItalic {
+            // The brand fonts have no italic file, so the letters lean.
+            let lean = CGAffineTransform(a: 1, b: 0, c: 0.2, d: 1, tx: 0, ty: 0)
+            descriptor = descriptor.addingAttributes([.matrix: NSValue(cgAffineTransform: lean)])
+        }
         return Font(UIFont(descriptor: descriptor, size: size) as CTFont)
     }
 }

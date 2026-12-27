@@ -18,11 +18,16 @@ struct RootView: View {
                         .padding(.bottom, SpacingTokens.sm)
                 }
             }
+            .environment(connectivity)
             .task { await model.followSession() }
             .task { await connectivity.follow(Connectivity.changes()) }
             .onChange(of: scenePhase, initial: true) {
                 guard scenePhase == .active else { return }
                 Task { await model.appBecameActive() }
+                Task { await model.push.refresh() }
+            }
+            .onChange(of: connectivity.isOffline) {
+                if !connectivity.isOffline { Task { await model.push.refresh() } }
             }
     }
 
@@ -54,6 +59,8 @@ struct RootView: View {
                 TabsView(session: session, signOut: model.signOut)
                     // A new sign-in starts with new screens.
                     .id(session.account)
+                    .pushPrompt(model.push.prompt)
+                    .closesCovers(session.openedTargets)
             }
         }
     }

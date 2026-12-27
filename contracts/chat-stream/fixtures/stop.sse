@@ -1,0 +1,40 @@
+id: 1
+event: conversation_meta
+data: {"conversation_id": "c-stop", "title": "Fix the test", "updated_from": null, "updated_at": "2026-12-27T10:00:00+00:00", "user_message_id": 101}
+
+id: 2
+event: reasoning_patch
+data: {"chunk": "I run the tests."}
+
+id: 3
+event: tool_start
+data: {"id": "f1", "tool": "exec_command", "reason": "", "arguments": {"cmd": "pytest -q"}, "kind": "command"}
+
+id: 4
+event: tool_end
+data: {"id": "f1", "tool": "exec_command", "status": "ok", "result": "1 failed"}
+
+id: 5
+event: todo_update
+data: {"explanation": "", "steps": [{"step": "Fix", "status": "in_progress"}], "status": "active"}
+
+id: 6
+event: message_patch
+data: {"chunk": "I found one "}
+
+id: 7
+event: tool_start
+data: {"id": "f2", "tool": "read_file", "reason": "", "arguments": {"path": "add.py"}}
+
+id: 8
+event: tool_pending
+data: {"index": 1, "tool": "edit"}
+
+id: 9
+event: tool_end
+data: {"id": "f2", "tool": "read_file", "status": "ok", "result": "late"}
+
+id: 10
+event: message_patch
+data: {"chunk": "late text"}
+
