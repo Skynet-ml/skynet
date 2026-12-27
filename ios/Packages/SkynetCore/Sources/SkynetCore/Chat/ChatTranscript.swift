@@ -263,7 +263,7 @@ public struct ChatTranscript: Sendable, Equatable {
             if approval.autoReviewDenied { editReply { $0.mark(approval.id) { $0.autoReviewDenied = true } } }
             approvals.removeAll { $0.id == approval.id }
             approvals.append(approval)
-        case let .approvalResolved(id, tool, approved, forChat, autoReviewDenied):
+        case let .approvalResolved(id, tool, approved, forChat, autoReviewDenied, _):
             if approved && forChat { allowedTools.insert(tool) }
             editReply {
                 $0.mark(id) {

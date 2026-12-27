@@ -1,0 +1,125 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+/// The limits of the files of a message. The server checks the same numbers (`chat_media.py`).
+public enum ChatFileLimit {
+    public static let filesPerMessage = 20
+    public static let bytes = 20 * 1024 * 1024
+    /// The server refuses a larger image, because a model provider does.
+    public static let imageBytes = 3 * 1024 * 1024
+    /// The images of one message that the model sees. It gets the ones after this only as names.
+    public static let modelImageBytes = 12 * 1024 * 1024
+
+    static func bytes(_ kind: ChatFile.Kind) -> Int { kind == .image ? imageBytes : bytes }
+}
+
+/// The rule for a photo before it becomes a `ChatFile`. The app does the work, because only Apple's systems have
+/// the code for it.
+public enum ChatPhotoRule {
+    /// Whether the app must write the photo again as a JPEG of at most `ChatFileLimit.imageBytes`, with no metadata
+    /// but the direction. A GIF stays as it is, because it can move. Each other format can hold a location.
+    public static func mustRewrite(_ data: Data) -> Bool {
+        !data.starts(with: Data("GIF8".utf8)) || data.count > ChatFileLimit.imageBytes
+    }
+
+    /// Whether the server takes the bytes as an image. It refuses HEIC.
+    static func isServerImage(_ data: Data) -> Bool {
+        let head = [UInt8](data.prefix(12))
+        return head.starts(with: [0xFF, 0xD8, 0xFF]) || head.starts(with: [0x89, 0x50, 0x4E, 0x47])
+            || head.starts(with: Array("GIF8".utf8))
+            || (head.starts(with: Array("RIFF".utf8)) && head.suffix(4) == Array("WEBP".utf8)[...])
+    }
+}
+
+/// A file that the person picked, with its bytes.
+public struct ChatFile: Sendable {
+    public enum Kind: String, Sendable {
+        case image, audio, video
+        /// Any other file. The agent reads it with commands.
+        case document
+    }
+
+    public var name: String
+    public var kind: Kind
+    public var data: Data
+
+    public init(name: String, kind: Kind, data: Data) {
+        self.name = name
+        self.kind = kind
+        self.data = data
+    }
+}
+
+/// A file of the draft.
+public struct ChatDraftFile: Sendable, Equatable, Identifiable {
+    public enum Problem: Sendable, Equatable {
+        case tooLarge(limit: Int)
+        case unsupported
+        /// The person's storage on the server is full.
+        case storageFull
+        /// The upload did not work. It can go again.
+        case failed(ChatFailure)
+    }
+
+    public enum Status: Sendable, Equatable {
+        case uploading
+        case ready
+        case failed(Problem)
+    }
+
+    public let id: UUID
+    public let name: String
+    public let kind: ChatFile.Kind
+    public let byteCount: Int
+    public internal(set) var status = Status.uploading
+    var stored: ChatStoredFile?
+
+    public var canRetry: Bool { if case .failed(.failed) = status { true } else { false } }
+}
+
+struct ChatStoredFile: Sendable, Equatable {
+    var id: String
+    var name: String
+}
+
+extension ChatClient {
+    /// Store one file. A second upload of the same file costs nothing: the server drops files that no message has.
+    func upload(_ file: ChatFile) async throws -> ChatStoredFile {
+        let mark = "skynet-\(UUID().uuidString)"
+        // A quote or a line end in the header could start another part. The exact name goes as a field.
+        let safe = file.name.replacingOccurrences(of: "[\"\\\\\\r\\n]", with: "_", options: .regularExpression)
+        var body = Data()
+        func add(_ header: String, _ value: Data) {
+            body.append(Data("--\(mark)\r\nContent-Disposition: form-data; \(header)\r\n\r\n".utf8))
+            body.append(value)
+            body.append(Data("\r\n".utf8))
+        }
+        if file.kind == .document { add("name=\"original\"", Data("true".utf8)) }
+        add("name=\"name\"", Data(file.name.utf8))
+        // The server finds the type from the bytes; it reads this one only to tell audio from video.
+        let type = file.kind == .audio ? "audio/mp4" : "application/octet-stream"
+        add("name=\"file\"; filename=\"\(safe)\"\r\nContent-Type: \(type)", file.data)
+        body.append(Data("--\(mark)--\r\n".utf8))
+
+        var request = try request("/agent/media")
+        request.httpMethod = "POST"
+        request.setValue("multipart/form-data; boundary=\(mark)", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        let answer = try await answer(request)
+        guard let id = answer["id"]?.string, let name = answer["name"]?.string else { throw ChatFailure.unreadable }
+        // The server takes a PDF or an Office file from any upload, but a message cannot show it as a photo.
+        if file.kind != .document, answer["kind"]?.string == "document" {
+            try? await deleteFile(id)
+            throw ChatFailure.refused(status: 415, code: nil)
+        }
+        return ChatStoredFile(id: id, name: name)
+    }
+
+    func deleteFile(_ id: String) async throws {
+        var request = try request("/agent/media/\(id)")
+        request.httpMethod = "DELETE"
+        _ = try await answer(request)
+    }
+}

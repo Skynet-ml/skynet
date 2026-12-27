@@ -1,0 +1,709 @@
+import Foundation
+
+/// What the person writes, picks and answers in one cloud chat. It has no UI types.
+///
+/// It owns the chat's page and follows its turn. Nothing here starts a paid turn without a tap: a failed send
+/// waits for the person, and a message that the agent did not read comes back into the draft.
+@MainActor
+public final class ChatComposer {
+    /// What the main button does now.
+    public enum Action: Sendable, Equatable {
+        case send
+        /// Send the text into the turn that runs.
+        case steer
+        case stop
+        /// A send, a steer or a stop is on its way.
+        case busy
+        case none(Reason)
+    }
+
+    public enum Reason: Sendable, Equatable {
+        case empty
+        /// The chat is not loaded, or it is gone.
+        case noChat
+        case uploading
+        /// The person must remove the file or upload it again.
+        case failedFile
+        /// Files can only go with a message of their own, after the turn.
+        case filesDuringTurn
+        case compacting
+        /// The turn started on another device or before the app started, and only its starter has its key.
+        case turnOfAnotherDevice
+        case tooLong(limit: Int)
+    }
+
+    /// One fact for the person. It never holds a price, a link or the server's text.
+    public enum Notice: Sendable, Equatable {
+        /// Nobody knows whether the message arrived. The draft is still here, and a second tap sends it with the
+        /// same id.
+        case notConfirmed
+        case emptyBalance
+        /// The chat has newer messages, which are on the screen now. Read them and send again.
+        case newerMessages
+        case refused(ChatFailure)
+        /// The message of a new chat arrived already, but the server did not name the chat. It is in the list.
+        case sentBefore
+        case stopFailed(ChatFailure)
+        case takeBackFailed(ChatFailure)
+        /// The agent read the message before the person took it back.
+        case alreadyRead
+        /// The turn ended before the agent read these messages. They are in the draft again. `isSure` is false
+        /// when the agent can have read one of them.
+        case messagesReturned(isSure: Bool)
+        case tooManyFiles(limit: Int)
+        /// The model cannot see all of the files. It knows their names.
+        case filesNotSeen
+        case nothingToCompact
+        case compactFailed(ChatFailure?)
+        case noteTooLong(limit: Int)
+    }
+
+    /// A message that waits until the agent reads it.
+    public struct Steer: Sendable, Equatable, Identifiable {
+        /// The server's id.
+        public let id: String
+        public let text: String
+        public internal(set) var isTakingBack = false
+        /// A take back failed, so the server can have done it already.
+        var wasAsked = false
+    }
+
+    public struct State: Sendable, Equatable {
+        public internal(set) var text = ""
+        public internal(set) var files: [ChatDraftFile] = []
+        /// Only for a new chat.
+        public internal(set) var place = ChatPlace()
+        /// Nil runs the server's default model.
+        public internal(set) var model: ChatModelChoice?
+        /// Nil is the model's default.
+        public internal(set) var effort: String?
+        public internal(set) var trustMode = ChatTrustMode.standard
+        public internal(set) var isSending = false
+        public internal(set) var isStopping = false
+        public internal(set) var isCompacting = false
+        public internal(set) var steers: [Steer] = []
+        public internal(set) var approvals: [ChatApprovalCard] = []
+        public internal(set) var question: ChatQuestionCard?
+        public internal(set) var notice: Notice?
+    }
+
+    /// The most code points that a running turn takes in one message.
+    static let longestSteer = 20_000
+
+    public let chat: ChatModel
+    public private(set) var state = State() {
+        didSet { if state != oldValue { onChange?(state) } }
+    }
+    public var onChange: ((State) -> Void)?
+
+    private let client: ChatClient
+    private let locale: @MainActor () -> String
+    private let timeZone: @MainActor () -> String
+    private var isStarted = false
+
+    /// The newest message that is not accepted. A send with the same content is the same message.
+    private var unsent: Unsent?
+    /// The key of the turn that this phone started.
+    private var turn: (id: String?, key: String)?
+    private var isSettling = false
+    /// The tools that the person allowed in this chat.
+    private var allowedTools: Set<String> = []
+    /// Messages that the agent read before their own request had its answer.
+    private var readSteers: Set<String> = []
+    /// The text of a steer whose request got no answer.
+    private var unsureSteer: String?
+    private var uploads: [UUID: (file: ChatFile, task: Task<Void, Never>)] = [:]
+    private var cards: [UUID: String] = [:]
+    private var outcomes: [String: ChatApprovalCard.Outcome] = [:]
+
+    private struct Unsent {
+        var message: ChatWrittenText
+        var mediaIDs: [String]
+        let turnID = UUID().uuidString.lowercased()
+        let steerKey = UUID().uuidString.lowercased()
+        var canHaveArrived = false
+        /// The newest stored message when it first went.
+        var after: Int?
+    }
+
+    /// `locale` is the app's language. Without it, the server answers in Hebrew.
+    public init(
+        chat: ChatModel, client: ChatClient, locale: @escaping @MainActor () -> String,
+        timeZone: @escaping @MainActor () -> String = { TimeZone.current.identifier }
+    ) {
+        self.chat = chat
+        self.client = client
+        self.locale = locale
+        self.timeZone = timeZone
+        chat.onEvent = { [weak self] in self?.note($0) }
+        chat.onState = { [weak self] in self?.chatChanged() }
+    }
+
+    public func start() {
+        isStarted = true
+        chat.start()
+        chatChanged()
+    }
+
+    /// The page closed, or the app went to the background. A send that is on its way goes on.
+    public func stop() {
+        isStarted = false
+        chat.stop()
+    }
+
+    // MARK: Draft
+
+    public func setText(_ text: String) { state.text = text }
+    public func setTrustMode(_ mode: ChatTrustMode) { state.trustMode = mode }
+    public func dismissNotice() { state.notice = nil }
+
+    public func setModel(_ model: ChatModelChoice?) {
+        state.model = model
+        if let effort = state.effort, model?.efforts.contains(effort) != true { state.effort = nil }
+    }
+
+    public func setEffort(_ effort: String?) {
+        guard let effort else { return state.effort = nil }
+        if state.model?.efforts.contains(effort) == true { state.effort = effort }
+    }
+
+    /// Whether the chat is new, so that the person can still pick its place.
+    public var isNewChat: Bool { chat.state.conversationID == nil && chat.state.phase == .ready }
+
+    public func setRepository(_ repository: String?) {
+        guard isNewChat, repository != state.place.repository else { return }
+        state.place.repository = repository
+        state.place.branch = nil
+    }
+
+    public func setBranch(_ branch: String?) {
+        if isNewChat, state.place.repository != nil { state.place.branch = branch }
+    }
+
+    public func setEnvironment(_ id: String?) {
+        if isNewChat { state.place.environmentID = id }
+    }
+
+    // MARK: Question
+
+    public func pick(_ label: String, question index: Int) { state.question?.pick(label, question: index) }
+    public func answer(_ text: String, question index: Int) { state.question?.write(text, question: index) }
+
+    /// Say that the person does not answer. The draft stays.
+    public func declineQuestion() async {
+        guard state.question != nil, canStartTurn else { return }
+        await send(ChatWrittenText(ChatQuestionCard.declined), files: [], clearsDraft: false)
+    }
+
+    // MARK: Main button
+
+    /// Whether a turn of this phone runs, so that it can stop. It does not depend on the draft.
+    public var canStop: Bool { liveKey != nil && !state.isStopping }
+
+    public var action: Action {
+        if state.isSending || state.isStopping { return .busy }
+        guard chat.state.phase == .ready else { return .none(.noChat) }
+        if state.isCompacting { return .none(.compacting) }
+        let hasText = !typed.isEmpty
+        if chat.state.isWorking || chat.state.turnID != nil {
+            guard liveKey != nil else { return .none(.turnOfAnotherDevice) }
+            if !state.files.isEmpty { return .none(.filesDuringTurn) }
+            guard hasText else { return .stop }
+            return typed.unicodeScalars.count > Self.longestSteer ? .none(.tooLong(limit: Self.longestSteer)) : .steer
+        }
+        if state.files.contains(where: { if case .failed = $0.status { true } else { false } }) {
+            return .none(.failedFile)
+        }
+        if state.files.contains(where: { $0.status == .uploading }) { return .none(.uploading) }
+        let hasAnswer = state.question?.hasAnswer ?? false
+        return hasText || hasAnswer || !state.files.isEmpty ? .send : .none(.empty)
+    }
+
+    /// Do what `action` says. A second tap while the first one is on its way does nothing.
+    public func tap() async {
+        switch action {
+        case .send:
+            let message = state.question?.message(typed: typed) ?? ChatWrittenText(typed)
+            await send(message, files: state.files, clearsDraft: true)
+        case .steer: await steer()
+        case .stop: await stopTurn()
+        case .busy, .none: break
+        }
+    }
+
+    private var typed: String { state.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var liveKey: String? {
+        guard let turn, let id = turn.id, id == chat.state.turnID else { return nil }
+        return turn.key
+    }
+    private var canStartTurn: Bool {
+        !state.isSending && !state.isStopping && !state.isCompacting && chat.state.phase == .ready
+            && !chat.state.isWorking && chat.state.turnID == nil
+    }
+
+    // MARK: Send
+
+    private func send(_ text: ChatWrittenText, files: [ChatDraftFile], clearsDraft: Bool) async {
+        state.isSending = true
+        state.notice = nil
+        defer {
+            state.isSending = false
+            chatChanged()
+        }
+        let draft = state.text
+        let message = withCards(text, files)
+        let mediaIDs = files.compactMap(\.stored?.id)
+        var sent: Unsent
+        if let unsent, unsent.message == message, unsent.mediaIDs == mediaIDs {
+            sent = unsent
+        } else {
+            sent = Unsent(message: message, mediaIDs: mediaIDs, after: chat.newestMessageID)
+        }
+        unsent = sent
+        if sent.canHaveArrived, !client.repeatsSends, chat.state.conversationID != nil {
+            // This server would start a second paid turn, so the stored chat must say first that it has no message.
+            await chat.refresh()
+            if chat.loadFailure != nil {
+                state.notice = .notConfirmed
+                return
+            }
+            if chat.hasMessage(message.text, after: sent.after) {
+                accept(sent, files, draft: clearsDraft ? draft : nil)
+                return
+            }
+        }
+        var row = ChatMessage(role: .user, text: message.text)
+        row.media = files.compactMap { file in
+            guard let stored = file.stored else { return nil }
+            var fields = ChatFields([
+                "id": .string(stored.id), "name": .string(stored.name), "kind": .string(file.kind.rawValue),
+            ])
+            return ChatToolMedia(&fields)
+        }
+        let isNew = chat.state.conversationID == nil
+        do {
+            let isRunning = try await chat.send(row, client.send(request(sent, files)))
+            accept(sent, files, draft: clearsDraft ? draft : nil)
+            if !isRunning {
+                turn = nil
+                if isNew { state.notice = .sentBefore } else { await chat.refresh() }
+            }
+        } catch {
+            await refuse(ChatFailure(error))
+        }
+    }
+
+    private func request(_ sent: Unsent, _ files: [ChatDraftFile]) -> ChatTurnRequest {
+        var mediaCards: [String: String] = [:]
+        for file in files { if let id = file.stored?.id, let card = cards[file.id] { mediaCards[id] = card } }
+        return ChatTurnRequest(
+            message: sent.message.text, conversationID: chat.state.conversationID, clientTurnID: sent.turnID,
+            steerKey: sent.steerKey, model: state.model?.id, reasoningEffort: state.effort,
+            trustMode: state.trustMode.rawValue, allowedTools: allowedTools, locale: locale(), timeZone: timeZone(),
+            mediaIDs: sent.mediaIDs, mediaCards: mediaCards, modelParts: sent.message.parts,
+            seenMessageID: chat.newestMessageID, place: state.place)
+    }
+
+    /// Each document gets a card in the text, which names its path in the chat's workspace, as on the web.
+    private func withCards(_ text: ChatWrittenText, _ files: [ChatDraftFile]) -> ChatWrittenText {
+        var message = text
+        for file in files where file.kind == .document {
+            guard let stored = file.stored else { continue }
+            let card = cards[file.id] ?? UUID().uuidString.lowercased()
+            cards[file.id] = card
+            let name = file.name.replacingOccurrences(of: "[\"<>\\r\\n]", with: "_", options: .regularExpression)
+            let storedName = ["", ".", ".."].contains(stored.name) ? "file" : stored.name
+            let path = "attachments/\(stored.id)/\(storedName)"
+                .replacingOccurrences(of: "</attached_file>", with: "</attached_file >")
+            message.add(message.text.isEmpty ? "" : "\n\n")
+            message.add("<attached_file name=\"\(name)\" id=\"\(card)\">\npath: \(path)\n</attached_file>")
+        }
+        return message
+    }
+
+    /// The server has the message, so the draft can go. Text that the person wrote in the meantime stays.
+    private func accept(_ sent: Unsent, _ files: [ChatDraftFile], draft: String?) {
+        unsent = nil
+        turn = (chat.state.turnID, sent.steerKey)
+        unsureSteer = nil
+        readSteers = []
+        state.approvals = []
+        state.question = nil
+        state.files.removeAll { file in files.contains { $0.id == file.id } }
+        for file in files { cards[file.id] = nil }
+        if state.text == draft { state.text = "" }
+    }
+
+    private func refuse(_ failure: ChatFailure) async {
+        switch failure {
+        case .unreachable, .unreadable:
+            unsent?.canHaveArrived = true
+            state.notice = .notConfirmed
+        case .refused(402, _), .refused(_, "billing.insufficient_funds"):
+            state.notice = .emptyBalance
+        case .refused(409, _):
+            // The stream gives only the status, and 409 also means a full storage. Only the chat can tell.
+            let newest = chat.newestMessageID
+            await chat.refresh()
+            state.notice = chat.newestMessageID == newest ? .refused(failure) : .newerMessages
+        case .refused:
+            state.notice = .refused(failure)
+        }
+    }
+
+    // MARK: Running turn
+
+    private func steer() async {
+        guard let key = liveKey else { return }
+        let text = typed, draft = state.text
+        state.isSending = true
+        state.notice = nil
+        do {
+            let id = try await client.steer(text, steerKey: key)
+            unsureSteer = nil
+            if state.text == draft { state.text = "" }
+            if !readSteers.contains(id) { state.steers.append(Steer(id: id, text: text)) }
+        } catch {
+            let failure = ChatFailure(error)
+            if case .refused = failure {
+                state.notice = .refused(failure)
+            } else if state.text == draft {
+                // When the agent reads it after all, the event takes it out of the draft.
+                unsureSteer = text
+                state.notice = .notConfirmed
+            }
+        }
+        state.isSending = false
+        chatChanged()
+    }
+
+    /// Stop the turn. Its text so far stays.
+    public func stopTurn() async {
+        guard canStop, let turn, let id = turn.id else { return }
+        state.isStopping = true
+        state.notice = nil
+        do {
+            try await client.stop(steerKey: turn.key)
+            chat.turnWasStopped(id)
+        } catch {
+            // A turn that ended in the meantime needs no stop.
+            if chat.state.turnID == id { state.notice = .stopFailed(ChatFailure(error)) }
+        }
+        state.isStopping = false
+        chatChanged()
+    }
+
+    /// Take a message back into the draft, when the agent did not read it yet.
+    public func takeBack(_ id: String) async {
+        guard let key = turn?.key, let index = state.steers.firstIndex(where: { $0.id == id }),
+            !state.steers[index].isTakingBack, !isSettling
+        else { return }
+        let wasAsked = state.steers[index].wasAsked
+        state.steers[index].isTakingBack = true
+        state.steers[index].wasAsked = true
+        state.notice = nil
+        // The turn can have ended in the meantime.
+        defer { chatChanged() }
+        do {
+            let answer = try await client.withdraw([id], steerKey: key)
+            // The turn's event can say first that the agent read it.
+            guard let index = state.steers.firstIndex(where: { $0.id == id }) else {
+                state.notice = .alreadyRead
+                return
+            }
+            if answer.ids.contains(id) || (wasAsked && !answer.delivered.contains(id)) {
+                returnToDraft([state.steers.remove(at: index).text])
+            } else {
+                // The agent takes it now, or it has it. The event moves it into the chat.
+                state.notice = .alreadyRead
+                if answer.delivered.contains(id) {
+                    state.steers.remove(at: index)
+                } else {
+                    state.steers[index].isTakingBack = false
+                    state.steers[index].wasAsked = false
+                }
+            }
+        } catch {
+            guard let index = state.steers.firstIndex(where: { $0.id == id }) else { return }
+            state.steers[index].isTakingBack = false
+            state.notice = .takeBackFailed(ChatFailure(error))
+        }
+    }
+
+    private func returnToDraft(_ texts: [String]) {
+        state.text = (texts + (typed.isEmpty ? [] : [state.text])).joined(separator: "\n\n")
+    }
+
+    /// The turn ended. The server still holds the messages that the agent did not read.
+    private func settle(_ key: String) async {
+        isSettling = true
+        defer { isSettling = false }
+        let steers = state.steers
+        guard let answer = try? await client.withdraw(steers.map(\.id), steerKey: key) else {
+            // The next start or change of the chat asks again.
+            return
+        }
+        let left = steers.filter { steer in
+            state.steers.contains { $0.id == steer.id } && !answer.delivered.contains(steer.id)
+        }
+        state.steers = []
+        turn = nil
+        guard !left.isEmpty else { return }
+        returnToDraft(left.map(\.text))
+        state.notice = .messagesReturned(isSure: left.allSatisfy { answer.ids.contains($0.id) })
+    }
+
+    // MARK: Approvals
+
+    /// Pick an answer. One that counts for more than this call waits for `confirmApproval`, so a double tap on it
+    /// allows nothing. A second answer while the first one is on its way does nothing.
+    public func choose(_ choice: ChatApprovalChoice, approval id: String, note: String = "") async {
+        guard let index = openCard(id), state.approvals[index].choices.contains(choice) else { return }
+        if choice.needsConfirmation {
+            state.approvals[index].phase = .confirming(choice)
+        } else {
+            await answer(choice, id, note)
+        }
+    }
+
+    public func confirmApproval(_ id: String) async {
+        guard let index = openCard(id), case let .confirming(choice) = state.approvals[index].phase else { return }
+        await answer(choice, id, "")
+    }
+
+    public func cancelConfirmation(_ id: String) {
+        guard let index = openCard(id), case .confirming = state.approvals[index].phase else { return }
+        state.approvals[index].phase = .open
+    }
+
+    public func dismissApproval(_ id: String) {
+        state.approvals.removeAll { card in
+            if card.id == id, case .closed = card.phase { true } else { false }
+        }
+    }
+
+    private func openCard(_ id: String) -> Int? {
+        state.approvals.firstIndex { card in
+            guard card.id == id else { return false }
+            switch card.phase {
+            case .open, .confirming, .failed: return true
+            case .sending, .sent, .closed: return false
+            }
+        }
+    }
+
+    private func answer(_ choice: ChatApprovalChoice, _ id: String, _ note: String) async {
+        guard let index = openCard(id) else { return }
+        let note = choice.takesNote ? note.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        // The server would cut a longer note with no word.
+        guard note.unicodeScalars.count <= ChatApprovalCard.longestNote else {
+            state.notice = .noteTooLong(limit: ChatApprovalCard.longestNote)
+            return
+        }
+        state.approvals[index].phase = .sending(choice)
+        state.approvals[index].attempts.insert(choice.approves)
+        state.approvals[index].answer = choice.approves
+        let result: ChatApprovalCard.Phase
+        do {
+            let isTaken = try await client.approve(
+                id, approved: choice.approves, forChat: choice == .forChat, note: note.isEmpty ? nil : note)
+            result = isTaken ? .sent(choice) : .closed(.turnEnded)
+        } catch ChatFailure.refused(404, _) {
+            result = .closed(.turnEnded)
+        } catch {
+            result = .failed(ChatFailure(error))
+        }
+        // The turn's event can be faster than the answer, and it is the truth.
+        guard let index = state.approvals.firstIndex(where: { $0.id == id }),
+            case .sending = state.approvals[index].phase
+        else { return }
+        state.approvals[index].phase = result
+        chatChanged()
+    }
+
+    private func syncApprovals() {
+        let waiting = chat.state.approvals
+        for approval in waiting
+        where outcomes[approval.id] == nil && !state.approvals.contains(where: { $0.id == approval.id }) {
+            state.approvals.append(ChatApprovalCard(approval))
+        }
+        for index in state.approvals.indices.reversed() {
+            let card = state.approvals[index]
+            let isWaiting = waiting.contains { $0.id == card.id }
+            switch card.phase {
+            case .closed(.turnEnded) where isWaiting && outcomes[card.id] == nil:
+                // The turn came again from its first event.
+                state.approvals[index].phase = .open
+            case .closed:
+                break
+            default:
+                // A lost turn can still run, so its cards stay.
+                if let outcome = outcomes[card.id] {
+                    if case let .answered(approved) = outcome, card.answer == approved {
+                        // The feed shows it already.
+                        state.approvals.remove(at: index)
+                    } else {
+                        // Also an earlier answer of this phone that seemed to fail, and that the person changed.
+                        state.approvals[index].phase = .closed(outcome)
+                    }
+                } else if !isWaiting, chat.state.turnID == nil {
+                    state.approvals[index].phase = .closed(.turnEnded)
+                }
+            }
+        }
+    }
+
+    // MARK: News of the chat
+
+    private func note(_ event: ChatEvent) {
+        switch event {
+        case let .approvalResolved(id, tool, approved, forChat, _, expired):
+            if approved, forChat { allowedTools.insert(tool) }
+            let isMine = state.approvals.first { $0.id == id }?.attempts.contains(approved) ?? false
+            outcomes[id] =
+                expired ? .expired : isMine ? .answered(approved: approved) : .answeredElsewhere(approved: approved)
+        case let .approvalExpired(id):
+            outcomes[id] = .expired
+        case let .toolEnd(end):
+            // A subagent that stops ends its call with no answer.
+            if outcomes[end.id] == nil, state.approvals.contains(where: { $0.id == end.id }) {
+                outcomes[end.id] = .turnEnded
+            }
+        case let .steerApplied(ids, text, _):
+            readSteers.formUnion(ids)
+            state.steers.removeAll { ids.contains($0.id) }
+            if let unsureSteer, text.contains(unsureSteer) {
+                self.unsureSteer = nil
+                if typed == unsureSteer { state.text = "" }
+                if state.notice == .notConfirmed { state.notice = nil }
+            }
+        case let .mediaNotice(ids) where !ids.isEmpty:
+            state.notice = .filesNotSeen
+        default:
+            break
+        }
+    }
+
+    private func chatChanged() {
+        syncApprovals()
+        // The card keeps its picks while the live copy of the chat becomes the stored one.
+        if chat.state.question?.id != state.question?.id {
+            state.question = chat.state.question.map(ChatQuestionCard.init)
+        }
+        guard let turn, !state.isSending, !state.isStopping, !isSettling,
+            !state.steers.contains(where: \.isTakingBack), chat.state.turnID != turn.id || turn.id == nil
+        else { return }
+        if state.steers.isEmpty {
+            self.turn = nil
+        } else if isStarted, !chat.state.isOffline {
+            isSettling = true
+            Task { await self.settle(turn.key) }
+        }
+    }
+
+    // MARK: Files
+
+    /// Add the files that the message has room for, and upload them.
+    public func add(_ files: [ChatFile]) {
+        let room = max(0, ChatFileLimit.filesPerMessage - state.files.count)
+        if files.count > room { state.notice = .tooManyFiles(limit: ChatFileLimit.filesPerMessage) }
+        for file in files.prefix(room) {
+            var draft = ChatDraftFile(id: UUID(), name: file.name, kind: file.kind, byteCount: file.data.count)
+            let limit = ChatFileLimit.bytes(file.kind)
+            if file.data.count > limit {
+                draft.status = .failed(.tooLarge(limit: limit))
+            } else if file.kind == .image, !ChatPhotoRule.isServerImage(file.data) {
+                draft.status = .failed(.unsupported)
+            }
+            state.files.append(draft)
+            if draft.status == .uploading { upload(file, draft.id) }
+        }
+    }
+
+    public func retryUpload(_ id: UUID) {
+        guard let index = state.files.firstIndex(where: { $0.id == id }), state.files[index].canRetry,
+            let file = uploads[id]?.file
+        else { return }
+        state.files[index].status = .uploading
+        upload(file, id)
+    }
+
+    /// Take a file out of the draft. A message on its way keeps its files.
+    public func removeFile(_ id: UUID) {
+        guard !state.isSending, let index = state.files.firstIndex(where: { $0.id == id }) else { return }
+        let stored = state.files.remove(at: index).stored?.id
+        uploads.removeValue(forKey: id)?.task.cancel()
+        cards[id] = nil
+        // A message that can have arrived still needs the file.
+        guard let stored, unsent.map({ $0.canHaveArrived && $0.mediaIDs.contains(stored) }) != true else { return }
+        Task { try? await client.deleteFile(stored) }
+    }
+
+    private func upload(_ file: ChatFile, _ id: UUID) {
+        let task = Task {
+            let result: Result<ChatStoredFile, any Error>
+            do { result = .success(try await client.upload(file)) } catch { result = .failure(error) }
+            guard let index = state.files.firstIndex(where: { $0.id == id }) else {
+                // The person removed it while it went. The server drops it too, if this fails.
+                if case let .success(stored) = result { try? await client.deleteFile(stored.id) }
+                return
+            }
+            switch result {
+            case let .success(stored):
+                state.files[index].stored = stored
+                state.files[index].status = .ready
+                uploads[id] = nil
+            case let .failure(error):
+                state.files[index].status = .failed(Self.problem(ChatFailure(error), file.kind))
+            }
+        }
+        uploads[id] = (file, task)
+    }
+
+    private static func problem(_ failure: ChatFailure, _ kind: ChatFile.Kind) -> ChatDraftFile.Problem {
+        switch failure {
+        case .refused(413, _): .tooLarge(limit: ChatFileLimit.bytes(kind))
+        case .refused(415, _): .unsupported
+        case .refused(409, _): .storageFull
+        default: .failed(failure)
+        }
+    }
+
+    // MARK: Compact
+
+    public var canCompact: Bool { canStartTurn && chat.state.conversationID != nil }
+
+    /// Condense the older messages now. A lost connection ends it, and only the person starts it again.
+    public func compact() async {
+        guard canCompact, let id = chat.state.conversationID else { return }
+        state.isCompacting = true
+        state.notice = nil
+        var notice: Notice? = .compactFailed(.unreachable)
+        do {
+            let events = try await client.compact(
+                conversationID: id, model: state.model?.id, reasoningEffort: state.effort)
+            for try await event in events {
+                switch event {
+                case .compaction: notice = nil
+                case .compactionError: notice = .compactFailed(nil)
+                case .failure("nothing_to_compact", _, _): notice = .nothingToCompact
+                case let .failure(code, _, _): notice = Self.compactNotice(.refused(status: 200, code: code))
+                default: break
+                }
+            }
+        } catch {
+            if notice != nil { notice = Self.compactNotice(ChatFailure(error)) }
+        }
+        await chat.refresh()
+        state.notice = notice
+        state.isCompacting = false
+        chatChanged()
+    }
+
+    private static func compactNotice(_ failure: ChatFailure) -> Notice {
+        switch failure {
+        case .refused(402, _), .refused(_, "billing.insufficient_funds"): .emptyBalance
+        default: .compactFailed(failure)
+        }
+    }
+}

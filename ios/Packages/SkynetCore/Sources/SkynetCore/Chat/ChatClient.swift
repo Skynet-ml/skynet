@@ -18,12 +18,21 @@ public struct ChatTurnRequest: Sendable, Equatable {
     public var locale: String?
     public var timeZone: String?
     public var mediaIDs: [String]
+    /// The card in the text of each stored document, by the document's id.
+    public var mediaCards: [String: String]
+    /// The parts of the message that the person did not write, in code points.
+    public var modelParts: [ChatWrittenText.Part]
+    /// The newest stored message on the screen. The server refuses a send that did not see a scheduled turn.
+    public var seenMessageID: Int?
+    /// Where a new chat works. The server reads it only when the turn makes the chat.
+    public var place: ChatPlace
 
     public init(
         message: String, conversationID: String?, clientTurnID: String = UUID().uuidString.lowercased(),
         steerKey: String = UUID().uuidString.lowercased(), model: String? = nil, reasoningEffort: String? = nil,
         trustMode: String = "supervised", allowedTools: Set<String> = [], locale: String? = nil,
-        timeZone: String? = nil, mediaIDs: [String] = []
+        timeZone: String? = nil, mediaIDs: [String] = [], mediaCards: [String: String] = [:],
+        modelParts: [ChatWrittenText.Part] = [], seenMessageID: Int? = nil, place: ChatPlace = ChatPlace()
     ) {
         self.message = message
         self.conversationID = conversationID
@@ -36,6 +45,10 @@ public struct ChatTurnRequest: Sendable, Equatable {
         self.locale = locale
         self.timeZone = timeZone
         self.mediaIDs = mediaIDs
+        self.mediaCards = mediaCards
+        self.modelParts = modelParts
+        self.seenMessageID = seenMessageID
+        self.place = place
     }
 
     var json: ChatJSON {
@@ -52,6 +65,10 @@ public struct ChatTurnRequest: Sendable, Equatable {
             fields["chat_allowed_tools"] = .array(allowedTools.sorted().map(ChatJSON.string))
         }
         if !mediaIDs.isEmpty { fields["media_ids"] = .array(mediaIDs.map(ChatJSON.string)) }
+        if !mediaCards.isEmpty { fields["media_cards"] = .object(mediaCards.mapValues(ChatJSON.string)) }
+        if !modelParts.isEmpty { fields["model_parts"] = .array(modelParts.map(\.json)) }
+        fields["seen_message_id"] = seenMessageID.map { .integer(Int64($0)) }
+        if conversationID == nil { fields.merge(place.fields) { $1 } }
         return .object(fields)
     }
 }
@@ -78,20 +95,24 @@ public struct ChatClient: Sendable {
     /// Joins that fail one after another before the client gives up.
     static let maxAttempts = 6
 
-    private static let root = "/optimizations/generalist-agent"
+    static let root = "/optimizations/generalist-agent"
 
     private let host: URL
-    private let streams: any EventStreamConnection
+    let streams: any EventStreamConnection
     private let sender: any ChatRequestSender
+    /// Whether the server starts one turn for one `clientTurnID` (SKY-1714). Without it, a send that got no
+    /// answer throws `unreachable` and is never repeated here: the second one could start a second paid turn.
+    let repeatsSends: Bool
     private let pause: @Sendable (Duration) async throws -> Void
 
     public init(
-        host: URL, streams: any EventStreamConnection, sender: any ChatRequestSender,
+        host: URL, streams: any EventStreamConnection, sender: any ChatRequestSender, repeatsSends: Bool = false,
         pause: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.host = host
         self.streams = streams
         self.sender = sender
+        self.repeatsSends = repeatsSends
         self.pause = pause
     }
 
@@ -122,7 +143,9 @@ public struct ChatClient: Sendable {
     }
 
     /// Answer an approval. False means that nothing waited for the answer any more.
-    public func approve(
+    ///
+    /// Not public: only the card of an open chat answers, never a notification or a swipe in a list.
+    func approve(
         _ id: String, approved: Bool, forChat: Bool = false, note: String? = nil
     ) async throws -> Bool {
         var fields: [String: ChatJSON] = [
@@ -135,8 +158,12 @@ public struct ChatClient: Sendable {
         return resolved
     }
 
-    private func post(_ path: String, _ fields: [String: ChatJSON]) async throws -> [String: ChatJSON] {
-        let request = try request(path, body: .object(fields))
+    func post(_ path: String, _ fields: [String: ChatJSON]) async throws -> [String: ChatJSON] {
+        try await answer(try request(path, body: .object(fields)))
+    }
+
+    /// The JSON object of a short answer; empty when the answer has none.
+    func answer(_ request: URLRequest) async throws -> [String: ChatJSON] {
         let answer: (status: Int, body: Data)
         do { answer = try await sender.send(request) } catch { throw Self.failure(error) }
         guard (200..<300).contains(answer.status) else {
@@ -145,7 +172,7 @@ public struct ChatClient: Sendable {
         return (try? JSONDecoder().decode(ChatJSON.self, from: answer.body))?.object ?? [:]
     }
 
-    private func request(_ path: String, body: ChatJSON? = nil) throws -> URLRequest {
+    func request(_ path: String, body: ChatJSON? = nil) throws -> URLRequest {
         var request = URLRequest(url: host.appending(path: path))
         guard let body else { return request }
         let encoder = JSONEncoder()
@@ -157,7 +184,7 @@ public struct ChatClient: Sendable {
         return request
     }
 
-    private static func failure(_ error: any Error) -> any Error {
+    static func failure(_ error: any Error) -> any Error {
         error is CancellationError || error is ChatFailure ? error : ChatFailure.unreachable
     }
 
@@ -217,6 +244,7 @@ public struct ChatClient: Sendable {
                     // The connection broke. The turn can still run.
                 }
                 try Task.checkCancellation()
+                if start != nil, !received, !client.repeatsSends { throw ChatFailure.unreachable }
                 failures += 1
                 // Without a turn id and event ids, a rejoin would start a second turn or repeat text.
                 let canJoin = !received || (turnID != nil && lastID != nil)

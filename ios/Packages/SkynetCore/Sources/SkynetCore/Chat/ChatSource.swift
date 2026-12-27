@@ -30,3 +30,11 @@ public struct CloudChatSource: ChatSource {
         client.follow(turnID: turnID, after: place)
     }
 }
+
+/// Stands in for the source of a new chat, which the server does not have yet.
+struct NoChatSource: ChatSource {
+    func load(limit: Int, before: Int?) async throws -> ChatPage { ChatPage(id: "") }
+    func follow(turnID: String, after place: String?) -> AsyncThrowingStream<ChatUpdate, any Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+}
