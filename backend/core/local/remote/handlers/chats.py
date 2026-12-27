@@ -172,7 +172,7 @@ class Handler(GroupHandler):
         waiting = self.topics.queued.setdefault(chat_id, [])
         if len(waiting) >= MAX_QUEUED:
             return failed("queue_full", "Too many messages wait in this chat.")
-        queued = QueuedText(context.phone_id, start, body["text"])
+        queued = QueuedText(context.phone_id, start, body["text"], context.device)
         waiting.append(queued)
         self.topics.refresh_chat(chat_id)
         self._start_next(chat_id)
@@ -355,14 +355,12 @@ class Handler(GroupHandler):
                 The id of the text.
             """
             with context.commit():
-                before = turn.steers.get(text)
                 # Before the post, because the turn can read the text at once.
-                turn.steers[text] = context.device
+                turn.add_steer(text, context.device)
                 try:
                     return get_steer_store().post(turn.username, steer_key, text)
                 except BaseException:
-                    if before is None:
-                        del turn.steers[text]
+                    turn.drop_steer(text, context.device)
                     raise
 
         try:
@@ -380,7 +378,7 @@ class Handler(GroupHandler):
             body=context.body,
             context=context,
         )
-        turn.steer_ids[message_id] = QueuedText(context.phone_id, start, text)
+        turn.steer_ids[message_id] = QueuedText(context.phone_id, start, text, context.device)
         if not self.services.is_allowed(context.phone_id, self.group):
             # The phone was removed before the id was here, so :meth:`drop_unpaired` did not find the text.
             await self._withdraw(turn, [message_id])
@@ -550,9 +548,9 @@ class Handler(GroupHandler):
             message_ids: Their ids.
         """
         assert turn.steer_key is not None
-        texts = {message_id: turn.steer_ids.pop(message_id).text for message_id in message_ids}
+        texts = {message_id: turn.steer_ids.pop(message_id) for message_id in message_ids}
         store = get_steer_store()
         withdrawn, _delivered = await asyncio.to_thread(store.withdraw, turn.username, turn.steer_key, message_ids)
         for message_id in withdrawn:
             # The desk can send the same text later, and that one is not from the phone.
-            turn.steers.pop(texts[message_id], None)
+            turn.drop_steer(texts[message_id].text, texts[message_id].device)

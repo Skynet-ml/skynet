@@ -89,6 +89,8 @@ DIRECT_ROOM_BYTES = 1024 * 1024
 # The desktop app gives it. The bundle id is no source: a release sets the version after the bundle is made.
 APP_VERSION = (app_env("APP_DESKTOP_VERSION") or "")[:256]
 _APPLY_SECONDS = 5.0
+# Shorter, because a route waits for it.
+_TURN_OFF_SECONDS = 3.0
 
 
 @dataclass(eq=False)
@@ -404,6 +406,8 @@ class Bridge:
                 self._on = []
                 self._topics.clear()
                 self._turns.listener = None
+                if limits is not None:
+                    await self._turn_off_at_server()
             if is_on and limits is not None:
                 await self._show_limits(limits)
                 if self.relay.state == "online":
@@ -431,6 +435,17 @@ class Bridge:
                 self._tell_ended(phone_id, "quit" if self._is_quitting else "off")
         self._told, self._told_phones = limits, paired
 
+    async def _turn_off_at_server(self) -> None:
+        """Tell the server that the person turned phone control off, so that no phone tries this computer.
+
+        A server that does not hear it still sees after 45 seconds that this computer is offline.
+        """
+        try:
+            async with asyncio.timeout(_TURN_OFF_SECONDS):
+                await self._transport.turn_off()
+        except (RelayError, TimeoutError) as error:
+            logger.info("The server did not hear that phone control is off (%s)", type(error).__name__)
+
     async def _tell_phones(self) -> None:
         """Tell the server which phones are paired, so that it drops one that the person removed here.
 
@@ -438,8 +453,8 @@ class Bridge:
         """
         try:
             await self._transport.keep_phones(self.paired_ids())
-        except RelayError as error:
-            logger.info("The server did not take the list of phones (%s)", error.code)
+        except (RelayError, LimitError) as error:
+            logger.info("The server did not take the list of phones (%s)", type(error).__name__)
 
     async def _stop_refused(self) -> None:
         """Cancel each running command that the limits do not allow any more. One with no context is checked later."""
@@ -1292,8 +1307,12 @@ class Bridge:
         self.on_change()
 
     def paired_ids(self) -> list[str]:
-        """Return the ids of all paired phones."""
-        return [phone.phone_id for phone in self.paired_phones()]
+        """Return the ids of all paired phones.
+
+        Raises:
+            LimitError: Phone control is off, or nobody can read the limits.
+        """
+        return [phone.phone_id for phone in self._limits_or_refuse().phones]
 
     def relay_frame(self, frame: Frame) -> None:
         """Take a frame of the relay.
@@ -1311,7 +1330,7 @@ class Bridge:
             if session is not None:
                 session.lost_at = None if frame.connected else session.lost_at or time.monotonic()
         elif isinstance(frame, PairingText) and self.pairings.expects(frame.pairing_id):
-            self._run(self.pairings.receive(frame.pairing_id, frame.text))
+            self._run(self.pairings.receive(frame.pairing_id, frame.text, frame.phone_link_id))
 
     def relay_overflow(self, phone_id: str) -> None:
         """End the relay session of a phone that lost texts.

@@ -60,8 +60,8 @@ class RelayError(Exception):
 class RemovedPhones:
     """Phones that a person removed on the web. The first frame of each connection is the full list.
 
-    The server sends the full list again at least each hour, also when it is empty: a connection can live for days, and
-    the direct route refuses all commands without a list of the last 24 hours.
+    The transport gives the full list again each hour, also when it is empty: a connection can live for days, and the
+    direct route refuses all commands without a list of the last 24 hours.
     """
 
     phone_ids: tuple[str, ...]
@@ -92,10 +92,11 @@ class PhoneText:
 
 @dataclass(frozen=True)
 class PairingText:
-    """A message of a phone for the pairing that is open."""
+    """A message of a phone for the pairing that is open. ``phone_link_id`` is its sign-in, as the server knows it."""
 
     pairing_id: str
     text: str = field(repr=False)
+    phone_link_id: str = ""
 
 
 Frame = RemovedPhones | SessionWanted | PhonePresence | PhoneText | PairingText
@@ -144,11 +145,12 @@ class Transport(Protocol):
         """
         ...
 
-    async def add_phone(self, phone: PairedPhone) -> None:
+    async def add_phone(self, phone: PairedPhone, phone_link_id: str) -> None:
         """Tell the server about a phone that the person allowed.
 
         Args:
             phone: The phone.
+            phone_link_id: The one of its pairing message.
         """
         ...
 
@@ -166,6 +168,10 @@ class Transport(Protocol):
         Args:
             phone_ids: All phones.
         """
+        ...
+
+    async def turn_off(self) -> None:
+        """Tell the server that the person turned phone control off here."""
         ...
 
     async def signal(self, signal: Mapping[str, Any]) -> None:
@@ -188,7 +194,11 @@ class RelayHost(Protocol):
         """
 
     def paired_ids(self) -> list[str]:
-        """Return the ids of all paired phones."""
+        """Return the ids of all paired phones.
+
+        Raises:
+            LimitError: Nobody can read them now. An empty list would remove each phone at the server.
+        """
         ...
 
     def relay_frame(self, frame: Frame) -> None:
