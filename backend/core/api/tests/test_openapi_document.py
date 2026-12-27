@@ -71,7 +71,7 @@ def test_the_document_shows_how_a_client_leaves_and_follows_a_turn(app_client) -
 
 
 async def test_the_paged_read_of_a_chat_adds_only_optional_parts(app_client) -> None:
-    """An old client sends neither parameter and never has to expect ``has_more``.
+    """An old client sends neither parameter and never has to expect the fields of a page.
 
     Args:
         app_client: The real app with patched dependencies.
@@ -84,5 +84,5 @@ async def test_the_paged_read_of_a_chat_adds_only_optional_parts(app_client) -> 
     limit = next(option for option in paging["limit"]["schema"]["anyOf"] if option["type"] == "integer")
     assert (limit["minimum"], limit["maximum"]) == (1, 200)
     detail = document["components"]["schemas"]["ConversationDetail"]
-    assert "has_more" in detail["properties"]
-    assert "has_more" not in detail["required"]
+    assert {"has_more", "open_from"} <= detail["properties"].keys()
+    assert not {"has_more", "open_from"} & set(detail["required"])

@@ -2645,6 +2645,91 @@ def test_a_bad_page_request_is_refused(params: dict[str, int | str]) -> None:
     assert client.get("/agent/conversations/c-1", params=params).status_code == 422
 
 
+class _OpenChat:
+    """A chat of bob whose turns run, stored as the agent route stores them, and read by one user."""
+
+    def __init__(self, engine: Engine | None, *, editor: bool) -> None:
+        """Store the chat with one old exchange.
+
+        Args:
+            engine: The database, or None for a new one in memory.
+            editor: Whether an editor of the shared chat reads it, and not its owner.
+        """
+        self.chat, owner = str(uuid4()), f"bob-{uuid4().hex[:8]}"
+        reader = "alice" if editor else owner
+        self.client, self.store = _client(AuthenticatedUser(username=reader, role="user", groups=()), engine)
+        _seed(self.store, (self.chat, owner))
+        _seed_turns(self.store, self.chat, [("user", "old"), ("assistant", "old reply")])
+        if editor:
+            with self.store._session_factory() as session:
+                session.add(
+                    ChatShareGrantModel(
+                        conversation_id=self.chat, grantee_username=reader, role="editor", created_by=owner
+                    )
+                )
+                session.commit()
+
+    def send(self, text: str, *, steer: bool = False) -> int:
+        """Store a user message that starts a turn or goes into the running one.
+
+        Args:
+            text: The message.
+            steer: Whether it goes into the running turn.
+
+        Returns:
+            Its id.
+        """
+        message = _persist_user_turn(self.store, self.chat, text, steer=steer)
+        _set_row(self.store, self.chat, activity="working", activity_at=datetime.now(UTC))
+        return message
+
+    def end(self, asked: int, reply: str, steers: tuple[int, ...] = (), *, idle: bool = True) -> None:
+        """End a turn: its reply, then its mark, then the chat's state, as the agent route does.
+
+        Args:
+            asked: The turn's first message.
+            reply: The text of the last part.
+            steers: The messages that each closed a part.
+            idle: Whether no other turn runs.
+        """
+        parts = [
+            _ReplyPart(steer_id=steer, content=f"part {n}", metadata={}, calls=0, thoughts=0)
+            for n, steer in enumerate(steers, 1)
+        ]
+        _persist_assistant_turn(self.store, self.chat, reply, [], "m", user_message_id=asked, earlier=parts)
+        _end_turn_mark(self.store, asked)
+        if idle:
+            _set_row(self.store, self.chat, activity=None)
+
+    def read(self, **params: int) -> dict[str, Any]:
+        """Read the chat, or one page of it.
+
+        Args:
+            **params: The query parameters.
+
+        Returns:
+            The body.
+        """
+        resp = self.client.get(f"/agent/conversations/{self.chat}", params=params)
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    def read_again(self, open_from: int) -> tuple[list[dict[str, Any]], int | None]:
+        """Follow the route's rule: read from the newest page down to the message that a page named.
+
+        Args:
+            open_from: The ``open_from`` of the old page.
+
+        Returns:
+            The messages, oldest first, and the ``open_from`` of the new newest page.
+        """
+        newest = self.read(limit=2)
+        messages = newest["messages"]
+        while messages[0]["id"] > open_from:
+            messages = self.read(limit=2, before_id=messages[0]["id"])["messages"] + messages
+        return messages, newest.get("open_from")
+
+
 @pytest.fixture(
     params=[
         "sqlite",
@@ -2657,98 +2742,131 @@ def test_a_bad_page_request_is_refused(params: dict[str, int | str]) -> None:
         ),
     ]
 )
-def steered(request: pytest.FixtureRequest) -> Iterator[tuple[Callable[..., dict[str, Any]], str, Callable[[], None]]]:
-    """Give a chat whose running turn got two steers, stored as the agent route stores them.
+def open_chat(request: pytest.FixtureRequest) -> Iterator[Callable[[bool], _OpenChat]]:
+    """Make chats with running turns on each database.
 
     Args:
         request: Names the database.
 
     Yields:
-        A read of the chat with query parameters, the running turn's id, and a call that ends the turn.
+        A call that makes a chat; its argument tells whether an editor reads it.
     """
     engine = None
     if request.param == "postgresql":
         url = cast(str, app_env("APP_TEST_DB_URL"))
         migrate_test_db(url)
         engine = create_engine(url)
-    owner, chat = f"steer-{uuid4().hex[:8]}", str(uuid4())
-    client, store = _client(AuthenticatedUser(username=owner, role="user", groups=()), engine)
-    _seed(store, (chat, owner))
-    _seed_turns(store, chat, [("user", "old"), ("assistant", "old reply")])
-    asked = _persist_user_turn(store, chat, "ask")
-    steers = [_persist_user_turn(store, chat, text, steer=True) for text in ("steer 1", "steer 2")]
-    _set_row(store, chat, activity="working", activity_at=datetime.now(UTC))
+    made: list[str] = []
 
-    def read(**params: int) -> dict[str, Any]:
-        """Read the chat, or one page of it."""
-        return client.get(f"/agent/conversations/{chat}", params=params).json()
+    def make(editor: bool) -> _OpenChat:
+        """Make one chat."""
+        chat = _OpenChat(engine, editor=editor)
+        made.append(chat.chat)
+        return chat
 
-    def end() -> None:
-        """End the turn: its reply, then its mark, then the chat's state, as the agent route does."""
-        parts = [
-            _ReplyPart(steer_id=steer, content=f"part {n}", metadata={}, calls=0, thoughts=0)
-            for n, steer in enumerate(steers, 1)
-        ]
-        _persist_assistant_turn(store, chat, "reply", [], "m", user_message_id=asked, earlier=parts)
-        _end_turn_mark(store, asked)
-        _set_row(store, chat, activity=None)
-
-    yield read, str(asked), end
+    yield make
     if engine is not None:
         with Session(engine) as session:
-            session.execute(delete(AgentConversationModel).where(AgentConversationModel.id == chat))
+            session.execute(delete(AgentConversationModel).where(AgentConversationModel.id.in_(made)))
             session.commit()
         engine.dispose()
 
 
+def _texts_of(messages: list[dict[str, Any]]) -> list[str]:
+    """Return the text of each message.
+
+    Args:
+        messages: The messages.
+
+    Returns:
+        The texts, in order.
+    """
+    return [message["content"] for message in messages]
+
+
+@pytest.mark.parametrize("editor", [False, True], ids=["owner", "editor"])
 def test_a_page_of_a_running_turn_is_read_again_when_the_turn_is_over(
-    steered: tuple[Callable[..., dict[str, Any]], str, Callable[[], None]],
+    open_chat: Callable[[bool], _OpenChat], editor: bool
 ) -> None:
     """The end of a turn stores parts of its reply between its steers, which the client has already."""
-    read, asked, end = steered
-    during = read(limit=2)
-    assert [m["content"] for m in during["messages"]] == ["steer 1", "steer 2"]
-    assert during["turn_id"] == asked
-    end()
+    chat = open_chat(editor)
+    asked = chat.send("ask")
+    steers = (chat.send("steer 1", steer=True), chat.send("steer 2", steer=True))
+    during = chat.read(limit=2)
+    assert (_texts_of(during["messages"]), during["open_from"]) == (["steer 1", "steer 2"], asked)
+    assert chat.read(limit=2, before_id=steers[0])["open_from"] == asked
+    # The whole chat has no field that it did not have before pages.
+    assert "open_from" not in chat.read()
+    chat.end(asked, "reply", steers)
 
-    page = read(limit=2)
-    assert page["turn_id"] is None
-    messages = page["messages"]
-    while asked not in {str(m["id"]) for m in messages}:
-        messages = read(limit=2, before_id=messages[0]["id"])["messages"] + messages
-    while (page := read(limit=2, before_id=messages[0]["id"]))["messages"]:
+    messages, still_open = chat.read_again(during["open_from"])
+    assert still_open is None
+    while (page := chat.read(limit=2, before_id=messages[0]["id"]))["messages"]:
+        assert "open_from" not in page
         messages = page["messages"] + messages
 
     turn = ["ask", "part 1", "steer 1", "part 2", "steer 2", "reply"]
-    assert [m["content"] for m in messages] == ["old", "old reply", *turn]
-    assert messages == read()["messages"]
+    assert _texts_of(messages) == ["old", "old reply", *turn]
+    assert messages == chat.read()["messages"]
+
+
+def test_the_older_of_two_running_turns_decides_what_is_read_again(open_chat: Callable[[bool], _OpenChat]) -> None:
+    """The reply of the older turn takes its place before the newer turn, whichever ends first."""
+    chat = open_chat(False)
+    first, second = chat.send("ask A"), chat.send("ask B")
+    assert chat.read(limit=2)["open_from"] == first
+
+    chat.end(first, "reply A", idle=False)
+    messages, still_open = chat.read_again(first)
+    assert still_open == second
+    assert _texts_of(messages)[-3:] == ["ask A", "reply A", "ask B"]
+
+    chat.end(second, "reply B")
+    messages, still_open = chat.read_again(second)
+    assert still_open is None
+    assert _texts_of(messages)[-2:] == ["ask B", "reply B"]
+
+
+def test_a_turn_whose_process_died_does_not_keep_a_page_open(open_chat: Callable[[bool], _OpenChat]) -> None:
+    """Its mark stays on its message, so the age of the chat's heartbeat decides."""
+    chat = open_chat(False)
+    asked = chat.send("ask")
+    now = datetime.now(UTC)
+    # An overlapped turn that ended leaves no state and a later time, because the other one may still run.
+    _set_row(chat.store, chat.chat, activity=None, activity_at=now + timedelta(seconds=60))
+    assert chat.read(limit=2)["open_from"] == asked
+
+    _set_row(chat.store, chat.chat, activity="working", activity_at=now - timedelta(seconds=120))
+    assert "open_from" not in chat.read(limit=2)
 
 
 @pytest.mark.parametrize("ends", ["before", "after"])
-def test_a_turn_that_ends_during_a_read_leaves_no_old_page_without_a_turn_id(
-    steered: tuple[Callable[..., dict[str, Any]], str, Callable[[], None]], monkeypatch: pytest.MonkeyPatch, ends: str
+def test_a_turn_that_ends_during_a_read_leaves_no_old_page_without_a_sign(
+    open_chat: Callable[[bool], _OpenChat], monkeypatch: pytest.MonkeyPatch, ends: str
 ) -> None:
-    """A page either has the whole reply, or a ``turn_id`` that tells the client to read it again.
+    """A page either has the whole reply, or an ``open_from`` that tells the client to read it again.
 
     Args:
-        steered: The chat with a running turn.
-        monkeypatch: Ends the turn next to the read of the running turn.
+        open_chat: Makes the chat.
+        monkeypatch: Ends the turn next to the read of the running turns.
         ends: On which side of that read the turn ends.
     """
-    read, asked, end = steered
-    running = agent_history._running_turns
+    chat = open_chat(False)
+    asked = chat.send("ask")
+    steers = (chat.send("steer 1", steer=True), chat.send("steer 2", steer=True))
+    find = agent_history._open_from
 
-    def race(*args: Any) -> tuple[dict[str, str], dict[str, str]]:
-        """End the turn just before or just after the read of the running turn."""
+    def race(*args: Any) -> int | None:
+        """End the turn just before or just after the read of the running turns."""
         if ends == "before":
-            end()
-        found = running(*args)
+            chat.end(asked, "reply", steers)
+        found = find(*args)
         if ends == "after":
-            end()
+            chat.end(asked, "reply", steers)
         return found
 
-    monkeypatch.setattr(agent_history, "_running_turns", race)
-    page = read(limit=3)
+    monkeypatch.setattr(agent_history, "_open_from", race)
+    page = chat.read(limit=3)
 
-    assert page["turn_id"] == (None if ends == "before" else asked)
-    assert [m["content"] for m in page["messages"]] == ["part 2", "steer 2", "reply"]
+    assert page.get("open_from") == (None if ends == "before" else asked)
+    assert _texts_of(page["messages"]) == ["part 2", "steer 2", "reply"]

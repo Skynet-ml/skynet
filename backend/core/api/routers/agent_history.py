@@ -243,8 +243,13 @@ class ConversationDetail(BaseModel):
     has_more: bool | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
-        description="Whether the chat has older messages than this page. Only a read with ``limit`` has it. "
-        "A page with a ``turn_id`` can change until that turn ends.",
+        description="Whether the chat has older messages than this page. Only a read with ``limit`` has it.",
+    )
+    open_from: int | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="The id of the oldest message whose turn still runs. The messages from it on can change. "
+        "Only a read with ``limit`` has it, and only while a turn runs.",
     )
     turn_id: str | None = Field(default=None, description=TURN_ID_TEXT)
 
@@ -748,9 +753,10 @@ def create_agent_history_router(*, job_store) -> APIRouter:
         A reply that Skynet lost has no ``id``. It follows its turn's last message
         and does not count in ``limit``. ``tool_names`` covers only the page.
 
-        A page with a ``turn_id`` is not final: when that turn ends, parts of its reply
-        can take places between messages that the client has. When the turn is over, read
-        again from the newest page down to the message whose ``id`` is that ``turn_id``.
+        A page with ``open_from`` is not final: when that turn ends, parts of its reply
+        can take places between messages that the client has. When a later read has no
+        ``open_from`` or a larger one, read again from the newest page down to the first
+        message whose ``id`` is the old ``open_from`` or smaller.
 
         Args:
             conversation_id: UUID of the conversation to load.
@@ -1324,6 +1330,27 @@ def _named_tools(msgs: Sequence[AgentMessageModel], *, owner: str | None) -> lis
     return sorted(name for name in offered if name in words or (name in owners and name.rsplit("__", 1)[-1] in words))
 
 
+def _open_from(session: Session, row: AgentConversationModel) -> int | None:
+    """Find the oldest message of a chat whose turn still runs.
+
+    Args:
+        session: Active SQLAlchemy session.
+        row: The chat.
+
+    Returns:
+        The message's id, or None when no turn runs.
+    """
+    # A turn whose process died leaves its mark, and only the chat's old heartbeat tells.
+    if not turn_may_run(row):
+        return None
+    runs = AgentMessageModel.router_metadata[TURN_RUNS_KEY].as_boolean()
+    return session.scalar(
+        select(func.min(AgentMessageModel.id)).where(
+            AgentMessageModel.conversation_id == row.id, AgentMessageModel.role == "user", runs.is_(True)
+        )
+    )
+
+
 def _message_page(
     session: Session, shown: Sequence[ColumnElement[bool]], limit: int, before_id: int | None
 ) -> tuple[list[AgentMessageModel], dict[int, list[dict[str, Any]]], bool]:
@@ -1414,7 +1441,8 @@ def conversation_detail(
     # Read before the rows: a subagent leaves this list only after its end is stored.
     live = open_late_calls(row.id)
     # Also before the rows: a turn stores its reply before it takes its mark away, so rows without the reply
-    # never come with a null ``turn_id``.
+    # never come without the sign that the turn runs.
+    open_from = _open_from(session, row) if limit is not None and run_started_at is None else None
     turn_id = _running_turns(session, [row], reader)[1].get(row.id) if run_started_at is None else None
     shown = [AgentMessageModel.conversation_id == row.id]
     if run_started_at is not None:
@@ -1503,6 +1531,7 @@ def conversation_detail(
         owned=owned,
         has_more=has_more,
         turn_id=turn_id,
+        open_from=open_from,
     )
     return _for_reader(detail, row, reader)
 
