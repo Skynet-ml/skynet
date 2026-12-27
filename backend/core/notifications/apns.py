@@ -7,7 +7,7 @@ that the phone link is still live, and they hold no database transaction open
 while they wait for Apple.
 
 The text of a push has only fixed sentences, a name and a score. An event type
-without a text in this module is refused, so a new type cannot leak a title.
+without a text in :data:`.catalog.PUSH_TEXTS` is refused, so a new type cannot leak a title.
 
 Apple's rules: https://developer.apple.com/documentation/usernotifications
 (hosts, headers, size limit, token age, status codes and reasons).
@@ -28,6 +28,7 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -38,7 +39,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
-from sqlalchemy import Engine, delete, exists, or_, select, update
+from sqlalchemy import Engine, delete, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -48,7 +49,7 @@ from ..api.phone_auth import is_phone
 from ..config import settings
 from ..i18n import CATALOG_PATH, t_locale
 from ..storage.models import DesktopLinkModel, MobileDeviceModel
-from .catalog import BUDGET_NEAR, FAILED, FINISHED, INBOX_ONLY_EVENTS, NEW_BEST, SHARED, STUCK
+from .catalog import INBOX_ONLY_EVENTS, PUSH_TEXTS
 from .email_render import _format_number
 from .inbox import unread_counts
 from .preferences import notification_engine
@@ -78,11 +79,9 @@ QUEUE_LIMIT = 500
 SENDER_THREADS = 4
 _THREAD_NAME = "apns-push"
 
-# Each event a phone may get, and the catalog prefix of its fixed texts. A text holds at most a run name.
-_TEXTS: dict[str, str] = {
-    event: f"email.event.{event}" for event in (BUDGET_NEAR, FAILED, FINISHED, NEW_BEST, STUCK, SHARED)
-}
 _APP_PATH = re.compile(r"/(?!/)[!-~]*")
+# An id or a code that a caller adds: no space and no sign that free text, a path or an address needs.
+_CODE = re.compile(r"[A-Za-z0-9_:-]{1,64}")
 _REASON = re.compile(r"[A-Za-z]{1,64}")
 
 
@@ -111,7 +110,7 @@ for _name in ("httpx", "httpcore.connection", "httpcore.http2", "httpcore.proxy"
 
 @dataclass(frozen=True)
 class _Push:
-    """One queued push for every phone of one user."""
+    """One queued push for the phones of one user."""
 
     username: str
     event_type: str
@@ -119,6 +118,10 @@ class _Push:
     thread_id: str
     name: str | None
     score: float | None
+    link_ids: frozenset[str] | None
+    collapse_id: str | None
+    signal: str | None
+    answered: str | None
 
 
 @dataclass(frozen=True)
@@ -272,7 +275,7 @@ def _payload(push: _Push, locale: str, badge: int) -> bytes:
     Returns:
         The encoded body.
     """
-    prefix = _TEXTS[push.event_type]
+    prefix = PUSH_TEXTS[push.event_type]
     if push.name:
         title = t_locale(locale, f"{prefix}.headline", title=push.name)
     else:
@@ -282,7 +285,20 @@ def _payload(push: _Push, locale: str, badge: int) -> bytes:
     else:
         body = t_locale(locale, f"{prefix}.button")
     aps = {"alert": {"title": title, "body": body}, "badge": badge, "thread-id": push.thread_id}
-    return json.dumps({"aps": aps, "path": push.path}, ensure_ascii=False, separators=(",", ":")).encode()
+    extra = {} if push.signal is None else {"signal": push.signal}
+    return json.dumps({"aps": aps, "path": push.path, **extra}, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def _silent_payload(answered: str) -> bytes:
+    """Build the JSON body of a background push; Apple allows only ``content-available`` in its ``aps``.
+
+    Args:
+        answered: The id of what the person answered.
+
+    Returns:
+        The encoded body.
+    """
+    return json.dumps({"aps": {"content-available": 1}, "answered": answered}, separators=(",", ":")).encode()
 
 
 def register_device(
@@ -335,24 +351,22 @@ def register_device(
     return True
 
 
-def _device_ids(engine: Engine, username: str) -> list[str]:
+def _device_ids(engine: Engine, username: str, link_ids: frozenset[str] | None) -> list[str]:
     """Return the ids of a user's phones.
 
     Args:
         engine: Database engine.
         username: The user.
+        link_ids: Only the phones of these links, or ``None`` for each phone.
 
     Returns:
         The ids, oldest registration first.
     """
+    query = select(MobileDeviceModel.id).where(MobileDeviceModel.username == username)
+    if link_ids is not None:
+        query = query.where(MobileDeviceModel.link_id.in_(link_ids))
     with Session(engine) as session:
-        return list(
-            session.scalars(
-                select(MobileDeviceModel.id)
-                .where(MobileDeviceModel.username == username)
-                .order_by(MobileDeviceModel.created_at)
-            )
-        )
+        return list(session.scalars(query.order_by(MobileDeviceModel.created_at)))
 
 
 def _live_target(engine: Engine, device_id: str, push: _Push) -> _Target | None:
@@ -380,13 +394,17 @@ def _live_target(engine: Engine, device_id: str, push: _Push) -> _Target | None:
             session.execute(delete(MobileDeviceModel).where(MobileDeviceModel.id == device_id))
             session.commit()
             return None
-        badge = unread_counts(session, push.username)["everything"]
+        if push.answered is not None:
+            payload = _silent_payload(push.answered)
+        else:
+            badge = unread_counts(session, push.username)["everything"]
+            payload = _payload(push, text_locale(device.locale), badge)
         return _Target(
             device_id=device_id,
             token=device.token,
             environment=device.environment,
             registered_at=as_utc(device.created_at),
-            payload=_payload(push, text_locale(device.locale), badge),
+            payload=payload,
         )
 
 
@@ -513,13 +531,18 @@ class _Sender(threading.Thread):
         headers = {
             "authorization": f"bearer {bearer}",
             "apns-topic": settings.apns_topic,
-            "apns-push-type": "alert",
-            "apns-priority": "10",
+            # Apple's rule for a background push: this type, and priority 5 only.
+            "apns-push-type": "alert" if push.answered is None else "background",
+            "apns-priority": "10" if push.answered is None else "5",
             "apns-expiration": str(int(time.time()) + PUSH_TTL_SECONDS),
             "apns-id": str(uuid.uuid4()),
-            "apns-collapse-id": _collapse_id(push.event_type, push.thread_id),
             "content-type": "application/json",
         }
+        if push.collapse_id is not None:
+            headers["apns-collapse-id"] = push.collapse_id
+        elif push.answered is None:
+            # Two answers in one thread are two facts, so a silent push has no default id.
+            headers["apns-collapse-id"] = _collapse_id(push.event_type, push.thread_id)
         try:
             return await self._post(
                 f"{APNS_HOSTS[target.environment]}/3/device/{target.token}", headers, target.payload
@@ -540,7 +563,7 @@ class _Sender(threading.Thread):
         engine, credentials = notification_engine(), _credentials()
         if engine is None or credentials is None:
             return
-        for device_id in _device_ids(engine, push.username):
+        for device_id in _device_ids(engine, push.username, push.link_ids):
             target = _live_target(engine, device_id, push)
             if target is None:
                 continue
@@ -585,34 +608,53 @@ def send_push(
     *,
     name: str | None = None,
     score: float | None = None,
+    link_ids: Collection[str] | None = None,
+    collapse_id: str | None = None,
+    signal: str | None = None,
+    answered: str | None = None,
 ) -> PushState:
-    """Send one event to each iPhone of a user, without a wait for Apple.
+    """Send one event to the iPhones of a user, without a wait for Apple.
 
     It never raises. It does not read the user's settings: ``notify`` applies
     the grid to its events, and any other caller checks its own switch first.
 
+    ``collapse_id``, ``signal`` and ``answered`` are ids or codes of 1 to 64
+    letters, digits, ``_``, ``:`` and ``-``. Another form is refused, so no free
+    text goes to Apple in them.
+
     Args:
         username: The account that gets the push.
-        event_type: An event with a text in this module. ``product_news`` and each unknown type are refused.
+        event_type: An event with a text in ``catalog.PUSH_TEXTS``. ``product_news`` and each unknown type are refused.
         path: App path that a tap opens, for example ``/optimizations/<id>`` or ``/chat?chat=<id>``.
         thread_id: Groups the pushes on the phone, and a newer push of the same event replaces the old one.
         name: A name to show, never text from a prompt, an answer or an error.
         score: A score to show.
+        link_ids: Only the phones of these phone links; ``None`` is each phone of the user. A link of
+            another user gets nothing.
+        collapse_id: Replaces the default id, by which a newer push takes the place of the shown one.
+        signal: A code for the app, next to ``path``.
+        answered: Makes the push a silent one that holds only this id, so that the app can remove a
+            shown notification. The other texts, ``path`` and ``signal`` stay out. iOS does not
+            promise to deliver it, and Apple advises at most two or three an hour.
 
     Returns:
-        ``"queued"``; ``"unavailable"`` when the channel is off, the event is refused or the user has no
-        phone; ``"failed"`` when the queue is full.
+        ``"queued"``; ``"unavailable"`` when the channel is off, the event or an argument is refused or no
+        phone matches; ``"failed"`` when the queue is full.
     """
     try:
         engine = notification_engine()
         if event_type in INBOX_ONLY_EVENTS or engine is None or not username or not apns_configured():
             return "unavailable"
-        if event_type not in _TEXTS:
+        if event_type not in PUSH_TEXTS:
             logger.warning("Event %s has no phone text; no push was sent", event_type)
             return "unavailable"
-        with Session(engine) as session:
-            if not session.scalar(select(exists().where(MobileDeviceModel.username == username))):
+        for label, code in (("collapse_id", collapse_id), ("signal", signal), ("answered", answered)):
+            if code is not None and not (isinstance(code, str) and _CODE.fullmatch(code)):
+                logger.warning("A phone push has a bad %s; no push was sent", label)
                 return "unavailable"
+        links = None if link_ids is None else frozenset(link_ids)
+        if not _device_ids(engine, username, links):
+            return "unavailable"
         push = _Push(
             username=username,
             event_type=event_type,
@@ -620,6 +662,10 @@ def send_push(
             thread_id=thread_id[:_THREAD_ID_MAX_CHARS],
             name=" ".join(name.split())[:_NAME_MAX_CHARS] if name else None,
             score=score if score is not None and math.isfinite(score) else None,
+            link_ids=links,
+            collapse_id=collapse_id,
+            signal=signal,
+            answered=answered,
         )
         _start_senders()
         _queue.put_nowait(push)
