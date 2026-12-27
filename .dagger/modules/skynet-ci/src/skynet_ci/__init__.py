@@ -849,8 +849,10 @@ class SkynetCi:
             core()
             .container()
             .from_(SWIFT_IMAGE)
-            .with_workdir("/src/SkynetCore")
-            .with_directory("/src", self.source.directory("ios/Packages"))
+            .with_workdir("/src/ios/Packages/SkynetCore")
+            .with_directory("/src/ios/Packages", self.source.directory("ios/Packages"))
+            # The tests read the shared vectors by their place in the repository.
+            .with_directory("/src/contracts", self.source.directory("contracts"))
             .with_exec(["swift", "test"])
             .sync()
         )

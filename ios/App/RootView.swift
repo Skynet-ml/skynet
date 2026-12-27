@@ -9,6 +9,9 @@ struct RootView: View {
             #if DEVELOPMENT
             MeasurementButton()
             #endif
+            #if DEBUG
+            RemoteKeyCheckButton()
+            #endif
         }
     }
 }

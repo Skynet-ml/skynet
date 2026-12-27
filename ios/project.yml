@@ -80,6 +80,8 @@ targets:
         # The app uses only HTTPS now. The owner must confirm this answer before the first upload,
         # and again before the first build with remote control: that adds end-to-end encryption.
         ITSAppUsesNonExemptEncryption: false
+        # The command key of remote control asks for Face ID.
+        NSFaceIDUsageDescription: Skynet uses Face ID to approve commands on your computer.
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

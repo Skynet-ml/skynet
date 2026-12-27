@@ -200,7 +200,9 @@ Both sides: `malformed`, `too_large`, `bad_key`, `bad_mac`, `bad_commitment`, `b
 * The owner of the connection, on both sides, calls `is_expired` (Swift: `isExpired`) once a minute and after the device
   wakes. It drops the keys when the 24 hours are over. The module refuses later use anyway, but it has no timer, so
   without this call an idle session keeps its keys.
-* If the phone gets `wrong_computer` or `bad_signature`, send nothing and ask the person to pair again.
+* If the phone gets `wrong_computer` or `bad_signature`, send nothing in that session and start a new one with growing
+  delays. A bad server can cause these errors for a computer that did not change, so one error proves nothing. After 5
+  in a row, say that the computer cannot prove that it is the paired one, keep the pairing, and offer to pair again.
 * Store the Secure Enclave keys and the paired computers on this device only, never in iCloud.
 
 ## What no control here stops
