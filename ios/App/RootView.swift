@@ -18,6 +18,7 @@ struct RootView: View {
                         .padding(.bottom, SpacingTokens.sm)
                 }
             }
+            .environment(connectivity)
             .task { await model.followSession() }
             .task { await connectivity.follow(Connectivity.changes()) }
             .onChange(of: scenePhase, initial: true) {

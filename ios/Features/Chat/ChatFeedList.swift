@@ -78,17 +78,24 @@ private struct ChatTurnRows: View {
 
 /// A row that reports its place on the screen while it is one of the first rows.
 private struct ChatPlacedRow: View {
-    let item: ChatFeedItem
+    let item: ChatItem
     let isNewest: Bool
     let store: ChatStore
 
     var body: some View {
         let isPlaced = store.placedIDs.contains(item.id)
         ChatFeedRow(item: item, isNewest: isNewest, store: store)
-            .padding(ChatFeedList.insets)
+            .padding(insets)
             .onGeometryChange(for: CGRect?.self) { isPlaced ? $0.frame(in: .global) : nil } action: {
                 store.placed(item.id, at: $0)
             }
+    }
+
+    /// The blocks of one answer have the space of one text between them.
+    private var insets: EdgeInsets {
+        var insets = ChatFeedList.insets
+        if item.isContinuation { insets.top = SpacingTokens.xs }
+        return insets
     }
 }
 

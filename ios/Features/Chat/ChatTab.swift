@@ -16,6 +16,7 @@ private struct ChatRoot: View {
     private let connection: SignedInChatConnection
     @State private var list: ChatListStore
     @State private var path: [ChatRoute] = []
+    @Environment(Connectivity.self) private var connectivity
 
     // It has no account: each call brings its own token.
     private static let streams = URLSessionEventStreamConnection()
@@ -38,6 +39,9 @@ private struct ChatRoot: View {
                         .id(route)
                 }
         }
+        .onChange(of: connectivity.isOffline, initial: true) { _, isOffline in
+            list.model.networkChanged(isOnline: !isOffline)
+        }
         .onChange(of: ChatOpener.shared.request, initial: true) {
             guard let id = ChatOpener.shared.take(for: session.account) else { return }
             path = [ChatRoute(id: id)]
@@ -52,6 +56,7 @@ private struct ChatRoute: Hashable {
 /// Keeps the store of one opened chat for as long as its page is open.
 private struct ChatPageView: View {
     @State private var store: ChatStore
+    @Environment(Connectivity.self) private var connectivity
 
     init(chatID: String, connection: SignedInChatConnection) {
         let host = AppConfiguration.current.apiBaseURL
@@ -61,5 +66,10 @@ private struct ChatPageView: View {
         _store = State(initialValue: ChatStore(ChatModel(source: source)))
     }
 
-    var body: some View { ChatTranscriptScreen(store: store) }
+    var body: some View {
+        ChatTranscriptScreen(store: store)
+            .onChange(of: connectivity.isOffline, initial: true) { _, isOffline in
+                store.model.networkChanged(isOnline: !isOffline)
+            }
+    }
 }
