@@ -12,7 +12,8 @@ export function visibleText(text: string): string {
 }
 
 // Backslashes that would change how the quote, the end or the escape after them reads.
-const UNCLEAR_BACKSLASHES = new RegExp(`\\\\+(?="|$|u\\{|${INVISIBLE.source})`, "gu");
+// The lookbehind starts each match at the first one, so a very long run cannot freeze the screen.
+const UNCLEAR_BACKSLASHES = new RegExp(`(?<!\\\\)\\\\+(?="|$|u\\{|${INVISIBLE.source})`, "gu");
 
 /**
  * One argument with a clear border: quotes when it holds more than plain characters.

@@ -163,3 +163,10 @@ void test("two different argument lists never look the same", () => {
   const real = new Set(lists.map((command) => JSON.stringify(command)));
   assert.equal(shown.size, real.size);
 });
+
+void test("a very long run of backslashes does not freeze the screen", () => {
+  const word = `${"\\".repeat(200_000)}a b`;
+  const start = performance.now();
+  assert.equal(shownApproval({ command: [word] })[0]![1], `"${word}"`);
+  assert.ok(performance.now() - start < 2_000);
+});
