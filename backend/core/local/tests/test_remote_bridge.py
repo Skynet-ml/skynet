@@ -427,7 +427,12 @@ async def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterato
         session.add(RemoteControlFolderModel(username=USER, path=str(project.resolve()), kind="folder"))
         session.add(RemoteControlLimitsModel(username=USER, enabled=True))
     ConnectorVault(engine).save(
-        USER, hosted_link.PROVIDER, access_token="skyl_at_test", auth_method="desktop_link", account_label=base.ACCOUNT
+        USER,
+        hosted_link.PROVIDER,
+        access_token="skyl_at_test",
+        auth_method="desktop_link",
+        account_label=base.ACCOUNT,
+        scopes=f"{hosted_link.SCOPES} remote",
     )
     key = base.COMPUTER_KEY.private_bytes(Encoding.DER, PrivateFormat.PKCS8, NoEncryption())
     computer_key._store(engine, USER, computer_key._SIGNING, key)
@@ -2593,6 +2598,36 @@ async def test_a_missing_approval_of_the_server_shows_in_the_settings(world: Wor
     assert (state["connection"], seen) == ("unapproved", {"connecting", "unapproved"})
     vars(world.relay)["frames"] = real
     await until(lambda: world.bridge.connection == "online")
+
+
+async def test_a_sign_in_without_the_approval_never_looks_ready(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The settings say it before the server answers, and a new approval connects with no long wait."""
+    await until(lambda: world.bridge.connection == "online")
+
+    async def connection() -> str:
+        """Read what the settings show."""
+        return (await desk_answers(world.app, "/local/remote-control", method="GET"))[1]["connection"]
+
+    def link(scope: str) -> None:
+        """Save a link of the same account."""
+        pair = {"access_token": "skyl_at_n", "refresh_token": "skyl_rt_n", "expires_in": 3600, "scope": scope}
+        hosted_link._save_pair(world.engine, USER, {**pair, "account": {"email": base.ACCOUNT}})
+
+    await on_thread(link, hosted_link.SCOPES)
+    world.relay.is_down = True
+    monkeypatch.setattr(world.bridge.relay, "_first_delay", 60.0)
+    world.relay.frames_in.put_nowait(None)
+    await until(lambda: world.bridge.connection == "offline")
+    assert await connection() == "unapproved"
+    await on_thread(link, f"{hosted_link.SCOPES} remote")
+    world.relay.is_down = False
+    assert await connection() == "offline"
+    await on_thread(world.bridge._new_link, USER)
+    await until(lambda: world.bridge.connection == "online")
+    assert await connection() == "online"
+    await world.change(enabled=False)
+    await on_thread(link, hosted_link.SCOPES)
+    assert await connection() == "off"
 
 
 async def test_a_held_queue_does_not_keep_the_computer_awake(world: World) -> None:

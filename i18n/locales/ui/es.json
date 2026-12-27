@@ -5945,6 +5945,8 @@
   "settings.phone.state.online": "Listo para tu teléfono",
   "settings.phone.state.offline": "Sin conexión. Tu teléfono no puede acceder a este ordenador ahora.",
   "settings.phone.state.unapproved": "Sin aprobación. Este ordenador necesita tu aprobación antes de que tu teléfono pueda acceder a él.",
+  "settings.phone.approve": "Aprobar en el navegador",
+  "settings.phone.approve_failed": "No se pudo abrir la página de aprobación. Inténtalo de nuevo.",
   "settings.phone.connected": "Conectado: {name}",
   "settings.phone.disconnect": "Desconectar ahora",
   "settings.phone.disconnect_aria": "Desconectar {name} ahora",

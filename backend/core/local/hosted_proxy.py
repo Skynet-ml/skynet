@@ -241,11 +241,16 @@ def forward(
             return answer
         code, raw = _error_code(answer)
         answer.close()
-        # Only reached after a refresh, so a fresh token that hosted does not know means a dead link.
-        if code == "auth.invalid_token":
+    # Only reached after a refresh, so a fresh token that hosted does not know means a dead link.
+    if code in hosted_link._DEAD_CODES:
+        newer = hosted_link.newer_token(engine, username, token)
+        if newer is None:
             raise hosted_link._gone(engine, username)
-    if code in hosted_link._GONE_CODES:
-        raise hosted_link._gone(engine, username)
+        answer = _open(method, path, query, sent, body, newer)
+        if answer.status != 401:
+            return answer
+        code, raw = _error_code(answer)
+        answer.close()
     if code == _NOT_ALLOWED:
         return HostedAnswer(answer._client, answer._response, 403, raw)
     # A plain 401 would read as a local sign-out in the renderer.

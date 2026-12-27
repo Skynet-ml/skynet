@@ -111,7 +111,12 @@ type Power = {
 let power: Power;
 let powerAnswers: Array<(value: Power) => void> | null = null;
 let keepAwakeFails = false;
+let approvals = 0;
 const bridge = {
+  approve: async () => {
+    approvals += 1;
+    return true;
+  },
   confirm: async (id: string) => {
     confirmed.push(id);
     return dialogResult;
@@ -268,6 +273,12 @@ void test("only a supported group has a switch", async () => {
 void test("a computer without the approval of the server says so", async () => {
   await mount({ connection: "unapproved" });
   assert.ok(document.body.textContent!.includes(msg("settings.phone.state.unapproved")));
+  assert.equal(button(msg("settings.phone.pair.button")), undefined);
+  // One press opens one page, and a page that does not open says so.
+  await click(button(msg("settings.phone.approve")));
+  assert.equal(approvals, 1);
+  await mount({ connection: "online" });
+  assert.equal(button(msg("settings.phone.approve")), undefined);
 });
 
 void test("an old backend that names no groups gets no group switch and no pairing", async () => {

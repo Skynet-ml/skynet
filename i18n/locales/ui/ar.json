@@ -5945,6 +5945,8 @@
   "settings.phone.state.online": "جاهز لهاتفك",
   "settings.phone.state.offline": "لا يوجد اتصال. لا يمكن لهاتفك الوصول إلى هذا الكمبيوتر الآن.",
   "settings.phone.state.unapproved": "لا توجد موافقة. يحتاج هذا الكمبيوتر إلى موافقتك قبل أن يتمكن هاتفك من الوصول إليه.",
+  "settings.phone.approve": "الموافقة في المتصفح",
+  "settings.phone.approve_failed": "تعذر فتح صفحة الموافقة. حاول مرة أخرى.",
   "settings.phone.connected": "متصل: {name}",
   "settings.phone.disconnect": "قطع الاتصال الآن",
   "settings.phone.disconnect_aria": "قطع اتصال {name} الآن",

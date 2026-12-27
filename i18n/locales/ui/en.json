@@ -5945,6 +5945,8 @@
   "settings.phone.state.online": "Ready for your phone",
   "settings.phone.state.offline": "Offline. Your phone cannot reach this computer now.",
   "settings.phone.state.unapproved": "Not approved. This computer needs your approval before your phone can reach it.",
+  "settings.phone.approve": "Approve in the browser",
+  "settings.phone.approve_failed": "Could not open the approval page. Try again.",
   "settings.phone.connected": "Connected: {name}",
   "settings.phone.disconnect": "Disconnect now",
   "settings.phone.disconnect_aria": "Disconnect {name} now",

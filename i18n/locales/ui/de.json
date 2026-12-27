@@ -5945,6 +5945,8 @@
   "settings.phone.state.online": "Bereit für Ihr Telefon",
   "settings.phone.state.offline": "Offline. Ihr Telefon kann diesen Computer gerade nicht erreichen.",
   "settings.phone.state.unapproved": "Nicht genehmigt. Dieser Computer braucht Ihre Genehmigung, bevor Ihr Telefon ihn erreichen kann.",
+  "settings.phone.approve": "Im Browser genehmigen",
+  "settings.phone.approve_failed": "Die Genehmigungsseite konnte nicht geöffnet werden. Versuchen Sie es erneut.",
   "settings.phone.connected": "Verbunden: {name}",
   "settings.phone.disconnect": "Jetzt trennen",
   "settings.phone.disconnect_aria": "{name} jetzt trennen",

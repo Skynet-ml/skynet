@@ -8,6 +8,7 @@ all that this module knows about the server, so the tests use a fake one.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import random
 import time
@@ -246,6 +247,7 @@ class RelayConnection:
         self.lost_at: float | None = None
         self.list_at: float | None = None
         self._online = asyncio.Event()
+        self._again = asyncio.Event()
         self._waiting: OrderedDict[tuple[Receiver, str], deque[str]] = OrderedDict()
         self._sizes: dict[tuple[Receiver, str], int] = {}
         self._news = asyncio.Event()
@@ -277,7 +279,11 @@ class RelayConnection:
                 # A server that ends each connection at once must not get a new one at once.
                 failures = 0 if time.monotonic() - started >= _STABLE_SECONDS else failures + 1
                 logger.info("The connection to the relay ended (%s)", code)
-                await asyncio.sleep(self._delay(failures))
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(self._delay(failures)):
+                        await self._again.wait()
+                        failures = 0
+                self._again.clear()
         finally:
             sender.cancel()
             self._online.clear()
@@ -285,6 +291,13 @@ class RelayConnection:
             self._sizes.clear()
             self._full.clear()
             self._set("off")
+
+    def retry(self) -> None:
+        """Try to connect now, because the person approved this computer. Nothing changes while it is connected."""
+        if self.state not in ("off", "online"):
+            # Also during a try, which can still use the old sign-in.
+            self._set("connecting")
+            self._again.set()
 
     def _delay(self, failures: int) -> float:
         """Return how long to wait before the next try.

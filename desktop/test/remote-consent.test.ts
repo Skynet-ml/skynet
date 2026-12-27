@@ -218,6 +218,19 @@ describe("createConsent", () => {
     expect(requests[0].authorization).toMatch(/^Bearer /);
   });
 
+  it("tells only of a turn-on of phone control that the backend stored", async () => {
+    const onTurnOn = vi.fn();
+    const answer = async (response: number, next: RemoteChange) => {
+      waiting = next;
+      await createConsent({ ...setup(response).deps, onTurnOn })("change-1");
+      return onTurnOn.mock.calls.length;
+    };
+    const { expiresAt } = waiting as RemoteChange;
+    expect(await answer(1, { ...change("turn_on", { switch: "git" }), expiresAt })).toBe(0);
+    expect(await answer(0, { ...change("turn_on", { switch: "enabled" }), expiresAt })).toBe(0);
+    expect(await answer(1, { ...change("turn_on", { switch: "enabled" }), expiresAt })).toBe(1);
+  });
+
   it("changes nothing after Cancel, and with no dialog", async () => {
     const { confirm } = setup(0);
     expect(await confirm("change-1")).toBe("refused");

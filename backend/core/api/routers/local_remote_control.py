@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field, StrictBool
 
 from ...config import settings
+from ...local import hosted_link
 from ...local.chat_providers.base import ChatMode
 from ...local.remote import command_log, dialog_proof, policy
 from ...local.remote.bridge import Bridge
@@ -119,6 +120,22 @@ def create_local_remote_control_router(*, job_store: Any, bridge: Bridge | None 
         # At each start, so old rows also go away when nobody uses phone control any more.
         command_log.clean_up(engine)
 
+    def connection(username: str, is_on: bool) -> str:
+        """Return the state of the connection to the phones.
+
+        Args:
+            username: The local user.
+            is_on: Whether phone control is on.
+
+        Returns:
+            A ``RelayState``. A sign-in without the scope of phone control is ``unapproved`` before the server says so.
+        """
+        now = bridge.connection if bridge else "off"
+        link = hosted_link.link_status(engine, username) if is_on and now != "online" else None
+        if link is not None and hosted_link.REMOTE_SCOPE not in (link.scopes or "").split():
+            return "unapproved"
+        return now
+
     def state(username: str) -> dict[str, Any]:
         """Read the limits as JSON.
 
@@ -147,7 +164,7 @@ def create_local_remote_control_router(*, job_store: Any, bridge: Bridge | None 
                 for phone in limits.phones
             ],
             "supported_groups": bridge.supported_groups if bridge else [],
-            "connection": bridge.connection if bridge else "off",
+            "connection": connection(username, limits.enabled),
             "connected": bridge.connected() if bridge else [],
             # The CLI of a stopped turn can still work after the stream of the turn ended.
             "turn_running": turn_runs(but_not=waiting) or any(turn.is_stopping() for turn in live_turns.all_running()),

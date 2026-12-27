@@ -330,6 +330,7 @@ class Bridge:
         self.relay = RelayConnection(self._transport, self, first_delay=self._first_delay)
         self.pairings = Pairings(self._engine, self.relay, self._after_pairing)
         hosted_link.on_sign_out(self._signed_out)
+        hosted_link.on_new_link(self._new_link)
         try:
             await asyncio.to_thread(self._read_state)
         except Exception as error:
@@ -340,6 +341,7 @@ class Bridge:
     async def stop(self) -> None:
         """Close each connection when the app stops. The limits and the phones stay."""
         hosted_link.on_sign_out(None)
+        hosted_link.on_new_link(None)
         self._is_quitting = True
         with self._gate:
             self._limits = None
@@ -360,6 +362,16 @@ class Bridge:
         except Exception as error:
             # Nothing is allowed now, and the sign-out must go on.
             logger.warning("The limits for phones were not read (%s)", type(error).__name__)
+
+    def _new_link(self, username: str) -> None:
+        """Learn that the person approved this computer in the browser. It runs in any thread.
+
+        Args:
+            username: The local user.
+        """
+        loop = self._loop
+        if username == self.username and loop is not None and not loop.is_closed():
+            loop.call_soon_threadsafe(self.relay.retry)
 
     def limits_changed(self) -> None:
         """Apply a change of the limits or of the phones. Call it from any thread, after the change is stored.

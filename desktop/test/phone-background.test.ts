@@ -61,6 +61,24 @@ beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
 describe("PhoneBackground", () => {
+  it("never says that phone control is on without the approval", async () => {
+    const unapproved = { ...ON, connection: "unapproved" };
+    const first = setup(unapproved);
+    await first.background.refresh();
+    expect(first.win.close()).toBe(false);
+
+    // A person removes the computer on the web while the app is in the tray.
+    const { background, backend, win, trays, quit } = setup();
+    await background.refresh();
+    expect(win.close()).toBe(true);
+    await wait();
+    expect(trays.size).toBe(1);
+    backend.answer = unapproved;
+    await wait(15_000);
+    expect([win.visible, trays.size]).toEqual([true, 0]);
+    expect(quit).not.toHaveBeenCalled();
+  });
+
   it("opens the window when the backend failed, and its close then quits", async () => {
     const { background, backend, win, trays } = setup();
     await background.refresh();

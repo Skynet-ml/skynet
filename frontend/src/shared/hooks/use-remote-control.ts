@@ -26,6 +26,8 @@ export interface PhonePowerState {
 export interface PhoneControlBridge {
   /** Show the native dialog for a change that waits. Only the id goes to the desktop app. */
   confirm: (changeId: string) => Promise<string>;
+  /** Open the approval of phone control in the browser. False when it did not open. */
+  approve: () => Promise<boolean>;
   power: () => Promise<PhonePowerState | null>;
   setKeepAwake: (on: boolean) => Promise<PhonePowerState | null>;
   setStartAtLogin: (on: boolean) => Promise<PhonePowerState | null>;

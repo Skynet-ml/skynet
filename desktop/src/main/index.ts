@@ -37,6 +37,7 @@ import { cliFolders, dataFolder, runtimeFolder } from "./platform/paths";
 import { killTree, pythonCommand } from "./platform/process-control";
 import { ensureSandboxImage, ImageMissingError, sandboxImageDir } from "./sandbox-image";
 import { type ConsentBackend, createConsent, readRemoteControl } from "./remote-consent";
+import { PhoneApproval } from "./phone-approval";
 import { createTray, PhoneBackground, trayIcon, trayTexts } from "./phone-background";
 import { endTurnsWithPage, handlePowerIpc, KeepAwake, REMOTE_POWER_FILE, RemoteTurns } from "./remote-power";
 import { ensurePrivateDir, loadDevSecrets, loadOrCreateSecrets, WEB_SECRETS_FILE, writeStackSecrets } from "./secrets";
@@ -145,6 +146,13 @@ const phoneBackground = new PhoneBackground({
   },
   onHide: closeAbout,
   quit: () => app.quit(),
+  log,
+});
+const phoneApproval = new PhoneApproval({
+  link: () => hostedLink,
+  read: readPhoneControl,
+  openBrowser: (url) => shell.openExternal(url),
+  onApproved: phoneControlChanged,
   log,
 });
 /** Phone control or the backend changed, or the computer woke up. */
@@ -833,6 +841,7 @@ async function handleAppLink(link: AppLink): Promise<void> {
     }
     return;
   }
+  if (state.kind === "ready" && (await phoneApproval.take(link))) return;
   if (state.kind !== "sign_in" || state.signIn !== "waiting" || !hostedLink || finishingSignIn) {
     return log(`ignored a sign-in callback (state ${state.kind})`);
   }
@@ -1177,7 +1186,10 @@ const confirmRemoteChange = createConsent({
     return win ? dialog.showMessageBox(win, options) : Promise.reject(new Error("the window is closed"));
   },
   log,
+  onTurnOn: () => void phoneApproval.ask(),
 });
+// The button of the settings for an approval that is missing.
+ipcMain.handle("remote:approve", (event) => fromAppPage(event) && phoneApproval.ask());
 // The page sends only the id of the change. The main process reads the change from the backend.
 ipcMain.handle("remote:confirm", async (event, id: unknown) => {
   if (!fromAppPage(event)) return "failed";

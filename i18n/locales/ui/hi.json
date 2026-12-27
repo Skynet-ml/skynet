@@ -5945,6 +5945,8 @@
   "settings.phone.state.online": "आपके फ़ोन के लिए तैयार",
   "settings.phone.state.offline": "ऑफ़लाइन। आपका फ़ोन अभी इस कंप्यूटर तक नहीं पहुँच सकता।",
   "settings.phone.state.unapproved": "मंज़ूरी नहीं है। आपका फ़ोन इस कंप्यूटर तक पहुँच सके, इससे पहले इसे आपकी मंज़ूरी चाहिए।",
+  "settings.phone.approve": "ब्राउज़र में मंज़ूरी दें",
+  "settings.phone.approve_failed": "मंज़ूरी का पेज नहीं खुल सका। फिर से कोशिश करें।",
   "settings.phone.connected": "कनेक्ट है: {name}",
   "settings.phone.disconnect": "अभी डिस्कनेक्ट करें",
   "settings.phone.disconnect_aria": "{name} को अभी डिस्कनेक्ट करें",

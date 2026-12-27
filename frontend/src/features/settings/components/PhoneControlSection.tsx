@@ -149,6 +149,10 @@ function Section({
     const path = await pickPath?.("folder");
     if (path) await change(() => addRemoteFolder(path));
   };
+  const approve = async () => {
+    if (!(await bridge.approve().catch(() => false))) toast.error(msg("settings.phone.approve_failed"));
+  };
+  const unapproved = state.connection === "unapproved";
   const supported = state.supported_groups;
 
   return (
@@ -167,7 +171,13 @@ function Section({
           {state.connection && (
             <div className="flex flex-col items-start gap-2 py-2 ps-7 text-xs text-muted-foreground">
               <span role="status">{msg(CONNECTION_KEYS[state.connection])}</span>
-              <span>{msg("settings.phone.offline_note")}</span>
+              {unapproved ? (
+                <Button size="sm" variant="outline" onClick={() => void approve()}>
+                  {msg("settings.phone.approve")}
+                </Button>
+              ) : (
+                <span>{msg("settings.phone.offline_note")}</span>
+              )}
               {connectedPhones(state).map(({ phone_id, name }) => (
                 <span key={phone_id} className="flex max-w-full items-center gap-2 text-foreground">
                   <span role="status" className="min-w-0 truncate">
@@ -186,8 +196,8 @@ function Section({
               ))}
             </div>
           )}
-          {/* A backend that reports no connection cannot pair a phone yet. */}
-          {state.connection && (
+          {/* A backend that reports no connection, or that has no approval, cannot pair a phone yet. */}
+          {state.connection && !unapproved && (
             <SettingsRow
               inline
               icon={Plus}

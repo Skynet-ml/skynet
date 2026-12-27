@@ -5945,6 +5945,8 @@
   "settings.phone.state.online": "Telefonunuz için hazır",
   "settings.phone.state.offline": "Çevrimdışı. Telefonunuz şu anda bu bilgisayara ulaşamıyor.",
   "settings.phone.state.unapproved": "Onaylanmadı. Telefonunuzun bu bilgisayara ulaşabilmesi için önce onayınız gerekiyor.",
+  "settings.phone.approve": "Tarayıcıda onayla",
+  "settings.phone.approve_failed": "Onay sayfası açılamadı. Tekrar deneyin.",
   "settings.phone.connected": "Bağlı: {name}",
   "settings.phone.disconnect": "Bağlantıyı şimdi kes",
   "settings.phone.disconnect_aria": "{name} bağlantısını şimdi kes",

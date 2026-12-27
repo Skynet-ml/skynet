@@ -5945,6 +5945,8 @@
   "settings.phone.state.online": "آماده برای تلفن شما",
   "settings.phone.state.offline": "آفلاین. تلفن شما اکنون به این رایانه دسترسی ندارد.",
   "settings.phone.state.unapproved": "تأیید نشده است. پیش از آنکه تلفن شما به این رایانه دسترسی پیدا کند، این رایانه به تأیید شما نیاز دارد.",
+  "settings.phone.approve": "تأیید در مرورگر",
+  "settings.phone.approve_failed": "صفحهٔ تأیید باز نشد. دوباره امتحان کنید.",
   "settings.phone.connected": "متصل: {name}",
   "settings.phone.disconnect": "قطع اتصال اکنون",
   "settings.phone.disconnect_aria": "قطع اتصال {name} اکنون",

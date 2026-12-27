@@ -63,7 +63,7 @@ export type AppWindow = Pick<BrowserWindow, "close" | "focus" | "hide" | "isFull
 export interface BackgroundDeps {
   window: () => AppWindow | null;
   /** Read the state of phone control. Null while the backend does not run. It throws when the backend does not answer. */
-  read: () => Promise<{ enabled?: unknown } | null>;
+  read: () => Promise<{ enabled?: unknown; connection?: unknown } | null>;
   showTray: (actions: { open: () => void; quit: () => void }) => Promise<Pick<Tray, "destroy">>;
   /** Runs when the window hides, for what must go with it. */
   onHide: () => void;
@@ -91,8 +91,11 @@ export class PhoneBackground {
     // A later question, or a quit, makes this answer old.
     if (run !== this.run) return;
     // No answer changes nothing: the phone control of a busy backend is still on.
-    if (state !== undefined) this.on = state?.enabled === true;
+    // Without the approval no phone reaches this computer, so the tray must not say that phone control is on.
+    const isUnapproved = state?.enabled === true && state.connection === "unapproved";
+    if (state !== undefined) this.on = state?.enabled === true && !isUnapproved;
     if (this.state === "open") return;
+    if (isUnapproved) return this.open();
     if (state && !this.on) {
       // Nothing holds the app now, and an app with no window quits.
       this.deps.log("phone control is off and no window is open: quitting");

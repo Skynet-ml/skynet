@@ -5945,6 +5945,8 @@
   "settings.phone.state.online": "可以连接手机",
   "settings.phone.state.offline": "离线。你的手机现在无法访问这台电脑。",
   "settings.phone.state.unapproved": "未批准。你需要先批准这台电脑，手机才能访问它。",
+  "settings.phone.approve": "在浏览器中批准",
+  "settings.phone.approve_failed": "无法打开批准页面。请重试。",
   "settings.phone.connected": "已连接：{name}",
   "settings.phone.disconnect": "立即断开",
   "settings.phone.disconnect_aria": "立即断开 {name}",

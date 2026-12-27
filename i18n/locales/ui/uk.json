@@ -5945,6 +5945,8 @@
   "settings.phone.state.online": "Готово до роботи з телефоном",
   "settings.phone.state.offline": "Не в мережі. Телефон зараз не може зв’язатися з цим комп’ютером.",
   "settings.phone.state.unapproved": "Немає схвалення. Цьому комп’ютеру потрібне ваше схвалення, перш ніж телефон зможе з ним зв’язатися.",
+  "settings.phone.approve": "Схвалити в браузері",
+  "settings.phone.approve_failed": "Не вдалося відкрити сторінку схвалення. Спробуйте ще раз.",
   "settings.phone.connected": "Підключено: {name}",
   "settings.phone.disconnect": "Відключити зараз",
   "settings.phone.disconnect_aria": "Відключити {name} зараз",

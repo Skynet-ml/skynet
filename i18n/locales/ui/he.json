@@ -5945,6 +5945,8 @@
   "settings.phone.state.online": "מוכן לטלפון שלכם",
   "settings.phone.state.offline": "אין חיבור. הטלפון לא יכול להגיע למחשב הזה עכשיו.",
   "settings.phone.state.unapproved": "אין אישור. המחשב הזה צריך את האישור שלכם לפני שהטלפון יוכל להגיע אליו.",
+  "settings.phone.approve": "אישור בדפדפן",
+  "settings.phone.approve_failed": "לא הצלחנו לפתוח את דף האישור. נסו שוב.",
   "settings.phone.connected": "מחובר: {name}",
   "settings.phone.disconnect": "ניתוק עכשיו",
   "settings.phone.disconnect_aria": "ניתוק {name} עכשיו",

@@ -5945,6 +5945,8 @@
   "settings.phone.state.online": "スマートフォンの接続を待っています",
   "settings.phone.state.offline": "オフラインです。現在、スマートフォンからこのコンピューターに接続できません。",
   "settings.phone.state.unapproved": "承認されていません。スマートフォンから接続するには、このコンピューターの承認が必要です。",
+  "settings.phone.approve": "ブラウザーで承認",
+  "settings.phone.approve_failed": "承認ページを開けませんでした。もう一度お試しください。",
   "settings.phone.connected": "接続中: {name}",
   "settings.phone.disconnect": "今すぐ切断",
   "settings.phone.disconnect_aria": "{name} を今すぐ切断",

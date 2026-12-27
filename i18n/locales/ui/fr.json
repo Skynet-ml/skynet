@@ -5945,6 +5945,8 @@
   "settings.phone.state.online": "Prêt pour votre téléphone",
   "settings.phone.state.offline": "Hors ligne. Votre téléphone ne peut pas joindre cet ordinateur pour le moment.",
   "settings.phone.state.unapproved": "Non approuvé. Cet ordinateur a besoin de votre approbation avant que votre téléphone puisse le joindre.",
+  "settings.phone.approve": "Approuver dans le navigateur",
+  "settings.phone.approve_failed": "Impossible d’ouvrir la page d’approbation. Réessayez.",
   "settings.phone.connected": "Connecté : {name}",
   "settings.phone.disconnect": "Déconnecter maintenant",
   "settings.phone.disconnect_aria": "Déconnecter {name} maintenant",

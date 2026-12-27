@@ -103,6 +103,8 @@ if (window.location.protocol === "file:") {
         process.platform === "darwin" || process.platform === "win32"
           ? {
               confirm: (changeId: string): Promise<string> => ipcRenderer.invoke("remote:confirm", changeId),
+              // Opens the approval page in the browser. False when it did not open.
+              approve: (): Promise<boolean> => ipcRenderer.invoke("remote:approve"),
               power: (): Promise<PowerState | null> => ipcRenderer.invoke("remote:power"),
               // The main process keeps the computer awake only while a chat works.
               setWorking: (chat: string, working: boolean): Promise<void> => ipcRenderer.invoke("remote:turn", chat, working),

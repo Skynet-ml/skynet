@@ -3968,6 +3968,8 @@ export type MessageKey =
   | "settings.optimization.title"
   | "settings.phone.all_chats.description"
   | "settings.phone.all_chats.label"
+  | "settings.phone.approve"
+  | "settings.phone.approve_failed"
   | "settings.phone.awake.description"
   | "settings.phone.awake.label"
   | "settings.phone.connected"

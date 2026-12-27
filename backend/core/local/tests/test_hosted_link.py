@@ -8,6 +8,7 @@ import logging
 import re
 import socket
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -33,7 +34,7 @@ from ...storage.models import (
     RemoteControlPhoneModel,
     UserConnectorModel,
 )
-from .. import hosted_link
+from .. import hosted_link, hosted_proxy
 from ..remote import policy
 from .fake_hosted import API_ORIGIN, APP_ORIGIN, FakeHosted
 
@@ -1299,6 +1300,62 @@ def test_the_phones_go_with_the_account(engine: Engine, hosted: FakeHosted, way:
     kept = way == "same account"
     assert _phone_control(engine) == ((True, 1) if kept else (False, 0))
     assert told == ([] if kept else [_USER])
+
+
+@pytest.mark.parametrize("way", ["request", "proxy"])
+def test_an_approval_does_not_look_like_a_sign_out(
+    engine: Engine, hosted: FakeHosted, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """Hosted revokes the old link when it makes the new one. A call with the old token must not remove the phones.
+
+    Args:
+        engine: The database.
+        hosted: The fake server.
+        monkeypatch: Pytest monkeypatch.
+        way: How the call goes to hosted.
+    """
+    _link(engine, hosted)
+    with Session(engine) as session, session.begin():
+        session.add(RemoteControlLimitsModel(username=_USER, enabled=True))
+    old = hosted_link.access_token(engine, _USER)
+    handle, answers, calls = hosted._handle, [], []
+    refused = threading.Event()
+
+    def call() -> None:
+        """Call hosted while the new link is on its way."""
+        if way == "request":
+            answers.append(hosted_link.hosted_get(engine, _USER, "/desktop/v1/whoami")["email"])
+        else:
+            answer = hosted_proxy.forward(
+                engine, _USER, method="GET", path="desktop/v1/whoami", query="", headers={}, body=b""
+            )
+            answers.append(json.loads(b"".join(answer.chunks()))["email"])
+
+    def revoking(request: httpx.Request) -> httpx.Response:
+        """Refuse the old token from the exchange on, and hold the answer of the exchange."""
+        if request.headers.get("authorization") == f"Bearer {old}":
+            refused.set()
+            return hosted._problem(401, "desktop.link_revoked")
+        response = handle(request)
+        if request.url.path == "/desktop/link/token":
+            calls.append(threading.Thread(target=call))
+            calls[0].start()
+            assert refused.wait(5)
+            time.sleep(0.2)
+        return response
+
+    monkeypatch.setattr(hosted_link, "_TRANSPORT", httpx.MockTransport(revoking))
+    told: list[str] = []
+    hosted_link.on_new_link(told.append)
+    try:
+        _link(engine, hosted)
+    finally:
+        hosted_link.on_new_link(None)
+    calls[0].join(5)
+    assert answers == [hosted.email]
+    assert hosted_link.link_status(engine, _USER) is not None
+    assert _phone_control(engine) == (True, 0)
+    assert told == [_USER]
 
 
 def test_a_sign_out_without_phone_control_stores_nothing(engine: Engine, hosted: FakeHosted) -> None:
