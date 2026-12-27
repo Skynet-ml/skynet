@@ -1,0 +1,83 @@
+/// Why a command did not work, or why the phone does not offer it.
+enum ComputerControlsProblem: String, CaseIterable, Equatable {
+    case notSent = "not_sent"
+    case answerLost = "answer_lost"
+    case offline
+    case notConfirmed = "not_confirmed"
+    case noPasscode = "no_passcode"
+    case noConsent = "no_consent"
+    case notAllowed = "not_allowed"
+    /// The last load failed, so the phone does not know what the person would change.
+    case oldState = "old_state"
+    /// The chat changed while the person looked at the question.
+    case changed
+    case modeAboveLimit = "mode_above_limit"
+    case fullAccessOff = "full_access_off"
+    case notSupported = "not_supported"
+    case modelGone = "model_gone"
+    case oldPlan = "old_plan"
+    case busy
+    case sessionOff = "session_off"
+    case notOffered = "not_offered"
+    case notWaiting = "not_waiting"
+    case notSaved = "not_saved"
+    case other
+
+    /// An error that the phone does not know can come after the work, so it is a lost answer.
+    init(_ error: any Error) {
+        switch error as? ComputerControlsError {
+        case .notSent: self = .notSent
+        case .answerLost, nil: self = .answerLost
+        case .refused(let code):
+            self =
+                switch code {
+                case "not_allowed": .notAllowed
+                case "mode_above_limit": .modeAboveLimit
+                case "full_access_off": .fullAccessOff
+                case "effort_not_supported", "fast_not_supported", "mode_not_supported", "plan_not_supported":
+                    .notSupported
+                case "model_not_found": .modelGone
+                case "old_plan": .oldPlan
+                case "busy": .busy
+                case "session_off": .sessionOff
+                case "not_offered": .notOffered
+                case "not_waiting": .notWaiting
+                case "not_saved": .notSaved
+                default: .other
+                }
+        }
+    }
+
+    init(confirming error: any Error) {
+        if case ComputerControlsConfirmError.noPasscode = error { self = .noPasscode } else { self = .notConfirmed }
+    }
+
+    var textKey: String { "mobile.computer_controls.problem.\(rawValue)" }
+}
+
+// Keys of the text catalog.
+
+extension ComputerControlMode {
+    /// The same words as `agent.mode` on the web.
+    var textKey: String { "mobile.computer_controls.mode.\(rawValue)" }
+    /// What the mode does, in plain words.
+    var effectKey: String { textKey + ".effect" }
+}
+
+extension ComputerSessionRequest {
+    /// Names what the session allows.
+    var reachKey: String {
+        switch reach {
+        case .action: "mobile.computer_controls.session.reach.action"
+        case .kind: "mobile.computer_controls.session.reach.\(kind.rawValue)"
+        }
+    }
+}
+
+enum ComputerControlEffort {
+    /// Nothing for a level that this app does not know. The app then shows the word of the computer.
+    static func textKey(_ level: String) -> String? {
+        ["none", "minimal", "low", "medium", "high", "xhigh", "max"].contains(level)
+            ? "mobile.computer_controls.effort.\(level)" : nil
+    }
+}
