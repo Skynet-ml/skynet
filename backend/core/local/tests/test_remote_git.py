@@ -1558,10 +1558,22 @@ class _Desk:
 
 
 @pytest.fixture
-async def desk(world: bridge_tests.World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Desk:
+def built(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let ``world`` take the real handler for Git. A fixture asks for this before ``world``.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    stub = bridge_tests.stub_module
+    monkeypatch.setattr(bridge_tests, "stub_module", lambda name: git_handler if name == "git" else stub(name))
+
+
+@pytest.fixture
+async def desk(built: None, world: bridge_tests.World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Desk:
     """Turn Git on for phones, and connect one.
 
     Args:
+        built: The handler is in place.
         world: The computer.
         tmp_path: Pytest temporary folder.
         monkeypatch: Pytest monkeypatch.
