@@ -315,6 +315,8 @@ async def test_a_turn_goes_on_when_its_client_leaves(
     assert len(agent_mod._DETACHED_TASKS) == 1
     chat.gate.set()
     await _ended()
+    # Collects the request's error, which the next test would find in its log.
+    await client.leave()
     assert _last_reply(chat) == (1, "re: slow")
     assert chat.charged == ["alice@example.com"]
     rejoined = _follow(chat, client.turn_id)
