@@ -1,5 +1,6 @@
 #if canImport(SwiftUI) && canImport(UIKit)
 import SkynetCore
+import SkynetUI
 import SwiftUI
 
 /// Says why the content has no updates. The content stays below it.
@@ -7,9 +8,9 @@ struct ComputerConnectionNotice<Transcript: Sendable>: View {
     let model: ComputerChatModel<Transcript>
 
     var body: some View {
-        if let failure = model.connectionFailure {
+        if let textKey = model.connectionTextKey {
             HStack {
-                Label(LocalizedStringKey(failure.textKey), systemImage: "wifi.slash")
+                Label(LocalizedStringKey(textKey), systemImage: "wifi.slash")
                 Spacer()
                 if model.connection != .stopped(.removed), model.connection != .stopped(.keyChanged) {
                     Button("mobile.computers.try_again") { Task { await model.retry() } }
@@ -51,7 +52,7 @@ struct ComputerChatNotices<Transcript: Sendable>: View {
 
     var body: some View {
         if model.isResultUnknown {
-            row(computerText("mobile.computers.error.answer_lost")) { model.isResultUnknown = false }
+            row(Localized.text("mobile.computers.error.answer_lost")) { model.isResultUnknown = false }
         }
         if let notice = model.notice {
             row(text(notice)) { model.notice = nil }
@@ -60,9 +61,9 @@ struct ComputerChatNotices<Transcript: Sendable>: View {
 
     private func text(_ notice: ComputerChatNotice) -> String {
         if case .answered(let device) = notice {
-            computerText(notice.textKey, ComputerText.name(device))
+            Localized.text(notice.textKey, ComputerText.name(device))
         } else {
-            computerText(notice.textKey)
+            Localized.text(notice.textKey)
         }
     }
 

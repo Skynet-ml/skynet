@@ -1,5 +1,6 @@
 #if canImport(SwiftUI) && canImport(UIKit)
 import SkynetCore
+import SkynetUI
 import SwiftUI
 import UIKit
 
@@ -9,7 +10,7 @@ struct ComputerRouteLabel: View {
 
     var body: some View {
         if let key = model.routeKey {
-            Text(computerText(key)).font(.subheadline).foregroundStyle(.secondary)
+            Text(Localized.text(key)).font(.subheadline).foregroundStyle(.secondary)
         }
     }
 }
@@ -23,7 +24,7 @@ struct ComputerConnectionSection: View {
     var body: some View {
         Section {
             if let key = model.routeKey {
-                LabeledContent("mobile.computer_connection.route", value: computerText(key))
+                LabeledContent("mobile.computer_connection.route", value: Localized.text(key))
             }
             Toggle(
                 "mobile.computer_connection.direct",
@@ -33,7 +34,7 @@ struct ComputerConnectionSection: View {
                 Button("mobile.computer_connection.continue") { model.continueToLocalNetwork() }
             }
             if let key = model.errorKey {
-                Text(computerText(key)).foregroundStyle(.secondary)
+                Text(Localized.text(key)).foregroundStyle(.secondary)
             }
             if model.showsOpenSettings {
                 Button("mobile.computers.open_settings") {

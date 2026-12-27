@@ -357,6 +357,43 @@ struct ComputerChatModelTests {
         #expect(!model.isRunning)
     }
 
+    @Test func aStopDoesNotAnswerARequestOfTheNextTurn() async {
+        let model = await open()
+        let next = ComputerChatApproval(
+            id: "b1", turnID: "t2", kind: .command, tool: "bash", command: "make", folder: "web")
+        await beforeTheAnswer({ await model.stop() }) {
+            await write(model) {
+                $0.turnID = "t2"
+                $0.approvals = [next]
+                $0.questions = []
+            }
+        }
+        #expect(model.answeredHere.isEmpty)
+        await model.approve(next)
+        #expect(link.sent == [.stop(turnID: "t1"), .approve(next)])
+    }
+
+    @Test(arguments: [true, false])
+    func denyAndStopEndTheTextAboutALostAnswer(_ isDeny: Bool) async {
+        let model = await open()
+        model.draft = "a"
+        link.errors = [.answerLost]
+        await model.sendDraft(.steer)
+        #expect(model.isResultUnknown)
+        if isDeny { await model.deny(Self.approval) } else { await model.stop() }
+        #expect(!model.isResultUnknown)
+    }
+
+    @Test func anApprovalNamesItsFolder() async {
+        let model = await open()
+        #expect(model.folderName(Self.approval) == "web")
+        link.policy.continuation.yield(
+            ComputerPolicy(
+                highestMode: .supervised, supportedGroups: [.chats], allowedGroups: [.chats],
+                folders: [.init(id: "web", name: "Shop front")]))
+        await eventually("folders") { model.folderName(Self.approval) == "Shop front" }
+    }
+
     @Test func stopWorksWhileATextIsOnItsWay() async {
         let model = await open()
         model.draft = "a"
@@ -447,6 +484,10 @@ struct ComputerChatModelTests {
         await eventually("failed") { model.connectionFailure == .badEvent }
         #expect(model.transcript == ["hello"])
         #expect(model.obstacle == .loading)
+        #expect(model.connectionTextKey == "mobile.computer_chat.cannot_read")
+        link.state.continuation.yield(.waiting(.badEvent))
+        await eventually("relay") { model.connection != .connected }
+        #expect(model.connectionTextKey == RelayFailure.badEvent.textKey)
     }
 
     @Test func aRemovedPhoneShowsNoContentAlsoWhenItComesLate() async throws {

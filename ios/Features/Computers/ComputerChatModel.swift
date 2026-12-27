@@ -45,7 +45,10 @@ final class ComputerChatModel<Transcript: Sendable> {
     private(set) var isWorking = false
     private(set) var isStopping = false
     /// The requests with an answer of this phone.
-    private(set) var answeredHere: Set<String> = []
+    private(set) var answeredHere: Set<String> {
+        get { panels.context.answeredHere }
+        set { panels.context.answeredHere = newValue }
+    }
 
     @ObservationIgnored private let link: any ComputerChatLink<Transcript>
     @ObservationIgnored private let unlock: ComputerUnlock
@@ -94,6 +97,14 @@ final class ComputerChatModel<Transcript: Sendable> {
         case .waiting(let failure), .stopped(let failure): failure
         case .connecting, .connected: contentFailure
         }
+    }
+
+    /// The text for `connectionFailure`. The relay client connects again after an event that is not
+    /// valid, but a chat that the phone cannot read waits for the person.
+    var connectionTextKey: String? {
+        guard let failure = connectionFailure else { return nil }
+        let isContent = connection == .connected || connection == .connecting
+        return isContent && failure == .badEvent ? "mobile.computer_chat.cannot_read" : failure.textKey
     }
 
     /// The files of the draft are not all on the computer.
@@ -277,6 +288,11 @@ final class ComputerChatModel<Transcript: Sendable> {
         }
     }
 
+    /// The name of the folder of a request. The computer sends only an id with the request.
+    func folderName(_ approval: ComputerChatApproval) -> String {
+        panels.context.policy?.folders.first { $0.id == approval.folder }?.name ?? approval.folder
+    }
+
     /// Approves the request one time. The value is the one that the card shows.
     func approve(_ approval: ComputerChatApproval) async {
         guard approval.shownCommand != nil else { return }
@@ -286,6 +302,7 @@ final class ComputerChatModel<Transcript: Sendable> {
     func deny(_ approval: ComputerChatApproval) async {
         guard canStop, answeredHere.insert(approval.id).inserted else { return }
         notice = nil
+        isResultUnknown = false
         settle(approval.id, after: await send(.deny(approval)))
     }
 
@@ -294,10 +311,15 @@ final class ComputerChatModel<Transcript: Sendable> {
     }
 
     func stop() async {
-        guard canStop, !isStopping, let turnID = status?.turnID else { return }
+        guard canStop, !isStopping, let status, let turnID = status.turnID else { return }
         notice = nil
+        isResultUnknown = false
         isStopping = true
-        if await send(.stop(turnID: turnID)) == nil { answeredHere.formUnion(status?.waitingIDs ?? []) }
+        // The next turn can wait for an answer before the computer says that this one stopped.
+        let stopped = status.waitingIDs
+        if await send(.stop(turnID: turnID)) == nil {
+            answeredHere.formUnion(Set(stopped).intersection(self.status?.waitingIDs ?? []))
+        }
         isStopping = false
     }
 

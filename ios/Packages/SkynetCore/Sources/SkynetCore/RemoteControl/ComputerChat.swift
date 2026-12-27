@@ -68,6 +68,11 @@ public struct ComputerChatApproval: Identifiable, Equatable, Sendable {
         case mcpTool = "mcp_tool"
     }
 
+    /// What "Allow for this session" covers: this one action, or each request of this kind.
+    public enum Reach: String, Sendable {
+        case action, kind
+    }
+
     /// The call id.
     public let id: String
     public let turnID: String
@@ -75,15 +80,18 @@ public struct ComputerChatApproval: Identifiable, Equatable, Sendable {
     public let tool: String
     /// The full arguments. Nothing when the computer did not send all of them.
     public let command: String?
+    /// The id of an approved folder. `ComputerPolicy.folders` has its name.
     public let folder: String
     /// The choices that the request offers. The hash covers them.
     public let choices: [String]
     /// The name of the subagent that asks. It is empty when the computer knows no name.
     public let subagent: String?
+    /// Nothing when the request does not offer "Allow for this session".
+    public let sessionReach: Reach?
 
     public init(
         id: String, turnID: String, kind: Kind, tool: String, command: String?, folder: String,
-        choices: [String] = [], subagent: String? = nil
+        choices: [String] = [], subagent: String? = nil, sessionReach: Reach? = nil
     ) {
         self.id = id
         self.turnID = turnID
@@ -93,6 +101,7 @@ public struct ComputerChatApproval: Identifiable, Equatable, Sendable {
         self.folder = folder
         self.choices = choices
         self.subagent = subagent
+        self.sessionReach = sessionReach
     }
 }
 
