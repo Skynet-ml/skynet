@@ -330,3 +330,75 @@ def test_windows_walks_and_reads_past_no_junction(tmp_path: Path) -> None:
             folder_tree.file_digest(root, name)
     with pytest.raises(FolderTreeError):
         folder_tree.folder_entries(root / "door")
+
+
+def test_an_open_listing_keeps_what_the_walk_keeps(tmp_path: Path) -> None:
+    """The listing for a phone gives the same entries, and leaves out what the caller hides."""
+    root = _write(
+        tmp_path / "app",
+        {
+            ".gitignore": "*.log\nout/\n",
+            "a.log": "1",
+            "out/x": "1",
+            ".git/HEAD": "ref",
+            ".env": "1",
+            "node_modules/a.js": "1",
+            "env/pyvenv.cfg": "",
+            "src/.gitignore": "!a.log\n/b.py\n",
+            "src/a.log": "1",
+            "src/b.py": "1",
+            "src/deep/b.py": "12",
+        },
+    )
+    (root / "link").symlink_to(root / "src", target_is_directory=True)
+    with folder_tree.open_listed(root, lambda _folder, _name: False) as top:
+        walked = [
+            {"path": path, "type": "dir"} if child.is_dir else {"path": path, "type": "file", "size": child.size}
+            for path, child in top.walk()
+        ]
+        with top.below("src/deep") as deep:
+            assert [child.name for child in deep.children()] == ["b.py"]
+        for rel in ("out", "link", "SRC", "src/a.log", ".git"):
+            with pytest.raises(OSError), top.below(rel):
+                pass
+    assert walked == folder_tree.folder_entries(root)[0]
+    with folder_tree.open_listed(root, lambda folder, name: (folder, name) == (root / "src", "deep")) as top:
+        assert "src/deep" not in [path for path, _ in top.walk()]
+        assert "src" in [path for path, _ in top.walk()]
+
+
+def test_an_open_listing_follows_the_gitignore_files_above_it(tmp_path: Path) -> None:
+    """Rules above the folder apply up to the top of its own repository, in any letter case."""
+    repo = _write(
+        tmp_path / "repo",
+        {
+            ".gitignore": "Secret.txt\n/app/top.txt\n/top2.txt\n",
+            "app/secret.txt": "1",
+            "app/top.txt": "1",
+            "app/top2.txt": "1",
+        },
+    )
+
+    def names() -> list[str]:
+        """List the names of the approved folder.
+
+        Returns:
+            The sorted names.
+        """
+        with folder_tree.open_listed(repo / "app", lambda _folder, _name: False) as top:
+            return sorted(child.name for child in top.children())
+
+    assert names() == ["secret.txt", "top.txt", "top2.txt"]
+    (repo / ".git").mkdir()
+    assert names() == ["top2.txt"]
+    # A repository of its own does not follow the one around it.
+    (repo / "app/.git").write_text("gitdir: x")
+    assert names() == ["secret.txt", "top.txt", "top2.txt"]
+
+
+def test_an_open_listing_refuses_a_linked_root(tmp_path: Path) -> None:
+    """A link is not the folder that the person approved."""
+    real = _write(tmp_path / "real", {"a": "1"})
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+    with pytest.raises(OSError), folder_tree.open_listed(tmp_path / "link", lambda _folder, _name: False):
+        pass

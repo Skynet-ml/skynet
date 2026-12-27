@@ -13,17 +13,20 @@ always leaves out git data, installed packages, Python virtual environments,
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import hashlib
 import os
 import re
 import stat
 import threading
-from collections.abc import Iterable
+from collections.abc import Callable, Generator, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..safe_paths import is_redirect
+from ..platform_compat import IS_WINDOWS
+from ..safe_paths import is_redirect, open_file, open_folder, open_root
 from ..safe_paths import open_below as open_no_follow
 
 # Always left out, with or without a .gitignore: tool state and installed
@@ -342,6 +345,224 @@ def is_listed_file(root: str | os.PathLike[str], rel: str) -> bool:
     return False
 
 
+@dataclass(frozen=True)
+class ListedChild:
+    """One kept file or folder directly in a :class:`ListedFolder`."""
+
+    name: str
+    is_dir: bool
+    size: int
+
+
+@dataclass(frozen=True)
+class ListedFolder:
+    """An open folder that lists what :func:`folder_entries` keeps, and less when ``hidden`` says so.
+
+    Each folder is opened from the open folder above it, so a folder that becomes a link during a walk leads nowhere.
+    ``repo_rel`` is the path below the top of the Git repository, which the bases of ``rules`` also start from.
+    """
+
+    descriptor: int
+    path: Path
+    repo_rel: str
+    rules: list[tuple[str, list[_Rule]]]
+    hidden: Callable[[Path, str], bool]
+
+    def children(self) -> list[ListedChild]:
+        """List the kept children, in the order of the disk.
+
+        Returns:
+            The children.
+
+        Raises:
+            OSError: When the folder cannot be read.
+        """
+        with self._scan() as found:
+            return [child for entry in found if (child := self._kept(entry)) is not None]
+
+    def child(self, name: str) -> ListedChild | None:
+        """Find one kept child by its exact name on the disk.
+
+        Args:
+            name: The name.
+
+        Returns:
+            The child, or ``None`` when the listing does not hold it. Another letter case or a short name of Windows
+            gives ``None`` too.
+
+        Raises:
+            OSError: When the folder cannot be read.
+        """
+        with self._scan() as found:
+            return next((self._kept(entry) for entry in found if entry.name == name), None)
+
+    @contextlib.contextmanager
+    def enter(self, name: str) -> Generator[ListedFolder]:
+        """Open a kept child folder.
+
+        Args:
+            name: The name of a child that this folder listed.
+
+        Yields:
+            The open folder.
+
+        Raises:
+            OSError: When it cannot be opened, or is now a link.
+        """
+        descriptor = open_folder(self.descriptor, name)
+        try:
+            yield _listed_folder(descriptor, self.path / name, self._in_repo(name), self.rules, self.hidden)
+        finally:
+            os.close(descriptor)
+
+    @contextlib.contextmanager
+    def below(self, rel: str) -> Generator[ListedFolder]:
+        """Open a kept folder at any depth.
+
+        Args:
+            rel: Its ``/``-joined path below this folder; empty for this folder.
+
+        Yields:
+            The open folder.
+
+        Raises:
+            OSError: When a part is not a kept folder or cannot be opened.
+        """
+        if not rel:
+            yield self
+            return
+        name, _, rest = rel.partition("/")
+        child = self.child(name)
+        if child is None or not child.is_dir:
+            raise FileNotFoundError(errno.ENOENT, "The listing has no such folder", rel)
+        with self.enter(name) as folder, folder.below(rest) as last:
+            yield last
+
+    def walk(self, rel: str = "") -> Generator[tuple[str, ListedChild]]:
+        """Walk through the kept files and folders. A subfolder that cannot be read has no children.
+
+        Args:
+            rel: The path of this folder below the start of the walk.
+
+        Yields:
+            Each child with its path below the start, each folder's children sorted by name.
+        """
+        try:
+            children = sorted(self.children(), key=lambda child: child.name)
+        except OSError:
+            return
+        for child in children:
+            child_rel = f"{rel}/{child.name}" if rel else child.name
+            yield child_rel, child
+            if child.is_dir:
+                with contextlib.suppress(OSError), self.enter(child.name) as folder:
+                    yield from folder.walk(child_rel)
+
+    def _scan(self) -> Any:
+        """Read the entries of the folder that is open, and not of one that took its path.
+
+        Returns:
+            The iterator of :func:`os.scandir`.
+        """
+        # Python cannot list a descriptor on Windows. There, no program can move the folder while it is open.
+        return os.scandir(self.path if IS_WINDOWS else self.descriptor)
+
+    def _in_repo(self, name: str) -> str:
+        """Join a child's name to the path below the top of the repository.
+
+        Args:
+            name: The name.
+
+        Returns:
+            The ``/``-joined path.
+        """
+        return f"{self.repo_rel}/{name}" if self.repo_rel else name
+
+    def _kept(self, entry: os.DirEntry[str]) -> ListedChild | None:
+        """Apply every rule of the listing to one entry.
+
+        Args:
+            entry: The entry from :meth:`_scan`.
+
+        Returns:
+            The child, or ``None`` when it stays out.
+        """
+        path, rel = self.path / entry.name, self._in_repo(entry.name)
+        if (is_redirect(path) if IS_WINDOWS else entry.is_symlink()) or not _name_kept(entry.name):
+            return None
+        try:
+            info = entry.stat(follow_symlinks=False)
+        except OSError:
+            return None
+        is_dir, is_file = stat.S_ISDIR(info.st_mode), stat.S_ISREG(info.st_mode)
+        if not _kind_kept(path, rel, is_dir, is_file, self.rules):
+            return None
+        # Git ignores letter case in these rules on macOS and Windows.
+        if _ignored(rel, is_dir, self.rules, any_case=True) or self.hidden(self.path, entry.name):
+            return None
+        return ListedChild(entry.name, is_dir, 0 if is_dir else info.st_size)
+
+
+@contextlib.contextmanager
+def open_listed(root: Path, hidden: Callable[[Path, str], bool]) -> Generator[ListedFolder]:
+    """Open a folder for a listing that is safe against links that change.
+
+    When the folder is inside a Git repository, the ``.gitignore`` files above it apply too.
+
+    Args:
+        root: The real path of the folder.
+        hidden: Tells whether to leave out a name in a folder, on top of the rules of :func:`folder_entries`.
+
+    Yields:
+        The open folder.
+
+    Raises:
+        OSError: When the folder cannot be opened or is a link.
+    """
+    descriptor = open_root(root)
+    try:
+        repo = next((folder for folder in (root, *root.parents) if os.path.lexists(folder / ".git")), root)
+        rel = root.relative_to(repo).as_posix() if repo != root else ""
+        rules: list[tuple[str, list[_Rule]]] = []
+        above = repo
+        for name in rel.split("/") if rel else ():
+            base = above.relative_to(repo).as_posix() if above != repo else ""
+            rules = _with_gitignore(above, base, rules)
+            above /= name
+        yield _listed_folder(descriptor, root, rel, rules, hidden)
+    finally:
+        os.close(descriptor)
+
+
+def _listed_folder(
+    descriptor: int,
+    path: Path,
+    repo_rel: str,
+    rules: list[tuple[str, list[_Rule]]],
+    hidden: Callable[[Path, str], bool],
+) -> ListedFolder:
+    """Build a :class:`ListedFolder` with the rules of its own ``.gitignore``.
+
+    Args:
+        descriptor: The open folder.
+        path: Its path.
+        repo_rel: Its path below the top of the repository.
+        rules: The rules of every folder above it.
+        hidden: Tells whether to leave out a name in a folder.
+
+    Returns:
+        The folder.
+    """
+    try:
+        with os.fdopen(open_file(descriptor, GITIGNORE), "rb") as ignore_file:
+            if stat.S_ISREG(os.fstat(ignore_file.fileno()).st_mode):
+                text = ignore_file.read().decode("utf-8", errors="replace")
+                rules = [*rules, (repo_rel, parse_gitignore(text))]
+    except OSError:
+        pass
+    return ListedFolder(descriptor, path, repo_rel, rules, hidden)
+
+
 def _visit(
     folder: Path, rel: str, rules: list[tuple[str, list[_Rule]]], entries: list[dict[str, Any]], limit: int | None
 ) -> bool:
@@ -390,13 +611,14 @@ def _visit(
     return True
 
 
-def _ignored(rel: str, is_dir: bool, rules: list[tuple[str, list[_Rule]]]) -> bool:
+def _ignored(rel: str, is_dir: bool, rules: list[tuple[str, list[_Rule]]], *, any_case: bool = False) -> bool:
     """Decide whether the ``.gitignore`` rules leave a path out.
 
     Args:
         rel: The path below the root.
         is_dir: Whether it is a folder.
         rules: The rules of every folder above, highest first.
+        any_case: Match the rules without regard to letter case.
 
     Returns:
         True when the last matching rule of the deepest file that matches ignores it.
@@ -406,7 +628,9 @@ def _ignored(rel: str, is_dir: bool, rules: list[tuple[str, list[_Rule]]]) -> bo
         for rule in reversed(level):
             if rule.dir_only and not is_dir:
                 continue
-            if rule.regex.fullmatch(sub):
+            if rule.regex.fullmatch(sub) or (
+                any_case and re.fullmatch(rule.regex.pattern, sub, re.DOTALL | re.IGNORECASE)
+            ):
                 return not rule.negated
     return False
 
@@ -511,6 +735,8 @@ __all__ = [
     "UNREADABLE_DIGEST",
     "VENV_MARKER",
     "FolderTreeError",
+    "ListedChild",
+    "ListedFolder",
     "file_digest",
     "folder_entries",
     "folder_source_id",
@@ -518,6 +744,7 @@ __all__ = [
     "is_executable",
     "is_os_name",
     "is_private_name",
+    "open_listed",
     "open_no_follow",
     "parse_gitignore",
     "source_id",
