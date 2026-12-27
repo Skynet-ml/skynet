@@ -813,7 +813,6 @@ def _use_fake(change: Callable[[Any, str, Any], None], base: Path, end: str) -> 
     change(cli_turn_runner, "_account_env", lambda *_: {})
     change(cli_turn_runner, "_whole_env", lambda _cli, env: dict(env))
     change(cli_turn_runner.cli_accounts, "choose", lambda _cli: SimpleNamespace(id="first"))
-    change(cli_turn_runner.cli_accounts, "using", lambda *_: contextlib.nullcontext())
     change(cli_run_options, "_account_folders", lambda *_: {})
     change(tempfile, "tempdir", str(base / "turns"))
     (base / "turns").mkdir()

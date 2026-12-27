@@ -380,8 +380,20 @@ class _Setup:
 
     def row(self) -> SetupDraftModel:
         """Read the draft row of ``chat-a``."""
+        return self.row_of("chat-a", "alice")
+
+    def row_of(self, chat: str, owner: str) -> SetupDraftModel:
+        """Read the draft row of a chat.
+
+        Args:
+            chat: The chat.
+            owner: The chat's owner.
+
+        Returns:
+            The row.
+        """
         with Session(self.engine) as session:
-            row = session.get(SetupDraftModel, ("alice", "chat-a"))
+            row = session.get(SetupDraftModel, (owner, chat))
             assert row is not None
             return row
 

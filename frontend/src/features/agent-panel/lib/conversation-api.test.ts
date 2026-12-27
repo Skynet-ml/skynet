@@ -35,7 +35,8 @@ const { deleteConversation, getSharedChat, isChatDeleting, listConversations, to
 
 const { isGuestChat, watchGuestChats } = await import("./guest-chats.ts");
 
-const { BACKGROUND_WAKE } = await import("./screen-agent.ts");
+const { BACKGROUND_WAKE, hideKickoffs } = await import("./screen-agent.ts");
+const { chatWindow } = await import("./compaction.ts");
 
 const ROW = {
   id: "c1",
@@ -428,5 +429,78 @@ test("a load tells a guest's chat from the reader's own", async () => {
   } finally {
     stop();
     globalThis.fetch = realFetch;
+  }
+});
+
+test("the history that the app sends of a compacted chat is the one that the server reads from the store (SKY-1714)", async () => {
+  // The same rows and the same result as `_ROWS` and `_SENT` in the backend's `test_turn_idempotency.py`.
+  const at = { created_at: "2026-11-01T00:00:00Z" };
+  const call = (id: string, tool: string, status: string, payload: object) => ({ id, tool, status, payload });
+  const messages = [
+    { ...at, id: 1, role: "user", content: "old" },
+    { ...at, id: 2, role: "assistant", content: "old reply" },
+    {
+      ...at, id: 3, role: "user", content: "see שלום", model_parts: [[0, 3]],
+      media: [{ id: "m1", name: "a.png", kind: "image" }], compaction: { summary: " The old part. ", kept_turns: 0 },
+    },
+    {
+      ...at, id: 4, role: "assistant", content: "", tool_calls: [
+        call("t1", "read_file", "done", { result: { text: "שלום", lines: [1, 2] } }),
+        call("t2", "read_file", "error", { result: null }),
+        call("t3", "exec_command", "error", { arguments: {} }),
+        call("s1", "run_code", "done", { kind: "code", result: "out" }),
+        call("t4", "read_file", "done", { parentId: "s1", result: "inside" }),
+        call("s2", "run_code", "done", { kind: "code", stopped: true }),
+        call("t5", "read_file", "done", { parentId: "s2", result: "before the cut" }),
+        call("t6", "submit", "done", { result: 1 }),
+      ],
+    },
+    { ...at, id: 5, role: "user", content: "and this", steer: true },
+    { ...at, id: 6, role: "assistant", content: " " },
+    { ...at, id: 7, role: "user", content: BACKGROUND_WAKE },
+    { ...at, id: 8, role: "assistant", content: "done" },
+  ];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json({ ...ROW, messages })) as typeof fetch;
+  try {
+    const { detail } = await loadConversation("c1");
+    const sent = chatWindow(hideKickoffs(detail!.messages));
+    assert.equal(sent.summary, "The old part.");
+    const cutOff = "This call was cut off before it ended. It may have taken effect: check first.";
+    const cutScript =
+      "This script was cut off before it ended. It can have made more calls than the ones listed before it. " +
+      "Check what it changed before you repeat a change.";
+    assert.deepEqual(sent.turns, [
+      { role: "user", content: "see שלום", id: 3, model_parts: [[0, 3]], media: [{ name: "a.png", kind: "image" }] },
+      {
+        role: "assistant", content: "", id: 4, tool_calls: [
+          { tool: "read_file", status: "done", result: '{"text":"שלום","lines":[1,2]}' },
+          { tool: "read_file", status: "error", result: "null" },
+          { tool: "exec_command", status: "error", result: `"${cutOff}"` },
+          { tool: "run_code", status: "done", result: '"out"' },
+          { tool: "read_file", status: "done", result: '"before the cut"' },
+          { tool: "run_code", status: "done", result: `"${cutScript}"` },
+        ],
+      },
+      { role: "user", content: "and this", id: 5 },
+      { role: "user", content: BACKGROUND_WAKE, id: 7 },
+      { role: "assistant", content: "done", id: 8 },
+    ]);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test("a read of a chat notes the turn that runs, and forgets it when it ended", async () => {
+  const { runningTurn } = await import("./stream-events.ts");
+  const real = globalThis.fetch;
+  try {
+    for (const turn_id of ["7", null, "8", undefined]) {
+      globalThis.fetch = (async () => Response.json({ ...ROW, turn_id, messages: [] })) as typeof fetch;
+      await loadConversation("c1");
+      assert.equal(runningTurn("c1"), turn_id ?? null);
+    }
+  } finally {
+    globalThis.fetch = real;
   }
 });
