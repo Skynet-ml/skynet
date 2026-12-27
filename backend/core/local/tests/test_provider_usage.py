@@ -216,26 +216,36 @@ def test_opencode_db_key_needs_the_console_server(tmp_path: Path, monkeypatch: p
     assert provider_usage._opencode_keys() == ["fake-db"]
 
 
-@pytest.mark.parametrize("name", ["XDG_DATA_HOME", "OPENCODE_DB"])
+@pytest.mark.parametrize(
+    "saved",
+    [
+        {"XDG_DATA_HOME": "{root}"},
+        {"OPENCODE_DB": "{root}/opencode/opencode.db"},
+        # OpenCode reads a relative path from its data folder.
+        {"XDG_DATA_HOME": "{root}", "OPENCODE_DB": "dev.db"},
+    ],
+    ids=["data-folder", "database", "relative-database"],
+)
 def test_the_opencode_key_is_in_the_folder_saved_in_its_settings(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saved: dict[str, str]
 ) -> None:
     """Skynet starts OpenCode with the saved variables, so OpenCode's own key is where they point.
 
     Args:
         tmp_path: Holds the moved folder.
         monkeypatch: Replaces the read of OpenCode's database.
-        name: The saved variable.
+        saved: The saved variables; ``{root}`` is the moved folder.
     """
-    folder = tmp_path / "moved" / "opencode"
-    folder.mkdir(parents=True)
-    (folder / "auth.json").write_text(json.dumps({"opencode": {"type": "api", "key": "fake-moved"}}))
-    db = folder / "opencode.db"
+    root = tmp_path / "moved"
+    db = root / "opencode" / ("dev.db" if saved.get("OPENCODE_DB") == "dev.db" else "opencode.db")
+    db.parent.mkdir(parents=True)
     db.touch()
-    monkeypatch.setattr(provider_usage, "_opencode_db_keys", lambda path: ["fake-moved"] if path == db else [])
-    saved = str(tmp_path / "moved" if name == "XDG_DATA_HOME" else db)
-    cli_settings.save_settings("opencode", {"env": {name: saved}})
-    assert provider_usage._opencode_keys() == ["fake-moved"]
+    (db.parent / "auth.json").write_text(json.dumps({"opencode": {"type": "api", "key": "fake-auth"}}))
+    monkeypatch.setattr(provider_usage, "_opencode_db_keys", lambda path: ["fake-db"] if path == db else [])
+    env = {name: value.replace("{root}", str(root)) for name, value in saved.items()}
+    cli_settings.save_settings("opencode", {"env": env})
+    # ``OPENCODE_DB`` moves the database only, not ``auth.json``.
+    assert provider_usage._opencode_keys() == (["fake-auth"] if "XDG_DATA_HOME" in saved else []) + ["fake-db"]
 
 
 def test_opencode_403_means_no_go_plan(monkeypatch: pytest.MonkeyPatch) -> None:

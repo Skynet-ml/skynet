@@ -167,7 +167,8 @@ def _opencode_keys() -> list[str]:
             entry = auth.get(name)
             if isinstance(entry, dict) and entry.get("type") == "api" and isinstance(entry.get("key"), str):
                 keys.append(entry["key"])
-    db = Path(env.get("OPENCODE_DB") or data_dir / "opencode.db")
+    # OpenCode reads a relative path from its data folder; an absolute one replaces it.
+    db = data_dir / (env.get("OPENCODE_DB") or "opencode.db")
     if db.is_file():
         keys.extend(_opencode_db_keys(db))
     return list(dict.fromkeys(key for key in keys if key))

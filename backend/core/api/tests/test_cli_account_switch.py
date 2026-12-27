@@ -732,10 +732,11 @@ def test_a_subagent_runs_the_models_of_the_chats_account_only(
     monkeypatch.setattr(registry.acp_registry, "refresh_providers", no_agents)
     monkeypatch.setattr(registry, "host_cli_models", host_cli_models)
     monkeypatch.setattr(registry, "tagged_rows", tagged_rows)
-    monkeypatch.setattr(claude, "available", lambda: False)
-    monkeypatch.setattr(provider, "available", lambda: True)
-    monkeypatch.setattr(provider, "list_models", listed)
-    monkeypatch.setattr(provider, "list_account_models", listed)
+    # On the class: the undo of a patch on the shared instance leaves an attribute that hides later patches.
+    monkeypatch.setattr(type(claude), "available", lambda self: False)
+    monkeypatch.setattr(type(provider), "available", lambda self: True)
+    monkeypatch.setattr(type(provider), "list_models", staticmethod(listed))
+    monkeypatch.setattr(type(provider), "list_account_models", staticmethod(listed))
     monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
     body: dict[str, Any] = {
         "user_message": "x",
