@@ -242,6 +242,7 @@
     "auth.missing_token": "需要提供身份驗證權杖。",
     "auth.not_configured": "後端尚未設定身份驗證。",
     "auth.desktop_token_not_allowed": "桌面 app 嘅連結做唔到呢個操作。請喺 {term.appName} 網站度做。",
+    "auth.phone_route_not_allowed": "iPhone app 做唔到呢個操作。請喺 {term.appName} 網站度做。",
     "desktop.scope_missing": "桌面 app 嘅連結冇 {scope} 權限。請再連結一次桌面 app。",
     "billing.byok_invalid_endpoint": "自訂供應商端點唔安全或者無效。",
     "billing.byok_key_rejected": "供應商拒絕咗呢條金鑰。請檢查之後再試。",

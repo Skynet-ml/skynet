@@ -1798,6 +1798,32 @@ async def test_a_host_cli_turn_cannot_make_a_schedule(
     assert [target is None for target in targets] == [model is not None]
 
 
+@pytest.mark.parametrize("phone", [True, False])
+async def test_a_phone_turn_cannot_make_a_schedule(world: _World, monkeypatch: pytest.MonkeyPatch, phone: bool) -> None:
+    """A scheduled turn runs with web rights, so a phone's closed route list must not end there (SKY-1709)."""
+    targets: list[Any] = []
+
+    async def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Keep the turn's schedule target.
+
+        Args:
+            **kwargs: The agent's arguments.
+
+        Yields:
+            The reply's end.
+        """
+        targets.append(kwargs["schedule"])
+        yield {"event": "done", "data": {"assistant_message": "Hi.", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    world.app.dependency_overrides[auth_mod.get_authenticated_user] = lambda: auth_mod.AuthenticatedUser(
+        username=_ALICE, role="user", groups=(), desktop=True, link_id="dl_1", phone=phone
+    )
+    response = await world.say("Hello")
+    assert response.status_code == 200, response.text
+    assert [target is None for target in targets] == [phone]
+
+
 async def test_a_scheduled_turn_lets_a_waiting_wake_turn_go_first(
     world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
