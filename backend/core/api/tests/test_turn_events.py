@@ -94,7 +94,11 @@ class _Stream:
         self.task = asyncio.create_task(app(scope, self._receive, self._send))
 
     async def _receive(self) -> dict[str, Any]:
-        """Give the request, and then the end of the connection."""
+        """Give the request, and then the end of the connection.
+
+        Returns:
+            The next ASGI message.
+        """
         if not self._sent:
             self._sent = True
             return {"type": "http.request", "body": self._body, "more_body": False}
@@ -102,7 +106,11 @@ class _Stream:
         return {"type": "http.disconnect"}
 
     async def _send(self, message: Any) -> None:
-        """Take a part of the response, or fail when the client left."""
+        """Take a part of the response, or fail when the client left.
+
+        Args:
+            message: The ASGI message.
+        """
         if self._left.is_set():
             raise OSError("the connection is closed")
         async with self._news:
@@ -111,7 +119,11 @@ class _Stream:
             self._news.notify_all()
 
     async def until(self, text: str) -> None:
-        """Wait until the response holds a text."""
+        """Wait until the response holds a text.
+
+        Args:
+            text: The text.
+        """
         async with asyncio.timeout(5), self._news:
             await self._news.wait_for(lambda: text in self.text or self.task.done())
         assert text in self.text
@@ -123,13 +135,21 @@ class _Stream:
             await asyncio.wait_for(asyncio.shield(self.task), 5)
 
     async def end(self) -> str:
-        """Wait for the whole response."""
+        """Wait for the whole response.
+
+        Returns:
+            The text of the response.
+        """
         await asyncio.wait_for(asyncio.shield(self.task), 10)
         return self.text
 
     @property
     def events(self) -> list[tuple[str, int, str]]:
-        """The events as ``(log_id, n, the event's text)``."""
+        """The events as ``(log_id, n, the event's text)``.
+
+        Returns:
+            One entry for each event with an id, in order.
+        """
         found = []
         for block in self.text.split("\n\n"):
             if block.startswith("id: "):
@@ -140,19 +160,38 @@ class _Stream:
 
     @property
     def turn_id(self) -> str:
-        """The turn's id from ``conversation_meta``."""
+        """The turn's id from ``conversation_meta``.
+
+        Returns:
+            The id.
+        """
         meta = next(text for _, _, text in self.events if text.startswith("event: conversation_meta"))
         return json.loads(meta.partition("data: ")[2])["turn_id"]
 
 
 def _redis(server: fakeredis.FakeServer) -> RedisTurnLogs:
-    """Give one API process its own client of a Redis server."""
+    """Give one API process its own client of a Redis server.
+
+    Args:
+        server: The Redis server.
+
+    Returns:
+        A store with that client.
+    """
     return RedisTurnLogs(fakeredis.FakeAsyncRedis(server=server, decode_responses=True))
 
 
 @pytest.fixture(params=["memory", "redis"])
 def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Any:
-    """Give the server process a store of each kind."""
+    """Give the server process a store of each kind.
+
+    Args:
+        request: Names the kind of store.
+        monkeypatch: Sets the store of the process.
+
+    Returns:
+        The store.
+    """
     made = MemoryTurnLogs() if request.param == "memory" else _redis(fakeredis.FakeServer())
     monkeypatch.setattr(turn_events, "_store", made)
     return made
@@ -160,7 +199,15 @@ def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> An
 
 @pytest.fixture
 def chat(running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch) -> Generator[_RunningChat]:
-    """Serve the chat with the route that follows a turn, as the hosted server does."""
+    """Serve the chat with the route that follows a turn, as the hosted server does.
+
+    Args:
+        running_chat: The chat without the route.
+        monkeypatch: Sets the engine, the wait of a read and the usage of a turn.
+
+    Yields:
+        The chat.
+    """
     running_chat.app.include_router(create_turn_events_router(job_store=agent_store(running_chat)))
     monkeypatch.setattr(agent_mod.get_pi_subagent_stops(), "_engine", running_chat.engine)
     monkeypatch.setattr(turn_events, "_READ_SECONDS", 0.2)
@@ -173,18 +220,46 @@ def chat(running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch) -> Generat
 
 
 def agent_store(chat: _RunningChat) -> Any:
-    """Return the job store of the chat's app."""
+    """Return the job store of the chat's app.
+
+    Args:
+        chat: The served chat.
+
+    Returns:
+        The store.
+    """
     return chat.app.state.job_store
 
 
 def _start(chat: _RunningChat, *, text: str = "slow", detach: bool = True, spec: str = "2.3", **body: Any) -> _Stream:
-    """Send a message whose turn waits for the chat's gate."""
+    """Send a message whose turn waits for the chat's gate.
+
+    Args:
+        chat: The served chat.
+        text: The message.
+        detach: Whether the turn goes on without its client.
+        spec: The server's ASGI version.
+        **body: Other fields of the request; one can replace a default.
+
+    Returns:
+        The request that follows the turn.
+    """
     request = {"user_message": text, "conversation_id": chat.conversation_id, "steer_key": _KEY, "detach": detach}
     return _Stream(chat.app, "POST", _POST, spec=spec, json={**request, **body})
 
 
 def _follow(chat: _RunningChat, turn: str, last: str | None = None, **options: Any) -> _Stream:
-    """Follow a turn."""
+    """Follow a turn.
+
+    Args:
+        chat: The served chat.
+        turn: The turn's id.
+        last: The last event that the client has.
+        **options: ``name`` of the user.
+
+    Returns:
+        The request.
+    """
     return _Stream(chat.app, "GET", f"{_POST}/turns/{turn}/events", last=last, **options)
 
 
@@ -196,7 +271,11 @@ async def _ended() -> None:
 
 
 async def _until(holds: Callable[[], bool]) -> None:
-    """Wait until a condition holds."""
+    """Wait until a condition holds.
+
+    Args:
+        holds: Tells whether it holds.
+    """
     async with asyncio.timeout(5):
         while True:
             if holds():
@@ -205,7 +284,14 @@ async def _until(holds: Callable[[], bool]) -> None:
 
 
 def _last_reply(chat: _RunningChat) -> tuple[int, str]:
-    """Return how many replies to the slow message are stored, and the text of the last one."""
+    """Return how many replies to the slow message are stored, and the text of the last one.
+
+    Args:
+        chat: The served chat.
+
+    Returns:
+        The number and the text; an empty text when there is no reply.
+    """
     replies = chat.stored()[1][3:]
     return len(replies), replies[-1] if replies else ""
 
@@ -571,10 +657,9 @@ async def test_a_lost_redis_ends_only_the_log(
     rejoined = _follow(chat, client.turn_id, f"{client.events[0][0]}:1")
     await rejoined.end()
     assert rejoined.status == 410
-    # Redis is back, but its log has a gap.
+    # Redis is back, and it still has the log with the gap until the writer deletes it.
     store.fails = None
-    if not before:
-        await store.drop(client.turn_id)
+    await _until(lambda: not turn_events._DROPPING)
     rejoined = _follow(chat, client.turn_id)
     await rejoined.end()
     assert rejoined.status == 410
@@ -787,15 +872,22 @@ async def test_a_deploy_ends_a_detached_turn_and_saves_what_it_has(
 
 
 def _expiry(header: str) -> int:
-    """Read when a session token ends."""
+    """Read when a session token ends.
+
+    Args:
+        header: The ``Authorization`` header.
+
+    Returns:
+        The end, in seconds since the epoch.
+    """
     payload = header.removeprefix("Bearer ").split(".")[1]
     return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))["exp"]
 
 
 @pytest.mark.usefixtures("store")
-@pytest.mark.parametrize("detach", [True, False])
+@pytest.mark.parametrize(("detach", "persist"), [(True, True), (False, True), (True, False)])
 async def test_the_turn_does_not_need_the_callers_token(
-    chat: _RunningChat, monkeypatch: pytest.MonkeyPatch, detach: bool
+    chat: _RunningChat, monkeypatch: pytest.MonkeyPatch, detach: bool, persist: bool
 ) -> None:
     """Its tools get a token of its own, which outlives the web app's; an attached turn keeps the caller's."""
     seen: list[str] = []
@@ -806,8 +898,9 @@ async def test_the_turn_does_not_need_the_callers_token(
         yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
 
     monkeypatch.setattr(agent_mod, "run_generalist_agent", note)
-    await _start(chat, detach=detach).end()
-    assert (_expiry(seen[0]) - time.time() > 12 * 3600) is detach
+    await _start(chat, detach=detach, persist=persist).end()
+    # A turn that is not saved runs with its client, also with ``detach``.
+    assert (_expiry(seen[0]) - time.time() > 12 * 3600) is (detach and persist)
 
 
 @pytest.mark.usefixtures("store")
@@ -852,8 +945,26 @@ async def test_the_present_limits_apply_with_no_listener(chat: _RunningChat, mon
     assert not agent_mod._DETACHED_TASKS
 
 
+@pytest.mark.usefixtures("store")
+async def test_a_turn_that_stop_cannot_reach_does_not_detach(chat: _RunningChat) -> None:
+    """Stop finds a turn by its ``steer_key``, so without one nothing could end a turn whose client left."""
+    client = _start(chat, steer_key=None)
+    await client.end()
+    assert client.status == 422
+    assert not agent_mod._DETACHED_TASKS
+    assert chat.charged == []
+
+
 async def _shown(chat: _RunningChat, name: str = "alice@example.com") -> tuple[Any, Any]:
-    """Return the ``turn_id`` of the list row and of the detail."""
+    """Return the ``turn_id`` of the list row and of the detail.
+
+    Args:
+        chat: The served chat.
+        name: The reader.
+
+    Returns:
+        Both ids; ``None`` for one that is not there.
+    """
     [row] = (await chat.request("GET", "/agent/conversations", name=name)).json()
     detail = (await chat.request("GET", f"/agent/conversations/{chat.conversation_id}", name=name)).json()
     return row["turn_id"], detail["turn_id"]

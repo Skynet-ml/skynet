@@ -1,5 +1,5 @@
 {
-  "downloads.search_keywords": "indir uygulama kurulum masaüstü macOS Mac",
+  "downloads.search_keywords": "indir uygulama kurulum masaüstü macOS Mac Windows",
   "downloads.title": "İndirmeler",
   "downloads.back": "{term.appName} uygulamasına dön",
   "downloads.hero": "Nerede çalışırsanız, {term.appName} orada.",
@@ -12,6 +12,8 @@
   "downloads.web_description": "Tarayıcınızda optimize edin. Kurulum gerekmez.",
   "downloads.browser": "Web uygulamasını aç",
   "downloads.mac_app": "Mac uygulaması",
+  "downloads.windows_app": "Windows uygulaması",
+  "downloads.windows_description": "Tüm yığını yerel olarak çalıştırın. Model çağrıları kodlama CLI aboneliğinizi kullanır. Çalıştırmalar için Docker Desktop veya Rancher Desktop gerekir.",
   "downloads.connect_agent": "Ajanınızı bağlayın",
   "downloads.docs": "Belgeler",
   "optimization.reward.not_held_out": "Ayrı tutmak için çok az örnek var. Son puanlar optimize edicinin gördüğü örnekleri kullanır, bu yüzden ayrılmış verilerle elde edilmiş bir sonuç değildir.",

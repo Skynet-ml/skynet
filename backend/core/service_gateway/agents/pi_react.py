@@ -148,7 +148,9 @@ def _without_text_reasoning(signature: type[dspy.Signature]) -> type[dspy.Signat
     return signature
 
 
-def _wire_message(message: dict[str, Any], inline_thought: str = "") -> dict[str, Any] | None:
+def _wire_message(
+    message: dict[str, Any], inline_thought: str = "", open_tag: str = "<think>"
+) -> dict[str, Any] | None:
     """Keep the OpenAI chat fields of one of Pi's tail messages.
 
     The relay moves a reply's inline ``<think>`` block to
@@ -169,6 +171,7 @@ def _wire_message(message: dict[str, Any], inline_thought: str = "") -> dict[str
         inline_thought: The inline thinking that the relay moved out of
             this reply, or ``""``. Only this reply's own block counts, so a
             native thought that ends with another reply's block stays whole.
+        open_tag: The opening tag that the model wrote for this block.
 
     Returns:
         The message with only portable fields, or ``None`` to drop it.
@@ -182,7 +185,7 @@ def _wire_message(message: dict[str, Any], inline_thought: str = "") -> dict[str
             stripped = thought.strip()
             inline = inline_thought if inline_thought and stripped.endswith(inline_thought) else ""
             if inline:
-                content = f"<think>{inline}</think>\n" + (content or "")
+                content = f"{open_tag}{inline}{dict(_THINK_TAGS)[open_tag]}\n" + (content or "")
             native = stripped[: len(stripped) - len(inline)].rstrip() or None
         kept: dict[str, Any] = {"role": "assistant", "content": content}
         if native:
@@ -376,7 +379,7 @@ def output_chunk(output: Any) -> str:
 
 
 # Longest first: "<think>" is not a prefix of "<thinking>", but both share "<think".
-_THINK_TAGS = (("<thinking>", "</thinking>"), ("<think>", "</think>"))
+_THINK_TAGS = (("<thinking>", "</thinking>"), ("<think>", "</think>"), ("<mm:think>", "</mm:think>"))
 
 
 class _InlineThinking:
@@ -385,6 +388,8 @@ class _InlineThinking:
     Some hosts (Fireworks and OpenRouter MiniMax, many OpenAI-compatible
     BYOK endpoints) send the thinking inline in the content. LiteLLM strips
     it only from a whole reply, so a streamed reply keeps it in the content.
+    A host that moves the thinking to its own field can leave the closing
+    tag at the start of the content; that tag is dropped (SKY-1747).
     Text that may be the start of a tag waits for the next chunk.
     """
 
@@ -393,6 +398,7 @@ class _InlineThinking:
         self._state = "start"
         self._pending = ""
         self._close = ""
+        self.open_tag = "<think>"
         self.thought = ""
 
     def feed(self, text: str) -> tuple[str, str]:
@@ -411,11 +417,14 @@ class _InlineThinking:
             head = self._pending.lstrip()
             tag = next(((open_, close) for open_, close in _THINK_TAGS if head.startswith(open_)), None)
             if tag is None:
-                if any(open_.startswith(head) for open_, _ in _THINK_TAGS):
+                if any(mark.startswith(head) for pair in _THINK_TAGS for mark in pair):
                     return "", ""
-                self._state, content, self._pending = "done", self._pending, ""
+                stray = next((close for _, close in _THINK_TAGS if head.startswith(close)), None)
+                content = self._pending if stray is None else head[len(stray) :].lstrip()
+                self._state, self._pending = "done", ""
                 return "", content
-            self._state, self._close, self._pending = "inside", tag[1], head[len(tag[0]) :]
+            self.open_tag, self._close = tag
+            self._state, self._pending = "inside", head[len(self.open_tag) :]
         end = self._pending.find(self._close)
         if end >= 0:
             thinking, content = self._pending[:end], self._pending[end + len(self._close) :].lstrip()
@@ -441,10 +450,11 @@ class _InlineThinking:
         if self._state == "inside":
             self.thought += held
             return held, ""
-        return "", held
+        # A tool-call turn can carry the leftover closing tag and no other text.
+        return "", "" if held.strip() in {close for _, close in _THINK_TAGS} else held
 
 
-def _split_inline_thinking(text: str) -> tuple[str, str]:
+def _split_inline_thinking(text: str, inline: _InlineThinking) -> tuple[str, str]:
     """Split a whole reply into its leading inline ``<think>`` block and its content.
 
     A cache hit streams nothing, so its whole reply goes through the same
@@ -452,11 +462,11 @@ def _split_inline_thinking(text: str) -> tuple[str, str]:
 
     Args:
         text: The assembled reply.
+        inline: A new splitter. It keeps the block's text and tag for the replay.
 
     Returns:
         The thinking and the reply's content.
     """
-    inline = _InlineThinking()
     thinking, content = inline.feed(text)
     more, rest = inline.flush()
     return thinking + more, content + rest
@@ -870,7 +880,7 @@ class ReactOnPi:
         # The messages of the turn's earlier Pi runs, which a later run does not send back.
         self._earlier: list[dict[str, Any]] = []
         # The inline thinking of each reply of this turn, in order; "" for none.
-        self._inline_thoughts: list[str] = []
+        self._inline_thoughts: list[tuple[str, str]] = []
         # Turned off for the rest of the turn when the host refuses the
         # replayed thinking fields.
         self._replay_thinking = True
@@ -1168,12 +1178,12 @@ class ReactOnPi:
         tail = list(self._earlier)
         replies = 0
         for message in raw[first_user + 1 :]:
-            thought = ""
+            block = ("", "<think>")
             if message.get("role") == "assistant":
                 # Pi sends this turn's replies back in order, one per earlier call.
-                thought = self._inline_thoughts[replies] if replies < len(self._inline_thoughts) else ""
+                block = self._inline_thoughts[replies] if replies < len(self._inline_thoughts) else block
                 replies += 1
-            if kept := _wire_message(message, thought):
+            if kept := _wire_message(message, *block):
                 tail.append(kept)
         if not self._replay_thinking:
             tail = _without_thinking(tail) or tail
@@ -1181,7 +1191,7 @@ class ReactOnPi:
         # sees the last step's call and result.
         self._tail = tail
         if self.reply is not None or self._calls > self._react.max_iters + 1:
-            self._inline_thoughts.append("")
+            self._inline_thoughts.append(("", "<think>"))
             yield stop_chunk()
             return
         if self._calls == self._react.max_iters + 1 and (more := self._owed()):
@@ -1234,11 +1244,11 @@ class ReactOnPi:
             if isinstance(output, str):
                 output = {"text": output}
             if isinstance(output, dict) and output.get("text"):
-                thinking, text = _split_inline_thinking(output["text"])
-                if thinking:
+                inline = _InlineThinking()
+                thinking, text = _split_inline_thinking(output["text"], inline)
+                if text != output["text"]:
                     joined = "\n".join(part for part in (output.get("reasoning_content"), thinking) if part)
                     output = {**output, "text": text, "reasoning_content": joined}
-                    inline.thought = thinking
             calls = (output.get("tool_calls") or []) if isinstance(output, dict) else []
             if self._forcing and isinstance(output, dict):
                 kept = [call for call in calls if _wire_call(0, call)["function"]["name"] == SUBMIT_TOOL]
@@ -1249,7 +1259,7 @@ class ReactOnPi:
                 names[index] = _wire_call(index, call)["function"]["name"]
             async for piece in _paced(output_chunk(output), names, budget):
                 yield piece
-        self._inline_thoughts.append(inline.thought.strip())
+        self._inline_thoughts.append((inline.thought.strip(), inline.open_tag))
         self._last_tools = [names[index] for index in sorted(names) if not self._forcing or names[index] == SUBMIT_TOOL]
         if self._forcing and streamed:
             self.dropped_call = any(name != SUBMIT_TOOL for name in names.values())
