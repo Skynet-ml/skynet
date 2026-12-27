@@ -100,11 +100,10 @@ public final class ProviderKeysFlow {
                 if state.keys == nil { await load() }
                 return true
             }
-            if (400..<500).contains(response.status) || ServerProblem(body: response.body).code != nil {
+            guard Self.isUnclear(response) else {
                 state.addFailure = ProviderKeyFailure(response)
                 return false
             }
-            // Without a code, a proxy or a crash answered. The server can have saved the key.
         }
         await load()
         let isNew = known.map { known in
@@ -139,6 +138,12 @@ public final class ProviderKeysFlow {
         state.notice = nil
     }
 
+    /// The answer is no refusal: a proxy or a crash gave it, or the app cannot read it. The server can have done
+    /// the work.
+    private static func isUnclear(_ response: SessionResponse) -> Bool {
+        !(400..<500).contains(response.status) && ServerProblem(body: response.body).code == nil
+    }
+
     private static func notice(ofTested key: ProviderKey) -> ProviderKeyNotice {
         switch key.status {
         case "verified": .works
@@ -155,7 +160,9 @@ public final class ProviderKeysFlow {
         state.busy.insert(id)
         defer { state.busy.remove(id) }
         do {
-            answered(try await client.send(request), number)
+            let response = try await client.send(request)
+            if response.status != 200, Self.isUnclear(response) { throw RequestFailure(response) }
+            answered(response, number)
         } catch {
             // The server can have done the work, so the list decides what is true now.
             await load()

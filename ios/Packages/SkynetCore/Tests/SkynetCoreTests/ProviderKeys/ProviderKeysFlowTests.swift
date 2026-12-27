@@ -131,6 +131,17 @@ private let delete = "DELETE /billing/byok/keys/k1"
         #expect(await server.count(add) == 1)
     }
 
+    /// The server saved the key, but the app cannot read the answer.
+    @Test func anAddWithAnUnreadableAnswerLoadsTheList() async throws {
+        let flow = try await loaded()
+        await server.fail(add, .gateway(201))
+        #expect(await flow.add(providerKeysForm()))
+        #expect(flow.state.notice == .added)
+        #expect(flow.state.addFailure == nil)
+        #expect(flow.state.keys?.count == 2)
+        #expect(await server.count(add) == 1)
+    }
+
     @Test func aSecondTapSendsNothing() async throws {
         let flow = try await loaded()
         await server.hold(add)
@@ -222,6 +233,45 @@ private let delete = "DELETE /billing/byok/keys/k1"
         await flow.delete("k1")
         #expect(flow.state.keys == [])
         #expect(flow.state.notice == nil)
+    }
+
+    @Test(arguments: [500, 502, 504]) func aGatewayErrorAfterADeletionShowsTheNewList(status: Int) async throws {
+        let flow = try await loaded()
+        await server.fail(delete, .gateway(status))
+        await flow.delete("k1")
+        #expect(flow.state.keys == [])
+        #expect(flow.state.notice == nil)
+        #expect(await server.count(delete) == 1)
+    }
+
+    @Test func aGatewayErrorAfterATestShowsTheNewList() async throws {
+        let flow = try await loaded()
+        await server.set(verdict: "invalid")
+        await server.fail(test, .gateway(504))
+        await flow.test("k1")
+        #expect(flow.state.keys?.map(\.state) == [.failed])
+        // The verdict in the list can be from an earlier test, so the notice does not claim this one.
+        #expect(flow.state.notice == .failed(.request(.server)))
+        #expect(await server.count(test) == 1)
+    }
+
+    /// Without a new list, nobody knows what the server did.
+    @Test func aGatewayErrorWithoutANewListKeepsTheKey() async throws {
+        let flow = try await loaded()
+        await server.fail(delete, .gateway(502))
+        await server.fail(list, .requestIsLost)
+        await flow.delete("k1")
+        #expect(flow.state.keys?.count == 1)
+        #expect(flow.state.notice == .failed(.request(.server)))
+        #expect(flow.state.loadFailure == .offline)
+    }
+
+    @Test func aRefusalWithACodeNeedsNoNewList() async throws {
+        let flow = try await loaded()
+        await server.fail(test, .answer(503, #"{"code": "billing.byok_not_configured"}"#))
+        await flow.test("k1")
+        #expect(flow.state.notice == .failed(.request(.server)))
+        #expect(await server.count(list) == 1)
     }
 
     @Test func aRefusedDeletionKeepsTheKey() async throws {
