@@ -17,8 +17,6 @@ public struct RunSetupReview: Sendable, Equatable {
     public let missing: [RunSetupField]
     /// The parts of this setup that only the web app can finish.
     public let desktopParts: [RunSetupDesktopPart]
-    /// The setup holds a value that the phone does not get, so a save from here would erase it.
-    let isReadOnlyHere: Bool
     let savedSecretIDs: [String]
     /// The server cannot read the repository.
     public let repositoryProblem: RunSetupProblem?
@@ -82,20 +80,23 @@ public struct RunSetupKeyChoice: Sendable, Equatable, Identifiable {
 
 /// A part that the setup still needs. The server uses the setup agent's field names.
 public enum RunSetupField: Sendable, Hashable {
-    case goal, repository, paths, localFolder, inputs, engine, model, metric
+    case goal, repository, paths, localFolder, inputs, engine, model, metric, limit
     case other(String)
 
     init(_ name: String) {
         self =
             switch name {
-            case "task_objective": .goal
-            case "repository", "commit": .repository
+            case "task_objective", "task_background": .goal
+            case "repository", "commit", "repo_branch": .repository
             case "editable_paths": .paths
             case "repo_path": .localFolder
-            case "dataset", "data_mode", "input_fields", "split": .inputs
-            case "engine": .engine
-            case "reflection_model_config": .model
+            case "dataset", "data_mode", "input_fields", "expected_field", "column_roles", "split", "split_fractions",
+                "shuffle", "staged_dataset_id":
+                .inputs
+            case "engine", "optimizer_choice": .engine
+            case "reflection_model_config", "model_config": .model
             case "metric_code": .metric
+            case "max_cost_cents": .limit
             default: .other(name)
             }
     }

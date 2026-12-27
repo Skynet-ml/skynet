@@ -58,7 +58,7 @@ struct RunSetupStartsTests {
 
     @Test func aSetupWithNoRunCanGoOnAfterARestartOfTheApp() async throws {
         let store = try store()
-        RunSetupPatches(conversationID: "chat-1", connection: server, store: store).open()
+        store.openSetup = RunSetupOpen(conversationID: "chat-1", pick: nil)
         let starts = RunSetupStarts(store: store)
         #expect(starts.shown == .init(conversationID: "chat-1", status: .unfinished))
         starts.dismiss()
@@ -68,7 +68,7 @@ struct RunSetupStartsTests {
 
     @Test func aStartedSetupIsNotOpenAnyMore() async throws {
         let store = try store()
-        RunSetupPatches(conversationID: "chat-1", connection: server, store: store).open()
+        store.openSetup = RunSetupOpen(conversationID: "chat-1", pick: nil)
         let starts = RunSetupStarts(store: store)
         await (opened(starts)).start()
         #expect(starts.shown?.status == .started(runID: "run-1"))

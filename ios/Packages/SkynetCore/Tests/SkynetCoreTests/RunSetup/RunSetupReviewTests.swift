@@ -44,26 +44,20 @@ struct RunSetupReviewTests {
 
     // MARK: Parts that stay on the computer
 
-    @Test func aSetupWithATypedSecretDoesNotChangeHere() async throws {
+    /// The server puts the value back into each save from a phone.
+    @Test func aTypedSecretStaysWithEachChangeAndBlocksOnlyTheStart() async throws {
         server.unsupported = ["typed_secrets"]
         server.typedSecrets = ["TOKEN"]
         let model = await opened()
         #expect(model.state.onComputer == [.onComputer(.newSecret(name: nil))])
-        #expect(!model.state.canChange)
-        #expect(!model.state.canStart)
         model.setLimit(cents: 100)
-        #expect(model.state.limitCents == 300)
         await model.setModel(.init(name: "openai/gpt-large", label: "Large", payment: .credit))
-        #expect(server.sent("PUT /wizard/setup-draft").isEmpty)
-    }
-
-    /// The person typed the secret on the web after this review.
-    @Test func aSecretThatTheReviewDoesNotShowIsNotErased() async {
-        let model = await opened()
-        server.typedSecrets = ["TOKEN"]
-        await model.setModel(.init(name: "openai/gpt-large", label: "Large", payment: .credit))
-        #expect(server.sent("PUT /wizard/setup-draft").isEmpty)
-        #expect(model.state.notice == .problem(.onComputer))
+        await model.setEngine(.init(id: "gepa", label: "GEPA", isAvailable: true))
+        #expect(server.model == "openai/gpt-large")
+        #expect(server.engine == "gepa")
+        #expect(server.typedSecrets == ["TOKEN"])
+        #expect(model.state.notice == nil)
+        #expect(!model.state.canStart)
     }
 
     /// The repository needs a secret that nobody saved. The draft holds no value that a save could erase.
@@ -471,12 +465,45 @@ struct RunSetupReviewTests {
 
     @Test func aChangeByTheAgentKeepsThePayerAndDoesNotRaiseTheLimit() async {
         let first = await chosen()
+        first.close()
+        server.holder = nil
+        server.agentWrites(model: "openai/gpt-mini", engine: "gepa", limit: 900)
+        server.holder = nil
+        let model = await openedAgain(first)
+        #expect(model.state.review?.engine == "gepa")
+        expectChoice(model)
+        #expect(model.state.canStart)
+    }
+
+    /// The open page of the web app starts a new config on credit, also for the same model.
+    @Test func aChangeOnTheWebPageKeepsThePayer() async {
+        server.payment = openAIKey
+        let first = await chosen()
         server.payment = ["token_source": "managed"]
-        server.limit = 900
         server.revision += 1
         await first.refresh()
         expectChoice(first)
         expectChoice(await openedAgain(first))
+    }
+
+    /// A phone's turn has its own lease id. The review is read-only until its end, and then it has the new setup.
+    @Test func theAgentOfThisPhoneIsNotAnotherDevice() async {
+        let first = await chosen()
+        first.close()
+        server.holder = nil
+        server.agentWrites(model: "openai/gpt-large", limit: 900)
+        let model = await openedAgain(first)
+        #expect(model.state.lease == .agent)
+        #expect(model.state.lease.text == RunSetupText("lease.agent"))
+        #expect(!model.state.canStart)
+        server.agentWrites(model: "openai/gpt-mini", engine: "gepa")
+        server.holder = nil
+        await nextLook()
+        #expect(model.state.lease == .held)
+        #expect(model.state.review?.engine == "gepa")
+        #expect(model.state.review?.revision == server.revision)
+        expectChoice(model)
+        #expect(model.state.canStart)
     }
 
     @Test func aLaterKeyAndALowerLimitInTheSetupWin() async {

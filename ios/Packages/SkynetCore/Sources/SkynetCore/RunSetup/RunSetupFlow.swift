@@ -36,8 +36,8 @@ public final class RunSetupFlow {
         public internal(set) var hasChat = false
         /// The chat of this setup, once the server has it.
         public internal(set) var conversationID: String?
-        /// How the agent's changes come into the setup.
-        public internal(set) var patches = RunSetupPatches.State()
+        /// `nil` until the chat loaded.
+        public internal(set) var turn: RunSetupTurn?
         /// The app opens this run.
         public internal(set) var startedRunID: String?
 
@@ -45,8 +45,8 @@ public final class RunSetupFlow {
             !hasChat && [goal, measure].allSatisfy { $0.contains { !$0.isWhitespace } }
         }
 
-        /// The review shows the stored setup, so it waits until all changes of the agent are there.
-        public var canOpenReview: Bool { conversationID != nil && patches.isDone }
+        /// More changes can come while a turn runs.
+        public var canOpenReview: Bool { conversationID != nil && turn?.isWorking == false }
     }
 
     public private(set) var state = State() {
@@ -63,9 +63,9 @@ public final class RunSetupFlow {
     }
 
     private let chat: any RunSetupChat
-    private let makePatches: (String, RunSetupPick?) -> RunSetupPatches
-    private var patches: RunSetupPatches?
-    private let makeReview: (String) -> RunSetupReviewModel
+    private let client: RunSetupClient
+    private let store: RunSetupStore
+    private let makeReview: (String, RunSetupPick?) -> RunSetupReviewModel
     private var pick: RunSetupPick?
     private var chatNumber = 0
 
@@ -75,20 +75,22 @@ public final class RunSetupFlow {
     ///   - opensChat: The setup is not ready, so the flow begins at the chat.
     public init(
         gitHub: GitHubConnectModel, picker: RepositoryPickerModel, chat: any RunSetupChat,
-        conversationID: String? = nil, opensChat: Bool = false,
-        makePatches: @escaping (String, RunSetupPick?) -> RunSetupPatches,
-        makeReview: @escaping (String) -> RunSetupReviewModel
+        connection: any RunSetupConnection, store: RunSetupStore, conversationID: String? = nil,
+        opensChat: Bool = false, makeReview: @escaping (String, RunSetupPick?) -> RunSetupReviewModel
     ) {
         self.gitHub = gitHub
         self.picker = picker
         self.chat = chat
-        self.makePatches = makePatches
+        client = RunSetupClient(connection: connection)
+        self.store = store
         self.makeReview = makeReview
         if let conversationID {
             state.conversationID = conversationID
             state.hasChat = true
             state.place = opensChat ? .goal : .review
-            followPatches(conversationID)
+            let open = store.openSetup
+            pick = open?.conversationID == conversationID ? open?.pick : nil
+            keepOpen()
         }
         gitHub.onConnected = { [weak self] in self?.connected() }
         picker.onNeedsGitHub = { [weak self] in self?.lostGitHub() }
@@ -135,31 +137,35 @@ public final class RunSetupFlow {
     public func chatBegan(_ id: String) {
         guard state.hasChat, state.conversationID == nil else { return }
         state.conversationID = id
-        followPatches(id)
+        keepOpen()
     }
 
-    /// The chat on the screen changed. The agent's changes in it go into the setup.
-    public func chatChanged(_ chat: ChatModel.State) { patches?.follow(chat) }
+    /// The chat on the screen changed.
+    public func chatChanged(_ chat: ChatModel.State) {
+        guard chat.conversationID != nil, chat.conversationID == state.conversationID, chat.phase == .ready else {
+            return
+        }
+        let turn = RunSetupTurn(chat)
+        if turn != state.turn { state.turn = turn }
+    }
 
-    /// The setup for the agent, just before a message starts a turn. It has each saved change of the last turn.
+    /// The setup for the agent, just before a message starts a turn. `nil` when the chat has none any more.
     public func agentFields(_ chat: ChatModel.State) async throws -> [String: ChatJSON]? {
-        guard let id = chat.conversationID else { return firstFields() }
+        guard let id = chat.conversationID else { return withPick(RunSetupSession.newAgentFields) }
         chatBegan(id)
         do {
-            guard let patches, patches.conversationID == id else { throw RunSetupFailure.unreachable }
-            return try await patches.agentFields(chat)
+            guard state.conversationID == id, !chat.hasLostTurn else { throw RunSetupFailure.unreachable }
+            if let fields = try await client.agentFields(id) { return withPick(fields) }
+            // Its run started, or a person deleted it.
+            store.endSetup(id)
+            return nil
         } catch {
             throw ChatFailure(RunSetupFailure(error))
         }
     }
 
-    public func saveAgain() { patches?.retry() }
-
-    public func dismissPatchNotes() { patches?.dismissNotes() }
-
     public func openReview() {
         guard state.step == .goal, state.canOpenReview, let id = state.conversationID else { return }
-        patches?.close()
         state.place = .review
         showReview(id)
     }
@@ -169,7 +175,7 @@ public final class RunSetupFlow {
         guard state.step == .review || state.step == .start, review?.state.pendingStart == nil else { return }
         review?.close()
         state.place = .goal
-        patches?.open()
+        keepOpen()
     }
 
     public func goToStart() {
@@ -200,15 +206,11 @@ public final class RunSetupFlow {
 
     public func enterForeground() async {
         if state.step == .review || state.step == .start { review?.open() }
-        if state.step == .goal { patches?.open() }
         // The person can connect GitHub in the browser while the app is in the background.
         if state.step == .connect { await begin() }
     }
 
-    public func enterBackground() {
-        review?.close()
-        patches?.close()
-    }
+    public func enterBackground() { review?.close() }
 
     // MARK: Parts
 
@@ -232,7 +234,7 @@ public final class RunSetupFlow {
 
     private func prepareReview(_ id: String) {
         if review?.conversationID != id {
-            let review = makeReview(id)
+            let review = makeReview(id, pick)
             review.onNeedsGitHub = { [weak self] in self?.lostGitHub() }
             review.onReviewAgain = { [weak self] in
                 if self?.state.place == .start { self?.state.place = .review }
@@ -243,25 +245,20 @@ public final class RunSetupFlow {
         }
     }
 
-    /// The setup of a chat that the server does not have yet.
-    private func firstFields() -> [String: ChatJSON] {
-        RunSetupSession(newFor: "", pick: pick).agentFields
+    /// The app can end before the run starts, and the next start of the app then opens this setup.
+    private func keepOpen() {
+        guard state.place == .goal, let id = state.conversationID else { return }
+        store.openSetup = RunSetupOpen(conversationID: id, pick: pick)
     }
 
-    private func followPatches(_ id: String) {
-        let patches = makePatches(id, pick)
-        patches.onChange = { [weak self] in self?.state.patches = $0 }
-        self.patches = patches
-        state.patches = patches.state
-        if state.place == .goal { patches.open() }
+    private func withPick(_ fields: [String: ChatJSON]) -> [String: ChatJSON] {
+        guard let pick, fields["repository"] == nil, fields["repo_path"] == nil else { return fields }
+        return fields.merging(["repository": .string(pick.repository), "repo_branch": .string(pick.branch)]) { $1 }
     }
 
     private func dropChat() {
         chatNumber += 1
-        patches?.close()
-        patches?.onChange = nil
-        patches = nil
-        state.patches = RunSetupPatches.State()
+        state.turn = nil
         review?.close()
         review = nil
         state.conversationID = nil

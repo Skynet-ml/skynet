@@ -24,7 +24,8 @@ final class FakeSetupServer: RunSetupConnection {
 
     var revision = 3
     var hasSetup = true
-    /// The names of the secrets that a person typed on the web.
+    var repository = "octo/parser"
+    /// The names of the secrets that a person typed on the web. Only the server has their values.
     var typedSecrets: [String] = []
     var engine = "auto"
     var model = "openai/gpt-mini"
@@ -79,7 +80,7 @@ final class FakeSetupServer: RunSetupConnection {
             let writer = body["writer"].string!
             if holder == nil { holder = writer }
             return .ok([
-                "held": holder == writer, "holder": holder!, "agent": holder == "agent:turn",
+                "held": holder == writer, "holder": holder!, "agent": holder!.hasPrefix("agent:"),
                 "expires_at": "2026-12-27T10:00:30Z",
             ])
         case "GET /wizard/setup-draft/review":
@@ -87,8 +88,16 @@ final class FakeSetupServer: RunSetupConnection {
         case "GET /wizard/setup-draft": return .ok(slot(changed: false))
         case "PUT /wizard/setup-draft":
             guard query(request, "base_revision") == "\(revision)" else { return .ok(slot(changed: false)) }
-            guard query(request, "writer") == holder else { return .error(409, "wizard.setup_draft.locked") }
+            // The phone may save beside its own turn.
+            guard [query(request, "writer"), Self.phoneTurn].contains(holder) else {
+                return .error(409, "wizard.setup_draft.locked")
+            }
             let state = Self.wizardState(body)
+            let repo = state["task"]["repo"]
+            // `keep_hidden_parts`: a typed value stays only with its entry and its repository.
+            let kept = (repo["secrets"].array ?? []).map { $0["name"].string! }
+            typedSecrets = repo["repository"].string == repository ? typedSecrets.filter(kept.contains) : []
+            repository = repo["repository"].string!
             engine = state["optimizer"]["choice"].string!
             model = state["optimizer"]["reflectionModel"]["name"].string!
             payment = state["optimizer"]["reflectionModel"].object!.filter { ["token_source", "byok_provider"].contains($0.key) }
@@ -99,6 +108,18 @@ final class FakeSetupServer: RunSetupConnection {
             return .ok(["balance_cents": balance, "pricing": ["usage_markup": 1.1]])
         default: return .error(404, "unknown")
         }
+    }
+
+    static let phoneTurn = "agent:phone-turn"
+
+    /// The server saves the fields of a phone's turn (`phone_turn.py`). A model that keeps its name keeps its payment.
+    func agentWrites(model name: String? = nil, engine: String? = nil, limit: Int? = nil) {
+        if let name, name != model { (model, payment) = (name, ["token_source": "managed"]) }
+        self.engine = engine ?? self.engine
+        self.limit = limit ?? self.limit
+        hasSetup = true
+        revision += 1
+        if holder == nil { holder = Self.phoneTurn }
     }
 
     private func submit(_ request: RunSetupRequest, _ body: SetupJSON) -> RunSetupResponse {
@@ -132,6 +153,7 @@ final class FakeSetupServer: RunSetupConnection {
     /// `load_run_setup`: the server reads no repository for a setup with an unsupported part or a wrong name, and
     /// then it lists a metric of the repository as missing.
     private var allMissing: [String] {
+        let missing = (repository.isEmpty ? ["repository"] : []) + missing
         let isUnread =
             repositoryError != nil || unsupported.contains { $0 != "repository_secrets" }
             || !Set(missing).isDisjoint(with: ["repository", "commit"])
@@ -156,7 +178,7 @@ final class FakeSetupServer: RunSetupConnection {
         let isReady = allMissing.isEmpty && unsupported.isEmpty && !repositoryBlocks
         return [
             "conversation_id": "chat-1", "revision": revision, "name": "", "goal": "Make the parser faster",
-            "background": "", "repository": "octo/parser", "repo_provider": "github", "branch": "main", "commit": "",
+            "background": "", "repository": repository, "repo_provider": "github", "branch": "main", "commit": "",
             "editable_paths": ["src"], "changed_files": ["metric.py"], "setup_command": "",
             "metric": [
                 "kind": "python", "source": "draft", "text": "def score(): ...", "command": NSNull(),
@@ -176,10 +198,10 @@ final class FakeSetupServer: RunSetupConnection {
         // A phone gets each value blank.
         let secrets = typedSecrets.map { #"{"name":"\#($0)","value":"","allowedHosts":""}"# }.joined(separator: ",")
         let session =
-            #"{"account":"dana","state":{"step":"task","level":"expert","task":{"repo":{"secrets":[\#(secrets)]}},"inputs":{"split":{"train":0.7},"shuffle":true,"rowCount":1},"optimizer":{"choice":"\#(engine)","reflectionModel":{"name":"\#(model)","token_source":"managed","max_tokens":9},"followsDefaults":{"taskModel":true,"reflectionModel":true},"budgetUncapped":false,"maxCostCents":null}}}"#
+            #"{"account":"dana","state":{"step":"task","level":"expert","task":{"repo":{"repository":"\#(repository)","branch":"main","commit":"","secrets":[\#(secrets)]}},"inputs":{"split":{"train":0.7},"shuffle":true,"rowCount":1},"optimizer":{"choice":"\#(engine)","reflectionModel":{"name":"\#(model)","token_source":"managed","max_tokens":9},"followsDefaults":{"taskModel":true,"reflectionModel":true},"budgetUncapped":false,"maxCostCents":null}}}"#
         return [
             "revision": revision, "changed": changed,
-            "draft": [
+            "draft": !hasSetup ? NSNull() : [
                 "left_at": 1_766_000_000_000, "chat": ["id": "c"], "staged_dataset_id": NSNull(),
                 "values": ["skynet.wizard.session.v1": session, "skynet.wizard.screen.v1": "task"],
             ] as [String: Any],

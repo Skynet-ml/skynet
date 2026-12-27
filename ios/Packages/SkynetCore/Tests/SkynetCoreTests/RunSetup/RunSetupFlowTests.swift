@@ -30,13 +30,10 @@ struct RunSetupFlowTests {
             gitHub: GitHubConnectModel(
                 connection: server, callback: GitHubCallback(urlScheme: "skynet-ios")!, sheet: sheet),
             picker: RepositoryPickerModel(connection: server, pace: clock.pace), chat: chat,
-            conversationID: conversationID, opensChat: opensChat,
-            makePatches: { [server, clock, store] id, pick in
-                RunSetupPatches(conversationID: id, pick: pick, connection: server, store: store, pace: clock.pace)
-            }
-        ) { [server, clock, store] id in
+            connection: server, store: store, conversationID: conversationID, opensChat: opensChat
+        ) { [server, clock, store] id, pick in
             RunSetupReviewModel(
-                conversationID: id, connection: server, writer: "phone-1", store: store,
+                conversationID: id, connection: server, writer: "phone-1", store: store, pick: pick,
                 pendingStart: pendingStart, pace: clock.pace)
         }
     }
@@ -77,29 +74,135 @@ struct RunSetupFlowTests {
         return flow
     }
 
-    @Test func theReviewWaitsForTheChangesOfTheAgent() async {
+    @Test func theReviewWaitsForTheEndOfTheTurn() async {
         let flow = await atGoal()
-        await setupEventually("the phone knows the setup") { store.patchRecord("chat-1") != nil }
         flow.chatChanged(Self.chat(isWorking: true))
         flow.openReview()
         #expect(flow.state.step == .goal)
-        #expect(flow.state.patches.text == RunSetupText("save.working"))
+        var lost = Self.chat()
+        lost.turnRows = [ChatRow(id: "end", content: .ending(.lost))]
+        flow.chatChanged(lost)
+        #expect(!flow.state.canOpenReview)
 
-        var call = ChatToolCall(id: "call-1", tool: "update_wizard_state", status: .done)
-        call.result = .object(["wizard_state": .object(["optimizer_choice": .string("gepa")])])
-        server.isOnline = false
-        flow.chatChanged(Self.chat(call))
-        await setupEventually("the save fails") { flow.state.patches.status == .failed(.noConnection) }
-        #expect(flow.state.patches.text == RunSetupText("save.failed"))
+        server.agentWrites(engine: "gepa")
+        server.holder = nil
+        flow.chatChanged(Self.chat(isWorking: false, Self.call(["revision": 4, "fields": ["optimizer_choice"]])))
+        #expect(flow.state.turn?.notes == [])
         flow.openReview()
-        #expect(flow.state.step == .goal)
+        await setupEventually("the review is ready") { flow.review?.state.canStart == true }
+        #expect(flow.review?.state.review?.engine == "gepa")
+        // The server saved it. The phone sends no copy.
+        #expect(server.sent("PUT /wizard/setup-draft").isEmpty)
+    }
 
-        server.isOnline = true
-        flow.saveAgain()
-        await setupEventually("the change is saved") { flow.state.canOpenReview }
+    private static func call(_ answer: [String: Any], id: String = "call-1") -> ChatToolCall {
+        let data = try! JSONSerialization.data(withJSONObject: ["setup_draft": answer, "wizard_state": [String: Any]()])
+        var call = ChatToolCall(id: id, tool: "update_wizard_state", status: .done)
+        call.result = try! JSONDecoder().decode(ChatJSON.self, from: data)
+        return call
+    }
+
+    /// Unsaved changes do not close the review.
+    @Test func eachFieldThatIsNotSavedHasAReason() async {
+        let flow = await atGoal()
+        func notes(_ answer: [String: Any]) -> [RunSetupText]? {
+            flow.chatChanged(Self.chat(Self.call(answer)))
+            #expect(flow.state.canOpenReview)
+            return flow.state.turn?.notes
+        }
+        func text(_ name: String) -> RunSetupText { RunSetupText(name) }
+        #expect(
+            notes(["revision": 4, "fields": ["job_name"], "skipped": ["staged_dataset_id", "input_fields", "run_code"]])
+                == [text("save.left_out"), text("review.inputs"), text("computer.other")])
+        let refusals = [
+            ("locked", "save.locked"), ("submitting", "save.ended"), ("deleted", "save.ended"),
+            ("refused", "save.failed"), ("failed", "save.failed"), ("newer", "save.failed"),
+        ]
+        for (reason, name) in refusals {
+            let skipped = ["task_objective", "repo_branch", "max_cost_cents", "model_config"]
+            #expect(
+                notes(["revision": 0, "fields": [String](), "skipped": skipped, "reason": reason, "note": "Tell"])
+                    == [name, "goal.title", "repository.title", "review.limit", "review.model"].map(text))
+        }
+        let full: [String: Any] = [
+            "revision": 4, "fields": [String](), "skipped": ["metric_code"], "reason": "refused",
+            "code": "user.storage.quota_exceeded",
+        ]
+        #expect(notes(full) == [text("problem.storage"), text("save.failed"), text("review.metric")])
+    }
+
+    @Test func aLaterSaveAndTheNextTurnEndTheNote() async {
+        let flow = await atGoal()
+        let failed = Self.call(["revision": 0, "fields": [String](), "skipped": ["job_name"], "reason": "failed"])
+        var chat = Self.chat(failed)
+        flow.chatChanged(chat)
+        #expect(flow.state.turn?.unsaved.count == 1)
+        var steer = ChatMessage(role: .user, text: "And faster")
+        steer.isSteer = true
+        chat.turnRows.append(ChatRow(id: "steer", content: .user(steer)))
+        flow.chatChanged(chat)
+        #expect(flow.state.turn?.unsaved.count == 1)
+        // A script writes the field again.
+        let child = ChatToolRow(
+            call: Self.call(["revision": 5, "fields": ["job_name"]], id: "call-2"), awaitsApproval: false, children: [])
+        let script = ChatToolRow(
+            call: ChatToolCall(id: "script", tool: "run", status: .done), awaitsApproval: false, children: [child])
+        var saved = chat
+        saved.turnRows.append(
+            ChatRow(id: "more", content: .work(ChatWork(items: [.tool(script)], isRunning: false, seconds: nil))))
+        flow.chatChanged(saved)
+        #expect(flow.state.turn?.unsaved == [])
+        chat.turnRows.append(ChatRow(id: "next", content: .user(ChatMessage(role: .user, text: "Go on"))))
+        flow.chatChanged(chat)
+        #expect(flow.state.turn?.unsaved == [])
+    }
+
+    // MARK: The repository of a new setup
+
+    /// The agent knows the repository from the chat, so it writes only the other parts.
+    @Test(arguments: [false, true]) func theReviewPutsThePickedRepositoryIntoTheSetup(appRestarts: Bool) async throws {
+        (server.hasSetup, server.repository, server.revision) = (false, "", 0)
+        var flow = await atGoal()
+        #expect(try await flow.agentFields(Self.chat())?["repository"] == .string("octo/parser"))
+        server.agentWrites(engine: "gepa")
+        server.holder = nil
+        if appRestarts {
+            flow = self.flow(conversationID: "chat-1", opensChat: true)
+            await flow.begin()
+            flow.chatChanged(Self.chat())
+        }
+        #expect(try await flow.agentFields(Self.chat())?["repository"] == .string("octo/parser"))
+        flow.openReview()
+        await setupEventually("the review is ready") { flow.review?.state.canStart == true }
+        #expect(flow.review?.state.review?.repository == "octo/parser")
         #expect(server.engine == "gepa")
+        #expect(server.sent("PUT /wizard/setup-draft").count == 1)
+    }
+
+    @Test func aRepositoryOfTheAgentOrOfAnotherDeviceStays() async {
+        let flow = await atGoal()
+        server.repository = "octo/site"
         flow.openReview()
-        #expect(flow.state.step == .review)
+        await setupEventually("the review is ready") { flow.review?.state.canStart == true }
+        #expect(flow.review?.state.review?.repository == "octo/site")
+        #expect(server.sent("PUT /wizard/setup-draft").isEmpty)
+    }
+
+    @Test func aRepositoryThatWouldEraseATypedSecretStaysOut() async {
+        let flow = await atGoal()
+        (server.repository, server.typedSecrets) = ("", ["TOKEN"])
+        flow.openReview()
+        await setupEventually("the review loads") { flow.review?.state.phase == .ready }
+        #expect(flow.review?.state.missing == [.missing(.repository)])
+        #expect(server.typedSecrets == ["TOKEN"])
+    }
+
+    @Test func aChatWithAStartedRunSendsNoSetup() async throws {
+        let flow = await atGoal()
+        #expect(store.openSetup?.conversationID == "chat-1")
+        server.hasSetup = false
+        #expect(try await flow.agentFields(Self.chat()) == nil)
+        #expect(store.openSetup == nil)
     }
 
     @Test func theFirstMessageNamesThePickedRepository() async throws {

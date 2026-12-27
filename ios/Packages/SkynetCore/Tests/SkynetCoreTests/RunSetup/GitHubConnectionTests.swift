@@ -191,21 +191,27 @@ struct GitHubConnectionTests {
             #expect(query(request, "username") == "dana")
             return .ok([
                 "total": ids.count,
-                "items": ids.dropFirst(offset).prefix(50).map { ["optimization_id": $0, "name": "Run \($0)"] },
+                "items": ids.dropFirst(offset).prefix(50).map {
+                    [
+                        "optimization_id": $0, "name": "Run \($0)",
+                        "stop_reason": $0.hasPrefix("budget") ? "budget_reached" : NSNull(),
+                    ]
+                },
             ])
         }
     }
 
     @Test func disconnectNamesTheRunsThatNeedIt() async {
-        openRuns(["running": (0..<60).map { "r\($0)" }, "paused": ["p", "r1"]])
+        openRuns(["running": (0..<60).map { "r\($0)" }, "paused": ["p", "r1"], "stopped": ["old", "budget"]])
         let model = GitHubDisconnectModel(connection: server, me: "dana")
         await model.ask()
         guard case .ready(let runs) = model.state.prompt else {
             Issue.record("no list")
             return
         }
-        #expect(runs.count == 61)
-        #expect(runs.last == RunSetupOpenRun(id: "p", name: "Run p"))
+        #expect(runs.count == 62)
+        // A run that stopped at its budget limit can continue.
+        #expect(runs.suffix(2).map(\.id) == ["p", "budget"])
         #expect(server.isGitHubConnected)
         await model.confirm()
         #expect(model.state.prompt == .notConnected)

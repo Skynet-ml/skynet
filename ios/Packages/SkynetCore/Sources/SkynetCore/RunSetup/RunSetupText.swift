@@ -88,28 +88,30 @@ extension RunSetupReviewModel.Notice {
     }
 }
 
-extension RunSetupPatches.State {
-    /// How the agent's changes come into the setup. `nil` when there is nothing to say.
-    public var text: RunSetupText? {
-        switch status {
-        case .unknown: nil
-        case .saving: RunSetupText("save.saving")
-        case .waiting(.agent): RunSetupText("save.working")
-        case .waiting: RunSetupText("save.waiting")
-        case .failed: RunSetupText("save.failed")
-        case .saved: isAgentWorking ? RunSetupText("save.working") : nil
+extension RunSetupTurn {
+    /// What the setup does not have, one line for each text. Empty when it has all.
+    public var notes: [RunSetupText] {
+        var reasons: [Reason] = []
+        for item in unsaved where !reasons.contains(item.reason) { reasons.append(item.reason) }
+        return reasons.flatMap { reason in
+            var texts = reason.texts
+            for item in unsaved where item.reason == reason {
+                let part = RunSetupField(item.field).text
+                if !texts.contains(part) { texts.append(part) }
+            }
+            return texts
         }
     }
 }
 
-extension RunSetupUnsaved {
-    public var text: RunSetupText {
+extension RunSetupTurn.Reason {
+    fileprivate var texts: [RunSetupText] {
         switch self {
-        case .dataset: RunSetupText("review.inputs")
-        case .deletedFiles: RunSetupText("save.deleted_files")
-        case .file(let path): RunSetupText("save.file", path)
-        case .newRepository: RunSetupText("save.new_repository")
-        case .model: RunSetupText("review.model")
+        case .needsWeb: [RunSetupText("save.left_out")]
+        case .otherDevice: [RunSetupText("save.locked")]
+        case .ended: [RunSetupText("save.ended")]
+        case .storageFull: [RunSetupProblem.storageFull.text, RunSetupText("save.failed")]
+        case .failed: [RunSetupText("save.failed")]
         }
     }
 }
@@ -136,6 +138,7 @@ extension RunSetupField {
         case .engine: RunSetupText("review.engine")
         case .model: RunSetupText("review.model")
         case .metric: RunSetupText("review.metric")
+        case .limit: RunSetupText("review.limit")
         case .other: RunSetupText("computer.other")
         }
     }

@@ -47,35 +47,8 @@ struct RunSetupSession {
         self.state = state
     }
 
-    /// The first setup of a chat.
-    init(newFor account: String, pick: RunSetupPick? = nil) {
-        draft = ["values": [String: Any](), "chat": NSNull(), "staged_dataset_id": NSNull()]
-        // The web app opens only a setup with this form of the account.
-        session = ["account": account.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
-        var setup = RunSetupState(RunSetupState.new)
-        if let pick {
-            setup.apply(
-                RunSetupPatch(
-                    id: "", turnBegan: nil,
-                    fields: ["repository": .string(pick.repository), "repo_branch": .string(pick.branch)]))
-        }
-        state = setup.json
-    }
-
-    var agentFields: [String: ChatJSON] { RunSetupState(state).agentFields }
-
-    /// When a device last changed the setup, by its own clock.
-    var changedAt: Date? {
-        (draft["left_at"] as? Int).map { Date(timeIntervalSince1970: Double($0) / 1000) }
-    }
-
-    /// The setup in the form of a save. It throws for a setup with a typed secret: the phone gets no value of it,
-    /// so a save would erase the value.
-    func draft(changedAt: Date? = nil) throws(RunSetupFailure) -> [String: Any] {
-        let repo = (state["task"] as? [String: Any])?["repo"] as? [String: Any]
-        guard (repo?["secrets"] as? [Any] ?? []).isEmpty else {
-            throw .refused(status: 422, code: RunSetupContract.unsupported)
-        }
+    /// The setup in the form of a save.
+    func toSave() throws(RunSetupFailure) -> [String: Any] {
         var (draft, session) = (draft, session)
         session["state"] = state
         guard var values = draft["values"] as? [String: Any],
@@ -83,20 +56,85 @@ struct RunSetupSession {
         else { throw .unreadable }
         values[Self.key] = String(decoding: data, as: UTF8.self)
         draft["values"] = values
-        if let changedAt { draft["left_at"] = Int(changedAt.timeIntervalSince1970 * 1000) }
         return draft
     }
+
+    /// What the agent reads of the setup at the start of a turn, with the names and the rules of the web form.
+    var agentFields: [String: ChatJSON] {
+        var fields: [String: ChatJSON] = [:]
+        func add(_ name: String, _ text: Any?) {
+            if let text = text as? String, !text.isEmpty { fields[name] = .string(text) }
+        }
+        func add(_ name: String, list: Any?) {
+            if let list = list as? [String], !list.isEmpty { fields[name] = .array(list.map(ChatJSON.string)) }
+        }
+        func trimmed(_ value: Any?) -> String? { (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+        func part(_ name: String) -> [String: Any] { state[name] as? [String: Any] ?? [:] }
+        let (meta, task, inputs, workspace) = (part("meta"), part("task"), part("inputs"), part("workspace"))
+        let files = workspace["files"] as? [String: Any] ?? [:]
+        let deleted = workspace["deleted"] as? [String] ?? []
+        add("job_name", meta["name"])
+        add("job_description", meta["description"])
+        fields["is_private"] = (meta["isPrivate"] as? Bool).map(ChatJSON.bool)
+        add("task_objective", task["objective"])
+        add("task_background", task["background"])
+        add("optimizer_choice", part("optimizer")["choice"])
+
+        let repo = task["repo"] as? [String: Any] ?? [:]
+        if let folder = repo["localPath"] {
+            fields["repo_provider"] = .string("local")
+            add("repo_path", trimmed(folder))
+            let choices = repo["envChoices"] as? [String: String] ?? [:]
+            add("env_secret_clashes", list: (repo["envClashes"] as? [String] ?? []).filter { choices[$0] == nil })
+        } else {
+            fields["repo_provider"] = .string(repo["provider"] as? String ?? "github")
+            add("repository", trimmed(repo["repository"]))
+            let commit = trimmed(repo["commit"]) ?? ""
+            add("repo_branch", commit.isEmpty ? trimmed(repo["branch"]) : commit)
+        }
+
+        add("data_mode", inputs["mode"])
+        add("staged_dataset_id", inputs["stagedDatasetId"])
+        add("source_dataset_id", inputs["sourceDatasetId"])
+        add("dataset_columns", list: inputs["columns"])
+        add("input_fields", list: inputs["inputFields"])
+        add("expected_field", inputs["expectedField"])
+        let cases = (inputs["cases"] as? [Any])?.count ?? 0
+        if cases > 0 { fields["dataset_ready"] = .bool(true) }
+        let isStored = fields["staged_dataset_id"] != nil || fields["source_dataset_id"] != nil
+        let rows = cases > 0 ? cases : isStored ? inputs["rowCount"] as? Int ?? 0 : 0
+        if rows > 0, fields["data_mode"] == .string("pairs") { fields["dataset_case_count"] = .integer(Int64(rows)) }
+
+        add("run_code", workspace["runCode"])
+        add("metric_code", workspace["metricCode"])
+        add("ascent_toml", files["ascent.toml"])
+        let others = files.filter { $0.key != "ascent.toml" }.compactMapValues { ($0 as? String).map(ChatJSON.string) }
+        if !others.isEmpty { fields["workspace_files"] = .object(others) }
+        add("workspace_deleted", list: deleted)
+        if !files.isEmpty || !deleted.isEmpty { add("workspace_base", workspace["filesBase"]) }
+        return fields
+    }
+
+    /// The same for a chat with no setup yet.
+    static let newAgentFields: [String: ChatJSON] = [
+        "repo_provider": .string("github"), "data_mode": .string("single"), "optimizer_choice": .string("auto"),
+    ]
 }
 
-/// A change that the person makes on the review. The submit route takes no engine and no model, so
-/// the change goes into the stored setup, and the server reviews it again.
+/// A choice of the person. The submit route takes no repository, engine or model, so the choice goes into the
+/// stored setup, and the server reviews it again. The server puts back what it hides from a phone.
 enum RunSetupDraftEdit: Sendable, Equatable {
     case engine(String)
     case model(name: String, payment: RunSetupPayment)
+    /// For a setup with no repository only.
+    case repository(RunSetupPick)
 
     func apply(to draft: [String: Any]) throws(RunSetupFailure) -> [String: Any] {
         var session = try RunSetupSession(draft)
-        guard var optimizer = session.state["optimizer"] as? [String: Any] else { throw .unreadable }
+        guard var optimizer = session.state["optimizer"] as? [String: Any],
+            var task = session.state["task"] as? [String: Any], var repo = task["repo"] as? [String: Any]
+        else { throw .unreadable }
         switch self {
         case .engine(let id):
             optimizer["choice"] = id
@@ -108,9 +146,17 @@ enum RunSetupDraftEdit: Sendable, Equatable {
             var follows = optimizer["followsDefaults"] as? [String: Any] ?? [:]
             follows["reflectionModel"] = false
             optimizer["followsDefaults"] = follows
+        case .repository(let pick):
+            // A typed secret belongs to its repository, so the server drops its value when the repository changes.
+            guard repo["localPath"] == nil, (repo["secrets"] as? [Any] ?? []).isEmpty else {
+                throw .refused(status: 422, code: RunSetupContract.unsupported)
+            }
+            repo.merge(["repository": pick.repository, "branch": pick.branch, "commit": ""]) { $1 }
+            task["repo"] = repo
+            session.state["task"] = task
         }
         session.state["optimizer"] = optimizer
-        return try session.draft()
+        return try session.toSave()
     }
 }
 

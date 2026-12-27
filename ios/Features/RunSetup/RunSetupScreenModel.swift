@@ -32,11 +32,11 @@ final class RunSetupScreenModel {
         let gitHub = GitHubConnectModel(connection: connection, callback: callback, sheet: sheet)
         let picker = RepositoryPickerModel(connection: connection, recent: store.recent)
         flow = RunSetupFlow(
-            gitHub: gitHub, picker: picker, chat: chat, conversationID: conversationID, opensChat: opensChat,
-            makePatches: { RunSetupPatches(conversationID: $0, pick: $1, connection: connection, store: store) }
-        ) { id in
+            gitHub: gitHub, picker: picker, chat: chat, connection: connection, store: store,
+            conversationID: conversationID, opensChat: opensChat
+        ) { id, pick in
             RunSetupReviewModel(
-                conversationID: id, connection: connection, writer: store.writer, store: store,
+                conversationID: id, connection: connection, writer: store.writer, store: store, pick: pick,
                 pendingStart: store.pendingStarts[id])
         }
         // Weak: the page of the chat can stay longer than the setup.

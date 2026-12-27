@@ -59,7 +59,6 @@ enum RunSetupContract {
             models: models,
             missing: unique(missing),
             desktopParts: unique(parts),
-            isReadOnlyHere: unsupported.contains("typed_secrets"),
             savedSecretIDs: secrets.compactMap { $0["saved_secret_id"].text },
             // Also for a setup that is not ready with no reason that this version knows.
             repositoryProblem: !ready && (repositoryBlocks || !hasIssue)

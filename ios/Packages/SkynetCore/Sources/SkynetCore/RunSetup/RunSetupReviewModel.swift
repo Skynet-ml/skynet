@@ -79,7 +79,7 @@ public final class RunSetupReviewModel {
 
         public var canChange: Bool {
             phase == .ready && lease == .held && !isOffline && !isStale && busy == nil && pendingStart == nil
-                && startedRunID == nil && review?.isReadOnlyHere != true
+                && startedRunID == nil
         }
 
         /// Also true for a repeat of a start that got no answer.
@@ -102,6 +102,7 @@ public final class RunSetupReviewModel {
     private let client: RunSetupClient
     private let writer: String
     private let store: RunSetupStore
+    private let pick: RunSetupPick?
     private let pace: RunSetupPace
     private let newKey: () -> String
     /// One key for each review. The same key goes out again only with the same request.
@@ -116,16 +117,19 @@ public final class RunSetupReviewModel {
     ///   - writer: The lease id of this installed app: letters, digits, `-` and `_`, 64 at most. The app
     ///     keeps one, because a new id must wait for the end of the old id's lease.
     ///   - store: Keeps the payers and the limit that the person chose. The next review of this chat needs them.
+    ///   - pick: The repository of a new setup. The agent knows it from the chat, and the server drops a write of a
+    ///     value that the agent knows, so only the phone can put it into the setup.
     ///   - pendingStart: The start that the app kept on disk, if one has an open result.
     public init(
         conversationID: String, connection: any RunSetupConnection, writer: String,
-        store: RunSetupStore, pendingStart: RunSetupPendingStart? = nil, pace: RunSetupPace = .live,
-        newKey: @escaping () -> String = { UUID().uuidString }
+        store: RunSetupStore, pick: RunSetupPick? = nil, pendingStart: RunSetupPendingStart? = nil,
+        pace: RunSetupPace = .live, newKey: @escaping () -> String = { UUID().uuidString }
     ) {
         self.conversationID = conversationID
         client = RunSetupClient(connection: connection)
         self.writer = writer
         self.store = store
+        self.pick = pick
         self.pace = pace
         self.newKey = newKey
         key = newKey()
@@ -341,7 +345,13 @@ public final class RunSetupReviewModel {
         state.isStale = true
         async let balance = try? client.balanceCents()
         do {
-            let review = try await client.review(conversationID)
+            var review = try await client.review(conversationID)
+            if let pick, review.repository == nil, state.lease == .held, number == loadNumber,
+                (try? await client.edit(
+                    .repository(pick), in: conversationID, revision: review.revision, writer: writer)) == true
+            {
+                review = try await client.review(conversationID)
+            }
             let balanceCents = await balance
             // A start that went out during the load keeps the review that it was made from.
             guard number == loadNumber, state.pendingStart == nil, state.startedRunID == nil else { return }
@@ -363,7 +373,7 @@ public final class RunSetupReviewModel {
     private func showNoSetup() {
         state.phase = .noSetup
         // A new setup in this chat is another run. The old payer and limit do not apply to it.
-        store.keepChoices(nil, conversationID: conversationID)
+        store.endSetup(conversationID)
     }
 
     private func show(_ review: RunSetupReview, balanceCents: Int?) {

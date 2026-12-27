@@ -7,8 +7,8 @@ struct RunSetupOpen: Codable, Equatable {
     let pick: RunSetupPick?
 }
 
-/// What the person chose in the review of one setup. The setup itself is not a safe place for it: a change
-/// by the agent writes credit as the payer, also when the model stays the same.
+/// What the person chose in the review of one setup. The setup itself is not a safe place for it: a new
+/// model of the agent comes with credit, and so does the same model from an open page of the web app.
 struct RunSetupChoices: Codable, Equatable {
     struct Payer: Codable, Equatable {
         let payment: RunSetupPayment
@@ -87,23 +87,6 @@ public final class RunSetupStore {
         pendingStarts[conversationID] = start
     }
 
-    /// What this phone did with the agent's changes, by chat. A chat leaves with the start of its run.
-    private var patchRecords: [String: RunSetupPatchRecord] {
-        get { read("patches") ?? [:] }
-        set { write(newValue, "patches") }
-    }
-
-    func patchRecord(_ conversationID: String) -> RunSetupPatchRecord? { patchRecords[conversationID] }
-
-    func keepPatches(_ record: RunSetupPatchRecord?, conversationID: String) {
-        var records = patchRecords
-        records[conversationID] = record
-        while records.count > 20, let oldest = records.min(by: { $0.value.usedAt < $1.value.usedAt })?.key {
-            records[oldest] = nil
-        }
-        patchRecords = records
-    }
-
     /// What the person chose in the review, by chat, until the end of the setup. No chat leaves earlier: without
     /// the choice, credit would pay.
     private var allChoices: [String: RunSetupChoices] {
@@ -125,14 +108,13 @@ public final class RunSetupStore {
 
     /// The setup has a run now, or it is gone.
     func endSetup(_ conversationID: String) {
-        keepPatches(nil, conversationID: conversationID)
         keepChoices(nil, conversationID: conversationID)
         if openSetup?.conversationID == conversationID { openSetup = nil }
     }
 
     /// Sign-out and account deletion call this.
     public func removeAll() {
-        for name in ["recent", "pending", "patches", "choices", "open"] { defaults.removeObject(forKey: key(name)) }
+        for name in ["recent", "pending", "choices", "open"] { defaults.removeObject(forKey: key(name)) }
     }
 
     private func key(_ name: String) -> String { "run_setup.\(name).\(account)" }
