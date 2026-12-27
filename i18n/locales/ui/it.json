@@ -10,7 +10,7 @@
   "mobile.banner.warning": "Avviso",
   "mobile.banner.error": "Errore",
   "mobile.licenses.title": "Licenze",
-  "mobile.licenses.intro": "{term.appName} usa questi font e queste icone open source.",
+  "mobile.licenses.intro": "{term.appName} usa questo software open source.",
   "downloads.search_keywords": "download app installazione desktop macOS Mac Windows",
   "downloads.title": "Download",
   "downloads.back": "Torna a {term.appName}",

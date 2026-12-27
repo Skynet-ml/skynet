@@ -10,7 +10,7 @@
   "mobile.banner.warning": "경고",
   "mobile.banner.error": "오류",
   "mobile.licenses.title": "라이선스",
-  "mobile.licenses.intro": "{term.appName}에서 사용하는 오픈 소스 글꼴과 아이콘입니다.",
+  "mobile.licenses.intro": "{term.appName}에서 사용하는 오픈 소스 소프트웨어입니다.",
   "downloads.search_keywords": "다운로드 앱 설치 데스크톱 macOS Mac Windows",
   "downloads.title": "다운로드",
   "downloads.back": "{term.appName}(으)로 돌아가기",

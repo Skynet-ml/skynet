@@ -100,19 +100,6 @@ protocol ComputerTerminalConfirming {
     func confirm(_ use: ComputerTerminalUse) async throws
 }
 
-struct ComputerTerminalUnlock: ComputerTerminalConfirming {
-    let computerID: String
-    let unlock: ComputerUnlock
-
-    func confirm(_ use: ComputerTerminalUse) async throws {
-        if use == .open {
-            try await unlock.askAgain(computerID)
-        } else {
-            try await unlock.unlock(computerID)
-        }
-    }
-}
-
 /// The terminal view of the library. It knows the modes that the program set.
 @MainActor
 protocol ComputerTerminalScreen: AnyObject {

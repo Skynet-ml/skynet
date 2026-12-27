@@ -94,16 +94,6 @@ import Testing
         #expect(terminal.state == state)
     }
 
-    @Test func theUnlockAsksAgainAtEachOpenOnly() async throws {
-        let key = FakeKeyForTerminal()
-        let unlock = ComputerTerminalUnlock(computerID: "mac", unlock: ComputerUnlock(key: key))
-        try await unlock.confirm(.list)
-        try await unlock.confirm(.end)
-        #expect(key.asked == 1)
-        try await unlock.confirm(.open)
-        #expect(key.asked == 2)
-    }
-
     // MARK: - Input
 
     @Test func keysGoOutInOrderAndOnePartAtATime() async {
@@ -916,11 +906,4 @@ import Testing
         terminal.tappedLink(link)
         #expect(terminal.linkQuestion == nil && terminal.notice == .linkRefused)
     }
-}
-
-@MainActor
-private final class FakeKeyForTerminal: ComputerKeyUnlocking {
-    private(set) var asked = 0
-    func unlock(_ computerID: String) async throws { asked += 1 }
-    func lock() {}
 }

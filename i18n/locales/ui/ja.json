@@ -10,7 +10,7 @@
   "mobile.banner.warning": "警告",
   "mobile.banner.error": "エラー",
   "mobile.licenses.title": "ライセンス",
-  "mobile.licenses.intro": "{term.appName}は、次のオープンソースのフォントとアイコンを使用しています。",
+  "mobile.licenses.intro": "{term.appName}は次のオープンソースソフトウェアを使用しています。",
   "downloads.search_keywords": "ダウンロード アプリ インストール デスクトップ macOS Mac Windows",
   "downloads.title": "ダウンロード",
   "downloads.back": "{term.appName} に戻る",

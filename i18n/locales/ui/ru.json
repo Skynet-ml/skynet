@@ -10,7 +10,7 @@
   "mobile.banner.warning": "Предупреждение",
   "mobile.banner.error": "Ошибка",
   "mobile.licenses.title": "Лицензии",
-  "mobile.licenses.intro": "{term.appName} использует эти шрифты и значки с открытым исходным кодом.",
+  "mobile.licenses.intro": "{term.appName} использует это программное обеспечение с открытым исходным кодом.",
   "downloads.search_keywords": "скачать приложение установка компьютер macOS Mac Windows",
   "downloads.title": "Загрузки",
   "downloads.back": "Вернуться в {term.appName}",

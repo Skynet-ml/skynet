@@ -10,7 +10,7 @@
   "mobile.banner.warning": "هشدار",
   "mobile.banner.error": "خطا",
   "mobile.licenses.title": "مجوزها",
-  "mobile.licenses.intro": "{term.appName} از این قلم‌ها و نمادهای متن‌باز استفاده می‌کند.",
+  "mobile.licenses.intro": "{term.appName} از این نرم‌افزارهای متن‌باز استفاده می‌کند.",
   "downloads.search_keywords": "دانلود برنامه نصب رایانه macOS Mac Windows",
   "downloads.title": "دانلودها",
   "downloads.back": "بازگشت به {term.appName}",

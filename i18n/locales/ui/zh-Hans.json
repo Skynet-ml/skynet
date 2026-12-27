@@ -10,7 +10,7 @@
   "mobile.banner.warning": "警告",
   "mobile.banner.error": "错误",
   "mobile.licenses.title": "许可证",
-  "mobile.licenses.intro": "{term.appName} 使用以下开源字体和图标。",
+  "mobile.licenses.intro": "{term.appName} 使用以下开源软件。",
   "downloads.search_keywords": "下载 应用 安装 桌面 macOS Mac Windows",
   "downloads.title": "下载",
   "downloads.back": "返回 {term.appName}",

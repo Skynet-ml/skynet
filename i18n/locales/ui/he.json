@@ -10,7 +10,7 @@
   "mobile.banner.warning": "אזהרה",
   "mobile.banner.error": "שגיאה",
   "mobile.licenses.title": "רישיונות",
-  "mobile.licenses.intro": "{term.appName} משתמש בגופנים ובסמלים האלה, שהם קוד פתוח.",
+  "mobile.licenses.intro": "{term.appName} משתמש בתוכנות האלה, שהן קוד פתוח.",
   "downloads.search_keywords": "הורדה אפליקציה התקנה מחשב macOS Mac Windows",
   "downloads.title": "הורדות",
   "downloads.back": "חזרה ל-{term.appName}",

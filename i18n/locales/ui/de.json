@@ -10,7 +10,7 @@
   "mobile.banner.warning": "Warnung",
   "mobile.banner.error": "Fehler",
   "mobile.licenses.title": "Lizenzen",
-  "mobile.licenses.intro": "{term.appName} verwendet diese Open-Source-Schriften und -Symbole.",
+  "mobile.licenses.intro": "{term.appName} verwendet diese Open-Source-Software.",
   "downloads.search_keywords": "Download App installieren Desktop macOS Mac Windows",
   "downloads.title": "Downloads",
   "downloads.back": "Zurück zu {term.appName}",

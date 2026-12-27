@@ -10,7 +10,7 @@
   "mobile.banner.warning": "Avertissement",
   "mobile.banner.error": "Erreur",
   "mobile.licenses.title": "Licences",
-  "mobile.licenses.intro": "{term.appName} utilise ces polices et icônes open source.",
+  "mobile.licenses.intro": "{term.appName} utilise ces logiciels open source.",
   "downloads.search_keywords": "télécharger application installation bureau macOS Mac Windows",
   "downloads.title": "Téléchargements",
   "downloads.back": "Retour à {term.appName}",

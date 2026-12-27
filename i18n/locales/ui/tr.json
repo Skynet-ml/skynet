@@ -10,7 +10,7 @@
   "mobile.banner.warning": "Uyarı",
   "mobile.banner.error": "Hata",
   "mobile.licenses.title": "Lisanslar",
-  "mobile.licenses.intro": "{term.appName} bu açık kaynaklı yazı tiplerini ve simgeleri kullanır.",
+  "mobile.licenses.intro": "{term.appName} bu açık kaynaklı yazılımları kullanır.",
   "downloads.search_keywords": "indir uygulama kurulum masaüstü macOS Mac Windows",
   "downloads.title": "İndirmeler",
   "downloads.back": "{term.appName} uygulamasına dön",

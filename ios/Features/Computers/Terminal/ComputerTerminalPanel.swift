@@ -3,11 +3,42 @@ import SkynetCore
 import SkynetUI
 import SwiftUI
 
+/// The way to the terminals in the chat list of a computer. It is there only while the computer allows them.
+struct ComputerTerminalRow: View {
+    let terminals: ComputerTerminals
+
+    var body: some View {
+        if terminals.isAllowed {
+            NavigationLink {
+                ComputerTerminalPanel(terminals: terminals)
+            } label: {
+                Label("mobile.computer_chat.panel.terminal", systemImage: "terminal")
+            }
+        }
+    }
+}
+
 /// The list of terminals on one computer. The panel of a chat and the row of a computer show it.
 struct ComputerTerminalPanel: View {
     let terminals: ComputerTerminals
 
     var body: some View {
+        Group {
+            if terminals.isAllowed, let reason = terminals.lockReason {
+                ComputerLockedView(reason: reason) { await terminals.load() }
+            } else {
+                list
+            }
+        }
+        .navigationTitle("mobile.computer_chat.panel.terminal")
+        .task(id: terminals.isAllowed) { await terminals.load() }
+        .refreshable { await terminals.load() }
+        .fullScreenCover(item: Binding(get: { terminals.current }, set: { _ in })) { terminal in
+            ComputerTerminalView(terminals: terminals, terminal: terminal)
+        }
+    }
+
+    private var list: some View {
         List {
             if terminals.isAllowed {
                 Section {
@@ -24,12 +55,6 @@ struct ComputerTerminalPanel: View {
             } else {
                 Text("mobile.computer_terminal.problem.not_allowed")
             }
-        }
-        .navigationTitle("mobile.computer_chat.panel.terminal")
-        .task(id: terminals.isAllowed) { await terminals.load() }
-        .refreshable { await terminals.load() }
-        .fullScreenCover(item: Binding(get: { terminals.current }, set: { _ in })) { terminal in
-            ComputerTerminalView(terminals: terminals, terminal: terminal)
         }
     }
 

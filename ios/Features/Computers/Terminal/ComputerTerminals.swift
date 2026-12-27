@@ -41,10 +41,11 @@ final class ComputerTerminals {
     }
 
     /// Call it at the start and when the computer sends new limits. No policy means that the
-    /// computer did not send one.
-    func limitsChanged(_ policy: ComputerPolicy?) {
+    /// computer did not send one. The folder of the chat comes first in the choice.
+    func limitsChanged(_ policy: ComputerPolicy?, firstFolderID: String? = nil) {
         isAllowed = policy.map { $0.supportedGroups.contains(.terminal) && $0.allowedGroups.contains(.terminal) } ?? false
-        folders = isAllowed ? policy?.folders ?? [] : []
+        let approved = isAllowed ? policy?.folders ?? [] : []
+        folders = approved.filter { $0.id == firstFolderID } + approved.filter { $0.id != firstFolderID }
         guard !isAllowed else { return }
         loads += 1
         running = nil
@@ -71,6 +72,12 @@ final class ComputerTerminals {
             let problem = ComputerTerminalProblem(error)
             if problem == .notAllowed { limitsChanged(nil) } else { self.problem = problem }
         }
+    }
+
+    /// Why the panel shows only "locked". A list that is there stays.
+    var lockReason: UnlockFailure? {
+        guard running == nil else { return nil }
+        return problem == .noPasscode ? .noPasscode : problem == .notConfirmed ? .cancelled : nil
     }
 
     var canStart: Bool { isAllowed && current == nil && (running?.count ?? 0) < Self.limit }
