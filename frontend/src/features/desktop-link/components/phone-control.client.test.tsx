@@ -141,6 +141,7 @@ const approvals = () => calls.filter(({ call }) => call === "POST /desktop/link/
 void test("a request for phone control sends nothing before Allow", async () => {
   await mounted(<DesktopLinkConsent query={query("identity remote")} />, async (box) => {
     assert.match(box.textContent ?? "", /Allow phone control\?Studio Mac asks for phone control/);
+    assert.match(box.textContent ?? "", /fixture@example\.test/, "the person sees which account approves");
     assert.equal(approvals().length, 0);
     await React.act(async () => button(box, "Allow")!.click());
     await settle();
