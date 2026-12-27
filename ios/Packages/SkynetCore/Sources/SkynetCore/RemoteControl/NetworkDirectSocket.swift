@@ -33,6 +33,7 @@ public final class NetworkDirectSocket: DirectSocket, @unchecked Sendable {
                     once.finish(nil)
                 case .waiting(let error):
                     // iOS also reports this while its question is on the screen (TN3179).
+                    // `RoutedRelay` finds out which one it is.
                     let isRefused = connection?.currentPath?.unsatisfiedReason == .localNetworkDenied
                     once.finish(isRefused ? RouteProblem.localAccessRefused : error)
                 case .failed(let error):

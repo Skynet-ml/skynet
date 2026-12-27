@@ -73,6 +73,7 @@ final class FakeHome: @unchecked Sendable {
 
     func set(_ name: String, _ answer: Answer) { lock.withLock { answers[name] = answer } }
     func answer(_ name: String) -> Answer { lock.withLock { answers[name] ?? .works } }
+    func count(_ note: String) -> Int { notes.filter { $0 == note }.count }
     func note(_ text: String) { lock.withLock { _notes.append(text) } }
 
     // MARK: Connections

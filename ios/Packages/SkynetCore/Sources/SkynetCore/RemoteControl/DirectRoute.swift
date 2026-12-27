@@ -5,7 +5,8 @@ public enum RouteProblem: Error, Equatable, Sendable {
     case noAnswer
     /// Another TLS key answered. The phone sent nothing.
     case wrongKey
-    /// The phone does not allow this app to use the local network.
+    /// The phone does not allow this app to use the local network. A socket also throws this while
+    /// the question of iOS is open. A `RouteStatus` has it only after the person refused.
     case localAccessRefused
     /// The computer had no list of removed phones for 24 hours. It must reach our server first.
     case serverNeeded

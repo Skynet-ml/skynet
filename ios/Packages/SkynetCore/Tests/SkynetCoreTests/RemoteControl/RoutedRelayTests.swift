@@ -126,17 +126,142 @@ struct RoutedRelayTests {
         await relay.stop()
     }
 
-    @Test func refusedLocalAccessUsesTheServerRoute() async {
+    /// Starts with a phone that gives no access, and waits until the first tries are over.
+    private func startWithoutAccess(_ relay: RoutedRelay) async {
         home.set(Self.wifi.host, .accessRefused)
+        await relay.start()
+        await reaches(.server, relay)
+        await eventually("tries are over") { clock.delays.contains(.seconds(60)) }
+    }
+
+    /// The question stays open during more tries, with the app inactive.
+    private func leaveTheQuestionOpen(_ relay: RoutedRelay) async {
+        await relay.setAppActive(false)
+        for number in 2...3 {
+            await pass(.seconds(60))
+            await eventually("try \(number)") { home.count("try \(Self.wifi.host)") == number }
+            await eventually("try is over") { clock.delays.contains(.seconds(60)) }
+            #expect(await status(relay).problem == nil)
+        }
+    }
+
+    @Test func afterAllowTheDirectRouteIsTriedAtOnce() async {
+        let relay = makeRelay()
+        await startWithoutAccess(relay)
+        #expect(await status(relay).problem == nil)
+        await leaveTheQuestionOpen(relay)
+        home.set(Self.wifi.host, .works)
+        // The clock does not move from here.
+        await relay.setAppActive(true)
+        await reaches(.direct, relay)
+        #expect(await status(relay).problem == nil)
+        await relay.stop()
+    }
+
+    @Test func aRefusedQuestionShowsAfterTheAppIsActiveAgain() async {
+        let relay = makeRelay()
+        await startWithoutAccess(relay)
+        await leaveTheQuestionOpen(relay)
+        await relay.setAppActive(true)
+        await eventually("refused") { await status(relay).problem == .localAccessRefused }
+        #expect(await status(relay).kind == .server)
+        // The person allows it in Settings and comes back.
+        await relay.setAppActive(false)
+        await relay.enterBackground()
+        home.set(Self.wifi.host, .works)
+        await relay.setAppActive(true)
+        await reaches(.direct, relay)
+        #expect(await status(relay).problem == nil)
+        await relay.stop()
+    }
+
+    @Test func aSecondStartOrAddressIsNotAnAnswer() async {
+        home.set(RouteChooserTests.office.host, .accessRefused)
+        let relay = makeRelay([Self.wifi, RouteChooserTests.office])
+        await startWithoutAccess(relay)
+        #expect(await status(relay).problem == nil)
+        // A screen can call `start` just before the question opens.
+        await relay.start()
+        await eventually("both again") { home.count("try \(RouteChooserTests.office.host)") == 2 }
+        await eventually("tries are over") { clock.delays.contains(.seconds(60)) }
+        #expect(await status(relay).problem == nil)
+        await relay.stop()
+    }
+
+    @Test func anOldRefusalWithNoQuestionShowsAtTheNextTest() async {
+        let relay = makeRelay()
+        await startWithoutAccess(relay)
+        #expect(await status(relay).problem == nil)
+        await pass(.seconds(60))
+        await eventually("refused") { await status(relay).problem == .localAccessRefused }
+        await relay.stop()
+    }
+
+    @Test func aPrivateNetworkDoesNotHideTheMissingAccess() async {
+        home.set(Self.tailscale.host, .silent)
+        let relay = makeRelay([Self.wifi, Self.tailscale])
+        home.set(Self.wifi.host, .accessRefused)
+        await relay.start()
+        await reaches(.server, relay)
+        await eventually("private try") { home.count("try \(Self.tailscale.host)") == 1 }
+        await relay.setAppActive(false)
+        await relay.setAppActive(true)
+        await eventually("refused") { await status(relay).problem == .localAccessRefused }
+        await eventually("private try") { home.count("try \(Self.tailscale.host)") == 2 }
+        await pass(.seconds(2))
+        await eventually("tries are over") { clock.delays.contains(.seconds(60)) }
+        #expect(await status(relay).problem == .localAccessRefused)
+        await relay.stop()
+    }
+
+    @Test func aTryWithNoAnswerDuringAQuestionIsNoProblem() async {
+        home.set(Self.wifi.host, .silent)
         let relay = makeRelay()
         await relay.start()
         await reaches(.server, relay)
-        await eventually("problem") { await status(relay).problem == .localAccessRefused }
-        // The person allows it in Settings and comes back.
+        await relay.setAppActive(false)
+        await pass(.seconds(2))
+        await eventually("tries are over") { clock.delays.contains(.seconds(60)) }
+        #expect(await status(relay).problem == nil)
+        home.set(Self.wifi.host, .works)
+        await relay.setAppActive(true)
+        await reaches(.direct, relay)
+        await relay.stop()
+    }
+
+    @Test func anActiveAppStartsNoRelayThatIsStopped() async {
+        let relay = makeRelay()
+        await relay.setAppActive(false)
+        await relay.setAppActive(true)
+        #expect(home.notes.isEmpty)
+        await relay.start()
+        await reaches(.direct, relay)
+        await relay.stop()
+    }
+
+    @Test func aLateListOfAnOldRouteIsNotKept() async {
+        let gate = AsyncStream<Void>.makeStream()
+        let calls = Saved()
+        let relay = makeRelay(readAccess: { _ in
+            // Only the first call, over the server route, waits.
+            guard calls.last != nil else {
+                calls.add(RouteRecord())
+                for await _ in gate.stream { break }
+                calls.add(RouteRecord())
+                return DirectAccess(addresses: [Self.tailscale], keyHash: Data())
+            }
+            return DirectAccess(addresses: [Self.wifi], keyHash: FakeHome.keyHash)
+        })
+        await startOnServer(relay)
+        await eventually("asked") { calls.last != nil }
         home.set(Self.wifi.host, .works)
         await relay.start()
         await reaches(.direct, relay)
-        #expect(await status(relay).problem == nil)
+        gate.continuation.yield()
+        await eventually("late answer") { calls.count == 2 }
+        await eventually("one route") { home.openRoutes == [Self.wifi.host] }
+        #expect(saved.last == nil)
+        #expect(await status(relay).kind == .direct)
         await relay.stop()
     }
 
@@ -447,6 +572,7 @@ final class Saved: @unchecked Sendable {
     private var records: [RouteRecord] = []
 
     var last: RouteRecord? { lock.withLock { records.last } }
+    var count: Int { lock.withLock { records.count } }
     func add(_ record: RouteRecord) { lock.withLock { records.append(record) } }
 }
 

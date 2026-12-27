@@ -66,7 +66,7 @@ struct RouteChooser {
 
     private var server: Link?
     private var isServerOpen = false
-    private var attempt: Link?
+    private(set) var attempt: Link?
     private var queue: [ComputerAddress] = []
     private var addresses: [ComputerAddress] = []
     private var network: String?

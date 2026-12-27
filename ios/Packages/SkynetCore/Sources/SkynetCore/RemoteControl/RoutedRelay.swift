@@ -102,6 +102,9 @@ public actor RoutedRelay: ComputerRelay {
     /// A command without an answer waits this long for the next route.
     static let nextRouteTime = Duration.seconds(15)
     private static let maxTries = 3
+    /// The question of iOS opens right after the first refused try and makes the app inactive. An
+    /// app that is still active after this time has no open question.
+    static let questionTime = Duration.seconds(5)
 
     private let setup: RouteSetup
     private let clock: any Clock<Duration>
@@ -112,6 +115,11 @@ public actor RoutedRelay: ComputerRelay {
     private var mayUseLocalNetwork: Bool
 
     private var isRunning = false
+    private var isAppActive = true
+    /// The time since the first try without local network access.
+    private var sinceRefusal: (@Sendable () -> Duration)?
+    /// True when the question of iOS about the local network cannot be open any more.
+    private var isQuestionAnswered = false
     private var links: [Int: Link] = [:]
     private var timers: [RouteChooser.Timer: (token: UUID, task: Task<Void, Never>)] = [:]
     private var topics: [String: Topic] = [:]
@@ -141,14 +149,27 @@ public actor RoutedRelay: ComputerRelay {
 
     // MARK: Life
 
-    /// Connects, or tries all routes again at once. Call it each time the app opens.
+    /// Connects, or tries all routes again at once.
     public func start() {
         if case .stopped = status.state { status.state = .connecting }
         isRunning = true
         feed(.start)
     }
 
-    /// Closes the direct route. Topics continue after the next `start`.
+    /// Call it for each change between active and inactive. An active app tries all routes again
+    /// at once.
+    ///
+    /// A question of iOS makes the app inactive, and its answer makes the app active. So "Allow"
+    /// leads to a direct try with no delay, and a try that is refused after that is a real refusal.
+    public func setAppActive(_ isActive: Bool) {
+        guard isActive != isAppActive else { return }
+        isAppActive = isActive
+        guard isActive else { return }
+        if sinceRefusal != nil { isQuestionAnswered = true }
+        if isRunning { start() }
+    }
+
+    /// Closes the direct route. Topics continue after the next `start` or when the app is active.
     public func enterBackground() { feed(.background) }
 
     public func networkChanged(to name: String?) { feed(.networkChanged(name)) }
@@ -252,7 +273,7 @@ public actor RoutedRelay: ComputerRelay {
     private func fire(_ timer: RouteChooser.Timer, _ token: UUID) {
         guard timers[timer]?.token == token else { return }
         timers[timer] = nil
-        if timer == .attempt { status.problem = .noAnswer }
+        if timer == .attempt, let target = chooser.attempt?.target { report(.noAnswer, of: target) }
         feed(.timer(timer))
     }
 
@@ -290,6 +311,7 @@ public actor RoutedRelay: ComputerRelay {
             link.isOpen = true
             link.failure = nil
             if link.target != .server { status.problem = nil }
+            if case .computer(let address) = link.target, address.kind == .direct { isQuestionAnswered = true }
             feed(.opened(id))
             if chooser.active?.id == id {
                 openings += 1
@@ -317,12 +339,31 @@ public actor RoutedRelay: ComputerRelay {
         guard let link = links[id] else { return }
         link.isOpen = false
         if link.target != .server {
-            if let problem, !link.isDraining { status.problem = problem }
+            if let problem, !link.isDraining { report(problem, of: link.target) }
             close(id)
         } else if link.isDraining {
             close(id)
         }
         feed(.failed(id))
+    }
+
+    /// Keeps the problem of a direct try for the person, when it is sure.
+    private func report(_ problem: RouteProblem, of target: RouteTarget) {
+        if problem == .localAccessRefused {
+            let time = sinceRefusal?()
+            if time == nil { sinceRefusal = clock.stopwatch() }
+            if let time, time >= Self.questionTime, isAppActive { isQuestionAnswered = true }
+            guard isQuestionAnswered else {
+                status.problem = nil
+                return
+            }
+        }
+        // While a question of the system is open, a failed try says nothing about the computer.
+        guard isAppActive else { return }
+        // A private network needs no access, so its failure does not hide the missing access.
+        if status.problem == .localAccessRefused, case .computer(let address) = target,
+            address.kind == .privateNetwork { return }
+        status.problem = problem
     }
 
     private func use(_ id: Int) {
@@ -360,7 +401,8 @@ public actor RoutedRelay: ComputerRelay {
                 if error as? RelayFailure == .refused(code: Self.serverNeededCode) { serverNeeded(id) }
                 return
             }
-            guard links[id] != nil, result != record.access else { return }
+            // A late answer of an old route must not replace the answer of the present one.
+            guard chooser.active?.id == id, result != record.access else { return }
             record.access = result
             setup.save(record)
             updateAddresses()
