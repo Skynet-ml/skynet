@@ -649,8 +649,8 @@ def test_a_repository_that_does_not_open_gives_no_token_away(runs: Any) -> None:
     headers = _headers("link", _phone(client, store.engine))
     with Session(store.engine) as session, session.begin():
         run = session.get_one(JobModel, "own")
-        repo = {**run.payload["target"]["repo"], "repository": "acme/secret"}
-        run.payload = {**run.payload, "target": {"kind": "repo", "repo": repo}}
+        repo = {"repository": "acme/secret", "commit": COMMIT}
+        run.payload = {"username": ALICE, "target": {"kind": "repo", "repo": repo}}
     tree = client.get("/optimizations/own/repository/tree", headers=headers)
     assert (tree.status_code, _code(tree)) == (404, "connectors.not_found")
     file = client.get("/optimizations/own/repository/file?path=.env", headers=headers)
