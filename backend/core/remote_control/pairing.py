@@ -103,9 +103,6 @@ class Deadline:
         return time.monotonic() - self._monotonic >= self._seconds or time.time() - self._wall >= self._seconds
 
 
-# --- Byte forms ---
-
-
 def canonical(label: str, *fields: bytes | str | int | Sequence[int]) -> bytes:
     """Build the only byte form that is signed, MACed, hashed or authenticated.
 
@@ -157,9 +154,6 @@ def hkdf(secret: bytes, info: bytes, size: int, salt: bytes | None = None) -> by
         The derived bytes.
     """
     return HKDF(algorithm=hashes.SHA256(), length=size, salt=salt, info=info).derive(secret)
-
-
-# --- Strict JSON ---
 
 
 def _malformed(*_: object) -> NoReturn:
@@ -440,9 +434,6 @@ def _is_refused_in_name(character: str) -> bool:
     )
 
 
-# --- Keys ---
-
-
 def load_public_key(raw: bytes) -> ec.EllipticCurvePublicKey:
     """Load an uncompressed P-256 key.
 
@@ -571,9 +562,6 @@ def choose_version(computer_versions: Sequence[int], phone_versions: Sequence[in
     if common:
         return max(common)
     raise RemoteControlError("update_phone" if max(phone_versions) < max(computer_versions) else "update_computer")
-
-
-# --- Pairing ---
 
 
 @dataclass(frozen=True)
