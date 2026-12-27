@@ -46,8 +46,9 @@ _PROGRAM_SETTINGS = re.compile(
 )
 # These start nothing, but the file that they name can hold each other setting.
 _INCLUDE_SETTINGS = re.compile(r"include\.path|includeif\..*\.path", re.DOTALL)
-# Git LFS writes these. Their words name no part of the project.
-_LFS_COMMAND = re.compile(r"git-lfs (?:clean|smudge|smudge --skip) -- %f|git-lfs filter-process(?: --skip)?")
+_INTERPRETER = re.compile(
+    r"(?:python|pypy|py|node|nodejs|sh|bash|zsh|dash|ksh|ruby|perl|php|deno|bun)[\d.]*(?:\.exe)?", re.IGNORECASE
+)
 _WORD_ENDS = re.compile(r"[\s;|&()<>=,'\"`$]+")
 # Where common hook managers keep the commands. Their hook is only a small runner.
 _MANAGER_FILES = (
@@ -235,41 +236,38 @@ def _package_parts(data: bytes) -> bytes:
         return data
 
 
-def _words(command: str) -> list[str]:
-    """Split a command line, also where a quoted text or an option holds another command.
+def _words(key: str, value: str) -> set[str]:
+    """Find the words of a setting that can name a file or a folder of the repository.
 
-    Args:
-        command: The value of a setting.
-
-    Returns:
-        The words, each one time.
-    """
-    command = command.removeprefix("!")
-    try:
-        words = shlex.split(command)
-    except ValueError:
-        words = []
-    return list(dict.fromkeys(filter(None, [*words, *_WORD_ENDS.split(command)])))
-
-
-def _arguments(key: str, value: str) -> tuple[list[str], list[str]]:
-    """Find the words of a setting that can name a part of the repository.
+    A word with a ``/`` can. A plain word is most often a part of another tool, such as ``auth`` in
+    ``gh auth git-credential``. It counts only as the script or folder that an interpreter starts.
 
     Args:
         key: The name of the setting.
         value: Its value.
 
     Returns:
-        The words that can name a file, and the ones that can name a folder.
+        The words.
     """
-    if not value.strip() or _LFS_COMMAND.fullmatch(value):
-        return [], []
-    words = _words(value)
-    # Without this sign or a full path, the first word is the name of a helper of Git, such as ``store``.
-    if key.startswith("credential.") and not value.startswith("!") and not Path(value.split()[0]).is_absolute():
-        return words[1:], words[1:]
-    # Nobody can start a folder, but a program such as ``python3`` takes one.
-    return words, [word for number, word in enumerate(words) if number or "/" in word]
+    if _INCLUDE_SETTINGS.fullmatch(key):
+        return {value}
+    # Git LFS keeps the arguments of a program apart from its name.
+    command = f"sh {value}" if key.endswith(".args") else value.removeprefix("!")
+    try:
+        whole = shlex.split(command)
+    except ValueError:
+        whole = []
+    found = set()
+    # The second way also finds the words of a command in quotes.
+    for words in (whole, _WORD_ENDS.split(command)):
+        waits = False
+        for word in words:
+            is_interpreter = _INTERPRETER.fullmatch(re.split(r"[\\/]", word)[-1]) is not None
+            if "/" in word or (waits and word and not is_interpreter and not word.startswith("-") and word != "run"):
+                found.add(word)
+            # After ``-c`` comes a command, not a file.
+            waits = is_interpreter or (waits and (word == "run" or re.fullmatch(r"-(?!\w*c$).*", word) is not None))
+    return found
 
 
 def _named_places(root: Path, key: str, value: str) -> Iterator[Path]:
@@ -283,13 +281,12 @@ def _named_places(root: Path, key: str, value: str) -> Iterator[Path]:
     Yields:
         The files and folders. A program outside the repository is not one of them, nor is the top folder.
     """
-    words, folders = _arguments(key, value)
-    for word in words:
+    for word in sorted(_words(key, value)):
         try:
             place = root / os.path.expanduser(word)  # noqa: PTH111
             check_links(place)
             real = Path(os.path.realpath(place))
-            if real != root and real.is_relative_to(root) and (place.is_file() or (word in folders and place.is_dir())):
+            if real != root and real.is_relative_to(root) and (place.is_file() or place.is_dir()):
                 yield place
         except (OSError, ValueError):
             continue
@@ -398,7 +395,7 @@ def replaces_program(
     """Tell whether a commit changes a file that a setting names as a program, or as more settings.
 
     Git can start it in the same step that writes it. The hooks do not count, because this step runs without them.
-    A name in the text of the setting is enough: the file can be new, and only a shell knows its full path.
+    A name in the text of the setting is enough, as :func:`_words` finds it: the file can be new, and only a shell knows its full path.
 
     Args:
         root: The real path of the top folder.
@@ -414,10 +411,10 @@ def replaces_program(
         if key == _HOOKS_PATH or key.startswith("hook.") or not (is_include or _PROGRAM_SETTINGS.fullmatch(key)):
             continue
         places = [os.path.realpath(place) for place in _named_places(root, key, value)]
-        words, folder_words = _arguments(key, value)
+        words = _words(key, value) if value.strip() else set()
         is_named = is_named or is_include or bool(places)
         names |= {_fold(re.split(r"[\\/]", word)[-1]) for word in (*words, *places)}
-        for word in (*folder_words, *places):
+        for word in (*words, *places):
             place = os.path.normpath(root / word)
             if place.startswith(f"{root}{os.sep}"):
                 folders.add(f"{_fold(Path(place).relative_to(root).as_posix())}/")

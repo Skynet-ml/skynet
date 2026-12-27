@@ -1479,7 +1479,7 @@ def _linked(repo: _Folder) -> None:
         (
             lambda repo: (
                 repo.write("tool.sh", "cat\n"),
-                repo.run("config", "filter.x.clean", "sh -c 'sh --x=tool.sh'"),
+                repo.run("config", "filter.x.clean", "sh -c 'sh -x tool.sh'"),
             ),
             lambda repo: repo.write("tool.sh", "true; cat\n"),
         ),
@@ -1694,22 +1694,55 @@ def test_a_step_that_keeps_the_programs_works(repo: _Folder) -> None:
 
 
 @pytest.mark.parametrize("way", ["switch", "pull"])
-def test_common_settings_of_other_tools_stop_no_step(repo: _Folder, way: str) -> None:
-    """An empty value clears the helpers before it. The words of Git LFS and of a helper name no folder of the project.
+@pytest.mark.parametrize(
+    ("settings", "paths"),
+    [
+        ([("credential.helper", ""), ("credential.helper", " "), ("credential.helper", "manager")], ["manager/a.txt"]),
+        (
+            [
+                ("credential.https://github.com.helper", ""),
+                ("credential.https://github.com.helper", "!/usr/bin/gh auth git-credential"),
+            ],
+            ["auth/a.txt", "git-credential/a.txt"],
+        ),
+        (
+            [
+                (
+                    "credential.https://source.developers.google.com.helper",
+                    "!gcloud auth git-helper --account=a --ignore-unknown $@",
+                )
+            ],
+            ["auth/a.txt", "gcloud/a.txt", "git-helper/a.txt", "a/a.txt"],
+        ),
+        ([("credential.helper", "cache --timeout=3600")], ["cache/a.txt", "3600/a.txt", "timeout/a.txt"]),
+        ([("credential.helper", "osxkeychain")], ["osxkeychain/a.txt"]),
+        (
+            [
+                ("filter.lfs.clean", "git-lfs clean -- %f"),
+                ("filter.lfs.smudge", "git-lfs smudge -- %f"),
+                ("filter.lfs.process", "git-lfs filter-process"),
+            ],
+            ["clean/a.txt", "smudge"],
+        ),
+    ],
+)
+def test_common_settings_of_other_tools_stop_no_step(
+    repo: _Folder, settings: list[tuple[str, str]], paths: list[str], way: str
+) -> None:
+    """An empty value clears the helpers before it, and the plain words of a command name no part of the project.
 
     Args:
         repo: The clone.
+        settings: What the tool writes.
+        paths: Files whose folder has the name of such a word.
         way: How the new files come.
     """
-    for value in ("", " ", "manager"):
-        repo.run("config", "--global", "--add", "credential.helper", value)
-    repo.run("config", "--global", "credential.https://dev.azure.com.useHttpPath", "true")
-    repo.run("config", "--global", "filter.lfs.clean", "git-lfs clean -- %f")
-    repo.run("config", "--global", "filter.lfs.smudge", "git-lfs smudge -- %f")
-    repo.run("config", "--global", "filter.lfs.process", "git-lfs filter-process")
+    for key, value in settings:
+        repo.run("config", "--global", "--add", key, value)
     repo.run("switch", "-qc", "other", "main")
-    for path in ("manager/a.txt", "clean/a.txt", "smudge", "b.txt"):
+    for path in (*paths, "b.txt"):
         repo.write(path, "other\n")
+    assert git_actions.read_programs(repo.path).own is None
     repo.run("add", "-A")
     repo.run("commit", "-qm", "other")
     if way == "pull":
@@ -1721,6 +1754,41 @@ def test_common_settings_of_other_tools_stop_no_step(repo: _Folder, way: str) ->
             assert git_actions.switch_branch(repo.path, repo.seen(), "other", _idle).changed
         else:
             assert git_actions.pull(repo.path, repo.seen(), _idle).changed
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "found"),
+    [
+        ("filter.x.clean", "python3 -u tools", True),
+        ("filter.x.clean", "/usr/bin/env python3.12 tools", True),
+        ("filter.x.clean", "sh -c 'cd x && node tools'", True),
+        ("filter.x.clean", 'bash -ec "ruby tools"', True),
+        ("filter.x.clean", "deno run -A tools", True),
+        ("filter.x.clean", "other ./tools", True),
+        ("filter.x.clean", "sh 'my tools'", True),
+        ("lfs.customtransfer.x.args", "tools", True),
+        ("filter.x.clean", "other tools", False),
+        ("filter.x.clean", "sh other.sh tools", False),
+        ("filter.x.clean", "sh -c 'tools x'", False),
+        ("filter.x.clean", "tools", False),
+    ],
+)
+def test_a_plain_word_counts_only_after_an_interpreter(repo: _Folder, key: str, value: str, found: bool) -> None:
+    """A word with a ``/`` always counts.
+
+    Args:
+        repo: The clone.
+        key: The setting.
+        value: Its value.
+        found: Whether the folder is a part of the program.
+    """
+    repo.run("config", key, value)
+    path = "my tools/a" if "my tools" in value else "tools/a"
+    repo.write(path, "1\n")
+    before = git_actions.read_programs(repo.path)
+    repo.write(path, "2\n")
+    assert (git_actions.read_programs(repo.path) != before) == found
+    assert git_programs.replaces_program(repo.path, [("local", key, value)], [(path, False)]) == found
 
 
 @pytest.mark.parametrize("late", [False, True])
