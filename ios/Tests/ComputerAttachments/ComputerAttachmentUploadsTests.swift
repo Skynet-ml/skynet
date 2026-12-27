@@ -230,11 +230,10 @@ private func wait(
     fileprivate func aNetworkChangeContinuesFromTheLastPart(fault: FakeComputer.Fault) async throws {
         let uploads = uploads()
         await computer.fail(.part(2), fault)
-        uploads.add([try makeFile("build.log", fourParts)])
+        uploads.add([try makeFile("build.log", fourParts), try makeFile("notes.txt", Data("abc".utf8))])
         try await wait { uploads.items[0].phase == .waitingForConnection }
         #expect(uploads.items[0].progress > 0.5)
-
-        uploads.add([try makeFile("notes.txt", Data("abc".utf8))])
+        #expect(uploads.items[1].phase == .waitingForConnection)
         #expect(await computer.steps == [.begin, .part(0), .part(1), .part(2)])
 
         uploads.connectionReturned()
@@ -275,6 +274,92 @@ private func wait(
         uploads.connectionReturned()
         try await wait { uploads.isReady }
         #expect(await computer.steps.suffix(4) == [.cancel, .begin, .part(0), .end])
+        #expect(await computer.files == [Data("abc".utf8)])
+    }
+
+    @Test func aLostAnswerToTheCancelLetsTheNextFileTryAgain() async throws {
+        let uploads = uploads()
+        await computer.hold(at: .part(1))
+        await computer.fail(.cancel, .answerLost)
+        uploads.add([try makeFile("build.log", fourParts), try makeFile("notes.txt", Data("abc".utf8))])
+        await computer.waitUntilHeld()
+        uploads.remove(uploads.items[0].id)
+        await computer.release()
+        try await wait { uploads.items[0].phase == .waitingForConnection }
+
+        uploads.tryAgain(uploads.items[0].id)
+        try await wait { uploads.isReady }
+        #expect(await computer.files == [Data("abc".utf8)])
+    }
+
+    @Test func aFileAddedAfterALostCancelGoesWithNoFurtherAction() async throws {
+        let uploads = uploads()
+        await computer.hold(at: .part(1))
+        await computer.fail(.cancel, .lost)
+        uploads.add([try makeFile("build.log", fourParts)])
+        await computer.waitUntilHeld()
+        uploads.removeAll()
+        await computer.release()
+        try await wait { await computer.steps.last == .cancel }
+        // The phone must see the lost answer before the person adds a file.
+        try await Task.sleep(for: .milliseconds(50))
+
+        uploads.add([try makeFile("notes.txt", Data("abc".utf8))])
+        try await wait { uploads.isReady }
+        #expect(await computer.files == [Data("abc".utf8)])
+    }
+
+    /// Each command loses its answer, or does not arrive, before or after the person removes the file.
+    @Test(arguments: [FakeComputer.Step.begin, .part(1), .end], [FakeComputer.Fault.lost, .answerLost])
+    fileprivate func aRemovedFileNeverBlocksTheNextOne(step: FakeComputer.Step, fault: FakeComputer.Fault) async throws {
+        for removesDuringTheCommand in [true, false] {
+            let computer = FakeComputer()
+            let uploads = ComputerAttachmentUploads(sender: computer, photos: FakePhotos())
+            await computer.fail(step, fault)
+            if removesDuringTheCommand { await computer.hold(at: step) }
+            uploads.add([try makeFile("build.log", fourParts)])
+            if removesDuringTheCommand {
+                await computer.waitUntilHeld()
+                uploads.removeAll()
+                await computer.release()
+            } else {
+                try await wait { uploads.items[0].phase == .waitingForConnection }
+                uploads.removeAll()
+            }
+            uploads.add([try makeFile("notes.txt", Data("abc".utf8))])
+            try await wait {
+                // The lost command can come after the new file, which then offers "Try again".
+                if uploads.items[0].phase == .waitingForConnection { uploads.tryAgain(uploads.items[0].id) }
+                return uploads.isReady
+            }
+            #expect(await computer.files.last == Data("abc".utf8))
+            #expect(await !computer.hasOpenTransfer)
+        }
+    }
+
+    @Test func anOpenTransferGoesBeforeAFileThatThePersonTriesAgain() async throws {
+        let uploads = uploads()
+        await computer.fail(.begin, .refused("storage_full"))
+        await computer.fail(.part(2), .lost)
+        uploads.add([try makeFile("notes.txt", Data("abc".utf8)), try makeFile("build.log", fourParts)])
+        try await wait { uploads.items[1].phase == .waitingForConnection }
+        #expect(uploads.items[0].phase == .failed(.storageFull))
+
+        uploads.tryAgain(uploads.items[0].id)
+        try await wait { uploads.isReady }
+        #expect(await computer.files == [fourParts, Data("abc".utf8)])
+    }
+
+    @Test func aFileThatFailsAfterALostBeginLeavesNoOpenTransfer() async throws {
+        let uploads = uploads()
+        await computer.fail(.begin, .answerLost)
+        let file = try makeFile("build.log", fourParts)
+        uploads.add([file, try makeFile("notes.txt", Data("abc".utf8))])
+        try await wait { uploads.items[0].phase == .waitingForConnection }
+        try FileManager.default.removeItem(at: file.url)
+        uploads.connectionReturned()
+        try await wait { uploads.mediaIDs.count == 1 }
+        #expect(uploads.items[0].phase == .failed(.unreadable))
         #expect(await computer.files == [Data("abc".utf8)])
     }
 

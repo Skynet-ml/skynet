@@ -42,6 +42,16 @@ final class ComputerAttachmentUploads {
         var transferID: String?
         /// All parts arrived, but the answer to the end did not.
         var isEnding = false
+        /// The begin with no answer. The computer may have a transfer for it, with an id that the phone does not know.
+        var unansweredOffer: ComputerAttachmentOffer?
+
+        var mayBeOpen: Bool { transferID != nil || unansweredOffer != nil }
+    }
+
+    /// A transfer that the computer must still delete.
+    private enum Abandoned {
+        case transfer(String)
+        case unanswered(ComputerAttachmentOffer)
     }
 
     private struct Removed: Error {}
@@ -63,8 +73,8 @@ final class ComputerAttachmentUploads {
     @ObservationIgnored private let sender: any ComputerAttachmentSending
     @ObservationIgnored private let photos: any ComputerPhotoPreparing
     @ObservationIgnored private var sources: [UUID: Source] = [:]
-    /// Transfers of removed files that the computer must still delete.
-    @ObservationIgnored private var abandoned: [String] = []
+    @ObservationIgnored private var abandoned: [Abandoned] = []
+    /// While true, no item is `waiting`, so each file that did not go offers "Try again".
     @ObservationIgnored private var isOffline = false
     @ObservationIgnored private var worker: Task<Void, Never>?
 
@@ -82,7 +92,7 @@ final class ComputerAttachmentUploads {
             sources[id] = Source(file: file, isPrepared: !file.isImage)
             items.append(Item(id: id, name: file.name, phase: .waiting))
         }
-        start()
+        connectionReturned()
     }
 
     /// Cancels a file that is on its way, and takes any other file out of the draft.
@@ -91,7 +101,7 @@ final class ComputerAttachmentUploads {
         hasTooManyFiles = false
         guard let source = sources.removeValue(forKey: id) else { return }
         delete(source.file.url)
-        if let transferID = source.transferID { abandoned.append(transferID) }
+        abandon(source)
         start()
     }
 
@@ -104,7 +114,7 @@ final class ComputerAttachmentUploads {
         switch phase(of: id) {
         case .failed(let failure) where failure.canTryAgain:
             update(id) { $0.phase = .waiting }
-            start()
+            connectionReturned()
         case .waitingForConnection:
             connectionReturned()
         default:
@@ -113,6 +123,7 @@ final class ComputerAttachmentUploads {
     }
 
     /// Call it when the phone reaches the computer again, also on another network.
+    /// A new file and "Try again" also try the connection.
     func connectionReturned() {
         isOffline = false
         for item in items where item.phase == .waitingForConnection {
@@ -133,20 +144,53 @@ final class ComputerAttachmentUploads {
 
     private func run() async {
         while !isOffline {
-            if let transferID = abandoned.first {
+            if let next = abandoned.first {
                 // The computer takes no new file while this transfer is open.
                 do {
-                    try await sender.cancel(transferID)
+                    try await clear(next)
                 } catch ComputerAttachmentError.connectionLost {
-                    isOffline = true
-                    return
-                } catch {}
-                abandoned.removeFirst()
-            } else if let item = items.first(where: { $0.phase == .waiting }) {
-                await send(item.id)
+                    goOffline()
+                } catch {
+                    abandoned.removeFirst()
+                }
+            } else if let id = nextFile {
+                await send(id)
             } else {
                 return
             }
+        }
+    }
+
+    /// A file with an open transfer goes first, because the computer refuses any other file until then.
+    private var nextFile: UUID? {
+        let waiting = items.filter { $0.phase == .waiting }
+        return (waiting.first { sources[$0.id]?.mayBeOpen == true } ?? waiting.first)?.id
+    }
+
+    /// Clears the first abandoned transfer. A lost answer keeps it for the next try.
+    private func clear(_ first: Abandoned) async throws {
+        switch first {
+        case .transfer(let transferID):
+            try await sender.cancel(transferID)
+            abandoned.removeFirst()
+        case .unanswered(let offer):
+            // The same begin again gives the id of the open transfer.
+            abandoned[0] = .transfer(try await sender.begin(offer).id)
+        }
+    }
+
+    private func abandon(_ source: Source) {
+        if let offer = source.unansweredOffer {
+            abandoned.append(.unanswered(offer))
+        } else if let transferID = source.transferID {
+            abandoned.append(.transfer(transferID))
+        }
+    }
+
+    private func goOffline() {
+        isOffline = true
+        for item in items where item.phase == .waiting || item.phase == .sending {
+            update(item.id) { $0.phase = .waitingForConnection }
         }
     }
 
@@ -162,12 +206,12 @@ final class ComputerAttachmentUploads {
         } catch is Removed {
             return
         } catch ComputerAttachmentError.connectionLost {
-            isOffline = true
-            update(id) { $0.phase = .waitingForConnection }
+            goOffline()
         } catch {
-            if let transferID = sources[id]?.transferID { abandoned.append(transferID) }
+            if let source = sources[id] { abandon(source) }
             sources[id]?.transferID = nil
             sources[id]?.isEnding = false
+            sources[id]?.unansweredOffer = nil
             update(id) {
                 $0.phase = .failed(Self.failure(error))
                 $0.progress = 0
@@ -204,11 +248,19 @@ final class ComputerAttachmentUploads {
         _ id: UUID, _ offer: ComputerAttachmentOffer, _ reader: ComputerAttachmentReader
     ) async throws -> String {
         try checkPresent(id)
-        let open = try await sender.begin(offer)
+        let open: ComputerAttachmentTransfer
+        do {
+            open = try await sender.begin(offer)
+        } catch ComputerAttachmentError.connectionLost {
+            if sources[id] == nil { abandoned.append(.unanswered(offer)) }
+            sources[id]?.unansweredOffer = offer
+            throw ComputerAttachmentError.connectionLost
+        }
         guard sources[id] != nil else {
-            abandoned.append(open.id)
+            abandoned.append(.transfer(open.id))
             throw Removed()
         }
+        sources[id]?.unansweredOffer = nil
         sources[id]?.transferID = open.id
         let parts = (offer.size + ComputerAttachmentLimits.partBytes - 1) / ComputerAttachmentLimits.partBytes
         guard (0...parts).contains(open.nextPart) else { throw ComputerAttachmentError.refused("invalid") }
