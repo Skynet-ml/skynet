@@ -1,12 +1,7 @@
 #if canImport(SwiftUI) && canImport(UIKit)
 import SkynetCore
+import SkynetUI
 import SwiftUI
-
-/// Finds a text by its key, for keys that are not literals or that have a value.
-func computerText(_ key: String, _ values: any CVarArg...) -> String {
-    let text = String(localized: String.LocalizationValue(key))
-    return values.isEmpty ? text : String(format: text, locale: .current, arguments: values)
-}
 
 /// The Computers section of the Chat tab. Put it in a `List` in a `NavigationStack`.
 struct ComputersSection: View {
@@ -29,7 +24,7 @@ struct ComputersSection: View {
                 }
             }
             if let failure = model.loadFailure {
-                Text(computerText(failure.textKey)).foregroundStyle(.secondary)
+                Text(Localized.text(failure.textKey)).foregroundStyle(.secondary)
                 Button("mobile.computers.try_again") { Task { await model.load() } }
             } else if model.rows == nil {
                 ProgressView()
@@ -72,17 +67,17 @@ struct ComputerRowView: View {
 
     private var details: String {
         var parts: [String] = []
-        if let platform = row.platform { parts.append(computerText(platform.textKey)) }
+        if let platform = row.platform { parts.append(Localized.text(platform.textKey)) }
         switch row.status {
         case .notPaired:
-            parts.append(computerText("mobile.computers.not_paired"))
+            parts.append(Localized.text("mobile.computers.not_paired"))
         case .online:
-            parts.append(computerText("mobile.computers.online"))
+            parts.append(Localized.text("mobile.computers.online"))
         case .offline(let lastSeen):
-            parts.append(computerText("mobile.computers.offline"))
+            parts.append(Localized.text("mobile.computers.offline"))
             if let lastSeen {
                 let time = lastSeen.formatted(.relative(presentation: .named))
-                parts.append(computerText("mobile.computers.last_seen", time))
+                parts.append(Localized.text("mobile.computers.last_seen", time))
             }
         }
         return parts.formatted(.list(type: .and, width: .narrow))
@@ -101,17 +96,17 @@ struct PairedComputersSection: View {
                     ComputerRowView(row: row)
                     Button("mobile.computers.remove", role: .destructive) { removing = row }
                         .buttonStyle(.borderless)
-                        .accessibilityLabel(computerText("mobile.computers.remove_name", row.name))
+                        .accessibilityLabel(Localized.text("mobile.computers.remove_name", row.name))
                 }
             }
             if let failure = model.removeFailure {
-                Text(computerText(failure.textKey)).foregroundStyle(.red)
+                Text(Localized.text(failure.textKey)).foregroundStyle(.red)
             }
         } header: {
             Text("mobile.computers.title")
                 .task { await model.load() }
                 .alert(
-                    computerText("mobile.computers.remove_title", removing?.name ?? ""),
+                    Localized.text("mobile.computers.remove_title", removing?.name ?? ""),
                     isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                     presenting: removing
                 ) { row in
