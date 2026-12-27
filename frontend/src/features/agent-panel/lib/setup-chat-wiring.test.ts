@@ -169,8 +169,8 @@ test("a setup chat that loads its saved messages keeps the account pick and thei
   const picks = { "claude-code": "work" };
   const opened = { id: "c1", messages: [] };
   const chat = setupChat({ live: { ...opened, picks } });
-  chat.settleSetupLoad(opened, { detail: { messages: tab, updatedAt: "t1" }, missing: false });
-  assert.deepEqual(chat.moves, [{ cliAccounts: picks, savedAt: "t1" }]);
+  chat.settleSetupLoad(opened, { detail: { messages: tab, updatedAt: "t1", keyPick: "openai::gpt" }, missing: false });
+  assert.deepEqual(chat.moves, [{ cliAccounts: picks, savedAt: "t1", keyPick: "openai::gpt" }]);
 });
 
 test("openConversation with no id shows the messages with no server id", () => {
@@ -663,8 +663,8 @@ test("only a 404 marks a conversation as gone", async () => {
   assert.deepEqual(await load(async () => ({ ok: false, status: 502 })), { detail: null, missing: false });
   assert.deepEqual(await load(async () => { throw new Error("offline"); }), { detail: null, missing: false });
   assert.deepEqual(
-    await load(async () => ({ ok: true, status: 200, json: async () => ({ id: "c1", messages: server }) })),
-    { detail: { id: "c1", messages: server }, missing: false },
+    await load(async () => ({ ok: true, status: 200, json: async () => ({ id: "c1", messages: server, own_key_model: "openai::gpt" }) })),
+    { detail: { id: "c1", messages: server, keyPick: "openai::gpt" }, missing: false },
   );
   // Only a load that answers notes the chat's pane tabs (SKY-1150).
   assert.deepEqual(noted, [["c1", undefined, "mark"]]);
