@@ -15,11 +15,13 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
@@ -109,6 +111,7 @@ def client(engine: Engine, tmp_path_factory: pytest.TempPathFactory, monkeypatch
     Returns:
         The client, signed in as the local user.
     """
+    monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
     monkeypatch.setattr(settings, "local_mode", True)
     file = tmp_path_factory.mktemp("secrets") / "stack-secrets.json"
     file.write_text(json.dumps({dialog_proof.SECRET_KEY: _TEST_SECRET}), encoding="utf-8")

@@ -6,11 +6,15 @@ command id, so of two calls at one time only one does the work. When the backend
 stopped in between, nobody knows the result, and the command does not run again.
 
 The log never holds the text of a message, an answer, terminal input or a file.
-So a repeat of a read command gets its code and ids, not the content again.
+So a repeat of a read command gets its code and ids, not the content again. The
+hash that finds a changed repeat is keyed: someone who reads the database could
+else guess a short body, such as one typed key of a password, from its hash.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import re
 import time
 from collections.abc import Mapping
@@ -22,6 +26,8 @@ from sqlalchemy import Engine, delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ...api.errors import DomainError
+from ...config import settings
 from ...remote_control.pairing import RemoteControlError
 from ...remote_control.protocol import ID, WORD, Code, Command, CommandLog, LogEntry, Result
 from ...storage.models import RemoteControlCommandModel, RemoteControlPhoneModel
@@ -42,6 +48,24 @@ def _utc(value: datetime) -> datetime:
         The time in UTC.
     """
     return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def _keyed_hash(command: Command) -> str:
+    """Make what the database keeps of the content of a command.
+
+    Args:
+        command: The command.
+
+    Returns:
+        An HMAC with the vault key, which is not in the database.
+
+    Raises:
+        DomainError: 503 when there is no vault key.
+    """
+    if settings.byok_vault_key is None:
+        raise DomainError("connectors.vault_not_configured", status=503)
+    key = settings.byok_vault_key.get_secret_value().encode()
+    return hmac.new(key, f"skynet-remote/command-log\0{command.content_hash}".encode(), hashlib.sha256).hexdigest()
 
 
 def _state(row: RemoteControlCommandModel) -> str:
@@ -113,7 +137,7 @@ class StoredCommandLog(CommandLog):
                         username=self._username,
                         phone_id=phone_id,
                         command_id=command.command_id,
-                        content_hash=command.content_hash,
+                        content_hash=_keyed_hash(command),
                         phone_name=phone.name,
                         command=command.type,
                         conversation_id=command.chat_id or None,
@@ -157,20 +181,20 @@ class StoredCommandLog(CommandLog):
                 )
             )
 
-    def lookup(self, phone_id: str, command_id: str) -> LogEntry:
+    def lookup(self, phone_id: str, command: Command) -> LogEntry:
         """Return the entry of an id that :meth:`begin` refused.
 
         Args:
             phone_id: The phone.
-            command_id: The id of the command.
+            command: The command that has the id now.
 
         Returns:
             The entry. The body of its result has only ids.
         """
         with Session(self._engine) as session:
-            row = session.get_one(RemoteControlCommandModel, (self._username, phone_id, command_id))
+            row = session.get_one(RemoteControlCommandModel, (self._username, phone_id, command.command_id))
             result = Result(Code(row.result), dict(row.ids), row.reason or "") if row.result else None
-            return LogEntry(row.content_hash, _state(row), result)
+            return LogEntry(hmac.compare_digest(row.content_hash, _keyed_hash(command)), _state(row), result)
 
 
 def entries(engine: Engine, username: str, limit: int = 200) -> list[dict[str, Any]]:

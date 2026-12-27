@@ -3264,7 +3264,7 @@ class RemoteControlCommandModel(Base):
     """The local log of one phone command, which also stops a second run of the same command.
 
     It never holds the text of a message, an answer or a file. ``content_hash`` tells if a repeat has the same
-    content. ``run_id`` names the backend process that accepted the command: a row with no ``finished_at`` from
+    content; it is an HMAC, so nobody can guess a short text from it. ``run_id`` names the backend process that accepted the command: a row with no ``finished_at`` from
     another process has an unknown result. There is no foreign key, so the log stays when the chat or the phone
     goes away.
     """
