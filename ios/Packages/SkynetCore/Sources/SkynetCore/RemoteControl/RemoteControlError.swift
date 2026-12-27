@@ -37,6 +37,7 @@ public enum RemoteControlError: String, Error, Sendable, CaseIterable {
     case eventsMissing = "events_missing"
     case notAllowed = "not_allowed"
     case notSupported = "not_supported"
+    case serverNeeded = "server_needed"
     case notFound = "not_found"
     case failed
 }

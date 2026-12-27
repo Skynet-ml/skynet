@@ -24,6 +24,7 @@ public enum RemoteCommandType: String, Sendable, CaseIterable {
     case limitsRead = "limits.read"
     case newChatCapabilities = "new_chat.capabilities"
     case newChatStart = "new_chat.start"
+    case controlsRead = "controls.read"
     case controlsModel = "controls.model"
     case controlsEffort = "controls.effort"
     case controlsFast = "controls.fast"
@@ -41,6 +42,7 @@ public enum RemoteCommandType: String, Sendable, CaseIterable {
     case attachmentsCancel = "attachments.cancel"
     case terminalList = "terminal.list"
     case terminalOpen = "terminal.open"
+    case terminalFollow = "terminal.follow"
     case terminalInput = "terminal.input"
     case terminalResize = "terminal.resize"
     case terminalEnd = "terminal.end"
@@ -68,7 +70,8 @@ public enum RemoteCommandType: String, Sendable, CaseIterable {
     public var usesDeviceKey: Bool {
         switch self {
         case .chatsList, .chatsFollowList, .chatsOpen, .chatsFollow, .limitsRead, .newChatCapabilities,
-            .routeAddresses, .chatsStop, .chatsDeny, .attachmentsCancel, .terminalInput, .terminalResize:
+            .routeAddresses, .chatsStop, .chatsDeny, .controlsRead, .tasksStop, .attachmentsCancel, .terminalFollow,
+            .terminalInput, .terminalResize, .terminalEnd:
             true
         default: false
         }

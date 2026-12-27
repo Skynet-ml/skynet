@@ -82,8 +82,9 @@ Both decoders must accept the same texts. `strict_json` in the vectors tests thi
 * A version list has 1 to 16 numbers from 1 to 65535 that only go up.
 * An account and a phone name are compared as bytes. Swift alone would call two Unicode forms equal.
 * A phone name has 1 to 64 characters in NFC, with no control, direction or blank characters, and U+0020 as the
-  only space. The blank characters are U+034F, U+115F, U+1160, U+17B4, U+17B5, U+180B to U+180D, U+180F, U+2800,
-  U+3164, U+FE00 to U+FE0F, U+FFA0 and U+E0100 to U+E01EF. The phone cleans the name. The computer refuses a name that is not clean.
+  only space. At least one character is not a space or a mark. The blank characters are all that Unicode shows as
+  nothing (Default_Ignorable_Code_Point, also with no character yet) and U+2800. The phone cleans the name. The computer
+  refuses a name that is not clean.
 
 A message with two faults is always refused, but the two sides can give different codes for it.
 
@@ -224,6 +225,10 @@ The limit in bytes is the real limit of a command. The limit of a single text in
 body can be too large while each text is inside its own limit. Then `RemoteCommand` in Swift throws `tooLarge` when the
 screen makes it, before anything is signed. The computer answers `too_large`.
 
+An answer or a batch of events has at most 64 parts, about 12 MB. The schema cannot say this, so a handler cuts a long
+text before that and says so in its field (`truncated`, `cut`, `skipped`). An answer that is larger goes out as the
+failure `too_large`. A batch that is larger is not sent.
+
 **Signed bytes.** These labels follow the rules of the canonical bytes above:
 
 | Label | Fields | Use |
@@ -240,8 +245,15 @@ change a hash.
 sandbox switch. A test walks all schemas and fails for such a name. A second test lists each free text of a command. All
 of them are for people, models, a search or the terminal. Each other text has a strict form. A folder, account and saved key is an opaque id. It
 cannot have `/`, `\`, `.`, `:` or `@`. A `path` is a place inside the project: no start at a root, drive or home folder,
-no `.` or `..` step, no backslash and no colon. The handler must still check links. The name of a file to send has no
+no `.` or `..` step, no backslash and no colon. No step ends with a dot or a space, and no step is a device name of
+Windows, because Windows reads such a path as another file. The handler must still check links. The name of a file to send has no
 separator, colon, control, format or blank character, no space or dot at its end, and is no device name of Windows.
+
+**The address of a Git remote** has no user part after `://`, not even `git@`, because that part can be a token. The
+handler removes it before it sends a status. If this module refuses an answer of a handler as `malformed`, the caller
+sends the code `failed`, so that the phone never waits for nothing.
+
+**Patterns.** Read each `pattern` in the schema with the Unicode flag (`u` in JavaScript), as JSON Schema says.
 
 **No null.** An optional field that has no value is absent. It is never `null`.
 
@@ -295,7 +307,9 @@ others get `not_waiting`, and the event `chat.answered` with the name of the dev
   stream contract. This module carries it as text and never reads it. The app gives `data` of `chat.event` to the
   reducer of that contract. For the approval and question cards it uses `chat.approval` and `chat.question`, and not the
   matching events inside `data`.
-* The push signal goes to our server and is not encrypted. It has a type, the opaque chat id and the event id only.
+* The push signal goes to our server and is not encrypted. It has a type, the opaque chat id, the event id and the ids
+  of the phones that follow the chat now and need no push. `answered` has the event id of the earlier `needs_you`, so
+  that its notification goes away on each phone.
 
 **Size of a snapshot**, measured with 50 messages of one length:
 
@@ -311,6 +325,12 @@ The encrypted text is about one third larger.
 
 * **`chats.send` and `chats.steer`.** `send` during a running turn puts the text in the queue. The result has
   `queued_message_id`, and `chats.take_back` can take it out. `steer` puts the text into the running turn.
+* **Device key.** It also signs what only ends something or reads again what the phone already had: `chats.stop`,
+  `chats.deny`, `tasks.stop`, `attachments.cancel`, `terminal.end`, `terminal.follow` and `controls.read`. So a person
+  can always stop, and a reconnect does not ask for Face ID.
+* **`new_chat.start`.** `client_turn_id` names the chat. A second start with the same id, also in another command,
+  returns the first chat. If the first start made no chat, the id is free, also with another text.
+* **`controls.read`** gives the present choices of a chat and the models that its CLI or agent can change to.
 * **Files to send.** `attachments.begin` gives a `transfer_id`. `attachments.end` gives a `media_id`. `chats.send`,
   `chats.steer` and `new_chat.start` name at most 10 `media_ids`. `attachments.cancel` stops a transfer. The chat is
   optional in this group, because a file for a new chat comes before the chat.
@@ -321,6 +341,9 @@ The encrypted text is about one third larger.
   5 minutes with no input: the command key shows that the person is there. `position` counts code points from the start
   of the terminal to the end of `data`, and the phone sends the last one back to continue. `skipped` is the number of
   code points before `data` that are gone. If it is not 0, the screen shows "output skipped".
+  `terminal.follow` continues after `position` with the device key, for a reconnect. It does not unlock input. After a
+  gap, `modes` can have the control characters that set the terminal modes of now, such as the full screen. The view
+  gets them before `data`.
 * **Git.** Each command that writes has the folder, branch, commit and `remote_key` from the status. `git.commit` also
   has the hash of each file. `git.make_branch` makes the branch and switches to it. `git.commit` gives the id of the new
   commit. `git.open_pull_request` gives the pull request. `git.diff` gives the change of one file with the hash from
@@ -381,6 +404,10 @@ cd ../ios/Packages/SkynetCore
 WRITE_SWIFT_VECTORS=1 swift test    # writes the two Swift files; run the Python tests after it
 swift test
 ```
+
+`just ios-check` runs the Swift tests with CryptoKit, so CryptoKit reads what Python made. For the other direction, run
+the block above on a Mac: there `WRITE_SWIFT_VECTORS=1 swift test` writes the file with CryptoKit, and the Python tests
+read it.
 
 **Keys on a real iPhone.** Open `RemoteKeyCheckView` in a debug build. The device key must sign with no question. The
 command key must ask for Face ID. Copy a line from the screen and check it. No error means that Python accepts it:
