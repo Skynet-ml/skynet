@@ -870,7 +870,7 @@ async def test_the_window_of_a_computer_gets_each_event(monkeypatch: pytest.Monk
 
 
 async def test_all_windows_of_a_computer_share_one_memory_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The window with the most waiting events ends. The others go on, and get each event."""
+    """The window that did not read for the longest time ends. The others go on, and get each event."""
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(turn_events, "MAX_MEMORY_BYTES", 100_000)
     logs = [TurnLog(name) for name in ("stalled", "slow", "reads")]
@@ -885,11 +885,14 @@ async def test_all_windows_of_a_computer_share_one_memory_limit(monkeypatch: pyt
         logs[2].append(text)
         assert text in await anext(reads)
         assert sum(log.waiting()[1] for log in logs) <= 100_000
+    assert [text async for text in stalled] == []
+    # A turn can write two events in one step. The window that reads has more now, and it still goes on.
+    logs[2].append("x" * 60_000)
+    logs[2].append("x" * 25_000)
     for log in logs:
         log.append(TURN_END)
-    assert [text async for text in stalled] == []
-    assert len([text async for text in slow]) == 21
-    assert len([text async for text in reads]) == 1
+    assert [text async for text in slow] == []
+    assert len([text async for text in reads]) == 3
     await asyncio.wait_for(asyncio.gather(*writing), 2)
     assert not any(log.waiting()[1] for log in logs)
 

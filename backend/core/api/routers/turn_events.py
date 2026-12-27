@@ -563,6 +563,8 @@ class TurnLog:
         self._client: asyncio.Queue[Entry] | None = None
         # The memory of what waits for the client, in bytes.
         self._client_size = 0
+        # Since when the oldest waiting event is there.
+        self.waits_since = 0.0
 
     def append(self, text: str) -> None:
         """Add the turn's next event.
@@ -576,6 +578,8 @@ class TurnLog:
             if self._client.full():
                 self._client = None
             else:
+                if self._client.empty():
+                    self.waits_since = time.monotonic()
                 self._client.put_nowait(entry)
                 self._client_size += sys.getsizeof(text)
                 if self in _WINDOWS:
@@ -691,6 +695,7 @@ class TurnLog:
                 entries = [client.get_nowait() for _ in range(client.qsize())]
             if self._client is client:
                 self._client_size -= sum(sys.getsizeof(entry.text) for entry in entries)
+                self.waits_since = time.monotonic()
             return entries
 
         async def events() -> AsyncGenerator[str]:
@@ -715,15 +720,16 @@ _WINDOWS: weakref.WeakSet[TurnLog] = weakref.WeakSet()
 
 
 def _fit_windows() -> None:
-    """End the stream of the window with the most waiting events until all windows fit into the memory limit.
+    """End the stream of the window that did not read for the longest time until all fit into the memory limit.
 
-    The desktop window cannot join a turn again, so no count of events ends its stream.
+    The desktop window cannot join a turn again, so no count of events ends its stream. A window that reads can have
+    the largest event, so the size does not choose.
     """
     while sum(log.waiting()[1] for log in _WINDOWS) > MAX_MEMORY_BYTES:
         long = [log for log in _WINDOWS if log.waiting()[0] > 1]
         if not long:
             return
-        max(long, key=lambda log: log.waiting()[1]).end_client()
+        min(long, key=lambda log: log.waits_since).end_client()
 
 
 class _FollowerResponse(StreamingResponse):
