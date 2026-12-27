@@ -1,0 +1,214 @@
+{
+  "user_message": "Review this",
+  "checkpoints": [
+    {
+      "after_events": 4,
+      "transcript": {
+        "state": "streaming",
+        "conversation": {
+          "id": "c-subagents",
+          "title": "Review this"
+        },
+        "messages": [
+          {
+            "role": "user",
+            "id": 101,
+            "text": "Review this"
+          },
+          {
+            "role": "assistant",
+            "tools": [
+              {
+                "id": "s1",
+                "tool": "subagent",
+                "status": "running",
+                "kind": "subagent",
+                "arguments": {
+                  "task": "Review the diff",
+                  "model": "acme/small"
+                },
+                "can_stop": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "after_events": 8,
+      "transcript": {
+        "state": "streaming",
+        "conversation": {
+          "id": "c-subagents",
+          "title": "Review this"
+        },
+        "messages": [
+          {
+            "role": "user",
+            "id": 101,
+            "text": "Review this"
+          },
+          {
+            "role": "assistant",
+            "tools": [
+              {
+                "id": "s1",
+                "tool": "subagent",
+                "status": "running",
+                "kind": "subagent",
+                "arguments": {
+                  "task": "Review the diff",
+                  "model": "acme/small"
+                },
+                "output": "The diff is ",
+                "can_stop": true,
+                "transcript": [
+                  {
+                    "kind": "thinking",
+                    "text": "Look at the diff.",
+                    "after_tools": 0
+                  },
+                  {
+                    "kind": "text",
+                    "text": "The diff is ",
+                    "after_tools": 1
+                  }
+                ]
+              },
+              {
+                "id": "s1a",
+                "tool": "read_file",
+                "status": "done",
+                "parent_id": "s1",
+                "arguments": {
+                  "path": "add.py"
+                },
+                "result": "2"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "transcript": {
+    "state": "done",
+    "conversation": {
+      "id": "c-subagents",
+      "title": "Review this"
+    },
+    "messages": [
+      {
+        "role": "user",
+        "id": 101,
+        "text": "Review this"
+      },
+      {
+        "role": "assistant",
+        "text": "One review is done.",
+        "tools": [
+          {
+            "id": "s1",
+            "tool": "subagent",
+            "status": "done",
+            "kind": "subagent",
+            "arguments": {
+              "task": "Review the diff",
+              "model": "acme/small"
+            },
+            "result": "The diff is fine.",
+            "can_stop": true,
+            "transcript": [
+              {
+                "kind": "thinking",
+                "text": "Look at the diff.",
+                "after_tools": 0
+              },
+              {
+                "kind": "text",
+                "text": "The diff is fine.",
+                "after_tools": 1
+              }
+            ]
+          },
+          {
+            "id": "s1a",
+            "tool": "read_file",
+            "status": "done",
+            "parent_id": "s1",
+            "arguments": {
+              "path": "add.py"
+            },
+            "result": "2"
+          },
+          {
+            "id": "s2",
+            "tool": "subagent",
+            "status": "done",
+            "kind": "subagent",
+            "arguments": {
+              "task": "Run all tests"
+            },
+            "can_stop": true,
+            "background": true,
+            "background_end": {
+              "end": "completed"
+            },
+            "transcript": [
+              {
+                "kind": "text",
+                "text": "All tests pass.",
+                "after_tools": 0
+              }
+            ]
+          },
+          {
+            "id": "s3",
+            "tool": "subagent",
+            "status": "stopped",
+            "kind": "subagent",
+            "arguments": {
+              "task": "Never ends"
+            },
+            "result": "The user stopped it.",
+            "can_stop": true
+          },
+          {
+            "id": "s4",
+            "tool": "subagent",
+            "status": "error",
+            "kind": "subagent",
+            "arguments": {
+              "model": "acme/none"
+            },
+            "result": "no credit",
+            "start_failure": "credit"
+          },
+          {
+            "id": "s5",
+            "tool": "exec_command",
+            "status": "done",
+            "kind": "command",
+            "arguments": {
+              "cmd": "npm run dev"
+            },
+            "background": true,
+            "background_end": {
+              "end": "failed",
+              "reason": "time_limit",
+              "exit_code": 137,
+              "output": "killed"
+            }
+          }
+        ],
+        "model": "acme/large",
+        "stats": {
+          "input_tokens": 1200,
+          "output_tokens": 80,
+          "cents": 0.4,
+          "duration_ms": 4200
+        }
+      }
+    ]
+  }
+}
