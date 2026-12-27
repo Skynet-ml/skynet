@@ -656,6 +656,19 @@ void test("an account picked during the turn gets the next message, and nothing 
   assert.deepEqual(chat.next(), ["go on @ a2"]);
 });
 
+void test("a limit that another window of the chat answered does not move the chat again", async () => {
+  const first = await workingChat();
+  await reachLimit();
+  assert.deepEqual(first.next(), ["Continue @ a1"]);
+  // The helper empties the storage that two windows share, so put it back.
+  const shared = Object.entries({ ...localStorage });
+  const second = await workingChat(async () => {
+    for (const [key, value] of shared) localStorage.setItem(key, value);
+  });
+  await reachLimit();
+  assert.deepEqual(second.next(), []);
+});
+
 void test("an account picked while the next one is asked stops the move", async () => {
   const chat = await workingChat();
   let reply: (can: boolean) => void = () => {};
