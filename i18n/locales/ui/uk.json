@@ -5957,5 +5957,5 @@
   "agent.phone.from": "З пристрою {name}",
   "agent.phone.answered": "Відповідь дано на {name}",
   "settings.phone.offline_note": "Коли комп’ютер спить або вимкнений чи {term.appName} закрито, телефон показує його не в мережі.",
-  "agent.phone.answered_elsewhere": "На це запитання вже відповіли на іншому пристрої."
+  "agent.phone.answered_elsewhere": "На іншому пристрої вже відповіли."
 }

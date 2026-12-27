@@ -5957,5 +5957,5 @@
   "agent.phone.from": "נשלח מ־{name}",
   "agent.phone.answered": "נענה ב־{name}",
   "settings.phone.offline_note": "כשהמחשב הזה ישן או כבוי, או כש־{term.appName} סגור, הטלפון מציג אותו כלא מחובר.",
-  "agent.phone.answered_elsewhere": "מכשיר אחר כבר ענה על השאלה הזו."
+  "agent.phone.answered_elsewhere": "כבר ענו על זה במכשיר אחר."
 }

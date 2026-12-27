@@ -443,13 +443,13 @@ async function streamAgentRoute(
   }
 }
 
-/** Resolve a pending approval via the companion confirm endpoint. */
+/** Resolve a pending approval via the companion confirm endpoint. `answered`: a phone answered it first. */
 export async function confirmGeneralistApproval(
   callId: string,
   approved: boolean,
   source: ApiSource = "local",
   choice: ApprovalChoice = {},
-): Promise<boolean> {
+): Promise<boolean | "answered"> {
   let res: Response;
   try {
     res = await fetchWithAuthRetry(agentUrl("/optimizations/generalist-agent/confirm", source), {
@@ -466,8 +466,8 @@ export async function confirmGeneralistApproval(
     return false;
   }
   if (!res.ok) return false;
-  const data = (await res.json().catch(() => ({ resolved: false }))) as { resolved?: boolean };
-  return Boolean(data.resolved);
+  const data = (await res.json().catch(() => ({}))) as { resolved?: boolean };
+  return data.resolved === false ? "answered" : Boolean(data.resolved);
 }
 
 /**

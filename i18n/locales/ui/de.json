@@ -5957,5 +5957,5 @@
   "agent.phone.from": "Von {name}",
   "agent.phone.answered": "Beantwortet auf {name}",
   "settings.phone.offline_note": "Wenn dieser Computer schläft oder aus ist oder {term.appName} geschlossen ist, zeigt das Telefon ihn als offline an.",
-  "agent.phone.answered_elsewhere": "Ein anderes Gerät hat diese Frage bereits beantwortet."
+  "agent.phone.answered_elsewhere": "Ein anderes Gerät hat bereits geantwortet."
 }

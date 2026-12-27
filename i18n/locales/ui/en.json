@@ -5957,5 +5957,5 @@
   "agent.phone.from": "From {name}",
   "agent.phone.answered": "Answered on {name}",
   "settings.phone.offline_note": "When this computer sleeps, is off, or {term.appName} is closed, the phone shows it as offline.",
-  "agent.phone.answered_elsewhere": "Another device already answered this question."
+  "agent.phone.answered_elsewhere": "Another device already answered this."
 }

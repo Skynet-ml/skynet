@@ -5957,5 +5957,5 @@
   "agent.phone.from": "{name} から",
   "agent.phone.answered": "{name} で回答済み",
   "settings.phone.offline_note": "このコンピューターがスリープ中か電源オフのとき、または {term.appName} を閉じているとき、スマートフォンにはオフラインと表示されます。",
-  "agent.phone.answered_elsewhere": "別のデバイスがすでにこの質問に回答しました。"
+  "agent.phone.answered_elsewhere": "別のデバイスがすでに回答しました。"
 }

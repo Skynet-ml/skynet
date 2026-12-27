@@ -5957,5 +5957,5 @@
   "agent.phone.from": "Depuis {name}",
   "agent.phone.answered": "Réponse donnée sur {name}",
   "settings.phone.offline_note": "Quand cet ordinateur est en veille ou éteint, ou que {term.appName} est fermé, le téléphone l’affiche hors ligne.",
-  "agent.phone.answered_elsewhere": "Un autre appareil a déjà répondu à cette question."
+  "agent.phone.answered_elsewhere": "Un autre appareil y a déjà répondu."
 }

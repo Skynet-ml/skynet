@@ -5957,5 +5957,5 @@
   "agent.phone.from": "С устройства {name}",
   "agent.phone.answered": "Ответ дан на {name}",
   "settings.phone.offline_note": "Когда компьютер спит или выключен либо {term.appName} закрыт, телефон показывает его не в сети.",
-  "agent.phone.answered_elsewhere": "На этот вопрос уже ответили на другом устройстве."
+  "agent.phone.answered_elsewhere": "На другом устройстве уже ответили."
 }

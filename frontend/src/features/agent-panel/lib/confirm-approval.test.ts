@@ -46,6 +46,18 @@ void test("the confirm sends the chat scope and the note only when they are set"
   ]);
 });
 
+void test("an approval that a phone answered first is not a failed one", async () => {
+  const g = globalThis as { confirmTestStatus?: number; confirmTestResponse?: unknown };
+  g.confirmTestResponse = { resolved: false };
+  assert.equal(await confirmGeneralistApproval("a", false), "answered");
+  g.confirmTestStatus = 404;
+  assert.equal(await confirmGeneralistApproval("a", false), false);
+  g.confirmTestStatus = undefined;
+  g.confirmTestResponse = {};
+  assert.equal(await confirmGeneralistApproval("a", false), false, "an odd answer proves nothing");
+  delete g.confirmTestResponse;
+});
+
 void test("a subagent stop is cancelled only when confirmed, and fails only when nothing confirmed it", async () => {
   const g = globalThis as { confirmTestStatus?: number; confirmTestResponse?: unknown };
   const stop = async (status: number, outcome?: string) => {

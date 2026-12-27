@@ -5957,5 +5957,5 @@
   "agent.phone.from": "من {name}",
   "agent.phone.answered": "تمت الإجابة على {name}",
   "settings.phone.offline_note": "عندما يكون هذا الكمبيوتر في وضع السكون أو مطفأً، أو يكون {term.appName} مغلقًا، يعرضه الهاتف كغير متصل.",
-  "agent.phone.answered_elsewhere": "أجاب جهاز آخر عن هذا السؤال بالفعل."
+  "agent.phone.answered_elsewhere": "تمت الإجابة على هذا بالفعل من جهاز آخر."
 }

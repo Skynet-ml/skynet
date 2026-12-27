@@ -5957,5 +5957,5 @@
   "agent.phone.from": "来自 {name}",
   "agent.phone.answered": "已在 {name} 上回答",
   "settings.phone.offline_note": "这台电脑睡眠、关机或 {term.appName} 关闭时，手机会将其显示为离线。",
-  "agent.phone.answered_elsewhere": "另一台设备已回答了这个问题。"
+  "agent.phone.answered_elsewhere": "另一台设备已对此作出回答。"
 }

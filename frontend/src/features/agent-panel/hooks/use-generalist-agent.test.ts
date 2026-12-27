@@ -1760,6 +1760,39 @@ test("an answer after the time limit becomes the next message, once", async () =
   }
 });
 
+test("an answer to an approval that a phone answered closes the card, and never says that it failed", async () => {
+  for (const eventFirst of [false, true]) {
+    const { agent, calls, act, unmount } = await mount();
+    const g = globalThis as { approvalOk?: unknown; toastInfos?: string[]; toastErrors?: string[] };
+    g.approvalOk = "answered";
+    g.toastInfos = [];
+    g.toastErrors = [];
+    const resolved = { id: "a1", tool: "Bash", approved: true, answered_by: "My iPhone" };
+    try {
+      await act(() => agent().send("fix it"));
+      const h = calls[0]!.handlers;
+      await act(() => h.onPendingApproval!({ id: "a1", tool: "Bash", arguments: {}, kind: "command", title: "ls" }));
+      await act(async () => {
+        const answer = agent().confirmApproval("a1", false);
+        if (eventFirst) h.onApprovalResolved!(resolved);
+        await answer;
+      });
+      assert.deepEqual(agent().pendingApprovals, [], "the card stays closed before the event too");
+      // The line of the event says it already.
+      assert.deepEqual(g.toastInfos, eventFirst ? [] : ["agent.phone.answered_elsewhere"]);
+      if (!eventFirst) await act(() => h.onApprovalResolved!(resolved));
+      assert.deepEqual(agent().messages.at(-1)?.notices?.map((notice) => notice.kind), ["answered_by"]);
+      assert.deepEqual(agent().pendingApprovals, []);
+      assert.deepEqual(g.toastErrors, []);
+    } finally {
+      delete g.approvalOk;
+      delete g.toastInfos;
+      delete g.toastErrors;
+      await unmount();
+    }
+  }
+});
+
 test("an answer to a question that a phone answered is dropped, with no new message and no failure", async () => {
   for (const eventFirst of [false, true]) {
     const { agent, calls, act, unmount } = await mount();

@@ -5957,5 +5957,5 @@
   "agent.phone.from": "از {name}",
   "agent.phone.answered": "در {name} پاسخ داده شد",
   "settings.phone.offline_note": "وقتی این رایانه در حالت خواب یا خاموش است، یا {term.appName} بسته است، تلفن آن را آفلاین نشان می‌دهد.",
-  "agent.phone.answered_elsewhere": "دستگاه دیگری قبلاً به این پرسش پاسخ داده است."
+  "agent.phone.answered_elsewhere": "قبلاً از دستگاه دیگری به این پاسخ داده شده است."
 }

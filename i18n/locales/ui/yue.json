@@ -5957,5 +5957,5 @@
   "agent.phone.from": "嚟自 {name}",
   "agent.phone.answered": "已經喺 {name} 回答",
   "settings.phone.offline_note": "呢部電腦瞓覺、熄機或者 {term.appName} 閂咗嗰陣，手機會顯示佢離線。",
-  "agent.phone.answered_elsewhere": "另一部裝置已經答咗呢條問題。"
+  "agent.phone.answered_elsewhere": "另一部裝置已經答咗。"
 }

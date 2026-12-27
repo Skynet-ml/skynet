@@ -2810,7 +2810,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     };
   }, [activeKey, activeSteerQueue, patchSession, steerSnapshot]);
 
-  /** Send an approval answer; false when it did not arrive and the card is back. */
+  /** Send an approval answer; false when it did not arrive and the card is back. True also when a phone answered first. */
   const sendApproval = React.useCallback(
     async (callId: string, approved: boolean, choice?: ApprovalChoice) => {
       const key = activeKeyRef.current;
@@ -2821,8 +2821,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const source = runtime?.source ?? "local";
       const turn = runtime?.controller;
       const resolved = await confirmGeneralistApproval(pa.id, approved, source, choice);
-      // A phone answered first, and its event came while this answer was on its way.
-      if (!resolved && resolvedApprovalsRef.current.has(pa.id)) return true;
+      // The event came while this answer was on its way, and its line names the phone.
+      if (resolved !== true && resolvedApprovalsRef.current.has(pa.id)) return true;
+      if (resolved === "answered") {
+        toast.info(msg("agent.phone.answered_elsewhere"));
+        return true;
+      }
       if (!resolved) {
         // The confirm never reached the stream's process (network blip or a
         // different replica) — silently dropping it leaves the tool hanging

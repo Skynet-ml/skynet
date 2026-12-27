@@ -5957,5 +5957,5 @@
   "agent.phone.from": "De {name}",
   "agent.phone.answered": "Respondido em {name}",
   "settings.phone.offline_note": "Quando este computador está em suspensão ou desligado, ou o {term.appName} está fechado, o telemóvel mostra-o como offline.",
-  "agent.phone.answered_elsewhere": "Outro dispositivo já respondeu a esta pergunta."
+  "agent.phone.answered_elsewhere": "Outro dispositivo já respondeu."
 }
