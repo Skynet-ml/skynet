@@ -371,6 +371,16 @@ struct ProviderKeysChatTests {
         composer.stop()
     }
 
+    @Test func theSameWordsForAnotherRepositoryDoNotGoOnABrokenKey() async {
+        let composer = await lost(onKey, isNew: true)
+        saved.keys = []
+        composer.setRepository("acme/app")
+        #expect(composer.action == .none(.keyDeleted("OpenAI")))
+        composer.setRepository(nil)
+        #expect(composer.action == .send)
+        composer.stop()
+    }
+
     /// A refused key means that no turn ran. Then the person can move the message, and it keeps its id.
     @Test(arguments: [true, false]) func thePersonMovesARefusedRepeatToAnotherPayer(isKeyDeleted: Bool) async {
         let composer = await lost(onKey)

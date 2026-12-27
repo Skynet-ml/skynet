@@ -298,7 +298,8 @@ public final class ChatComposer {
     private var repeatsLostMessage: Bool {
         lost.contains {
             $0.draft == state.text && $0.mediaIDs == state.files.compactMap(\.stored?.id)
-                && $0.conversationID == chat.state.conversationID && $0.model == state.model && !$0.keyFailed
+                && $0.conversationID == chat.state.conversationID && ($0.place ?? state.place) == state.place
+                && $0.model?.keyProvider == state.model?.keyProvider && !$0.keyFailed
         }
     }
 
