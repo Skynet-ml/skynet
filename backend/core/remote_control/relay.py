@@ -1413,6 +1413,8 @@ def _open_computers(session: Session, username: str) -> list[str]:
 # other threads only replace ones that still wait for a dead connection.
 _CHECKS = ThreadPoolExecutor(max_workers=16, thread_name_prefix="relay-check")
 _STREAMS: set[RelayStream] = set()
+# The event loop keeps only weak references to its tasks.
+_LEAVING: set[asyncio.Task[None]] = set()
 
 
 def close_streams() -> None:
@@ -1624,8 +1626,9 @@ class RelayStream(Response):
             if isinstance(self._access, ComputerAccess):
                 ready |= self._removed_list()
             elif self.key.computer:
-                with contextlib.suppress(DomainError):
-                    self._is_online = await self._computer_presence() == "open"
+                # No check can end the stream before its tasks run, so a silent Redis must not hold this.
+                with contextlib.suppress(DomainError, TimeoutError):
+                    self._is_online = await asyncio.wait_for(self._computer_presence(), 1) == "open"
                 ready["computer_online"] = self._is_online
             await self._emit(send, "ready", ready, str(self._cursor))
             tasks = [
@@ -1646,15 +1649,38 @@ class RelayStream(Response):
             self._checks.discard(self)
             for task in tasks:
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            with contextlib.suppress(DomainError, TimeoutError):
-                await asyncio.wait_for(self._store.detach(self._box, self._reader), 2)
-        if code is not None:
-            # A device that reads nothing blocks this. The server then cuts the connection.
-            with contextlib.suppress(TimeoutError):
-                async with asyncio.timeout(0.5):
-                    await self._emit(send, "closed", {"code": code})
-                    await send({"type": "http.response.body", "body": b"", "more_body": False})
+            try:
+                if code is not None:
+                    await self._close(send, code)
+            finally:
+                # In a task of its own: a second cancel of the request must not stop it.
+                leaving = asyncio.create_task(self._leave(tasks))
+                _LEAVING.add(leaving)
+                leaving.add_done_callback(_LEAVING.discard)
+                await asyncio.shield(leaving)
+
+    async def _close(self, send: Send, code: str) -> None:
+        """Send the last frame and end the answer. Nothing before it may wait for Redis or the database.
+
+        Args:
+            send: The ASGI send channel.
+            code: Why the stream ends.
+        """
+        # A device that reads nothing blocks this. The server then cuts the connection.
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(0.5):
+                await self._emit(send, "closed", {"code": code})
+                await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    async def _leave(self, tasks: Sequence[asyncio.Task[Any]]) -> None:
+        """Wait for the cancelled tasks and tell the store that nobody reads the mailbox now.
+
+        Args:
+            tasks: The parts of the stream.
+        """
+        await asyncio.gather(*tasks, return_exceptions=True)
+        with contextlib.suppress(DomainError, TimeoutError):
+            await asyncio.wait_for(self._store.detach(self._box, self._reader), 2)
 
     @staticmethod
     def _result(done: set[asyncio.Task[Any]]) -> str | None:

@@ -1852,11 +1852,12 @@ async def test_a_removal_closes_the_streams_with_a_silent_redis(
         home.remove()
         assert (await phone.next("closed"))["code"] == "remote.not_paired"
         assert len((await computer.next("removed_phones"))["removed_phones"]) == 1
-        assert time.monotonic() - started < 5
+        # At most 3 seconds until the next check. Nothing after it waits for Redis.
+        assert time.monotonic() - started < 4
         started = time.monotonic()
         home.mac.revoke()
         assert (await computer.next("closed"))["code"] == "desktop.link_revoked"
-        assert time.monotonic() - started < 5
+        assert time.monotonic() - started < 4
     finally:
         redis_server.stop()
 
@@ -1877,6 +1878,67 @@ class _Call:
     async def _send(self, message: Any) -> None:
         """Keep the text."""
         self.sent.append(message.get("body", b"").decode())
+
+
+class _SlowStore(MemoryStore):
+    """A store that answers some calls late, as a silent Redis does."""
+
+    def __init__(self, **delays: float) -> None:
+        """Set the seconds of delay by the name of the call."""
+        super().__init__()
+        self._delays = delays
+
+    async def presence(self, boxes: Any) -> Any:
+        """Answer late."""
+        await asyncio.sleep(self._delays.get("presence", 0))
+        return await super().presence(boxes)
+
+    async def detach(self, box: str, reader: str) -> None:
+        """Answer late."""
+        await asyncio.sleep(self._delays.get("detach", 0))
+        await super().detach(box, reader)
+
+
+async def test_the_last_frame_does_not_wait_for_the_store(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The device gets ``closed`` and the end of the answer at once. The mailbox is closed after it."""
+    monkeypatch.setattr(relay, "CHECK_SECONDS", 0.2)
+    home, store = Home(engine, httpx.AsyncClient(), "", ""), _SlowStore(detach=1.5)
+    call = _Call(await relay.Relay(_Store(engine), store).phone_stream(ALICE, home.phone.id, home.key.id, None))
+    await asyncio.sleep(0.1)
+    started = time.monotonic()
+    home.remove()
+    while not call.sent or call.sent[-1] != "" or len(call.sent) < 3:
+        assert time.monotonic() - started < 1
+        await asyncio.sleep(0.02)
+    assert "remote.not_paired" in call.sent[-2]
+    await asyncio.wait_for(call.task, 3)
+    assert await store.presence([relay.phone_box(ALICE, home.key.id, home.phone.id)]) == ["closed"]
+
+
+async def test_a_cancelled_request_still_closes_its_mailbox(engine: Engine) -> None:
+    """The server cancels the request, and again while the store is slow."""
+    home, store = Home(engine, httpx.AsyncClient(), "", ""), _SlowStore(detach=0.3)
+    box = relay.computer_box(ALICE, home.key.id)
+    call = _Call(await relay.Relay(_Store(engine), store).computer_stream(ALICE, home.mac.id, home.key.id, None))
+    await asyncio.sleep(0.1)
+    assert await store.presence([box]) == ["open"]
+    for _ in range(2):
+        call.task.cancel()
+        await asyncio.sleep(0.05)
+    await asyncio.gather(call.task, return_exceptions=True)
+    await asyncio.sleep(0.5)
+    assert await store.presence([box]) == ["closed"]
+
+
+async def test_the_first_frame_does_not_wait_long_for_the_store(engine: Engine) -> None:
+    """No check can end a stream before its first frame, so a slow look at the computer has its own limit."""
+    home = Home(engine, httpx.AsyncClient(), "", "")
+    passes = relay.Relay(_Store(engine), _SlowStore(presence=10))
+    call = _Call(await passes.phone_stream(ALICE, home.phone.id, home.key.id, None))
+    await asyncio.sleep(1.3)
+    assert '"computer_online": false' in "".join(call.sent)
+    call.task.cancel()
+    await asyncio.gather(call.task, return_exceptions=True)
 
 
 @needs_redis
