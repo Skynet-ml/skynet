@@ -97,28 +97,77 @@ class TurnLogStore(Protocol):
     """Where the logs and the followers of the turns are. Every method can raise when the store fails."""
 
     async def create(self, turn_id: str, log_id: str) -> None:
-        """Start an empty log in place of an older one of the turn."""
+        """Start an empty log in place of an older one of the turn.
+
+        Args:
+            turn_id: The turn.
+            log_id: The new log.
+        """
 
     async def write(self, turn_id: str, log_id: str, entries: list[Entry], first: int, ended: bool) -> None:
-        """Add entries, drop the ones before ``first``, and renew the log; ``ended`` starts its last KEEP_SECONDS."""
+        """Add entries, drop the ones before ``first``, and renew the log; ``ended`` starts its last KEEP_SECONDS.
+
+        Args:
+            turn_id: The turn.
+            log_id: The log.
+            entries: The new events.
+            first: The oldest event to keep.
+            ended: Whether the last event is in ``entries``.
+        """
 
     async def drop(self, turn_id: str) -> None:
-        """Delete a log that misses events."""
+        """Delete a log that misses events.
+
+        Args:
+            turn_id: The turn.
+        """
 
     async def state(self, turn_id: str) -> LogState | None:
-        """Return what the log holds, or ``None`` when there is none or its writer died."""
+        """Return what the log holds, or ``None`` when there is none or its writer died.
+
+        Args:
+            turn_id: The turn.
+
+        Returns:
+            The state, or ``None``.
+        """
 
     async def read(self, turn_id: str, after: int) -> list[Entry]:
-        """Return the next entries after a number. Wait a short time for one, and return none after it."""
+        """Return the next entries after a number. Wait a short time for one, and return none after it.
+
+        Args:
+            turn_id: The turn.
+            after: The number.
+
+        Returns:
+            The entries; none after a short wait.
+        """
 
     async def follow(self, turn_id: str, follower: str) -> None:
-        """Count a follower for the next FOLLOWER_SECONDS."""
+        """Count a follower for the next FOLLOWER_SECONDS.
+
+        Args:
+            turn_id: The turn.
+            follower: The follower's random id.
+        """
 
     async def unfollow(self, turn_id: str, follower: str) -> None:
-        """Count a follower no more."""
+        """Count a follower no more.
+
+        Args:
+            turn_id: The turn.
+            follower: The follower.
+        """
 
     async def followers(self, turn_id: str) -> int:
-        """Return how many followers count now."""
+        """Return how many followers count now.
+
+        Args:
+            turn_id: The turn.
+
+        Returns:
+            Their number.
+        """
 
 
 class RedisTurnLogs:

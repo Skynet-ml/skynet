@@ -886,9 +886,9 @@ def _expiry(header: str) -> int:
 
 
 @pytest.mark.usefixtures("store")
-@pytest.mark.parametrize("detach", [True, False])
+@pytest.mark.parametrize(("detach", "persist"), [(True, True), (False, True), (True, False)])
 async def test_the_turn_does_not_need_the_callers_token(
-    chat: _RunningChat, monkeypatch: pytest.MonkeyPatch, detach: bool
+    chat: _RunningChat, monkeypatch: pytest.MonkeyPatch, detach: bool, persist: bool
 ) -> None:
     """Its tools get a token of its own, which outlives the web app's; an attached turn keeps the caller's."""
     seen: list[str] = []
@@ -899,8 +899,9 @@ async def test_the_turn_does_not_need_the_callers_token(
         yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
 
     monkeypatch.setattr(agent_mod, "run_generalist_agent", note)
-    await _start(chat, detach=detach).end()
-    assert (_expiry(seen[0]) - time.time() > 12 * 3600) is detach
+    await _start(chat, detach=detach, persist=persist).end()
+    # A turn that is not saved runs with its client, also with ``detach``.
+    assert (_expiry(seen[0]) - time.time() > 12 * 3600) is (detach and persist)
 
 
 @pytest.mark.usefixtures("store")
