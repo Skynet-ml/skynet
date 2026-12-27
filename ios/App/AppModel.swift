@@ -1,0 +1,115 @@
+import Foundation
+import Observation
+import SkynetCore
+
+/// Decides which screen the app shows.
+@MainActor @Observable
+final class AppModel {
+    enum Screen: Equatable {
+        case starting
+        /// The saved session cannot be read now.
+        case startFailed
+        case updateRequired
+        case signIn
+        case tabs
+    }
+
+    /// What the sign-in screen says about the last session.
+    enum Notice: Equatable {
+        case revoked, expired, accountDeleted
+        /// The phone is signed out, but the server did not confirm it.
+        case linkNotRevoked
+    }
+
+    private(set) var isUpdateRequired = false
+    private(set) var startFailed = false
+    private(set) var signIn: SignInModel?
+    private(set) var signedIn: AppSession?
+    private(set) var notice: Notice?
+
+    private let environment: AppEnvironment
+    private var versionChecks = AnswerOrder()
+    /// Counts the sign-ins since the start of the app.
+    private var signIns = 0
+
+    init(environment: AppEnvironment) {
+        self.environment = environment
+    }
+
+    var screen: Screen {
+        if isUpdateRequired { return .updateRequired }
+        if signedIn != nil { return .tabs }
+        if signIn != nil { return .signIn }
+        return startFailed ? .startFailed : .starting
+    }
+
+    /// Follows the session until the task ends. Run it one time.
+    func followSession() async {
+        for await state in await environment.session.states() {
+            switch state {
+            case .signedIn(let account):
+                signIns += 1
+                signIn = nil
+                notice = nil
+                signedIn = AppSession(account: account, environment: environment)
+            case .signedOut(let reason):
+                signedIn = nil
+                signIn = SignInModel(flow: environment.makeSignInFlow())
+                // Without a reason the person signed out, and `signOut` can have set a notice before.
+                if let reason { notice = Notice(reason) }
+            }
+        }
+    }
+
+    /// Reads the saved session. On a locked phone this fails, so run it again when the app comes to the front.
+    func start() async {
+        do {
+            try await environment.session.start()
+            startFailed = false
+        } catch {
+            startFailed = true
+        }
+    }
+
+    /// Runs beside the start and never delays it.
+    func checkVersion() async {
+        let number = versionChecks.start()
+        let answer = await MinimumVersionCheck(transport: environment.transport)
+            .updateIsRequired(installed: environment.appVersion)
+        // A failed check tells nothing, so the last answer stays.
+        guard let answer, versionChecks.accepts(number) else { return }
+        isUpdateRequired = answer
+    }
+
+    /// - Returns: False when the phone could not delete the session, so the person is still signed in.
+    func signOut() async -> Bool {
+        let ending = signIns
+        do {
+            let isRevoked = try await environment.session.signOut()
+            // The answer can come late, after the person signed in again.
+            if !isRevoked, signIns == ending { notice = .linkNotRevoked }
+            return true
+        } catch {
+            return false
+        }
+    }
+}
+
+extension AppModel.Notice {
+    fileprivate init(_ reason: SessionState.SignOutReason) {
+        switch reason {
+        case .revoked: self = .revoked
+        case .expired: self = .expired
+        case .accountDeleted: self = .accountDeleted
+        }
+    }
+
+    var textKey: String {
+        switch self {
+        case .revoked: "mobile.signin.notice.revoked"
+        case .expired: "errors.session_expired"
+        case .accountDeleted: "mobile.signin.notice.account_deleted"
+        case .linkNotRevoked: "mobile.signin.notice.link_not_revoked"
+        }
+    }
+}

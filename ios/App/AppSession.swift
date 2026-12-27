@@ -1,0 +1,25 @@
+import Observation
+import SkynetCore
+
+/// One signed-in person. Each tab root gets it.
+///
+/// A feature makes its calls with `client`. It needs no token code: the client renews the token, and the app
+/// goes to the sign-in screen when the link is revoked. Keep loaded content in memory only.
+@MainActor @Observable
+final class AppSession {
+    enum Tab: Hashable, CaseIterable {
+        case runs, chat, inbox, account
+    }
+
+    let client: SignedInClient
+    let balance: BalanceModel
+    /// A feature sets it to open another tab.
+    var tab = Tab.runs
+
+    var account: SessionAccount { client.account }
+
+    init(account: SessionAccount, environment: AppEnvironment) {
+        client = SignedInClient(account: account, session: environment.session, transport: environment.transport)
+        balance = BalanceModel(client: client)
+    }
+}
