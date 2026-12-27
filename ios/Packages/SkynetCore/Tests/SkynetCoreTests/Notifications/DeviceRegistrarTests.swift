@@ -14,6 +14,14 @@ private let delete = "DELETE /notifications/push/devices"
 
     init() { registrar = makeNotificationRegistrar(server, system, store) }
 
+    @Test(arguments: [("development", PushDevice.Environment.sandbox), ("production", .production)])
+    func theSigningNamesThePushService(value: String, environment: PushDevice.Environment) {
+        let profile = Data([0x30, 0x82, 0xFF])
+            + Data("<dict>\n<key>aps-environment</key>\n\t\t<string>\(value)</string></dict>".utf8) + Data([0xFE, 0x00])
+        #expect(PushDevice.Environment(profile: profile) == environment)
+        #expect(PushDevice.Environment(profile: nil) == .production)
+    }
+
     @Test func tokenIsLowercaseHex() {
         #expect(PushDevice.hex(Data([0x00, 0x0f, 0xa0, 0xff])) == "000fa0ff")
     }

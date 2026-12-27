@@ -28,12 +28,13 @@ import SkynetCore
         prompt = PushPromptModel(permission: permission)
     }
 
-    /// A development build has a token of the Apple sandbox. The two do not mix.
     private static var deviceEnvironment: PushDevice.Environment {
-        #if DEVELOPMENT
+        #if targetEnvironment(simulator)
         .sandbox
         #else
-        .production
+        PushDevice.Environment(
+            profile: Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")
+                .flatMap { try? Data(contentsOf: $0) })
         #endif
     }
 

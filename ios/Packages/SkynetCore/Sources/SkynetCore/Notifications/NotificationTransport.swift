@@ -15,6 +15,16 @@ public protocol NotificationTransport: Sendable {
 public struct PushDevice: Hashable, Sendable, Encodable {
     public enum Environment: String, Sendable, Encodable {
         case sandbox, production
+
+        /// The signing decides which of Apple's two push services gives the token, and not the build configuration.
+        ///
+        /// - Parameter profile: `embedded.mobileprovision` of the app. An app from the App Store has none.
+        public init(profile: Data?) {
+            // The file is a signed envelope around a property list in plain text.
+            let text = profile.map { String(decoding: $0, as: UTF8.self) } ?? ""
+            let isDevelopment = text.contains(/<key>aps-environment<\/key>\s*<string>development<\/string>/)
+            self = isDevelopment ? .sandbox : .production
+        }
     }
 
     public let token: String
