@@ -1539,6 +1539,7 @@
   "settings.security.phones.confirm_body": "{name}은(는) 더 이상 {computer}을(를) 제어할 수 없습니다. 다시 사용하려면 다시 페어링하세요.",
   "settings.security.phones.removed": "휴대폰을 제거했습니다",
   "settings.security.phones.offline": "컴퓨터가 오프라인입니다. 직접 연결을 지금 중지하려면 컴퓨터에서 휴대폰을 제거하세요.",
+  "settings.security.phones.signed_out": "이 휴대폰은 로그아웃되었습니다. 다시 사용하려면 다시 페어링하세요.",
   "settings.security.passkeys.add": "패스키 추가",
   "settings.security.passkeys.added": "패스키가 추가되었습니다",
   "settings.security.passkeys.create": "패스키 생성",

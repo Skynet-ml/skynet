@@ -59,20 +59,26 @@ Object.assign(globalThis, {
   apiUrl: "https://api.example.test",
 };
 
-const phone = (id: string, name: string, removed = false) => ({
-  id, name, created_at: "2026-12-01T10:00:00Z", removed,
+const phone = (id: string, name: string, removed = false, signed_out = false) => ({
+  id, name, created_at: "2026-12-01T10:00:00Z", removed, signed_out,
 });
 type Computer = { id: string; name: string; phones: Array<ReturnType<typeof phone>> };
 let computers: Computer[] = [];
+let duringDelete = () => {};
+let listAnswer: Promise<void> | null = null;
 const calls: Array<{ call: string; body: unknown }> = [];
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const call = `${init?.method ?? "GET"} ${new URL(String(input)).pathname}`;
   calls.push({ call, body: init?.body ? JSON.parse(String(init.body)) : null });
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
-  if (call === "GET /remote-control/devices") return json(computers);
+  if (call === "GET /remote-control/devices") {
+    await listAnswer;
+    return json(computers);
+  }
   if (call === "DELETE /remote-control/phones/p1") {
     computers = computers.map((c) => ({ ...c, phones: c.phones.map((p) => ({ ...p, removed: p.removed || p.id === "p1" })) }));
+    duringDelete();
     return new Response(null, { status: 204 });
   }
   // The approval stops here, so the page never opens the app URL.
@@ -86,7 +92,7 @@ registerHooks({ load(url, context, nextLoad) {
 } });
 const { createRoot } = await import("react-dom/client");
 const { SessionProvider } = await import("next-auth/react");
-const { forgetResource } = await import("@/shared/hooks/use-cached-resource");
+const { forgetResource, setResource } = await import("@/shared/hooks/use-cached-resource");
 const { DesktopLinkConsent } = await import("./DesktopLinkConsent");
 const { PairedPhonesSection } = await import("./PairedPhonesSection");
 after(() => dom.window.close());
@@ -173,5 +179,37 @@ void test("a removal needs a confirmation and stays until the computer confirms 
     ]);
     assert.equal(waiting(), 2);
     assert.equal(button(box, "Remove Ada's phone"), undefined);
+  });
+});
+
+void test("a phone that signed out is not called removed, and can be removed", async () => {
+  computers = [{ id: "c1", name: "Studio Mac", phones: [phone("p1", "Ada's phone", false, true)] }];
+  await mounted(<PairedPhonesSection formatDate={(iso) => iso.slice(0, 10)} />, async (box) => {
+    assert.equal((box.textContent ?? "").includes(OFFLINE), false);
+    assert.match(box.textContent ?? "", /This phone is signed out\./);
+    assert.ok(button(box, "Remove Ada's phone"));
+  });
+});
+
+void test("a late removal answer does not bring back an older list", async () => {
+  computers = [{ id: "c1", name: "Studio Mac", phones: [phone("p1", "Ada's phone"), phone("p2", "Old phone")] }];
+  let answer = () => {};
+  await mounted(<PairedPhonesSection formatDate={(iso) => iso.slice(0, 10)} />, async (box) => {
+    // A newer answer lands while the removal runs, and the read after the removal stays open.
+    duringDelete = () => {
+      computers = [{ id: "c1", name: "Studio Mac", phones: [phone("p1", "Ada's phone", true)] }];
+      setResource("settings:paired-phones", computers);
+      listAnswer = new Promise((done) => { answer = done; });
+    };
+    try {
+      await React.act(async () => button(box, "Remove Ada's phone")!.click());
+      await React.act(async () => button(document, "Remove")!.click());
+      await settle();
+      assert.equal((box.textContent ?? "").includes("Old phone"), false);
+    } finally {
+      duringDelete = () => {};
+      listAnswer = null;
+      await React.act(async () => answer());
+    }
   });
 });

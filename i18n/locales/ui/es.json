@@ -1539,6 +1539,7 @@
   "settings.security.phones.confirm_body": "{name} ya no podrá controlar {computer}. Para volver a usarlo, vincúlalo de nuevo.",
   "settings.security.phones.removed": "Teléfono quitado",
   "settings.security.phones.offline": "Tu ordenador está sin conexión. Para detener ahora una conexión directa, quita el teléfono en el ordenador.",
+  "settings.security.phones.signed_out": "Este teléfono ha cerrado sesión. Para volver a usarlo, vincúlalo de nuevo.",
   "settings.security.passkeys.add": "Añadir passkey",
   "settings.security.passkeys.added": "Passkey añadida",
   "settings.security.passkeys.create": "Crear passkey",

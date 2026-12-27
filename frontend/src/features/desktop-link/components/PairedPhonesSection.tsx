@@ -65,9 +65,13 @@ export function PairedPhonesList({
                 date: formatDate(phone.created_at).replace(/\s/g, "\u00a0"),
               })}
             </p>
-            {phone.removed && (
+            {(phone.removed || phone.signed_out) && (
               <p role="status" className="text-xs text-foreground">
-                {msg("settings.security.phones.offline")}
+                {msg(
+                  phone.removed
+                    ? "settings.security.phones.offline"
+                    : "settings.security.phones.signed_out",
+                )}
               </p>
             )}
           </div>
@@ -102,17 +106,15 @@ export function prefetchPairedPhones(): void {
  * knows no computer with phone control.
  */
 export function PairedPhonesSection({ formatDate }: { formatDate: (iso: string) => string }) {
-  const { data, set, reload } = useCachedResource(PAIRED_PHONES_KEY, listPhoneControlComputers);
+  const { data, reload } = useCachedResource(PAIRED_PHONES_KEY, listPhoneControlComputers);
   const [confirm, setConfirm] = React.useState<Pairing | null>(null);
   const [removing, setRemoving] = React.useState<string | null>(null);
 
   async function remove({ phone }: Pairing) {
-    const removed = (row: PairedPhone) => (row.id === phone.id ? { ...row, removed: true } : row);
     setRemoving(phone.id);
     try {
       await removePairedPhone(phone.id);
-      if (data) set(data.map((computer) => ({ ...computer, phones: computer.phones.map(removed) })));
-      // The server says when the computer confirmed it.
+      // Only the server knows if the computer confirmed it. The list can be newer than this render.
       reload();
       toast.success(msg("settings.security.phones.removed"));
       setConfirm(null);

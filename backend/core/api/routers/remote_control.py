@@ -105,7 +105,9 @@ class ComputerPhone(BaseModel):
     device_public_key: str
     command_public_key: str
     created_at: datetime
-    removed: bool = Field(description="True when the computer must delete this phone and confirm it.")
+    removed: bool = Field(
+        description="True when the computer must delete this phone and confirm it: it was removed, or it signed out."
+    )
 
 
 class PhoneComputer(BaseModel):
@@ -122,7 +124,8 @@ class PairedPhone(BaseModel):
     id: str = Field(description="Id of the pairing.")
     name: str
     created_at: datetime
-    removed: bool = Field(description="True while the computer did not confirm the removal yet.")
+    removed: bool = Field(description="True after a removal that the computer did not confirm yet.")
+    signed_out: bool = Field(description="True when nobody removed the phone, but its sign-in ended.")
 
 
 class ComputerWithPhones(BaseModel):
@@ -353,8 +356,14 @@ def create_remote_control_router(*, job_store) -> APIRouter:
                     enabled=computer.enabled,
                     last_seen_at=as_utc(computer.last_seen_at),
                     phones=[
-                        PairedPhone(id=phone.id, name=phone.name, created_at=as_utc(phone.created_at), removed=removed)
-                        for phone, removed in phones
+                        PairedPhone(
+                            id=phone.id,
+                            name=phone.name,
+                            created_at=as_utc(phone.created_at),
+                            removed=phone.removed_at is not None,
+                            signed_out=ended and phone.removed_at is None,
+                        )
+                        for phone, ended in phones
                     ],
                 )
                 for computer, phones in registry.account_devices(session, user.username, datetime.now(UTC))

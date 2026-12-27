@@ -50,6 +50,8 @@ ACTOR_WEB = "web"
 RESULT_OK = "ok"
 
 _CHALLENGE_BYTES = 32
+# The link of a computer whose own link proved another key. No link has this id.
+_NO_LINK = ""
 _REGISTER_LABEL = b"skynet-remote-register-v1"
 
 
@@ -242,6 +244,74 @@ def _lock_account(session: Session, username: str) -> None:
         raise DomainError("auth.invalid_token", status=401)
 
 
+def _end_pairings(session: Session, username: str, now: datetime, *clauses: ColumnElement[bool]) -> None:
+    """End each present pairing that a call of the computer replaces, with one audit row for each.
+
+    The caller holds the account lock. The computer must still confirm each removal.
+
+    Args:
+        session: Open session; the caller commits.
+        username: The account.
+        now: Current UTC time.
+        *clauses: Conditions that name the pairings.
+    """
+    ended = session.scalars(
+        update(RemotePhoneModel)
+        .where(RemotePhoneModel.username == username, RemotePhoneModel.removed_at.is_(None), *clauses)
+        .values(removed_at=now)
+        .returning(RemotePhoneModel.computer_id),
+        execution_options={"synchronize_session": False},
+    ).all()
+    for computer in ended:
+        record_audit(
+            session,
+            username,
+            actor=ACTOR_COMPUTER,
+            computer=computer,
+            command_type="remove",
+            result=RESULT_OK,
+            now=now,
+        )
+
+
+def _detach_other_computers(session: Session, username: str, link_id: str, computer: str, now: datetime) -> None:
+    """End each other computer row of a link, so that one link holds one computer.
+
+    A new key on the same link means that the computer lost its old key. The
+    caller holds the account lock.
+
+    Args:
+        session: Open session; the caller commits.
+        username: The account.
+        link_id: The link that proved a key.
+        computer: The computer of that key.
+        now: Current UTC time.
+    """
+    others = session.scalars(
+        select(RemoteComputerModel)
+        .where(
+            RemoteComputerModel.username == username,
+            RemoteComputerModel.link_id == link_id,
+            RemoteComputerModel.id != computer,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).all()
+    for other in others:
+        other.enabled = False
+        other.link_id = _NO_LINK
+        record_audit(
+            session,
+            username,
+            actor=ACTOR_COMPUTER,
+            computer=other.id,
+            command_type="turn_off",
+            result=RESULT_OK,
+            now=now,
+        )
+        _end_pairings(session, username, now, RemotePhoneModel.computer_id == other.id)
+
+
 def _own_computer(session: Session, username: str, computer: str, link_id: str) -> RemoteComputerModel:
     """Return a computer for a caller on its present link, with the row locked.
 
@@ -310,7 +380,8 @@ def register_computer(
     """Store a computer that proves its key, and turn phone control on for it.
 
     The same key on a new link moves the computer to that link and keeps its
-    phones. The first try uses up the challenge, also when it fails.
+    phones. Another key on the same link ends the computer row before it. The
+    first try uses up the challenge, also when it fails.
 
     Args:
         session: Open session; committed here.
@@ -352,6 +423,7 @@ def register_computer(
     _verify(key, signature, registration_message(_decode(challenge, "remote.challenge_invalid"), computer, link_id))
 
     _lock_account(session, username)
+    _detach_other_computers(session, username, link_id, computer, now)
     # A computer that signed out frees its place: its link ended, so no phone can use it.
     others = session.scalar(
         select(func.count())
@@ -483,16 +555,12 @@ def add_phone(
     )
     if (others or 0) >= settings.remote_control_max_phones:
         raise DomainError("remote.phone_limit", status=409, limit=settings.remote_control_max_phones)
-    session.execute(
-        update(RemotePhoneModel)
-        .where(
-            RemotePhoneModel.username == username,
-            RemotePhoneModel.computer_id == computer,
-            RemotePhoneModel.link_id == phone_link_id,
-            RemotePhoneModel.removed_at.is_(None),
-        )
-        .values(removed_at=now),
-        execution_options={"synchronize_session": False},
+    _end_pairings(
+        session,
+        username,
+        now,
+        RemotePhoneModel.computer_id == computer,
+        RemotePhoneModel.link_id == phone_link_id,
     )
     phone = RemotePhoneModel(
         id=f"rp_{uuid.uuid4()}",

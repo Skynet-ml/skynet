@@ -1539,6 +1539,7 @@
   "settings.security.phones.confirm_body": "{name} больше не сможет управлять {computer}. Чтобы снова им пользоваться, выполните сопряжение заново.",
   "settings.security.phones.removed": "Телефон удалён",
   "settings.security.phones.offline": "Ваш компьютер не в сети. Чтобы прервать прямое соединение сейчас, удалите телефон на компьютере.",
+  "settings.security.phones.signed_out": "На этом телефоне выполнен выход из аккаунта. Чтобы снова им пользоваться, выполните сопряжение заново.",
   "settings.security.passkeys.add": "Добавить ключ доступа",
   "settings.security.passkeys.added": "Ключ доступа добавлен",
   "settings.security.passkeys.create": "Создать ключ доступа",

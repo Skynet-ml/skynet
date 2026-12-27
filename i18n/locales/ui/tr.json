@@ -1539,6 +1539,7 @@
   "settings.security.phones.confirm_body": "{name} artık {computer} bilgisayarını kontrol edemez. Yeniden kullanmak için tekrar eşleyin.",
   "settings.security.phones.removed": "Telefon kaldırıldı",
   "settings.security.phones.offline": "Bilgisayarınız çevrimdışı. Doğrudan bağlantıyı şimdi durdurmak için telefonu bilgisayardan kaldırın.",
+  "settings.security.phones.signed_out": "Bu telefonun oturumu kapalı. Yeniden kullanmak için tekrar eşleyin.",
   "settings.security.passkeys.add": "Geçiş anahtarı ekle",
   "settings.security.passkeys.added": "Geçiş anahtarı eklendi",
   "settings.security.passkeys.create": "Geçiş anahtarı oluştur",

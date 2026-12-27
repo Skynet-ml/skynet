@@ -1539,6 +1539,7 @@
   "settings.security.phones.confirm_body": "{name} kann {computer} nicht mehr steuern. Um es wieder zu verwenden, koppeln Sie es erneut.",
   "settings.security.phones.removed": "Telefon entfernt",
   "settings.security.phones.offline": "Ihr Computer ist offline. Um eine direkte Verbindung jetzt zu beenden, entfernen Sie das Telefon am Computer.",
+  "settings.security.phones.signed_out": "Dieses Telefon ist abgemeldet. Um es wieder zu verwenden, koppeln Sie es erneut.",
   "settings.security.passkeys.add": "Passkey hinzufügen",
   "settings.security.passkeys.added": "Passkey hinzugefügt",
   "settings.security.passkeys.create": "Passkey erstellen",

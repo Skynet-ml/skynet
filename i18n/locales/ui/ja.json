@@ -1539,6 +1539,7 @@
   "settings.security.phones.confirm_body": "{name} は {computer} を操作できなくなります。再び使うには、もう一度ペアリングしてください。",
   "settings.security.phones.removed": "スマートフォンを削除しました",
   "settings.security.phones.offline": "コンピューターがオフラインです。直接接続を今すぐ止めるには、コンピューター側でスマートフォンを削除してください。",
+  "settings.security.phones.signed_out": "このスマートフォンはサインアウトしています。再び使うには、もう一度ペアリングしてください。",
   "settings.security.passkeys.add": "パスキーを追加",
   "settings.security.passkeys.added": "パスキーを追加しました",
   "settings.security.passkeys.create": "パスキーを作成",

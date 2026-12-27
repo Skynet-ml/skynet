@@ -1539,6 +1539,7 @@
   "settings.security.phones.confirm_body": "لن يتمكن {name} من التحكم في {computer} بعد الآن. لاستخدامه مجددًا، أعد اقترانه.",
   "settings.security.phones.removed": "أُزيل الهاتف",
   "settings.security.phones.offline": "جهاز الكمبيوتر غير متصل. لإيقاف الاتصال المباشر الآن، أزل الهاتف من الكمبيوتر نفسه.",
+  "settings.security.phones.signed_out": "سُجّل خروج هذا الهاتف. لاستخدامه مجددًا، أعد اقترانه.",
   "settings.security.passkeys.add": "إضافة مفتاح مرور",
   "settings.security.passkeys.added": "تمت إضافة مفتاح المرور",
   "settings.security.passkeys.create": "إنشاء مفتاح مرور",

@@ -4098,6 +4098,7 @@ export type MessageKey =
   | "settings.security.phones.offline"
   | "settings.security.phones.paired"
   | "settings.security.phones.removed"
+  | "settings.security.phones.signed_out"
   | "settings.security.totp.description"
   | "settings.security.totp.label"
   | "settings.security.totp_dialog.code_label"

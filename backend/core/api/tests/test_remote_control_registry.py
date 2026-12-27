@@ -636,13 +636,78 @@ def test_a_phone_removes_only_its_own_pairing(harness: Any) -> None:
 
 
 def test_the_end_of_the_phone_link_ends_its_pairings(harness: Any) -> None:
-    """A phone that signs out or is removed in the linked devices must also leave the computer."""
+    """The computer must delete a phone that signed out, but the web does not call it removed by a person."""
     client, engine = harness
     link, key, phone, pairing = _paired(client, engine)
+
+    def web() -> tuple[bool, bool]:
+        """Return the two states of the one phone in the web list."""
+        (row,) = _devices(client)[0]["phones"]
+        return row["removed"], row["signed_out"]
+
+    assert web() == (False, False)
     phone.revoke()
     rows = client.get(f"/remote-control/computers/{key.id}/phones", headers=link.headers).json()
     assert [(row["id"], row["removed"]) for row in rows] == [(pairing, True)]
-    assert [row["removed"] for row in _devices(client)[0]["phones"]] == [True]
+    assert web() == (False, True)
+    assert client.delete(f"/remote-control/phones/{pairing}", headers=_web()).status_code == 204
+    assert web() == (True, False)
+
+
+def _audit(engine: Engine) -> list[tuple[str, str, str]]:
+    """Return the actor, computer and type of each audit row, sorted."""
+    with Session(engine) as session:
+        rows = session.scalars(select(RemoteAuditModel)).all()
+        return sorted((row.actor, row.computer_id, row.command_type) for row in rows)
+
+
+def test_a_new_pairing_audits_the_one_that_it_ends(harness: Any) -> None:
+    """The old pairing of the phone gets its own audit row, and a repeat adds none."""
+    client, engine = harness
+    link, key, phone, _ = _paired(client, engine)
+    ended = ("computer", key.id, "remove")
+    assert _audit(engine).count(ended) == 0
+    keys = {"device_public_key": Key().public, "command_public_key": Key().public}
+    for _ in range(2):
+        assert _pair(client, link, key, phone, **keys).status_code == 200
+    assert _audit(engine).count(ended) == 1
+
+
+def test_one_link_holds_one_computer(harness: Any) -> None:
+    """A new key on the same link ends the old computer row, its pairings and its access."""
+    client, engine = harness
+    link, old, phone, pairing = _paired(client, engine)
+    bystander, bystander_key = _computer(client, engine)
+    new = Key()
+    assert _register(client, link, new).status_code == 200
+    for method, suffix in (("GET", "/phones"), ("POST", f"/phones/{pairing}/removed")):
+        response = client.request(method, f"/remote-control/computers/{old.id}{suffix}", headers=link.headers)
+        assert _answer(response) == (404, "remote.computer_not_found")
+    seen = client.get("/remote-control/computers", headers=phone.headers).json()
+    assert [row["paired"] for row in seen] == [False, False]
+    rows = {row["id"]: row for row in _devices(client)}
+    assert {name: row["enabled"] for name, row in rows.items()} == {old.id: False, new.id: True, bystander_key.id: True}
+    assert [(row["id"], row["removed"]) for row in rows[old.id]["phones"]] == [(pairing, True)]
+    audit = _audit(engine)
+    assert audit.count(("computer", old.id, "turn_off")) == audit.count(("computer", old.id, "remove")) == 1
+    path = f"/remote-control/computers/{bystander_key.id}/phones"
+    assert client.get(path, headers=bystander.headers).status_code == 200
+    # The old key can come back; it then learns which phone it must delete.
+    assert _register(client, link, old).status_code == 200
+    phones = client.get(f"/remote-control/computers/{old.id}/phones", headers=link.headers).json()
+    assert [(row["id"], row["removed"]) for row in phones] == [(pairing, True)]
+
+
+def test_key_changes_use_one_place_and_a_refused_key_changes_nothing(harness: Any) -> None:
+    """Six keys on one link never reach the limit. A refusal at the limit keeps the present computers."""
+    client, engine = harness
+    link = Link(engine)
+    for _ in range(6):
+        assert _register(client, link, Key()).status_code == 200
+    for _ in range(4):
+        _computer(client, engine)
+    assert _answer(_register(client, Link(engine), Key())) == (409, "remote.computer_limit")
+    assert sum(row["enabled"] for row in _devices(client)) == 5
 
 
 # --- Other accounts ---
@@ -823,6 +888,26 @@ def test_five_phones_at_most_when_eight_pair_together(database: Engine) -> None:
         ]
     )
     assert sorted(answer.status_code for answer in answers) == [200] * 5 + [409] * 3
+
+
+def test_one_link_keeps_one_computer_when_two_keys_register_and_a_phone_pairs(database: Engine) -> None:
+    """Two proofs on one link and a pairing at one moment leave one live computer on it."""
+    client = _app_client(database)
+    link, first = _computer(client, database)
+    phone, second = _phone_link(database), Key()
+    value = _challenge(client, link)
+    answers = _together(
+        [
+            lambda: _register(client, link, second, challenge=value).status_code,
+            lambda: _pair(client, link, first, phone).status_code,
+            lambda: client.post(f"/remote-control/computers/{first.id}/off", headers=link.headers).status_code,
+        ]
+    )
+    assert answers[0] == 200
+    assert max(answers) < 500
+    rows = {row["id"]: row for row in _devices(client)}
+    assert (rows[first.id]["enabled"], rows[second.id]["enabled"]) == (False, True)
+    assert all(row["removed"] for row in rows[first.id]["phones"])
 
 
 def test_one_challenge_passes_one_time_when_used_together(database: Engine) -> None:

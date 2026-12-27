@@ -1539,6 +1539,7 @@
   "settings.security.phones.confirm_body": "{name} 将无法再控制 {computer}。如需再次使用，请重新配对。",
   "settings.security.phones.removed": "手机已移除",
   "settings.security.phones.offline": "你的电脑处于离线状态。要立即停止直接连接，请在电脑上移除这部手机。",
+  "settings.security.phones.signed_out": "这部手机已退出登录。如需再次使用，请重新配对。",
   "settings.security.passkeys.add": "添加通行密钥",
   "settings.security.passkeys.added": "已添加通行密钥",
   "settings.security.passkeys.create": "创建通行密钥",

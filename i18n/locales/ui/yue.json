@@ -2658,6 +2658,7 @@
   "settings.security.phones.confirm_body": "{name} 唔可以再控制 {computer}。如果要再用，請重新配對。",
   "settings.security.phones.removed": "已移除手機",
   "settings.security.phones.offline": "你部電腦離線。如果要即刻停止直接連線，請喺電腦度移除部手機。",
+  "settings.security.phones.signed_out": "呢部手機已登出。如果要再用，請重新配對。",
   "settings.security.passkeys.add": "新增通行密鑰 (Passkey)",
   "settings.security.passkeys.added": "已新增 Passkey",
   "settings.security.passkeys.create": "建立通行密鑰",

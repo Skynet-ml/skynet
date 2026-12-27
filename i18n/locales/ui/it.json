@@ -1539,6 +1539,7 @@
   "settings.security.phones.confirm_body": "{name} non potrà più controllare {computer}. Per usarlo di nuovo, associalo di nuovo.",
   "settings.security.phones.removed": "Telefono rimosso",
   "settings.security.phones.offline": "Il tuo computer è offline. Per interrompere subito una connessione diretta, rimuovi il telefono dal computer.",
+  "settings.security.phones.signed_out": "Questo telefono è disconnesso dall’account. Per usarlo di nuovo, associalo di nuovo.",
   "settings.security.passkeys.add": "Aggiungi passkey",
   "settings.security.passkeys.added": "Passkey aggiunta",
   "settings.security.passkeys.create": "Crea passkey",

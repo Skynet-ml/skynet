@@ -1539,6 +1539,7 @@
   "settings.security.phones.confirm_body": "{name} deixa de poder controlar {computer}. Para o usar de novo, emparelhe-o novamente.",
   "settings.security.phones.removed": "Telemóvel removido",
   "settings.security.phones.offline": "O seu computador está offline. Para parar já uma ligação direta, remova o telemóvel no computador.",
+  "settings.security.phones.signed_out": "Este telemóvel terminou a sessão. Para o usar de novo, emparelhe-o novamente.",
   "settings.security.passkeys.add": "Adicionar passkey",
   "settings.security.passkeys.added": "Passkey adicionada",
   "settings.security.passkeys.create": "Criar passkey",

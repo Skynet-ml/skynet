@@ -1991,6 +1991,7 @@
   "settings.security.phones.confirm_body": "{name} can no longer control {computer}. To use it again, pair it again.",
   "settings.security.phones.removed": "Phone removed",
   "settings.security.phones.offline": "Your computer is offline. To stop a direct connection now, remove the phone on the computer.",
+  "settings.security.phones.signed_out": "This phone is signed out. To use it again, pair it again.",
   "settings.security.passkeys.add": "Add passkey",
   "settings.security.passkeys.added": "Passkey added",
   "settings.security.passkeys.create": "Create passkey",

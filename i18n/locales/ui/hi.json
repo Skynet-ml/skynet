@@ -1539,6 +1539,7 @@
   "settings.security.phones.confirm_body": "{name} अब {computer} को नियंत्रित नहीं कर सकेगा। इसे फिर से उपयोग करने के लिए, दोबारा पेयर करें।",
   "settings.security.phones.removed": "फ़ोन हटाया गया",
   "settings.security.phones.offline": "आपका कंप्यूटर ऑफ़लाइन है। सीधा कनेक्शन अभी रोकने के लिए, कंप्यूटर पर फ़ोन को हटाएँ।",
+  "settings.security.phones.signed_out": "यह फ़ोन साइन आउट है। इसे फिर से उपयोग करने के लिए, दोबारा पेयर करें।",
   "settings.security.passkeys.add": "पासकी जोड़ें",
   "settings.security.passkeys.added": "पासकी जोड़ी गई",
   "settings.security.passkeys.create": "पासकी बनाएं",

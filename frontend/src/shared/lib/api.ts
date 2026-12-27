@@ -1032,8 +1032,10 @@ export interface PairedPhone {
   id: string;
   name: string;
   created_at: string;
-  /** True while the computer did not confirm the removal yet. */
+  /** True after a removal that the computer did not confirm yet. */
   removed: boolean;
+  /** True when nobody removed the phone, but its sign-in ended. */
+  signed_out: boolean;
 }
 
 /** A computer with phone control and its paired phones. */

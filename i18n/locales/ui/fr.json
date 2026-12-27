@@ -1539,6 +1539,7 @@
   "settings.security.phones.confirm_body": "{name} ne pourra plus contrôler {computer}. Pour l’utiliser à nouveau, associez-le de nouveau.",
   "settings.security.phones.removed": "Téléphone supprimé",
   "settings.security.phones.offline": "Votre ordinateur est hors ligne. Pour arrêter maintenant une connexion directe, supprimez le téléphone sur l’ordinateur.",
+  "settings.security.phones.signed_out": "Ce téléphone est déconnecté de votre compte. Pour l’utiliser à nouveau, associez-le de nouveau.",
   "settings.security.passkeys.add": "Ajouter une clé d'accès",
   "settings.security.passkeys.added": "Clé d'accès ajoutée",
   "settings.security.passkeys.create": "Créer une clé d'accès",
