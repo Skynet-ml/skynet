@@ -239,6 +239,7 @@ class HostedRelay:
         Raises:
             RelayError: The list is wrong. The connection must not go on without it.
         """
+        before = dict(self._server_ids)
         rows = await self._call("GET", await self._path(self._routes.phones))
         if not isinstance(rows, list) or len(rows) > _MAX_PHONES:
             raise RelayError("bad_answer")
@@ -254,7 +255,9 @@ class HostedRelay:
                 raise RelayError("bad_answer") from None
             if row["removed"]:
                 removed.append(phone_id)
-        self._server_ids = found
+        # The server can make the list before it stores a phone that paired during the request.
+        added = {phone_id: ids for phone_id, ids in self._server_ids.items() if before.get(phone_id) != ids}
+        self._server_ids = found | added
         return RemovedPhones(tuple(removed))
 
     async def frames(self) -> AsyncIterator[Frame]:

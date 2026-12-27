@@ -854,6 +854,38 @@ async def test_a_slow_client_joins_again_and_delays_nobody(chat: _RunningChat, m
     assert len([text async for text in joined]) == 6
 
 
+async def test_the_window_of_a_computer_gets_each_event_until_the_memory_is_full(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The desktop window cannot join again, so no count of events ends its stream. Only the memory has a limit."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(turn_events, "_MAX_WAITING_EVENTS", 5)
+    log = TurnLog("1")
+    writing = asyncio.create_task(log.write())
+    body: Any = log.follow().body_iterator
+    for n in range(1, 1001):
+        log.append(f"{n}\n\n")
+    log.append(TURN_END)
+    got = [text async for text in body]
+    assert got == [*(f"id: {log.log_id}:{n}\n{n}\n\n" for n in range(1, 1001)), f"id: {log.log_id}:1001\n{TURN_END}"]
+    await asyncio.wait_for(writing, 2)
+
+    monkeypatch.setattr(turn_events, "MAX_MEMORY_BYTES", 100_000)
+    log = TurnLog("2")
+    writing = asyncio.create_task(log.write())
+    large: Any = log.follow().body_iterator
+    text = "x" * 1000
+    # A window that reads can get more than the limit in the end.
+    for _ in range(300):
+        log.append(text)
+        assert text in await anext(large)
+    for _ in range(300):
+        log.append(text)
+    log.append(TURN_END)
+    assert 80 < len([text async for text in large]) < 100
+    await asyncio.wait_for(writing, 2)
+
+
 @pytest.mark.usefixtures("store")
 @pytest.mark.parametrize("new_chat", [False, True])
 async def test_a_turn_that_breaks_ends_its_log_and_frees_the_chat(

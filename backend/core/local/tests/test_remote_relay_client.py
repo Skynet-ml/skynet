@@ -447,6 +447,40 @@ async def test_what_goes_out(server: Server) -> None:
     assert headers["authorization"] == "Bearer old"
 
 
+async def test_a_list_from_before_a_pairing_keeps_the_new_phone(server: Server) -> None:
+    """The server can make its list before it stores the phone, and answer after. A phone that is gone still goes."""
+    server.phones = [row("rp_1", OTHER, phone_link_id="link-1")]
+    server.streams = [event("ready", {})]
+    relay = client(server)
+    _ = [frame async for frame in relay.frames()]
+    is_asked, go = asyncio.Event(), asyncio.Event()
+    call = relay._call
+
+    async def slow(method: str, path: str, body: Any = None) -> Any:
+        """Hold the list of phones back after the server made it."""
+        answer = await call(method, path, body)
+        if method == "GET" and path.endswith("/phones"):
+            is_asked.set()
+            await go.wait()
+        return answer
+
+    relay.__dict__["_call"] = slow
+    server.phones = []
+    listing = asyncio.create_task(relay._removed())
+    await is_asked.wait()
+    device, command = (public_key_bytes(ec.generate_private_key(ec.SECP256R1())) for _ in range(2))
+    phone = PairedPhone(phone_id_for(device, command), "Phone", "account", device, command)
+    await relay.add_phone(phone, "phone-link")
+    go.set()
+    assert await listing == RemovedPhones(())
+    await relay.post("phone", phone.phone_id, ["one"])
+    assert list(relay._server_ids) == [phone.phone_id]
+    # The next list knows the phone, so now the list decides again.
+    server.phones = []
+    await relay._removed()
+    assert relay._server_ids == {}
+
+
 async def test_a_removal_that_the_server_does_not_know_is_done(server: Server) -> None:
     """A second confirmation is no error, but another refusal is."""
     server.phones = [row("rp_1", PHONE), row("rp_2", OTHER)]

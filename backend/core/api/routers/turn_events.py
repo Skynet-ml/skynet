@@ -560,6 +560,8 @@ class TurnLog:
         self._failed = False
         self._created = asyncio.Event()
         self._client: asyncio.Queue[Entry] | None = None
+        # The memory of what waits for the client, in bytes.
+        self._client_size = 0
 
     def append(self, text: str) -> None:
         """Add the turn's next event.
@@ -570,10 +572,12 @@ class TurnLog:
         self._last += 1
         entry = Entry(self._last, text)
         if self._client is not None:
-            if self._client.full():
+            # The desktop window cannot join again, so no count ends its stream, only the memory that its events need.
+            if self._client.full() or (settings.local_mode and self._client_size > MAX_MEMORY_BYTES):
                 self._client = None
             else:
                 self._client.put_nowait(entry)
+                self._client_size += sys.getsizeof(text)
         if not self._failed:
             self._pending.append(entry)
             self._pending_chars += len(text)
@@ -647,7 +651,7 @@ class TurnLog:
         Returns:
             The response. It ends early for a client that reads too slowly, which then joins again.
         """
-        client: asyncio.Queue[Entry] = asyncio.Queue(_MAX_WAITING_EVENTS)
+        client: asyncio.Queue[Entry] = asyncio.Queue(0 if settings.local_mode else _MAX_WAITING_EVENTS)
         self._client = client
 
         async def read() -> list[Entry] | None:
@@ -662,10 +666,13 @@ class TurnLog:
                 if self._client is not client:
                     return None
                 try:
-                    return [await asyncio.wait_for(client.get(), _READ_SECONDS)]
+                    entries = [await asyncio.wait_for(client.get(), _READ_SECONDS)]
                 except TimeoutError:
                     return []
-            return [client.get_nowait() for _ in range(client.qsize())]
+            else:
+                entries = [client.get_nowait() for _ in range(client.qsize())]
+            self._client_size -= sum(sys.getsizeof(entry.text) for entry in entries)
+            return entries
 
         async def events() -> AsyncGenerator[str]:
             """Follow the turn, and leave no queue that fills behind a client that left.

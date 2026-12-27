@@ -39,7 +39,7 @@ from ...api.routers.chat_turns import chat_turns
 from ...api.routers.local_remote_control import create_local_remote_control_router
 from ...config import settings
 from ...connectors.vault import ConnectorVault
-from ...remote_control.pairing import RemoteControlError
+from ...remote_control.pairing import RemoteControlError, read_base64
 from ...remote_control.protocol import (
     COMMANDS,
     EVENTS,
@@ -2759,6 +2759,34 @@ async def test_guesses_and_floods_end_the_pairing(world: World) -> None:
     assert (await desk_answers(world.app, "/local/remote-control/pairing/unknown", method="GET"))[1][
         "state"
     ] == "expired"
+
+
+@pytest.mark.parametrize("has_new_code", [False, True])
+async def test_a_request_for_an_older_offer_does_not_end_the_new_code(world: World, has_new_code: bool) -> None:
+    """A phone that answers the offer of an earlier code changes nothing, and is no guess. A flood of it still ends."""
+    await until(lambda: world.bridge.connection == "online")
+    code, offer = await start_pairing(world)
+    late = phone_pairing(code).request(offer)
+    _, second = await desk_answers(world.app, "/local/remote-control/pairing")
+    new_offer = await asyncio.wait_for(world.relay.posted[LINK].get(), 10)
+    if has_new_code:
+        # The right MAC of the new code around the commitment of the older offer.
+        phone = phone_pairing(second)
+        phone.request(new_offer)
+        values = replace(phone.values, commitment=read_base64(json.loads(offer)["commitment"]))
+        late = base.encode_request(values, phone.secret)
+    for _ in range(6):
+        world.relay.frames_in.put_nowait(PairingText(LINK, late))
+    await until(lambda: world.bridge.pairings._now is not None and world.bridge.pairings._now.messages == 6)
+    assert world.bridge.pairings.view(second["id"])["state"] == "waiting"
+    assert world.bridge.pairings._now is not None
+    assert world.bridge.pairings._now.guesses == 0
+    world.relay.frames_in.put_nowait(PairingText(LINK, phone_pairing(second).request(new_offer)))
+    await state_of(world, second["id"], "asking")
+    third, _ = await start_pairing(world)
+    for _ in range(30):
+        world.relay.frames_in.put_nowait(PairingText(LINK, late))
+    await state_of(world, third["id"], "failed")
 
 
 async def test_a_pairing_needs_phone_control(world: World) -> None:

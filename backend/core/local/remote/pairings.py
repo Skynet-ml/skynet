@@ -8,6 +8,7 @@ stores the phone. The phone hears "allowed" after it is stored, never before.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections import OrderedDict
@@ -210,6 +211,12 @@ class Pairings:
         if now is None or not self.expects():
             return
         now.messages += 1
+        if _is_for_another_offer(text, now.offer):
+            # A phone can answer the offer of an earlier code late. That is no try of this code, and only a flood of
+            # it ends the pairing.
+            if now.messages >= _MAX_MESSAGES:
+                self._finish(now, "failed")
+            return
         try:
             request = now.code.receive_request(text)
         except RemoteControlError as error:
@@ -292,3 +299,20 @@ class Pairings:
         now.allowed = None
         self._finish(now, "paired")
         self._on_paired()
+
+
+def _is_for_another_offer(text: str, offer: str) -> bool:
+    """Tell whether a request answers another offer than the open one.
+
+    Args:
+        text: The message of a phone. It can be anything.
+        offer: The open offer.
+
+    Returns:
+        False also for a text that is no request, which the pairing then refuses.
+    """
+    try:
+        commitment = json.loads(text)["commitment"]
+    except (ValueError, RecursionError, KeyError, TypeError):
+        return False
+    return commitment != json.loads(offer)["commitment"]
