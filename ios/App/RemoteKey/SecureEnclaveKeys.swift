@@ -45,7 +45,8 @@ actor SecureEnclaveCommandKey: RemoteKeySigner {
     nonisolated let dataRepresentation: Data
     nonisolated let publicKey: Data
     private var opened: (context: LAContext, until: ContinuousClock.Instant)?
-    private var watchers: [Task<Void, Never>] = []
+    private var timer: Task<Void, Never>?
+    private var observers: [any NSObjectProtocol] = []
     private var endCount = 0
 
     init() throws {
@@ -67,23 +68,34 @@ actor SecureEnclaveCommandKey: RemoteKeySigner {
         let endsBefore = endCount
         // Counts from before the question, so the time on the screen is not extra.
         let until = ContinuousClock.now + Self.maxOpenTime
-        let context = try await Self.authenticate(reason: reason)
+        // From before the question too: a notice that comes during it must not get lost.
+        // The lock notice can come after iOS suspends the app, so the move to the background also ends the use.
+        // The Face ID question does not move the app to the background.
+        observers = [
+            UIApplication.didEnterBackgroundNotification,
+            UIApplication.protectedDataWillBecomeUnavailableNotification,
+        ].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                Task { await self?.end() }
+            }
+        }
+        let context: LAContext
+        do {
+            context = try await Self.authenticate(reason: reason)
+        } catch {
+            if endCount == endsBefore { end() }
+            throw error
+        }
         // An `end` or another `open` during the question wins over its answer.
         guard endCount == endsBefore else {
             context.invalidate()
             throw SecureEnclaveKeyError.locked
         }
         opened = (context, until)
-        watchers = [
-            Task { [weak self] in
-                try? await Task.sleep(until: until, clock: .continuous)
-                if !Task.isCancelled { await self?.end() }
-            },
-            // The lock notice can come after iOS suspends the app, so the move to the background also ends the use.
-            // The Face ID question does not move the app to the background.
-            watch(UIApplication.didEnterBackgroundNotification),
-            watch(UIApplication.protectedDataWillBecomeUnavailableNotification),
-        ]
+        timer = Task { [weak self] in
+            try? await Task.sleep(until: until, clock: .continuous)
+            if !Task.isCancelled { await self?.end() }
+        }
     }
 
     /// Stops the use of the key until the next `open`.
@@ -91,8 +103,10 @@ actor SecureEnclaveCommandKey: RemoteKeySigner {
         endCount += 1
         opened?.context.invalidate()
         opened = nil
-        for watcher in watchers { watcher.cancel() }
-        watchers = []
+        timer?.cancel()
+        timer = nil
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers = []
     }
 
     /// Signs while the key is open.
@@ -111,12 +125,6 @@ actor SecureEnclaveCommandKey: RemoteKeySigner {
         let context = try await Self.authenticate(reason: reason)
         defer { context.invalidate() }
         return try sign(data, context: context)
-    }
-
-    private func watch(_ name: Notification.Name) -> Task<Void, Never> {
-        Task { [weak self] in
-            for await _ in NotificationCenter.default.notifications(named: name).map({ _ in }) { await self?.end() }
-        }
     }
 
     private func sign(_ data: Data, context: LAContext) throws -> Data {

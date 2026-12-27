@@ -8,13 +8,14 @@ from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
+import jsonschema
 import pytest
 
 from core.remote_control import pairing, session
 from core.remote_control.pairing import PairedPhone
 from core.remote_control.session import ComputerHandshake, Session
 
-from .test_pairing import SWIFT, VECTORS, clock, refused, vectors
+from .test_pairing import SCHEMA, SWIFT, VECTORS, clock, refused, vectors
 
 __all__ = ["clock"]
 
@@ -362,3 +363,14 @@ def test_python_reads_and_writes_the_session_of_swift() -> None:
     phone.answer(SWIFT["hello"])
     reply = phone.finish(SWIFT["finish"]).open(SWIFT["to_phone"]["wire"])
     assert (reply.type, reply.body.hex()) == (SWIFT["to_phone"]["type"], SWIFT["to_phone"]["body"])
+
+
+def test_the_schema_has_the_size_limits_of_the_code() -> None:
+    """The largest message matches the schema, and one more byte does not."""
+    validator = jsonschema.Draft202012Validator(SCHEMA)
+    _, phone = open_pair()
+    message = json.loads(phone.seal("chats.send", bytes(session.MAX_BODY_BYTES)))
+    assert validator.is_valid(message)
+    larger = {**message, "header": {**message["header"], "size": session.MAX_BODY_BYTES + 1}}
+    assert not validator.is_valid(larger)
+    assert not validator.is_valid({**message, "ciphertext": message["ciphertext"] + "A"})

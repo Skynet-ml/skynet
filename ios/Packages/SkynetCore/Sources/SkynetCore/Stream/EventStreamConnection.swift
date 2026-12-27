@@ -7,7 +7,9 @@ public typealias EventStream = AsyncThrowingStream<ServerSentEvent, any Error>
 
 /// Opens an event stream. Tests use a fake one.
 public protocol EventStreamConnection: Sendable {
-    /// Returns when the server accepts the request, before the first event.
+    /// Returns when the server accepts the request and sends the first body byte, before the first event.
+    /// A server that is silent before its first event must send a comment first. A screen must not wait
+    /// for this return to show that the request went out.
     /// The request stops when the reader stops or its task is cancelled.
     func open(_ request: URLRequest) async throws -> EventStream
 }
@@ -35,7 +37,10 @@ public func eventStream<Chunks: AsyncSequence & Sendable>(
     onEnd: @escaping @Sendable () -> Void = {}
 ) -> EventStream where Chunks.Element: Sequence<UInt8> {
     EventStream { continuation in
+        // The reader waits for `isReady`: a handler that is set after the end of the stream never runs.
+        let (isReady, ready) = AsyncStream.makeStream(of: Void.self)
         let task = Task {
+            for await _ in isReady {}
             do {
                 var parser = ServerSentEventParser()
                 for try await chunk in chunks {
@@ -50,5 +55,6 @@ public func eventStream<Chunks: AsyncSequence & Sendable>(
             task.cancel()
             onEnd()
         }
+        ready.finish()
     }
 }
