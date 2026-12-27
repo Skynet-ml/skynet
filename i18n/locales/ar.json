@@ -269,6 +269,7 @@
     "auth.not_configured": "لم تُهيّأ مصادقة الواجهة الخلفية.",
     "auth.desktop_token_not_allowed": "لا يمكن لرابط تطبيق سطح المكتب تنفيذ هذا الإجراء. نفّذه على موقع {term.appName}.",
     "auth.phone_route_not_allowed": "لا يمكن لتطبيق iPhone تنفيذ هذا الإجراء. نفّذه على موقع {term.appName}.",
+    "auth.phone_session_required": "تطبيق iPhone فقط يمكنه تنفيذ هذا الإجراء.",
     "desktop.scope_missing": "لا يملك رابط تطبيق سطح المكتب الإذن {scope}. اربط تطبيق سطح المكتب مرة أخرى.",
     "desktop.browser_approval_required": "يتطلب التحكم من الهاتف موافقتك في المتصفح. سجّل الدخول عبر المتصفح.",
     "remote.computer_limit": "الحد الأقصى لأجهزة الكمبيوتر التي تستخدم التحكم من الهاتف هو {limit}. أزل أولًا جهاز كمبيوتر مسجّل الدخول.",

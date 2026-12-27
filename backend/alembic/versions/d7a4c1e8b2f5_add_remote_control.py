@@ -1,7 +1,7 @@
 """Add the computers, paired phones and audit rows of phone control.
 
 Revision ID: d7a4c1e8b2f5
-Revises: c2e7b9d4f1a6
+Revises: d8f3a6c1e5b9
 Create Date: 2026-12-27 13:00:00.000000
 
 SKY-1736: ``remote_computers``, ``remote_phones`` and ``remote_audit`` start
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "d7a4c1e8b2f5"
-down_revision: str | None = "c2e7b9d4f1a6"
+down_revision: str | None = "d8f3a6c1e5b9"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

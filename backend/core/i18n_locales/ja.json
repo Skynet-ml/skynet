@@ -269,6 +269,7 @@
     "auth.not_configured": "バックエンド認証が構成されていません。",
     "auth.desktop_token_not_allowed": "デスクトップアプリのリンクではこの操作を実行できません。{term.appName} の Web サイトで実行してください。",
     "auth.phone_route_not_allowed": "iPhone アプリではこの操作を実行できません。{term.appName} の Web サイトで実行してください。",
+    "auth.phone_session_required": "この操作を実行できるのは iPhone アプリだけです。",
     "desktop.scope_missing": "デスクトップアプリのリンクに {scope} の権限がありません。デスクトップアプリをもう一度リンクしてください。",
     "desktop.browser_approval_required": "スマートフォンからの操作には、ブラウザでの承認が必要です。ブラウザでサインインしてください。",
     "remote.computer_limit": "スマートフォンからの操作は最大 {limit} 台のコンピューターで使えます。先にサインイン中のコンピューターを削除してください。",
