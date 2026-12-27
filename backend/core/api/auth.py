@@ -14,15 +14,22 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import Depends, Header, Request
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..local.cli_token_usage import warm_up_once
 from ..storage.models import ApiTokenModel, UserModel
-from .desktop_auth import desktop_sync_route_allowed, require_live_link, resolve_desktop_principal
+from .desktop_auth import (
+    desktop_sync_route_allowed,
+    link_client_kind,
+    require_live_link,
+    resolve_desktop_principal,
+)
 from .errors import DomainError
 from .monthly_active_users import enforce_monthly_active_user_limit
+from .phone_auth import PHONE_SCOPE, is_phone, phone_route_allowed, require_phone_route
 from .token_hashing import DESKTOP_TOKEN_PREFIX, hash_api_token
 
 _EXPECTED_ALGORITHM = "HS256"
@@ -54,10 +61,12 @@ class AuthenticatedUser:
     username: str
     role: str
     groups: tuple[str, ...]
-    # True for a Mac link token (SKY-223); such a caller is never an admin.
+    # True for a Mac or phone link token (SKY-223); such a caller is never an admin.
     desktop: bool = False
-    # The Mac link of that token.
+    # The link of that token.
     link_id: str | None = None
+    # True when that link belongs to a phone (SKY-1709).
+    phone: bool = False
 
 
 def _decode_base64url(value: str) -> bytes:
@@ -291,11 +300,12 @@ def _authenticate_api_token(request: Request, token: str) -> AuthenticatedUser:
 
 
 def _authenticate_desktop_token(request: Request, token: str) -> AuthenticatedUser:
-    """Resolve a Mac link token on a route of the desktop sync allowlist.
+    """Resolve a link token on a route that its client kind may call.
 
     The Mac app reads and writes its web account through hosted (SKY-223).
     The link must carry the ``sync`` scope. Credential, security, billing
-    payment and admin routes stay closed to it.
+    payment and admin routes stay closed to it. A phone link gets the closed
+    list of :mod:`core.api.phone_auth` instead, with the ``phone`` scope.
 
     Args:
         request: Incoming request; its matched route template selects the policy.
@@ -306,16 +316,82 @@ def _authenticate_desktop_token(request: Request, token: str) -> AuthenticatedUs
 
     Raises:
         DomainError: 401 ``auth.desktop_token_not_allowed`` off the allowlist,
-            or the desktop token errors of :func:`resolve_desktop_principal`.
+            403 ``auth.phone_route_not_allowed`` for a phone off its list, or
+            the desktop token errors of :func:`resolve_desktop_principal`.
     """
     route_path = getattr(request.scope.get("route"), "path", None)
-    if route_path is None or not desktop_sync_route_allowed(route_path, request.method):
+    mac_route = route_path is not None and desktop_sync_route_allowed(route_path, request.method)
+    # Only a route closed to the Mac needs the kind first. Else the principal check decides from the link row.
+    if not mac_route and not is_phone(link_client_kind(request, token=token)):
         raise DomainError("auth.desktop_token_not_allowed", status=401)
-    principal = resolve_desktop_principal(request, token, "sync")
-    request.state.auth_channel = "desktop"
+    principal = resolve_desktop_principal(request, token, "sync", phone_scope=PHONE_SCOPE)
+    request.state.auth_channel = "phone" if principal.phone else "desktop"
     return AuthenticatedUser(
-        username=principal.username, role="user", groups=(), desktop=True, link_id=principal.link_id
+        username=principal.username,
+        role="user",
+        groups=(),
+        desktop=True,
+        link_id=principal.link_id,
+        phone=principal.phone,
     )
+
+
+def _bearer_link(request: Request) -> dict[str, str] | None:
+    """Name the link of the caller's bearer, as :func:`link_client_kind` takes it.
+
+    Args:
+        request: Incoming request.
+
+    Returns:
+        ``token`` for a link token, ``link_id`` for a session token of a link,
+        or ``None`` for any other caller.
+    """
+    authorization = request.headers.get("authorization", "")
+    if not authorization.startswith("Bearer "):
+        return None
+    token = authorization.removeprefix("Bearer ").strip()
+    if token.startswith(DESKTOP_TOKEN_PREFIX):
+        return {"token": token}
+    if settings.backend_auth_secret is None:
+        return None
+    try:
+        link_id = _verify_hs256(token, settings.backend_auth_secret.get_secret_value()).get("link")
+    except (DomainError, ValueError):
+        # No session token of this server, so no phone. A route with sign-in refuses it itself.
+        return None
+    return {"link_id": link_id} if isinstance(link_id, str) and link_id else None
+
+
+def caller_is_phone(request: Request) -> bool:
+    """Tell a route without sign-in whether a phone calls it.
+
+    Args:
+        request: Incoming request.
+
+    Returns:
+        True for both token forms of a phone link.
+    """
+    link = _bearer_link(request)
+    return link is not None and is_phone(link_client_kind(request, **link))
+
+
+async def refuse_phone_off_list(request: Request) -> None:
+    """Refuse both phone token forms on each route of the app that the phone list does not hold.
+
+    An app-wide dependency. The token checks below refuse the phone too, but a
+    route without sign-in, or one that takes a failed sign-in for an anonymous
+    caller, does not run them or hides their answer.
+
+    Args:
+        request: Incoming request, after the route matched.
+
+    Raises:
+        DomainError: 403 ``auth.phone_route_not_allowed`` for a phone off the list.
+    """
+    if phone_route_allowed(request) or (link := _bearer_link(request)) is None:
+        return
+    if is_phone(await run_in_threadpool(link_client_kind, request, **link)):
+        require_phone_route(request)
 
 
 def get_authenticated_user(request: Request, authorization: str | None = Header(default=None)) -> AuthenticatedUser:
@@ -344,7 +420,8 @@ def get_authenticated_user(request: Request, authorization: str | None = Header(
         DomainError: When authentication is missing or invalid, or 401
             ``auth.desktop_token_not_allowed`` for a desktop link token on a
             route outside the desktop sync allowlist, or 401
-            ``desktop.link_revoked`` for a token of a revoked Mac link.
+            ``desktop.link_revoked`` for a token of a revoked link, or 403
+            ``auth.phone_route_not_allowed`` for a phone off its list.
     """
     if not authorization or not authorization.startswith("Bearer "):
         raise DomainError("auth.missing_token", status=401)
@@ -367,15 +444,17 @@ def get_authenticated_user(request: Request, authorization: str | None = Header(
         # Only this server signs a link into a session token: for the background work of a chat on a linked Mac.
         link_id = payload.get("link")
         linked = isinstance(link_id, str) and link_id != ""
+        phone = False
         if linked:
             # The token outlives the message by hours, so a revoke must stop it as it stops the Mac's own token.
-            require_live_link(request, link_id)
+            phone = is_phone(require_live_link(request, link_id))
         user = AuthenticatedUser(
             username=username,
             role="user" if linked else role,
             groups=_normalise_groups(payload.get("groups")),
             desktop=linked,
             link_id=link_id if linked else None,
+            phone=phone,
         )
     app_state = getattr(getattr(request, "app", None), "state", None)
     enforce_monthly_active_user_limit(
