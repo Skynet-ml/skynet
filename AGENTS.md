@@ -13,6 +13,7 @@ the matching file below when the task needs it:
 | Need the stack, layout, local URLs, persistence, auth or i18n facts | `docs/agents/architecture.md` |
 | Install a worktree or run maintenance | `docs/agents/install-and-maintain.md` |
 | Move code between files or add a router or feature slice | `docs/agents/refactoring.md` |
+| Release an app, or name a version, tag or release file | `desktop/README.md` (Releases) |
 | Test AWS code without real AWS (local AWS Emulator) | `docs/agents/aws-emulator.md` |
 
 Put personal, machine-specific rules in `CLAUDE.local.md` (Claude Code) or
@@ -62,6 +63,12 @@ just ci                                     # all checks in one session, one lin
 - Each CI gate is a `dagger check skynet-ci/<name>`. The module is in
   `.dagger/modules/skynet-ci/`. Add a new CI gate there and in its
   `run_all`, not only in `ci.yml`.
+- iPhone app: run `just ios-check` on a Mac when a diff touches `ios/`,
+  `contracts/`, `design/`, `backend/core/api/phone_auth.py` or a `mobile.`
+  string. When it touches `ios/scripts/`, also run
+  `node --test ios/scripts/*.test.mjs`. The Linux gate (`ios-core`) runs only the
+  tests of `ios/Packages/SkynetCore` and `ios/Packages/SkynetUI`. Run
+  `ios/scripts/generate.d/tokens.sh` before you test `SkynetUI` by hand.
 
 - New UI strings go into the source catalogs: `i18n/locales/ui/he.json` (base)
   **and** `en.json`. Then run `python3 scripts/generate_i18n.py`.
