@@ -91,6 +91,8 @@ def _domain_errors() -> Generator[None]:
         raise DomainError("local.remote.folder_refused", status=422) from exc
     except policy.ChatMissingError as exc:
         raise DomainError("agent.conversation.not_found", status=404) from exc
+    except policy.PairingEndedError as exc:
+        raise DomainError("local.remote.pairing_ended", status=409) from exc
     except policy.PhoneKnownError as exc:
         raise DomainError("local.remote.phone_known", status=409) from exc
 

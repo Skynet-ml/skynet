@@ -26,7 +26,7 @@ from sqlalchemy.pool import StaticPool
 
 from ...config import settings
 from ...local.remote import command_log, dialog_proof, policy
-from ...remote_control.pairing import phone_id_for
+from ...remote_control.pairing import PairedPhone, PhoneRequest, RemoteControlError, phone_id_for
 from ...remote_control.protocol import Command
 from ...storage.models import AgentConversationModel, Base, RemoteControlPhoneModel
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -282,31 +282,75 @@ def test_phones_and_the_log(client: TestClient, engine: Engine) -> None:
         for _ in range(2)
     ]
     phone_id = phone_id_for(*keys)
-    values: dict[str, Any] = {
-        "phone_id": phone_id,
-        "name": "Phone",
-        "device_public_key": keys[0],
-        "command_public_key": keys[1],
-        "digits": "012345",
-    }
-    waiting = policy.ask_phone(_USER, **values)
+    phone = PairedPhone(phone_id, "Phone", "account", keys[0], keys[1])
+    request = PhoneRequest(phone_id, "Phone", "012345", "reveal")
+    with pytest.raises(policy.LimitError):
+        policy.ask_phone(engine, _USER, request, allow=lambda: phone)
+    on = client.put(f"{_BASE}/switches/enabled", json={"on": True}).json()["change"]
+    _confirm(client, on, _desktop_proof(on))
+    waiting = policy.ask_phone(engine, _USER, request, allow=lambda: phone)
     change = client.get(f"{_BASE}/changes/{waiting.id}").json()
-    assert change["fields"][-1] == {"name": "digits", "value": "012345"}
-    (phone,) = _confirm(client, change, _desktop_proof(change)).json()["limits"]["phones"]
-    assert phone.keys() == {"phone_id", "name", "paired_at"}
+    assert (change["action"], change["fields"]) == (
+        "allow_phone",
+        [
+            {"name": "phone_id", "value": phone_id},
+            {"name": "name", "value": "Phone"},
+            {"name": "digits", "value": "012345"},
+        ],
+    )
+    (shown,) = _confirm(client, change, _desktop_proof(change)).json()["limits"]["phones"]
+    assert shown.keys() == {"phone_id", "name", "paired_at"}
 
     command = Command("chats.list", "command-1", "", "", "", 1_800_000_000_000, {}, "hash")
     assert command_log.StoredCommandLog(engine, _USER).begin(phone_id, command)
 
     with Session(engine) as session, session.begin():
         session.get_one(RemoteControlPhoneModel, (_USER, phone_id)).command_public_key = keys[0]
-    clash = client.get(f"{_BASE}/changes/{policy.ask_phone(_USER, **values).id}").json()
+    clash = client.get(f"{_BASE}/changes/{policy.ask_phone(engine, _USER, request, allow=lambda: phone).id}").json()
     known = _confirm(client, clash, _desktop_proof(clash))
     assert (known.status_code, known.json()) == (409, {"code": "local.remote.phone_known"})
 
     assert client.delete(f"{_BASE}/phones/{phone_id}").json()["limits"]["phones"] == []
     (entry,) = client.get(f"{_BASE}/log").json()["commands"]
     assert (entry["phone_name"], entry["command"], entry["state"]) == ("Phone", "chats.list", "running")
+
+
+def test_a_pairing_that_ended_has_its_own_code(client: TestClient, engine: Engine) -> None:
+    """The person must start the pairing again. "Cancel" tells the phone.
+
+    Args:
+        client: The client.
+        engine: The database.
+    """
+    on = client.put(f"{_BASE}/switches/enabled", json={"on": True}).json()["change"]
+    _confirm(client, on, _desktop_proof(on))
+    refused: list[str] = []
+
+    def allow() -> PairedPhone:
+        """Act as a pairing whose time is over.
+
+        Raises:
+            RemoteControlError: Always.
+        """
+        raise RemoteControlError("expired")
+
+    changes = [
+        policy.ask_phone(
+            engine,
+            _USER,
+            PhoneRequest(name, "Phone", "012345", "reveal"),
+            allow=allow,
+            refuse=lambda name=name: refused.append(name),
+        )
+        for name in ("p1", "p2")
+    ]
+    change = client.get(f"{_BASE}/changes/{changes[0].id}").json()
+    ended = _confirm(client, change, _desktop_proof(change))
+    assert (ended.status_code, ended.json()) == (409, {"code": "local.remote.pairing_ended"})
+    assert _confirm(client, change, _desktop_proof(change)).json() == {"code": "local.remote.change_ended"}
+    assert client.delete(f"{_BASE}/changes/{changes[1].id}").status_code == 204
+    assert refused == ["p1", "p2"]
+    assert client.get(_BASE).json()["phones"] == []
 
 
 def test_a_lower_mode_needs_no_dialog_while_full_access_is_on(client: TestClient) -> None:

@@ -14,7 +14,7 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -26,14 +26,14 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from sqlalchemy import Engine, create_engine, inspect, text, update
+from sqlalchemy import Engine, create_engine, event, inspect, text, update
 from sqlalchemy.exc import NoResultFound
 from sqlalchemy.orm import Session
 
 from ...config import Settings, app_env, settings
-from ...remote_control.pairing import RemoteControlError, phone_id_for
+from ...remote_control.pairing import ComputerPairing, PairedPhone, PhoneRequest, RemoteControlError, phone_id_for
 from ...remote_control.protocol import COMMANDS, Code, Command, Result, earlier_result
-from ...remote_control.tests import test_protocol
+from ...remote_control.tests import test_pairing, test_protocol
 from ...storage.models import (
     AgentConversationModel,
     Base,
@@ -166,8 +166,33 @@ def _add_chat(engine: Engine, chat_id: str, **fields: Any) -> None:
         session.add(AgentConversationModel(id=chat_id, **{"username": USER, "title": "Chat", **fields}))
 
 
+def _paired(keys: tuple[bytes, bytes] = KEYS, name: str = "Test phone") -> PairedPhone:
+    """Make what the pairing gives after "Allow".
+
+    Args:
+        keys: The device key and the command key of the phone.
+        name: The name of the phone.
+
+    Returns:
+        The phone.
+    """
+    return PairedPhone(phone_id_for(*keys), name, "account", *keys)
+
+
+def _request(phone: PairedPhone) -> PhoneRequest:
+    """Make what the pairing gives before "Allow".
+
+    Args:
+        phone: The phone.
+
+    Returns:
+        The request, which has no key.
+    """
+    return PhoneRequest(phone.phone_id, phone.name, "000042", "reveal")
+
+
 def _pair(engine: Engine, keys: tuple[bytes, bytes] = KEYS) -> str:
-    """Pair a phone.
+    """Pair a phone. Phone control must be on.
 
     Args:
         engine: The database.
@@ -176,17 +201,9 @@ def _pair(engine: Engine, keys: tuple[bytes, bytes] = KEYS) -> str:
     Returns:
         The id of the phone.
     """
-    phone_id = phone_id_for(*keys)
-    waiting = policy.ask_phone(
-        USER,
-        phone_id=phone_id,
-        name="Test phone",
-        device_public_key=keys[0],
-        command_public_key=keys[1],
-        digits="012345",
-    )
-    _agree(engine, waiting)
-    return phone_id
+    phone = _paired(keys)
+    _agree(engine, policy.ask_phone(engine, USER, _request(phone), allow=lambda: phone))
+    return phone.phone_id
 
 
 @pytest.fixture
@@ -529,58 +546,178 @@ def test_allow_for_this_session_has_its_own_switch(ready: Engine) -> None:
     assert _reason(ready, "controls.approve_session") is None
 
 
-def test_the_phone_is_stored_with_its_raw_keys(engine: Engine) -> None:
-    """The change holds the id, the name, both keys and the digits. The digits are not stored."""
-    device, command = KEYS
-    values: dict[str, Any] = {"phone_id": PHONE, "device_public_key": device, "command_public_key": command}
-    waiting = policy.ask_phone(USER, name="Test phone", digits="000042", **values)
-    names = [name for name, _value in waiting.change.fields]
-    assert names == ["phone_id", "name", "device_public_key", "command_public_key", "digits"]
-    assert "000042" not in repr(waiting)
-    _agree(engine, waiting)
-    (phone,) = policy.read_limits(engine, USER).phones
-    assert (phone.phone_id, phone.name) == (PHONE, "Test phone")
-    assert (phone.device_public_key, phone.command_public_key) == (device, command)
-    assert phone.paired_at.tzinfo is not None
+@pytest.fixture
+def switched_on(engine: Engine) -> Engine:
+    """Turn phone control on, with no phone.
 
-    # The id comes from the keys, so other keys under one id mean that something changed the row.
-    with Session(engine) as session, session.begin():
-        session.execute(update(RemoteControlPhoneModel).values(command_public_key=make_key()))
-    changed = policy.read_limits(engine, USER).phones
-    again = policy.ask_phone(USER, name="x", digits="000042", **values)
-    with pytest.raises(policy.PhoneKnownError):
-        policy.confirm(engine, USER, again.id, prove(again))
-    assert policy.read_limits(engine, USER).phones == changed
+    Args:
+        engine: The database.
+
+    Returns:
+        The engine.
+    """
+    _agree(engine, policy.set_switch(engine, USER, "enabled", True))
+    return engine
+
+
+def test_the_phone_is_stored_with_its_raw_keys(switched_on: Engine) -> None:
+    """The change has the id, the name and the digits, and no key. The keys come with "Allow", one time."""
+    phone, calls = _paired(), []
+
+    def allow() -> PairedPhone:
+        """Count the calls.
+
+        Returns:
+            The phone.
+        """
+        calls.append("allow")
+        return phone
+
+    waiting = policy.ask_phone(switched_on, USER, _request(phone), allow=allow, refuse=lambda: calls.append("refuse"))
+    assert waiting.change.fields == (("phone_id", PHONE), ("name", "Test phone"), ("digits", "000042"))
+    assert "000042" not in repr(waiting)
+    with pytest.raises(dialog_proof.WrongProofError):
+        policy.confirm(switched_on, USER, waiting.id, "0" * 64)
+    assert calls == []
+    _agree(switched_on, waiting)
+    with pytest.raises(dialog_proof.ChangeEndedError):
+        _agree(switched_on, waiting)
+    dialog_proof.drop_all(USER)
+    assert calls == ["allow"]
+    (stored,) = policy.read_limits(switched_on, USER).phones
+    assert (stored.phone_id, stored.name) == (PHONE, "Test phone")
+    assert (stored.device_public_key, stored.command_public_key) == KEYS
+    assert stored.paired_at.tzinfo is not None
+
+
+def _raise_ended() -> PairedPhone:
+    """Act as a pairing whose time is over.
+
+    Raises:
+        RemoteControlError: Always.
+    """
+    raise RemoteControlError("expired")
 
 
 @pytest.mark.parametrize(
-    "wrong",
-    [
-        {"digits": "12345"},
-        {"digits": "١٢٣٤٥٦"},
-        {"name": " "},
-        {"name": "a\nb"},
-        {"name": "a\u202eb"},
-        {"phone_id": "a b"},
-        {"phone_id": phone_id_for(*reversed(KEYS))},
-        {"command_public_key": make_key()},
-        {"device_public_key": b"\x04" + b"\1" * 64},
-        {"device_public_key": b"short"},
-    ],
+    "allow",
+    [_raise_ended, lambda: _paired((make_key(), make_key())), lambda: _paired(name="Other")],
+    ids=["expired", "other keys", "other name"],
 )
-def test_a_phone_with_a_wrong_value_gets_no_dialog(wrong: dict[str, Any]) -> None:
-    """Refuse a wrong value before the person sees it."""
-    values: dict[str, Any] = {"phone_id": PHONE, "name": "x", "digits": "123456"}
-    keys: dict[str, Any] = {"device_public_key": KEYS[0], "command_public_key": KEYS[1]}
-    with pytest.raises((ValueError, RemoteControlError)):
-        policy.ask_phone(USER, **{**values, **keys, **wrong})
+def test_a_pairing_that_ended_stores_nothing(switched_on: Engine, allow: Callable[[], PairedPhone]) -> None:
+    """The change is used up, the phone hears "refused", and no phone is stored."""
+    refused: list[bool] = []
+    waiting = policy.ask_phone(switched_on, USER, _request(_paired()), allow=allow, refuse=lambda: refused.append(True))
+    with pytest.raises(policy.PairingEndedError):
+        policy.confirm(switched_on, USER, waiting.id, prove(waiting))
+    with pytest.raises(dialog_proof.ChangeEndedError):
+        policy.confirm(switched_on, USER, waiting.id, prove(waiting))
+    assert policy.read_limits(switched_on, USER).phones == ()
+    assert refused == [True]
 
 
-def test_one_key_for_both_uses_is_refused() -> None:
-    """A phone with one key could skip Face ID."""
-    key = make_key()
-    with pytest.raises(ValueError, match="two different keys"):
-        policy.ask_phone(USER, phone_id=PHONE, name="x", device_public_key=key, command_public_key=key, digits="123456")
+def test_a_failed_write_stores_no_phone(switched_on: Engine) -> None:
+    """When the database refuses the row after "Allow", the phone hears "refused"."""
+    refused: list[bool] = []
+    waiting = policy.ask_phone(
+        switched_on, USER, _request(_paired()), allow=_paired, refuse=lambda: refused.append(True)
+    )
+
+    def fail(_session: Session) -> None:
+        """Act as a full disk.
+
+        Args:
+            _session: The session.
+
+        Raises:
+            OSError: Always.
+        """
+        raise OSError
+
+    event.listen(Session, "before_commit", fail)
+    try:
+        with pytest.raises(OSError):
+            policy.confirm(switched_on, USER, waiting.id, prove(waiting))
+    finally:
+        event.remove(Session, "before_commit", fail)
+    assert policy.read_limits(switched_on, USER).phones == ()
+    assert refused == [True]
+
+
+@pytest.mark.parametrize("end", ["cancel", "off", "sign-out", "too many", "time"])
+def test_the_phone_hears_each_refusal_one_time(switched_on: Engine, monkeypatch: pytest.MonkeyPatch, end: str) -> None:
+    """Cancel, turn off, sign-out, too many questions and the end of the time all tell the phone."""
+    if end == "time":
+        monkeypatch.setattr(dialog_proof, "CHANGE_SECONDS", 1)
+    told = threading.Event()
+    calls: list[bool] = []
+
+    def refuse() -> None:
+        """Record the call, and fail as a closed connection does."""
+        calls.append(True)
+        told.set()
+        raise RemoteControlError("closed")
+
+    waiting = policy.ask_phone(switched_on, USER, _request(_paired()), allow=_paired, refuse=refuse)
+    if end == "cancel":
+        dialog_proof.drop("other", waiting.id)
+        assert calls == []
+        dialog_proof.drop(USER, waiting.id)
+    elif end == "off":
+        policy.set_switch(switched_on, USER, "enabled", False)
+    elif end == "sign-out":
+        policy.forget(switched_on, USER)
+    elif end == "too many":
+        for _ in range(dialog_proof._WAITING_MAX):
+            dialog_proof.ask(USER, Change("turn_on", ()))
+    assert told.wait(10)
+    dialog_proof.drop_all(USER)
+    with pytest.raises(dialog_proof.ChangeEndedError):
+        policy.confirm(switched_on, USER, waiting.id, prove(waiting))
+    assert calls == [True]
+    assert policy.read_limits(switched_on, USER).phones == ()
+
+
+def test_a_phone_needs_phone_control_on(engine: Engine) -> None:
+    """A pairing that ends just after "Turn off" opens no dialog."""
+    with pytest.raises(LimitError, match="off"):
+        policy.ask_phone(engine, USER, _request(_paired()), allow=_paired)
+
+
+def test_a_phone_with_other_keys_under_one_id(switched_on: Engine) -> None:
+    """The id comes from the keys, so other keys under one id mean that something changed the row."""
+    _pair(switched_on)
+    with Session(switched_on) as session, session.begin():
+        session.execute(update(RemoteControlPhoneModel).values(command_public_key=make_key()))
+    changed = policy.read_limits(switched_on, USER).phones
+    with pytest.raises(policy.PhoneKnownError):
+        _pair(switched_on)
+    assert policy.read_limits(switched_on, USER).phones == changed
+
+
+def test_a_real_pairing(switched_on: Engine) -> None:
+    """The computer side of the pairing gives what the policy needs, and the phone accepts the answer."""
+    pairing: ComputerPairing = test_pairing.computer()
+    phone = test_pairing.vectors.PhonePairing(test_pairing.vectors.SECRET)
+    request = pairing.receive_request(phone.request(pairing.offer()))
+    phone.digits(request.reveal)
+    results = []
+
+    def allow() -> PairedPhone:
+        """Keep the message for the phone until the phone is stored.
+
+        Returns:
+            The phone.
+        """
+        paired, result = pairing.allow()
+        results.append(result)
+        return paired
+
+    _agree(switched_on, policy.ask_phone(switched_on, USER, request, allow=allow))
+    phone.finish(results[0], digits_confirmed=True)
+    (stored,) = policy.read_limits(switched_on, USER).phones
+    assert stored.phone_id == request.phone_id
+    assert (stored.device_public_key, stored.command_public_key) == (phone.device_key, phone.command_key)
 
 
 def test_the_exact_bytes_of_a_proof() -> None:
@@ -598,8 +735,12 @@ def test_the_exact_bytes_of_a_proof() -> None:
         b"\0\0\0\x08change-1\0\0\0\x20" + bytes(range(32)) + b"\0\0\0\x0a1800000000\0\0\0\x0araise_mode"
         b"\0\0\0\x01\0\0\0\x04mode\0\0\0\x04auto"
     )
-    # The key is TEST_SECRET. Node's crypto module gave the same value.
+    # The key is TEST_SECRET. Node's crypto module gave the same values.
     assert prove(waiting) == "28a688d7fad96ed2030f633d3022b95f7e062162fa8166c06356796b9d919f23"
+    fields = (("phone_id", "phone-1"), ("name", "\u05d8\u05dc\u05e4\u05d5\u05df"), ("digits", "000042"))
+    assert prove(replace(waiting, change=Change("allow_phone", fields))) == (
+        "dcccb2c8a646bfaa979a7d3bcc945d60ee38e4a8549f8d3b2906c9e4f6f30383"
+    )
 
 
 def test_a_proof_is_for_one_change_and_one_time(engine: Engine) -> None:
@@ -1047,6 +1188,7 @@ def test_postgres_runs_one_command_and_makes_one_row_of_limits(postgres: Engine)
         list(pool.map(lambda _index: policy.set_switch(postgres, USER, "git", False), range(8)))
     with Session(postgres) as session:
         assert session.query(RemoteControlLimitsModel).count() == 1
+    _agree(postgres, policy.set_switch(postgres, USER, "enabled", True))
     _pair(postgres)
     assert _run_together(postgres) == [False] * 7 + [True]
     # The phone chooses the chat id, so the longest one must fit into its column.

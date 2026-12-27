@@ -1445,6 +1445,7 @@ export const I18N_KEY = {
   LOCAL_REMOTE_FOLDER_REFUSED: "local.remote.folder_refused",
   LOCAL_REMOTE_NO_DIALOG: "local.remote.no_dialog",
   LOCAL_REMOTE_NOT_CONFIRMED: "local.remote.not_confirmed",
+  LOCAL_REMOTE_PAIRING_ENDED: "local.remote.pairing_ended",
   LOCAL_REMOTE_PHONE_KNOWN: "local.remote.phone_known",
   MCP_CONNECTION_BLOCKED_ADDRESS: "mcp_connection.blocked_address",
   MCP_CONNECTION_DECLINED: "mcp_connection.declined",

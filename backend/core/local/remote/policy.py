@@ -11,12 +11,10 @@ the proof of the person's answer stores it.
 
 from __future__ import annotations
 
-import base64
 import os
-import re
 import stat
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -27,7 +25,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ...config import settings
-from ...remote_control.pairing import load_public_key, phone_id_for
+from ...remote_control.pairing import PairedPhone, PhoneRequest
 from ...remote_control.protocol import Command
 from ...safe_paths import check_links
 from ...storage.models import (
@@ -50,8 +48,6 @@ Switch = Literal["enabled", "all_chats", "full_access", "terminal", "files", "gi
 # From narrow to wide.
 _MODES = (ChatMode.SUPERVISED, ChatMode.AUTO_ACCEPT_EDITS, ChatMode.AUTO, ChatMode.FULL_ACCESS)
 Reason = Literal["off", "phone", "group", "session_approval", "chat", "folder", "mode"]
-_DIGITS = re.compile(r"[0-9]{6}")
-_NAME_MAX = 100
 _BIDI_CONTROLS = frozenset({"LRE", "RLE", "LRO", "RLO", "PDF", "LRI", "RLI", "FSI", "PDI"})
 
 
@@ -78,6 +74,10 @@ class FolderRefusedError(ValueError):
 
 class ChatMissingError(LookupError):
     """The user has no such chat."""
+
+
+class PairingEndedError(Exception):
+    """The pairing ended before the answer of the person, or it gives another phone. Nothing is stored."""
 
 
 class PhoneKnownError(ValueError):
@@ -561,44 +561,39 @@ def ask_folder(username: str, path: str | None) -> WaitingChange:
 
 
 def ask_phone(
-    username: str, *, phone_id: str, name: str, device_public_key: bytes, command_public_key: bytes, digits: str
+    engine: Engine,
+    username: str,
+    request: PhoneRequest,
+    *,
+    allow: Callable[[], PairedPhone],
+    refuse: Callable[[], None] | None = None,
 ) -> WaitingChange:
     """Ask the person to allow a phone. The pairing code calls this; no route does.
 
+    The change has no key. The id of a phone comes from its two keys, so an answer for the id is one for the keys.
+
     Args:
+        engine: The local database.
         username: The local user.
-        phone_id: The id that the pairing made from the two keys.
-        name: The name of the phone.
-        device_public_key: The key for commands without Face ID, as 65 raw bytes.
-        command_public_key: The key for commands with Face ID, as 65 raw bytes.
-        digits: The 6 digits that both screens show.
+        request: What the pairing gives before the answer.
+        allow: Ends the pairing and gives the phone. :func:`confirm` calls it one time, after a correct proof. It
+            keeps the message for the phone: send that only after :func:`confirm` returned.
+        refuse: Tells the phone that it is not paired. It runs one time when the change ends and no phone is stored,
+            also after ``allow`` ran or raised. It must not wait and must not use the database.
 
     Returns:
         The change that waits for the person.
 
     Raises:
-        ValueError: A value has another form, the two keys are the same, or the id is not made from them.
-        RemoteControlError: ``bad_key`` for a key that is no P-256 point.
-        NoDialogError: The desktop app gave no secret.
+        LimitError: Phone control is off. ``refuse`` does not run.
+        NoDialogError: The desktop app gave no secret. ``refuse`` does not run.
     """
-    if not _DIGITS.fullmatch(digits):
-        raise ValueError("The digits are not valid.")
-    if not name.strip() or len(name) > _NAME_MAX or not all(_is_plain(char) for char in name):
-        raise ValueError("The name of the phone is not valid.")
-    load_public_key(device_public_key)
-    load_public_key(command_public_key)
-    if device_public_key == command_public_key:
-        raise ValueError("A phone needs two different keys.")
-    if phone_id != phone_id_for(device_public_key, command_public_key):
-        raise ValueError("The phone id does not belong to the keys.")
-    fields = (
-        ("phone_id", phone_id),
-        ("name", name),
-        ("device_public_key", base64.b64encode(device_public_key).decode()),
-        ("command_public_key", base64.b64encode(command_public_key).decode()),
-        ("digits", digits),
-    )
-    return dialog_proof.ask(username, Change("allow_phone", fields))
+    fields = (("phone_id", request.phone_id), ("name", request.phone_name), ("digits", request.digits))
+    with Session(engine) as session, session.begin():
+        # Under the lock, so that no question comes in just after "Turn off" ended all of them.
+        if not _limits_row(session, username).enabled:
+            raise LimitError("off")
+        return dialog_proof.ask(username, Change("allow_phone", fields), allow=allow, refuse=refuse)
 
 
 def confirm(engine: Engine, username: str, change_id: str, proof: str) -> Change:
@@ -617,27 +612,51 @@ def confirm(engine: Engine, username: str, change_id: str, proof: str) -> Change
         ConsentError: The proof does not allow this change.
         FolderRefusedError: The folder is another one than the person saw, for example because a link replaced it.
         ChatMissingError: The chat was deleted.
+        PairingEndedError: The pairing ended, or it gives another phone than the person saw.
         PhoneKnownError: The phone is paired with other keys.
     """
-    with Session(engine) as session, session.begin():
-        # First the lock, then the proof: a sign-out at the same time removes what this stores, or ends the change.
-        row = _limits_row(session, username)
-        change = dialog_proof.take(username, change_id, proof)
-        values = dict(change.fields)
-        if change.action == "turn_on":
-            setattr(row, values["switch"], True)
-        elif change.action == "raise_mode":
-            row.max_mode = values["mode"]
-        elif change.action == "allow_chat":
-            _own_chat(session, username, values["chat_id"])
-            session.merge(RemoteControlChatModel(conversation_id=values["chat_id"], username=username, allowed=True))
-        elif change.action == "add_folder":
-            _add_folder(session, username, values["path"], values["kind"])
-        elif change.action == "allow_phone":
-            _add_phone(session, username, values)
-        else:
-            raise ValueError(change.action)
-    return change
+    waiting = None
+    try:
+        with Session(engine) as session, session.begin():
+            # First the lock, then the proof: a sign-out at the same time removes what this stores, or ends the change.
+            row = _limits_row(session, username)
+            waiting = dialog_proof.take(username, change_id, proof)
+            _store(session, username, row, waiting)
+    except Exception:
+        # Also for a failed commit: then the phone is not stored, although the pairing said "allow".
+        if waiting is not None:
+            waiting.tell_refused()
+        raise
+    return waiting.change
+
+
+def _store(session: Session, username: str, row: RemoteControlLimitsModel, waiting: WaitingChange) -> None:
+    """Write one change that the person allowed.
+
+    Args:
+        session: An open transaction.
+        username: The local user.
+        row: The locked limits of the user.
+        waiting: The change.
+
+    Raises:
+        ValueError: No action has this name.
+    """
+    change = waiting.change
+    values = dict(change.fields)
+    if change.action == "turn_on":
+        setattr(row, values["switch"], True)
+    elif change.action == "raise_mode":
+        row.max_mode = values["mode"]
+    elif change.action == "allow_chat":
+        _own_chat(session, username, values["chat_id"])
+        session.merge(RemoteControlChatModel(conversation_id=values["chat_id"], username=username, allowed=True))
+    elif change.action == "add_folder":
+        _add_folder(session, username, values["path"], values["kind"])
+    elif change.action == "allow_phone":
+        _add_phone(session, username, waiting)
+    else:
+        raise ValueError(change.action)
 
 
 def _add_folder(session: Session, username: str, path: str, kind: str) -> None:
@@ -663,29 +682,38 @@ def _add_folder(session: Session, username: str, path: str, kind: str) -> None:
         session.add(RemoteControlFolderModel(username=username, path=path, kind=kind))
 
 
-def _add_phone(session: Session, username: str, values: Mapping[str, str]) -> None:
-    """Store a phone that the person allowed.
+def _add_phone(session: Session, username: str, waiting: WaitingChange) -> None:
+    """End the pairing and store its phone.
 
     Args:
         session: An open transaction.
         username: The local user.
-        values: The fields of the change.
+        waiting: The change that the person allowed.
 
     Raises:
+        PairingEndedError: The pairing ended, or it gives another phone than the person saw.
         PhoneKnownError: The phone id has other keys already.
     """
-    device = base64.b64decode(values["device_public_key"])
-    command = base64.b64decode(values["command_public_key"])
-    known = session.get(RemoteControlPhoneModel, (username, values["phone_id"]))
-    if known is not None and (known.device_public_key, known.command_public_key) != (device, command):
+    values = dict(waiting.change.fields)
+    if waiting.allow is None:
+        raise PairingEndedError
+    try:
+        phone = waiting.allow()
+    except Exception as exc:
+        raise PairingEndedError from exc
+    if (phone.phone_id, phone.name) != (values["phone_id"], values["name"]):
+        raise PairingEndedError
+    keys = (phone.device_key, phone.command_key)
+    known = session.get(RemoteControlPhoneModel, (username, phone.phone_id))
+    if known is not None and (known.device_public_key, known.command_public_key) != keys:
         raise PhoneKnownError
     session.merge(
         RemoteControlPhoneModel(
             username=username,
-            phone_id=values["phone_id"],
-            name=values["name"],
-            device_public_key=device,
-            command_public_key=command,
+            phone_id=phone.phone_id,
+            name=phone.name,
+            device_public_key=phone.device_key,
+            command_public_key=phone.command_key,
             paired_at=datetime.now(UTC),
         )
     )
