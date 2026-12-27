@@ -63,19 +63,23 @@ final class ComputerChatModel<Transcript: Sendable> {
     @ObservationIgnored private var maybeTakenBack: ComputerChatQueuedMessage?
 
     init(
-        computer: PairedComputer, chatID: String, link: any ComputerChatLink<Transcript>, unlock: ComputerUnlock,
-        hasConsent: Bool, makePanel: @escaping ComputerPanels.Make = ComputerPanels.entry
+        computer: PairedComputer, chatID: String, title: String, link: any ComputerChatLink<Transcript>,
+        unlock: ComputerUnlock, hasConsent: Bool,
+        makePanel: @escaping ComputerPanels.Make = ComputerPanels.entry
     ) {
         self.computer = computer
         self.chatID = chatID
         self.link = link
         self.unlock = unlock
         let context = ComputerPanelContext(
-            computer: computer, chatID: chatID, relay: link.relay, unlock: unlock, hasConsent: hasConsent)
+            computer: computer, chatID: chatID, title: title, relay: link.relay, unlock: unlock,
+            hasConsent: hasConsent)
         panels = ComputerPanels(context: context, make: makePanel)
     }
 
     // MARK: State
+
+    var title: String { panels.context.title }
 
     /// The app sets it when the person gives or takes back the AI consent.
     var hasConsent: Bool {
@@ -263,16 +267,19 @@ final class ComputerChatModel<Transcript: Sendable> {
         guard canSendDraft else { return }
         let written = draft
         let files = panels.context.draftFiles
-        let text = ComputerChatText(text, mediaIDs: files?.mediaIDs ?? [])
+        let sent = files?.mediaIDs ?? []
+        let text = ComputerChatText(text, mediaIDs: sent)
         let action: ComputerChatAction =
             switch delivery {
             case .send: .send(text)
             case .steer: .steer(text)
             case .queue: .queue(text)
             }
-        guard await work(action) == nil else { return }
+        // The person can take a file out while Face ID asks. It must not go then.
+        let failure = await work(action, isValid: { Set(sent).isSubset(of: files?.mediaIDs ?? []) })
+        guard failure == nil else { return }
         if draft == written { draft = "" }
-        files?.removeAll()
+        files?.remove(mediaIDs: sent)
     }
 
     func compact() async {
