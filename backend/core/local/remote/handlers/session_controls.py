@@ -1,0 +1,579 @@
+"""Change the model and the modes of a chat from a paired phone, and answer its plan (SKY-1728). [INTERNAL]
+
+The desktop window sends the model, effort, fast answers, permission mode and plan
+mode with each message, and nothing keeps them with the chat. ``SessionControls``
+keeps them, so that a change of the phone is valid for the next turn. A turn gets
+its settings as a value when it starts, so a change never reaches a running turn.
+
+The bridge decodes each command and applies the mode rule for the running turn first.
+The methods block on the disk, so call them from a worker thread, with one exception:
+:meth:`SessionControls.turn_ended`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import tempfile
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+from threading import RLock
+from typing import Any, Literal, Protocol
+
+from ....api.routers.agent_history import ConversationMessage
+from ....api.routers.generalist_agent import GeneralistAgentRequest
+from ....service_gateway.agents.attachment_sandbox import local_workspace
+from ....service_gateway.agents.cli_turn import _SESSION_ALLOWED
+from ...chat_providers.base import LEGACY_TRUST_MODES, ApprovalDecision, ChatMode
+
+logger = logging.getLogger(__name__)
+
+# The same words as the button "Run this plan" of the desktop window.
+PLAN_PROMPT = "PLEASE IMPLEMENT THIS PLAN:\n"
+_FIELDS = frozenset({"model", "effort", "fast", "mode", "plan"})
+_MODES = tuple(ChatMode)
+
+SessionReach = Literal["action", "kind"]
+# How much one "accept for session" allows in each CLI: only the same action again, or every action of its
+# kind. A CLI that is not here gets no such answer from a phone: an ACP agent and fx take it as
+# ``allow_always``, which can stay after the session, and Kiro saves it for the whole folder.
+_SESSION_REACH: dict[str, SessionReach] = {
+    "claude-code": "kind",
+    "codex-cli": "kind",
+    "muse": "kind",
+    "opencode": "action",
+    "pi": "action",
+}
+
+
+class ControlRefusedError(Exception):
+    """A command that the computer refuses, with a code for the phone."""
+
+    def __init__(self, code: str) -> None:
+        """Keep the code.
+
+        Args:
+            code: ``busy``, ``effort_not_supported``, ``fast_not_supported``, ``full_access_off``, ``invalid``,
+                ``mode_above_limit``, ``mode_not_supported``, ``model_not_found``, ``not_offered``, ``not_saved``,
+                ``not_waiting``, ``old_plan``, ``plan_not_supported`` or ``session_off``.
+        """
+        super().__init__(code)
+        self.code = code
+
+
+class ControlLimits(Protocol):
+    """The limits of the computer that these commands need."""
+
+    @property
+    def highest_mode(self) -> str:
+        """The highest permission mode, ``full_access`` only when its own switch is on too."""
+
+    @property
+    def full_access(self) -> bool:
+        """Whether the separate switch for full access is on."""
+
+    @property
+    def session_approvals(self) -> bool:
+        """Whether "Allow for this session" is on."""
+
+
+@dataclass(frozen=True)
+class ModelChoice:
+    """One model that the chat can use, from the capability report."""
+
+    value: str
+    modes: tuple[ChatMode, ...] = _MODES
+    efforts: tuple[str, ...] = ()
+    fast: bool = False
+    plan: bool = False
+
+
+@dataclass(frozen=True)
+class ChatSettings:
+    """What the next turn of a chat runs with. ``version`` grows with each change, so that the newest answer wins."""
+
+    model: str | None = None
+    effort: str | None = None
+    fast: bool = False
+    mode: ChatMode = ChatMode.SUPERVISED
+    plan: bool = False
+    version: int = 0
+
+    def request_fields(self) -> dict[str, Any]:
+        """Return the fields of ``GeneralistAgentRequest`` that these settings set.
+
+        Returns:
+            The fields.
+        """
+        return {
+            "model": self.model,
+            "reasoning_effort": self.effort,
+            "fast_mode": self.fast,
+            "trust_mode": self.mode.value,
+            "interaction_mode": "plan" if self.plan else "default",
+        }
+
+
+@dataclass(frozen=True)
+class OpenPlan:
+    """The plan that waits for an answer. ``id`` names the message and its text."""
+
+    id: str
+    markdown: str
+
+
+@dataclass(frozen=True)
+class WaitingApproval:
+    """An approval that waits now: the data of its ``pending_approval`` event, and the turn that asks."""
+
+    card: Mapping[str, Any]
+    provider_id: str
+    mode: ChatMode
+
+
+# Starts a turn with a text and its settings. It returns after the text is stored in the chat.
+StartTurn = Callable[[str, ChatSettings], Awaitable[None]]
+
+
+def open_plan(messages: Sequence[ConversationMessage], *, running: bool) -> OpenPlan | None:
+    """Return the plan that a person can answer now.
+
+    Args:
+        messages: The messages of the chat, oldest first.
+        running: Whether a turn of the chat runs.
+
+    Returns:
+        The plan of the last message, or ``None``. A later message makes a plan old.
+    """
+    last = messages[-1] if messages and not running else None
+    if last is None or last.role != "assistant" or not last.proposed_plan or not (last.plan or "").strip():
+        return None
+    markdown = (last.plan or "").strip()
+    return OpenPlan(hashlib.sha256(f"{last.id}\n{markdown}".encode()).hexdigest(), markdown)
+
+
+def session_reach(request: WaitingApproval) -> SessionReach | None:
+    """Tell what "Allow for this session" would allow for a request.
+
+    Args:
+        request: The approval that waits.
+
+    Returns:
+        ``action`` for only the same action, ``kind`` for every action of its kind, or ``None`` when the request
+        does not offer it or its CLI does not end it with the session.
+    """
+    card = request.card
+    offered = card.get("native") and card.get("session_scope")
+    if not offered or ApprovalDecision.ACCEPT_FOR_SESSION.value not in card.get("options", ()):
+        return None
+    return _SESSION_REACH.get(request.provider_id)
+
+
+class SessionControls:
+    """The settings of the chats on this computer, and the session approvals that came from a phone."""
+
+    def __init__(self, path: Path) -> None:
+        """Read the stored settings.
+
+        Args:
+            path: The file of the settings, in the local state folder. It is not in the folder of a chat, because
+                the commands of the agent can write there.
+        """
+        self._path = path
+        self._lock = RLock()
+        self._chats = _load(path)
+        self._answering: set[str] = set()
+        self._allowed: dict[str, set[tuple[Any, ...]]] = {}
+
+    def settings(self, chat_id: str) -> ChatSettings:
+        """Return what the next turn of a chat runs with.
+
+        Args:
+            chat_id: The chat.
+
+        Returns:
+            The settings; the strictest ones for a chat that nobody used yet.
+        """
+        with self._lock:
+            return self._chats.get(chat_id, ChatSettings())
+
+    def desk_message(self, chat_id: str, request: GeneralistAgentRequest) -> None:
+        """Keep the settings of a message that the person sends in the desktop window.
+
+        Call it when the message arrives, and never for a turn of a phone or a turn that began by itself:
+        their settings can be older than a change of the phone.
+
+        Args:
+            chat_id: The chat.
+            request: The message.
+        """
+        with self._lock:
+            new = replace(
+                self.settings(chat_id),
+                model=request.model,
+                effort=request.reasoning_effort,
+                fast=request.fast_mode,
+                mode=ChatMode(request.trust_mode),
+                plan=request.interaction_mode == "plan",
+            )
+            try:
+                self._save(chat_id, new)
+            except ControlRefusedError:
+                # A full disk must not stop a message at the desk, and the phone must not see an older mode.
+                logger.warning("The settings of a chat were not stored", exc_info=True)
+                self._chats = {**self._chats, chat_id: replace(new, version=new.version + 1)}
+
+    def change(
+        self, chat_id: str, fields: Mapping[str, Any], *, models: Sequence[ModelChoice], limits: ControlLimits
+    ) -> ChatSettings:
+        """Change the settings of a chat for its next turn.
+
+        Args:
+            chat_id: The chat.
+            fields: The new values by name: ``model``, ``effort``, ``fast``, ``mode`` and ``plan``.
+            models: The models that the chat can use.
+            limits: The limits of the computer now.
+
+        Returns:
+            All settings after the change.
+
+        Raises:
+            ControlRefusedError: The change is not valid, not possible for the model, or above the limit.
+        """
+        with self._lock:
+            new = _changed(self.settings(chat_id), fields, models)
+            if "mode" in fields:
+                _check_mode(new.mode, limits)
+            return self._save(chat_id, new)
+
+    async def approve_plan(
+        self,
+        chat_id: str,
+        plan_id: str,
+        mode: str,
+        *,
+        models: Sequence[ModelChoice],
+        limits: ControlLimits,
+        read_plan: Callable[[], OpenPlan | None],
+        start: StartTurn,
+    ) -> ChatSettings:
+        """Start the work of a plan in the mode that the person picked.
+
+        Args:
+            chat_id: The chat.
+            plan_id: The plan that the person read.
+            mode: The permission mode for the work.
+            models: The models that the chat can use.
+            limits: The limits of the computer now.
+            read_plan: Reads the plan that waits now, with :func:`open_plan`.
+            start: Starts the turn.
+
+        Returns:
+            The settings of the turn.
+
+        Raises:
+            ControlRefusedError: ``old_plan`` when another plan or none waits, ``busy`` during another answer, or a
+                refusal of the mode.
+        """
+        with self._answer(chat_id):
+            plan = _same_plan(read_plan(), plan_id)
+            fields = {"mode": mode, "plan": False}
+            return await self._start(chat_id, PLAN_PROMPT + plan.markdown, fields, models, limits, start)
+
+    async def revise_plan(
+        self,
+        chat_id: str,
+        plan_id: str,
+        feedback: str,
+        *,
+        models: Sequence[ModelChoice],
+        limits: ControlLimits,
+        read_plan: Callable[[], OpenPlan | None],
+        start: StartTurn,
+    ) -> ChatSettings:
+        """Send feedback about a plan, and stay in plan mode.
+
+        Args:
+            chat_id: The chat.
+            plan_id: The plan that the person read.
+            feedback: What the person wrote.
+            models: The models that the chat can use.
+            limits: The limits of the computer now.
+            read_plan: Reads the plan that waits now, with :func:`open_plan`.
+            start: Starts the turn.
+
+        Returns:
+            The settings of the turn.
+
+        Raises:
+            ControlRefusedError: As :meth:`approve_plan`, and ``invalid`` for an empty text.
+        """
+        if not isinstance(feedback, str) or not feedback.strip():
+            raise ControlRefusedError("invalid")
+        with self._answer(chat_id):
+            _same_plan(read_plan(), plan_id)
+            return await self._start(chat_id, feedback, {"plan": True}, models, limits, start)
+
+    def approve_for_session(
+        self,
+        chat_id: str,
+        request: WaitingApproval | None,
+        *,
+        limits: ControlLimits,
+        resolve: Callable[[], bool],
+    ) -> None:
+        """Approve a request, and the same work again until the CLI session ends.
+
+        Args:
+            chat_id: The chat.
+            request: The approval that waits now under the id of the command, or ``None``.
+            limits: The limits of the computer now.
+            resolve: Compares the hash of the command and approves with the scope ``conversation``, in one step.
+                It returns ``False`` when the request changed or nothing waits.
+
+        Raises:
+            ControlRefusedError: ``session_off``, ``not_waiting``, ``not_offered`` or a refusal of the turn's mode.
+        """
+        if not limits.session_approvals:
+            raise ControlRefusedError("session_off")
+        if request is None:
+            raise ControlRefusedError("not_waiting")
+        _check_mode(request.mode, limits)
+        if session_reach(request) is None:
+            raise ControlRefusedError("not_offered")
+        action = tuple(request.card.get(name) for name in ("kind", "title", "detail"))
+        with self._lock:
+            # Noted before the answer: the turn can end at once.
+            self._allowed.setdefault(chat_id, set()).add(action)
+        if not resolve():
+            raise ControlRefusedError("not_waiting")
+
+    def turn_ended(self, chat_id: str) -> None:
+        """Forget the session approvals of the phone, so that only the CLI's own session still has them.
+
+        Skynet keeps each session approval of a chat until the app stops, also for a later CLI session. Call it on
+        the event loop after each turn of the chat, because the turns change the same sets there.
+
+        Args:
+            chat_id: The chat.
+        """
+        with self._lock:
+            actions = self._allowed.pop(chat_id, set())
+        folder = local_workspace(chat_id)
+        for session, allowed in _SESSION_ALLOWED.items():
+            if actions and Path(json.loads(session)[0]).is_relative_to(folder):
+                # A key is ``[provider, kind, title, detail, server, tool]``, see ``_allow_key``.
+                allowed.difference_update([key for key in allowed if tuple(json.loads(key)[1:4]) in actions])
+
+    @contextmanager
+    def _answer(self, chat_id: str) -> Iterator[None]:
+        """Let one answer to a plan of a chat run at a time.
+
+        Args:
+            chat_id: The chat.
+
+        Raises:
+            ControlRefusedError: ``busy`` while another answer runs.
+        """
+        with self._lock:
+            if chat_id in self._answering:
+                raise ControlRefusedError("busy")
+            self._answering.add(chat_id)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._answering.discard(chat_id)
+
+    async def _start(
+        self,
+        chat_id: str,
+        text: str,
+        fields: Mapping[str, Any],
+        models: Sequence[ModelChoice],
+        limits: ControlLimits,
+        start: StartTurn,
+    ) -> ChatSettings:
+        """Change the settings and start a turn with them. A turn that does not start changes nothing.
+
+        Args:
+            chat_id: The chat.
+            text: The message of the turn.
+            fields: The settings to change.
+            models: The models that the chat can use.
+            limits: The limits of the computer now.
+            start: Starts the turn.
+
+        Returns:
+            The settings of the turn.
+        """
+        with self._lock:
+            old = self.settings(chat_id)
+            new = _changed(old, fields, models)
+            _check_mode(new.mode, limits)
+            new = self._save(chat_id, new)
+        try:
+            await start(text, new)
+        except BaseException:
+            with self._lock:
+                # A change that came during the start is newer than both.
+                if self.settings(chat_id) == new:
+                    self._save(chat_id, replace(old, version=new.version))
+            raise
+        return new
+
+    def _save(self, chat_id: str, new: ChatSettings) -> ChatSettings:
+        """Store the settings of a chat when they changed. The caller holds the lock.
+
+        Args:
+            chat_id: The chat.
+            new: The settings, with the version of the stored ones.
+
+        Returns:
+            The stored settings.
+
+        Raises:
+            ControlRefusedError: ``not_saved`` when the disk refuses the file.
+        """
+        if new == self.settings(chat_id):
+            return new
+        new = replace(new, version=new.version + 1)
+        chats = {**self._chats, chat_id: new}
+        try:
+            _write(self._path, {chat: asdict(settings) for chat, settings in chats.items()})
+        except OSError as error:
+            raise ControlRefusedError("not_saved") from error
+        self._chats = chats
+        return new
+
+
+def _mode(name: Any) -> ChatMode | None:
+    """Read a mode name, also an old one.
+
+    Args:
+        name: The name.
+
+    Returns:
+        The mode, or ``None`` for another value.
+    """
+    if not isinstance(name, str):
+        return None
+    return LEGACY_TRUST_MODES.get(name) or next((mode for mode in _MODES if mode == name), None)
+
+
+def _check_mode(mode: ChatMode, limits: ControlLimits) -> None:
+    """Refuse a mode that is wider than the limit.
+
+    Args:
+        mode: The mode.
+        limits: The limits of the computer now.
+
+    Raises:
+        ControlRefusedError: ``full_access_off`` or ``mode_above_limit``.
+    """
+    if mode is ChatMode.FULL_ACCESS and not limits.full_access:
+        raise ControlRefusedError("full_access_off")
+    if _MODES.index(mode) > _MODES.index(_mode(limits.highest_mode) or ChatMode.SUPERVISED):
+        raise ControlRefusedError("mode_above_limit")
+
+
+def _same_plan(plan: OpenPlan | None, plan_id: str) -> OpenPlan:
+    """Return the plan that waits when it is the one that the person read.
+
+    Args:
+        plan: The plan that waits now.
+        plan_id: The id of the plan that the person read.
+
+    Returns:
+        The plan.
+
+    Raises:
+        ControlRefusedError: ``old_plan`` for another one.
+    """
+    if plan is None or plan.id != plan_id:
+        raise ControlRefusedError("old_plan")
+    return plan
+
+
+def _changed(old: ChatSettings, fields: Mapping[str, Any], models: Sequence[ModelChoice]) -> ChatSettings:
+    """Apply new values to settings, as far as the model can run them.
+
+    A new model can drop the effort and the fast answers, as in the desktop window. It never gives the chat a
+    wider mode and never ends plan mode, because the agent could then change files with no question.
+
+    Args:
+        old: The present settings.
+        fields: The new values by name.
+        models: The models that the chat can use.
+
+    Returns:
+        The new settings, with the old version.
+
+    Raises:
+        ControlRefusedError: A value is not valid, or the model does not support it.
+    """
+    values = {**asdict(old), **fields, "mode": _mode(fields.get("mode", old.mode))}
+    model, effort, fast, plan, mode = (values[name] for name in ("model", "effort", "fast", "plan", "mode"))
+    typed = isinstance(effort, str | None) and isinstance(fast, bool) and isinstance(plan, bool)
+    if not fields or not fields.keys() <= _FIELDS or not typed or mode is None:
+        raise ControlRefusedError("invalid")
+    choice = next((choice for choice in models if choice.value == model), None)
+    if choice is None:
+        # The computer can still take a stricter mode, or turn things off, when it does not know the model.
+        if "model" in fields or any(fields.get(name) for name in ("effort", "fast", "plan")):
+            raise ControlRefusedError("model_not_found")
+        return replace(old, effort=effort, fast=fast, plan=plan, mode=mode)
+    if effort is not None and effort not in choice.efforts:
+        if "effort" in fields:
+            raise ControlRefusedError("effort_not_supported")
+        effort = None
+    if fast and not choice.fast:
+        if "fast" in fields:
+            raise ControlRefusedError("fast_not_supported")
+        fast = False
+    if plan and not choice.plan and ("plan" in fields or "model" in fields):
+        raise ControlRefusedError("plan_not_supported")
+    if mode not in choice.modes and ("mode" in fields or "model" in fields):
+        # The strictest mode of the model, as in the desktop window.
+        strictest = min(choice.modes, key=_MODES.index)
+        if "mode" in fields or _MODES.index(strictest) > _MODES.index(mode):
+            raise ControlRefusedError("mode_not_supported")
+        mode = strictest
+    return ChatSettings(model, effort, fast, mode, plan, old.version)
+
+
+def _load(path: Path) -> dict[str, ChatSettings]:
+    """Read the stored settings.
+
+    Args:
+        path: The file.
+
+    Returns:
+        The settings by chat; none when the file is missing or damaged, so each chat starts supervised.
+    """
+    try:
+        stored: dict[str, dict[str, Any]] = json.loads(path.read_text(encoding="utf-8"))
+        return {chat: replace(ChatSettings(**row), mode=ChatMode(row["mode"])) for chat, row in stored.items()}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {}
+
+
+def _write(path: Path, stored: dict[str, Any]) -> None:
+    """Replace the file in one step.
+
+    Args:
+        path: The file.
+        stored: Its content.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            json.dump(stored, stream)
+        Path(name).replace(path)
+    finally:
+        Path(name).unlink(missing_ok=True)
