@@ -1,0 +1,78 @@
+{
+  "state": [
+    "step",
+    "furthestStep",
+    "level",
+    "task",
+    "inputs",
+    "optimizer",
+    "workspace",
+    "meta"
+  ],
+  "task": [
+    "objective",
+    "background",
+    "repo",
+    "repoQuery",
+    "needsData"
+  ],
+  "repo": [
+    "provider",
+    "repository",
+    "branch",
+    "commit",
+    "editablePaths",
+    "setupCommand",
+    "createdBySkynet",
+    "secrets",
+    "localPath",
+    "envClashes",
+    "envChoices"
+  ],
+  "inputs": [
+    "mode",
+    "cases",
+    "stagedDatasetId",
+    "sourceDatasetId",
+    "datasetLabel",
+    "columns",
+    "sampleRows",
+    "rowCount",
+    "inputFields",
+    "expectedField",
+    "split",
+    "shuffle",
+    "rationale"
+  ],
+  "optimizer": [
+    "choice",
+    "taskModel",
+    "reflectionModel",
+    "followsDefaults",
+    "extraReflectionModels",
+    "budget",
+    "maxCostCents",
+    "budgetUncapped",
+    "budgetUncappedForced",
+    "limitSet",
+    "proposer",
+    "shinka",
+    "sandboxProvider"
+  ],
+  "workspace": [
+    "runCode",
+    "metricCode",
+    "metricModel",
+    "metricCli",
+    "files",
+    "filesBase",
+    "deleted",
+    "metricTimeoutSeconds"
+  ],
+  "meta": [
+    "name",
+    "description",
+    "isPrivate",
+    "tokenSource"
+  ]
+}

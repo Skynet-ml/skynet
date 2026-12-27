@@ -436,11 +436,11 @@ def _kind_reads(engine: Engine, call: Callable[[], Any]) -> tuple[Any, int]:
     [
         # The principal check reads the link row one time. The app guard adds one read off the phone list.
         ("desktop", "/optimizations", 200, 1),
-        ("desktop", "/datasets/library", 200, 2),
+        ("desktop", "/datasets/samples", 200, 2),
         ("desktop", "/admin/quotas", 401, 1),
         ("phone", "/optimizations", 200, 1),
         ("phone", "/account/export", 200, 2),
-        ("phone", "/datasets/library", 403, 1),
+        ("phone", "/datasets/samples", 403, 1),
     ],
 )
 def test_a_request_adds_at_most_one_read_of_the_kind(
@@ -451,7 +451,7 @@ def test_a_request_adds_at_most_one_read_of_the_kind(
     pair = (_phone if kind == "phone" else _mac)(client, engine)
     app = _stub_app(engine)
 
-    @app.get("/datasets/library")
+    @app.get("/datasets/samples")
     @app.get("/admin/quotas")
     def off_the_list(user: _UserDep) -> dict[str, str]:
         """Stand in for a session route that the phone list does not hold."""

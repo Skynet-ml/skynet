@@ -61,3 +61,19 @@ def test_the_mobile_config_route_is_open_and_only_in_the_full_document(app_clien
     assert "security" not in operation
     assert document["components"]["schemas"]["MobileConfigResponse"]["required"] == ["minimum_version"]
     assert "/mobile/config" not in client.get("/openapi.public.json").json()["paths"]
+
+
+def test_the_setup_submit_takes_no_user_and_needs_a_key(app_client) -> None:
+    """The document shows clients that the run's owner is the session and that a submit has a dedup key.
+
+    Args:
+        app_client: The real app with patched dependencies.
+    """
+    document = app_client[0].app.openapi()
+    assert "get" in document["paths"]["/wizard/setup-draft/review"]
+    submit = document["paths"]["/wizard/setup-draft/submit"]["post"]
+    keys = [item["required"] for item in submit["parameters"] if item["name"] == "Idempotency-Key"]
+    assert keys == [True]
+    body = document["components"]["schemas"]["SetupSubmitRequest"]
+    assert "username" not in body["properties"]
+    assert body["additionalProperties"] is False
