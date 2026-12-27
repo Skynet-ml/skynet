@@ -54,9 +54,10 @@ _BASE64URL = re.compile(r"[A-Za-z0-9_-]*")
 _DEVICE_ID = re.compile(r"[a-z2-7]{32}")
 # Cn (unassigned) is allowed: the phone can know a newer Unicode version.
 _REFUSED_NAME_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Zl", "Zp"})
-# Letters, marks and symbols that show as nothing, so a name of them would look empty. ``PairingCode.swift`` has a copy.
+# All that Unicode shows as nothing (Default_Ignorable_Code_Point, also where it has no character yet) and the empty
+# Braille cell, except the categories above. ``PairingCode.swift`` has a copy.
 _BLANK_IN_NAME = re.compile(
-    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]"
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u2800\u3164\ufe00-\ufe0f\uffa0\ufff0-\ufff8\U000e0000-\U000e0fff]"
 )
 
 # Module names, so that the vector generator can make them repeatable.
@@ -410,6 +411,7 @@ def _read_phone_name(value: object) -> str:
         or not 1 <= len(value) <= MAX_PHONE_NAME_CHARACTERS
         or value != value.strip(" ")
         or any(_is_refused_in_name(character) for character in value)
+        or all(character == " " or unicodedata.category(character).startswith("M") for character in value)
         or unicodedata.normalize("NFC", value) != value
     ):
         _malformed()
