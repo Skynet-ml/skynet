@@ -45,3 +45,21 @@ async def test_the_full_document_is_built_one_time_and_not_on_the_event_loop(app
     assert on_loop == [False]
     assert full.json() == again.json() == app.openapi()
     assert [public.status_code, head.status_code] == [200, 200]
+
+
+async def test_the_paged_read_of_a_chat_adds_only_optional_parts(app_client) -> None:
+    """An old client sends neither parameter and never has to expect ``has_more``.
+
+    Args:
+        app_client: The real app with patched dependencies.
+    """
+    document = app_client[0].app.openapi()
+
+    parameters = document["paths"]["/agent/conversations/{conversation_id}"]["get"]["parameters"]
+    paging = {p["name"]: p for p in parameters if p["in"] == "query"}
+    assert {name: p["required"] for name, p in paging.items()} == {"limit": False, "before_id": False}
+    limit = next(option for option in paging["limit"]["schema"]["anyOf"] if option["type"] == "integer")
+    assert (limit["minimum"], limit["maximum"]) == (1, 200)
+    detail = document["components"]["schemas"]["ConversationDetail"]
+    assert "has_more" in detail["properties"]
+    assert "has_more" not in detail["required"]

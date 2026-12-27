@@ -7,8 +7,8 @@ Covers the per-id outcomes of ``POST /agent/conversations/bulk-delete``: owned
 rows delete, duplicates collapse, unknown and other-users' ids are skipped, and
 an empty request is a no-op. Also covers ``POST /agent/conversations/{id}/fork``
 and the chat's repository or local folder binding (``workspace``), which the
-agent turn reads and the agent's ``set_environment`` tool changes, and the
-chat pane's saved tabs (``pane_tabs``).
+agent turn reads and the agent's ``set_environment`` tool changes, the
+chat pane's saved tabs (``pane_tabs``), and the read of a chat in pages.
 """
 
 from __future__ import annotations
@@ -69,6 +69,7 @@ from ..routers.agent_history import (
     ExtraRepository,
     _fetch_previews,
     _fork_metadata,
+    conversation_detail,
     create_agent_history_router,
     ends_on_question,
     row_workspace,
@@ -2324,3 +2325,292 @@ def test_a_list_without_previews_reads_no_message() -> None:
     assert len(statements) == len(with_previews) - 1
     assert not any("agent_messages" in sql for sql in statements)
     assert not any("pane_tabs" in sql for sql in with_previews + statements)
+
+
+def _pages(client: TestClient, chat: str, limit: int) -> list[dict[str, Any]]:
+    """Read a whole chat in pages, as a client that scrolls up.
+
+    Args:
+        client: The caller.
+        chat: The chat.
+        limit: The page size.
+
+    Returns:
+        The bodies, newest page first.
+    """
+    pages: list[dict[str, Any]] = []
+    params = {"limit": limit}
+    while True:
+        resp = client.get(f"/agent/conversations/{chat}", params=params)
+        assert resp.status_code == 200, resp.text
+        pages.append(resp.json())
+        messages = pages[-1]["messages"]
+        assert sum(m["id"] is not None for m in messages) <= limit
+        if not pages[-1]["has_more"]:
+            return pages
+        params = {"limit": limit, "before_id": messages[0]["id"]}
+
+
+def _joined(pages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Put pages back into one chat.
+
+    Args:
+        pages: The bodies of :func:`_pages`.
+
+    Returns:
+        All their messages, oldest first.
+    """
+    return [message for page in reversed(pages) for message in page["messages"]]
+
+
+def _seed_long(store: _MemStore, count: int) -> None:
+    """Give alice the chat ``c-1`` with numbered turns.
+
+    Args:
+        store: The store to seed.
+        count: How many messages the chat gets.
+    """
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [(("user", "assistant")[n % 2], f"m-{n}") for n in range(count)])
+
+
+def test_pages_give_each_message_of_a_long_chat_once_and_in_order() -> None:
+    """The last full page says that nothing is older, so a client sends no empty read."""
+    client, store = _client(_ALICE)
+    _seed_long(store, 500)
+
+    pages = _pages(client, "c-1", 50)
+
+    assert [len(page["messages"]) for page in pages] == [50] * 10
+    assert [m["content"] for m in _joined(pages)] == [f"m-{n}" for n in range(500)]
+    assert [page["has_more"] for page in pages] == [True] * 9 + [False]
+    # The page before the oldest message is empty, and not an error.
+    first = {"limit": 50, "before_id": pages[-1]["messages"][0]["id"]}
+    body = client.get("/agent/conversations/c-1", params=first).json()
+    assert (body["messages"], body["has_more"]) == ([], False)
+
+
+def test_a_page_does_not_read_all_rows() -> None:
+    """The database cuts the page: each read fetches about one page of rows, wherever it is in the chat."""
+    client, store = _client(_ALICE)
+    _seed_long(store, 500)
+    ids = [m["id"] for m in client.get("/agent/conversations/c-1").json()["messages"]]
+    fetched: list[object] = []
+
+    def count(_cursor: object, row: object) -> object:
+        """Note one row that SQLite gives to Python."""
+        fetched.append(row)
+        return row
+
+    raw = store.engine.raw_connection()
+    cast(Any, raw.driver_connection).row_factory = count
+    raw.close()
+    for params in ({"limit": 50}, {"limit": 50, "before_id": ids[400]}, {"limit": 50, "before_id": ids[101]}):
+        fetched.clear()
+        assert len(client.get("/agent/conversations/c-1", params=params).json()["messages"]) == 50
+        # The page and one more, the chat, the page's border and the turn that the page starts in.
+        assert 50 < len(fetched) < 60
+
+
+def test_a_message_that_arrives_between_two_pages_causes_no_gap_and_no_repeat() -> None:
+    """The next page counts from a message and not from the end of the chat."""
+    client, store = _client(_ALICE)
+    _seed_long(store, 10)
+    newest = client.get("/agent/conversations/c-1", params={"limit": 4}).json()["messages"]
+    with store._session_factory() as session:
+        session.add(AgentMessageModel(conversation_id="c-1", role="user", content="new"))
+        session.commit()
+
+    params = {"limit": 4, "before_id": newest[0]["id"]}
+    older = client.get("/agent/conversations/c-1", params=params).json()["messages"]
+
+    assert [m["content"] for m in older + newest] == [f"m-{n}" for n in range(2, 10)]
+
+
+def _check_lost_reply_pages(client: TestClient, store: _MemStore, chat: str) -> None:
+    """Check that pages of every size join to the whole chat, with each lost reply at a page border.
+
+    Args:
+        client: The chat's owner.
+        store: The store that holds the empty chat.
+        chat: The chat.
+    """
+
+    def helpers(name: str) -> dict[str, Any]:
+        """Return the metadata of a turn with one open subagent."""
+        return {"helpers": [{"id": name, "tool": "subagent", "status": "running", "payload": {}}]}
+
+    late = {"author": None}
+    rows: list[tuple[str, dict[str, Any] | None]] = [
+        # A lost turn with steers and a late reply to an older message.
+        ("user", helpers("one")),
+        ("user", {"steer": True}),
+        ("assistant", late),
+        ("user", {"steer": True}),
+        # Two lost turns in a row.
+        ("user", helpers("two")),
+        ("user", helpers("three")),
+        # An answered turn whose calls are still on its row, with a late reply after it.
+        ("user", helpers("answered")),
+        ("assistant", None),
+        ("assistant", late),
+        ("user", {"steer": True}),
+        ("user", None),
+        ("assistant", None),
+        ("user", helpers("last")),
+        ("user", {"steer": True}),
+    ]
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    with store._session_factory() as session:
+        for index, (role, meta) in enumerate(rows):
+            # Three rows share each time, so only the id orders them.
+            at = start + timedelta(seconds=index // 3)
+            session.add(
+                AgentMessageModel(
+                    conversation_id=chat, role=role, content=str(index), router_metadata=meta, created_at=at
+                )
+            )
+            session.flush()
+        session.commit()
+
+    def lost(messages: list[dict[str, Any]]) -> list[str]:
+        """Return the calls of the lost replies."""
+        return [call["id"] for m in messages if m["id"] is None for call in m["tool_calls"]]
+
+    for activity, shown in ((None, ["one", "two", "three", "last"]), ("working", ["one", "two", "three"])):
+        _set_row(store, chat, activity=activity, activity_at=datetime.now(UTC))
+        whole = client.get(f"/agent/conversations/{chat}").json()["messages"]
+        assert lost(whole) == shown
+        for limit in range(1, len(rows) + 2):
+            assert _joined(_pages(client, chat, limit)) == whole
+
+    # The run started in the "answered" turn, so its view ends before the turn of row 10.
+    with store._session_factory() as session:
+        chat_row = session.get_one(AgentConversationModel, chat)
+        for started, kept in ((start + timedelta(seconds=2), 10), (start + timedelta(seconds=1), 6)):
+            whole_run = conversation_detail(session, chat_row, reader=None, run_started_at=started)
+            assert [m.content for m in whole_run.messages if m.id] == [str(n) for n in range(kept)]
+            for limit in range(1, kept + 2):
+                page = conversation_detail(session, chat_row, reader=None, run_started_at=started, limit=limit)
+                joined = page.messages
+                while page.has_more:
+                    page = conversation_detail(
+                        session,
+                        chat_row,
+                        reader=None,
+                        run_started_at=started,
+                        limit=limit,
+                        before_id=joined[0].id,
+                    )
+                    joined = page.messages + joined
+                    assert page.updated_at == whole_run.updated_at
+                assert joined == whole_run.messages
+        hidden = session.query(AgentMessageModel).filter_by(conversation_id=chat, content="12").one().id
+        with pytest.raises(DomainError) as error:
+            conversation_detail(session, chat_row, reader=None, run_started_at=start, limit=1, before_id=hidden)
+        assert error.value.status_code == 404
+
+
+def test_a_lost_reply_at_a_page_border_shows_once() -> None:
+    """Pages of every size join to the chat that one full read gives, also for a run's setup chat."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _check_lost_reply_pages(client, store, "c-1")
+
+
+@pytest.mark.skipif(
+    not (app_env("APP_TEST_DB_URL") or "").startswith("postgresql"),
+    reason="Set APP_TEST_DB_URL to a disposable PostgreSQL database.",
+)
+def test_a_lost_reply_at_a_page_border_shows_once_on_postgresql() -> None:
+    """PostgreSQL compares the page borders and reads the steer mark with its own types."""
+    url = cast(str, app_env("APP_TEST_DB_URL"))
+    migrate_test_db(url)
+    engine = create_engine(url)
+    owner, chat = f"page-{uuid4().hex[:8]}", str(uuid4())
+    client, store = _client(AuthenticatedUser(username=owner, role="user", groups=()), engine)
+    _seed(store, (chat, owner))
+    try:
+        _check_lost_reply_pages(client, store, chat)
+    finally:
+        with Session(engine) as session:
+            session.execute(delete(AgentConversationModel).where(AgentConversationModel.id == chat))
+            session.commit()
+        engine.dispose()
+
+
+def test_a_read_with_no_limit_has_the_same_fields_as_before_pages() -> None:
+    """A client that sends no parameter gets every message and no new field."""
+    client, store = _client(_ALICE)
+    _seed_long(store, 210)
+
+    body = client.get("/agent/conversations/c-1").json()
+
+    assert list(body) == [
+        "id",
+        "title",
+        "pinned",
+        "archived_at",
+        "created_at",
+        "updated_at",
+        "messages",
+        "workspace",
+        "environment_id",
+        "extra_repositories",
+        "pane_tabs",
+        "tool_names",
+        "owned",
+    ]
+    assert len(body["messages"]) == 210
+    page = client.get("/agent/conversations/c-1", params={"limit": 200}).json()
+    assert page == {**body, "messages": body["messages"][10:], "has_more": True}
+
+
+@pytest.mark.parametrize("params", [{"limit": 5}, {"limit": 5, "before_id": 1}])
+def test_a_page_of_another_users_chat_is_refused_as_the_whole_chat_is(params: dict[str, int]) -> None:
+    """The answer does not tell if the message exists."""
+    client, store = _client(_ALICE)
+    _seed(store, ("theirs", "bob"))
+    _seed_turns(store, "theirs", [("user", "secret")])
+
+    for chat, status in (("theirs", 403), ("ghost", 404)):
+        whole = client.get(f"/agent/conversations/{chat}")
+        page = client.get(f"/agent/conversations/{chat}", params=params)
+        assert (page.status_code, page.json()) == (whole.status_code, whole.json())
+        assert page.status_code == status
+
+
+def test_a_page_before_an_unknown_message_is_an_error() -> None:
+    """An empty page would tell the client that it has the whole chat."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"), ("c-2", "alice"))
+    _seed_turns(store, "c-1", [("user", "a"), ("assistant", "b")])
+    _seed_turns(store, "c-2", [("user", "other")])
+    deleted = client.get("/agent/conversations/c-1").json()["messages"][1]["id"]
+    other = client.get("/agent/conversations/c-2").json()["messages"][0]["id"]
+    with store._session_factory() as session:
+        session.execute(delete(AgentMessageModel).where(AgentMessageModel.id == deleted))
+        session.commit()
+
+    for before_id in (deleted, other, 2**31 - 1):
+        resp = client.get("/agent/conversations/c-1", params={"limit": 5, "before_id": before_id})
+        assert (resp.status_code, resp.json()["code"]) == (404, "agent.conversation.message_not_found")
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"limit": 0},
+        {"limit": 201},
+        {"limit": "x"},
+        {"limit": 5, "before_id": 0},
+        {"limit": 5, "before_id": 2**31},
+        {"before_id": 1},
+    ],
+)
+def test_a_bad_page_request_is_refused(params: dict[str, int | str]) -> None:
+    """``before_id`` alone is refused too: it would read the rest of a long chat in one body."""
+    client, store = _client(_ALICE)
+    _seed_long(store, 2)
+
+    assert client.get("/agent/conversations/c-1", params=params).status_code == 422
