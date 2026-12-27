@@ -523,7 +523,12 @@ export function InstalledPlugins() {
   );
 
   const put = (id: string, plugin: InstalledPlugin | null) => {
-    const others = (latest.current.plugins ?? []).filter((entry) => entry.id !== id);
+    if (!latest.current.plugins) {
+      // One plugin is not the list, so the list is read again.
+      void reload();
+      return;
+    }
+    const others = latest.current.plugins.filter((entry) => entry.id !== id);
     const plugins = plugin ? [...others, plugin].sort(byName) : others;
     latest.current.plugins = plugins;
     setResource(PLUGINS, plugins);

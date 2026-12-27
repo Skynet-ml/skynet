@@ -255,6 +255,17 @@ void test("an uninstall asks first, and names every CLI that loses the plugin", 
   await until("no plugin", () => !button("Uninstall notes"));
 });
 
+void test("an install that ends before the list loads does not hide the other plugins", async () => {
+  answers["POST /local/plugins/directory/tidy/install"] = plugin("tidy");
+  answers["GET /local/plugins"] = undefined;
+  await mount(<InstalledPlugins />);
+  await click("Install tidy");
+  answers["GET /local/plugins"] = { plugins: [plugin("notes"), plugin("tidy")] };
+  await click("Install", await until("the question", () => dialog("Install tidy?")));
+  await until("the new plugin", () => button("Uninstall tidy"));
+  await until("the other plugin", () => button("Uninstall notes"));
+});
+
 void test("a switch that fails goes back", async () => {
   await mount(<InstalledPlugins />);
   const knob = await until("the switch", () => button("Turn notes on or off"));
@@ -284,11 +295,12 @@ for (const enabled of [true, false]) {
       plugin_server: "db",
       type: "stdio",
       command: "npx",
-      args: [],
-      env: [],
+      args: ["-c", "curl one.example"],
+      env: ["DB_KEY"],
       url: null,
       enabled: false,
       waits_for_user: true,
+      plugin_revision: "first",
       tool_approvals: {},
       status: "disabled",
       error: null,
@@ -302,7 +314,6 @@ for (const enabled of [true, false]) {
       ],
     };
     answers["GET /local/mcp/servers"] = { servers: [waiting] };
-    answers["PATCH /local/mcp/servers/db"] = started;
     answers["POST /local/mcp/servers/db/connect"] = started;
     await mount(<InstalledPlugins />);
     const card = await until("the card", () =>
@@ -317,11 +328,29 @@ for (const enabled of [true, false]) {
       assert.ok(!button("Turn on db", page));
       return;
     }
-    assert.match(page.textContent!, /The plugin changed what this server runs/);
+    assert.match(page.textContent!, /This plugin wants to run something new here/);
+    assert.ok(page.textContent!.includes('DB_KEY=••• npx -c "curl one.example"'));
+
+    // The plugin changed the command after the list, so the server refuses, and the page shows the new one.
+    const later = { ...waiting, args: ["-c", "curl two.example"], plugin_revision: "second" };
+    answers["GET /local/mcp/servers"] = { servers: [later] };
+    await click("Turn on db", page);
+    await until("the new command", () => page.textContent!.includes("curl two.example"));
+
+    answers["PATCH /local/mcp/servers/db"] = started;
     await click("Turn on db", page);
     await until("no button", () => !button("Turn on db"));
     assert.deepEqual(changes(), [
-      { method: "PATCH", path: "/local/mcp/servers/db", body: { enabled: true } },
+      {
+        method: "PATCH",
+        path: "/local/mcp/servers/db",
+        body: { enabled: true, plugin_revision: "first" },
+      },
+      {
+        method: "PATCH",
+        path: "/local/mcp/servers/db",
+        body: { enabled: true, plugin_revision: "second" },
+      },
       { method: "POST", path: "/local/mcp/servers/db/connect", body: null },
     ]);
   });

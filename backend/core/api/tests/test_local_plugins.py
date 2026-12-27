@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI
@@ -11,7 +12,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from ...config import settings
-from ...local import installed_plugins, installed_skills, plugin_directory, plugin_logos
+from ...local import installed_plugins, installed_skills, local_mcp, plugin_directory, plugin_logos
 from ...local.tests.plugin_home import PluginHome, make_plugin_home
 from ..routers import local_runtime
 from .conftest import bypass_auth
@@ -143,6 +144,21 @@ def test_a_failed_change_gives_its_status_and_no_detail(
 
     assert [answer.status_code for answer in answers] == [status] * 3
     assert not any(str(error) in answer.text for answer in answers)
+
+
+@pytest.mark.parametrize("left", [False, True])
+def test_an_uninstall_forgets_only_a_plugin_that_is_gone(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, left: bool
+) -> None:
+    """While one CLI still has the plugin, a new command of it must still wait for the user."""
+    manager = Mock()
+    monkeypatch.setattr(installed_plugins, "uninstall", lambda *_args, **_options: Mock() if left else None)
+    monkeypatch.setattr(installed_plugins, "summary", lambda _plugin: {})
+    monkeypatch.setattr(local_mcp, "get_manager", lambda: manager)
+
+    assert client.delete("/local/plugins/acme").status_code == 200
+
+    assert [call.args for call in manager.forget_plugin.call_args_list] == ([] if left else [("acme",)])
 
 
 def test_a_marketplace_with_an_option_as_its_source_is_refused(client: TestClient, fake: PluginHome) -> None:

@@ -3174,7 +3174,7 @@
   "connectors.local_mcp.add_button": "הוספה",
   "connectors.local_mcp.turn_on": "הפעלה",
   "connectors.local_mcp.turn_on_name": "הפעלת {name}",
-  "connectors.local_mcp.plugin_changed": "התוסף שינה את מה שהשרת הזה מריץ. הפעילו אותו כדי להשתמש בו שוב.",
+  "connectors.local_mcp.plugin_changed": "התוסף רוצה להריץ כאן משהו חדש. בדקו מה זה, ואז הפעילו.",
   "connectors.local_mcp.sign_out": "התנתקות מ-{name}",
   "connectors.local_mcp.remove": "הסרת {name}",
   "connectors.local_mcp.remove_title": "להסיר את {name}?",

@@ -1,3 +1,5 @@
+import type { LocalMcpServer } from "@/shared/lib/api";
+
 /** Stands for a value that is not shown. It has no quotes, so a real "•••" argument looks different. */
 const HIDDEN = "•••";
 
@@ -101,6 +103,30 @@ function shownWord(word: string): Shown {
   if (!word.startsWith("-") || /^(--?|-[a-z]|--[a-z][a-z-]{0,31})$/i.test(word)) return plain(word);
   // A short flag can have its value attached, as in "-pVALUE".
   return DOCKER_FLAGS.has(word) ? plain(word) : masked(/^-[a-z]/i.exec(word)?.[0]);
+}
+
+/**
+ * What a server runs or sends, with nothing hidden but the values of its variables.
+ *
+ * The user approves this text, so a script or a flag's value must not hide behind dots as in the list.
+ */
+export function commandToApprove(
+  server: Pick<
+    LocalMcpServer,
+    "command" | "args" | "env" | "secret_names" | "headers_helper" | "bearer_token_env_var"
+  >,
+): string {
+  const { command, args, env, secret_names = [], headers_helper, bearer_token_env_var } = server;
+  if (command) {
+    const names = [...new Set([...env, ...secret_names])];
+    return [
+      ...names.map((name) => `${quote(name)}=${HIDDEN}`),
+      ...[command, ...args].map(quote),
+    ].join(" ");
+  }
+  return [headers_helper, bearer_token_env_var && `$${bearer_token_env_var}`]
+    .flatMap((text) => (text ? [visibleText(text)] : []))
+    .join(" ");
 }
 
 /**

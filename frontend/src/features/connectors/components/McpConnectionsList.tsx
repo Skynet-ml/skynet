@@ -477,16 +477,17 @@ function McpConnectionRow({
     setToggling(true);
     try {
       onChange(await updateMcpConnection(connection.id, { enabled }, source));
+      return true;
     } catch (err) {
       toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
+      return false;
     } finally {
       setToggling(false);
     }
   };
 
   const switchTo = async (next: boolean) => {
-    await toggle(next);
-    if (next && !usable) onReconnect();
+    if ((await toggle(next)) && next && !usable) onReconnect();
   };
 
   const remove = async () => {

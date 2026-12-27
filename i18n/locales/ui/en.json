@@ -3174,7 +3174,7 @@
   "connectors.local_mcp.add_button": "Add",
   "connectors.local_mcp.turn_on": "Turn on",
   "connectors.local_mcp.turn_on_name": "Turn on {name}",
-  "connectors.local_mcp.plugin_changed": "The plugin changed what this server runs. Turn it on to use it again.",
+  "connectors.local_mcp.plugin_changed": "This plugin wants to run something new here. Check it, then turn it on.",
   "connectors.local_mcp.sign_out": "Sign out of {name}",
   "connectors.local_mcp.remove": "Remove {name}",
   "connectors.local_mcp.remove_title": "Remove {name}?",

@@ -31,7 +31,7 @@ import { Switch } from "@/shared/ui/primitives/switch";
 import { Textarea } from "@/shared/ui/primitives/textarea";
 import { CONNECTORS_CHANGED_EVENT } from "../hooks/use-connectors";
 import { ENV_NAME_RE, isSignInError, NAME_RE } from "../lib/mcp-servers";
-import { shownCommand, shownUrl } from "../lib/shown-command";
+import { commandToApprove, shownCommand, shownUrl } from "../lib/shown-command";
 import { McpToolList, ToolsReveal } from "./McpToolApprovals";
 import { ConnectAction, RowAction, TOOLS_ACTION_CLASS } from "./RowAction";
 import { ServerLogo } from "./ServerLogo";
@@ -656,13 +656,15 @@ export function PluginServers({
   const [leaving, setLeaving] = React.useState<string | null>(null);
   const [starting, setStarting] = React.useState<string | null>(null);
 
-  const turnOn = async (name: string) => {
+  const turnOn = async ({ name, plugin_revision }: LocalMcpServer) => {
     setStarting(name);
     try {
-      mac.update(name, await updateLocalMcpServer(name, { enabled: true }));
+      mac.update(name, await updateLocalMcpServer(name, { enabled: true, plugin_revision }));
       void mac.connect(name);
     } catch (err) {
       toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
+      // The plugin can have changed the command again, and the user must see the new one.
+      void mac.reload();
     } finally {
       setStarting(null);
     }
@@ -732,7 +734,7 @@ export function PluginServers({
                   variant="outline"
                   aria-label={formatMsg("connectors.local_mcp.turn_on_name", { name })}
                   disabled={starting !== null}
-                  onClick={() => void turnOn(entry.name)}
+                  onClick={() => void turnOn(entry)}
                 >
                   {msg("connectors.local_mcp.turn_on")}
                 </Button>
@@ -760,9 +762,12 @@ export function PluginServers({
               )}
             </div>
             {waits && (
-              <p className="mt-1.5 text-xs text-muted-foreground">
-                {msg("connectors.local_mcp.plugin_changed")}
-              </p>
+              <div className="mt-1.5 flex flex-col gap-1 text-xs text-muted-foreground">
+                <p>{msg("connectors.local_mcp.plugin_changed")}</p>
+                <code dir="ltr" className="break-all text-start font-mono text-foreground">
+                  {commandToApprove(entry)}
+                </code>
+              </div>
             )}
             {errorText && (
               <p role="alert" className="mt-1.5 text-xs text-destructive">

@@ -4354,7 +4354,9 @@ export interface LocalMcpServer {
   /** The plugin that brings the server, and the server's name in it; null for the user's own. */
   plugin?: string | null;
   plugin_server?: string | null;
-  /** The plugin changed what the server runs, so it is off until the user turns it on. */
+  /** Names what a plugin's server runs now; "turn on" sends it, so it is for the command that the user saw. */
+  plugin_revision?: string | null;
+  /** The user did not approve yet what the plugin's server runs, so it is off until the user turns it on. */
   waits_for_user?: boolean;
   /** The variables or headers whose values the Keychain holds. */
   secret_names?: string[];
@@ -4454,7 +4456,11 @@ export function addLocalMcpServer(body: LocalMcpServerInput) {
 /** Replace some fields of one local server; ``tool_approvals`` replaces the whole map. */
 export function updateLocalMcpServer(
   name: string,
-  patch: { enabled?: boolean; tool_approvals?: Record<string, McpToolApproval> },
+  patch: {
+    enabled?: boolean;
+    plugin_revision?: string | null;
+    tool_approvals?: Record<string, McpToolApproval>;
+  },
 ) {
   return request<LocalMcpServer>(localMcpPath(name), {
     method: "PATCH",

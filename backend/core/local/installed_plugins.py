@@ -113,6 +113,7 @@ class PluginCopy:
         enabled: True when it is on in this CLI.
         skills: Its skills.
         servers: Its MCP servers; empty for a copy that works only in one project.
+        server_files: The files of the servers that its manifest names.
         name: The plugin's name, which joins the copies.
         title: The name to show, or an empty string.
         description: One line, or an empty string.
@@ -141,6 +142,7 @@ class PluginCopy:
     version: str | None = None
     logo: Path | None = None
     logo_dark: Path | None = None
+    server_files: tuple[Path, ...] = ()
     can_switch: bool = False
     can_uninstall: bool = False
 
@@ -430,6 +432,22 @@ def _server_entries(value: object, root: Path) -> dict[str, dict[str, Any]]:
     return {name: raw for name, raw in servers.items() if isinstance(raw, dict)}
 
 
+def _server_files(value: object, root: Path) -> tuple[Path, ...]:
+    """List the files that ``_server_entries`` reads.
+
+    Args:
+        value: The servers in any form that a manifest allows.
+        root: The plugin's folder.
+
+    Returns:
+        The paths.
+    """
+    if isinstance(value, list):
+        return tuple(path for item in value for path in _server_files(item, root))
+    path = inside(root, value) if isinstance(value, str) else None
+    return (path,) if path and path.suffix == ".json" else ()
+
+
 def _filled(value: Any, variables: Mapping[str, str]) -> Any:
     """Fill the plugin's path variables into a server entry.
 
@@ -615,6 +633,7 @@ def _claude_copies(home: Path, environ: Mapping[str, str], only: str | None) -> 
             root=root,
             skills=_skill_files(found),
             servers=_servers(raw, root, variables, own_cwd=False) if everywhere else (),
+            server_files=_server_files([entry.get("mcpServers"), manifest.get("mcpServers")], root),
             name=name,
             title=one_line(about.get("displayName")),
             description=one_line(about.get("description")),
@@ -729,6 +748,7 @@ def _codex_copies(home: Path, environ: Mapping[str, str], only: str | None) -> I
             enabled=value.get("enabled") is not False,
             skills=_folder_skills(root, name, manifest.get("skills")),
             servers=_servers(raw, root, variables, own_cwd=True),
+            server_files=_server_files(manifest.get("mcpServers"), root),
             name=name,
             title=one_line(interface.get("displayName")),
             description=one_line(interface.get("shortDescription")) or one_line(manifest.get("description")),

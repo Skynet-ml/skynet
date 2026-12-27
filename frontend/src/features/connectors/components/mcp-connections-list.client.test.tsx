@@ -548,6 +548,19 @@ void test("the switch also turns off a connection that is not connected", async 
   assert.equal(byLabel("Use Linear in runs").getAttribute("aria-checked"), "false");
 });
 
+void test("a switch that fails starts no sign-in", async () => {
+  connections = [connection({ enabled: false, status: "needs_auth" })];
+  extra = (call) => (call.method === "PATCH" ? { status: 500, body: {} } : undefined);
+  await mount();
+  await click(byLabel("Use Linear in runs"));
+  assert.deepEqual(
+    calls.filter((c) => c.method !== "GET").map((c) => c.method),
+    ["PATCH"],
+  );
+  assert.equal(opened.length, 0);
+  assert.equal(toastErrors.length, 1);
+});
+
 void test("a tool mode change calls PATCH with that tool only", async () => {
   connections = [connection()];
   extra = (call) => {

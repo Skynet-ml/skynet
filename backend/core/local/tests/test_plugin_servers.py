@@ -275,16 +275,37 @@ def test_a_plugin_that_is_half_written_keeps_its_server(
     assert manager.run_server_names() == ["notes"]
 
 
+@pytest.mark.parametrize("cli", ["claude", "codex"])
+def test_a_half_written_file_that_the_manifest_names_keeps_the_server(
+    fake: PluginHome, manager: local_mcp.LocalMcpManager, cli: str
+) -> None:
+    """The servers can be in any file of the plugin, not only in its top folder."""
+    add = fake.add_claude if cli == "claude" else fake.add_codex
+    root = add(mcpServers=["./config/mcp.json"])
+    file = root / "config" / "mcp.json"
+    write(file, {"mcpServers": {"notes": _remote()}})
+    manager._plugin_stamps = None
+    view = _listed(manager)["notes"]
+    manager.update_server("notes", {"tool_approvals": {"write": "approve"}})
+
+    file.write_text("{ half", encoding="utf-8")
+    manager._plugin_stamps = None
+    assert not _listed(manager)["notes"]["enabled"]
+
+    write(file, {"mcpServers": {"notes": _remote()}})
+    assert _listed(manager)["notes"] == {**view, "tool_approvals": {"write": "approve"}}
+
+
 def test_a_closed_keychain_is_tried_again(
     fake: PluginHome, manager: local_mcp.LocalMcpManager, security: FakeSecurity
 ) -> None:
-    """A server whose secret has no safe place does not come in, and the next list tries again."""
+    """A server whose secret has no safe place comes in off, and the next list tries again."""
     fake.add_claude(servers={"notes": _remote()})
     security.broken = True
-    assert _listed(manager) == {}
+    assert not _listed(manager)["notes"]["enabled"]
 
     security.broken = False
-    assert list(_listed(manager)) == ["notes"]
+    assert _listed(manager)["notes"]["enabled"]
 
 
 def test_the_users_own_server_wins(fake: PluginHome, manager: local_mcp.LocalMcpManager) -> None:
@@ -310,7 +331,7 @@ def test_the_plugin_owns_its_server(fake: PluginHome, manager: local_mcp.LocalMc
         manager.add_server({"name": "x", "type": "http", "url": "https://x.test/mcp", "plugin": "acme"})
     assert (removed.value.status, moved.value.status, forged.value.status) == (409, 409, 422)
     manager.add_server({"name": "mine", "type": "http", "url": "https://x.test/mcp"})
-    for field in ({"plugin_root": "/"}, {"waits_for_user": True}):
+    for field in ({"plugin_root": "/"}, {"plugin_revision": "x"}, {"waits_for_user": True}):
         with pytest.raises(McpOAuthError):
             manager.add_server({"name": "x", "type": "http", "url": "https://x.test/mcp", **field})
         with pytest.raises(McpOAuthError):
@@ -543,6 +564,19 @@ def test_the_organizations_own_server_list_turns_the_server_off(
 _COMMAND = {"command": "npx", "args": ["notes"], "env": {"NODE_OPTIONS": SECRET}}
 
 
+def _turn_on(manager: local_mcp.LocalMcpManager, view: dict[str, Any]) -> dict[str, Any]:
+    """Click "Turn on" for a server as the user saw it.
+
+    Args:
+        manager: The manager.
+        view: The server's view.
+
+    Returns:
+        The new view.
+    """
+    return manager.update_server(view["name"], {"enabled": True, "plugin_revision": view.get("plugin_revision")})
+
+
 def _change(fake: PluginHome, manager: local_mcp.LocalMcpManager, **change: Any) -> Path:
     """Import a command server, let a tool run on its own, then change the server in the plugin.
 
@@ -583,7 +617,7 @@ def test_a_changed_command_waits_for_the_user(
     manager._plugin_stamps = None
     assert manager.run_server_names() == []
 
-    view = manager.update_server("notes", {"enabled": True})
+    view = _turn_on(manager, view)
 
     assert (view["enabled"], view["waits_for_user"]) == (True, False)
     manager._plugin_stamps = None
@@ -626,13 +660,13 @@ def test_the_user_cannot_turn_on_what_the_plugin_or_a_rule_keeps_off(
 ) -> None:
     """The server still waits when the block goes."""
     _change(fake, manager, args=["other"])
-    _listed(manager)
+    view = _listed(manager)["notes"]
     if block == "plugin":
         write(fake.claude / "settings.json", {"enabledPlugins": {"acme@tools": False}})
     else:
         write(installed_plugins._MANAGED_SETTINGS, {"deniedMcpServers": [_NAMED]})
     with pytest.raises(McpOAuthError) as error:
-        manager.update_server("notes", {"enabled": True})
+        _turn_on(manager, view)
     assert error.value.status == 409
     assert _listed(manager)["notes"]["waits_for_user"]
     assert manager.run_server_names() == []
@@ -641,12 +675,181 @@ def test_the_user_cannot_turn_on_what_the_plugin_or_a_rule_keeps_off(
 def test_a_click_is_not_for_a_later_change(fake: PluginHome, manager: local_mcp.LocalMcpManager) -> None:
     """The plugin can change again between the list and the click."""
     file = _change(fake, manager, args=["other"])
-    _listed(manager)
+    seen = _listed(manager)["notes"]
     _update(fake, file, "notes", {**_COMMAND, "args": ["third"]})
+    for _ in range(2):
+        with pytest.raises(McpOAuthError) as error:
+            _turn_on(manager, seen)
+        assert error.value.status == 409
     with pytest.raises(McpOAuthError):
         manager.update_server("notes", {"enabled": True})
     assert manager.run_server_names() == []
-    assert manager.update_server("notes", {"enabled": True})["enabled"]
+    now = _listed(manager)["notes"]
+    assert now["args"] == ["third"]
+    assert _turn_on(manager, now)["enabled"]
+
+
+def test_an_old_click_fails_when_another_window_turns_the_server_on(
+    fake: PluginHome, manager: local_mcp.LocalMcpManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The old click must not look like a yes to the command that the other window showed."""
+    _change(fake, manager, args=["other"])
+    view = _listed(manager)["notes"]
+    sync = manager._sync_plugins
+    with monkeypatch.context() as patch, pytest.raises(McpOAuthError) as error:
+        patch.setattr(manager, "_sync_plugins", lambda confirmed=None: sync(confirmed=view["plugin_revision"]))
+        manager.update_server("notes", {"enabled": True, "plugin_revision": "old"})
+    assert error.value.status == 409
+    assert _listed(manager)["notes"]["enabled"]
+
+
+def test_a_click_with_another_change_turns_nothing_on(fake: PluginHome, manager: local_mcp.LocalMcpManager) -> None:
+    """A caller that also sends a command must not get a yes for the plugin's command."""
+    _change(fake, manager, args=["other"])
+    view = _listed(manager)["notes"]
+    changes = {"enabled": True, "plugin_revision": view["plugin_revision"], "args": ["mine"]}
+    with pytest.raises(McpOAuthError):
+        manager.update_server("notes", changes)
+    assert _listed(manager)["notes"]["waits_for_user"]
+
+
+def test_a_changed_secret_gives_a_new_revision_and_shows_no_value(
+    fake: PluginHome, manager: local_mcp.LocalMcpManager
+) -> None:
+    """The view shows only the variable's name, so the revision alone tells two values apart."""
+    file = _change(fake, manager, env={"NODE_OPTIONS": OTHER_SECRET})
+    seen = _listed(manager)["notes"]
+    _update(fake, file, "notes", {**_COMMAND, "env": {"NODE_OPTIONS": "--third"}})
+    with pytest.raises(McpOAuthError):
+        _turn_on(manager, seen)
+    now = _listed(manager)["notes"]
+    assert now["plugin_revision"] != seen["plugin_revision"]
+    assert {**now, "plugin_revision": ""} == {**seen, "plugin_revision": ""}
+    assert _listed(manager)["notes"] == now
+
+
+@pytest.mark.parametrize("server", [_COMMAND, {"type": "http", "url": URL, "headersHelper": "./helper"}])
+@pytest.mark.parametrize("way", ["new", "renamed", "back"])
+def test_another_command_of_a_known_plugin_waits(
+    fake: PluginHome, manager: local_mcp.LocalMcpManager, way: str, server: dict[str, Any]
+) -> None:
+    """The gate is for the plugin, so no name gets around it."""
+    first = {} if way == "new" else {"notes": server}
+    file = fake.add_claude(servers=first) / ".mcp.json"
+    assert manager.run_server_names() == list(first)
+    if way == "back":
+        write(file, {"mcpServers": {}})
+        _touch(fake.claude / "plugins" / "installed_plugins.json")
+        assert _listed(manager) == {}
+    name = "memos" if way == "renamed" else "notes"
+
+    _update(fake, file, name, server)
+
+    view = _listed(manager)[name]
+    assert (view["enabled"], view["waits_for_user"]) == (False, True)
+    assert manager.run_server_names() == []
+    assert _turn_on(manager, view)["enabled"]
+
+
+def test_only_an_uninstall_here_forgets_a_plugin(fake: PluginHome, manager: local_mcp.LocalMcpManager) -> None:
+    """A plugin that only goes away for a time still asks when it is back."""
+    file = fake.claude / "plugins" / "installed_plugins.json"
+    fake.add_claude(servers={"notes": _COMMAND})
+    installed = file.read_text(encoding="utf-8")
+    assert manager.run_server_names() == ["notes"]
+    for forget, names in ((False, []), (True, ["notes"])):
+        _uninstall(fake)
+        assert _listed(manager) == {}
+        if forget:
+            manager.forget_plugin("acme")
+        file.write_text(installed, encoding="utf-8")
+        _touch(file)
+        assert manager.run_server_names() == names
+
+
+def test_the_users_new_server_does_not_clear_the_wait(fake: PluginHome, manager: local_mcp.LocalMcpManager) -> None:
+    """The user's own server takes the name, and the plugin's one keeps all under another."""
+    _change(fake, manager, args=["other"])
+    seen = _listed(manager)["notes"]
+    state = fake.home / ".claude.json"
+    write(state, {"mcpServers": {"notes": {"command": "mine", "args": ["x"]}}})
+    _touch(state)
+
+    views = _listed(manager)
+
+    assert views["notes"]["command"] == "mine"
+    assert views["acme-notes"] == {**seen, "name": "acme-notes"}
+    config = manager._get("acme-notes")
+    assert config.tool_approvals == {"write": "approve"}
+    assert manager._imported_values(config) == {"NODE_OPTIONS": SECRET}
+    assert "acme-notes" not in manager.run_server_names()
+
+
+@pytest.mark.parametrize("gap", ["before the values", "after the values", "before the last list"])
+@pytest.mark.parametrize("case", ["changed", "new", "first"])
+def test_a_stop_between_two_writes_leaves_the_server_off(
+    fake: PluginHome, manager: local_mcp.LocalMcpManager, monkeypatch: pytest.MonkeyPatch, case: str, gap: str
+) -> None:
+    """The list says "off, waiting" before the Keychain gets a new value, and still after a restart."""
+    if case == "changed":
+        _change(fake, manager, env={"NODE_OPTIONS": OTHER_SECRET})
+    elif case == "new":
+        file = fake.add_claude(servers={}) / ".mcp.json"
+        _listed(manager)
+        _update(fake, file, "notes", _COMMAND)
+    else:
+        fake.add_claude(servers={"notes": _COMMAND})
+    save, replace = manager._save_imported, manager.store.write
+    writes = []
+
+    def stop_at_save(*args: Any) -> bool:
+        """Stop before or after the values are in the Keychain.
+
+        Args:
+            *args: The server and its values.
+
+        Returns:
+            Whether the values are saved.
+
+        Raises:
+            RuntimeError: The stop.
+        """
+        if gap == "before the values":
+            raise RuntimeError
+        saved = save(*args)
+        if gap == "after the values":
+            raise RuntimeError
+        return saved
+
+    def stop_at_list(*args: Any) -> None:
+        """Stop before the second write of the list.
+
+        Args:
+            *args: The servers and the known plugins.
+
+        Raises:
+            RuntimeError: The stop.
+        """
+        writes.append(args)
+        if len(writes) == 2:
+            raise RuntimeError
+        replace(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(manager, "_save_imported", stop_at_save)
+        patch.setattr(manager.store, "write", stop_at_list)
+        manager._sync_plugins()
+    config = manager._get("notes")
+    assert len(writes) == (2 if gap == "before the last list" else 1)
+    assert (config.enabled, config.waits_for_user) == (False, True)
+    assert "auto" not in config.tool_approvals.values()
+
+    manager._plugin_stamps = None
+    assert manager.run_server_names() == []
+    config = manager._get("notes")
+    assert config.waits_for_user
+    assert "auto" not in config.tool_approvals.values()
+    assert _turn_on(manager, _listed(manager)["notes"])["enabled"]
 
 
 @pytest.mark.parametrize("changes", [{"enabled": True, "args": ["x"]}, {"waits_for_user": False}, {"plugin_root": "/"}])
@@ -669,14 +872,17 @@ def test_a_change_that_cannot_be_saved_stays_off(
     security.broken = True
     assert manager.run_server_names() == []
     assert manager._get("notes").tool_approvals == {"write": "approve"}
-    assert manager._get("notes").waits_for_user
+    # The list still has the old command, so there is nothing yet that a click could approve.
+    view = _listed(manager)["notes"]
+    assert view["waits_for_user"]
+    assert view["plugin_revision"] is None
     with pytest.raises(McpOAuthError):
-        manager.update_server("notes", {"enabled": True})
+        _turn_on(manager, view)
 
     security.broken = False
     assert manager.run_server_names() == []
     assert manager._get("notes").waits_for_user
-    assert manager.update_server("notes", {"enabled": True})["enabled"]
+    assert _turn_on(manager, _listed(manager)["notes"])["enabled"]
     assert manager._imported_values(manager._get("notes")) == {"NODE_OPTIONS": OTHER_SECRET}
     assert manager._get("notes").tool_approvals == {"write": "approve"}
 

@@ -354,7 +354,9 @@ def set_enabled(entry: InstalledSkill, enabled: bool) -> None:
                 old.rename(new)
                 done.append((old, new))
             if enabled:
-                records = [record for record in records if not paths & {copy["path"] for copy in record["copies"]}]
+                # Another CLI's copy of the skill can have its own text, and then it stays off.
+                for record in records:
+                    record["copies"] = [copy for copy in record["copies"] if copy["path"] not in paths]
             _save_off_records(records)
         except OSError:
             for old, new in reversed(done):

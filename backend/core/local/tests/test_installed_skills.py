@@ -92,6 +92,20 @@ def test_a_skill_goes_off_and_on_in_every_cli(fake: PluginHome) -> None:
     assert _only().enabled
 
 
+def test_a_copy_with_its_own_text_stays_off(fake: PluginHome) -> None:
+    """A copy that the user edits while it is off is another skill, and the switch of one leaves the other."""
+    files = [_skill(fake.claude / "skills"), _skill(fake.codex / "skills")]
+    skills.set_enabled(_only(), False)
+    with files[0].with_name("SKILL.md.off").open("a", encoding="utf-8") as file:
+        file.write("more\n")
+    edited, other = sorted(skills.installed_skills(), key=lambda entry: entry.copies[0].cli)
+
+    skills.set_enabled(edited, True)
+
+    assert [file.exists() for file in files] == [True, False]
+    assert {entry.id: entry.enabled for entry in skills.installed_skills()} == {edited.id: True, other.id: False}
+
+
 def test_a_switch_that_fails_changes_nothing(fake: PluginHome, monkeypatch: pytest.MonkeyPatch) -> None:
     """The files that were renamed first get their names back."""
     files = [_skill(fake.claude / "skills"), _skill(fake.codex / "skills")]

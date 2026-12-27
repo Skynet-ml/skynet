@@ -32,6 +32,7 @@ from ...local import (
     host_login,
     installed_plugins,
     installed_skills,
+    local_mcp,
     plugin_directory,
     plugin_logos,
     run_clis,
@@ -555,6 +556,8 @@ def create_local_runtime_router() -> APIRouter:
         """
         try:
             plugin = await asyncio.to_thread(installed_plugins.uninstall, plugin_id, copy_id=copy)
+            if plugin is None:
+                await asyncio.to_thread(local_mcp.get_manager().forget_plugin, plugin_id)
         except LookupError as error:
             raise HTTPException(status_code=404) from error
         except OSError as error:
