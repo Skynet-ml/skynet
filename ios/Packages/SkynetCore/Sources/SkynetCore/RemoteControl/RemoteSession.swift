@@ -66,9 +66,9 @@ public struct RemoteMessage: Sendable, Equatable {
 /// An actor has no copies, so no two messages can get the same nonce.
 public actor RemoteSession {
     static let maxSeconds: TimeInterval = 24 * 60 * 60
-    public static let maxBodyBytes = 256 * 1024
-    // The base64 of the largest body, and about 10 KB for the header.
-    static let maxWireBytes = 352 * 1024
+    public static let maxBodyBytes = 190 * 1024
+    // The base64 of the largest body, and at least 2 KB for the header.
+    static let maxWireBytes = 256 * 1024
     private static let tagBytes = 16
 
     public nonisolated let sessionID: Data
