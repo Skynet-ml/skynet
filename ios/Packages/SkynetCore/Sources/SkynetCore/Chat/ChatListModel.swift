@@ -68,7 +68,7 @@ public final class ChatListModel {
     private var isReadingMore = false
     /// The reload that runs is the person's, and not a quiet one. It starts the list again.
     private var isRefresh = false
-    /// The older chat whose mark the last quiet read checked, so that the next one takes another chat.
+    /// The older chat whose mark the last quiet read checked, so that the next one goes on below it.
     private var checkedChatID: String?
     /// The newest change of each chat. The next change of the same chat waits for it.
     private var changes: [String: Task<Void, Never>] = [:]
@@ -302,8 +302,9 @@ public final class ChatListModel {
             next.update(head.chats)
         }
         let marked = next.chats.indices.dropFirst(head.chats.count).filter { next.chats[$0].activity != .idle }
-        guard let index = marked.first(where: { next.chats[$0].id != checkedChatID }) ?? marked.first
-        else { return next }
+        // The next one below the chat of the last check, and then from the top again.
+        let last = next.chats.firstIndex { $0.id == checkedChatID } ?? -1
+        guard let index = marked.first(where: { $0 > last }) ?? marked.first else { return next }
         let id = next.chats[index].id
         let page = try await client.chats(
             search: search, limit: Self.quietPage, offset: max(0, index - Self.quietPage / 2)

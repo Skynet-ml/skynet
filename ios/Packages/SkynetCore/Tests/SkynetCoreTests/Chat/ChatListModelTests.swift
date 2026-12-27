@@ -372,6 +372,19 @@ struct ChatListModelTests {
         model.stop()
     }
 
+    /// Two older chats wait for the person for a long time. They must not hold back the check of a third one.
+    @Test func eachOldChatWithAMarkGetsItsTurn() async {
+        server.activity = ["c200": "waiting", "c201": "waiting", "c400": "working"]
+        await longList(500)
+        server.activity["c400"] = nil
+        for _ in 0..<3 { #expect(await poll() <= 2) }
+        #expect(model.state.chats[400].activity == .idle)
+        server.activity["c200"] = nil
+        for _ in 0..<2 { #expect(await poll() <= 2) }
+        #expect(model.state.chats.filter { $0.activity != .idle }.map(\.id) == ["c201"])
+        model.stop()
+    }
+
     @Test func aPinChangesTheOrderWithNoGapAndNoRepeat() async {
         await longList(300, pinned: 3)
         server.pinned = ["c0", "c2", "c250"]
