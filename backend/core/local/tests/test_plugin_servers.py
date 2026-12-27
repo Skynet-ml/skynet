@@ -732,6 +732,22 @@ def test_a_server_that_becomes_a_plain_remote_one_asks_nothing(
     assert (config.waits_for_user, config.tool_approvals) == (False, {})
 
 
+@pytest.mark.parametrize(("server", "saved"), [(_HTTP, True), (_remote(), False)])
+def test_a_new_plain_remote_server_of_a_known_plugin_asks_nothing(
+    fake: PluginHome, manager: local_mcp.LocalMcpManager, security: FakeSecurity, server: dict[str, Any], saved: bool
+) -> None:
+    """There is nothing to approve, also while the Keychain refuses its header."""
+    file = fake.add_claude(servers={}) / ".mcp.json"
+    _listed(manager)
+    _update(fake, file, "notes", server)
+    security.broken = True
+    view = _listed(manager)["notes"]
+    assert (view["enabled"], view["waits_for_user"]) == (saved, False)
+
+    security.broken = False
+    assert manager.run_server_names() == ["notes"]
+
+
 @pytest.mark.parametrize(
     ("way", "runs"), [("same", True), ("changed", False), ("renamed", False), ("off", False), ("plain", True)]
 )
@@ -753,6 +769,19 @@ def test_a_list_with_no_record_approves_only_what_is_on(
     assert manager.run_server_names() == ([name] if runs else [])
     assert _listed(manager)[name]["waits_for_user"] is not runs
     assert manager.store.known_plugins() == {"acme"}
+
+
+def test_a_plain_server_that_is_off_in_a_list_with_no_record_asks_nothing(
+    fake: PluginHome, manager: local_mcp.LocalMcpManager
+) -> None:
+    """It cannot run now, so the list keeps the old entry, and that one has nothing to approve."""
+    file = fake.add_claude(servers={"notes": _HTTP}) / ".mcp.json"
+    _listed(manager)
+    servers, _ = manager.store.read_to_change()
+    manager.store.write([server.model_copy(update={"enabled": False}) for server in servers], set())
+    _update(fake, file, "notes", {**_HTTP, "headers": {"X-Key": "${NOT_SET}"}})
+    view = _listed(manager)["notes"]
+    assert (view["enabled"], view["waits_for_user"]) == (False, False)
 
 
 def test_a_new_version_folder_alone_asks_nothing(fake: PluginHome, manager: local_mcp.LocalMcpManager) -> None:
