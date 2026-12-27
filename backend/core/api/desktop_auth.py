@@ -12,6 +12,9 @@ on the routes that :func:`desktop_sync_route_allowed` opens, and refuses it
 everywhere else. A session route that one other scope opens, like the
 connectors API with ``connectors``, checks the token with
 :func:`resolve_desktop_session_principal`.
+
+A phone link uses the same tokens, but none of these rules opens a route for
+it: :mod:`core.api.phone_auth` holds its closed list (SKY-1709).
 """
 
 from __future__ import annotations
@@ -23,12 +26,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import Header, Request
-from sqlalchemy import ColumnElement, exists, select, update
+from sqlalchemy import ColumnElement, exists, func, select, update
 from sqlalchemy.orm import Session
 
 from ..storage.models import DesktopLinkModel, DesktopTokenModel
 from .errors import DomainError
 from .monthly_active_users import enforce_monthly_active_user_limit
+from .phone_auth import is_phone, require_phone_route
 from .token_hashing import DESKTOP_TOKEN_PREFIX, hash_api_token
 
 ACCESS_TOKEN_PREFIX = f"{DESKTOP_TOKEN_PREFIX}at_"
@@ -235,16 +239,46 @@ def link_is_live(session: Session, link: DesktopLinkModel, now: datetime) -> boo
     return bool(session.scalar(select(has_live_refresh_token(link.id, now))))
 
 
-def require_live_link(request: Request, link_id: str) -> None:
-    """Refuse a call for a Mac link that may no longer authenticate.
+def link_client_kind(request: Request, *, link_id: str | None = None, token: str | None = None) -> str | None:
+    """Return the stored client kind of a link, found by its id or by one of its tokens.
+
+    Args:
+        request: Incoming request, used to reach ``app.state.job_store``.
+        link_id: The link that a signed session token names.
+        token: A raw ``skyl_`` token, when there is no link id.
+
+    Returns:
+        The kind, or ``None`` when no link matches or no store is configured.
+        The caller's own token check then refuses the call.
+    """
+    job_store = getattr(getattr(getattr(request, "app", None), "state", None), "job_store", None)
+    if job_store is None:
+        return None
+    query = select(DesktopLinkModel.client_kind)
+    if link_id is not None:
+        query = query.where(DesktopLinkModel.id == link_id)
+    else:
+        query = query.join(DesktopTokenModel, DesktopTokenModel.link_id == DesktopLinkModel.id).where(
+            DesktopTokenModel.token_hash == hash_api_token(token or "")
+        )
+    with Session(job_store.engine) as session:
+        return session.scalar(query)
+
+
+def require_live_link(request: Request, link_id: str) -> str:
+    """Refuse a call for a link that may no longer authenticate, or for a phone off its route list.
 
     Args:
         request: Incoming request, used to reach ``app.state.job_store``.
         link_id: The link that a signed session token names.
 
+    Returns:
+        The client kind of the link.
+
     Raises:
         DomainError: 401 ``desktop.link_revoked`` for a dead or unknown link,
-            or 500 when no store is configured.
+            403 ``auth.phone_route_not_allowed`` for a phone off its list, or
+            500 when no store is configured.
     """
     job_store = getattr(request.app.state, "job_store", None)
     if job_store is None:
@@ -253,6 +287,10 @@ def require_live_link(request: Request, link_id: str) -> None:
         link = session.get(DesktopLinkModel, link_id)
         if link is None or not link_is_live(session, link, datetime.now(UTC)):
             raise DomainError("desktop.link_revoked", status=401)
+        client_kind = link.client_kind
+    if is_phone(client_kind):
+        require_phone_route(request)
+    return client_kind
 
 
 def resolve_desktop_principal(request: Request, token: str, scope: str) -> DesktopPrincipal:
@@ -269,7 +307,8 @@ def resolve_desktop_principal(request: Request, token: str, scope: str) -> Deskt
     Raises:
         DomainError: 401 ``auth.invalid_token`` for an unknown or non-access
             token, 401 ``desktop.token_expired``, 401 ``desktop.link_revoked``,
-            403 ``desktop.scope_missing``, or 500 when no store is configured.
+            403 ``desktop.scope_missing``, 403 ``auth.phone_route_not_allowed``
+            for a phone off its list, or 500 when no store is configured.
     """
     job_store = getattr(request.app.state, "job_store", None)
     if job_store is None:
@@ -286,6 +325,9 @@ def resolve_desktop_principal(request: Request, token: str, scope: str) -> Deskt
             raise DomainError("desktop.link_revoked", status=401)
         if as_utc(row.expires_at) <= now:
             raise DomainError("desktop.token_expired", status=401)
+        phone = is_phone(link.client_kind)
+        if phone:
+            require_phone_route(request)
         scopes = frozenset(link.scopes.split())
         if scope not in scopes:
             raise DomainError("desktop.scope_missing", status=403, scope=scope)
@@ -307,6 +349,19 @@ def resolve_desktop_principal(request: Request, token: str, scope: str) -> Deskt
         if recorded.rowcount == 0:
             session.rollback()
             raise DomainError("desktop.link_revoked", status=401)
+        if phone:
+            # The update above holds the link lock, which a refresh also takes first. So a retry of a lost
+            # refresh either sees this first use, or it deleted the token and this call fails.
+            marked = session.scalar(
+                update(DesktopTokenModel)
+                .where(DesktopTokenModel.token_hash == row.token_hash)
+                .values(used_at=func.coalesce(DesktopTokenModel.used_at, now))
+                .returning(DesktopTokenModel.token_hash),
+                execution_options={"synchronize_session": False},
+            )
+            if marked is None:
+                session.rollback()
+                raise DomainError("auth.invalid_token", status=401)
         session.commit()
     # Admin never applies to a desktop principal, so no MAU exemption either.
     enforce_monthly_active_user_limit(job_store, principal.username)

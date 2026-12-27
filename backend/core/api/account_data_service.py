@@ -513,6 +513,7 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         {
             "id": link.id,
             "device_name": link.device_name,
+            "client_kind": link.client_kind,
             "scopes": link.scopes.split(),
             "created_at": _iso(link.created_at),
             "last_used_at": _iso(link.last_used_at),

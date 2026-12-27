@@ -1,0 +1,817 @@
+"""Tests for phone links: the closed route list, sign-in, refresh recovery and deletion (SKY-1709).
+
+The first tests run the real app over in-memory SQLite and send a phone token
+to each registered route. A new route fails nothing here: it is refused until
+someone adds its line to ``PHONE_ROUTES``.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import re
+import secrets
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Any
+from unittest.mock import MagicMock, patch
+
+import pyotp
+import pytest
+from cryptography.fernet import Fernet
+from fastapi import Depends, FastAPI
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+from fastmcp import Client, FastMCP
+from pydantic import SecretStr
+from sqlalchemy import Engine, create_engine, select, update
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+from ...billing.byok_vault import ProviderKeyVault, SyncedKey
+from ...config import settings
+from ...registry.core import ServiceRegistry
+from ...storage.models import (
+    Base,
+    DesktopLinkCodeModel,
+    DesktopLinkModel,
+    DesktopTokenModel,
+    EmailVerificationCodeModel,
+    UserModel,
+)
+from ..account_data_service import AccountRunsActiveError, export_account
+from ..app import create_app
+from ..auth import AuthenticatedUser, get_authenticated_user, is_admin, refuse_phone_off_list
+from ..errors import DomainError
+from ..mcp_mount import AGENT_TAG, _fastmcp_openapi_components, mount_mcp_on_app
+from ..passwords import hash_password
+from ..phone_auth import PHONE_ROUTES, PHONE_SCOPES, is_phone
+from ..remote_mcp_routes import session_token
+from ..routers import account_data, desktop_link
+from ..routers.account_data import create_account_data_router
+from ..routers.desktop_link import create_desktop_link_router
+from ..routers.local_runtime import require_local_mode
+from .test_desktop_link import _bearer, _code, _domain_error_json, _Store
+
+ALICE = "alice@example.test"
+PHONE_REDIRECT = "skynet-ios://link/callback"
+STAGING_REDIRECT = "skynet-ios-staging://link/callback"
+MAC_REDIRECT = "skynet://link/callback"
+PHONE_SCOPE_TEXT = " ".join(PHONE_SCOPES)
+MAC_SCOPE_TEXT = "identity balance:read sync models connectors web"
+_PROVIDER_SECRET = "sk-test-phone-never-0001"
+REFUSED = (403, "auth.phone_route_not_allowed")
+FORMS = ("link", "session")
+
+# No issue may open these to a phone (SKY-1709).
+_ALWAYS_REFUSED = re.compile(
+    r"^/(desktop/v1/byok-keys|desktop/v1/connectors|desktop/link/authorize|admin|auth/security"
+    r"|settings/api-token|settings/desktop-links|billing/(checkout|embedded-checkout|portal|payment-methods|webhook)"
+    r"|account/byok-routing|secrets|oauth|v1/mcp)(/|$)"
+)
+
+_UserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
+
+
+def _engine() -> Engine:
+    """Return an in-memory database with every table and Alice's account."""
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(UserModel(email=ALICE, name="Alice Example", password_hash="x"))
+        session.commit()
+    return engine
+
+
+@pytest.fixture
+def mailbox(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, str]]:
+    """Capture each mail of the link router as ``(to, subject, body)``."""
+    sent: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(desktop_link, "email_configured", lambda: True)
+    monkeypatch.setattr(
+        desktop_link, "send_email", lambda to, subject, body, *, html_body: sent.append((to, subject, body))
+    )
+    return sent
+
+
+@pytest.fixture
+def harness(monkeypatch: pytest.MonkeyPatch, mailbox: list[Any]) -> tuple[TestClient, Engine]:
+    """Serve the link and account data routers with the real token checks."""
+    monkeypatch.setattr(settings, "backend_auth_secret", SecretStr(secrets.token_hex(16)))
+    engine = _engine()
+    store = _Store(engine)
+    app = FastAPI(dependencies=[Depends(refuse_phone_off_list)])
+    app.state.job_store = store
+    app.add_exception_handler(DomainError, _domain_error_json)
+    app.include_router(create_desktop_link_router(job_store=store))
+    app.include_router(create_account_data_router(job_store=store))
+    return TestClient(app), engine
+
+
+def _set_code(engine: Engine, code: str = "123456", email: str = ALICE) -> str:
+    """Store a fresh emailed code for an address and return it."""
+    now = datetime.now(UTC)
+    with Session(engine) as session, session.begin():
+        row = session.get(EmailVerificationCodeModel, email)
+        if row is None:
+            row = EmailVerificationCodeModel(email=email, attempts=0)
+            session.add(row)
+        row.code_hash = hash_password(code)
+        row.sent_at = now
+        row.expires_at = now + timedelta(minutes=30)
+    return code
+
+
+def _verify(client: TestClient, engine: Engine, **extra: Any) -> tuple[Any, str]:
+    """Trade a fresh emailed code for a link code and return ``(response, verifier)``."""
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    body = {
+        "email": ALICE,
+        "code": _set_code(engine),
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "scope": PHONE_SCOPE_TEXT,
+        "device_name": "Alice's iPhone",
+        "client_id": "skynet-mobile",
+    }
+    body.update(extra)
+    return client.post(
+        "/desktop/link/email/verify", json={key: value for key, value in body.items() if value is not None}
+    ), verifier
+
+
+def _exchange(
+    client: TestClient, code: str, verifier: str, client_id: str = "skynet-mobile", redirect: str = PHONE_REDIRECT
+) -> Any:
+    """Exchange a link code at the token endpoint."""
+    return client.post(
+        "/desktop/link/token",
+        json={
+            "grant_type": "authorization_code",
+            "code": code,
+            "code_verifier": verifier,
+            "redirect_uri": redirect,
+            "client_id": client_id,
+        },
+    )
+
+
+def _phone(client: TestClient, engine: Engine, **extra: Any) -> dict[str, Any]:
+    """Sign a phone in and return its token pair."""
+    response, verifier = _verify(client, engine, **extra)
+    assert response.status_code == 200, response.text
+    pair = _exchange(client, response.json()["code"], verifier)
+    assert pair.status_code == 200, pair.text
+    return pair.json()
+
+
+def _mac(client: TestClient, engine: Engine) -> dict[str, Any]:
+    """Sign a Mac in with the request of an old Mac app and return its token pair."""
+    response, verifier = _verify(client, engine, client_id=None, scope=MAC_SCOPE_TEXT, device_name="Mac")
+    assert response.status_code == 200, response.text
+    pair = _exchange(client, response.json()["code"], verifier, "skynet-desktop", MAC_REDIRECT)
+    assert pair.status_code == 200, pair.text
+    return pair.json()
+
+
+def _refresh(client: TestClient, token: str, refresh_id: str | None = None) -> Any:
+    """Call the refresh grant, with the refresh id of a phone when given."""
+    body = {"grant_type": "refresh_token", "refresh_token": token}
+    return client.post("/desktop/link/token", json=body | ({"refresh_id": refresh_id} if refresh_id else {}))
+
+
+def _headers(form: str, pair: dict[str, Any]) -> dict[str, str]:
+    """Return the bearer header of one token form of a link."""
+    if form == "link":
+        return _bearer(pair["access_token"])
+    assert settings.backend_auth_secret is not None
+    key = settings.backend_auth_secret.get_secret_value()
+    return _bearer(session_token(ALICE, key, link_id=pair["link_id"]))
+
+
+def _age_rotation(engine: Engine, age: timedelta) -> None:
+    """Move every use of a refresh token ``age`` into the past."""
+    with Session(engine) as session, session.begin():
+        session.execute(
+            update(DesktopTokenModel)
+            .where(DesktopTokenModel.kind == "refresh", DesktopTokenModel.used_at.is_not(None))
+            .values(used_at=datetime.now(UTC) - age)
+        )
+
+
+def _kinds(engine: Engine) -> list[str]:
+    """Return the client kind of each link."""
+    with Session(engine) as session:
+        return list(session.scalars(select(DesktopLinkModel.client_kind).order_by(DesktopLinkModel.created_at)))
+
+
+# --- The closed list ---
+
+
+@pytest.fixture(scope="module")
+def full_app() -> Iterator[FastAPI]:
+    """Build the production app over in-memory SQLite, without starting it."""
+    store = MagicMock()
+    store.engine = _engine()
+    store.admit_monthly_active_user.return_value = True
+    with (
+        patch("core.api.app.get_job_store", return_value=store),
+        patch("core.api.app.get_worker", return_value=MagicMock()),
+    ):
+        yield create_app(registry=ServiceRegistry())
+
+
+@pytest.fixture
+def walk(full_app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[TestClient, dict[str, Any]]]:
+    """Return a client of the production app and the token pair of a new phone."""
+    monkeypatch.setattr(settings, "backend_auth_secret", SecretStr(secrets.token_hex(16)))
+    client = TestClient(full_app, raise_server_exceptions=False)
+    monkeypatch.setattr(desktop_link, "_send_notice", lambda *args: None)
+    pair = _phone(client, full_app.state.job_store.engine)
+    yield client, pair
+    full_app.dependency_overrides.clear()
+
+
+def _calls(app: FastAPI) -> list[tuple[str, str, APIRoute]]:
+    """Return each ``(method, route template, route)`` that the app registers."""
+    return [
+        (method, route.path, route)
+        for route in app.routes
+        if isinstance(route, APIRoute)
+        for method in sorted(route.methods)
+    ]
+
+
+def _dependencies(dependant: Any) -> Iterator[Callable[..., Any] | None]:
+    """Yield each dependency of a route, at every depth."""
+    for child in dependant.dependencies:
+        yield child.call
+        yield from _dependencies(child)
+
+
+def _url(template: str) -> str:
+    """Fill each path parameter of a route template."""
+    return re.sub(r"\{[^}]+\}", "x", template)
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_every_route_off_the_list_refuses_a_phone(walk: Any, full_app: FastAPI, form: str) -> None:
+    """Each registered route that the list does not hold answers 403, also one without sign-in."""
+    client, pair = walk
+    calls = [(method, path) for method, path, _ in _calls(full_app) if (method, path) not in PHONE_ROUTES]
+    assert len(calls) > 400
+    answers = {}
+    for method, path in calls:
+        response = client.request(method, _url(path), headers=_headers(form, pair))
+        # A HEAD answer has no body.
+        code = REFUSED[1] if method == "HEAD" else _code(response)
+        answers[method, path] = (response.status_code, code)
+    assert {call: answer for call, answer in answers.items() if answer != REFUSED} == {}
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_the_token_checks_refuse_a_phone_without_the_app_guard(walk: Any, full_app: FastAPI, form: str) -> None:
+    """Each sign-in dependency holds the list itself, so a router outside this app is closed too."""
+    client, pair = walk
+    full_app.dependency_overrides[refuse_phone_off_list] = lambda: None
+    full_app.dependency_overrides[require_local_mode] = lambda: None
+    signed_in = {"get_authenticated_user", "get_connectors_user", "get_bridge_user", "frame_user"}
+    tested = 0
+    for method, path, route in _calls(full_app):
+        names = {getattr(call, "__qualname__", "") for call in _dependencies(route.dependant)}
+        desktop_only = "get_desktop_principal.<locals>.dependency" in names
+        if (method, path) in PHONE_ROUTES or not (names & signed_in or desktop_only):
+            continue
+        response = client.request(method, _url(path), headers=_headers(form, pair))
+        # A desktop route takes no session token at all.
+        expected = (401, "auth.invalid_token") if desktop_only and form == "session" else REFUSED
+        assert (response.status_code, _code(response)) == expected, (method, path)
+        tested += 1
+    assert tested > 350
+
+
+@pytest.mark.parametrize("form", FORMS)
+async def test_an_agent_tool_call_keeps_the_phone_rules(
+    harness: Any, monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    """The in-process MCP server forwards the bearer of the turn, so its tool calls meet the same list."""
+    client, engine = harness
+    headers = _headers(form, _phone(client, engine))
+    app = _stub_app(engine)
+
+    @app.post("/wizard/closed", operation_id="closed_tool", tags=[AGENT_TAG])
+    def closed() -> dict[str, bool]:
+        """Stand in for an agent route without sign-in."""
+        return {"ok": True}
+
+    @app.get("/optimizations/{optimization_id}/summary-tool", operation_id="signed_tool", tags=[AGENT_TAG])
+    def signed(user: _UserDep) -> dict[str, str]:
+        """Stand in for an agent route with sign-in that the list does not hold."""
+        return {"username": user.username}
+
+    built: list[FastMCP] = []
+    real = FastMCP.from_openapi
+
+    def record(**kwargs: Any) -> FastMCP:
+        """Keep the server that the mount builds."""
+        built.append(real(**kwargs))
+        return built[-1]
+
+    monkeypatch.setattr(FastMCP, "from_openapi", record)
+    monkeypatch.setattr(_fastmcp_openapi_components, "get_http_headers", lambda *args, **kwargs: headers)
+    mount_mcp_on_app(app)
+    async with Client(built[0]) as tools:
+        for name, arguments in (("closed_tool", {}), ("signed_tool", {"optimization_id": "x"})):
+            result = await tools.call_tool(name, arguments, raise_on_error=False)
+            assert result.is_error
+            assert "auth.phone_route_not_allowed" in str(result.content), result.content
+
+
+def test_the_app_guard_ignores_other_callers(walk: Any) -> None:
+    """A public route answers as before with no token, with a broken one, and with a Mac token."""
+    client, _ = walk
+    mac = _mac(client, client.app.state.job_store.engine)
+    callers = [_bearer("junk"), _bearer("a.b.c"), *(_headers(form, mac) for form in FORMS)]
+    plain = client.get("/health").status_code
+    assert [client.get("/health", headers=headers).status_code for headers in callers] == [plain] * len(callers)
+
+
+def test_the_list_holds_only_live_routes_and_no_closed_one(full_app: FastAPI) -> None:
+    """Each line names a served route, and none is on the list of routes that stay closed."""
+    live = {(method, path) for method, path, _ in _calls(full_app)}
+    assert live >= PHONE_ROUTES
+    assert [call for call in PHONE_ROUTES if _ALWAYS_REFUSED.match(call[1])] == []
+    # A later issue opens a small part of the provider key routes; none is open now.
+    assert [call for call in PHONE_ROUTES if "byok" in call[1]] == []
+
+
+def test_the_template_decides_and_not_the_url(walk: Any) -> None:
+    """A URL that looks like an open route does not open a closed one."""
+    client, pair = walk
+    headers = _headers("link", pair)
+    for url in (
+        "/optimizations/sidebar",
+        "/optimizations/x/payload",
+        "/optimizations/x/usage/../payload",
+        "/connectors/huggingface/datasets/optimizations/preview",
+        "/local/hosted/optimizations",
+    ):
+        response = client.get(url, headers=headers)
+        assert (response.status_code, _code(response)) == REFUSED, url
+
+
+def _stub_app(engine: Engine) -> FastAPI:
+    """Serve a stub with the real token check on each route of the list."""
+    app = FastAPI(dependencies=[Depends(refuse_phone_off_list)])
+    app.state.job_store = _Store(engine)
+    app.add_exception_handler(DomainError, _domain_error_json)
+
+    def as_user(user: _UserDep) -> dict[str, Any]:
+        """Return who called."""
+        return {"username": user.username, "phone": user.phone, "admin": is_admin(user)}
+
+    # Literal templates first, as each router of the app orders them.
+    for method, path in sorted(PHONE_ROUTES, key=lambda call: ("{" in call[1], call[1])):
+        app.add_api_route(path, as_user, methods=[method])
+    return app
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_each_line_of_the_list_opens_its_route(harness: Any, monkeypatch: pytest.MonkeyPatch, form: str) -> None:
+    """Both token forms reach each listed route as the account, and never as an admin."""
+    client, engine = harness
+    headers = _headers(form, _phone(client, engine))
+    monkeypatch.setattr(settings, "admin_usernames", ALICE)
+    stubs = TestClient(_stub_app(engine))
+    for method, path in PHONE_ROUTES:
+        response = stubs.request(method, _url(path), headers=headers)
+        assert (response.status_code, response.json()) == (
+            200,
+            {"username": ALICE, "phone": True, "admin": False},
+        ), (method, path)
+
+
+def test_a_phone_needs_the_phone_scope(harness: Any) -> None:
+    """A phone link without the ``phone`` scope opens no session route."""
+    client, engine = harness
+    headers = _bearer(_phone(client, engine, scope="identity")["access_token"])
+    assert client.get("/desktop/v1/whoami", headers=headers).json()["scopes"] == ["identity"]
+    response = client.get("/account/export", headers=headers)
+    assert (response.status_code, _code(response)) == (403, "desktop.scope_missing")
+
+
+def test_an_unknown_kind_gets_the_closed_list(harness: Any) -> None:
+    """A kind that this server does not know gets the phone rules, not the Mac's."""
+    assert (is_phone("watch"), is_phone("phone"), is_phone("desktop"), is_phone(None)) == (True, True, False, False)
+    client, engine = harness
+    pair = _mac(client, engine)
+    with Session(engine) as session, session.begin():
+        session.execute(update(DesktopLinkModel).values(client_kind="watch"))
+    response = client.get("/desktop/v1/byok-keys", headers=_bearer(pair["access_token"]))
+    assert (response.status_code, _code(response)) == REFUSED
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_a_dead_phone_link_stops_both_forms(harness: Any, form: str) -> None:
+    """After a revoke, a listed session route refuses both token forms."""
+    client, engine = harness
+    pair = _phone(client, engine)
+    headers = _headers(form, pair)
+    assert client.get("/account/export", headers=headers).status_code == 200
+    assert client.post("/desktop/link/revoke", json={"token": pair["access_token"]}).json() == {"ok": True}
+    response = client.get("/account/export", headers=headers)
+    assert (response.status_code, _code(response)) == (401, "desktop.link_revoked")
+
+
+def test_no_allowed_answer_holds_a_raw_provider_key(walk: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The read routes that know the account's keys never return a secret, a cipher text or a token hash."""
+    client, pair = walk
+    engine = client.app.state.job_store.engine
+    monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
+    key = SyncedKey(
+        id="",
+        provider="openai",
+        label="Work",
+        api_base=None,
+        params={},
+        secret=_PROVIDER_SECRET,
+        status="verified",
+        disabled=False,
+    )
+    ProviderKeyVault(engine=engine).store_synced_key(
+        ALICE, key, key_id=None, hosted_key_id="h", digest="d", hosted_account="a"
+    )
+    headers = _headers("link", pair)
+    export = client.get("/account/export", headers=headers)
+    assert export.json()["provider_keys"][0]["last4"] == _PROVIDER_SECRET[-4:]
+    streams = {path for _, path in PHONE_ROUTES if path.endswith("/stream")}
+    answered = 0
+    for method, path in PHONE_ROUTES:
+        if method != "GET" or path in streams:
+            continue
+        response = client.get(_url(path), headers=headers)
+        answered += response.status_code == 200
+        assert _PROVIDER_SECRET not in response.text, path
+    assert answered >= 5
+
+
+# --- Sign-in ---
+
+
+def test_the_client_id_sets_the_kind(harness: Any, mailbox: list[Any]) -> None:
+    """``skynet-mobile`` gives a phone link, and the request of an old Mac app a desktop link."""
+    client, engine = harness
+    phone = _phone(client, engine)
+    assert _kinds(engine) == ["phone"]
+    assert phone["scope"] == PHONE_SCOPE_TEXT
+    who = client.get("/desktop/v1/whoami", headers=_bearer(phone["access_token"])).json()
+    assert (who["email"], who["scopes"], who["device_name"]) == (ALICE, list(PHONE_SCOPES), "Alice's iPhone")
+    _, subject, body = mailbox[-1]
+    assert subject == "An iPhone was linked to your Skynet account"
+    assert 'The iPhone "Alice\'s iPhone" is now linked' in body
+    assert "computer" not in body
+
+    _mac(client, engine)
+    assert _kinds(engine) == ["phone", "desktop"]
+    assert mailbox[-1][1] == "A computer was linked to your Skynet account"
+
+
+@pytest.mark.parametrize(
+    ("extra", "status", "code"),
+    [
+        ({"redirect_uri": MAC_REDIRECT}, 400, "desktop.invalid_redirect"),
+        ({"redirect_uri": "skynet-ios://other"}, 400, "desktop.invalid_redirect"),
+        ({"redirect_uri": ""}, 400, "desktop.invalid_redirect"),
+        ({"client_id": None, "scope": "identity", "redirect_uri": PHONE_REDIRECT}, 400, "desktop.invalid_redirect"),
+        ({"scope": "identity sync"}, 400, "desktop.invalid_scope"),
+        ({"scope": "connectors"}, 400, "desktop.invalid_scope"),
+        ({"scope": "models"}, 400, "desktop.invalid_scope"),
+        ({"client_id": None, "scope": "phone"}, 400, "desktop.invalid_scope"),
+    ],
+)
+def test_a_client_gets_only_its_own_redirects_and_scopes(
+    harness: Any, extra: dict[str, Any], status: int, code: str
+) -> None:
+    """No client can ask for the redirect or the scope of the other."""
+    client, engine = harness
+    response, _ = _verify(client, engine, **extra)
+    assert (response.status_code, _code(response)) == (status, code)
+
+
+def test_an_unknown_client_id_is_refused(harness: Any) -> None:
+    """Only the two known apps get a code."""
+    client, engine = harness
+    assert _verify(client, engine, client_id="other")[0].status_code == 422
+
+
+def test_the_staging_app_uses_its_own_redirect(harness: Any) -> None:
+    """A code for the staging redirect needs the same redirect at the exchange."""
+    client, engine = harness
+    for redirect, status in ((STAGING_REDIRECT, 200), (PHONE_REDIRECT, 400)):
+        response, verifier = _verify(client, engine, redirect_uri=STAGING_REDIRECT)
+        assert _exchange(client, response.json()["code"], verifier, redirect=redirect).status_code == status
+
+
+@pytest.mark.parametrize("redirect", [PHONE_REDIRECT, MAC_REDIRECT])
+def test_a_code_of_one_kind_makes_no_token_of_the_other(harness: Any, redirect: str) -> None:
+    """The other client id spends the code and makes no link."""
+    client, engine = harness
+    phone, phone_verifier = _verify(client, engine)
+    mac, mac_verifier = _verify(client, engine, client_id=None, scope=MAC_SCOPE_TEXT)
+    for response, verifier, wrong in (
+        (phone, phone_verifier, "skynet-desktop"),
+        (mac, mac_verifier, "skynet-mobile"),
+    ):
+        code = response.json()["code"]
+        refused = _exchange(client, code, verifier, wrong, redirect)
+        assert (refused.status_code, _code(refused)) == (400, "desktop.invalid_grant")
+    assert _kinds(engine) == []
+    with Session(engine) as session:
+        assert all(row.used_at is not None for row in session.scalars(select(DesktopLinkCodeModel)))
+
+
+def test_the_web_approval_takes_the_client_id(harness: Any) -> None:
+    """The authorize route makes a phone code for a web session, and no phone can call it."""
+    client, engine = harness
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    body = {
+        "redirect_uri": PHONE_REDIRECT,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "scope": PHONE_SCOPE_TEXT,
+        "device_name": "Alice's iPhone",
+        "client_id": "skynet-mobile",
+    }
+    refused = client.post("/desktop/link/authorize", json=body, headers=_headers("session", _phone(client, engine)))
+    assert (refused.status_code, _code(refused)) == REFUSED
+
+    client.app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(ALICE, "user", ())
+    code = client.post("/desktop/link/authorize", json=body).json()["code"]
+    assert _exchange(client, code, verifier).status_code == 200
+    assert _kinds(engine) == ["phone", "phone"]
+    without_client = client.post("/desktop/link/authorize", json={**body, "client_id": "skynet-desktop"})
+    assert _code(without_client) == "desktop.invalid_redirect"
+
+
+def test_a_phone_sign_in_replaces_only_a_phone_link(harness: Any) -> None:
+    """The same hardware hash never lets a phone end a Mac link."""
+    client, engine = harness
+    device = "a" * 64
+    old = _phone(client, engine, device_hash=device)
+    mac = _mac(client, engine)
+    with Session(engine) as session, session.begin():
+        session.get_one(DesktopLinkModel, mac["link_id"]).device_hash = device
+    _phone(client, engine, device_hash=device)
+    with Session(engine) as session:
+        assert session.get_one(DesktopLinkModel, old["link_id"]).revoked_at is not None
+        assert session.get_one(DesktopLinkModel, mac["link_id"]).revoked_at is None
+
+
+def test_settings_and_export_name_the_kind(harness: Any) -> None:
+    """The web list and the export name the kind, and the owner removes the phone there."""
+    client, engine = harness
+    phone, mac = _phone(client, engine), _mac(client, engine)
+    client.app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(ALICE, "user", ())
+    kinds = {phone["link_id"]: "phone", mac["link_id"]: "desktop"}
+    assert {row["link_id"]: row["client_kind"] for row in client.get("/settings/desktop-links").json()} == kinds
+    with Session(engine) as session:
+        assert {row["id"]: row["client_kind"] for row in export_account(session, ALICE)["desktop_links"]} == kinds
+    assert client.delete(f"/settings/desktop-links/{phone['link_id']}").status_code == 204
+    assert _code(_refresh(client, phone["refresh_token"], "r" * 16)) == "desktop.link_revoked"
+    assert _refresh(client, mac["refresh_token"]).status_code == 200
+
+
+# --- Refresh recovery ---
+
+
+@pytest.mark.parametrize("age", [timedelta(0), timedelta(minutes=10), timedelta(hours=23, minutes=59)])
+def test_a_lost_refresh_is_recovered_with_the_same_id(harness: Any, mailbox: list[Any], age: timedelta) -> None:
+    """The same old token and refresh id give a new pair and no mail, and the lost pair stops."""
+    client, engine = harness
+    pair = _phone(client, engine)
+    refresh_id = secrets.token_urlsafe(24)
+    lost = _refresh(client, pair["refresh_token"], refresh_id).json()
+    mails = len(mailbox)
+    _age_rotation(engine, age)
+
+    recovered = _refresh(client, pair["refresh_token"], refresh_id)
+
+    assert recovered.status_code == 200, recovered.text
+    assert len(mailbox) == mails
+    assert client.get("/desktop/v1/whoami", headers=_bearer(recovered.json()["access_token"])).status_code == 200
+    stopped = client.get("/desktop/v1/whoami", headers=_bearer(lost["access_token"]))
+    assert (stopped.status_code, _code(stopped)) == (401, "auth.invalid_token")
+    following = _refresh(client, recovered.json()["refresh_token"], secrets.token_urlsafe(24))
+    assert following.status_code == 200
+    # Whoever holds the lost refresh token is caught.
+    assert _code(_refresh(client, lost["refresh_token"], refresh_id)) == "desktop.link_revoked"
+    assert mailbox[-1][1] == "Skynet removed a linked iPhone"
+    assert "computer" not in mailbox[-1][2]
+
+
+def test_a_second_lost_answer_is_recovered_too(harness: Any) -> None:
+    """A phone can lose more than one answer to the same refresh."""
+    client, engine = harness
+    pair = _phone(client, engine)
+    refresh_id = secrets.token_urlsafe(24)
+    answers = [_refresh(client, pair["refresh_token"], refresh_id) for _ in range(4)]
+    assert [answer.status_code for answer in answers] == [200] * 4
+    working = [
+        client.get("/desktop/v1/whoami", headers=_bearer(answer.json()["access_token"])).status_code
+        for answer in answers
+    ]
+    assert working == [401, 401, 401, 200]
+
+
+@pytest.mark.parametrize("case", ["other id", "no id", "first call without id", "too late", "access used", "rotated"])
+def test_any_other_reuse_ends_the_phone_link(harness: Any, mailbox: list[Any], case: str) -> None:
+    """Reuse that is not a proven retry of an unused pair revokes the link and mails the owner."""
+    client, engine = harness
+    pair = _phone(client, engine)
+    refresh_id = secrets.token_urlsafe(24)
+    first_id = None if case == "first call without id" else refresh_id
+    new = _refresh(client, pair["refresh_token"], first_id).json()
+    if case == "access used":
+        assert client.get("/desktop/v1/whoami", headers=_bearer(new["access_token"])).status_code == 200
+    if case == "rotated":
+        assert _refresh(client, new["refresh_token"], secrets.token_urlsafe(24)).status_code == 200
+    if case == "too late":
+        _age_rotation(engine, timedelta(hours=24, seconds=5))
+    mails = len(mailbox)
+    second_id = {"other id": secrets.token_urlsafe(24), "no id": None}.get(case, refresh_id)
+
+    reuse = _refresh(client, pair["refresh_token"], second_id)
+
+    assert (reuse.status_code, _code(reuse)) == (401, "desktop.link_revoked")
+    assert [mail[1] for mail in mailbox[mails:]] == ["Skynet removed a linked iPhone"]
+    assert _code(_refresh(client, new["refresh_token"], refresh_id)) == "desktop.link_revoked"
+
+
+def test_the_database_holds_only_the_hash_of_the_refresh_id(harness: Any) -> None:
+    """The refresh id proves a retry, so the server stores only its hash."""
+    client, engine = harness
+    refresh_id = secrets.token_urlsafe(24)
+    _refresh(client, _phone(client, engine)["refresh_token"], refresh_id)
+    with Session(engine) as session:
+        stored = [row.refresh_id_hash for row in session.scalars(select(DesktopTokenModel)) if row.refresh_id_hash]
+    assert stored == [hashlib.sha256(refresh_id.encode()).hexdigest()]
+
+
+def test_a_refresh_id_gives_a_mac_no_longer_window(harness: Any) -> None:
+    """A Mac keeps its 30 seconds, whatever id a caller sends."""
+    client, engine = harness
+    pair = _mac(client, engine)
+    refresh_id = secrets.token_urlsafe(24)
+    _refresh(client, pair["refresh_token"], refresh_id)
+    assert _refresh(client, pair["refresh_token"], refresh_id).status_code == 200
+    _age_rotation(engine, timedelta(seconds=31))
+    assert _code(_refresh(client, pair["refresh_token"], refresh_id)) == "desktop.link_revoked"
+
+
+@pytest.mark.parametrize("bad", ["short", "x" * 129, "with space in the id"])
+def test_a_weak_refresh_id_is_refused(harness: Any, bad: str) -> None:
+    """A short or malformed id is no proof, and the token stays usable."""
+    client, engine = harness
+    pair = _phone(client, engine)
+    assert _refresh(client, pair["refresh_token"], bad).status_code == 422
+    assert _refresh(client, pair["refresh_token"], secrets.token_urlsafe(24)).status_code == 200
+
+
+# --- Account deletion ---
+
+
+def _delete(client: TestClient, headers: dict[str, str], **proof: str) -> Any:
+    """Ask for the account deletion with the given proof, or with no body."""
+    return client.post("/account/delete", headers=headers, json=proof or None)
+
+
+def _account_exists(engine: Engine) -> bool:
+    """Return whether Alice's account row is there."""
+    with Session(engine) as session:
+        return session.get(UserModel, ALICE) is not None
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_a_phone_deletes_the_account_only_with_a_fresh_code(harness: Any, form: str) -> None:
+    """No code, a wrong code and an expired code change nothing. The right code removes the account."""
+    client, engine = harness
+    pair = _phone(client, engine)
+    mac = _mac(client, engine)
+    headers = _headers(form, pair)
+    invalid = (400, "accounts.invalid_verification_code")
+    no_code = _delete(client, headers)
+    assert (no_code.status_code, _code(no_code)) == invalid
+    # The sign-in used its code up.
+    used = _delete(client, headers, code="123456")
+    assert (used.status_code, _code(used)) == invalid
+    code = _set_code(engine)
+    wrong = _delete(client, headers, code="654321")
+    assert (wrong.status_code, _code(wrong)) == invalid
+    with Session(engine) as session, session.begin():
+        row = session.get_one(EmailVerificationCodeModel, ALICE)
+        assert row.attempts == 1
+        row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    expired = _delete(client, headers, code=code)
+    assert (expired.status_code, _code(expired)) == invalid
+    assert _account_exists(engine)
+
+    _set_code(engine, "222222")
+    done = _delete(client, headers, code="222222")
+    assert done.status_code == 200, done.text
+    assert not _account_exists(engine)
+    assert _kinds(engine) == []
+    with Session(engine) as session:
+        assert session.scalars(select(DesktopTokenModel)).all() == []
+        assert session.scalars(select(EmailVerificationCodeModel)).all() == []
+    for token in (pair["access_token"], mac["access_token"]):
+        assert client.get("/desktop/v1/whoami", headers=_bearer(token)).status_code == 401
+
+
+def test_the_public_email_route_sends_the_deletion_code(harness: Any, mailbox: list[Any]) -> None:
+    """The phone asks for the code with its bearer attached and deletes with it."""
+    client, engine = harness
+    headers = _headers("link", _phone(client, engine))
+    assert client.post("/desktop/link/email/start", json={"email": ALICE}, headers=headers).status_code == 200
+    found = re.search(r"\b(\d{6})\b", mailbox[-1][2])
+    assert found is not None
+    assert _delete(client, headers, code=found.group(1)).status_code == 200
+    assert not _account_exists(engine)
+
+
+def test_the_code_of_another_account_deletes_nothing(harness: Any) -> None:
+    """The code must belong to the account of the token."""
+    client, engine = harness
+    headers = _headers("link", _phone(client, engine))
+    _set_code(engine, "333333", "mallory@example.test")
+    assert _delete(client, headers, code="333333").status_code == 400
+    assert _account_exists(engine)
+
+
+def test_wrong_deletion_codes_lock_the_caller(harness: Any) -> None:
+    """After five wrong codes the right one does not work from the same address."""
+    client, engine = harness
+    headers = _headers("link", _phone(client, engine))
+    code = _set_code(engine)
+    for _ in range(5):
+        assert _delete(client, headers, code="000000").status_code == 400
+    assert _delete(client, headers, code=code).status_code == 400
+    assert _account_exists(engine)
+
+
+def test_deletion_needs_the_second_factor(harness: Any) -> None:
+    """An account with an authenticator needs its code too, and a wrong one counts as a guess."""
+    client, engine = harness
+    headers = _headers("link", _phone(client, engine))
+    secret = pyotp.random_base32()
+    with Session(engine) as session, session.begin():
+        session.get_one(UserModel, ALICE).totp_secret = secret
+    code = _set_code(engine)
+
+    missing = _delete(client, headers, code=code)
+    assert (missing.status_code, _code(missing)) == (401, "accounts.two_factor_required")
+    assert missing.json()["params"] == {"methods": "totp"}
+    for proof in ({"totp_code": "000000"}, {"recovery_code": "nope-nope"}):
+        wrong = _delete(client, headers, code=code, **proof)
+        assert (wrong.status_code, _code(wrong)) == (401, "accounts.invalid_second_factor")
+    with Session(engine) as session:
+        assert session.get_one(EmailVerificationCodeModel, ALICE).attempts == 2
+    assert _account_exists(engine)
+    assert _delete(client, headers, code=code, totp_code=pyotp.TOTP(secret).now()).status_code == 200
+    assert not _account_exists(engine)
+
+
+def test_a_refused_deletion_keeps_the_proof(harness: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 409 for an active run spends neither the email code nor the recovery code."""
+    client, engine = harness
+    headers = _headers("link", _phone(client, engine))
+    with Session(engine) as session, session.begin():
+        account = session.get_one(UserModel, ALICE)
+        account.totp_secret = pyotp.random_base32()
+        account.recovery_codes = json.dumps([hash_password("ABCDE12345")])
+    proof = {"code": _set_code(engine), "recovery_code": "ABCDE12345"}
+
+    with monkeypatch.context() as active:
+        active.setattr(account_data, "delete_account", MagicMock(side_effect=AccountRunsActiveError))
+        busy = _delete(client, headers, **proof)
+    assert (busy.status_code, _code(busy)) == (409, "accounts.deletion_runs_active")
+    assert _account_exists(engine)
+
+    done = _delete(client, headers, **proof)
+    assert done.status_code == 200, done.text
+    assert not _account_exists(engine)
+
+
+def test_a_mac_token_still_cannot_delete(harness: Any) -> None:
+    """A valid code does not open the deletion to a Mac token, and a web session needs none."""
+    client, engine = harness
+    mac = _mac(client, engine)
+    refused = _delete(client, _bearer(mac["access_token"]), code=_set_code(engine))
+    assert (refused.status_code, _code(refused)) == (401, "auth.desktop_token_not_allowed")
+    assert _account_exists(engine)
+    assert settings.backend_auth_secret is not None
+    web = _bearer(session_token(ALICE, settings.backend_auth_secret.get_secret_value()))
+    assert _delete(client, web).status_code == 200
+    assert not _account_exists(engine)
