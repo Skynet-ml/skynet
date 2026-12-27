@@ -108,11 +108,12 @@ class Code(StrEnum):
     EVENTS_MISSING = "events_missing"
     NOT_ALLOWED = "not_allowed"
     NOT_SUPPORTED = "not_supported"
+    # On the direct route, when the computer has no fresh list of removed phones from the server.
+    SERVER_NEEDED = "server_needed"
     NOT_FOUND = "not_found"
     FAILED = "failed"
 
 
-# --- Schemas ---
 # These are JSON Schema objects. ``_check`` knows only the words that are used here.
 
 Schema = dict[str, Any]
@@ -158,7 +159,8 @@ def _pattern(pattern: str) -> Schema:
     Returns:
         The schema.
     """
-    return {"type": "string", "pattern": f"^{pattern}$"}
+    # In Python, ``$`` alone also matches before a line feed at the end.
+    return {"type": "string", "pattern": rf"^{pattern}(?!\n)$"}
 
 
 def _one_of(*values: str) -> Schema:
@@ -209,24 +211,33 @@ OPAQUE_ID = _pattern(r"[A-Za-z0-9_-]{1,64}")
 HASH = _pattern(r"[A-Za-z0-9_-]{43}")
 HEX_HASH = _pattern(r"[0-9a-f]{64}")
 COMMIT = _pattern(r"([0-9a-f]{40}|[0-9a-f]{64})")
-# A place inside the project: no start at a root, drive or home folder, no ``.`` or ``..`` step, no backslash.
+# The patterns are in the published schema, so they have only escapes that Python and JavaScript with the flag ``u``
+# read in the same way. JSON Schema tells its readers to use that flag.
+_WINDOWS_DEVICE = (
+    r"(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Nn][Ii][Nn]\$|[Cc][Oo][Nn][Oo][Uu][Tt]\$"
+    r"|(?:[Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9\u00b9\u00b2\u00b3])"
+)
+# A place inside the project: no start at a root, drive or home folder, no backslash. No step ends with a dot or a
+# space, which also refuses ``.`` and ``..``: Windows drops them from a name. No step is a device name of Windows.
+_STEP = r"[^/\\:\x00-\x1f\x7f]*[^/\\:\x00-\x1f\x7f .]"
 PROJECT_PATH: Schema = {
-    **_pattern(r"(?!~)(?!([^/]*/)*\.{1,2}(/|$))[^/\\:\x00-\x1f\x7f]+(/[^/\\:\x00-\x1f\x7f]+)*"),
+    **_pattern(rf"(?!~)(?!(?:[^/]*/)*{_WINDOWS_DEVICE} *(?:[./]|$)){_STEP}(?:/{_STEP})*"),
     "maxLength": 1024,
 }
 # A name for a new file, which is safe on each system: no separator, colon, control, format or blank character, no
 # space or dot at the end, and no device name of Windows.
 FILE_NAME: Schema = {
     **_pattern(
-        r"(?! )(?!(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Nn][Ii][Nn]\$|[Cc][Oo][Nn][Oo][Uu][Tt]\$"
-        r"|(?:[Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9\u00b9\u00b2\u00b3]) *(?:\.|$))"
-        r"[^/\\:*?\"<>|\x00-\x1f\x7f-\xa0\xad\u034f\u061c\u115f\u1160\u1680\u17b4\u17b5\u180b-\u180f\u2000-\u200f"
-        r"\u2028-\u202f\u205f-\u206f\u2800\u3000\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb\U000e0000-\U000e01ef]+"
+        rf"(?! )(?!{_WINDOWS_DEVICE} *(?:\.|$))"
+        r"[^/\\:*?\x22<>|\x00-\x1f\x7f-\xa0\xad\u034f\u061c\u115f\u1160\u1680\u17b4\u17b5\u180b-\u180f\u2000-\u200f"
+        r"\u2028-\u202f\u205f-\u206f\u2800\u3000\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb"
+        # The characters themselves: the two languages write this escape in different ways.
+        "\U000e0000-\U000e01ef]+"
         r"(?<![ .])"
     ),
     "maxLength": 255,
 }
-BRANCH = _pattern(r"(?![-/])(?!.*(\.\.|//|@\{))[^\x00-\x20\x7f~^:?*\[\\]{1,255}")
+BRANCH = _pattern(r"(?![-/])(?![^\x00]*(\.\.|//|@\{))[^\x00-\x20\x7f~^:?*\[\\]{1,255}")
 MODEL = _pattern(r"[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}")
 # A short code, such as why a file is blocked or why a terminal ended.
 WORD = _pattern(r"[a-z_]{1,64}")
@@ -241,6 +252,8 @@ PAGE_MARK = {**BASE64, "minLength": 1, "maxLength": 1024}
 MODE = _one_of("supervised", "auto_accept_edits", "auto", "full_access")
 NAME = _text(256)
 SHOWN = _text(4096)
+# The address of a Git remote with no user part, because that part can be a token.
+REMOTE_ADDRESS = _pattern(r"(?![^\x00]*:/{2,}[^/]*@)[^\x00-\x1f\x7f]{1,2048}")
 MESSAGE_TEXT = _text(100_000, 1)
 CHOICE = _one_of("accept", "accept_for_session", "decline", "cancel")
 # JSON of another contract. This module carries the text and never reads it.
@@ -279,7 +292,7 @@ CHAT = _object(
         "state": _one_of("idle", "working", "needs_you", "done", "failed"),
         "updated_at": COUNT,
     },
-    {"folder_name": NAME, "model": MODEL, "model_label": NAME},
+    {"folder_id": OPAQUE_ID, "folder_name": NAME, "model": MODEL, "model_label": NAME},
 )
 _SUBAGENT: dict[str, Schema] = {"subagent": _object({"id": ID, "name": NAME})}
 APPROVAL = _object(
@@ -325,6 +338,7 @@ QUESTIONS = _object(
     },
     _SUBAGENT,
 )
+PLAN = _object({"turn_id": ID, "plan_id": ID, "text": _text(100_000)})
 SNAPSHOT = _object(
     {
         "chat": CHAT,
@@ -341,7 +355,7 @@ SNAPSHOT = _object(
     {
         "last_event_id": ID,
         "turn": _object({"turn_id": ID, "started_at": COUNT, "data": OPAQUE_JSON}),
-        "plan": _object({"turn_id": ID, "plan_id": ID, "text": _text(100_000)}),
+        "plan": PLAN,
         "effort": EFFORT,
     },
 )
@@ -358,6 +372,8 @@ TERMINAL_OUTPUT: dict[str, Schema] = {
     "data": _text(_MAX_LONG_TEXT),
     "skipped": COUNT,
 }
+# After a gap: the modes that programs set before ``data``, as control characters for the view.
+_TERMINAL_MODES: dict[str, Schema] = {"modes": _text(1024)}
 GIT_STATUS = _object(
     {
         "folder_id": OPAQUE_ID,
@@ -386,11 +402,27 @@ GIT_STATUS = _object(
         "commit": COMMIT,
         "ahead": COUNT,
         "behind": COUNT,
-        "remote_address": SHOWN,
+        "remote_address": REMOTE_ADDRESS,
         "problem": WORD,
     },
 )
 PULL_REQUEST: dict[str, Schema] = {"number": COUNT, "url": SHOWN, "draft": BOOL}
+MODELS = _list(
+    _object(
+        {
+            "model": MODEL,
+            "label": NAME,
+            "paid_by": _one_of("cli_plan", "skynet_credit", "own_key"),
+            "efforts": _list(EFFORT, 16),
+            "fast": BOOL,
+            "permission_modes": _list(MODE, 4),
+            "plan_mode": BOOL,
+        },
+        # ``key_id`` names the saved key that pays, for ``own_key``.
+        {"cli_id": ID, "default_effort": EFFORT, "key_id": OPAQUE_ID},
+    ),
+    2000,
+)
 CAPABILITIES = _object(
     {
         "computer": _object(
@@ -414,21 +446,7 @@ CAPABILITIES = _object(
             ),
             100,
         ),
-        "models": _list(
-            _object(
-                {
-                    "model": MODEL,
-                    "label": NAME,
-                    "paid_by": _one_of("cli_plan", "skynet_credit", "own_key"),
-                    "efforts": _list(EFFORT, 16),
-                    "fast": BOOL,
-                    "permission_modes": _list(MODE, 4),
-                    "plan_mode": BOOL,
-                },
-                {"cli_id": ID, "default_effort": EFFORT},
-            ),
-            2000,
-        ),
+        "models": MODELS,
         "accounts": _list(
             _object(
                 {
@@ -438,7 +456,9 @@ CAPABILITIES = _object(
                     "default": BOOL,
                     "paused": BOOL,
                     "quota": _one_of("ok", "low", "used_up", "unknown"),
-                }
+                },
+                # When the account can work again, in milliseconds since 1970.
+                {"paused_until": COUNT},
             ),
             200,
         ),
@@ -461,10 +481,15 @@ CAPABILITIES = _object(
             1000,
         ),
         "limits": LIMITS,
-    }
+    },
+    {"default_model": MODEL, "default_permission_mode": MODE},
+)
+# The choices of one chat now, and what the person can change them to.
+CONTROLS = _object(
+    {"permission_mode": MODE, "plan_mode": BOOL, "fast": BOOL, "models": MODELS},
+    {"model": MODEL, "effort": EFFORT, "account_id": OPAQUE_ID, "plan": PLAN},
 )
 
-# --- Commands ---
 
 EMPTY = _object({})
 
@@ -603,6 +628,7 @@ COMMANDS: dict[str, CommandSpec] = {
         work=True,
         consent=True,
     ),
+    "controls.read": _device("chat", result=CONTROLS),
     "controls.model": _person("chat", _object({"model": MODEL}, {"effort": EFFORT, "account_id": OPAQUE_ID})),
     "controls.effort": _person("chat", _object({"effort": EFFORT})),
     "controls.fast": _person("chat", _object({"fast": BOOL})),
@@ -664,7 +690,7 @@ COMMANDS: dict[str, CommandSpec] = {
             }
         ),
     ),
-    "tasks.stop": _person("chat", _object({"task_id": ID}), _object({"state": _one_of("done", "failed", "stopped")})),
+    "tasks.stop": _device("chat", _object({"task_id": ID}), _object({"state": _one_of("done", "failed", "stopped")})),
     "attachments.begin": _person(
         body=_object({"name": FILE_NAME, "media_type": MEDIA_TYPE, "size": COUNT, "sha256": HASH}),
         result=_object(_TRANSFER),
@@ -681,12 +707,15 @@ COMMANDS: dict[str, CommandSpec] = {
             **_object(_SIZE, {**_FOLDER, **_TERMINAL, "position": COUNT}),
             "oneOf": [{"required": ["folder_id"]}, {"required": ["terminal_id"]}],
         },
-        result=_object(TERMINAL_OUTPUT),
+        result=_object(TERMINAL_OUTPUT, _TERMINAL_MODES),
         may="chat",
+    ),
+    "terminal.follow": _device(
+        body=_object({**_TERMINAL, "position": COUNT}), result=_object(TERMINAL_OUTPUT, _TERMINAL_MODES)
     ),
     "terminal.input": _device(body=_object({**_TERMINAL, "data": _text(16 * 1024, 1)}), rate=RATE_PARTS),
     "terminal.resize": _device(body=_object({**_TERMINAL, **_SIZE})),
-    "terminal.end": _person(body=_object(_TERMINAL)),
+    "terminal.end": _device(body=_object(_TERMINAL)),
     "files.list": _person(
         body=_object(_FOLDER, {"path": PROJECT_PATH, "after": PAGE_MARK}),
         result=_object(
@@ -812,11 +841,16 @@ EVENTS: dict[str, Schema] = {
     "list.snapshot": _object({"snapshot": CHAT_LIST}),
     "chat.snapshot": _object({"snapshot": SNAPSHOT}),
     "limits.changed": _object({"limits": LIMITS}),
-    "terminal.output": _object(TERMINAL_OUTPUT),
+    "terminal.output": _object(TERMINAL_OUTPUT, _TERMINAL_MODES),
     "terminal.ended": _object({"terminal_id": ID, "reason": WORD}),
 }
 # The one message that is not encrypted: the server needs it to send a push.
-SIGNAL = _object({"type": _one_of("needs_you", "done", "failed"), "chat_id": ID, "event_id": ID})
+# ``answered`` has the event id of the earlier ``needs_you``, so that its notification goes away.
+SIGNAL = _object(
+    {"type": _one_of("needs_you", "answered", "done", "failed"), "chat_id": ID, "event_id": ID},
+    # Phones that follow the chat now need no push.
+    {"skip_phone_ids": _list(ID, 20)},
+)
 
 
 def _check(value: object, schema: Schema) -> None:
@@ -917,9 +951,6 @@ def _dump(value: Mapping[str, Any], schema: Schema) -> bytes:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
 
 
-# --- Signed bytes ---
-
-
 def command_bytes(
     version: int,
     computer_id: str,
@@ -993,9 +1024,6 @@ def events_bytes(version: int, computer_id: str, phone_id: str, session_id: byte
         sequence,
         hashlib.sha256(body).digest(),
     )
-
-
-# --- Approvals ---
 
 
 def approval_hash(approval: Mapping[str, Any]) -> str:
@@ -1076,9 +1104,6 @@ def check_approval(command: Command, waiting: Mapping[str, Any] | None, chat_id:
     choice = "accept" if command.type == "chats.approve" else "accept_for_session"
     if command.body["request_hash"] != approval_hash(waiting) or choice not in waiting["choices"]:
         raise RemoteControlError(Code.REQUEST_CHANGED)
-
-
-# --- One run for each command id ---
 
 
 @dataclass(frozen=True)
@@ -1197,9 +1222,6 @@ def earlier_result(log: CommandLog, phone_id: str, command: Command) -> Result |
     if entry.result is not None:
         return replace(entry.result, repeated=True)
     return Result(Code.IN_PROGRESS if entry.state == "running" else Code.RESULT_UNKNOWN)
-
-
-# --- The computer side of a session ---
 
 
 def _read_id(value: object) -> str:
@@ -1415,12 +1437,14 @@ class ComputerChannel:
             result: The answer.
 
         Returns:
-            The texts to send.
+            The texts to send. An answer above ``MAX_PARTS`` parts becomes the
+            failure ``too_large``, so that the phone never waits for nothing.
         """
         if result.repeated:
             schema = {**COMMANDS[command_type].result, "required": []} if result.code == Code.OK else FAILURE
         else:
             schema = COMMANDS[command_type].result if result.code == Code.OK else FAILURE
+        body = _dump(result.body, schema)
         head = {
             "command_id": command_id,
             "type": command_type,
@@ -1430,7 +1454,12 @@ class ComputerChannel:
             "repeated": result.repeated,
         }
         with self._lock:
-            return self._seal("remote.result", head, _dump(result.body, schema))
+            try:
+                return self._seal("remote.result", head, body)
+            except RemoteControlError as error:
+                if error.code != Code.TOO_LARGE:
+                    raise
+                return self._seal("remote.result", {**head, "code": Code.TOO_LARGE, "reason": "", "message": ""}, b"{}")
 
     def events(self, events: Sequence[Mapping[str, Any]]) -> list[str]:
         """Sign one batch of events.
@@ -1503,17 +1532,20 @@ def to_parts(data: bytes) -> list[bytes]:
     ]
 
 
-def push_signal(signal_type: str, chat_id: str, event_id: str) -> dict[str, str]:
+def push_signal(signal_type: str, chat_id: str, event_id: str, skip_phone_ids: Sequence[str] = ()) -> dict[str, Any]:
     """Make what the server gets to send a push. It has no content of the chat.
 
     Args:
-        signal_type: ``needs_you``, ``done`` or ``failed``.
+        signal_type: ``needs_you``, ``answered``, ``done`` or ``failed``.
         chat_id: The opaque chat id.
-        event_id: The id of the event.
+        event_id: The id of the event; for ``answered``, of the earlier ``needs_you``.
+        skip_phone_ids: The phones that follow the chat now.
 
     Returns:
         A value of :data:`SIGNAL`.
     """
-    signal = {"type": signal_type, "chat_id": chat_id, "event_id": event_id}
+    signal: dict[str, Any] = {"type": signal_type, "chat_id": chat_id, "event_id": event_id}
+    if skip_phone_ids:
+        signal["skip_phone_ids"] = list(skip_phone_ids)
     _check(signal, SIGNAL)
     return signal

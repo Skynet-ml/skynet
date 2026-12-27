@@ -112,11 +112,13 @@ public struct RemoteEvent: Decodable, Sendable {
     public let isExpired: Bool?
     /// The place in the terminal after `data`, in code points, and how many before `data` are gone.
     public let position, skipped: Int?
+    /// Give this to the terminal view before `data`: the modes that programs set in the part that is gone.
+    public let modes: String?
     public let approval: RemoteApproval?
     public let limits: RemoteLimits?
 
     enum CodingKeys: String, CodingKey {
-        case type, device, reason, data, position, skipped, approval, limits
+        case type, device, reason, data, position, skipped, modes, approval, limits
         case chatID = "chat_id"
         case eventID = "event_id"
         case turnID = "turn_id"

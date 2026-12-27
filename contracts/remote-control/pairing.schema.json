@@ -50,22 +50,22 @@
     "device_id": {
       "description": "Lowercase base32 of the first 20 bytes of a SHA-256 hash over public keys.",
       "type": "string",
-      "pattern": "^[a-z2-7]{32}$"
+      "pattern": "^[a-z2-7]{32}(?!\\n)$"
     },
     "public_key": {
       "description": "P-256 public key, X9.63 uncompressed, 65 bytes in base64url.",
       "type": "string",
-      "pattern": "^B[A-Za-z0-9_-]{86}$"
+      "pattern": "^B[A-Za-z0-9_-]{86}(?!\\n)$"
     },
     "bytes32": {
       "description": "32 bytes in base64url with no padding.",
       "type": "string",
-      "pattern": "^[A-Za-z0-9_-]{43}$"
+      "pattern": "^[A-Za-z0-9_-]{43}(?!\\n)$"
     },
     "signature": {
       "description": "ECDSA r and s, 64 bytes in base64url.",
       "type": "string",
-      "pattern": "^[A-Za-z0-9_-]{86}$"
+      "pattern": "^[A-Za-z0-9_-]{86}(?!\\n)$"
     },
     "header": {
       "title": "Readable and authenticated header",
@@ -106,13 +106,13 @@
         },
         "type": {
           "type": "string",
-          "pattern": "^[a-z_.]{1,64}$"
+          "pattern": "^[a-z_.]{1,64}(?!\\n)$"
         },
         "size": {
           "description": "Bytes of the readable body.",
           "type": "integer",
           "minimum": 0,
-          "maximum": 262144
+          "maximum": 194560
         }
       }
     },
@@ -186,7 +186,7 @@
           "$ref": "#/$defs/bytes32"
         },
         "phone_name": {
-          "description": "NFC, no control or direction characters.",
+          "description": "NFC, with no control, direction or blank characters. README.md has the complete rule.",
           "type": "string",
           "minLength": 1,
           "maxLength": 64
@@ -352,7 +352,7 @@
         "ciphertext": {
           "description": "ChaCha20-Poly1305 output with its 16-byte tag, in base64url.",
           "type": "string",
-          "pattern": "^[A-Za-z0-9_-]{22,349547}$"
+          "pattern": "^[A-Za-z0-9_-]{22,259435}(?!\\n)$"
         }
       }
     }

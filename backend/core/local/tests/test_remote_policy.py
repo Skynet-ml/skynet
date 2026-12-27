@@ -452,6 +452,15 @@ def test_folders_that_no_person_can_approve(tmp_path: Path) -> None:
             policy.ask_folder(USER, path)
 
 
+@pytest.mark.parametrize("name", [".git", ".SSH", ".aws/more", ".env.d"])
+def test_no_person_can_approve_a_private_folder(tmp_path: Path, name: str) -> None:
+    """Below such a folder, a private file has a plain name such as ``config``."""
+    folder = tmp_path / "project" / name
+    folder.mkdir(parents=True)
+    with pytest.raises(policy.FolderRefusedError):
+        policy.ask_folder(USER, str(folder))
+
+
 def test_the_dialog_shows_the_real_folder(engine: Engine, project: Path, tmp_path: Path) -> None:
     """A link shows its target. A link that comes before the answer ends the change."""
     (tmp_path / "link").symlink_to(project)
@@ -1231,11 +1240,16 @@ def test_postgres_runs_one_command_and_makes_one_row_of_limits(postgres: Engine)
     assert earlier_result(_log(postgres), PHONE, longest) is None
     _log(postgres).finish(PHONE, longest.command_id, Result(Code.OK, {"turn_id": "t" * 200}))
     assert earlier_result(_log(postgres), PHONE, longest) == Result(Code.OK, {"turn_id": "t" * 200}, repeated=True)
+    for index in range(10):
+        _add_chat(postgres, f"twice-{index}")
+        with ThreadPoolExecutor(8) as pool:
+            list(pool.map(lambda _, chat=f"twice-{index}": policy.set_chat(postgres, USER, chat, False), range(8)))
+        assert policy.read_limits(postgres, USER).chats[f"twice-{index}"] is False
     _add_chat(postgres, "in")
     policy.set_chat(postgres, USER, "in", False)
     with Session(postgres) as session, session.begin():
         session.delete(session.get_one(AgentConversationModel, "in"))
-    assert policy.read_limits(postgres, USER).chats == {}
+    assert "in" not in policy.read_limits(postgres, USER).chats
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a pipe with a name needs Unix")
