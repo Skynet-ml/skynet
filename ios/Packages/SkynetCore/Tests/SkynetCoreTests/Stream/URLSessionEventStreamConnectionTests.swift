@@ -87,6 +87,18 @@ private let streamHead = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n
         }
     }
 
+    @Test func aShortJSONAnswerKeepsItsBody() async throws {
+        let body = #"{"state":"finished"}"#
+        let server = try LocalServer(
+            head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
+        )
+        defer { server.stop() }
+        let request = URLRequest(url: try await server.start())
+        await #expect(throws: EventStreamError.contentType("application/json", body: Data(body.utf8))) {
+            _ = try await URLSessionEventStreamConnection().open(request)
+        }
+    }
+
     @Test func cancellationClosesTheConnection() async throws {
         let server = try LocalServer(head: streamHead)
         defer { server.stop() }

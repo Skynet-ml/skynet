@@ -12,10 +12,12 @@ public struct ChatPage: Sendable, Equatable {
     public var messages: [ChatMessage]
     /// Whether older messages exist.
     public var hasMore: Bool
+    /// The messages from the one with this id on can still change, because a turn or a subagent works.
+    public var openFrom: Int?
 
     public init(
         id: String, title: String = "", version: String? = nil, turnID: String? = nil, messages: [ChatMessage] = [],
-        hasMore: Bool = false
+        hasMore: Bool = false, openFrom: Int? = nil
     ) {
         self.id = id
         self.title = title
@@ -23,6 +25,7 @@ public struct ChatPage: Sendable, Equatable {
         self.turnID = turnID
         self.messages = messages
         self.hasMore = hasMore
+        self.openFrom = openFrom
     }
 
     /// Read the answer of `GET /agent/conversations/{id}`.
@@ -33,7 +36,7 @@ public struct ChatPage: Sendable, Equatable {
         self.init(
             id: id, title: object["title"]?.string ?? "", version: object["updated_at"]?.string,
             turnID: object["turn_id"]?.string, messages: Self.messages(rows),
-            hasMore: object["has_more"]?.bool ?? false)
+            hasMore: object["has_more"]?.bool ?? false, openFrom: object["open_from"]?.int)
     }
 
     /// The server keeps the start of the sandbox on the user's message, because no reply is stored while it

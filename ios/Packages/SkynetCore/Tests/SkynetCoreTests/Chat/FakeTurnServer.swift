@@ -149,7 +149,11 @@ final class FakeTurnServer: ChatRequestSender, EventStreamConnection {
             begin(body["user_message"]!.string!)
             turns[key] = turnID!
         } else if turns[key] != turnID || hasNoLog {
-            throw EventStreamError.contentType("application/json")
+            let first = ChatJSON.object([
+                "conversation_id": .string("c-1"), "turn_id": .string(turns[key]!),
+                "state": .string(turns[key] == turnID ? "running" : "finished"),
+            ])
+            throw EventStreamError.contentType("application/json", body: try JSONEncoder().encode(first))
         }
         await beforeStream()
         if case .losesReply = fault { throw Lost() }
@@ -179,15 +183,6 @@ final class FakeTurnServer: ChatRequestSender, EventStreamConnection {
         guard isOnline else { throw Lost() }
         if let route = routes[path] { return try await route(body) }
         if request.httpMethod == "DELETE" { return (204, .null) }
-        if path == Self.root, let turn = body["client_turn_id"]?.string.flatMap({ turns[$0] }) {
-            return (
-                200,
-                .object([
-                    "conversation_id": .string("c-1"), "turn_id": .string(turn),
-                    "state": .string(turn == turnID ? "running" : "finished"),
-                ])
-            )
-        }
         if path == "/agent/conversations" { return (200, .array(list())) }
         if let other = otherChats.first(where: { path == "/agent/conversations/\($0.id)" }) {
             let message = FakeChatBackend.message(900, "user", other.text)

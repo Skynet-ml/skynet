@@ -36,11 +36,6 @@ actor ChatFakeServer: ChatRequestSender, EventStreamConnection {
             let isWaiting = turnID != nil
             if isWaiting { end(approved: approved) }
             return try Self.json(["resolved": isWaiting])
-        case "/optimizations/generalist-agent":
-            let turn = (Self.fields(request)["client_turn_id"] as? String).flatMap { turns[$0] }
-            guard let turn else { return (404, Data()) }
-            let state = turn == turnID ? "running" : "finished"
-            return try Self.json(["conversation_id": "chat", "turn_id": turn, "state": state])
         default:
             return (404, Data())
         }
@@ -53,8 +48,9 @@ actor ChatFakeServer: ChatRequestSender, EventStreamConnection {
             if turns[sendID] == nil {
                 start(fields["user_message"] as? String ?? "")
                 turns[sendID] = turnID
-            } else if turns[sendID] != turnID {
-                throw EventStreamError.contentType("application/json")
+            } else if let turn = turns[sendID], turn != turnID {
+                let first = try Self.json(["conversation_id": "chat", "turn_id": turn, "state": "finished"])
+                throw EventStreamError.contentType("application/json", body: first.body)
             }
         }
         let after = request.value(forHTTPHeaderField: "Last-Event-ID").flatMap(Int.init)
