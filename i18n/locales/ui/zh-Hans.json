@@ -1,5 +1,5 @@
 {
-  "downloads.search_keywords": "下载 应用 安装 桌面 macOS Mac",
+  "downloads.search_keywords": "下载 应用 安装 桌面 macOS Mac Windows",
   "downloads.title": "下载",
   "downloads.back": "返回 {term.appName}",
   "downloads.hero": "{term.appName}，随处工作。",
@@ -12,6 +12,8 @@
   "downloads.web_description": "直接在浏览器中优化，无需安装。",
   "downloads.browser": "打开网页版",
   "downloads.mac_app": "Mac 应用",
+  "downloads.windows_app": "Windows 应用",
+  "downloads.windows_description": "在本地运行完整系统，模型调用使用你的编程命令行工具订阅。运行需要 Docker Desktop 或 Rancher Desktop。",
   "downloads.connect_agent": "连接你的智能体",
   "downloads.docs": "文档",
   "optimization.reward.not_held_out": "用例太少，无法留出任何用例。最终分数使用了优化器见过的用例，因此不是留出数据上的结果。",

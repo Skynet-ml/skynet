@@ -1,5 +1,5 @@
 {
-  "downloads.search_keywords": "download app installazione desktop macOS Mac",
+  "downloads.search_keywords": "download app installazione desktop macOS Mac Windows",
   "downloads.title": "Download",
   "downloads.back": "Torna a {term.appName}",
   "downloads.hero": "{term.appName}, ovunque lavori.",
@@ -12,6 +12,8 @@
   "downloads.web_description": "Ottimizza nel browser. Niente da installare.",
   "downloads.browser": "Apri l’app web",
   "downloads.mac_app": "App per Mac",
+  "downloads.windows_app": "App per Windows",
+  "downloads.windows_description": "Esegui l’intero stack in locale. Le chiamate ai modelli usano il tuo abbonamento alla CLI di programmazione. Le esecuzioni richiedono Docker Desktop o Rancher Desktop.",
   "downloads.connect_agent": "Collega il tuo agente",
   "downloads.docs": "Documentazione",
   "optimization.reward.not_held_out": "Troppo pochi casi per tenerne da parte. I punteggi finali usano casi visti dall’ottimizzatore, quindi non sono un risultato su dati tenuti da parte.",
