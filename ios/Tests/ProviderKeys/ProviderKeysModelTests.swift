@@ -48,7 +48,9 @@ private let path = "/billing/byok/keys"
             await model.flow.load()
             await launch.server.drop(path)
             var form = filledForm()
-            let filled = try #require(form.take())
+            // The macro reads its argument as a constant, and `take` changes the form.
+            let taken = form.take()
+            let filled = try #require(taken)
             #expect(form.secret.text.isEmpty)
             #expect(await model.flow.add(filled))
             #expect(model.state.notice == .addIsUnknown)
