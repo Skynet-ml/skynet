@@ -843,8 +843,8 @@ def test_the_server_names_the_writer_of_a_skill(harness: Any, monkeypatch: pytes
     """Only the caller's own token decides who wrote a version, and a web switch does not change it (SKY-1407)."""
     client, engine, _ = harness
     store: Any = _Store(engine)
-    store.get_effective_user_storage_quota = lambda _username: 10**9
-    store.compute_user_storage = lambda _username: MagicMock(total=0)
+    store.get_effective_user_storage_quota = lambda _username, connection=None: 10**9
+    store.compute_user_storage = lambda _username, connection=None: MagicMock(total=0)
     monkeypatch.setattr(rate_limit.RateLimiter, "enforce", lambda *_args, **_kwargs: None)
     client.app.include_router(create_skills_router(job_store=store))
     pat = _bearer(client.post("/settings/api-token").json()["token"])
@@ -934,8 +934,8 @@ def test_only_a_web_session_writes_as_the_web(
     """Each other kind of token is refused, or the server names it, so no Mac trusts its version (SKY-1407)."""
     client, engine, _ = harness
     store: Any = _Store(engine)
-    store.get_effective_user_storage_quota = lambda _username: 10**9
-    store.compute_user_storage = lambda _username: MagicMock(total=0)
+    store.get_effective_user_storage_quota = lambda _username, connection=None: 10**9
+    store.compute_user_storage = lambda _username, connection=None: MagicMock(total=0)
     monkeypatch.setattr(rate_limit.RateLimiter, "enforce", lambda *_args, **_kwargs: None)
     key = secrets.token_hex(16)
     monkeypatch.setattr(settings, "backend_auth_secret", SecretStr(key))
