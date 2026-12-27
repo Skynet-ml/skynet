@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import ts from "typescript";
@@ -41,8 +41,10 @@ async function mount() {
   const live = new Set<string>();
   const answers: ((answer: Answer) => void)[] = [];
   const signals: (AbortSignal | undefined)[] = [];
-  const read = (_id: string, signal?: AbortSignal) => {
+  const starts: ((() => void) | undefined)[] = [];
+  const read = (_id: string, signal?: AbortSignal, onAnswer?: () => void) => {
     signals.push(signal);
+    starts.push(onAnswer);
     return new Promise<Answer>((resolve) => answers.push(resolve));
   };
   let caught = 0;
@@ -69,6 +71,7 @@ async function mount() {
   const { asPick, getConversation, loadConversation, dropLoad } = seen.hook;
   const handlePickConversation = panelCallback("handlePickConversation", {
     getConversation, loadConversation, dropLoad,
+    pathnameRef: { current: "/chat" }, CHAT_PATH: "/chat", navigator: { onLine: true },
     agent: {
       activateConversation: (id: string) => live.has(id),
       openConversation: (id: string, _: unknown, at: { savedAt: string }) => log.opened.push(`${id} ${at.savedAt}`),
@@ -83,6 +86,7 @@ async function mount() {
   return {
     log,
     signals,
+    starts,
     live,
     seen,
     show,
@@ -145,6 +149,24 @@ test("only a picked chat has a time limit, so Send never waits for an answer tha
   await React.act(async () => void p.seen.hook.loadConversation("setup"));
   assert.deepEqual(p.signals.map((signal) => signal instanceof AbortSignal), [true, false]);
   await p.unmount();
+});
+
+test("the limit is for the wait before the answer starts, and each end of a load clears it", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const p = await mount();
+    // The first never answers; the second starts its answer in time and then needs long to arrive.
+    for (const id of ["a", "b", "c", "d"]) await p.pick(id);
+    mock.timers.tick(29_000);
+    p.starts[1]!();
+    await p.fail(3);
+    await p.ok(4);
+    mock.timers.tick(60_000);
+    assert.deepEqual(p.signals.map((signal) => signal!.aborted), [true, false, false, false]);
+    await p.unmount();
+  } finally {
+    mock.timers.reset();
+  }
 });
 
 test("a chat picked two times opens one time, with the text typed since the first pick", async () => {

@@ -349,10 +349,12 @@ export async function getConversation(
 /**
  * Load one conversation. `missing` is true only when the server answers 404,
  * so a server error or no network does not count as a deleted chat.
+ * `onAnswer` runs when the answer starts; a long chat then still needs time to arrive.
  */
 export async function loadConversation(
   conversationId: string,
   signal?: AbortSignal,
+  onAnswer?: () => void,
 ): Promise<{ detail: ConversationDetail | null; missing: boolean }> {
   const { source, id } = parseSourceKey(conversationId);
   // An unlinked Mac would send a web id to the local backend.
@@ -364,6 +366,7 @@ export async function loadConversation(
       source === "hosted" ? apiUrl(path, "hosted") : `${apiBase()}${path}`,
       { method: "GET", signal },
     );
+    onAnswer?.();
     if (!res.ok) return { detail: null, missing: res.status === 404 };
     const raw = (await res.json()) as RawDetail;
     // The pane restores its tabs from this load, so a chat switch reads the history once (SKY-1150).

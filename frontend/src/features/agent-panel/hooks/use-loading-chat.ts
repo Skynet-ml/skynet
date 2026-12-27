@@ -20,7 +20,17 @@ interface ChatLoad {
 
 const NO_ANSWER: SavedChat = { detail: null, missing: false, dropped: true };
 // Send stays off while a chat loads, so a load that never answers must end.
-const LOAD_LIMIT_MS = 30_000;
+const ANSWER_LIMIT_MS = 30_000;
+
+type ReadChat = (id: string, signal?: AbortSignal, onAnswer?: () => void) => Promise<SavedChat>;
+
+/** Read a chat, and stop the read when the server's answer does not start in time. */
+function readWithLimit(read: ReadChat, id: string): Promise<SavedChat> {
+  const wait = new AbortController();
+  const timer = setTimeout(() => wait.abort(), ANSWER_LIMIT_MS);
+  const answered = () => clearTimeout(timer);
+  return read(id, wait.signal, answered).finally(answered);
+}
 
 /** The first of two answers that has a chat, or `own` when neither has one. */
 function firstWithChat(own: Promise<SavedChat>, earlier: Promise<SavedChat>): Promise<SavedChat> {
@@ -40,7 +50,7 @@ function firstWithChat(own: Promise<SavedChat>, earlier: Promise<SavedChat>): Pr
  */
 export function useLoadingChat(
   inSetup: boolean,
-  read: (id: string, signal?: AbortSignal) => Promise<SavedChat>,
+  read: ReadChat,
   drafts: React.RefObject<Pick<ComposerDrafts, "catchDraft"> | null>,
 ) {
   const [loadingChat, setLoadingChat] = React.useState<string | null>(null);
@@ -69,7 +79,7 @@ export function useLoadingChat(
       // A second pick of the chat that loads keeps what the user typed since the first one,
       // and the first request that has the chat opens it.
       const first = current.current?.id === id ? current.current : null;
-      const own = read(id, AbortSignal.timeout(LOAD_LIMIT_MS));
+      const own = readWithLimit(read, id);
       const answer = first ? firstWithChat(own, first.answer) : own;
       const load = { id, answer, giveDraft: first ? first.giveDraft : drafts.current?.catchDraft() };
       show(load);

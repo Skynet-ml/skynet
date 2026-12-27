@@ -244,6 +244,22 @@ test("a load that read before a save answers after it does not undo the save", a
   });
 });
 
+test("a load tells when its answer starts, before the whole chat is there", async (t) => {
+  let send!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({ start: (c) => void (send = c) });
+  t.mock.method(globalThis, "fetch", async () => new Response(body));
+  let started!: () => void;
+  const start = new Promise<void>((resolve) => (started = resolve));
+  let done = false;
+  const load = loadConversation("c-slow", undefined, started).finally(() => (done = true));
+  await start;
+  assert.equal(done, false);
+  send.enqueue(new TextEncoder().encode(JSON.stringify(loaded(OLD))));
+  send.close();
+  assert.equal((await load).missing, false);
+  assert.ok((await load).detail);
+});
+
 test("an adoption holds until the pane takes it", () => {
   adoptPaneTabs("c-new");
   assert.equal(readPaneTabs().adopted, "c-new");

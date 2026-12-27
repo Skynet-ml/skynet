@@ -498,6 +498,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // The chat whose agent opened the setup: the wizard keeps it as the setup chat (SKY-631).
   const setupHandoffRef = React.useRef<{ id: string | null } | null>(null);
   const pathname = usePathname();
+  const pathnameRef = React.useRef(pathname);
+  React.useEffect(() => {
+    pathnameRef.current = pathname;
+  }, [pathname]);
   // A user who leaves /submit before the wizard mounts (the draft dialog) drops
   // the mark, so a setup opened by hand later starts its own chat.
   React.useEffect(() => {
@@ -900,8 +904,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       if (!agent.activateConversation(id)) {
         const { detail, missing, dropped } = await loadConversation(id);
         if (!detail) {
+          // The user can leave the chat page during the load.
+          if (dropped || pathnameRef.current !== CHAT_PATH) return;
           if (missing) toast.error(msg("agent.tool.chat_tab.error.chat_not_found"));
-          else if (!dropped) toast.error(msg("sidebar.chats.open_failed"));
+          // Without a network, the offline notice already says why.
+          else if (navigator.onLine) toast.error(msg("sidebar.chats.open_failed"));
           return;
         }
         agent.openConversation(id, hideKickoffs(detail.messages), { savedAt: detail.updatedAt });
