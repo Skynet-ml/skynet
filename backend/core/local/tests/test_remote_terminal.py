@@ -497,6 +497,7 @@ async def test_a_database_error_does_not_lose_the_end(
         caplog: The log lines.
     """
     handler = desk.world.bridge.handlers["terminal"]
+    assert isinstance(handler, terminal_handler.Handler)
     real, tries = handler._log_end, itertools.count(1)
 
     def log_end(key: tuple[str, str, str], end: Any) -> bool:
