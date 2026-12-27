@@ -200,6 +200,7 @@ from .routers.user_preferences import create_user_preferences_router
 from .routers.wizard import create_wizard_router
 from .routers.wizard_preflight import create_wizard_preflight_router
 from .routers.workflows import create_workflows_router
+from .setup_draft_request import create_setup_draft_submit_router
 
 logger = logging.getLogger(__name__)
 
@@ -1739,6 +1740,7 @@ def create_app(
     app.include_router(create_telemetry_router(job_store=job_store), tags=["Telemetry"])
     app.include_router(create_wizard_router(), tags=["Wizard"])
     app.include_router(create_setup_draft_router(job_store=job_store), tags=["Wizard"])
+    app.include_router(create_setup_draft_submit_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_hardening_router(job_store=job_store), tags=["Hardening"])
     app.include_router(create_workflows_router(job_store=job_store), tags=["Workflows"])
     app.include_router(

@@ -54,9 +54,25 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/agent/media"),
         ("GET", "/agent/media/{media_id}"),
         ("DELETE", "/agent/media/{media_id}"),
-        # Models.
+        # Models and engines.
         ("GET", "/models"),
         ("GET", "/models/logos/{slug}"),
+        ("GET", "/models/for-agent"),
+        ("GET", "/optimizers"),
+        ("GET", "/blackbox/engines"),
+        # Run setup (SKY-1718). ``phone_setup`` limits what a phone reads from a draft and writes to it.
+        ("GET", "/wizard/setup-draft"),
+        ("PUT", "/wizard/setup-draft"),
+        ("POST", "/wizard/setup-draft/lock"),
+        ("GET", "/wizard/setup-draft/review"),
+        ("POST", "/wizard/setup-draft/submit"),
+        ("POST", "/agent/optimization/start"),
+        # The setup agent's write tool. It stores nothing: the phone saves the patch with the draft.
+        ("POST", "/wizard/update"),
+        # A phone gets only the person's own datasets.
+        ("GET", "/datasets/library"),
+        ("GET", "/datasets/library/{dataset_id}"),
+        ("GET", "/datasets/library/{dataset_id}/rows"),
         # Runs.
         ("GET", "/optimizations"),
         ("GET", "/optimizations/counts"),
@@ -71,6 +87,7 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/optimizations/{optimization_id}/cancel"),
         ("POST", "/optimizations/{optimization_id}/pause"),
         ("POST", "/optimizations/{optimization_id}/resume"),
+        ("POST", "/optimizations/{optimization_id}/restart"),
         # Inbox.
         ("GET", "/notifications"),
         ("GET", "/notifications/unread-count"),
