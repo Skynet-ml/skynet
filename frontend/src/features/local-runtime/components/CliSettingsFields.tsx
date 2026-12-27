@@ -823,6 +823,7 @@ function EnvForm({
   busy,
   save,
   onClose,
+  formRef,
 }: {
   env: CliSettings["env"];
   /** The variable that the form changes; null for a new one. */
@@ -831,6 +832,7 @@ function EnvForm({
   busy: boolean;
   save: (env: CliSettings["env"]) => Promise<SettingsFailure | null>;
   onClose: () => void;
+  formRef: React.RefObject<HTMLFormElement | null>;
 }) {
   const id = React.useId();
   const [name, setName] = React.useState(editing?.name ?? "");
@@ -859,11 +861,13 @@ function EnvForm({
     autoCapitalize: "none",
     spellCheck: false,
     className: "font-mono",
+    "aria-invalid": error !== null || undefined,
     "aria-describedby": error ? `${id}-error` : undefined,
   };
 
   return (
     <form
+      ref={formRef}
       className="flex flex-col gap-2 rounded-lg border border-border/50 p-3 animate-in fade-in-0 slide-in-from-top-1 duration-200 motion-reduce:animate-none"
       onSubmit={(event) => {
         event.preventDefault();
@@ -879,7 +883,6 @@ function EnvForm({
             id={`${id}-name`}
             autoFocus={!editing}
             value={name}
-            aria-invalid={error !== null || undefined}
             onChange={(event) => {
               setName(event.target.value);
               setError(null);
@@ -922,6 +925,7 @@ function EnvRows({ env, save }: { env: CliSettings["env"]; save: SaveSettings })
   // The closed form gives the focus back to the add button, which mounts in its place.
   const [returned, setReturned] = React.useState(false);
   const addRef = React.useRef<HTMLButtonElement>(null);
+  const formRef = React.useRef<HTMLFormElement>(null);
   const editing = env.find((each) => each.name === open) ?? null;
 
   const close = () => {
@@ -931,6 +935,7 @@ function EnvRows({ env, save }: { env: CliSettings["env"]; save: SaveSettings })
 
   const saveEnv = async (next: CliSettings["env"]) => {
     setBusy(true);
+    setError(null);
     const failure = await save({
       env: Object.fromEntries(next.map((each) => [each.name, each.value])),
     });
@@ -943,7 +948,11 @@ function EnvRows({ env, save }: { env: CliSettings["env"]; save: SaveSettings })
     const failure = await saveEnv(env.filter((each) => each.name !== name));
     setError(failure?.text ?? null);
     // The removed row took the focus with it.
-    if (!failure) addRef.current?.focus();
+    if (failure) return;
+    if (addRef.current) addRef.current.focus();
+    // With the form open there is no add button, and the last row has no neighbour to take the focus.
+    else if (env.length === 1 && !formRef.current?.contains(document.activeElement))
+      formRef.current?.querySelector("input")?.focus();
   };
 
   return (
@@ -1034,6 +1043,7 @@ function EnvRows({ env, save }: { env: CliSettings["env"]; save: SaveSettings })
           busy={busy}
           save={saveEnv}
           onClose={close}
+          formRef={formRef}
         />
       )}
     </WideSetting>

@@ -258,6 +258,37 @@ void test("an API key is refused, and the form keeps the text and says why", asy
   assert.throws(() => m.named("Edit OPENAI_API_KEY"));
 });
 
+void test("a refused value marks the value field too", async () => {
+  const m = await mount(() => "env_value");
+  await m.click("Add variable");
+  await m.type("Name", "THREE");
+  await m.type("Value", "bad");
+  await m.click("Save");
+  assert.equal(m.alerts().length, 1);
+  assert.equal(m.named("Value").getAttribute("aria-invalid"), "true");
+});
+
+void test("the error of a removal goes when a later save works", async () => {
+  const m = await mount((change) => (change === 1 ? "env_value" : undefined));
+  const removalError = () => document.querySelector("p[role=status]")?.textContent;
+  await m.click("Remove variable", 0);
+  assert.ok(removalError());
+  await m.click("Add variable");
+  await m.type("Name", "THREE");
+  await m.click("Save");
+  assert.ok(m.named("Edit THREE"));
+  assert.equal(removalError(), undefined);
+});
+
+void test("with the form open, the removal of the last variable moves the focus to the form", async () => {
+  const m = await mount();
+  await m.click("Add variable");
+  await m.click("Remove variable", 0);
+  await m.click("Remove variable", 0);
+  assert.deepEqual(m.sent[1], { env: {} });
+  assert.ok(document.activeElement === m.named("Name"), "the focus is lost");
+});
+
 void test("a removal of the variable in the form closes the form", async () => {
   const m = await mount();
   await m.click("Edit ONE");

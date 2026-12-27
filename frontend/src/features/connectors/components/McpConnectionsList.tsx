@@ -138,7 +138,8 @@ interface Page {
   logo: React.ReactNode;
   detail: string;
   category?: string;
-  kind: StatusKind;
+  /** Null while the lists that tell the state load. */
+  kind: StatusKind | null;
   action?: PageAction;
 }
 
@@ -394,7 +395,14 @@ function Spotlight({ target, onDone }: { target: () => HTMLElement | null; onDon
   );
 }
 
-type StatusKind = "connected" | "needs_auth" | "failed" | "disabled" | "pending" | "sync";
+type StatusKind =
+  | "connected"
+  | "needs_auth"
+  | "failed"
+  | "disabled"
+  | "pending"
+  | "sync"
+  | "unknown";
 
 const STATUS_DOT: Record<StatusKind, string> = {
   connected: "var(--status-success)",
@@ -403,6 +411,7 @@ const STATUS_DOT: Record<StatusKind, string> = {
   disabled: "var(--status-cancelled)",
   pending: "var(--status-pending)",
   sync: "var(--status-paused)",
+  unknown: "var(--status-pending)",
 };
 
 /**
@@ -432,7 +441,7 @@ function StatusBadge({ kind }: { kind: StatusKind }) {
         className="size-2 rounded-full"
         style={{ backgroundColor: STATUS_DOT[kind] }}
       />
-      {msg(`connectors.mcp.status.${kind}`)}
+      {msg(kind === "unknown" ? "cli_accounts.unknown_name" : `connectors.mcp.status.${kind}`)}
     </span>
   );
 }
@@ -1665,8 +1674,12 @@ export function McpConnectionsList({
     );
     const connection = own.find((c) => statusKind(c) === "connected") ?? own[0];
     const linked = !connection && linkedOnly.some((entry) => entry.id === id);
+    const free = !!preset && available.includes(preset);
+    // A free preset connects the account, also when the Mac has a server of the same service.
     const server =
-      connection || linked ? undefined : macRows.find((s) => !!s.url && serverKey(s.url) === url);
+      connection || linked || free
+        ? undefined
+        : macRows.find((s) => !!s.url && serverKey(s.url) === url);
     const Mark = meta?.Mark ?? PRESET_MARKS[id];
     const about = {
       name: meta?.name ?? preset?.title ?? id,
@@ -1739,7 +1752,10 @@ export function McpConnectionsList({
             };
       return { ...about, kind, action };
     }
-    const kind: StatusKind = "pending";
+    if (!settled || !linksShown || (!listShown && !loadFailed)) return { ...about, kind: null };
+    // A list that did not load can hold this connector.
+    const unknown = loadFailed || (!!provider && linksFailed) || (!!url && mac.error);
+    const kind: StatusKind = unknown ? "unknown" : "pending";
     const keyMeta = keyProviders.find((entry) => entry.id === id);
     if (keyMeta)
       return {
@@ -1747,7 +1763,7 @@ export function McpConnectionsList({
         kind,
         action: { label: addKey, openForm: () => setFormFor(keyMeta.id) },
       };
-    if (preset && available.includes(preset))
+    if (free)
       return { ...about, kind, action: { ...connect(id, true), run: () => connectPreset(preset) } };
     return { ...about, kind };
   };
@@ -1798,7 +1814,7 @@ export function McpConnectionsList({
           logo={page.logo}
           name={page.name}
           detail={page.detail}
-          status={<StatusBadge kind={page.kind} />}
+          status={page.kind && <StatusBadge kind={page.kind} />}
           category={page.category}
           action={page.action && { ...page.action, run: () => runPageAction(page.action!) }}
           onClose={() => setPageOpen(false)}

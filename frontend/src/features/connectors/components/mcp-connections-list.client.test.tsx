@@ -2677,3 +2677,93 @@ void test("a directory card opens the page, whose action connects or opens the k
   assert.match(pageDialog()?.textContent ?? "", /Connected/);
   assert.ok(buttonByText("Show in list"));
 });
+
+const pageText = () => pageDialog()?.textContent ?? "";
+const pageButtons = () =>
+  [...(pageDialog()?.querySelectorAll("button") ?? [])].map((b) => b.textContent?.trim());
+const brands = (): McpDirectoryEntry[] =>
+  ["linear", "exa", "sentry", "stripe", "cloudflare", "supabase", "vercel", "railway"].map(
+    (name) => ({ name, title: name, url: `https://${name}.example/mcp`, connected: false }),
+  );
+const openLogo = (id: string) => click(chips().find((el) => el.dataset.marqueeItem === id)!);
+const READS = {
+  connections: "/mcp/connections",
+  links: "/connectors",
+  "Mac servers": "/local/mcp/servers",
+};
+
+for (const [list, path] of Object.entries(READS)) {
+  void test(`while the ${list} load, a connector's page shows no state and no action`, async () => {
+    let answer = () => {};
+    const wait = new Promise<void>((done) => (answer = done));
+    const held: typeof extra = (call) => {
+      if (call.method !== "GET" || call.path !== path) return undefined;
+      if (path === READS.links) return { body: { connectors: links }, wait };
+      return path === READS.connections
+        ? { body: { connections: [connection()] }, wait }
+        : {
+            body: {
+              servers: [macServer({ url: "https://linear.example/mcp", status: "connected" })],
+            },
+            wait,
+          };
+    };
+    if (path === READS["Mac servers"]) fakeMacServers([], held);
+    else extra = held;
+    connections = [];
+    presets = brands();
+    await mount();
+    await openLogo("linear");
+    assert.match(pageText(), /linear\.example/);
+    assert.equal(pageDialog()?.querySelector("[role=status]")?.textContent, "Loading…");
+    assert.doesNotMatch(pageText(), /onnect|Unknown/);
+    assert.deepEqual(pageButtons(), [""], "only Back");
+
+    answer();
+    await React.act(flush);
+    await React.act(flush);
+    assert.ok(!pageDialog()?.querySelector("[role=status]"));
+    if (path === READS.links) assert.match(pageText(), /Not connected/);
+    else assert.match(pageText(), /Connected/);
+  });
+}
+
+for (const [list, path, id, action] of [
+  ["connections", READS.connections, "linear", undefined],
+  ["links", READS.links, "langfuse", "Add key"],
+  ["Mac servers", READS["Mac servers"], "linear", "Connect"],
+] as const) {
+  void test(`after a failed load of the ${list}, a connector's state is unknown`, async () => {
+    const down: typeof extra = (call) =>
+      call.method === "GET" && call.path === path ? { status: 500, body: {} } : undefined;
+    if (path === READS["Mac servers"]) fakeMacServers([], down);
+    else extra = down;
+    connections = [];
+    presets = brands();
+    await mount();
+    await openLogo(id);
+    assert.match(pageText(), /Unknown/);
+    assert.doesNotMatch(pageText(), /Not connected/);
+    assert.deepEqual(pageButtons(), action ? ["", action] : [""]);
+  });
+}
+
+void test("a Mac server of the same service does not stop the connect of the account", async () => {
+  const url = "https://mcp.notion.com/mcp";
+  fakeMacServers([macServer({ name: "notion", url, status: "connected" })]);
+  presets = [{ name: "notion", title: "Notion", url, connected: false }];
+  await mount();
+  await click(
+    document
+      .querySelector('[data-mcp-connect="notion"]')!
+      .closest("li")!
+      .querySelector<HTMLElement>("button:not([data-mcp-connect])")!,
+  );
+  assert.match(pageText(), /Not connected/);
+  assert.ok(macRow("notion"), "the Mac server keeps its own row");
+  await click(buttonByText("Connect"));
+  const post = calls.find((c) => c.method === "POST");
+  assert.equal(post?.path, "/mcp/connections");
+  assert.ok(post?.hosted);
+  assert.deepEqual(post?.body, { preset: "notion", client: "mac" });
+});
