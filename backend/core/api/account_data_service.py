@@ -224,6 +224,7 @@ def _export_remote_control(session: Session, username: str) -> dict[str, Any]:
             {
                 "id": row.id,
                 "computer_id": row.computer_id,
+                "phone_id": row.phone_id,
                 "link_id": row.link_id,
                 "name": row.name,
                 "device_public_key": row.device_public_key,

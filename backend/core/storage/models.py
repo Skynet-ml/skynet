@@ -173,6 +173,8 @@ class RemotePhoneModel(Base):
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
     username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     computer_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    # The id that both devices make from the two keys of the phone (contracts/remote-control). ``id`` names the pairing.
+    phone_id: Mapped[str] = mapped_column(String(64), nullable=False)
     link_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     device_public_key: Mapped[str] = mapped_column(String(128), nullable=False)

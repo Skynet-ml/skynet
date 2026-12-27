@@ -45,6 +45,7 @@ def upgrade() -> None:
         sa.Column("id", sa.String(length=40), primary_key=True),
         sa.Column("username", sa.String(length=255), nullable=False),
         sa.Column("computer_id", sa.String(length=64), nullable=False),
+        sa.Column("phone_id", sa.String(length=64), nullable=False),
         sa.Column("link_id", sa.String(length=40), nullable=False),
         sa.Column("name", sa.String(length=128), nullable=False),
         sa.Column("device_public_key", sa.String(length=128), nullable=False),

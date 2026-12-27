@@ -28,6 +28,7 @@ from ...notifications.catalog import PHONE_PAIRED
 from ...notifications.dispatch import notify
 from ...notifications.email_render import absolute_url
 from ...remote_control import registry
+from ...remote_control.pairing import MAX_PHONE_NAME_CHARACTERS, RemoteControlError, _read_phone_name
 from ...storage.models import RemotePhoneModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..desktop_auth import REMOTE_SCOPE, DesktopPrincipal, as_utc, get_desktop_principal
@@ -37,8 +38,26 @@ from .desktop_link import _SECURITY_SETTINGS_PATH, LinkNotice, _limit, _notice_h
 _CHALLENGES_PER_HOUR = 60
 
 
+def _contract_phone_name(value: str) -> str:
+    """Accept only a phone name that the pairing contract accepts, unchanged.
+
+    Args:
+        value: Name from the request.
+
+    Returns:
+        The same name.
+
+    Raises:
+        ValueError: The contract refuses the name.
+    """
+    try:
+        return _read_phone_name(value)
+    except RemoteControlError as error:
+        raise ValueError("a phone name needs the form of the pairing contract") from error
+
+
 def _clean_name(value: str) -> str:
-    """Strip a device name and refuse one that is empty or can change the text around it.
+    """Strip a computer name and refuse one that is empty or can change the text around it.
 
     Args:
         value: Name from the request.
@@ -57,9 +76,13 @@ def _clean_name(value: str) -> str:
     return name
 
 
-DeviceName = Annotated[str, Field(min_length=1, max_length=128), AfterValidator(_clean_name)]
+ComputerName = Annotated[str, Field(min_length=1, max_length=128), AfterValidator(_clean_name)]
+PhoneName = Annotated[
+    str, Field(min_length=1, max_length=MAX_PHONE_NAME_CHARACTERS), AfterValidator(_contract_phone_name)
+]
 PublicKey = Annotated[
-    str, Field(max_length=128, description="P-256 public key: base64 of the 65 byte uncompressed point.")
+    str,
+    Field(max_length=128, description="P-256 public key: base64url, no padding, of the 65 byte uncompressed point."),
 ]
 
 ComputerDep = Annotated[DesktopPrincipal, Depends(get_desktop_principal(REMOTE_SCOPE))]
@@ -67,7 +90,9 @@ UserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
 
 class ComputerChallenge(BaseModel):
-    challenge: str = Field(description="Random bytes to sign, as base64. For one use, by this link only.")
+    challenge: str = Field(
+        description="32 random bytes to sign, as base64url with no padding. For one use, by this link only."
+    )
     expires_in: int = Field(description="Lifetime in seconds.")
 
 
@@ -77,29 +102,31 @@ class ComputerRegistration(BaseModel):
     signature: str = Field(
         max_length=256,
         description=(
-            "ECDSA P-256 with SHA-256, DER form, as base64. It signs four fields, each after its length as 4 "
-            "bytes big-endian: `skynet-remote-register-v1`, the challenge bytes, the computer id and the link id."
+            "ECDSA P-256 with SHA-256, raw `r` and `s` (64 bytes), as base64url with no padding. It signs the canonical "
+            "bytes of contracts/remote-control with the label `skynet-remote/server/register` and the fields "
+            "challenge bytes, computer id, link id."
         ),
     )
-    name: DeviceName = Field(description="Computer name that the account sees.")
+    name: ComputerName = Field(description="Computer name that the account sees.")
     platform: Literal["mac", "windows"]
 
 
 class RegisteredComputer(BaseModel):
-    id: str = Field(description="SHA-256 hex of the public key bytes.")
+    id: str = Field(description="Computer id of the pairing contract, made from the public key.")
     name: str
     enabled: bool
 
 
 class PhoneRegistration(BaseModel):
     phone_link_id: str = Field(max_length=40, description="Link id of the phone session that paired.")
-    name: DeviceName = Field(description="Phone name from the pairing.")
+    name: PhoneName = Field(description="Phone name from the pairing.")
     device_public_key: PublicKey
     command_public_key: PublicKey
 
 
 class ComputerPhone(BaseModel):
     id: str = Field(description="Id of the pairing.")
+    phone_id: str = Field(description="Phone id of the pairing contract, made from the two public keys.")
     phone_link_id: str
     name: str
     device_public_key: str
@@ -114,7 +141,7 @@ class PhoneComputer(BaseModel):
     name: str
     paired: bool = Field(description="False: the phone is not paired, and each other field is null.")
     id: str | None = None
-    phone_id: str | None = Field(default=None, description="Id of the pairing of this phone.")
+    pairing_id: str | None = Field(default=None, description="Id of the pairing of this phone.")
     platform: str | None = Field(default=None, description="`mac` or `windows`.")
     enabled: bool | None = Field(default=None, description="Whether phone control is on.")
     last_seen_at: datetime | None = None
@@ -327,7 +354,7 @@ def create_remote_control_router(*, job_store) -> APIRouter:
                     name=row.name,
                     paired=True,
                     id=row.id,
-                    phone_id=pairing,
+                    pairing_id=pairing,
                     platform=row.platform,
                     enabled=row.enabled,
                     last_seen_at=as_utc(row.last_seen_at),
@@ -405,6 +432,7 @@ def _computer_phone(phone: RemotePhoneModel, removed: bool) -> ComputerPhone:
     """
     return ComputerPhone(
         id=phone.id,
+        phone_id=phone.phone_id,
         phone_link_id=phone.link_id,
         name=phone.name,
         device_public_key=phone.device_public_key,
