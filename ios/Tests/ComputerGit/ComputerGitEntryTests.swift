@@ -61,7 +61,11 @@ import Testing
         let entry = try entry()
         let files = ComputerPanels(context: panels.context) { FakePanel(context: $1) }
         let groups: Set<ComputerCommandGroup> = [.files]
-        files.update(policy: ComputerPolicy(highestMode: .auto, supportedGroups: groups, allowedGroups: groups))
+        files.update(
+            policy: ComputerPolicy(
+                highestMode: .auto, supportedGroups: groups, allowedGroups: groups,
+                folders: [.init(id: "f1", name: "web")]))
+        files.update(status: ComputerChatStatus(mode: .supervised, folderID: "f1"))
         entry.openFile("Makefile")
         #expect(files.current == .files)
         #expect((files.entry(.files) as? FakePanel)?.items == ["./Makefile"])

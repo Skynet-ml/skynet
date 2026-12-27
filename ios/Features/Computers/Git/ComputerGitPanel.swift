@@ -20,14 +20,8 @@ struct ComputerGitPanel: View {
     var body: some View {
         Group {
             if git.isLocked {
-                ContentUnavailableView {
-                    Label("mobile.computers.locked.title", systemImage: "lock")
-                } description: {
-                    Text(
-                        git.statusProblem == .noPasscode
-                            ? "mobile.computers.locked.no_passcode" : "mobile.computers.locked.text")
-                } actions: {
-                    Button("mobile.computers.locked.unlock") { Task { await git.load() } }
+                ComputerLockedView(reason: git.statusProblem == .noPasscode ? .noPasscode : .cancelled) {
+                    await git.load()
                 }
             } else {
                 folder

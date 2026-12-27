@@ -68,7 +68,8 @@ final class ComputerGit {
     private var typedBranch: String?
 
     @ObservationIgnored private let computerName: String
-    @ObservationIgnored private let chatTitle: String
+    /// It suggests the name of a new branch.
+    var chatTitle: String
     @ObservationIgnored private let commands: any ComputerGitCommanding
     @ObservationIgnored private let confirming: any ComputerGitConfirming
     /// The number of the last read, and of the newest one that has an answer. An older answer does not count.

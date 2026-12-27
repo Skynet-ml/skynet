@@ -10,14 +10,14 @@ final class ComputerGitEntry: ComputerPanelEntry {
 
     init(context: ComputerPanelContext) {
         self.context = context
-        // The context has no title of the chat, so the suggested branch name is a general one.
         git = ComputerGit(
-            computerName: context.computer.name, chatTitle: "", isAllowed: true,
+            computerName: context.computer.name, chatTitle: context.title, isAllowed: true,
             commands: ComputerGitLink(context: context), confirming: ComputerGitUnlock(context: context))
     }
 
     /// Keeps a status that the person opened up to date. It never asks for Face ID.
     func contextChanged() {
+        git.chatTitle = context.title
         git.limitsChanged(isAllowed: context.policy?.allowedGroups.contains(.git) == true)
         guard git.status != nil || git.statusProblem == .notSent, context.connection == .connected,
             context.unlock.isOpen(context.computer.id)
@@ -35,7 +35,7 @@ final class ComputerGitEntry: ComputerPanelEntry {
     #endif
 
     /// `./` says that the text is a path, also for a name such as `Makefile`.
-    func openFile(_ path: String) { context.open(.files, item: "./" + path) }
+    func openFile(_ path: String) { context.open(.files, item: "./" + path, in: git.status?.folderID) }
 }
 
 /// Asks with Face ID or the passcode for each write.
