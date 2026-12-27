@@ -897,6 +897,47 @@ async def test_all_windows_of_a_computer_share_one_memory_limit(monkeypatch: pyt
     assert not any(log.waiting()[1] for log in logs)
 
 
+async def test_a_window_that_stopped_with_one_event_ends_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One large event that waits for long shows that its window stopped. One that just came does not."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(turn_events, "MAX_MEMORY_BYTES", 100_000)
+    logs = [TurnLog(name) for name in ("stalled", "reads")]
+    writing = [asyncio.create_task(log.write()) for log in logs]
+    stalled, reads = [cast(Any, log.follow().body_iterator) for log in logs]
+    # Nobody had the time to read these two.
+    logs[1].append("x" * 60_000)
+    logs[0].append("x" * 60_000)
+    assert [log.waiting()[0] for log in logs] == [1, 1]
+    assert len(await anext(reads)) > 60_000
+    logs[0].waits_since -= turn_events._STALLED_SECONDS
+    logs[1].append("x" * 60_000)
+    logs[1].append("x")
+    for log in logs:
+        log.append(TURN_END)
+    assert [text async for text in stalled] == []
+    assert len([text async for text in reads]) == 3
+    # One new event of a window does not let another one that reads nothing grow without a limit.
+    logs = [TurnLog(name) for name in ("one event", "flood")]
+    writing += [asyncio.create_task(log.write()) for log in logs]
+    single, flood = [cast(Any, log.follow().body_iterator) for log in logs]
+    logs[0].append("x" * 60_000)
+    for _ in range(300):
+        logs[1].append("x" * 1000)
+        assert sum(log.waiting()[1] for log in logs) <= 200_000
+    for log in logs:
+        log.append(TURN_END)
+    assert (len([text async for text in single]), len([text async for text in flood])) == (2, 0)
+    # The only window is never above the limit because of one event.
+    alone = TurnLog("alone")
+    writing.append(asyncio.create_task(alone.write()))
+    body = cast(Any, alone.follow().body_iterator)
+    alone.append("x" * 200_000)
+    assert len(await anext(body)) > 200_000
+    alone.append(TURN_END)
+    assert len([text async for text in body]) == 1
+    await asyncio.wait_for(asyncio.gather(*writing), 2)
+
+
 @pytest.mark.usefixtures("store")
 @pytest.mark.parametrize("new_chat", [False, True])
 async def test_a_turn_that_breaks_ends_its_log_and_frees_the_chat(
