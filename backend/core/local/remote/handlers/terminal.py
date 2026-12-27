@@ -26,8 +26,8 @@ from ....remote_control.protocol import Code, Command, Result
 from ....storage.models import AgentConversationModel, RemoteControlCommandModel
 from ... import app_terminal
 from ...app_terminal import PhoneOutput, PhoneTerminalError, PhoneTerminalInfo
-from ..policy import LimitError, Limits, _holds, chat_folders, read_limits
-from .base import CommandContext, GroupHandler, PhoneEnd, Run, Services, failed
+from ..policy import LimitError, Limits, _holds, chat_folders
+from .base import CommandContext, GroupHandler, PhoneEnd, PhoneStream, Run, Services, failed
 
 logger = logging.getLogger(__name__)
 
@@ -63,14 +63,13 @@ class Handler(GroupHandler):
         super().__init__(services)
         self._phones = app_terminal.phone_terminals
         self._phones.is_allowed = lambda phone_id: services.is_allowed(phone_id, self.group)
-        self._phones.refusal = self._refusal
         self._phones.on_output = self._wake_soon
         self._phones.on_end = self._ended
         self._opened: dict[str, _Opened] = {}
         # Why the last terminals ended, for a follower that finds its terminal gone.
         self._reasons: OrderedDict[str, str] = OrderedDict()
         # Only for the event loop: the followers by session and terminal, each with the event that wakes it.
-        self._followers: dict[tuple[Any, str], tuple[asyncio.Task[None], asyncio.Event]] = {}
+        self._followers: dict[tuple[PhoneStream, str], tuple[asyncio.Task[None], asyncio.Event]] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
 
     def commands(self) -> Mapping[str, Run]:
@@ -104,16 +103,30 @@ class Handler(GroupHandler):
         return next((str(info.folder) for info in self._phones.terminals() if info.id == terminal_id), None)
 
     def phone_ended(self, phone_id: str, reason: PhoneEnd) -> None:
-        """End the terminals of a removed phone at once.
+        """End the terminals of a phone that a person removed, or of all phones when phone control is off.
 
-        A phone that only lost its connection keeps them, until 30 minutes with no input are over. The app also calls
-        this when it quits, and then ``close_all`` ends them. So the stored limits decide, and not ``reason``.
+        A phone that only lost its connection ("ended") keeps them, until 30 minutes with no input are over. When the
+        app quits, ``close_all`` ends them and waits for the shells, so there is nothing to do here.
 
         Args:
             phone_id: The phone.
             reason: Why it is gone.
         """
-        self._phones.sweep()
+        if reason == "removed":
+            self._phones.remove_phone(phone_id)
+        elif reason == "off":
+            self._phones.switch_off()
+
+    def limits_changed(self, limits: Limits) -> None:
+        """End the terminals that a limit does not allow any more.
+
+        Args:
+            limits: The limits now.
+        """
+        if not limits.enabled or self.group not in limits.groups:
+            self._phones.switch_off()
+        else:
+            self._phones.keep_folders(lambda folder: limits.allows_folder(str(folder)))
 
     def terminals(self) -> list[dict[str, str]]:
         """List the open terminals of the phones for the desk.
@@ -296,27 +309,6 @@ class Handler(GroupHandler):
         self._phones.end(context.phone_id, terminal_id)
         return Result(Code.OK)
 
-    def _refusal(self, info: PhoneTerminalInfo) -> app_terminal.PhoneEnd | None:
-        """Tell why an open terminal may not go on, from the stored limits.
-
-        Args:
-            info: The terminal.
-
-        Returns:
-            The reason, or ``None`` when it may go on, also while the database does not answer: the bridge then allows
-            no command.
-        """
-        try:
-            limits = read_limits(self.services.engine, self.services.user.username)
-        except Exception as error:
-            logger.warning("The limits of a phone terminal were not read (%s)", type(error).__name__)
-            return None
-        if not limits.enabled or self.group not in limits.groups:
-            return "switched_off"
-        if all(phone.phone_id != info.phone_id for phone in limits.phones):
-            return "phone_removed"
-        return None if limits.allows_folder(str(info.folder)) else "switched_off"
-
     def _ended(self, info: PhoneTerminalInfo) -> None:
         """Write the end of a terminal into the row of its start. It runs one time for each terminal, in any thread.
 
@@ -355,11 +347,11 @@ class Handler(GroupHandler):
         if self._loop is not None and not self._loop.is_closed():
             self._loop.call_soon_threadsafe(wake)
 
-    def _start_follower(self, session: Any, phone_id: str, terminal_id: str, position: int) -> None:
+    def _start_follower(self, session: PhoneStream, phone_id: str, terminal_id: str, position: int) -> None:
         """Send the output after a position to a session. It runs on the event loop, after the result went out.
 
         Args:
-            session: The ``PhoneSession``.
+            session: The open session of the phone.
             phone_id: The phone.
             terminal_id: The terminal.
             position: The position of the result.
@@ -382,19 +374,19 @@ class Handler(GroupHandler):
         task.add_done_callback(done)
 
     async def _send_output(
-        self, session: Any, phone_id: str, terminal_id: str, position: int, news: asyncio.Event
+        self, session: PhoneStream, phone_id: str, terminal_id: str, position: int, news: asyncio.Event
     ) -> None:
         """Send the output of a terminal and its end, each time that the connection has room.
 
         Args:
-            session: The ``PhoneSession``.
+            session: The open session of the phone.
             phone_id: The phone.
             terminal_id: The terminal.
             position: The position that the phone has.
             news: Set when there is something to read.
         """
         while session.is_open:
-            await session.link.has_room()
+            await session.has_room()
             news.clear()
             try:
                 out = await asyncio.to_thread(self._phones.read, phone_id, terminal_id, position)

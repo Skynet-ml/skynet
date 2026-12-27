@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import itertools
+import json
 import logging
 import shutil
+import string
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from pathlib import Path
@@ -16,10 +20,12 @@ from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
 from ...platform_compat import IS_WINDOWS
+from ...remote_control.pairing import canonical, to_base64
+from ...remote_control.protocol import Command
 from ...storage.models import AgentConversationModel, Base, RemoteControlCommandModel, RemoteControlFolderModel
 from .. import app_terminal
 from ..remote import bridge as bridge_module
-from ..remote import policy
+from ..remote import command_log, policy
 from ..remote.handlers import terminal as terminal_handler
 from . import test_remote_bridge as bridge_tests
 from .fake_phone import FakePhone
@@ -150,6 +156,9 @@ def phones(monkeypatch: pytest.MonkeyPatch, clock: _Clock) -> Iterator[app_termi
     """
     monkeypatch.setenv("SHELL", "/bin/sh")
     monkeypatch.setattr(app_terminal, "_PHONE_SWEEP_SECONDS", 0.1)
+    stub = bridge_tests.stub_module
+    built = {"terminal": terminal_handler}
+    monkeypatch.setattr(bridge_tests, "stub_module", lambda name: built.get(name) or stub(name))
     found = app_terminal.PhoneTerminals(clock)
     monkeypatch.setattr(app_terminal, "phone_terminals", found)
     yield found
@@ -325,7 +334,7 @@ async def test_a_slow_phone_gets_skipped_output_and_keeps_its_session(
     terminal_id = opened["terminal_id"]
     [session] = desk.world.bridge._sessions()
     room = asyncio.Event()
-    monkeypatch.setattr(session.link, "has_room", room.wait)
+    monkeypatch.setattr(session, "has_room", room.wait)
     shell = desk.phones._table[terminal_id]
     await until(lambda: shell.output)
     shell.feed(b"\x1b[?1049h")
@@ -364,6 +373,7 @@ async def _remove_phone_that_is_away(desk: _Desk) -> None:
     for session in desk.world.bridge._sessions():
         session.end()
     desk.world.bridge._phones.clear()
+    assert len(desk.phones.terminals()) == 1
     await _remove_phone(desk)
 
 
@@ -419,6 +429,9 @@ async def test_each_end_stops_the_shell_and_is_in_the_log(
 
     await end(desk)
 
+    if reason in ("phone_removed", "switched_off"):
+        # The route that changed the limit returned, so no phone can use the shell any more.
+        assert desk.phones.terminals(desk.phone.id) == []
     await until(lambda: shell.status != "running")
     await until(lambda: "ended" in (desk.row("open").detail or {}))
     row = desk.row("open")
@@ -434,10 +447,9 @@ async def test_each_end_stops_the_shell_and_is_in_the_log(
 
 
 async def test_the_stop_of_the_bridge_is_no_end_by_the_person(desk: _Desk) -> None:
-    """When the app quits, ``close_all`` ends the terminals with its own reason."""
+    """When the app quits, ``close_all`` ends the terminals with its own reason and waits for the shells."""
     await desk.open()
     await desk.world.bridge.stop()
-    await bridge_tests.on_thread(desk.world.bridge._tell_ended, desk.phone.id, "off")
     assert len(desk.phones.terminals()) == 1
     await bridge_tests.on_thread(app_terminal.close_all)
     assert (desk.row("open").detail or {})["ended"] == "app_quit"
@@ -501,6 +513,49 @@ async def test_the_input_is_in_no_log_table_or_error(
         for table in Base.metadata.sorted_tables:
             assert marker not in str(session.execute(select(*inspect(table).columns)).all())
     assert desk.row("input").detail is None
+
+
+async def test_a_typed_key_cannot_be_guessed_from_the_log(desk: _Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Someone with the database knows the ids and tries each key. No column has a value that shows which one it was.
+
+    Args:
+        desk: The phone.
+        monkeypatch: Pytest monkeypatch.
+    """
+    open_hashes: list[str] = []
+    keyed = command_log._keyed_hash
+
+    def spy(command: Command) -> str:
+        """Note the open hash that the log gets.
+
+        Args:
+            command: The command.
+
+        Returns:
+            What the log stores.
+        """
+        open_hashes.append(command.content_hash)
+        return keyed(command)
+
+    opened = await desk.open()
+    terminal_id = opened["terminal_id"]
+    monkeypatch.setattr(command_log, "_keyed_hash", spy)
+    await desk.type(terminal_id, "q")
+    row = desk.row("input")
+    stored = {str(getattr(row, column.key)) for column in inspect(RemoteControlCommandModel).columns}
+    assert desk.row("open").ids["terminal_id"] == terminal_id
+    guesses: set[str] = set()
+    for key in string.printable:
+        for separators, is_sorted in itertools.product(((",", ":"), (", ", ": ")), (True, False)):
+            text = json.dumps({"terminal_id": terminal_id, "data": key}, separators=separators, sort_keys=is_sorted)
+            body = hashlib.sha256(text.encode())
+            content = canonical("skynet-remote/message/content", "terminal.input", "", "", "", body.digest())
+            for guess in (body, hashlib.sha256(content)):
+                forms = {guess.hexdigest(), to_base64(guess.digest())}
+                guesses |= forms | {hashlib.sha256(form.encode()).hexdigest() for form in forms}
+    # The guesses are good: one of them is the hash with no key.
+    assert open_hashes[0] in guesses
+    assert not guesses & stored
 
 
 async def test_a_folder_that_is_gone_starts_no_shell(desk: _Desk) -> None:

@@ -71,8 +71,7 @@ PHONE_LOCK_SECONDS = 300.0
 PHONE_END_SECONDS = 1800.0
 # A phone that lost its connection can still read the last output and the reason for this long.
 _PHONE_ENDED_SECONDS = 300.0
-# A switch that goes off ends the terminals within this time.
-_PHONE_SWEEP_SECONDS = 1.0
+_PHONE_SWEEP_SECONDS = 15.0
 _PHONE_COLUMNS = range(2, 501)
 _PHONE_ROWS = range(2, 301)
 # ``TerminalSession`` cuts its own output at a larger size. A smaller part never reaches that size.
@@ -502,6 +501,16 @@ def _kill_all(shells: Iterable[TerminalSession]) -> None:
     if found:
         with ThreadPoolExecutor(max_workers=len(found)) as pool:
             list(pool.map(lambda shell: shell.kill(), found))
+
+
+def _kill_soon(shells: list[PhoneTerminal]) -> None:
+    """Stop shells in a thread, because the person who changed a limit waits for the answer.
+
+    Args:
+        shells: The shells. They take no input already.
+    """
+    if shells:
+        threading.Thread(target=_kill_all, args=(shells,), daemon=True).start()
 
 
 def close_all() -> None:
@@ -1064,8 +1073,6 @@ class PhoneTerminals:
         # Tells if a phone may open a terminal now. ``open`` asks it under the lock that ``switch_off`` and
         # ``remove_phone`` take, so save the change first and then call them: no shell starts after that.
         self.is_allowed: Callable[[str], bool] = lambda _phone: False
-        # Tells why an open terminal may not go on, or gives ``None``. Each sweep asks it, with no lock held.
-        self.refusal: Callable[[PhoneTerminalInfo], PhoneEnd | None] = lambda _terminal: None
         self._table: dict[str, PhoneTerminal] = {}
         self._lock = threading.Lock()
         self._closed = False
@@ -1242,16 +1249,25 @@ class PhoneTerminals:
         _kill_all(self._finish(found, "ended_by_desk"))
 
     def remove_phone(self, phone_id: str) -> None:
-        """End and forget all terminals of a phone that is not paired any more.
+        """End and forget all terminals of a phone that is not paired any more. It does not wait for the shells.
 
         Args:
             phone_id: The phone.
         """
-        _kill_all(self._forget("phone_removed", phone_id))
+        _kill_soon(self._forget("phone_removed", lambda terminal: terminal.phone_id == phone_id))
 
     def switch_off(self) -> None:
-        """End and forget all terminals, because the person turned phone terminals off."""
-        _kill_all(self._forget("switched_off"))
+        """End and forget all terminals, because phones may not use them now. It does not wait for the shells."""
+        _kill_soon(self._forget("switched_off"))
+
+    def keep_folders(self, is_approved: Callable[[Path], bool]) -> None:
+        """End and forget the terminals whose start folder is not approved now. It does not wait for the shells.
+
+        Args:
+            is_approved: Tells it for a start folder. It is called with no lock held.
+        """
+        refused = {info.id for info in self.terminals() if not is_approved(info.folder)}
+        _kill_soon(self._forget("switched_off", lambda terminal: terminal.id in refused))
 
     def quit(self) -> list[PhoneTerminal]:
         """Refuse new terminals and forget all, for the exit of the app.
@@ -1269,7 +1285,7 @@ class PhoneTerminals:
             self._closed = False
 
     def sweep(self) -> None:
-        """End the terminals that are not allowed now or had no input for a long time, and forget old ones."""
+        """End the terminals with no input for a long time, and forget the ones that ended before."""
         now = self.clock()
         with self._lock:
             for old in list(self._table.values()):
@@ -1277,9 +1293,6 @@ class PhoneTerminals:
                     del self._table[old.id]
             idle = [found for found in self._table.values() if now - found.last_input >= PHONE_END_SECONDS]
         _kill_all(self._finish(idle, "idle"))
-        for terminal in self.terminals():
-            if (reason := self.refusal(terminal)) is not None:
-                _kill_all(self._forget(reason, terminal_id=terminal.id))
 
     def _watch(self) -> None:
         """Sweep again and again until no terminal is left."""
@@ -1359,24 +1372,19 @@ class PhoneTerminals:
         )
 
     def _forget(
-        self, reason: PhoneEnd, phone_id: str | None = None, terminal_id: str | None = None
+        self, reason: PhoneEnd, is_meant: Callable[[PhoneTerminal], bool] = lambda _terminal: True
     ) -> list[PhoneTerminal]:
         """Take terminals out of the table, so that no phone can read them again.
 
         Args:
             reason: Why they end.
-            phone_id: The phone; ``None`` takes the ones of all phones.
-            terminal_id: One terminal; ``None`` takes all.
+            is_meant: Picks the terminals; without it, all.
 
         Returns:
             The shells that ran, for the caller to stop.
         """
         with self._lock:
-            found = [
-                one
-                for one in self._table.values()
-                if phone_id in (None, one.phone_id) and terminal_id in (None, one.id)
-            ]
+            found = [one for one in self._table.values() if is_meant(one)]
             for one in found:
                 del self._table[one.id]
         return self._finish(found, reason)
