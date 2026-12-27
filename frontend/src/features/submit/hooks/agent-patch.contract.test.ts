@@ -93,6 +93,7 @@ function applied(state: State, patch: State): State {
 
 interface Contract {
   keys: string[];
+  refusedInPhoneChat: string[];
   cases: Array<{ name: string; state?: Record<string, object>; patch: State; result: Record<string, object> }>;
 }
 
@@ -107,6 +108,16 @@ test("the contract lists each patch key that the open page applies", () => {
   assert.ok(handler);
   visit(handler);
   assert.deepEqual(read<Contract>("agent-patch.json").keys, keys);
+});
+
+test("the contract lists each patch key that the page applies outside the handler", () => {
+  const page = readFileSync(new URL("../components/v2/UnifiedWizard.tsx", import.meta.url), "utf8");
+  const pageKeys = [...page.matchAll(/wizardCtx\??\.state\.(\w+)/g)].map((match) => match[1]);
+  const { keys, refusedInPhoneChat } = read<Contract>("agent-patch.json");
+  assert.deepEqual(
+    pageKeys.filter((key) => !keys.includes(key)),
+    refusedInPhoneChat,
+  );
 });
 
 test("each agent patch gives its setup in the open page", async (t) => {

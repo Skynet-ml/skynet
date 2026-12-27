@@ -27,6 +27,7 @@ from core.api.phone_turn import apply_wizard_patch
 from core.api.routers import desktop_link, models, setup_draft
 from core.api.routers import generalist_agent as agent_mod
 from core.api.routers.agent_tabs import create_agent_tabs_router
+from core.api.routers.connectors import create_connectors_router
 from core.api.routers.dataset_library import create_dataset_library_router
 from core.api.routers.desktop_link import create_desktop_link_router
 from core.api.routers.models import create_models_router
@@ -35,6 +36,7 @@ from core.api.routers.saved_secrets import create_saved_secrets_router
 from core.api.routers.wizard import create_wizard_router
 from core.config import settings
 from core.connectors.saved_secrets import SavedSecretStore
+from core.service_gateway.agents.generalist import GITHUB_CREATE_REPO_TOOL
 from core.storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
 from core.storage.models import (
     AgentConversationModel,
@@ -145,6 +147,7 @@ def phone(request: pytest.FixtureRequest, setup: _Setup, monkeypatch: pytest.Mon
     for router in (
         create_desktop_link_router(job_store=store),
         create_agent_tabs_router(job_store=store),
+        create_connectors_router(job_store=store),
         create_dataset_library_router(job_store=store),
         create_models_router(),
         create_saved_secrets_router(job_store=store),
@@ -433,6 +436,8 @@ async def test_the_setup_tools_of_a_phone_turn_meet_the_list(tools: Client) -> N
         "launch_optimization": _CHAT,
         "open_tab": {**_CHAT, "kind": "setup"},
         "discover_models_models_discover_post": {"base_url": "https://x.example.com"},
+        # The only tool that gives a key of ``refusedInPhoneChat`` in agent-patch.json.
+        GITHUB_CREATE_REPO_TOOL: {"name": "new-bot", "objective": "x"},
     }
     async with tools:
         for name, arguments in (opened | closed).items():
@@ -863,8 +868,10 @@ async def test_an_agent_write_keeps_hidden_parts_and_moves_none(phone: _Phone) -
 
 
 @pytest.mark.usefixtures("no_embed")
-async def test_a_submit_during_the_turn_is_not_undone_by_a_later_write(phone: _Phone) -> None:
+@pytest.mark.parametrize("before", [[], [_PATCH]], ids=["before-the-first-tool", "between-two-tools"])
+async def test_a_submit_during_the_turn_is_not_undone_by_a_later_write(phone: _Phone, before: list[Any]) -> None:
     """After the draft became a run, the same turn does not bring a part of it back."""
+    phone.store(_state())
 
     def delete() -> None:
         """End the setup as a submit does."""
@@ -873,8 +880,8 @@ async def test_a_submit_during_the_turn_is_not_undone_by_a_later_write(phone: _P
             phone.setup.engine, ALICE, "phone-chat", revision=row.revision, client_id=None, submitted=True
         )
 
-    results = await _turn(phone, _PATCH, delete, {"task_background": "Later."})
-    assert "setup_draft" not in results[1]
+    results = await _turn(phone, *before, delete, {"task_background": "Later."})
+    assert "setup_draft" not in results[-1]
     assert phone.call("GET", _DRAFT, params=_CHAT).json()["draft"] is None
 
 
@@ -962,6 +969,8 @@ def test_the_server_saves_or_names_each_key_of_the_open_page() -> None:
     assert covered == set(_AGENT["keys"]) - set(_AGENT["notSavedByServer"])
     unsaved = dict.fromkeys(_AGENT["notSavedByServer"], "x")
     assert apply_wizard_patch(_state(), unsaved)[1:] == ([], _AGENT["notSavedByServer"])
+    refused = dict.fromkeys(_AGENT["refusedInPhoneChat"], True)
+    assert apply_wizard_patch(_state(), refused) == (_state(), [], _AGENT["refusedInPhoneChat"])
     wrong = {"task_objective": 3, "optimizer_choice": "other", "max_cost_cents": -1, "workspace_files": {"a": 1}}
     assert apply_wizard_patch(_state(), wrong) == (_state(), [], list(wrong))
 

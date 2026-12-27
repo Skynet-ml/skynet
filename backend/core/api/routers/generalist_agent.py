@@ -3226,8 +3226,9 @@ async def _wrap_with_persistence(
     lease_closed = False
     # A phone turn's save can take the lease in its thread, after a cancel read ``lease_started``.
     patch_saved = False
-    # The last delete of the draft before this turn's first tool, so a save never brings back a submitted setup.
-    setup_deleted: int | None = None
+    # The last delete of the draft at this turn's start, so a save never brings back a setup submitted since.
+    # After a failed read, 0 makes a draft that is deleted stay deleted.
+    setup_deleted = 0
 
     def _hold_lease_sync() -> None:
         """Take or renew the agent's setup lease unless the turn released it."""
@@ -3272,7 +3273,7 @@ async def _wrap_with_persistence(
                 owner,
                 str(conversation_id),
                 patch,
-                deleted_before=setup_deleted or 0,
+                deleted_before=setup_deleted,
                 lease=not lease_closed,
             )
             lease_started = lease_started or held
@@ -3609,6 +3610,11 @@ async def _wrap_with_persistence(
             await _save_on_user_row({"helpers": None})
 
     try:
+        if phone_owner is not None and conversation_id and job_store is not None:
+            try:
+                setup_deleted = await asyncio.to_thread(deleted_setup_revision, job_store, phone_owner, conversation_id)
+            except Exception:
+                logger.exception("Failed to read the setup draft of a phone turn")
         if conversation_id and job_store is not None:
             meta: dict[str, Any] = {"conversation_id": conversation_id, "title": title or "", **(saved_times or {})}
             if user_message_id is not None:
@@ -3744,13 +3750,6 @@ async def _wrap_with_persistence(
                 if data.get("tool") in SETUP_DRAFT_WRITE_TOOLS and not lease_started and job_store is not None:
                     lease_started = True
                     await _hold_lease()
-                if phone_owner is not None and setup_deleted is None and conversation_id and job_store is not None:
-                    try:
-                        setup_deleted = await asyncio.to_thread(
-                            deleted_setup_revision, job_store, phone_owner, conversation_id
-                        )
-                    except Exception:
-                        logger.exception("Failed to read the setup draft of a phone turn")
                 if tid:
                     tool_calls[tid] = _open_call(tid, data)
                     tool_order.append(tid)

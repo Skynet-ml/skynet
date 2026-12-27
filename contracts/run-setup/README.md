@@ -9,7 +9,9 @@ The browser and the server both turn a wizard setup into the body of
   secrets, the repository's own files, the sandbox providers and the limit.
 - `agent-patch.json`: patches of the setup agent and the setup that each one
   gives. `keys` lists each key that the open page applies. `notSavedByServer`
-  lists the keys that need the page.
+  lists the keys that need the page. `refusedInPhoneChat` lists the keys that
+  the page applies outside that handler, from a tool that a phone chat cannot
+  use.
 - `draft-fields.json`: each field that a draft can hold.
 
 Readers:

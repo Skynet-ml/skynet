@@ -29,6 +29,9 @@
     "expected_field",
     "staged_dataset_id"
   ],
+  "refusedInPhoneChat": [
+    "repo_created_by_skynet"
+  ],
   "cases": [
     {
       "name": "the text fields, the choices and the limit",
