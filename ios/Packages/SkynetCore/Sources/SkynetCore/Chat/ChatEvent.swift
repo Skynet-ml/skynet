@@ -54,11 +54,11 @@ public struct ChatFrame: Sendable, Equatable {
     public var unknownFields: [String: ChatJSON]
 
     /// Read one server-sent event; nil when its data is no JSON object.
-    public init?(id: String?, event name: String, data: String) {
+    public init?(id: Int?, event name: String, data: String) {
         guard case let .object(object)? = try? JSONDecoder().decode(ChatJSON.self, from: Data(data.utf8)) else {
             return nil
         }
-        self.id = id.flatMap { Int($0) }
+        self.id = id
         var fields = ChatFields(object)
         if let known = ChatEvent(name: name, fields: &fields) {
             event = known

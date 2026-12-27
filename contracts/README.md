@@ -46,6 +46,8 @@ These events stay inside the server and have no entry: `context_state`, `turn_me
 ### Frames, ids and a rejoin
 
 - A frame can have an `id:` line with a whole number that increases. A stream with no ids is valid.
+  The id of the turn's log and a colon can come before the number (`<log id>:<number>`). When the log
+  id changes, a client loads the stored chat and starts again from the first event of the turn.
 - After a lost connection, a client asks for the events after its last id.
 - A client ignores a frame whose id is not newer than its last one.
 - `done` and `error` end the turn. After them, only `turn_stats`, `conversation_title` and `turn_billed`

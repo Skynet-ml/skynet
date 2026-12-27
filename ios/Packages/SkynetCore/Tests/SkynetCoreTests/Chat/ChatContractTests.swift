@@ -10,7 +10,7 @@ import Testing
         var chat = ChatTranscript()
         chat.startTurn(fixture.userMessage)
         for (index, event) in fixture.log.enumerated() {
-            chat.apply(try #require(ChatFrame(id: event.id, event: event.name, data: event.data)).event)
+            chat.apply(try #require(ChatFrame(event)).event)
             for checkpoint in fixture.checkpoints where checkpoint.afterEvents == index + 1 {
                 #expect(chat.neutral == checkpoint.transcript, "after \(index + 1) events")
             }
@@ -24,7 +24,7 @@ import Testing
     @Test(arguments: ChatFixture.all)
     func onlyFreeNamesAreUnknown(_ fixture: ChatFixture) throws {
         for event in fixture.events {
-            let frame = try #require(ChatFrame(id: event.id, event: event.name, data: event.data))
+            let frame = try #require(ChatFrame(event))
             if case let .unknown(name, _) = frame.event { #expect(name.hasPrefix("x_")) }
             #expect(frame.unknownFields.keys.allSatisfy { $0.hasPrefix("x_") }, "\(event.name)")
         }
@@ -32,7 +32,7 @@ import Testing
 
     @Test func anUnknownEventAndAnUnknownFieldAreKept() throws {
         let events = ChatFixture.named("unknown").events
-        let frames = events.compactMap { ChatFrame(id: $0.id, event: $0.name, data: $0.data) }
+        let frames = events.compactMap { ChatFrame($0) }
         #expect(frames.count == events.count)
         #expect(frames[0].unknownFields == ["x_colour": .string("blue")])
         #expect(frames[1].event == .unknown(name: "x_future_event", data: ["value": .integer(1)]))
@@ -56,7 +56,7 @@ import Testing
         ])
         chat.startTurn("five")
         let data = #"{"summary":"s","reason":"threshold","summarized_turns":2,"kept_turns":2}"#
-        chat.apply(try #require(ChatFrame(id: "1", event: "compaction", data: data)).event)
+        chat.apply(try #require(ChatFrame(id: 1, event: "compaction", data: data)).event)
         #expect(chat.messages.map { $0.compaction?.summary } == [nil, nil, "s", nil, nil, nil])
     }
 

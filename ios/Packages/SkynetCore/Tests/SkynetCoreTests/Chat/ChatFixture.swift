@@ -11,7 +11,7 @@ struct ChatFixture: Sendable, CustomTestStringConvertible {
     }
 
     var name: String
-    var events: [ChatStreamResponse.Event]
+    var events: [ServerSentEvent]
     var userMessage: String
     var stopAfter: Int?
     var checkpoints: [Checkpoint]
@@ -33,7 +33,8 @@ struct ChatFixture: Sendable, CustomTestStringConvertible {
     private init(name: String, in folder: URL) throws {
         self.name = name
         let stream = try String(contentsOf: folder.appending(path: "\(name).sse"), encoding: .utf8)
-        events = stream.components(separatedBy: "\n\n").compactMap(Self.event)
+        var parser = ServerSentEventParser()
+        events = try parser.append(stream.utf8)
         let file = try Data(contentsOf: folder.appending(path: "\(name).expected.json"))
         let expected = try JSONDecoder().decode(ChatJSON.self, from: file).object!
         userMessage = expected["user_message"]!.string!
@@ -44,24 +45,20 @@ struct ChatFixture: Sendable, CustomTestStringConvertible {
         transcript = expected["transcript"]!
     }
 
-    /// Read one frame of a file that is complete. The app's parser of live bytes has its own tests.
-    private static func event(_ frame: String) -> ChatStreamResponse.Event? {
-        let lines = frame.split(separator: "\n")
-        func field(_ name: String) -> String? {
-            lines.first { $0.hasPrefix(name + ": ") }.map { String($0.dropFirst(name.count + 2)) }
-        }
-        guard let name = field("event"), let data = field("data") else { return nil }
-        return .init(id: field("id"), name: name, data: data)
-    }
-
     /// The events with each id once, as the server's log has them.
-    var log: [ChatStreamResponse.Event] {
+    var log: [ServerSentEvent] {
         var last = 0
         return events.filter { event in
-            guard let id = event.id.flatMap({ Int($0) }), id > last else { return false }
+            guard let id = Int(event.lastEventID), id > last else { return false }
             last = id
             return true
         }
+    }
+}
+
+extension ChatFrame {
+    init?(_ event: ServerSentEvent) {
+        self.init(id: Int(event.lastEventID), event: event.name, data: event.data)
     }
 }
 

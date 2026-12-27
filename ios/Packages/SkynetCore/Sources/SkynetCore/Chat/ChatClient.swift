@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// What a new turn sends. The server builds the history from the stored messages.
 public struct ChatTurnRequest: Sendable, Equatable {
@@ -69,22 +72,26 @@ public enum ChatUpdate: Sendable, Equatable {
 }
 
 /// The chat's calls to the server: send, follow a turn, stop, steer and approve.
+///
+/// `streams` and `sender` add the access token to each request.
 public struct ChatClient: Sendable {
     /// Joins that fail one after another before the client gives up.
     static let maxAttempts = 6
-    /// The response header with the id of the turn's log (SKY-1699).
-    static let logHeader = "x-turn-log-id"
 
     private static let root = "/optimizations/generalist-agent"
 
-    private let connection: any ChatConnection
+    private let host: URL
+    private let streams: any EventStreamConnection
+    private let sender: any ChatRequestSender
     private let pause: @Sendable (Duration) async throws -> Void
 
     public init(
-        connection: any ChatConnection,
+        host: URL, streams: any EventStreamConnection, sender: any ChatRequestSender,
         pause: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
-        self.connection = connection
+        self.host = host
+        self.streams = streams
+        self.sender = sender
         self.pause = pause
     }
 
@@ -129,22 +136,25 @@ public struct ChatClient: Sendable {
     }
 
     private func post(_ path: String, _ fields: [String: ChatJSON]) async throws -> [String: ChatJSON] {
-        let request = try Self.request(path, .object(fields))
-        let response: ChatResponse
-        do { response = try await connection.send(request) } catch { throw Self.failure(error) }
-        guard (200..<300).contains(response.status) else {
-            throw ChatFailure(status: response.status, body: response.body)
+        let request = try request(path, body: .object(fields))
+        let answer: (status: Int, body: Data)
+        do { answer = try await sender.send(request) } catch { throw Self.failure(error) }
+        guard (200..<300).contains(answer.status) else {
+            throw ChatFailure(status: answer.status, body: answer.body)
         }
-        return (try? JSONDecoder().decode(ChatJSON.self, from: response.body))?.object ?? [:]
+        return (try? JSONDecoder().decode(ChatJSON.self, from: answer.body))?.object ?? [:]
     }
 
-    private static func request(_ path: String, _ body: ChatJSON) throws -> ChatRequest {
+    private func request(_ path: String, body: ChatJSON? = nil) throws -> URLRequest {
+        var request = URLRequest(url: host.appending(path: path))
+        guard let body else { return request }
         let encoder = JSONEncoder()
         // A repeated send is the same request, byte for byte.
         encoder.outputFormatting = .sortedKeys
-        return ChatRequest(
-            method: "POST", path: path, headers: ["Content-Type": "application/json", "Accept": "text/event-stream"],
-            body: try encoder.encode(body))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try encoder.encode(body)
+        return request
     }
 
     private static func failure(_ error: any Error) -> any Error {
@@ -173,8 +183,9 @@ public struct ChatClient: Sendable {
         var turnID: String?
         let updates: AsyncThrowingStream<ChatUpdate, any Error>.Continuation
 
-        private var lastID = 0
-        private var logID: String?
+        /// The newest event's id, as the server wrote it.
+        private var lastID: String?
+        private var log: String?
         private var received = false
         private var ended = false
         private var failures = 0
@@ -203,7 +214,7 @@ public struct ChatClient: Sendable {
                 try Task.checkCancellation()
                 failures += 1
                 // Without a turn id and event ids, a rejoin would start a second turn or repeat text.
-                let canJoin = !received || (turnID != nil && lastID > 0)
+                let canJoin = !received || (turnID != nil && lastID != nil)
                 guard canJoin, failures <= ChatClient.maxAttempts else {
                     if !ended { updates.yield(.lost) }
                     return
@@ -216,39 +227,43 @@ public struct ChatClient: Sendable {
 
         /// Read one connection to its end. True when nothing more can come.
         private mutating func readConnection() async throws -> Bool {
-            let response = try await client.connection.open(try request())
-            switch response.status {
-            case 200..<300: break
-            case 410:
+            let stream: EventStream
+            do {
+                stream = try await client.streams.open(try request())
+            } catch EventStreamError.status(410) {
                 if !ended { updates.yield(.gone) }
                 return true
-            // The server or the way to it is down for a moment. A send may repeat too: its id starts one turn only.
-            case 500...: return false
-            default: throw ChatFailure(status: response.status, body: response.body)
+            } catch let EventStreamError.status(status) where status < 500 {
+                throw ChatFailure.refused(status: status, code: nil)
+            } catch EventStreamError.contentType {
+                guard failures > 0, turnID == nil else { throw ChatFailure.unreadable }
+                // The first send arrived, and its turn ended already (SKY-1714).
+                updates.yield(.gone)
+                return true
             }
-            if let log = response.headers[ChatClient.logHeader] {
-                if let logID, logID != log {
-                    self.logID = log
-                    lastID = 0
-                    failures += 1
-                    guard failures <= ChatClient.maxAttempts else { return false }
-                    updates.yield(.restarted)
-                    // This answer can miss the first events of the new log, so the next one asks for all.
-                    return try await readConnection()
+            var previous: (id: String, isNew: Bool)?
+            for try await event in stream {
+                let place = Place(event.lastEventID)
+                if let place, place.log != log {
+                    if log == nil || lastID == nil {
+                        log = place.log
+                    } else {
+                        return try await restart()
+                    }
                 }
-                logID = log
-            }
-            // The answer to a repeated send of a turn that ended is no stream (SKY-1714).
-            if let id = (try? JSONDecoder().decode(ChatJSON.self, from: response.body))?.object?["turn_id"]?.string {
-                turnID = id
-                return false
-            }
-            for try await event in response.events {
-                guard let frame = ChatFrame(id: event.id, event: event.name, data: event.data) else { continue }
-                if let id = frame.id {
-                    guard id > lastID else { continue }
-                    lastID = id
-                }
+                // The parser repeats the last id for an event that has none. Such an event goes with the one before it.
+                let isNew =
+                    if let previous, previous.id == event.lastEventID {
+                        previous.isNew
+                    } else if let place, let last = lastID.flatMap(Place.init) {
+                        place.number > last.number
+                    } else {
+                        true
+                    }
+                previous = (event.lastEventID, isNew)
+                guard isNew else { continue }
+                if place != nil { lastID = event.lastEventID }
+                guard let frame = ChatFrame(id: place?.number, event: event.name, data: event.data) else { continue }
                 failures = 0
                 received = true
                 switch frame.event {
@@ -261,16 +276,36 @@ public struct ChatClient: Sendable {
             return false
         }
 
-        private func request() throws -> ChatRequest {
-            if let turnID {
-                let headers = ["Accept": "text/event-stream"].merging(
-                    lastID > 0 ? ["Last-Event-ID": String(lastID)] : [:], uniquingKeysWith: { $1 })
-                let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
-                let id = turnID.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
-                return ChatRequest(method: "GET", path: "\(ChatClient.root)/turns/\(id)/events", headers: headers)
+        /// The server has a new log of the turn. This answer can miss its first events, so the next one asks for all.
+        private mutating func restart() async throws -> Bool {
+            (log, lastID, ended) = (nil, nil, false)
+            failures += 1
+            guard failures <= ChatClient.maxAttempts else { return false }
+            updates.yield(.restarted)
+            return try await readConnection()
+        }
+
+        private func request() throws -> URLRequest {
+            guard let turnID else {
+                guard let start else { throw ChatFailure.unreadable }
+                return try client.request(ChatClient.root, body: start.json)
             }
-            guard let start else { throw ChatFailure.unreadable }
-            return try ChatClient.request(ChatClient.root, start.json)
+            var request = try client.request("\(ChatClient.root)/turns/\(turnID)/events")
+            if let lastID { request.setValue(lastID, forHTTPHeaderField: "Last-Event-ID") }
+            return request
+        }
+    }
+
+    /// The place of an event: `<number>`, or `<log id>:<number>`. The number increases in one log.
+    private struct Place {
+        var log: String
+        var number: Int
+
+        init?(_ id: String) {
+            let parts = id.split(separator: ":", omittingEmptySubsequences: false)
+            guard let number = parts.last.flatMap({ Int($0) }) else { return nil }
+            self.number = number
+            log = parts.dropLast().joined(separator: ":")
         }
     }
 }

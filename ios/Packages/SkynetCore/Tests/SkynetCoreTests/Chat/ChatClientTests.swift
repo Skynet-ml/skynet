@@ -3,9 +3,14 @@ import Testing
 
 @testable import SkynetCore
 
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
 @Suite struct ChatClientTests {
     private func client(_ server: FakeChatServer) -> ChatClient {
-        ChatClient(connection: server, pause: { _ in })
+        ChatClient(
+            host: URL(string: "https://api.example.com")!, streams: server, sender: server, pause: { _ in })
     }
 
     /// Follow a turn as the chat screen does.
@@ -57,12 +62,14 @@ import Testing
         #expect(result.chat.turnID == "t-rejoin")
 
         let requests = await server.requests
-        #expect(requests.map(\.method) == ["POST", "POST", "GET", "GET"])
+        #expect(requests.map(\.httpMethod) == ["POST", "POST", "GET", "GET"])
         // The repeated send has the same id, so the server starts one turn.
         #expect(requests[0] == requests[1])
-        #expect(requests.map(\.path).last == "/optimizations/generalist-agent/turns/t-rejoin/events")
-        #expect(requests.map { $0.headers["Last-Event-ID"] } == [nil, nil, "3", "5"])
-        let body = try JSONDecoder().decode(ChatJSON.self, from: try #require(requests[0].body))
+        #expect(
+            requests.last?.url?.absoluteString
+                == "https://api.example.com/optimizations/generalist-agent/turns/t-rejoin/events")
+        #expect(requests.map { $0.value(forHTTPHeaderField: "Last-Event-ID") } == [nil, nil, "3", "5"])
+        let body = try JSONDecoder().decode(ChatJSON.self, from: try #require(requests[0].httpBody))
         #expect(
             body
                 == .object([
@@ -72,20 +79,37 @@ import Testing
                 ]))
     }
 
+    /// An id can name its log, so that a client sees a new one.
     @Test func aNewLogStartsTheTurnAgainFromItsFirstEvent() async throws {
         let fixture = ChatFixture.named("tools")
-        let server = FakeChatServer(fixture.log, cuts: [9])
-        await server.beforeRejoin { $0.restart(fixture.log, logID: "log-2") }
+        func log(_ name: String) -> [ServerSentEvent] {
+            fixture.log.map { .init(name: $0.name, data: $0.data, lastEventID: "\(name):\($0.lastEventID)") }
+        }
+        let server = FakeChatServer(log("a"), cuts: [9])
+        await server.replaceLog(log("b"))
         let result = try await play(fixture, client(server).follow(turnID: "t-1"))
         #expect(result.chat.neutral == fixture.transcript)
         #expect(result.updates.filter { $0 == .restarted }.count == 1)
-        #expect(await server.requests.map { $0.headers["Last-Event-ID"] } == [nil, "9", nil])
+        let lastIDs = await server.requests.map { $0.value(forHTTPHeaderField: "Last-Event-ID") }
+        #expect(lastIDs == [nil, "a:9", nil])
+    }
+
+    /// The parser gives an event without an id the id before it. That is no repeat.
+    @Test func aLateEventWithoutAnIdStillCounts() async throws {
+        let fixture = ChatFixture.named("text")
+        let log = fixture.log.map { event in
+            var event = event
+            if ["turn_stats", "turn_billed", "conversation_title"].contains(event.name) { event.lastEventID = "" }
+            return event
+        }
+        let result = try await play(fixture, client(FakeChatServer(log)).follow(turnID: "t-1"))
+        #expect(result.chat.neutral == fixture.transcript)
     }
 
     @Test func aLogThatIsGoneEndsTheFollow() async throws {
         let fixture = ChatFixture.named("text")
         let server = FakeChatServer(fixture.log, cuts: [4])
-        await server.refuse([200, 410])
+        await server.refuse([nil, .status(410)])
         let result = try await play(fixture, client(server).follow(turnID: "t-1"))
         #expect(result.updates.last == .gone)
         #expect(result.updates.count == 6)
@@ -95,7 +119,7 @@ import Testing
     @Test func aShortServerErrorDoesNotEndTheFollow() async throws {
         let fixture = ChatFixture.named("text")
         let server = FakeChatServer(fixture.log, cuts: [4])
-        await server.refuse([200, 503, 502])
+        await server.refuse([nil, .status(503), .status(502)])
         let result = try await play(fixture, client(server).follow(turnID: "t-1"))
         #expect(result.chat.neutral == fixture.transcript)
         #expect(result.updates.contains(.reconnecting(attempt: 3)))
@@ -105,7 +129,7 @@ import Testing
     @Test func aStreamWithoutIdsIsNeverSentAgain() async throws {
         let log = ChatFixture.named("text").log.prefix(4).map { event in
             var event = event
-            event.id = nil
+            event.lastEventID = ""
             return event
         }
         let server = FakeChatServer(log, cuts: [4])
@@ -116,20 +140,29 @@ import Testing
         #expect(await server.requests.count == 1)
     }
 
-    @Test func aRefusedSendThrowsItsCode() async throws {
+    /// The first send arrived, but its answer did not. The second one finds a turn that ended.
+    @Test func aRepeatedSendOfAnEndedTurnLoadsTheStoredChat() async throws {
         let server = FakeChatServer([])
-        await server.refuse([402])
-        await #expect(throws: ChatFailure.refused(status: 402, code: "some.code")) {
+        await server.refuse([.status(503), .contentType("application/json")])
+        let turn = ChatTurnRequest(message: "Hi", conversationID: "c-1")
+        let result = try await play(ChatFixture.named("text"), client(server).send(turn))
+        #expect(result.updates == [.reconnecting(attempt: 1), .gone])
+    }
+
+    @Test func aRefusedSendThrowsItsStatus() async throws {
+        let server = FakeChatServer([])
+        await server.refuse([.status(402)])
+        await #expect(throws: ChatFailure.refused(status: 402, code: nil)) {
             for try await _ in self.client(server).send(ChatTurnRequest(message: "Hi", conversationID: nil)) {}
         }
     }
 
     @Test func stopSteerAndApproveSendWhatTheServerReads() async throws {
         let server = FakeChatServer([])
-        await server.answer("/optimizations/generalist-agent/stop", ChatResponse(status: 204))
-        await server.answer("/optimizations/agent-steer", ChatResponse(status: 200, body: Data(#"{"id":"st-1"}"#.utf8)))
+        await server.answer("/optimizations/generalist-agent/stop", 204)
+        await server.answer("/optimizations/agent-steer", 200, #"{"id":"st-1"}"#)
         await server.answer(
-            "/optimizations/generalist-agent/confirm", ChatResponse(status: 200, body: Data(#"{"resolved":true}"#.utf8))
+            "/optimizations/generalist-agent/confirm", 200, #"{"resolved":true}"#
         )
         let client = client(server)
         try await client.stop(steerKey: "k1")
@@ -137,7 +170,9 @@ import Testing
         #expect(try await client.approve("e1", approved: true, forChat: true))
         #expect(try await client.approve("e2", approved: false, note: "Keep it"))
 
-        let bodies = try await server.requests.map { try JSONDecoder().decode(ChatJSON.self, from: $0.body ?? Data()) }
+        let bodies = try await server.requests.map {
+            try JSONDecoder().decode(ChatJSON.self, from: $0.httpBody ?? Data())
+        }
         #expect(
             bodies == [
                 .object(["steer_key": .string("k1")]),
@@ -153,7 +188,7 @@ import Testing
     @Test func aRefusedAnswerThrows() async throws {
         let server = FakeChatServer([])
         await server.answer(
-            "/optimizations/generalist-agent/stop", ChatResponse(status: 404, body: Data(#"{"code":"no.turn"}"#.utf8)))
+            "/optimizations/generalist-agent/stop", 404, #"{"code":"no.turn"}"#)
         await #expect(throws: ChatFailure.refused(status: 404, code: "no.turn")) {
             try await self.client(server).stop(steerKey: "k1")
         }
