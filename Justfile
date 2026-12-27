@@ -80,6 +80,20 @@ desktop-release version *args:
 desktop-windows:
     cd desktop && npm ci && npm run build:win
 
+# Run the scripts in ios/scripts/generate.d, then make the Xcode project
+ios-generate:
+    bash ios/scripts/generate.sh
+
+# Needs a Mac with Xcode. A second start waits for the first.
+# Build the iPhone app, then run its unit tests and the smoke test on a simulator
+ios-check:
+    node ios/scripts/check.mjs
+
+# Send an iPhone build to TestFlight: archive, verify, upload (ios/scripts/release.mjs)
+[positional-arguments]
+ios-release version *args:
+    node ios/scripts/release.mjs "$@"
+
 # Start a local AWS Emulator in Docker (docs/agents/aws-emulator.md)
 aws-emulator:
     bash scripts/aws-emulator.sh start
