@@ -1721,7 +1721,14 @@ def _last_reply(session: Session, shown: Sequence[ColumnElement[bool]]) -> list[
     # A reply can hold megabytes of tool results.
     newest = (
         select(AgentMessageModel)
-        .options(load_only(AgentMessageModel.role, AgentMessageModel.model, AgentMessageModel.router_metadata))
+        .options(
+            load_only(
+                AgentMessageModel.created_at,
+                AgentMessageModel.role,
+                AgentMessageModel.model,
+                AgentMessageModel.router_metadata,
+            )
+        )
         .where(*shown)
         .order_by(AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc())
         .limit(1)
