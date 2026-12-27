@@ -41,6 +41,30 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["submit-email"].waitForExistence(timeout: Self.wait))
     }
 
+    /// The answers come from `Features/Chat/ChatFakeServer.swift`.
+    @MainActor func testAPersonSendsAMessageAndApprovesACommand() {
+        let app = launch()
+        signIn(app)
+        app.tabBars.buttons["Chat"].tap()
+        XCTAssertTrue(app.buttons["new-chat"].waitForExistence(timeout: Self.wait))
+        app.buttons["new-chat"].tap()
+        let draft = app.descendants(matching: .any).matching(identifier: "chat-draft").firstMatch
+        XCTAssertTrue(draft.waitForExistence(timeout: Self.wait))
+        draft.tap()
+        draft.typeText("Say hello")
+        app.buttons["chat-send"].tap()
+
+        XCTAssertTrue(app.element(saying: "echo hello").waitForExistence(timeout: Self.wait))
+        let confirm = app.buttons["Confirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: Self.wait))
+        // The button takes no tap in its first moment.
+        let isEnabled = expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: confirm)
+        wait(for: [isEnabled], timeout: Self.wait)
+        confirm.tap()
+        XCTAssertTrue(app.element(saying: "The command ran.").waitForExistence(timeout: Self.wait))
+        XCTAssertFalse(confirm.exists)
+    }
+
     @MainActor func testAPersonDeletesTheAccount() {
         let app = launch()
         signIn(app)

@@ -109,6 +109,54 @@ import Testing
         #expect(user.dropLast().allSatisfy { $0.kind == .user(files: []) })
     }
 
+    @Test func aMessageWithAFileShowsOnlyItsOwnWords() {
+        var message = ChatMessage(
+            role: .user, text: "<attached_file name=\"notes.md\">\nsecret plan\n</attached_file>\n\nRead this", id: 1)
+        message.media = [file("notes.md")]
+        var feed = ChatFeed<FakeMarkdown>()
+        feed.update(state([ChatRow(id: "u", content: .user(message))]))
+        #expect(feed.turn.compactMap(part).map(\.text) == ["Read this"])
+    }
+
+    private static func block(_ name: String, id: String? = nil) -> String {
+        "<attached_file name=\"\(name)\"\(id.map { " id=\"\($0)\"" } ?? "")>\nsecret plan\n</attached_file>"
+    }
+
+    private func media(_ name: String, card: String? = nil) -> ChatToolMedia {
+        var media = file(name)
+        media.card = card
+        return media
+    }
+
+    /// An old message has the block of a file and no stored file. Each file has its name in the row one time.
+    @Test func aFileThatIsOnlyInTheTextStillHasItsName() {
+        func names(_ text: String, _ stored: [ChatToolMedia]) -> [String] {
+            var message = ChatMessage(role: .user, text: text, id: 1)
+            message.media = stored
+            var feed = ChatFeed<FakeMarkdown>()
+            feed.update(state([ChatRow(id: "u", content: .user(message))]))
+            let parts = feed.turn.compactMap(part)
+            #expect(parts.allSatisfy { !$0.text.contains("secret") && !$0.text.contains("attached_file") })
+            guard let last = parts.last, case let .user(files) = last.kind else { return [] }
+            for file in files { #expect(last.spoken(author: "You").contains(file.shownName)) }
+            return files.map(\.shownName)
+        }
+        let (a, b) = (Self.block("a.md"), Self.block("b.md", id: "1"))
+        #expect(names("Read it\n\n\(a)", []) == ["a.md"])
+        #expect(names(a, []) == ["a.md"])
+        #expect(names("\(a)\n\n\(b)", []) == ["a.md", "b.md"])
+        // The stored file of a block: by its card, or by its name when it has none.
+        #expect(names(b, [media("stored name.md", card: "1")]) == ["stored name.md"])
+        #expect(names("\(a)\n\n\(b)", [media("a.md"), media("b.md", card: "1")]) == ["a.md", "b.md"])
+        #expect(names(Self.block("a_b.md"), [media("a\"b.md")]) == ["a\"b.md"])
+        // One stored file stands for one block, and a file of another block for none.
+        #expect(names("\(a)\n\n\(a)", [media("a.md")]) == ["a.md", "a.md"])
+        #expect(names(a, [media("a.md", card: "9")]) == ["a.md", "a.md"])
+        #expect(names(b, [media("photo.jpg")]) == ["photo.jpg", "b.md"])
+        #expect(names("No file", [media("photo.jpg")]) == ["photo.jpg"])
+        #expect(names(Self.block(""), []) == ["document"])
+    }
+
     // MARK: Labels
 
     @Test func aLabelHasOnlyThePartsThatExist() {

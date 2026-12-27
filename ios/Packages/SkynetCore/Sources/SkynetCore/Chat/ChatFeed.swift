@@ -129,7 +129,7 @@ public struct ChatFeed<Document: ChatMarkdownDocument> {
             switch row.content {
             case let .answer(text): add(text, row, .answer)
             case let .plan(text): add(text, row, .plan)
-            case let .user(message): add(message.text, row.id) { .user(files: $0 ? message.media : []) }
+            case let .user(message): add(message.shownText, row.id) { .user(files: $0 ? message.shownFiles : []) }
             default:
                 let isOpen = open.contains(row.id)
                 items.append(.row(row, isOpen: isOpen))

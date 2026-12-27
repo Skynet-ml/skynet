@@ -29,9 +29,39 @@ import Testing
         "detail.cut", "notice.compaction",
     ].map { "mobile.chat.\($0)" }
 
+    /// The words of the composer, its cards and the settings of a new chat.
+    private static let composerKeys = [
+        "placeholder", "send", "steer", "stop", "chips", "attach", "attach.photos", "attach.files",
+        "again.action", "again.steer", "reason.files_during_turn", "reason.too_long", "reason.uploading",
+        "reason.failed_file", "notice.not_confirmed", "notice.newer", "notice.stop_failed",
+        "notice.take_back_failed", "notice.take_back_unsure", "notice.already_read", "notice.returned",
+        "notice.returned_unsure", "notice.note_too_long", "notice.too_many_files",
+        "notice.files_not_seen", "file.uploading", "file.too_large", "file.unsupported", "file.failed",
+        "file.remove", "file.storage_full", "steer.take_back", "steer.waiting",
+        "approval.confirm_for_chat", "approval.confirm", "approval.sent", "approval.end.approved",
+        "approval.end.declined", "approval.end.approved_elsewhere", "approval.end.declined_elsewhere",
+        "approval.end.expired", "approval.end.turn_ended", "approval.secret_on_computer", "approval.once",
+        "approval.for_chat", "approval.decline", "approval.once_with_note", "approval.keep_denied",
+        "approval.approve_anyway", "approval.decline_note", "approval.once_note", "approval.failed",
+        "approval.auto_denied", "approval.unsandboxed", "approval.push_runs_ci", "approval.cut",
+        "approval.title.command", "approval.title.code", "approval.title.pull_request",
+        "approval.title.network_host", "approval.title.secret", "approval.title.launch",
+        "approval.title.file_change", "approval.title.file_read", "approval.title.mcp_tool",
+        "approval.title.other", "approval.pull.repository", "approval.pull.branch", "approval.pull.base",
+        "approval.pull.files", "approval.pull.title", "approval.pull.body", "approval.pull.diff",
+        "question.skip", "question.other", "question.many", "question.submit", "repository.none",
+        "repository.cost", "repository.label", "repository.search", "repository.empty", "branch.default",
+        "branch.label", "environment.label", "environment.default", "github.not_connected",
+        "github.expired", "model.label", "model.auto", "effort.label", "effort.default", "effort.none",
+        "effort.minimal", "effort.low", "effort.medium", "effort.high", "effort.xhigh", "effort.max",
+        "trust.label", "trust.supervised", "trust.auto_accept_edits", "trust.auto", "trust.full_access",
+        "trust.supervised.text", "trust.auto_accept_edits.text", "trust.auto.text",
+        "trust.full_access.text",
+    ].map { "mobile.composer.\($0)" }
+
     private static let keys: [String] =
         endings.map(\.textKey) + toolStates.map(\.textKey) + failures.map(\.textKey) + todoStates.map(\.textKey)
-        + ChatToolKind.allCases.map(\.textKey) + screenKeys
+        + ChatToolKind.allCases.map(\.textKey) + screenKeys + composerKeys
 
     @Test(arguments: ["en", "he", "ar"]) func eachKeyHasAText(language: String) throws {
         let path = try #require(Bundle.main.path(forResource: language, ofType: "lproj"))
@@ -46,12 +76,14 @@ import Testing
             Bundle.main.url(
                 forResource: "Localizable", withExtension: "strings", subdirectory: nil, localization: "en"))
         let texts = try #require(NSDictionary(contentsOf: file) as? [String: String])
-        let chatTexts = texts.filter { $0.key.hasPrefix("mobile.chat.") }
+        let chatTexts = texts.filter {
+            $0.key.hasPrefix("mobile.chat.") || $0.key.hasPrefix("mobile.composer.")
+        }
         #expect(!chatTexts.isEmpty)
         for (key, value) in chatTexts {
             // `%1$@` is a placeholder and not a price.
             let text = value.replacing(/%[0-9]+\$/, with: "%")
-            for word in ["add funds", "add credit", "top up", "buy", "http", "$"] {
+            for word in ["add funds", "add credit", "top up", "buy", "price", "http", "$"] {
                 #expect(!text.lowercased().contains(word), "\(key)")
             }
         }

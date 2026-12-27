@@ -312,7 +312,7 @@ private struct ChatEndingRow: View {
 }
 
 extension View {
-    fileprivate func chatCard() -> some View {
+    func chatCard() -> some View {
         frame(maxWidth: .infinity, alignment: .leading)
             .padding(SpacingTokens.md)
             .overlay(RoundedRectangle(cornerRadius: RadiusTokens.xl).stroke(ColorTokens.border.color))

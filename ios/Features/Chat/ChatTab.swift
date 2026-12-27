@@ -1,4 +1,6 @@
+import PhosphorSwift
 import SkynetCore
+import SkynetUI
 import SwiftUI
 
 /// The root of the Chat tab: the chats in the cloud, and the computers of the person.
@@ -13,9 +15,9 @@ struct ChatTab: View {
 
 private struct ChatRoot: View {
     private let session: AppSession
-    private let connection: SignedInChatConnection
     @State private var list: ChatListStore
-    @State private var path: [ChatRoute] = []
+    @State private var pages: ChatPages
+    @State private var path: [ChatPageStore] = []
     @Environment(Connectivity.self) private var connectivity
 
     // It has no account: each call brings its own token.
@@ -23,20 +25,37 @@ private struct ChatRoot: View {
 
     init(session: AppSession) {
         let host = AppConfiguration.current.apiBaseURL
-        let connection = SignedInChatConnection(client: session.client, streams: Self.streams, baseURL: host)
+        let connection = Self.connection(session, host)
         self.session = session
-        self.connection = connection
         _list = State(
             initialValue: ChatListStore(ChatListModel(client: ChatHistoryClient(host: host, sender: connection))))
+        _pages = State(initialValue: ChatPages(host: host, connection: connection))
+    }
+
+    private static func connection(
+        _ session: AppSession, _ host: URL
+    ) -> any ChatRequestSender & EventStreamConnection {
+        #if DEVELOPMENT
+        if let fake = ChatFakeServer.launched { return fake }
+        #endif
+        return SignedInChatConnection(client: session.client, streams: streams, baseURL: host)
     }
 
     var body: some View {
         NavigationStack(path: $path) {
-            ChatListScreen(store: list, balance: session.balance) { path = [ChatRoute(id: $0.id)] }
-                .navigationDestination(for: ChatRoute.self) { route in
-                    ChatPageView(chatID: route.id, connection: connection)
-                        // Another chat at the same place gets its own store.
-                        .id(route)
+            ChatListScreen(store: list, balance: session.balance) { path = [pages.chat($0.id)] }
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        SkynetButton(icon: .notePencil, label: Localized.text("mobile.chat.untitled")) {
+                            path = [pages.newChat()]
+                        }
+                        .accessibilityIdentifier("new-chat")
+                    }
+                }
+                .navigationDestination(for: ChatPageStore.self) { page in
+                    ChatPageView(page: page, balance: session.balance)
+                        // Another chat at the same place starts its own work.
+                        .id(page)
                 }
         }
         .onChange(of: connectivity.isOffline, initial: true) { _, isOffline in
@@ -44,32 +63,31 @@ private struct ChatRoot: View {
         }
         .onChange(of: ChatOpener.shared.request, initial: true) {
             guard let id = ChatOpener.shared.take(for: session.account) else { return }
-            path = [ChatRoute(id: id)]
+            path = [pages.chat(id)]
         }
     }
 }
 
-private struct ChatRoute: Hashable {
-    let id: String
-}
-
-/// Keeps the store of one opened chat for as long as its page is open.
+/// One chat: its transcript, with the composer below it.
 private struct ChatPageView: View {
-    @State private var store: ChatStore
+    let page: ChatPageStore
+    let balance: BalanceModel
     @Environment(Connectivity.self) private var connectivity
 
-    init(chatID: String, connection: SignedInChatConnection) {
-        let host = AppConfiguration.current.apiBaseURL
-        let source = CloudChatSource(
-            conversationID: chatID, history: ChatHistoryClient(host: host, sender: connection),
-            client: ChatClient(host: host, streams: connection, sender: connection))
-        _store = State(initialValue: ChatStore(ChatModel(source: source)))
-    }
-
     var body: some View {
-        ChatTranscriptScreen(store: store)
-            .onChange(of: connectivity.isOffline, initial: true) { _, isOffline in
-                store.model.networkChanged(isOnline: !isOffline)
+        ChatTranscriptScreen(store: page.chat) {
+            if page.chat.page.phase == .ready {
+                // The transcript gives its room to a card that needs an answer.
+                ChatComposerView(page: page).layoutPriority(1)
             }
+        }
+        .chatWhileOnScreen(start: { page.composer.start() }, stop: { page.composer.stop() })
+        .onChange(of: connectivity.isOffline, initial: true) { _, isOffline in
+            page.composer.chat.networkChanged(isOnline: !isOffline)
+        }
+        .onChange(of: page.input.state.notice) { _, notice in
+            guard notice == .emptyBalance else { return }
+            Task { await balance.load() }
+        }
     }
 }

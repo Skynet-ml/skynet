@@ -10,7 +10,8 @@ import FoundationNetworking
 @Suite struct ChatClientTests {
     private func client(_ server: FakeChatServer) -> ChatClient {
         ChatClient(
-            host: URL(string: "https://api.example.com")!, streams: server, sender: server, pause: { _ in })
+            host: URL(string: "https://api.example.com")!, streams: server, sender: server,
+            pause: { _ in })
     }
 
     /// Follow a turn as the chat screen does.

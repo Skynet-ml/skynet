@@ -13,6 +13,7 @@ public struct ChatSummary: Sendable, Equatable, Identifiable {
     /// The server puts pinned chats before all others.
     public internal(set) var isPinned: Bool
     public let updatedAt: Date?
+    let createdAt: Date?
     public internal(set) var activity: Activity
     /// The turn that runs now.
     public let turnID: String?
@@ -23,6 +24,7 @@ public struct ChatSummary: Sendable, Equatable, Identifiable {
         title = object["title"]?.string ?? ""
         isPinned = object["pinned"]?.bool ?? false
         updatedAt = object["updated_at"]?.date
+        createdAt = object["created_at"]?.date
         activity = object["activity"]?.string.flatMap(Activity.init) ?? .idle
         turnID = object["turn_id"]?.string
     }
