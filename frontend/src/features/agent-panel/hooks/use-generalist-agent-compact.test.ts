@@ -29,6 +29,7 @@ const stubs: Record<string, string> = {
   "@/shared/lib/user-error":
     "export const knownErrorCodeMessage = (c, p) => (c === 'agent.cli.updating' ? `${c}:${p?.cli}` : undefined);",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
+  "@/shared/lib/model-catalog": "export const isSavedKeyPick = (pick) => !!pick && pick.includes('::');",
   "@/shared/lib/runtime-env": "export const isLocalMode = () => true;",
   "@/shared/lib/api":
     "export const webPicked = () => false;" +

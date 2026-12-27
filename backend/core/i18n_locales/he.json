@@ -223,6 +223,7 @@
     "dataset.library.not_found": "ה{term.dataset} לא נמצא בספרייה שלך.",
     "dataset.library.forbidden": "אין לך הרשאה לבצע פעולה זו על ה{term.dataset}.",
     "agent.approval.unknown_call_id": "אין אישור ממתין ל-call_id שצוין.",
+    "agent.own_key.failed": "המפתח שלכם של {provider} נכשל. לא נוצל קרדיט עבור המודל. בדקו את המפתח בהגדרות או בחרו מודל אחר. פרטים: {reason}",
     "agent.cli.rollback_unavailable": "הספק הזה לא תומך בהחזרה של היסטוריית השיחה. פתחו שיחה חדשה במקום.",
     "agent.cli.command_needs_code_mode": "השיחה הזו התחילה במצב קוד, ולכן הפקודה לא רצה. הפעילו את מצב קוד וצאו ממצב „אוטומטי”, או שלחו קודם הודעה רגילה.",
     "agent.cli.no_plan_mode": "למודל הזה אין מצב תכנון, ולכן ההודעה לא נשלחה. אפשר לערוך את ההודעה כדי לשלוח אותה בלי מצב תכנון, או לבחור מודל אחר.",

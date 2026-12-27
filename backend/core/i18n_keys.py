@@ -83,6 +83,7 @@ class I18nKey(StrEnum):
     AGENT_FOLLOW_UP_MESSAGE = 'agent.follow_up.message'
     AGENT_FOLLOW_UP_SHARED = 'agent.follow_up.shared'
     AGENT_MEDIA_CHANGED = 'agent.media.changed'
+    AGENT_OWN_KEY_FAILED = 'agent.own_key.failed'
     AGENT_SCHEDULE_BUSY = 'agent.schedule.busy'
     AGENT_SCHEDULE_FINISHED = 'agent.schedule.finished'
     AGENT_SCHEDULE_HOUR_LIMIT = 'agent.schedule.hour_limit'
