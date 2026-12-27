@@ -64,6 +64,7 @@ struct ComputerChatView<Transcript: Sendable, Blocks: View>: View {
     private var cards: some View {
         VStack(spacing: 12) {
             if let status = model.status {
+                ForEach(model.panels.visible) { model.panels.entry($0)?.card }
                 ForEach(status.approvals) { ComputerApprovalCard(model: model, approval: $0) }
                 ForEach(status.questions) { ComputerQuestionCard(model: model, question: $0) }
                 ForEach(status.queue) { ComputerQueuedMessageRow(model: model, message: $0) }
