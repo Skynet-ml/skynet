@@ -7,7 +7,7 @@
   "properties": {
     "id": {
       "type": "string",
-      "description": "The SSE `id:` line."
+      "description": "The SSE `id:` line: `<log id>:<number>`. Only a turn that was sent with `detach` has ids."
     },
     "event": {
       "anyOf": [
@@ -49,7 +49,8 @@
             "done",
             "turn_stats",
             "turn_billed",
-            "error"
+            "error",
+            "turn_end"
           ]
         },
         {
@@ -658,6 +659,22 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "turn_end"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/turn_end"
+          }
+        }
+      }
     }
   ],
   "$defs": {
@@ -688,7 +705,7 @@
         },
         "turn_id": {
           "type": "string",
-          "description": "The id for the turn events route. SKY-1699 adds it."
+          "description": "The id for the turn events route. Only a turn that goes on without its client has it."
         }
       },
       "required": [
@@ -1803,6 +1820,15 @@
           "type": "object"
         }
       },
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "turn_end": {
+      "description": "The last event of a turn that was sent with `detach`. The reply is saved and charged. A stream of such a turn that closes without it lost only its connection.",
+      "type": "object",
+      "properties": {},
       "patternProperties": {
         "^x_": {}
       },

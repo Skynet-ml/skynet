@@ -34,7 +34,10 @@ import FoundationNetworking
                 chat.startTurn(fixture.userMessage)
             case .lost:
                 chat.loseConnection()
-            case .gone, .reconnecting:
+            case .gone:
+                // The app loads the stored chat here.
+                chat.loseConnection()
+            case .reconnecting:
                 break
             }
         }
@@ -43,12 +46,15 @@ import FoundationNetworking
 
     @Test(arguments: ChatFixture.all.filter(\.hasIDs), [0, 2])
     func aDropAtEachEventThenARejoinGivesTheSameTranscript(_ fixture: ChatFixture, repeats: Int) async throws {
-        for cut in 0...fixture.log.count {
-            let server = FakeChatServer(fixture.log, cuts: [cut], repeats: repeats)
-            let result = try await play(fixture, client(server).follow(turnID: "t-1"))
-            #expect(result.chat.neutral == fixture.transcript, "cut after \(cut) events")
-            let frames = result.updates.compactMap { if case let .frame(frame) = $0 { frame.id } else { nil } }
-            #expect(frames == Array(1...fixture.log.count), "cut after \(cut) events")
+        let count = fixture.log.withTurnEnd.count
+        for cut in 0...count {
+            for fails in [true, false] {
+                let server = FakeChatServer(fixture.log, cuts: [cut], cutsFail: fails, repeats: repeats)
+                let result = try await play(fixture, client(server).follow(turnID: "t-1"))
+                #expect(result.chat.neutral == fixture.transcript, "cut after \(cut) events")
+                let frames = result.updates.compactMap { if case let .frame(frame) = $0 { frame.id } else { nil } }
+                #expect(frames == Array(1...count), "cut after \(cut) events")
+            }
         }
     }
 
@@ -185,7 +191,41 @@ import FoundationNetworking
         let result = try await play(fixture, client(server).follow(turnID: "t-1"))
         #expect(result.updates.last == .gone)
         #expect(result.updates.count == 6)
-        #expect(result.chat.state == .streaming)
+    }
+
+    /// The title and the final cost come after `done`, and a server that stops closes the stream before them.
+    @Test func aStreamThatClosesAfterDoneIsJoinedAgainWithoutAWord() async throws {
+        let fixture = ChatFixture.named("text")
+        let done = try #require(fixture.log.firstIndex { $0.name == "done" }) + 1
+        let server = FakeChatServer(fixture.log, cuts: [done], cutsFail: false)
+        let result = try await play(fixture, client(server).follow(turnID: "t-1"))
+        #expect(result.chat.neutral == fixture.transcript)
+        #expect(result.updates.allSatisfy { if case .frame = $0 { true } else { false } })
+        #expect(await server.requests.map { $0.value(forHTTPHeaderField: "Last-Event-ID") } == [nil, "\(done)"])
+    }
+
+    /// Another device stopped the turn, or the server did. Its saved part is in the stored chat now.
+    @Test func aTurnThatEndsWithoutAReplyEventLoadsTheStoredChatOnce() async throws {
+        let fixture = ChatFixture.named("detached_stop")
+        let server = FakeChatServer(fixture.log)
+        let result = try await play(fixture, client(server).follow(turnID: "101"))
+        #expect(
+            result.updates.suffix(2).map {
+                if case let .frame(frame) = $0 { frame.event == .turnEnd } else { $0 == .gone }
+            } == [true, true])
+        #expect(await server.requests.count == 1)
+    }
+
+    /// The server takes only the whole id of an event.
+    @Test func aRejoinSendsTheWholeID() async throws {
+        let fixture = ChatFixture.named("detached")
+        let server = FakeChatServer(fixture.log, cuts: [6])
+        let turn = ChatTurnRequest(message: fixture.userMessage, conversationID: nil)
+        let result = try await play(fixture, client(server).send(turn))
+        #expect(result.chat.neutral == fixture.transcript)
+        let requests = await server.requests
+        #expect(requests.last?.url?.path == "/optimizations/generalist-agent/turns/101/events")
+        #expect(requests.last?.value(forHTTPHeaderField: "Last-Event-ID") == "5f0c5f0c5f0c5f0c:6")
     }
 
     @Test func aShortServerErrorDoesNotEndTheFollow() async throws {
