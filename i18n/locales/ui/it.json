@@ -540,6 +540,7 @@
   "connectors.mcp.name_invalid": "Usa da 1 a 40 lettere minuscole, cifre, '-' o '_', iniziando con una lettera.",
   "connectors.mcp.url_invalid": "Inserisci un URL HTTPS senza query, ad esempio https://mcp.example.com/mcp.",
   "connectors.mcp.connect_button": "Collega",
+  "connectors.mcp.show_row": "Mostra nell'elenco",
   "connectors.mcp.cancel": "Annulla",
   "connectors.mcp.connect": "Collega {name}",
   "connectors.mcp.reconnect": "Ricollega {name}",

@@ -3197,6 +3197,7 @@
   "connectors.mcp.name_invalid": "השתמשו ב-1 עד 40 אותיות לטיניות קטנות, ספרות, '-' או '_', כשהתו הראשון הוא אות.",
   "connectors.mcp.url_invalid": "הזינו כתובת HTTPS בלי פרמטרים, למשל https://mcp.example.com/mcp.",
   "connectors.mcp.connect_button": "חיבור",
+  "connectors.mcp.show_row": "הצגה ברשימה",
   "connectors.mcp.cancel": "ביטול",
   "connectors.mcp.connect": "חיבור {name}",
   "connectors.mcp.reconnect": "חיבור מחדש של {name}",

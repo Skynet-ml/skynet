@@ -2566,7 +2566,12 @@ void test("a row that the search hides goes at once, and a removed row fades", a
   try {
     connections = [
       connection(),
-      connection({ id: SENTRY_ID, name: "acme", title: "acme", server_url: "https://a.example/mcp" }),
+      connection({
+        id: SENTRY_ID,
+        name: "acme",
+        title: "acme",
+        server_url: "https://a.example/mcp",
+      }),
     ];
     extra = (call) => {
       if (call.method !== "DELETE") return undefined;
@@ -2590,4 +2595,85 @@ void test("a row that the search hides goes at once, and a removed row fades", a
   } finally {
     proto.animate = before;
   }
+});
+
+const pageDialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+const chips = () => [...document.querySelectorAll<HTMLElement>("[data-marquee-item]")];
+const chipIds = () => [...new Set(chips().map((el) => el.dataset.marqueeItem))].sort();
+// The page is gone, and then it gives the focus back.
+const closed = () => React.act(flush);
+
+void test("the band shows logos in colour once each, and a click opens the server's page", async () => {
+  connections = [connection()];
+  const brands = ["linear", "exa", "sentry", "stripe", "cloudflare", "cloudflare_docs"];
+  presets = [...brands, "supabase", "vercel", "railway", "newer"].map((name) => ({
+    name,
+    title: name,
+    url: `https://${name}.example/mcp`,
+    connected: false,
+  }));
+  await mount();
+  assert.deepEqual(chipIds(), [
+    "cloudflare",
+    "exa",
+    "huggingface",
+    "langfuse",
+    "linear",
+    "sentry",
+    "stripe",
+    "supabase",
+  ]);
+
+  // The last button of a server is a repeated one: the focus returns to its first button.
+  const exa = chips().filter((el) => el.dataset.marqueeItem === "exa");
+  await click(exa.at(-1)!);
+  assert.match(pageDialog()?.textContent ?? "", /exa\.example/);
+  assert.match(pageDialog()?.textContent ?? "", /Not connected/);
+  assert.ok(buttonByText("Connect"));
+  await click(byLabel("Back"));
+  await closed();
+  assert.ok(!pageDialog());
+  assert.equal(document.activeElement, exa[0]);
+
+  await click(chips().find((el) => el.dataset.marqueeItem === "linear")!);
+  assert.match(pageDialog()?.textContent ?? "", /Connected/);
+  await click(buttonByText("Show in list"));
+  await closed();
+  assert.ok(!pageDialog());
+  assert.equal(document.activeElement, row(LINEAR_ID));
+});
+
+void test("a directory card opens the page, whose action connects or opens the key form", async () => {
+  connections = [];
+  presets = DIRECTORY;
+  extra = (call) => {
+    if (call.method !== "POST") return undefined;
+    connections = [connection()];
+    return { body: { connection: connections[0], authorize_url: null } };
+  };
+  await mount();
+  const card = (id: string) =>
+    document
+      .querySelector(`[data-mcp-connect="${id}"]`)!
+      .closest("li")!
+      .querySelector<HTMLElement>("button:not([data-mcp-connect])")!;
+
+  await click(card("langfuse"));
+  assert.match(pageDialog()?.textContent ?? "", /Monitoring/);
+  await click(buttonByText("Add key"));
+  await closed();
+  assert.ok(!pageDialog());
+  const form = document.querySelector('[data-dataset-form="langfuse"]');
+  assert.ok(form?.contains(document.activeElement), "the form has the focus");
+
+  await click(card("linear"));
+  assert.match(pageDialog()?.textContent ?? "", /Issues and projects/);
+  await click(buttonByText("Connect"));
+  assert.deepEqual(calls.find((c) => c.method === "POST")?.body, {
+    preset: "linear",
+    client: "web",
+  });
+  // The page stays open and shows the new state.
+  assert.match(pageDialog()?.textContent ?? "", /Connected/);
+  assert.ok(buttonByText("Show in list"));
 });

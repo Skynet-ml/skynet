@@ -540,6 +540,7 @@
   "connectors.mcp.name_invalid": "Utilisez 1 à 40 lettres minuscules, chiffres, '-' ou '_', en commençant par une lettre.",
   "connectors.mcp.url_invalid": "Saisissez une URL HTTPS sans requête, par exemple https://mcp.example.com/mcp.",
   "connectors.mcp.connect_button": "Connecter",
+  "connectors.mcp.show_row": "Afficher dans la liste",
   "connectors.mcp.cancel": "Annuler",
   "connectors.mcp.connect": "Connecter {name}",
   "connectors.mcp.reconnect": "Reconnecter {name}",

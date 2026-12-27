@@ -540,6 +540,7 @@
   "connectors.mcp.name_invalid": "用 1 至 40 個細楷英文字母、數字、'-' 或 '_'，第一個要係字母。",
   "connectors.mcp.url_invalid": "輸入一個冇查詢參數嘅 HTTPS URL，例如 https://mcp.example.com/mcp。",
   "connectors.mcp.connect_button": "連接",
+  "connectors.mcp.show_row": "喺清單顯示",
   "connectors.mcp.cancel": "取消",
   "connectors.mcp.connect": "連接 {name}",
   "connectors.mcp.reconnect": "重新連接 {name}",

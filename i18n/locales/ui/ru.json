@@ -540,6 +540,7 @@
   "connectors.mcp.name_invalid": "Используйте от 1 до 40 строчных латинских букв, цифр, '-' или '_', начиная с буквы.",
   "connectors.mcp.url_invalid": "Введите HTTPS URL без параметров запроса, например https://mcp.example.com/mcp.",
   "connectors.mcp.connect_button": "Подключить",
+  "connectors.mcp.show_row": "Показать в списке",
   "connectors.mcp.cancel": "Отмена",
   "connectors.mcp.connect": "Подключить {name}",
   "connectors.mcp.reconnect": "Переподключить {name}",

@@ -8,11 +8,13 @@
 import * as React from "react";
 import { cancelSetup, loadLoginFolders } from "@/features/local-usage";
 import type { CliSettings, CliSettingsField } from "@/shared/lib/api";
-import { msg, type MessageKey } from "@/shared/lib/messages";
+import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
+import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import {
   BracketsCurly,
   Folder,
+  FolderOpen,
   FolderPlus,
   Gauge,
   Globe,
@@ -20,6 +22,7 @@ import {
   Hash,
   Key,
   LinkSimple,
+  PencilSimple,
   Plus,
   SignIn,
   Terminal,
@@ -27,14 +30,24 @@ import {
   Trash,
   type Icon,
 } from "@/shared/ui/icons";
+import { FieldMessage } from "@/shared/ui/field-error";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
+import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { NumberInput } from "@/shared/ui/number-input";
-import { PathPickerButton, usePathPicker, type PathKind } from "@/shared/ui/path-picker-button";
+import { usePathPicker, type PathKind } from "@/shared/ui/path-picker-button";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
+import { Label } from "@/shared/ui/primitives/label";
 import { Switch } from "@/shared/ui/primitives/switch";
-import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
-import { SettingsRow } from "@/shared/ui/settings-row";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import {
+  SETTINGS_DESCRIPTION_CLASS,
+  SETTINGS_ICON_CLASS,
+  SETTINGS_TITLE_CLASS,
+  SettingsRow,
+} from "@/shared/ui/settings-row";
+import { Bone, IconBone, IconButtonBone, TextBone } from "@/shared/ui/skeleton";
+import { Spinner } from "@/shared/ui/spinner";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { useCliSettings, type SaveSettings, type SettingsFailure } from "../hooks/use-cli-settings";
@@ -46,8 +59,15 @@ import { SignInMethodSelect } from "./SignInMethodSelect";
 const CONTROL = "flex w-full min-w-0 flex-col gap-1 sm:w-64";
 
 /** The title, help and icon of each field, by the backend's key. */
-const FIELDS: Record<string, { icon: Icon; title: MessageKey; hint?: MessageKey; stored?: MessageKey }> = {
-  chrome: { icon: GoogleChromeLogo, title: "cli_settings.chrome.title", hint: "cli_settings.chrome.hint" },
+const FIELDS: Record<
+  string,
+  { icon: Icon; title: MessageKey; hint?: MessageKey; stored?: MessageKey }
+> = {
+  chrome: {
+    icon: GoogleChromeLogo,
+    title: "cli_settings.chrome.title",
+    hint: "cli_settings.chrome.hint",
+  },
   autoCompactTokens: {
     icon: Gauge,
     title: "cli_settings.autoCompactTokens.title",
@@ -68,7 +88,11 @@ const FIELDS: Record<string, { icon: Icon; title: MessageKey; hint?: MessageKey;
     title: "cli_settings.launchFlags.title",
     hint: "cli_settings.launchFlags.hint",
   },
-  serverUrl: { icon: LinkSimple, title: "cli_settings.serverUrl.title", hint: "cli_settings.serverUrl.hint" },
+  serverUrl: {
+    icon: LinkSimple,
+    title: "cli_settings.serverUrl.title",
+    hint: "cli_settings.serverUrl.hint",
+  },
   serverPassword: {
     icon: Key,
     title: "cli_settings.serverPassword.title",
@@ -137,7 +161,7 @@ function CommitInput({
   secret = false,
   disabled,
   problem = null,
-  pick,
+  className,
   commit,
 }: {
   id: string;
@@ -149,8 +173,7 @@ function CommitInput({
   disabled?: boolean;
   /** A failure from outside the field, which shows until the field has its own. */
   problem?: string | null;
-  /** Adds a button that picks the path in the system's dialog. */
-  pick?: PathKind;
+  className?: string;
   commit: (value: string) => Promise<SettingsFailure | null>;
 }) {
   const { draft, setDraft, error, setError, save } = useSavedDraft(saved);
@@ -170,39 +193,27 @@ function CommitInput({
   const shown = error ?? problem;
   return (
     <>
-      <div className="flex items-start gap-1">
-        <Input
-          id={id}
-          type={secret ? "password" : "text"}
-          dir="ltr"
-          value={draft}
-          placeholder={placeholder}
-          data-tab-fill={secret ? undefined : ""}
-          disabled={disabled}
-          aria-label={label}
-          aria-invalid={shown !== null || undefined}
-          aria-describedby={shown ? `${id}-error` : undefined}
-          autoComplete={secret ? "new-password" : "off"}
-          autoCapitalize="none"
-          spellCheck={false}
-          className={TOUCH_FIELD_SM}
-          onChange={(event) => setDraft(event.target.value)}
-          onBlur={() => void submit()}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur();
-          }}
-        />
-        {pick && (
-          <PathPickerButton
-            kind={pick}
-            disabled={disabled}
-            onPick={(path) => {
-              setDraft(path);
-              void save(path, () => commit(path));
-            }}
-          />
-        )}
-      </div>
+      <Input
+        id={id}
+        type={secret ? "password" : "text"}
+        dir="ltr"
+        value={draft}
+        placeholder={placeholder}
+        data-tab-fill={secret ? undefined : ""}
+        disabled={disabled}
+        aria-label={label}
+        aria-invalid={shown !== null || undefined}
+        aria-describedby={shown ? `${id}-error` : undefined}
+        autoComplete={secret ? "new-password" : "off"}
+        autoCapitalize="none"
+        spellCheck={false}
+        className={cn(TOUCH_FIELD_SM, className)}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={() => void submit()}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur();
+        }}
+      />
       <FieldError id={`${id}-error`}>{shown}</FieldError>
     </>
   );
@@ -289,6 +300,115 @@ function NumberControl({
   );
 }
 
+/** A chosen path that looks like a field. A click opens the system's dialog. */
+function PathButton({
+  id,
+  label,
+  path,
+  placeholder,
+  kind,
+  error,
+  onPick,
+}: {
+  id?: string;
+  label: string;
+  path: string;
+  placeholder: string;
+  kind: PathKind;
+  /** The id of the error text below the field. */
+  error?: string;
+  onPick: (path: string) => void;
+}) {
+  const pick = usePathPicker();
+  const Glyph = kind === "folder" ? FolderOpen : Terminal;
+  return (
+    <button
+      type="button"
+      id={id}
+      aria-label={`${label}: ${path || placeholder}`}
+      aria-describedby={error}
+      title={path || undefined}
+      className={cn(
+        TOUCH_FIELD_SM,
+        "flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-xl border border-input/90 bg-background/75 px-3 text-start text-sm outline-none transition-[background-color,border-color,box-shadow] duration-120 hover:border-foreground/40 hover:bg-foreground/8 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 motion-reduce:transition-none",
+        error && "border-destructive hover:border-destructive",
+      )}
+      onClick={async () => {
+        const next = await pick?.(kind);
+        if (next) onPick(next);
+      }}
+    >
+      <Glyph className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+      <bdi dir={path ? "ltr" : "auto"} className={cn("truncate", !path && "text-muted-foreground")}>
+        {path || placeholder}
+      </bdi>
+    </button>
+  );
+}
+
+/** One path: a click opens the system's dialog in the Mac app, and a browser gets a text field. */
+function PathField({
+  id,
+  label,
+  saved,
+  found,
+  kind,
+  commit,
+}: {
+  id: string;
+  label: string;
+  saved: string;
+  /** The path in use while none is set. */
+  found?: string;
+  kind: PathKind;
+  commit: (value: string) => Promise<SettingsFailure | null>;
+}) {
+  const pick = usePathPicker();
+  const { draft, setDraft, error, save } = useSavedDraft(saved);
+  if (!pick)
+    return <CommitInput id={id} label={label} saved={saved} placeholder={found} commit={commit} />;
+  const store = (path: string) => {
+    setDraft(path);
+    void save(path, () => commit(path));
+  };
+  return (
+    <>
+      <div className="flex items-center gap-1">
+        <PathButton
+          id={id}
+          label={label}
+          path={draft}
+          placeholder={
+            found ??
+            msg(kind === "folder" ? "shared.path.choose_folder" : "shared.path.choose_file")
+          }
+          kind={kind}
+          error={error ? `${id}-error` : undefined}
+          onPick={store}
+        />
+        {draft && (
+          <TooltipButton tooltip={msg("explore.datepicker.clear")} side="top">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="text-muted-foreground hover:text-foreground"
+              aria-label={msg("explore.datepicker.clear")}
+              onClick={() => {
+                // The button goes away with the path, so the field takes the focus.
+                document.getElementById(id)?.focus();
+                store("");
+              }}
+            >
+              <Trash className="size-4 group-hover/btn:scale-110" aria-hidden />
+            </Button>
+          </TooltipButton>
+        )}
+      </div>
+      <FieldError id={`${id}-error`}>{error}</FieldError>
+    </>
+  );
+}
+
 interface PathRow {
   id: number;
   path: string;
@@ -365,29 +485,45 @@ function PathsControl({
             }}
           >
             <div className="flex items-center gap-1">
-              <Input
-                dir="ltr"
-                autoFocus={!row.path && row.id >= saved.length}
-                value={row.path}
-                aria-label={label}
-                aria-invalid={failed || undefined}
-                aria-describedby={failed ? `${id}-error-${row.id}` : undefined}
-                autoComplete="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                className={cn(TOUCH_FIELD_SM, "flex-1")}
-                onChange={(event) =>
-                  setRows((all) =>
-                    all.map((each) =>
-                      each.id === row.id ? { ...each, path: event.target.value } : each,
-                    ),
-                  )
-                }
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.nativeEvent.isComposing)
-                    event.currentTarget.blur();
-                }}
-              />
+              {pick ? (
+                <PathButton
+                  label={label}
+                  path={row.path}
+                  placeholder={msg("shared.path.choose_folder")}
+                  kind="folder"
+                  error={failed ? `${id}-error-${row.id}` : undefined}
+                  onPick={(path) =>
+                    void store(
+                      rows.map((each) => (each.id === row.id ? { ...each, path } : each)),
+                      row.id,
+                    )
+                  }
+                />
+              ) : (
+                <Input
+                  dir="ltr"
+                  autoFocus={!row.path && row.id >= saved.length}
+                  value={row.path}
+                  aria-label={label}
+                  aria-invalid={failed || undefined}
+                  aria-describedby={failed ? `${id}-error-${row.id}` : undefined}
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  className={cn(TOUCH_FIELD_SM, "flex-1")}
+                  onChange={(event) =>
+                    setRows((all) =>
+                      all.map((each) =>
+                        each.id === row.id ? { ...each, path: event.target.value } : each,
+                      ),
+                    )
+                  }
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.nativeEvent.isComposing)
+                      event.currentTarget.blur();
+                  }}
+                />
+              )}
               <TooltipButton tooltip={msg("cli_settings.extraFolders.remove")} side="top">
                 <Button
                   variant="ghost"
@@ -417,21 +553,48 @@ function PathsControl({
       {error && !rows.some((row) => row.id === error.row) && (
         <FieldError id={`${id}-error`}>{error.text}</FieldError>
       )}
-      <TooltipButton tooltip={msg("cli_settings.extraFolders.add")} side="top">
-        <Button
-          ref={addRef}
-          variant="ghost"
-          size="icon-sm"
-          className="self-start text-muted-foreground hover:text-foreground sm:self-end"
-          aria-label={msg("cli_settings.extraFolders.add")}
-          onClick={async () => {
-            const path = pick ? await pick("folder") : "";
-            if (path !== null) add(path);
-          }}
-        >
-          <Plus className="size-4" aria-hidden />
-        </Button>
-      </TooltipButton>
+      <Button
+        ref={addRef}
+        type="button"
+        variant="outline"
+        size="sm"
+        className="self-start sm:self-end"
+        onClick={async () => {
+          const path = pick ? await pick("folder") : "";
+          if (path !== null) add(path);
+        }}
+      >
+        <FolderPlus className="size-4" aria-hidden />
+        {msg("cli_settings.extraFolders.add")}
+      </Button>
+    </div>
+  );
+}
+
+/** A setting whose content needs the full width, below its title and help. */
+function WideSetting({
+  icon: Glyph,
+  label,
+  description,
+  children,
+}: {
+  icon: Icon | typeof IconBone;
+  label: React.ReactNode;
+  description?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex flex-col gap-3 border-b border-border/40 py-3 last:border-b-0">
+      <div className="flex min-w-0 items-start gap-3">
+        <Glyph className={cn(SETTINGS_ICON_CLASS, "mt-0.5")} aria-hidden />
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <span className={SETTINGS_TITLE_CLASS}>{label}</span>
+          {description && (
+            <span className={cn(SETTINGS_DESCRIPTION_CLASS, "text-pretty")}>{description}</span>
+          )}
+        </div>
+      </div>
+      {children}
     </div>
   );
 }
@@ -443,7 +606,8 @@ export function FieldRow({ field, save }: { field: CliSettingsField; save: SaveS
   const text = FIELDS[field.key];
   if (!text) return null;
   const label = msg(text.title);
-  const commit = (value: CliSettingsField["value"]) => save({ values: { [field.key]: value } }, field);
+  const commit = (value: CliSettingsField["value"]) =>
+    save({ values: { [field.key]: value } }, field);
   const value = field.value ?? field.default;
   let hint = text.hint && msg(text.hint);
   let control: React.ReactNode;
@@ -512,18 +676,38 @@ export function FieldRow({ field, save }: { field: CliSettingsField; save: SaveS
         </div>
       );
       break;
-    default:
+    case "flags":
+      return (
+        <WideSetting icon={text.icon} label={label} description={hint}>
+          <div className="flex flex-col gap-1">
+            <CommitInput
+              id={id}
+              label={label}
+              saved={typeof field.value === "string" ? field.value : ""}
+              placeholder="--verbose"
+              className="font-mono"
+              commit={(next) => commit(next || null)}
+            />
+          </div>
+        </WideSetting>
+      );
+    default: {
+      const shared = {
+        id,
+        label,
+        saved: typeof field.value === "string" ? field.value : "",
+        commit: (next: string) => commit(next || null),
+      };
       control = (
         <div className={CONTROL}>
-          <CommitInput
-            id={id}
-            label={label}
-            saved={typeof field.value === "string" ? field.value : ""}
-            pick={field.kind === "path" ? "folder" : undefined}
-            commit={(next) => commit(next || null)}
-          />
+          {field.kind === "path" ? (
+            <PathField {...shared} kind="folder" />
+          ) : (
+            <CommitInput {...shared} />
+          )}
         </div>
       );
+    }
   }
   return (
     <SettingsRow icon={text.icon} label={label} description={hint}>
@@ -532,145 +716,327 @@ export function FieldRow({ field, save }: { field: CliSettingsField; save: SaveS
   );
 }
 
-interface EnvRow {
-  id: number;
-  name: string;
-  value: string;
+/** What the skeleton of a field needs from the field, kept on this device without its value. */
+export interface FieldShape {
+  key: string;
+  kind: CliSettingsField["kind"];
+  /** The folders in a list. */
+  rows?: number;
+  /** A saved secret, which has a Remove button. */
+  stored?: boolean;
+  /** A switch whose help says what is missing. */
+  missing?: boolean;
 }
 
-/** The variables Skynet gives the CLI. Each save sends the whole set. */
-function EnvRows({ env, save }: { env: CliSettings["env"]; save: SaveSettings }) {
-  const id = React.useId();
-  const nextId = React.useRef(env.length);
-  const [rows, setRows] = React.useState<EnvRow[]>(() =>
-    env.map((each, index) => ({ id: index, ...each })),
-  );
-  const [error, setError] = React.useState<{ row: number | null; text: string } | null>(null);
-  const addRef = React.useRef<HTMLButtonElement>(null);
-  const removing = React.useRef(false);
-  // The variables of the newest save that has no answer yet.
-  const open = React.useRef<CliSettings["env"] | null>(null);
-
-  const commit = async (next: EnvRow[]) => {
-    const nameless = next.find((row) => row.value && !row.name.trim());
-    if (nameless) {
-      setError({ row: nameless.id, text: msg("cli_settings.error.env_name") });
-      return;
-    }
-    const named = next.flatMap((row) => (row.name.trim() ? [{ ...row, name: row.name.trim() }] : []));
-    const double = named.find((row, index) => named.findIndex((each) => each.name === row.name) < index);
-    if (double) {
-      setError({ row: double.id, text: msg("cli_settings.error.env_duplicate") });
-      return;
-    }
-    const last = open.current ?? env;
-    const same =
-      named.length === last.length &&
-      named.every((row) => last.some((each) => each.name === row.name && each.value === row.value));
-    if (same) {
-      setError(null);
-      return;
-    }
-    open.current = named;
-    const failure = await save({
-      env: Object.fromEntries(named.map((row) => [row.name, row.value])),
-    });
-    if (open.current !== named) return;
-    open.current = null;
-    setError(
-      failure && {
-        row: named.find((row) => row.name === failure.name)?.id ?? null,
-        text: failure.text,
-      },
-    );
+export function fieldShape(field: CliSettingsField): FieldShape {
+  return {
+    key: field.key,
+    kind: field.kind,
+    rows: Array.isArray(field.value) ? field.value.length : undefined,
+    stored: field.kind === "secret" && field.stored ? true : undefined,
+    missing: field.kind === "toggle" && !field.available ? true : undefined,
   };
-  const edit = (row: EnvRow, change: Partial<EnvRow>) =>
-    setRows((all) => all.map((each) => (each.id === row.id ? { ...each, ...change } : each)));
+}
+
+/** The bones of a `FieldRow`: the real row and texts, with the control of its kind. */
+export function FieldRowSkeleton({ shape }: { shape: FieldShape }) {
+  const text = FIELDS[shape.key];
+  if (!text) return null;
+  const hint = shape.missing ? "cli_settings.chrome.missing" : text.hint;
+  const label = <TextBone>{msg(text.title)}</TextBone>;
+  const description = hint && <TextBone>{msg(hint)}</TextBone>;
+  const input = <Bone className={cn(TOUCH_FIELD_SM, "min-w-0 flex-1 shrink")} />;
+  if (shape.kind === "flags") {
+    return (
+      <WideSetting icon={IconBone} label={label} description={description}>
+        <div className="flex">{input}</div>
+      </WideSetting>
+    );
+  }
+  let control: React.ReactNode;
+  if (shape.kind === "toggle") {
+    control = <Bone className="h-5 w-9 rounded-full" />;
+  } else if (shape.kind === "paths") {
+    control = (
+      <div className={cn(CONTROL, shape.rows ? "sm:w-80" : "sm:w-auto")}>
+        {Array.from({ length: shape.rows ?? 0 }, (_, row) => (
+          <div key={row} className="flex items-center gap-1">
+            {input}
+            <IconButtonBone />
+          </div>
+        ))}
+        <Bone className="h-8 w-28 self-start sm:self-end" />
+      </div>
+    );
+  } else {
+    control = (
+      <div className={CONTROL}>
+        <div className="flex items-start gap-1">
+          {input}
+          {shape.stored && <IconButtonBone />}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <SettingsRow icon={IconBone} label={label} description={description}>
+      {control}
+    </SettingsRow>
+  );
+}
+
+/** The bones of a `SignInMethodSelect`. */
+export function SignInMethodSkeleton() {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-sm font-medium">
+        <TextBone>{msg("cli_settings.signInMethod.title")}</TextBone>
+      </span>
+      <Bone className={cn(TOUCH_FIELD_SM, "w-full")} />
+    </div>
+  );
+}
+
+const signInFieldsKey = (id: string) => `cli-sign-in-fields:${id}`;
+
+/** The bones of `SignInFields`, with the fields that its method last had. */
+export function SignInFieldsSkeleton({ id }: { id: string }) {
+  const shapes = useLayoutHint<FieldShape[]>(signInFieldsKey(id)) ?? [];
+  return (
+    <div className="flex flex-col gap-3">
+      <SignInMethodSkeleton />
+      {shapes.length > 0 && (
+        <div className="flex flex-col">
+          {shapes.map((shape) => (
+            <FieldRowSkeleton key={shape.key} shape={shape} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The form of one variable, new or existing. */
+function EnvForm({
+  env,
+  editing,
+  busy,
+  save,
+  onClose,
+}: {
+  env: CliSettings["env"];
+  /** The variable that the form changes; null for a new one. */
+  editing: CliSettings["env"][number] | null;
+  /** A save of the variables is open. */
+  busy: boolean;
+  save: (env: CliSettings["env"]) => Promise<SettingsFailure | null>;
+  onClose: () => void;
+}) {
+  const id = React.useId();
+  const [name, setName] = React.useState(editing?.name ?? "");
+  const [value, setValue] = React.useState(editing?.value ?? "");
+  const [error, setError] = React.useState<string | null>(null);
+
+  const submit = async () => {
+    const next = name.trim();
+    const others = env.filter((each) => each.name !== editing?.name);
+    if (others.some((each) => each.name === next)) {
+      setError(msg("cli_settings.error.env_duplicate"));
+      return;
+    }
+    const changed = { name: next, value };
+    const failure = await save(
+      editing
+        ? env.map((each) => (each.name === editing.name ? changed : each))
+        : [...env, changed],
+    );
+    if (failure) setError(failure.text);
+    else onClose();
+  };
+  const field = {
+    dir: "ltr" as const,
+    autoComplete: "off",
+    autoCapitalize: "none",
+    spellCheck: false,
+    className: "font-mono",
+    "aria-describedby": error ? `${id}-error` : undefined,
+  };
 
   return (
-    <SettingsRow
+    <form
+      className="flex flex-col gap-2 rounded-lg border border-border/50 p-3 animate-in fade-in-0 slide-in-from-top-1 duration-200 motion-reduce:animate-none"
+      onSubmit={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!busy && name.trim()) void submit();
+      }}
+    >
+      <div className="grid gap-2 sm:grid-cols-2">
+        <div className="flex min-w-0 flex-col gap-1">
+          <Label htmlFor={`${id}-name`}>{msg("cli_settings.env.name")}</Label>
+          <Input
+            {...field}
+            id={`${id}-name`}
+            autoFocus={!editing}
+            value={name}
+            aria-invalid={error !== null || undefined}
+            onChange={(event) => {
+              setName(event.target.value);
+              setError(null);
+            }}
+          />
+        </div>
+        <div className="flex min-w-0 flex-col gap-1">
+          <Label htmlFor={`${id}-value`}>{msg("cli_settings.env.value")}</Label>
+          <Input
+            {...field}
+            id={`${id}-value`}
+            autoFocus={editing !== null}
+            value={value}
+            onChange={(event) => {
+              setValue(event.target.value);
+              setError(null);
+            }}
+          />
+        </div>
+      </div>
+      <FieldMessage id={`${id}-error`} message={error} />
+      <Button type="submit" className="w-full" disabled={busy || !name.trim()} aria-busy={busy}>
+        {busy && <Spinner />}
+        {msg("local_providers.wizard.save")}
+      </Button>
+      <Button type="button" variant="ghost" className="w-full" disabled={busy} onClick={onClose}>
+        {msg(editing ? "settings.secrets.cancel_edit" : "settings.secrets.cancel")}
+      </Button>
+    </form>
+  );
+}
+
+/** The variables Skynet gives the CLI, with the list and form of the Secrets settings. Each save sends the whole set. */
+function EnvRows({ env, save }: { env: CliSettings["env"]; save: SaveSettings }) {
+  // The name of the variable that the form changes, "" for a new one, null for no form.
+  const [open, setOpen] = React.useState<string | null>(null);
+  const [error, setError] = React.useState<string | null>(null);
+  // Each save sends the whole set, so a change that starts during a save would undo that save.
+  const [busy, setBusy] = React.useState(false);
+  // The closed form gives the focus back to the add button, which mounts in its place.
+  const [returned, setReturned] = React.useState(false);
+  const addRef = React.useRef<HTMLButtonElement>(null);
+  const editing = env.find((each) => each.name === open) ?? null;
+
+  const close = () => {
+    setReturned(true);
+    setOpen(null);
+  };
+
+  const saveEnv = async (next: CliSettings["env"]) => {
+    setBusy(true);
+    const failure = await save({
+      env: Object.fromEntries(next.map((each) => [each.name, each.value])),
+    });
+    setBusy(false);
+    return failure;
+  };
+
+  const remove = async (name: string) => {
+    if (open === name) close();
+    const failure = await saveEnv(env.filter((each) => each.name !== name));
+    setError(failure?.text ?? null);
+    // The removed row took the focus with it.
+    if (!failure) addRef.current?.focus();
+  };
+
+  return (
+    <WideSetting
       icon={BracketsCurly}
       label={msg("cli_settings.env.title")}
       description={msg("cli_settings.env.hint")}
     >
-      <div className={cn(CONTROL, rows.length ? "sm:w-80" : "sm:w-auto")} role="group" aria-label={msg("cli_settings.env.title")}>
-        {rows.map((row) => {
-          const failed = error?.row === row.id;
-          const field = {
-            dir: "ltr" as const,
-            autoComplete: "off",
-            autoCapitalize: "none",
-            spellCheck: false,
-            className: cn(TOUCH_FIELD_SM, "flex-1"),
-            "aria-invalid": failed || undefined,
-            "aria-describedby": failed ? `${id}-error-${row.id}` : undefined,
-          };
-          return (
-            <div
-              key={row.id}
-              className="flex flex-col gap-1"
-              onBlur={(event) => {
-                if (!removing.current && !event.currentTarget.contains(event.relatedTarget)) void commit(rows);
-              }}
+      {env.length > 0 && (
+        <RowList className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50">
+          {env.map(({ name, value }) => (
+            <RemovableRow
+              key={name}
+              className={cn(
+                "flex items-center justify-between gap-3 px-3 py-2 transition-colors duration-200 motion-reduce:transition-none",
+                open === name && "bg-muted/60",
+              )}
             >
-              <div className="flex items-center gap-1">
-                <Input
-                  {...field}
-                  autoFocus={row.id >= env.length && !row.name && !row.value}
-                  value={row.name}
-                  placeholder={msg("cli_settings.env.name")}
-                  aria-label={msg("cli_settings.env.name")}
-                  onChange={(event) => edit(row, { name: event.target.value })}
-                />
-                <Input
-                  {...field}
-                  value={row.value}
-                  placeholder={msg("cli_settings.env.value")}
-                  aria-label={msg("cli_settings.env.value")}
-                  onChange={(event) => edit(row, { value: event.target.value })}
-                />
-                <TooltipButton tooltip={msg("cli_settings.env.remove")} side="top">
+              <div className="flex min-w-0 flex-col items-start">
+                <code dir="ltr" className="max-w-full truncate font-mono text-sm">
+                  {name}
+                </code>
+                <bdi dir="ltr" className="max-w-full truncate text-xs text-muted-foreground">
+                  {value}
+                </bdi>
+              </div>
+              <div className="flex shrink-0 items-center">
+                <TooltipButton
+                  tooltip={formatMsg("settings.secrets.edit_aria", { name })}
+                  side="top"
+                >
                   <Button
+                    type="button"
                     variant="ghost"
                     size="icon-sm"
                     className="text-muted-foreground hover:text-foreground"
-                    aria-label={msg("cli_settings.env.remove")}
+                    aria-label={formatMsg("settings.secrets.edit_aria", { name })}
+                    aria-pressed={open === name}
+                    disabled={busy}
                     onClick={() => {
-                      const next = rows.filter((each) => each.id !== row.id);
-                      setRows(next);
-                      // The focus leaves the removed row, which must not save the row once more.
-                      removing.current = true;
-                      addRef.current?.focus();
-                      removing.current = false;
-                      void commit(next);
+                      setReturned(false);
+                      setOpen(open === name ? null : name);
                     }}
+                  >
+                    <PencilSimple className="size-4" aria-hidden />
+                  </Button>
+                </TooltipButton>
+                <TooltipButton tooltip={msg("cli_settings.env.remove")} side="top">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                    aria-label={msg("cli_settings.env.remove")}
+                    disabled={busy}
+                    onClick={() => void remove(name)}
                   >
                     <Trash className="size-4 group-hover/btn:scale-110" aria-hidden />
                   </Button>
                 </TooltipButton>
               </div>
-              {failed && <FieldError id={`${id}-error-${row.id}`}>{error.text}</FieldError>}
-            </div>
-          );
-        })}
-        {error?.row === null && <FieldError id={`${id}-error`}>{error.text}</FieldError>}
-        <TooltipButton tooltip={msg("cli_settings.env.add")} side="top">
-          <Button
-            ref={addRef}
-            variant="ghost"
-            size="icon-sm"
-            className="self-start text-muted-foreground hover:text-foreground sm:self-end"
-            aria-label={msg("cli_settings.env.add")}
-            onClick={() => {
-              const row = { id: nextId.current++, name: "", value: "" };
-              setRows((all) => [...all, row]);
-            }}
-          >
-            <Plus className="size-4" aria-hidden />
-          </Button>
-        </TooltipButton>
-      </div>
-    </SettingsRow>
+            </RemovableRow>
+          ))}
+        </RowList>
+      )}
+      {error && (
+        <p role="status" className="text-xs text-destructive">
+          {error}
+        </p>
+      )}
+      {open === null ? (
+        <Button
+          ref={addRef}
+          type="button"
+          variant="outline"
+          className="w-full"
+          autoFocus={returned}
+          onClick={() => setOpen("")}
+        >
+          <Plus aria-hidden="true" />
+          {msg("cli_settings.env.add")}
+        </Button>
+      ) : (
+        <EnvForm
+          key={open}
+          env={env}
+          editing={editing}
+          busy={busy}
+          save={saveEnv}
+          onClose={close}
+        />
+      )}
+    </WideSetting>
   );
 }
 
@@ -685,12 +1051,12 @@ export function SharedRows({ settings, save }: { settings: CliSettings; save: Sa
         description={msg("cli_settings.program.hint")}
       >
         <div className={CONTROL}>
-          <CommitInput
+          <PathField
             id={id}
             label={msg("cli_settings.program.title")}
             saved={settings.program ?? ""}
-            placeholder={settings.found_program ?? undefined}
-            pick="file"
+            found={settings.found_program ?? undefined}
+            kind="file"
             commit={(next) => save({ program: next || null })}
           />
         </div>
@@ -754,8 +1120,18 @@ export function SignInFields({
   React.useEffect(() => {
     if (ready) tell.current?.();
   }, [ready]);
+  React.useEffect(() => {
+    if (!settings) return;
+    const own = settings.fields.filter((each) => TYPE_FIELDS[type]?.includes(each.key));
+    rememberLayout(signInFieldsKey(provider.id), own.map(fieldShape));
+  }, [settings, type, provider.id]);
   if (failed && !settings) return <SettingsLoadError onRetry={reload} />;
-  if (!settings) return <RowsSkeleton rows={1} rowClassName="py-3" icon={16} end={180} />;
+  if (!settings)
+    return (
+      <SkeletonStatus>
+        <SignInFieldsSkeleton id={provider.id} />
+      </SkeletonStatus>
+    );
   const saveSignIn: SaveSettings = async (change, changed) => {
     const failure = await save(change, changed);
     if (!failure) {

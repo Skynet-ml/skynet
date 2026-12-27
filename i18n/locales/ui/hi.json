@@ -540,6 +540,7 @@
   "connectors.mcp.name_invalid": "1 से 40 छोटे लैटिन अक्षर, अंक, '-' या '_' इस्तेमाल करें, जो किसी अक्षर से शुरू हों।",
   "connectors.mcp.url_invalid": "बिना क्वेरी वाला HTTPS URL डालें, जैसे https://mcp.example.com/mcp.",
   "connectors.mcp.connect_button": "कनेक्ट करें",
+  "connectors.mcp.show_row": "सूची में दिखाएँ",
   "connectors.mcp.cancel": "रद्द करें",
   "connectors.mcp.connect": "{name} कनेक्ट करें",
   "connectors.mcp.reconnect": "{name} फिर से कनेक्ट करें",
