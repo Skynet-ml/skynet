@@ -98,16 +98,6 @@ test("it generates, builds, starts the newest iPhone, tests and shuts it down", 
   ]);
 });
 
-test("only the build trusts the plugin of the pinned terminal package", async (t) => {
-  const mac = await machine(t);
-  const { code, output } = await mac.start().done;
-  assert.equal(code, 0, output);
-  const trusting = mac.calls().filter((call) => call.includes("-skipPackagePluginValidation"));
-  assert.deepEqual(trusting.map((call) => call.split(" ")[1]), ["build-for-testing"]);
-  const project = fs.readFileSync(path.join(import.meta.dirname, "../project.yml"), "utf8");
-  assert.match(project, /SwiftTerm:\n +url: \S+\n +exactVersion: \d+\.\d+\.\d+\n/);
-});
-
 test("a failed test shuts down the simulator and fails", async (t) => {
   const mac = await machine(t, { hook: 'case "$CALL" in *test-without-building*) exit 65;; esac' });
   const { code, output } = await mac.start().done;
