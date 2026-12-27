@@ -1865,6 +1865,43 @@ async def test_a_crash_never_loses_an_unread_text(world: World, monkeypatch: pyt
     await until(lambda: not live_turns.running(CHAT))
 
 
+@pytest.mark.parametrize("what", ["delivered", "given back", "never given back"])
+async def test_a_text_that_a_turn_holds_at_its_end(world: World, monkeypatch: pytest.MonkeyPatch, what: str) -> None:
+    """The agent has the first text, or the turn gives it back late. No text is lost, and none runs two times."""
+    monkeypatch.setattr(chats, "CLAIM_SECONDS", 0.3 if what == "never given back" else 10.0)
+    release = asyncio.Event()
+    world.script = holding(release)
+    phone = await world.phone()
+    sent = await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
+    for text in ("first", "second"):
+        steer = await phone.ask("chats.steer", {"text": text}, chat=CHAT, turn=sent["body"]["turn_id"])
+        assert steer["code"] == "ok"
+    turn, store = await world.turn(), chats.get_steer_store()
+    # The turn takes the text, and ends before it says so.
+    taken = await on_thread(store.take, USER, turn.steer_key, [next(iter(turn.steer_ids))])
+    assert [text for _, text in taken] == ["first"]
+    if what == "delivered":
+        await on_thread(store.mark_delivered, USER, turn.steer_key, taken)
+    if what == "never given back":
+        # Without a stop the queue goes on by itself, but nobody knows whether the agent has the first text.
+        release.set()
+    else:
+        turn.stop()
+    await until(lambda: not live_turns.running(CHAT))
+    if what == "given back":
+        await asyncio.sleep(0.2)
+        assert queue_of(world).messages == ()
+        await on_thread(store.return_unread, USER, turn.steer_key, taken)
+    handler = world.bridge.handlers["chats"]
+    assert isinstance(handler, chats.Handler)
+    await until(lambda: not handler.is_starting(CHAT))
+    texts = ["second"] if what == "delivered" else ["first", "second"]
+    assert (queue_of(world).held, [message.text for message in queue_of(world).messages]) == (True, texts)
+    assert "unread_steers" not in (world.messages()[0].router_metadata or {})
+    assert turn.steer_ids == {}
+    assert [row.content for row in world.messages() if row.role == "user"] == ["one"]
+
+
 @pytest.mark.parametrize("is_queued", [False, True])
 async def test_a_start_finds_an_unread_text_of_an_ended_turn(world: World, is_queued: bool) -> None:
     """The app stopped after the reply was stored. The text goes to the queue one time, and the turn is not lost."""
