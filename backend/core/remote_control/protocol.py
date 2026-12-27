@@ -1158,13 +1158,18 @@ class Result:
 class LogEntry:
     """What the log knows about a command id. ``result`` is set when ``state`` is ``done``."""
 
-    content_hash: str
+    # The command of the entry had the same content as the one that asks.
+    is_same: bool
     state: str
     result: Result | None = None
 
 
 class CommandLog(Protocol):
-    """A store that keeps each command id of each phone, also after a restart."""
+    """A store that keeps each command id of each phone, also after a restart.
+
+    It must not store ``content_hash`` in the open: a short body, such as one typed key, can be guessed from its
+    hash. A store on the disk keeps an HMAC of it, with a key from another place.
+    """
 
     def begin(self, phone_id: str, command: Command) -> bool:
         """Store a command before its work starts, in one atomic step.
@@ -1188,12 +1193,12 @@ class CommandLog(Protocol):
         """
         ...
 
-    def lookup(self, phone_id: str, command_id: str) -> LogEntry:
+    def lookup(self, phone_id: str, command: Command) -> LogEntry:
         """Return the entry of an id that :meth:`begin` refused.
 
         Args:
             phone_id: The phone.
-            command_id: The id of the command.
+            command: The command that has the id now.
 
         Returns:
             The entry. Its state is ``running``, ``done``, or ``unknown`` when
@@ -1216,8 +1221,8 @@ def earlier_result(log: CommandLog, phone_id: str, command: Command) -> Result |
     """
     if log.begin(phone_id, command):
         return None
-    entry = log.lookup(phone_id, command.command_id)
-    if entry.content_hash != command.content_hash:
+    entry = log.lookup(phone_id, command)
+    if not entry.is_same:
         return Result(Code.COMMAND_CHANGED)
     if entry.result is not None:
         return replace(entry.result, repeated=True)

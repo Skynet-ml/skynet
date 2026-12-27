@@ -30,7 +30,7 @@ from .. import capabilities, policy
 from ..capabilities import Choice, ChoiceError, Choices
 from ..policy import LimitError, Limits
 from ..turns import RemoteTurn
-from .base import CommandContext, GroupHandler, Run
+from .base import CommandContext, GroupHandler, Run, Services
 
 logger = logging.getLogger(__name__)
 
@@ -307,6 +307,16 @@ class Handler(GroupHandler):
 
     group = "new_chat"
 
+    def __init__(self, services: Services) -> None:
+        """Start with no known model.
+
+        Args:
+            services: The services.
+        """
+        super().__init__(services)
+        # The id and the label of each real model value that a report or a start read.
+        self._shown: dict[str, tuple[str, str]] = {}
+
     def commands(self) -> Mapping[str, Run]:
         """Return the report and the start."""
         return {"new_chat.capabilities": self._report, "new_chat.start": self._start}
@@ -353,9 +363,27 @@ class Handler(GroupHandler):
             The choices.
         """
         computer = self.services.computer
-        return capabilities.read_choices(
+        choices = capabilities.read_choices(
             self.services.engine, limits, computer.model_menu(), computer_id=computer.id(), secret=computer.id_key()
         )
+        # A new map, because another thread can read the old one now. A model that is gone can still be in a chat.
+        self._shown = {**self._shown, **{model.value: (model.id, model.label) for model in choices.models.values()}}
+        return choices
+
+    def shown_model(self, value: str) -> tuple[str, str] | None:
+        """Give a model of a chat the id and the label of the report, from memory only.
+
+        Args:
+            value: The real value.
+
+        Returns:
+            The id and the label. Before the first report, only a value that is one plain name or a name of Skynet
+            credit passes. ``None`` leaves the model out.
+        """
+        known = self._shown.get(value)
+        if known is None and capabilities.is_harmless(value, from_catalog=value.startswith("openrouter/")):
+            return value, value.rpartition("/")[2]
+        return known
 
     def _report(self, context: CommandContext) -> Result:
         """Answer ``new_chat.capabilities``.

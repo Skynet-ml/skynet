@@ -122,7 +122,7 @@ class MemoryLog:
 
     def __init__(self) -> None:
         """Start with no command."""
-        self.rows: dict[tuple[str, str], LogEntry] = {}
+        self.rows: dict[tuple[str, str], tuple[str, str, Result | None]] = {}
 
     def begin(self, phone_id: str, command: Command) -> bool:
         """Store a new id.
@@ -137,7 +137,7 @@ class MemoryLog:
         row = (phone_id, command.command_id)
         if row in self.rows:
             return False
-        self.rows[row] = LogEntry(command.content_hash, "running")
+        self.rows[row] = (command.content_hash, "running", None)
         return True
 
     def finish(self, phone_id: str, command_id: str, result: Result) -> None:
@@ -149,25 +149,26 @@ class MemoryLog:
             result: The result.
         """
         row = (phone_id, command_id)
-        self.rows[row] = LogEntry(self.rows[row].content_hash, "done", result)
+        self.rows[row] = (self.rows[row][0], "done", result)
 
-    def lookup(self, phone_id: str, command_id: str) -> LogEntry:
+    def lookup(self, phone_id: str, command: Command) -> LogEntry:
         """Return a row.
 
         Args:
             phone_id: The phone.
-            command_id: The command.
+            command: The command that has the id now.
 
         Returns:
-            The row.
+            The entry.
         """
-        return self.rows[phone_id, command_id]
+        content_hash, state, result = self.rows[phone_id, command.command_id]
+        return LogEntry(content_hash == command.content_hash, state, result)
 
     def restart(self) -> None:
         """Forget which commands run now, as a new process does."""
-        for row, entry in self.rows.items():
-            if entry.state == "running":
-                self.rows[row] = LogEntry(entry.content_hash, "unknown")
+        for row, (content_hash, state, _) in self.rows.items():
+            if state == "running":
+                self.rows[row] = (content_hash, "unknown", None)
 
 
 def read(command_type: str, data: bytes, now: int = NOW) -> Command:

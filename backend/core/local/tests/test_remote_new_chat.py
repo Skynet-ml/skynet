@@ -33,6 +33,7 @@ from ...connectors.github_repo import RepoFetchError
 from ...remote_control.protocol import CAPABILITIES, COMMANDS, CONTROLS, Code, _check, _dump, to_parts
 from ...storage.models import (
     AgentConversationModel,
+    AgentMessageModel,
     Base,
     BillingProviderKeyModel,
     RemoteControlChatModel,
@@ -53,6 +54,7 @@ from ..remote.capabilities import ChoiceError, Choices
 from ..remote.handlers import new_chat
 from ..remote.handlers.new_chat import NewChat, Steps
 from ..remote.policy import LimitError
+from ..remote.turns import TurnSettings
 from . import test_remote_bridge
 from .fake_phone import FakePhone, ec
 from .test_remote_bridge import World, until
@@ -1104,6 +1106,19 @@ def test_registry_agents_that_the_user_added_are_there(computer: Computer, monke
 # --- Through the bridge ---
 
 world = test_remote_bridge.world
+_stub_module = test_remote_bridge.stub_module
+
+
+@pytest.fixture(autouse=True)
+def _real_handler(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the bridge of these tests the real handler of the group. The other groups stay not built.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(
+        test_remote_bridge, "stub_module", lambda name: new_chat if name == "new_chat" else _stub_module(name)
+    )
 
 
 class PhoneWorld:
@@ -1159,6 +1174,34 @@ class PhoneWorld:
         assert self.new_chats() == []
         assert self.world.calls == []
         return answer["code"], answer["reason"]
+
+    async def restart(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Restart the backend, and connect the phone again.
+
+        Args:
+            monkeypatch: Pytest monkeypatch.
+        """
+        world = self.world
+        await world.bridge.stop()
+        monkeypatch.setattr(command_log, "_RUN_ID", "after-the-restart")
+        new_chat._starts.clear()
+        second = Bridge(world.engine, world.store, world.relay, first_delay=0.01)
+        second.attach_agent(world.bridge._agent_routes())
+        await second.start()
+        world.bridge = second
+        await until(lambda: second.connection == "online")
+        await self.phone.connect()
+
+    async def opened(self, chat_id: str) -> dict[str, Any]:
+        """Open a chat on the phone.
+
+        Args:
+            chat_id: The chat.
+
+        Returns:
+            The answer.
+        """
+        return await self.phone.ask("chats.open", chat=chat_id)
 
     def new_chats(self) -> list[AgentConversationModel]:
         """Return the chats that a phone started."""
@@ -1324,17 +1367,117 @@ async def test_a_repeat_through_the_bridge(phoned: PhoneWorld, monkeypatch: pyte
     await phone.connect()
     assert (await phone.ask("new_chat.start", {**body, "text": "Other"}))["body"] == first
     await phoned.finished(first["chat_id"])
-    await world.bridge.stop()
-    monkeypatch.setattr(command_log, "_RUN_ID", "after-the-restart")
-    new_chat._starts.clear()
-    second = Bridge(world.engine, world.store, world.relay, first_delay=0.01)
-    second.attach_agent(world.bridge._agent_routes())
-    await second.start()
-    world.bridge = second
-    await until(lambda: second.connection == "online")
-    await phone.connect()
+    await phoned.restart(monkeypatch)
     assert (await phone.ask("new_chat.start", body))["body"] == first
     assert (len(phoned.new_chats()), len(world.calls), len(world.messages(first["chat_id"]))) == (1, 1, 2)
+
+
+async def test_a_started_chat_stays_on_the_phone_with_all_chats_off(
+    phoned: PhoneWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The phone can open its chat, also after a restart, and its repository stays until the person takes it out."""
+    world, phone = phoned.world, phoned.phone
+    clones = Path(settings.local_state_dir) / "clones"
+    git = clones / "owner" / "repo" / ".git"
+    git.mkdir(parents=True)
+    (git / "HEAD").write_text("ref: refs/heads/main")
+    phoned.add(RemoteControlFolderModel(username=USER, path=str(clones.resolve()), kind="clones"))
+    await world.change(all_chats=False)
+
+    async def names() -> list[str]:
+        """Return the repositories of the report."""
+        return [row["name"] for row in (await phoned.report())["repositories"]]
+
+    [repository] = (await phoned.report())["repositories"]
+    wanted = {"repository_id": repository["repository_id"], "branch": "main"}
+    body = await phoned.body(folder_id=None, repository=wanted)
+    first = await phone.ask("new_chat.start", body)
+    assert first["code"] == "ok"
+    chat_id = first["body"]["chat_id"]
+    assert (await phoned.opened(chat_id))["code"] == "ok"
+    await phoned.finished(chat_id)
+    # Only the chat of the phone is there. The old ones stay hidden.
+    assert [chat["chat_id"] for chat in (await phone.ask("chats.list"))["body"]["chats"]] == [chat_id]
+    assert await names() == ["owner/repo"]
+    assert (await phone.ask("new_chat.start", body))["body"] == first["body"]
+    await phoned.restart(monkeypatch)
+    assert (await phone.ask("new_chat.start", body))["body"] == first["body"]
+    assert (await phoned.opened(chat_id))["code"] == "ok"
+    assert await names() == ["owner/repo"]
+    # The person takes it out. A repeat of the start does not put it back.
+    await asyncio.to_thread(policy.set_chat, world.engine, USER, chat_id, False)
+    await asyncio.to_thread(world.bridge.limits_changed)
+    assert (await phoned.opened(chat_id))["code"] == "not_allowed"
+    assert await names() == []
+    again = await phone.ask("new_chat.start", body)
+    assert (again["code"], again["reason"]) == ("failed", "repository_not_allowed")
+    assert (await phoned.opened(chat_id))["code"] == "not_allowed"
+    assert (len(phoned.new_chats()), len(world.calls)) == (1, 1)
+
+
+async def test_a_repeat_does_not_put_a_chat_back(phoned: PhoneWorld) -> None:
+    """The repeat of a start in a folder gives the first ids, but the phone does not see the chat again."""
+    body = await phoned.body()
+    first = await phoned.phone.ask("new_chat.start", body)
+    chat_id = first["body"]["chat_id"]
+    await phoned.finished(chat_id)
+    await asyncio.to_thread(policy.set_chat, phoned.world.engine, USER, chat_id, False)
+    await asyncio.to_thread(phoned.world.bridge.limits_changed)
+    assert (await phoned.phone.ask("new_chat.start", body))["body"] == first["body"]
+    assert (await phoned.opened(chat_id))["code"] == "not_allowed"
+
+
+async def test_a_chat_shows_the_model_of_the_report(phoned: PhoneWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A private value has the same id and label in a chat as in the report. Before a report it is left out."""
+    value = "fake/data/MARKER/x.gguf"
+    registry._last_models["fake"] = [ProviderModel(value.removeprefix("fake/"), "data/MARKER/x.gguf")]
+    message = AgentMessageModel(conversation_id=test_remote_bridge.CHAT, role="assistant", content="ok", model=value)
+    user = AgentMessageModel(
+        conversation_id=test_remote_bridge.CHAT, role="user", content="hi",
+        router_metadata={"turn_settings": TurnSettings(model=value).stored()},
+    )  # fmt: skip
+    phoned.add(user, message)
+    before = (await phoned.opened(test_remote_bridge.CHAT))["body"]
+    assert "model" not in before["chat"]
+    [model] = [row for row in (await phoned.report())["models"] if row.get("cli_id") == "fake"]
+    after = (await phoned.opened(test_remote_bridge.CHAT))["body"]
+    assert (after["chat"]["model"], after["chat"]["model_label"]) == (model["model"], "x.gguf")
+    assert json.loads(after["messages"][-1]["data"])["model"] == model["model"]
+    assert "MARKER" not in json.dumps([before, after])
+    # A start fills the memory of a new process too.
+    await phoned.restart(monkeypatch)
+    handler = phoned.world.bridge.handlers["new_chat"]
+    assert handler.shown_model(value) is None
+    folder = phoned.phone.ready["limits"]["folders"][0]["folder_id"]
+    monkeypatch.setattr(phoned, "report", None)
+    body = {
+        "client_turn_id": "t", "text": "Hi", "model": model["model"], "fast": False, "plan_mode": False,
+        "permission_mode": "supervised", "language": "en", "time_zone": "UTC", "folder_id": folder,
+    }  # fmt: skip
+    started = await phoned.phone.ask("new_chat.start", body)
+    assert started["code"] == "ok"
+    await phoned.finished(started["body"]["chat_id"])
+    assert handler.shown_model(value) == (model["model"], "x.gguf")
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        ("claude-code/opus", ("claude-code/opus", "opus")),
+        ("gpt-5.5", ("gpt-5.5", "gpt-5.5")),
+        ("openrouter/a/managed", ("openrouter/a/managed", "managed")),
+        # This key can have an own endpoint, and then its names can be paths.
+        ("openrouter::openrouter/a/keyed", None),
+        ("lab::openai/data/x.gguf", None),
+        ("pi/big[1m]", None),
+        (f"lab::openai/{FAKE_KEY}", None),
+        ("", None),
+    ],
+)
+def test_an_unknown_model_shows_only_a_plain_name(value: str, shown: tuple[str, str] | None) -> None:
+    """The memory does not have it, so only its form counts."""
+    services: Any = None
+    assert new_chat.Handler(services).shown_model(value) == shown
 
 
 async def test_two_phones_with_one_turn_id_get_two_chats(phoned: PhoneWorld) -> None:

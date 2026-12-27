@@ -4,10 +4,11 @@ A native Swift app for iOS 18 or newer. XcodeGen makes the Xcode project from `p
 project. Set the deployment target, bundle ids and schemes only in `project.yml`.
 
 ```bash
-brew install xcodegen
-cd ios && xcodegen generate     # again after each pull, new file or Generated/ change
-xcodebuild test -scheme Skynet-Staging -destination 'platform=iOS Simulator,name=<installed iPhone>'
-cd Packages/SkynetCore && swift test     # also runs on Linux
+brew install xcodegen just
+just ios-generate                        # again after each pull, new file or changed string
+just ios-check                           # generate, build, unit tests and the smoke test on a simulator
+(cd ios/Packages/SkynetCore && swift test)   # also runs on Linux
+ios/scripts/generate.d/tokens.sh && (cd ios/Packages/SkynetUI && swift test)   # also runs on Linux
 ```
 
 ## Layout
@@ -39,7 +40,7 @@ the team in Xcode again each time after you generate it.
 The `Measure` configuration is optimized as a release build and has the measurement screen. It uses the staging
 variant. Archives use the `Release-*` configurations, which do not contain the screen.
 
-1. Run `xcodegen generate`. Open `Skynet.xcodeproj`. Select your signing team for the `Skynet` target.
+1. Run `just ios-generate`. Open `ios/Skynet.xcodeproj`. Select your signing team for the `Skynet` target.
 2. Connect the iPhone. Turn off Low Power Mode. Select the `Skynet-Measure` scheme and run it.
 3. Tap "Measure the chat list". The panel shows the open time.
 4. Tap "Run 10 replays". Look at the text: it must appear in steps. Do not touch the list for about two minutes.

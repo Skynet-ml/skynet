@@ -57,8 +57,8 @@ _EMAIL = re.compile(r"[^\s@<>()]+@[^\s@]+\.[^\W\d_]{2,}")
 _SEPARATOR = re.compile(r"[\\/\u2044\u2215\u29f8\uff0f\uff3c]|%2f|%5c", re.IGNORECASE)
 _LAST_PART = re.compile(r"[^\W_][\w.+:-]*")
 _NAME = r"[A-Za-z0-9][A-Za-z0-9._+:-]*"
-# The prefix that Skynet gives and one name. A name with a "/" can be a path without its first sign.
-_ONE_NAME = re.compile(rf"{_NAME}/{_NAME}")
+# One name, with the prefix that Skynet gives. A name with a "/" can be a path without its first sign.
+_ONE_NAME = re.compile(rf"(?:{_NAME}/)?{_NAME}")
 # OpenRouter's own catalog has only ``org/name``.
 _CATALOG_NAME = re.compile(rf"(?:openrouter::)?openrouter/{_NAME}/{_NAME}")
 # A person can paste a whole key into the name of a key, also one of a form that nobody knows.
@@ -174,17 +174,18 @@ def _shown(text: str | None, fallback: str, *, typed: bool = False) -> str:
     return safe_failure_text(text)[:_NAME_CHARS].strip() or fallback
 
 
-def _is_harmless(model: Model) -> bool:
+def is_harmless(value: str, *, from_catalog: bool) -> bool:
     """Tell whether the phone may see the real value of a model.
 
     Args:
-        model: The model.
+        value: The value.
+        from_catalog: Whether it comes from OpenRouter's catalog.
 
     Returns:
         True only for one name after the prefix of Skynet, or for a name of OpenRouter's catalog.
     """
-    known = _ONE_NAME.fullmatch(model.value) or (model.from_catalog and _CATALOG_NAME.fullmatch(model.value))
-    return bool(known) and _is(model.value, MODEL) and _shown(model.value.rpartition("/")[2], "") != ""
+    known = _ONE_NAME.fullmatch(value) or (from_catalog and _CATALOG_NAME.fullmatch(value))
+    return bool(known) and _is(value, MODEL) and _shown(value.rpartition("/")[2], "") != ""
 
 
 def _is(value: str | None, schema: Mapping[str, Any]) -> bool:
@@ -264,7 +265,9 @@ def read_choices(
     for model in [*own, *(_menu_model(row, paying.get(row.byok_provider or "")) for row in menu)]:
         if model is None:
             continue
-        model_id = model.value if _is_harmless(model) else opaque("model", model.value)
+        model_id = (
+            model.value if is_harmless(model.value, from_catalog=model.from_catalog) else opaque("model", model.value)
+        )
         if model.key_id is not None:
             model = replace(model, key_id=opaque("key", model.key_id))
         if len(models) < _MAX_MODELS:
