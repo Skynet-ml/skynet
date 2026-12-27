@@ -665,8 +665,8 @@ def report(choices: Choices, *, name: str, app_version: str, limits: Mapping[str
             {
                 "repository_id": repository_id,
                 "name": repository.name,
+                # No ``default_branch``: only GitHub knows it, and the newest chat can be on another one.
                 "branches": list(repository.branches),
-                "default_branch": repository.branches[0],
             }
             for repository_id, repository in choices.repositories.items()
         ],

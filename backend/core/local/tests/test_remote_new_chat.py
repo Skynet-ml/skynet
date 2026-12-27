@@ -832,6 +832,7 @@ def test_repositories_and_branches(computer: Computer) -> None:
     computer.chat("owner/no-branch", None, "chat-3")
     rows = _by(computer.report()["repositories"], "name")
     assert {name: row["branches"] for name, row in rows.items()} == {"owner/later": ["dev"], "Owner/Repo": ["feat/one"]}
+    assert not any("default_branch" in row for row in rows.values())
     wanted = {"repository_id": rows["owner/later"]["repository_id"], "branch": "dev"}
     choice = capabilities.resolve(computer.read(), computer.body(folder_id=None, repository=wanted))
     assert (choice.repository, choice.branch) == ("owner/later", "dev")
