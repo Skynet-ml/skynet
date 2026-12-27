@@ -19,7 +19,7 @@ from typing import Any
 import anyio
 import fakeredis
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ...service_gateway.agents import generalist
@@ -31,7 +31,7 @@ from ...service_gateway.agents.chat_stop import (
     stoppable_turn,
 )
 from ...service_gateway.agents.subagents import SubagentCatalog, SubagentPickError
-from ...storage.models import AgentConversationModel, AgentMessageModel, BillingCustomerModel
+from ...storage.models import AgentConversationModel, AgentMessageModel, BillingCustomerModel, ChatShareGrantModel
 from ..routers import _helpers as helpers_mod
 from ..routers import generalist_agent as agent_mod
 from ..routers import turn_events
@@ -315,7 +315,7 @@ async def test_a_turn_goes_on_when_its_client_leaves(
     assert len(agent_mod._DETACHED_TASKS) == 1
     chat.gate.set()
     await _ended()
-    # Else its failed send counts as a lost error of the test that runs when Python collects it.
+    # Collects the request's error, which the next test would find in its log.
     await client.leave()
     assert _last_reply(chat) == (1, "re: slow")
     assert chat.charged == ["alice@example.com"]
@@ -368,7 +368,14 @@ async def test_a_rejoin_at_any_event_has_no_gap_and_no_repeat(
     """Followers that join while the turn writes, after each number of events, get exactly the rest."""
 
     async def talk(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
-        """Write many small events, some of them in one step of the event loop."""
+        """Write many small events, some of them in one step of the event loop.
+
+        Args:
+            **_kwargs: The agent's arguments.
+
+        Yields:
+            The events.
+        """
         for number in range(300):
             yield {"event": "message_patch", "data": {"chunk": f"{number} "}}
             if number % 7 == 0:
@@ -486,7 +493,14 @@ async def test_the_log_keeps_the_newest_events_within_both_limits(store: Any, mo
     writing = asyncio.create_task(log.write())
 
     async def kept(*sizes: int) -> tuple[int, int]:
-        """Write events of these sizes, and return the first and the last kept number."""
+        """Write events of these sizes, and return the first and the last kept number.
+
+        Args:
+            *sizes: The number of characters of each event.
+
+        Returns:
+            Both numbers.
+        """
         for size in sizes:
             log.append("x" * size)
             await asyncio.sleep(0.01)
@@ -545,6 +559,32 @@ async def test_a_dead_follower_counts_only_until_its_time_ends(store: Any, monke
     assert await follower_count("1") == 0
 
 
+def _other_instance(stop: Callable[[str, str], bool]) -> Callable[[str, str], bool]:
+    """Let the request for a stop reach an app instance that does not run the turn, so it stores the stop.
+
+    Args:
+        stop: Stops a turn of this process. The instance that runs the turn calls it when it finds the stop.
+
+    Returns:
+        A function whose first call, from the request, finds no turn.
+    """
+    answers = iter([False])
+
+    def first_finds_none(owner: str, key: str) -> bool:
+        """Answer the request, and then act as the real one.
+
+        Args:
+            owner: The user.
+            key: The turn's key.
+
+        Returns:
+            Whether a turn stops.
+        """
+        return next(answers, None) is None and stop(owner, key)
+
+    return first_finds_none
+
+
 @pytest.mark.usefixtures("store")
 @pytest.mark.parametrize("here", [True, False])
 @pytest.mark.parametrize("watched", [True, False])
@@ -559,8 +599,7 @@ async def test_stop_ends_a_detached_turn(
     since = time.monotonic()
     with monkeypatch.context() as patch:
         if not here:
-            # The other instance streams no turn, so it stores the stop.
-            patch.setattr(agent_mod, "stop_turn", lambda *_args: False)
+            patch.setattr(agent_mod, "stop_turn", _other_instance(agent_mod.stop_turn))
         stopped = await chat.request("POST", _STOP, json={"steer_key": _KEY})
     assert stopped.status_code == 204
     await _ended()
@@ -582,7 +621,15 @@ async def test_the_look_for_a_stored_stop_is_slow_and_ends_with_the_turn(
     take = stops.take_stored_stop
 
     def look(key: str, owner: str) -> bool:
-        """Note whether the read is on the event loop."""
+        """Note whether the read is on the event loop.
+
+        Args:
+            key: The turn's key.
+            owner: The user who stopped it.
+
+        Returns:
+            What the real read returns.
+        """
         with contextlib.suppress(RuntimeError):
             asyncio.get_running_loop()
             looks.append(True)
@@ -610,14 +657,28 @@ class _BrokenRedis(RedisTurnLogs):
     fails: str | None = None
 
     def __getattribute__(self, name: str) -> Any:
-        """Give a call that fails, or that never ends, while Redis is away."""
+        """Give a call that fails, or that never ends, while Redis is away.
+
+        Args:
+            name: The attribute.
+
+        Returns:
+            The real attribute, or the call for a method that talks to Redis.
+        """
         real = object.__getattribute__(self, name)
         fails = object.__getattribute__(self, "fails")
         if fails is None or name not in ("create", "write", "drop", "state", "read", "follow", "unfollow", "followers"):
             return real
 
         async def call(*_args: Any) -> Any:
-            """Fail as a closed connection does, or as the time limit of a Redis that hangs does."""
+            """Fail as a closed connection does, or as the time limit of a Redis that hangs does.
+
+            Args:
+                *_args: The arguments, which the error quotes.
+
+            Returns:
+                Never.
+            """
             if fails == "hangs":
                 await asyncio.sleep(1)
                 raise TimeoutError
@@ -760,7 +821,11 @@ async def test_a_turn_that_breaks_ends_its_log_and_frees_the_chat(
     """The failure comes before the agent starts, and the next message can go at once."""
 
     def broken(*_args: Any) -> None:
-        """Fail as a bug in the history code does."""
+        """Fail as a bug in the history code does.
+
+        Args:
+            *_args: The arguments of the replaced function.
+        """
         raise RuntimeError("detail".upper())
 
     with monkeypatch.context() as patch:
@@ -790,13 +855,29 @@ async def test_a_turn_whose_stages_never_start_frees_the_chat(
     detach = agent_mod._detach
 
     def stopped_first(response: Any, turn_id: str) -> Any:
-        """Stop the turn before its task runs."""
+        """Stop the turn before its task runs.
+
+        Args:
+            response: The turn.
+            turn_id: Its id.
+
+        Returns:
+            The real function's response.
+        """
         monkeypatch.setattr(agent_mod, "chat_deleted", lambda _chat: False)
         follower = detach(response, turn_id)
 
         @contextlib.contextmanager
         def cancelled(conversation_id: str | None, end: TurnEnd) -> Generator[anyio.CancelScope]:
-            """Enter the turn's scope with the stop already there."""
+            """Enter the turn's scope with the stop already there.
+
+            Args:
+                conversation_id: The turn's chat.
+                end: How the turn ends.
+
+            Yields:
+                The turn's scope.
+            """
             with stoppable_turn(conversation_id, end) as scope:
                 end.record("stopped")
                 scope.cancel()
@@ -816,6 +897,112 @@ async def test_a_turn_whose_stages_never_start_frees_the_chat(
         assert not any(
             TURN_RUNS_KEY in (mark or {}) for mark in session.scalars(select(AgentMessageModel.router_metadata))
         )
+
+
+def _marked_rows(chat: _RunningChat) -> list[str]:
+    """Return the texts of the messages whose turn looks as if it runs.
+
+    Args:
+        chat: The served chat.
+
+    Returns:
+        The texts, the oldest first.
+    """
+    with Session(chat.engine) as session:
+        rows = session.scalars(select(AgentMessageModel).order_by(AgentMessageModel.id)).all()
+        return [row.content for row in rows if TURN_RUNS_KEY in (row.router_metadata or {})]
+
+
+@pytest.mark.usefixtures("store")
+async def test_a_turn_whose_start_fails_keeps_no_mark(chat: _RunningChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its message is stored before the start fails, and no turn may look as if it runs then."""
+
+    def fail(*_args: Any, **_kwargs: Any) -> Any:
+        """Fail after the message is stored.
+
+        Args:
+            *_args: The arguments of the replaced function.
+            **_kwargs: Its other arguments.
+
+        Returns:
+            Never.
+        """
+        assert _marked_rows(chat) == ["slow"]
+        raise RuntimeError("no start")
+
+    monkeypatch.setattr(agent_mod, "_with_media_references", fail)
+    client = _start(chat)
+    with pytest.raises(RuntimeError, match="no start"):
+        await client.task
+    assert _marked_rows(chat) == []
+
+
+@pytest.mark.usefixtures("store")
+async def test_a_new_turn_ends_the_mark_of_a_turn_whose_process_died(chat: _RunningChat) -> None:
+    """The chat names the new turn, and names none when it ends while the chat still looks busy."""
+    with Session(chat.engine) as session:
+        dead = session.scalars(select(AgentMessageModel).where(AgentMessageModel.role == "user")).first()
+        assert dead is not None
+        dead.router_metadata = {TURN_RUNS_KEY: True, "model_tags": []}
+        session.commit()
+        died = dead.id
+    client = _start(chat)
+    await client.until("partial")
+    assert _marked_rows(chat) == ["slow"]
+    with Session(chat.engine) as session:
+        assert session.get_one(AgentMessageModel, died).router_metadata == {"model_tags": []}
+    chat.gate.set()
+    await client.end()
+    assert _marked_rows(chat) == []
+
+
+@pytest.mark.usefixtures("store")
+async def test_an_editors_turn_goes_on_and_names_no_id(chat: _RunningChat) -> None:
+    """Only the owner of the chat can follow a turn, and the owner may not see what the editor's turn cost."""
+    editor = "mallory@example.com"
+    with Session(chat.engine) as session:
+        session.add(BillingCustomerModel(username=editor, stripe_customer_id="cus_2", balance_cents=10_000))
+        session.add(
+            ChatShareGrantModel(
+                conversation_id=chat.conversation_id,
+                grantee_username=editor,
+                role="editor",
+                created_by="alice@example.com",
+            )
+        )
+        session.commit()
+    body = {"user_message": "slow", "conversation_id": chat.conversation_id, "steer_key": _KEY, "detach": True}
+    client = _Stream(chat.app, "POST", _POST, name=editor, json=body)
+    await client.until("partial")
+    await client.leave()
+    assert "event: conversation_meta" in client.text
+    assert "turn_id" not in client.text
+    assert await _shown(chat) == (None, None)
+    with Session(chat.engine) as session:
+        turn = str(session.scalar(select(func.max(AgentMessageModel.id)).where(AgentMessageModel.role == "user")))
+    for name in (editor, "alice@example.com"):
+        refused = _follow(chat, turn, name=name)
+        await refused.end()
+        assert refused.status == 404
+    chat.gate.set()
+    await _ended()
+    assert _last_reply(chat) == (1, "re: slow")
+    assert chat.charged == [editor]
+
+
+@pytest.mark.usefixtures("store")
+async def test_a_new_owner_cannot_follow_a_turn_from_before_the_transfer(chat: _RunningChat) -> None:
+    """The log outlives its turn for some minutes, and it holds what the turn cost its sender."""
+    chat.gate.set()
+    client = _start(chat)
+    await client.end()
+    with Session(chat.engine) as session:
+        session.get_one(AgentConversationModel, chat.conversation_id).username = "mallory@example.com"
+        session.commit()
+    for name in ("mallory@example.com", "alice@example.com"):
+        refused = _follow(chat, client.turn_id, name=name)
+        await refused.end()
+        assert refused.status == 404
 
 
 @pytest.mark.usefixtures("store")
@@ -839,7 +1026,14 @@ async def test_a_deploy_ends_a_detached_turn_and_saves_what_it_has(
     """The open work shows that the server closed, and no stream holds the server's stop back."""
 
     async def works(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
-        """Leave a call open, then wait."""
+        """Leave a call open, then wait.
+
+        Args:
+            **kwargs: The agent's arguments.
+
+        Yields:
+            The events.
+        """
         yield {"event": "tool_start", "data": {"id": "s1", "tool": "Task", "arguments": {}, "kind": "subagent"}}
         async for event in chat.paid("slow", kwargs["usage_sink"]):
             yield event
@@ -895,7 +1089,14 @@ async def test_the_turn_does_not_need_the_callers_token(
     seen: list[str] = []
 
     async def note(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
-        """Note the tools' token."""
+        """Note the tools' token.
+
+        Args:
+            **kwargs: The agent's arguments.
+
+        Yields:
+            The end of the turn.
+        """
         seen.append(kwargs["auth_header"])
         yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
 
@@ -912,11 +1113,26 @@ async def test_the_present_limits_apply_with_no_listener(chat: _RunningChat, mon
     seen: list[Any] = []
 
     async def catalogue(*_args: Any, **_kwargs: Any) -> SubagentCatalog:
-        """List one model a subagent may use."""
+        """List one model a subagent may use.
+
+        Args:
+            *_args: The arguments of the replaced function.
+            **_kwargs: Its other arguments.
+
+        Returns:
+            The catalogue.
+        """
         return SubagentCatalog({"openai/gpt-test": ("low", "high")}, "openai/gpt-test")
 
     async def works(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
-        """Meet both limits after the client left."""
+        """Meet both limits after the client left.
+
+        Args:
+            **kwargs: The agent's arguments.
+
+        Yields:
+            The events.
+        """
         async for event in chat.paid("slow", kwargs["usage_sink"]):
             yield event
         registry = generalist.get_approval_registry()
@@ -1001,10 +1217,7 @@ async def test_the_chat_names_the_older_turn_when_the_newer_one_ended(chat: _Run
     newer = _start(chat, text="hi", steer_key="key-2")
     await newer.end()
     await _until(lambda: len(agent_mod._DETACHED_TASKS) == 1)
-    with Session(chat.engine) as session:
-        row = session.get_one(AgentConversationModel, chat.conversation_id)
-        row.activity, row.activity_at = "working", datetime.now(UTC)
-        session.commit()
+    # Before the next heartbeat of the older one too: the chat holds the end state of the newer one until then.
     assert await _shown(chat) == (older.turn_id, older.turn_id)
     with Session(chat.engine) as session:
         session.get_one(AgentConversationModel, chat.conversation_id).activity_at = datetime(2026, 1, 1, tzinfo=UTC)

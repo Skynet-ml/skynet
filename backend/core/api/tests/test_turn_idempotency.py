@@ -32,8 +32,21 @@ from ..routers import generalist_agent as agent_mod
 from ..routers import turn_events
 from ..routers._chat_window import stored_window
 from ..routers.agent_history import TURN_RUNS_KEY
+from ..routers.turn_events import TURN_END
 from .test_generalist_persistence import _fund, _RunningChat, running_chat
-from .test_turn_events import _KEY, _POST, _STOP, _ended, _follow, _start, _Stream, _until, chat, store
+from .test_turn_events import (
+    _KEY,
+    _POST,
+    _STOP,
+    _ended,
+    _follow,
+    _other_instance,
+    _start,
+    _Stream,
+    _until,
+    chat,
+    store,
+)
 
 __all__ = ["chat", "running_chat", "store"]
 
@@ -43,50 +56,105 @@ _DB_URL = os.environ.get("SKYNET_SCHEDULE_TEST_DB_URL", "")
 
 
 def _rows(engine: Engine, content: str = "slow") -> list[AgentMessageModel]:
-    """Return the stored user messages with a text."""
+    """Return the stored user messages with a text.
+
+    Args:
+        engine: The chat database.
+        content: The text.
+
+    Returns:
+        The rows, the oldest first.
+    """
     with Session(engine) as session:
         found = select(AgentMessageModel).where(AgentMessageModel.role == "user", AgentMessageModel.content == content)
         return list(session.scalars(found.order_by(AgentMessageModel.id)))
 
 
 def _chats(engine: Engine) -> int:
-    """Return the number of chats."""
+    """Return the number of chats.
+
+    Args:
+        engine: The chat database.
+
+    Returns:
+        The number.
+    """
     with Session(engine) as session:
         return session.scalar(select(func.count()).select_from(AgentConversationModel)) or 0
 
 
 def _fund_too(engine: Engine) -> None:
-    """Give the second user a balance."""
+    """Give the second user a balance.
+
+    Args:
+        engine: The chat database.
+    """
     with Session(engine) as session:
         session.add(BillingCustomerModel(username=_EDITOR, stripe_customer_id="cus_2", balance_cents=10_000))
         session.commit()
 
 
 def _send(chat: _RunningChat, fields: dict[str, Any]) -> _Stream:
-    """Send the slow message with these fields of the request."""
+    """Send the slow message with these fields of the request.
+
+    Args:
+        chat: The served chat.
+        fields: Fields that replace the ones of the request, or add to them.
+
+    Returns:
+        The request.
+    """
     request = {"user_message": "slow", "conversation_id": chat.conversation_id, "steer_key": _KEY, "detach": True}
     return _Stream(chat.app, "POST", _POST, json={**request, **fields})
 
 
 def _start_as_editor(chat: _RunningChat, **body: Any) -> _Stream:
-    """Send the slow message as the second user."""
+    """Send the slow message as the second user.
+
+    Args:
+        chat: The served chat.
+        **body: As ``fields`` of :func:`_send`.
+
+    Returns:
+        The request.
+    """
     request = {"user_message": "slow", "conversation_id": chat.conversation_id, "steer_key": _KEY, "detach": True}
     return _Stream(chat.app, "POST", _POST, name=_EDITOR, json={**request, **body})
 
 
 def _finished(stream: _Stream, turn_id: str, conversation_id: str) -> None:
-    """Check that a response names a turn that ended."""
+    """Check that a response names a turn that ended.
+
+    Args:
+        stream: The response, which ended.
+        turn_id: The turn's id.
+        conversation_id: The turn's chat.
+    """
     assert stream.status == 200
     assert json.loads(stream.text) == {"conversation_id": conversation_id, "turn_id": turn_id, "state": "finished"}
 
 
 @pytest.fixture
 def titles(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Record the title model's calls."""
+    """Record the title model's calls.
+
+    Args:
+        monkeypatch: Replaces the title model.
+
+    Returns:
+        The chats that got a title, one entry for each call.
+    """
     calls: list[str] = []
 
     def title(*args: Any) -> str:
-        """Note the chat that gets a title."""
+        """Note the chat that gets a title.
+
+        Args:
+            *args: The title model's arguments; the fourth one is the chat.
+
+        Returns:
+            No title.
+        """
         calls.append(args[3])
         return ""
 
@@ -96,7 +164,11 @@ def titles(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 @pytest.fixture
 def postgres() -> Iterator[Engine]:
-    """Give the test its own schema of a real PostgreSQL."""
+    """Give the test its own schema of a real PostgreSQL.
+
+    Yields:
+        The engine.
+    """
     if not _DB_URL.startswith("postgresql"):
         pytest.skip("Set SKYNET_SCHEDULE_TEST_DB_URL to a disposable PostgreSQL database.")
     schema = f"turn_ids_{uuid4().hex[:12]}"
@@ -152,12 +224,28 @@ async def test_a_repeated_send_joins_the_running_turn_and_then_names_it(
 
 
 async def _send_at_once(chat: _RunningChat, conversation_id: str | None, count: int = 4) -> list[_Stream]:
-    """Send one message several times, each time after every request looked for an earlier one."""
+    """Send one message several times, each time after every request looked for an earlier one.
+
+    Args:
+        chat: The served chat.
+        conversation_id: The chat, or ``None`` for a new one.
+        count: How many times.
+
+    Returns:
+        The requests.
+    """
     looks = 0
     look = agent_mod._first_send
 
     def wait(*args: Any) -> Any:
-        """Hold the first look of each request until all of them found nothing."""
+        """Hold the first look of each request until all of them found nothing.
+
+        Args:
+            *args: The arguments of the look.
+
+        Returns:
+            What the look found.
+        """
         nonlocal looks
         found = look(*args)
         looks += 1
@@ -265,9 +353,9 @@ async def test_a_repeated_send_of_a_turn_that_lost_its_log_waits_only_a_moment(
 @pytest.mark.parametrize("new_chat", [False, True])
 @pytest.mark.parametrize("edit", [False, True])
 async def test_a_send_that_failed_before_its_turn_ran_starts_with_the_next_try(
-    chat: _RunningChat, monkeypatch: pytest.MonkeyPatch, new_chat: bool, edit: bool
+    chat: _RunningChat, monkeypatch: pytest.MonkeyPatch, titles: list[str], new_chat: bool, edit: bool
 ) -> None:
-    """Its message stays one row, and an edit deletes the replaced turns only once."""
+    """Its message stays one row, an edit deletes the replaced turns only once, and a new chat gets its title."""
     await chat.send("hi")
     chat.ran.clear()
     # The turn before the replaced one has the same text, so a second replace would delete it.
@@ -288,9 +376,27 @@ async def test_a_send_that_failed_before_its_turn_ran_starts_with_the_next_try(
     await _ended()
     assert "event: done" in again.text
     assert (len(_rows(chat.engine, fields["text"])), _chats(chat.engine)) == (stored, chats)
+    assert len(titles) == new_chat
     late = _start(chat, **fields)
     await late.end()
     _finished(late, again.turn_id, row.conversation_id)
+
+
+@pytest.mark.usefixtures("store")
+async def test_the_next_try_keeps_a_title_that_the_user_wrote(
+    chat: _RunningChat, monkeypatch: pytest.MonkeyPatch, titles: list[str]
+) -> None:
+    """The first try made the chat, and the user named it before the next one."""
+    chat.gate.set()
+    with monkeypatch.context() as patch:
+        patch.setattr(agent_mod, "_with_media_references", lambda *_args: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            await _start(chat, client_turn_id=_ID, conversation_id=None).end()
+    (row,) = [row for row in _rows(chat.engine) if row.client_turn_id == _ID]
+    renamed = await chat.request("PATCH", f"/agent/conversations/{row.conversation_id}", json={"title": "Mine"})
+    assert renamed.is_success
+    assert "event: done" in await _start(chat, client_turn_id=_ID, conversation_id=None).end()
+    assert titles == []
 
 
 @pytest.mark.usefixtures("store")
@@ -317,7 +423,12 @@ async def test_a_bad_id_is_refused(chat: _RunningChat, value: str) -> None:
 
 
 def _share(engine: Engine, conversation_id: str) -> None:
-    """Let another user write in the chat."""
+    """Let another user write in the chat.
+
+    Args:
+        engine: The chat database.
+        conversation_id: The chat.
+    """
     with Session(engine) as session:
         session.add(
             ChatShareGrantModel(
@@ -451,7 +562,14 @@ _SENT: list[tuple[int, dict[str, Any]]] = [
 
 @pytest.fixture
 def compacted(chat: _RunningChat) -> tuple[str, list[dict[str, Any]]]:
-    """Store a compacted chat, and return its id and the history that the web app sends for it."""
+    """Store a compacted chat, and return its id and the history that the web app sends for it.
+
+    Args:
+        chat: The served chat.
+
+    Returns:
+        The chat's id and the history.
+    """
     with Session(chat.engine) as session:
         session.add(AgentConversationModel(id="compacted", username="alice@example.com", title="t"))
         session.flush()
@@ -467,11 +585,26 @@ def compacted(chat: _RunningChat) -> tuple[str, list[dict[str, Any]]]:
 
 @pytest.fixture
 def prompts(chat: _RunningChat, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
-    """Record the history that each turn gives the agent."""
+    """Record the history that each turn gives the agent.
+
+    Args:
+        chat: The served chat.
+        monkeypatch: Replaces the agent.
+
+    Returns:
+        One history for each turn.
+    """
     seen: list[Any] = []
 
     async def turn(**kwargs: Any) -> Any:
-        """Note the history, then answer."""
+        """Note the history, then answer.
+
+        Args:
+            **kwargs: The agent's arguments.
+
+        Yields:
+            The events of the chat's turn.
+        """
         seen.append(kwargs["chat_history"])
         async for event in chat.turn(**kwargs):
             yield event
@@ -571,7 +704,7 @@ async def test_the_owner_stops_a_turn_with_only_its_id(
     since = time.monotonic()
     with monkeypatch.context() as patch:
         if not here:
-            patch.setattr(agent_mod, "stop_turn", lambda *_args: False)
+            patch.setattr(agent_mod, "stop_turn", _other_instance(agent_mod.stop_turn))
         assert (await chat.request("POST", _STOP, json={"steer_key": key})).status_code == 204
     await _ended()
     assert time.monotonic() - since < 2
@@ -579,21 +712,24 @@ async def test_the_owner_stops_a_turn_with_only_its_id(
 
 
 @pytest.mark.usefixtures("store")
-async def test_the_owner_stops_an_editors_turn_and_does_not_steer_it(chat: _RunningChat) -> None:
-    """The turn uses the editor's wallet and rights, so only the editor puts text into it."""
+async def test_an_editors_turn_is_out_of_the_owners_reach_and_the_editors_repeat_joins_it(chat: _RunningChat) -> None:
+    """It uses the editor's wallet and rights. The editor gets no id of it, and the same send finds it."""
     _share(chat.engine, chat.conversation_id)
     _fund_too(chat.engine)
-    client = _start_as_editor(chat)
+    client = _start_as_editor(chat, client_turn_id=_ID)
     await client.until("partial")
-    key = f"turn:{client.turn_id}"
-    engine = chat.engine
-    assert agent_mod._turn_key(engine, key, "alice@example.com") == (_EDITOR, _KEY)
-    await chat.request("POST", "/optimizations/agent-steer", json={"steer_key": key, "text": "other"})
-    assert get_steer_store().withdraw(_EDITOR, _KEY, None)[0] == []
-    # The editor is not the owner of the chat, and has the key anyway.
-    assert agent_mod._turn_key(engine, key, _EDITOR) == (_EDITOR, key)
-    await chat.request("POST", _STOP, json={"steer_key": key})
-    await _ended()
+    (row,) = _rows(chat.engine)
+    key = f"turn:{row.id}"
+    for name in ("alice@example.com", _EDITOR):
+        assert agent_mod._turn_key(chat.engine, key, name) == key
+    since = time.monotonic()
+    again = _start_as_editor(chat, client_turn_id=_ID)
+    await again.until("partial")
+    assert time.monotonic() - since < 2
+    chat.gate.set()
+    assert again.text.startswith("event: turn_replay")
+    assert (await again.end()).endswith(TURN_END)
+    await client.end()
     assert chat.charged == [_EDITOR]
 
 

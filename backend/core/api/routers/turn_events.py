@@ -62,6 +62,7 @@ from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ._helpers import SSE_KEEPALIVE_SECONDS
 from .agent_history import is_steer
+from .late_subagents import AUTHOR_KEY, author_mark
 
 logger = logging.getLogger(__name__)
 
@@ -1134,7 +1135,10 @@ class TurnNotices:
 
 
 def owns_turn(engine: Engine, turn_id: str, username: str) -> bool:
-    """Tell whether a turn exists in a chat of the user. A turn has the id of its user message.
+    """Tell whether a turn exists that the user sent in a chat of their own. A turn has the id of its user message.
+
+    The events hold what only the sender may see, as the costs and the account that paid. So the owner cannot follow
+    the turn of an editor, and nobody can follow one from before the chat went to them.
 
     Args:
         engine: The chat database.
@@ -1152,7 +1156,8 @@ def owns_turn(engine: Engine, turn_id: str, username: str) -> bool:
         if message is None or message.role != "user" or is_steer(message) or str(message.id) != turn_id:
             return False
         chat = session.get(AgentConversationModel, message.conversation_id)
-        return chat is not None and chat.username == username
+        sent = (message.router_metadata or {}).get(AUTHOR_KEY) == author_mark(username)
+        return sent and chat is not None and chat.username == username
 
 
 def create_turn_events_router(*, job_store: Any) -> APIRouter:
@@ -1180,7 +1185,8 @@ def create_turn_events_router(*, job_store: Any) -> APIRouter:
 
         Args:
             turn_id: The turn's id, from ``conversation_meta`` or the conversation.
-            current_user: The authenticated caller; only the owner of the conversation can follow.
+            current_user: The authenticated caller; only the owner of the conversation can follow, and only a turn of
+                their own.
             last_event_id: The id of the last event that the client has; absent sends the turn from its start.
             last_id: The same id from a browser, which may not send that header here.
 

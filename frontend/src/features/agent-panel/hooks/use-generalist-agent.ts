@@ -2509,9 +2509,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         : undefined;
     const lostChat = sessionsRef.current.get(key)?.conversationId;
     if (lost?.turnId && lostChat) {
-      void loadConversation(lostChat).then(({ detail }) => {
+      void loadConversation(lostChat).then(({ detail, missing }) => {
         const now = sessionsRef.current.get(key);
-        if (detail && now?.messages === current && now.status === "error") showSaved(key, detail, true);
+        if (now?.messages !== current || now.status !== "error") return;
+        if (detail) showSaved(key, detail, true);
+        else if (missing) {
+          patchSession(key, { error: msg("agent.tool.chat_tab.error.chat_not_found"), errorCode: CHAT_DELETED });
+        } else toast.error(msg("auto.features.agent.panel.lib.stream.literal.1"));
       });
       return;
     }
@@ -2550,7 +2554,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       (asWritten(message).text === lastUser.content && lost?.clientTurnId) || undefined,
     );
     if (carries) dropLateInputs(key);
-  }, [canPlan, dropLateInputs, patchMessages, requestRun, sendTurn, showSaved, steerQueueFor]);
+  }, [canPlan, dropLateInputs, patchMessages, patchSession, requestRun, sendTurn, showSaved, steerQueueFor]);
 
   const stopSession = React.useCallback((key: string) => {
     steerQueueFor(key).pause();
