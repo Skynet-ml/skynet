@@ -62,7 +62,13 @@ struct RunListModelTests {
         let old = (0..<60).map { "r\($0)" }
         #expect(ids(model).filter { $0.hasPrefix("r") } == old)
         #expect(Set(ids(model)).count == ids(model).count)
+        // A refresh starts the list again at its first page.
         await model.refresh()
+        #expect(ids(model) == Array((new + old).prefix(25)))
+        while !model.state.hasAllRuns {
+            model.loadMore()
+            await runsEventually("load ends") { !model.state.isLoading }
+        }
         #expect(ids(model) == new + old)
     }
 
@@ -159,7 +165,7 @@ struct RunListModelTests {
         for number in 0..<20 {
             let entry = #"{"optimization_id":"r0","status":"running","name":"n\#(number)"}"#
             server.streams[0].send("message", #"{"active_jobs":[\#(entry)]}"#)
-            model.loadMore()
+            model.loadMore(automatic: true)
             try? await Task.sleep(for: .milliseconds(3))
         }
         await runsSettle()
@@ -241,5 +247,195 @@ struct RunListModelTests {
         #expect(model.state.runs[0].status == .cancelled)
         #expect(model.state.busyRunID == nil)
         #expect(model.state.notice == nil)
+    }
+
+    // MARK: Long lists
+
+    private func tick(_ ids: [String]) -> String {
+        let entries = ids.map { #"{"optimization_id":"\#($0)","status":"running","name":"Run \#($0)"}"# }
+        return #"{"active_jobs":[\#(entries.joined(separator: ","))]}"#
+    }
+
+    /// Loads all runs with a search, as a person can, and clears the search.
+    private func longList(_ table: RunsFakeTable) async -> RunListModel {
+        let model = model(table)
+        model.start()
+        await runsEventually("first page") { !model.state.isLoading }
+        model.setSearch("nothing has this name")
+        await runsEventually("all runs") { model.state.hasAllRuns && !model.state.isLoading }
+        model.setSearch("")
+        return model
+    }
+
+    @Test func aQuietReloadOfALongListReadsOnlyItsHead() async {
+        let table = RunsFakeTable(1000)
+        table.rows[0].status = "running"
+        let model = await longList(table)
+        await runsEventually("stream") { server.open("/optimizations/stream").count == 1 }
+        server.streams[0].send("message", tick(["r0"]))
+        await runsSettle()
+        let count = server.requests.count
+        table.rows.insert(.init(id: "new"), at: 0)
+        table.rows[1].pausable = true
+        clock.time.advance(11)
+        server.streams[0].send("message", tick(["r0"]))
+        await runsEventually("reload") { ids(model).first == "new" && !model.state.isLoading }
+        #expect(server.requests.count == count + 1)
+        #expect(ids(model).sorted() == table.rows.map(\.id).sorted())
+        #expect(model.state.held.map(\.id) == table.rows.map(\.id))
+        #expect(model.state.hasAllRuns)
+        model.stop()
+    }
+
+    @Test func anOldRunThatEndsShowsItsEnd() async {
+        let table = RunsFakeTable(400)
+        table.rows[0].status = "running"
+        table.rows[300].status = "running"
+        let model = await longList(table)
+        await runsEventually("stream") { server.open("/optimizations/stream").count == 1 }
+        server.streams[0].send("message", tick(["r0", "r300"]))
+        await runsSettle()
+        let count = server.requests.count
+        table.rows[300].status = "failed"
+        server.streams[0].send("message", tick(["r0"]))
+        await runsEventually("ended") { model.state.held[300].status == .failed }
+        #expect(server.requests.count <= count + 2)
+        #expect(model.state.held.map(\.id) == table.rows.map(\.id))
+        model.stop()
+    }
+
+    @Test func aRunThatLeftTheOldPagesMakesNoGapAndNoRepeat() async {
+        let table = RunsFakeTable(200)
+        table.rows[0].status = "running"
+        let model = await longList(table)
+        await runsEventually("stream") { server.open("/optimizations/stream").count == 1 }
+        table.rows.remove(at: 150)
+        server.streams[0].send("message", tick(["r0"]))
+        await runsEventually("shorter") { !model.state.hasAllRuns && !model.state.isLoading }
+        #expect(model.state.held.map(\.id) == Array(table.rows.prefix(50)).map(\.id))
+        while !model.state.hasAllRuns {
+            model.loadMore(automatic: true)
+            await runsEventually("page") { !model.state.isLoading }
+        }
+        #expect(model.state.held.map(\.id) == table.rows.map(\.id))
+        model.stop()
+    }
+
+    @Test func manyNewRunsStartTheListAgain() async {
+        let table = RunsFakeTable(200)
+        table.rows[0].status = "running"
+        let model = await longList(table)
+        await runsEventually("stream") { server.open("/optimizations/stream").count == 1 }
+        table.rows.insert(contentsOf: (0..<70).map { .init(id: "new\($0)") }, at: 0)
+        server.streams[0].send("message", tick(["r0"]))
+        await runsEventually("new head") { model.state.held.first?.id == "new0" && !model.state.isLoading }
+        #expect(model.state.held.map(\.id) == Array(table.rows.prefix(model.state.held.count)).map(\.id))
+        #expect(!model.state.hasAllRuns)
+        model.stop()
+    }
+
+    @Test func aControlOfAnOldRunShowsItsNewState() async {
+        let table = RunsFakeTable(400)
+        table.rows[300].status = "running"
+        let model = await longList(table)
+        server.answer = { request in
+            guard request.method == .post else { return table.answer(request) }
+            table.rows[300].status = "cancelled"
+            return .ok("{}")
+        }
+        let count = server.requests.count
+        await model.confirm(.init(run: model.state.held[300], control: .cancel))
+        #expect(model.state.held[300].status == .cancelled)
+        #expect(server.requests.count <= count + 3)
+        model.stop()
+    }
+
+    // MARK: A failed older page
+
+    @Test func aFailedOlderPageWaitsForThePerson() async {
+        let table = RunsFakeTable(60)
+        table.rows[0].status = "running"
+        let model = model(table)
+        model.start()
+        await runsEventually("stream") { server.open("/optimizations/stream").count == 1 }
+        server.answer = { $0.target.contains("offset=0") ? table.answer($0) : .error(500, "x") }
+        model.loadMore(automatic: true)
+        await runsEventually("failed") { model.state.olderFailed }
+        let count = server.requests.count
+        model.loadMore(automatic: true)
+        clock.time.advance(11)
+        server.streams[0].send("message", tick(["r0"]))
+        await runsEventually("quiet reload") { model.state.failure == nil }
+        model.loadMore(automatic: true)
+        await runsSettle()
+        #expect(model.state.olderFailed)
+        #expect(server.requests.dropFirst(count).allSatisfy { $0.contains("offset=0") })
+
+        server.answer = { table.answer($0) }
+        model.loadMore()
+        #expect(!model.state.olderFailed)
+        await runsEventually("older page") { model.state.held.count > 25 }
+        model.stop()
+    }
+
+    @Test(arguments: [false, true])
+    func aRefreshOrTheNetworkAllowsTheOlderPageAgain(isNetwork: Bool) async {
+        let table = RunsFakeTable(60)
+        let model = model(table)
+        model.start()
+        await runsEventually("first page") { model.state.held.count == 25 }
+        table.isOnline = false
+        model.loadMore(automatic: true)
+        await runsEventually("failed") { model.state.olderFailed }
+        await model.refresh()
+        #expect(model.state.olderFailed)
+        table.isOnline = true
+        if isNetwork {
+            model.networkChanged(isOnline: false)
+            model.networkChanged(isOnline: true)
+        } else {
+            await model.refresh()
+        }
+        await runsEventually("allowed") { !model.state.olderFailed && !model.state.isLoading }
+        model.loadMore(automatic: true)
+        await runsEventually("older page") { model.state.held.count > 25 }
+        model.stop()
+    }
+
+    @Test func anOlderPageGoesOnAfterTheBackground() async {
+        let table = RunsFakeTable(60)
+        let model = model(table)
+        model.start()
+        await runsEventually("first page") { model.state.held.count == 25 }
+        let gate = RunsGate()
+        server.answer = { request in
+            if !request.target.contains("offset=0") { await gate.pass() }
+            return table.answer(request)
+        }
+        model.loadMore(automatic: true)
+        await runsEventually("asked") { gate.isReached }
+        // The row stays on the screen, so it does not ask a second time.
+        model.stop()
+        gate.open()
+        model.start()
+        await runsEventually("older page") { model.state.held.count > 25 }
+        model.stop()
+    }
+
+    @Test func aSearchStopsAtAFailedPage() async {
+        let table = RunsFakeTable(120)
+        let model = model(table)
+        await model.refresh()
+        server.answer = { $0.target.contains("offset=0") ? table.answer($0) : .error(500, "x") }
+        model.setSearch("r119")
+        await runsEventually("failed") { model.state.olderFailed && !model.state.isLoading }
+        let count = server.requests.count
+        model.setSearch("r11")
+        await runsSettle()
+        #expect(server.requests.count == count)
+        server.answer = { table.answer($0) }
+        model.loadMore()
+        await runsEventually("complete") { model.state.hasAllRuns }
+        #expect(ids(model).count == 11)
     }
 }

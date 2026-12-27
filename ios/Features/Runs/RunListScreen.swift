@@ -17,6 +17,7 @@ struct RunListScreen: View {
 
     var body: some View {
         List {
+            // The row settings must go to each row, so a `Group` is right here.
             Group {
                 // An empty view still takes the height of a row.
                 if balance.state == .empty {
@@ -84,7 +85,10 @@ struct RunListScreen: View {
         case .noMatch:
             message(
                 .magnifyingGlass, title: Localized.text("mobile.runs.no_match.title"),
-                text: Localized.text("mobile.runs.no_match.body"))
+                text: Localized.text("mobile.runs.no_match.body"),
+                // The search did not read all runs.
+                actionTitle: state.olderFailed ? Localized.text("mobile.common.retry") : nil
+            ) { model.loadMore() }
         case .runs(let sections):
             ForEach(sections) { section in
                 Section {
@@ -96,11 +100,16 @@ struct RunListScreen: View {
                     .textCase(nil)
                 }
             }
-            // The id changes with each page, so a page that adds no visible row still asks for the next one.
-            if !state.hasAllRuns {
+            if state.olderFailed {
+                SkynetButton(Localized.text("mobile.common.retry"), kind: .plain) { model.loadMore() }
+                    .frame(maxWidth: .infinity)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(ColorTokens.background.color)
+            } else if !state.hasAllRuns {
+                // The id changes with each page, so a page that adds no visible row still asks for the next one.
                 loading
                     .id(state.loadedCount)
-                    .onAppear { model.loadMore() }
+                    .onAppear { model.loadMore(automatic: true) }
             }
         }
     }
@@ -113,9 +122,11 @@ struct RunListScreen: View {
             .listRowBackground(ColorTokens.background.color)
     }
 
-    private func message(_ icon: Ph, title: String, text: String? = nil, actionTitle: String? = nil) -> some View {
+    private func message(
+        _ icon: Ph, title: String, text: String? = nil, actionTitle: String? = nil, action: (() -> Void)? = nil
+    ) -> some View {
         SkynetEmptyState(icon: icon, title: title, message: text, actionTitle: actionTitle) {
-            Task { await model.refresh() }
+            if let action { action() } else { Task { await model.refresh() } }
         }
         .listRowSeparator(.hidden)
         .listRowBackground(ColorTokens.background.color)

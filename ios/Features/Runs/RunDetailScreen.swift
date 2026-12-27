@@ -17,7 +17,9 @@ struct RunDetailScreen: View {
     private var model: RunDetailModel { store.model }
 
     var body: some View {
-        Group {
+        // Not a `Group`: it would give the modifiers to each branch, and a change between them would stop
+        // and start the model.
+        ZStack {
             if let run = state.run {
                 page(run)
             } else {
