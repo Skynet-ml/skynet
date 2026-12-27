@@ -1902,8 +1902,9 @@ async def test_a_text_that_a_turn_holds_at_its_end(world: World, monkeypatch: py
     assert [row.content for row in world.messages() if row.role == "user"] == ["one"]
 
 
-async def test_a_text_that_comes_while_an_ended_turn_holds_another(
-    world: World, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("first_end", ["waits for the first text", "writes the queue", "is over"])
+async def test_a_text_that_comes_after_the_end_of_its_turn(
+    world: World, monkeypatch: pytest.MonkeyPatch, first_end: str
 ) -> None:
     """The post of the second text ends after the turn. Both texts go to the queue in their order."""
     monkeypatch.setattr(chats, "CLAIM_SECONDS", 1.0)
@@ -1914,8 +1915,22 @@ async def test_a_text_that_comes_while_an_ended_turn_holds_another(
     turn, store, post = await world.turn(), chats.get_steer_store(), chats.get_steer_store().post
     where = {"chat": CHAT, "turn": sent["body"]["turn_id"]}
     assert (await phone.ask("chats.steer", {"text": "first"}, **where))["code"] == "ok"
-    taken = await on_thread(store.take, USER, turn.steer_key, list(turn.steer_ids))
-    assert [text for _, text in taken] == ["first"]
+    if first_end == "waits for the first text":
+        taken = await on_thread(store.take, USER, turn.steer_key, list(turn.steer_ids))
+        assert [text for _, text in taken] == ["first"]
+    handler = world.bridge.handlers["chats"]
+    assert isinstance(handler, chats.Handler)
+    change, is_writing, may_write = handler.queues.change, asyncio.Event(), asyncio.Event()
+
+    async def slow_change(*args: Any) -> Any:
+        """Hold the first write of the queue."""
+        if not is_writing.is_set():
+            is_writing.set()
+            await may_write.wait()
+        return await change(*args)
+
+    if first_end == "writes the queue":
+        monkeypatch.setattr(handler.queues, "change", slow_change)
     is_posting = asyncio.Event()
     loop = asyncio.get_running_loop()
 
@@ -1930,12 +1945,17 @@ async def test_a_text_that_comes_while_an_ended_turn_holds_another(
     await asyncio.wait_for(is_posting.wait(), 10)
     turn.stop()
     await until(lambda: not live_turns.running(CHAT))
-    # The first end of the turn waits for the first text now.
-    await asyncio.sleep(0.2)
+    if first_end == "waits for the first text":
+        await asyncio.sleep(0.2)
+    elif first_end == "writes the queue":
+        await asyncio.wait_for(is_writing.wait(), 10)
+    else:
+        await until(lambda: [message.text for message in queue_of(world).messages] == ["first"])
+        await until(lambda: not handler.is_starting(CHAT))
     is_ended.set()
     assert (await second)["code"] == "ok"
-    handler = world.bridge.handlers["chats"]
-    assert isinstance(handler, chats.Handler)
+    await asyncio.sleep(0.2)
+    may_write.set()
     await until(lambda: not handler.is_starting(CHAT))
     assert [message.text for message in queue_of(world).messages] == ["first", "second"]
     assert turn.steer_ids == {}

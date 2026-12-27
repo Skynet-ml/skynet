@@ -598,9 +598,14 @@ class Handler(GroupHandler):
 
                 def merge(queue: Queue) -> Queue:
                     """Write the new queue."""
-                    return Queue(queue.held or is_held or is_unsure, (*unread.values(), *queue.messages))
+                    waiting = queue.messages
+                    # An earlier end of this turn can have texts at the front, and they came first.
+                    first = max((at for at, message in enumerate(waiting, 1) if message.id in turn.requeued), default=0)
+                    messages = (*waiting[:first], *unread.values(), *waiting[first:])
+                    return Queue(queue.held or is_held or is_unsure, messages)
 
                 await self.queues.change(chat_id, merge)
+                turn.requeued.update(message.id for message in unread.values())
                 await self._forget_unread(turn, unread)
         except Exception as error:
             logger.warning("The queue of a chat did not change after a turn (%s)", type(error).__name__)
