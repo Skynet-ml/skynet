@@ -56,6 +56,31 @@ struct ChatListModelTests {
         #expect(server.requests.count == count)
     }
 
+    /// The quiet read of an empty list is no first load. The person keeps seeing "No chats".
+    @Test func aQuietReadKeepsTheEmptyListOnTheScreen() async {
+        model.start()
+        await chatEventually("empty") { model.state.content == .empty && !model.state.isLoading }
+        var seen: [ChatListModel.State.Content] = []
+        model.onChange = { seen.append($0.content) }
+        await chatEventually("sleeps") { clock.sleeps == [15] }
+        clock.wake()
+        await chatEventually("read again") { clock.sleeps == [15, 15] }
+        #expect(!seen.isEmpty && seen.allSatisfy { $0 == .empty })
+        await model.refresh()
+        #expect(seen.allSatisfy { $0 == .empty })
+
+        // A new search has no answer yet, and its own quiet read keeps its answer.
+        model.setSearch("x")
+        #expect(model.state.content == .loading)
+        await chatEventually("waits for the last key") { clock.sleeps.last == 0.3 }
+        clock.wake()
+        await chatEventually("no match") { model.state.content == .noMatch }
+        seen = []
+        await model.refresh()
+        #expect(!seen.isEmpty && seen.allSatisfy { $0 == .noMatch })
+        model.stop()
+    }
+
     @Test func aSearchGoesToTheServerAndWaitsForTheLastKey() async {
         server.chats = ["a", "b"]
         server.titles = ["b": "C++ & tests"]

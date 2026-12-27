@@ -23,7 +23,7 @@ import Testing
     }
 
     @Test func theWorkOpensAndFolds() throws {
-        var feed = ChatFeed()
+        var feed = ChatFeed<FakeMarkdown>()
         feed.update(state(turn: try rows("subagents")))
         #expect(feed.turn.map(\.id) == ["m101/user", "m102/work", "m102/answer"])
         feed.toggle("m102/work")
@@ -45,7 +45,7 @@ import Testing
     @Test func theAnchorIsTheFirstRowOnTheScreen() {
         func answer(_ id: String) -> ChatRow { ChatRow(id: id, content: .answer(id)) }
         let hidden = ChatRow(id: "steps", content: .startSteps([]))
-        var feed = ChatFeed()
+        var feed = ChatFeed<FakeMarkdown>()
         feed.update(state(earlier: [hidden, answer("b")], turn: [answer("c")]))
         #expect(feed.earlier.map(\.id) == ["b"])
         var next = state(earlier: [answer("a"), hidden, answer("b")], turn: [answer("c")])
@@ -178,6 +178,21 @@ import Testing
         #expect(ChatEnding.failed(code: nil).retry == .send)
         #expect(ChatEnding.lost.retry == .load)
         #expect(ChatEnding.cut.retry == nil)
+    }
+
+    @Test func aResultNamesItsLanguage() {
+        func language(_ row: ChatToolRow, _ result: ChatJSON) -> String {
+            var call = row.call
+            call.result = result
+            return ChatToolRow(call: call, awaitsApproval: false, children: []).resultLanguage
+        }
+        let read = call("read_file", ["path": .string("src/App.SWIFT")])
+        #expect(language(read, .string("let a = 1")) == "swift")
+        #expect(language(read, .object(["a": .integer(1)])) == "json")
+        #expect(language(read, .null) == "swift")
+        #expect(language(call("read_file", ["path": .string("a.b/c d")]), .string("x")) == "")
+        #expect(language(call("read_file", ["path": .string(".env")]), .string("x")) == "")
+        #expect(language(call("exec_command", ["cmd": .string("cat a.py")]), .string("x")) == "")
     }
 
     @Test func aLongResultShowsItsStart() {

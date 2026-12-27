@@ -5,9 +5,9 @@ import Testing
 
 @Suite struct ChatTextPartsTests {
     /// The parts of a text that arrives in pieces of `step` characters.
-    private func stream(_ text: String, step: Int) -> [ChatTextCutter.Part] {
+    private func stream(_ text: String, step: Int) -> [String] {
         var cutter = ChatTextCutter()
-        var parts: [ChatTextCutter.Part] = []
+        var parts: [String] = []
         var end = text.startIndex
         while end < text.endIndex {
             end = text.index(end, offsetBy: step, limitedBy: text.endIndex) ?? text.endIndex
@@ -38,8 +38,8 @@ import Testing
         var cutter = ChatTextCutter()
         let parts = cutter.parts(text)
         #expect(parts.count > 1)
-        #expect(parts.allSatisfy { $0.text.utf8.count <= ChatTextCutter.largest })
-        #expect(visible(parts.map(\.text).joined()).unicodeScalars.elementsEqual(visible(text).unicodeScalars))
+        #expect(parts.allSatisfy { $0.utf8.count <= ChatTextCutter.largest })
+        #expect(visible(parts.joined()).unicodeScalars.elementsEqual(visible(text).unicodeScalars))
     }
 
     @Test(arguments: [texts[0], texts[1], texts[3], texts[6]], [7, 900])
@@ -51,7 +51,7 @@ import Testing
     @Test func aShortTextIsOnePart() {
         var cutter = ChatTextCutter()
         #expect(cutter.parts("").isEmpty)
-        #expect(cutter.parts("a\n\nb\n") == [.init(text: "a\n\nb\n", openFence: nil)])
+        #expect(cutter.parts("a\n\nb\n") == ["a\n\nb\n"])
     }
 
     @Test func anotherTextStartsAgain() {
@@ -60,27 +60,12 @@ import Testing
         let other = "New " + Self.paragraphs
         var fresh = ChatTextCutter()
         #expect(cutter.parts(other) == fresh.parts(other))
-        #expect(cutter.parts("Short") == [.init(text: "Short", openFence: nil)])
+        #expect(cutter.parts("Short") == ["Short"])
     }
 
-    @Test func theCutsAreAtEmptyLinesOutsideOfCode() {
+    @Test func theCutsAreAtEmptyLines() {
         var cutter = ChatTextCutter()
-        #expect(cutter.parts(Self.paragraphs).allSatisfy { $0.text.hasPrefix("Paragraph") && $0.openFence == nil })
-        cutter = ChatTextCutter()
-        let parts = cutter.parts(Self.code)
-        #expect(parts[0].openFence == nil)
-        #expect(parts.dropFirst().allSatisfy { $0.openFence == "```swift" })
-        // The empty lines of the code stay.
-        #expect(parts.map(\.text).joined(separator: "\n") == Self.code)
-        cutter = ChatTextCutter()
-        let after = cutter.parts(Self.code + "\n\n" + Self.paragraphs)
-        #expect(after.last?.openFence == nil)
-        // A fence of tildes does not end with backticks, and a longer fence needs a longer end.
-        for (open, wrong) in [("~~~~", "```"), ("````md", "```"), ("```", "~~~")] {
-            cutter = ChatTextCutter()
-            let text = "\(open)\n\(wrong)\n" + String(repeating: "x\n\n", count: 4_000)
-            #expect(cutter.parts(text).last?.openFence == open)
-        }
+        #expect(cutter.parts(Self.paragraphs).allSatisfy { $0.hasPrefix("Paragraph") })
     }
 
     // MARK: The feed
@@ -96,7 +81,7 @@ import Testing
         return state
     }
 
-    private func part(_ item: ChatFeedItem) -> ChatTextPart? {
+    private func part(_ item: ChatFeedItem<FakeMarkdown.Block>) -> ChatTextPart? {
         if case let .text(_, part, _) = item { part } else { nil }
     }
 
@@ -105,16 +90,15 @@ import Testing
         message.media = [file("report.pdf")]
         let narration = ChatWork.Item.narration(index: 0, .init(text: Self.paragraphs, afterTools: 0))
         let empty = ChatWork.Item.narration(index: 1, .init(text: " ", afterTools: 0))
-        var feed = ChatFeed()
+        var feed = ChatFeed<FakeMarkdown>()
         feed.update(
             state([
-                ChatRow(id: "u", content: .user(message)), ChatRow(id: "p", content: .plan(Self.code)),
+                ChatRow(id: "u", content: .user(message)),
                 ChatRow(id: "w", content: .work(ChatWork(items: [narration, empty], isRunning: false, seconds: nil))),
-                ChatRow(id: "a", content: .answer(Self.paragraphs)),
             ]))
         feed.toggle("w")
         #expect(Set(feed.turn.map(\.id)).count == feed.turn.count)
-        for id in ["u", "p", "w/narration-0", "a"] {
+        for id in ["u", "w/narration-0"] {
             let parts = feed.turn.filter { $0.id == id || $0.id.hasPrefix("\(id)#") }.compactMap(part)
             #expect(parts.count > 2)
             #expect(parts.map(\.isFirst) == [true] + parts.dropFirst().map { _ in false })
@@ -123,23 +107,6 @@ import Testing
         let user = feed.turn.prefix { $0.id.hasPrefix("u") }.compactMap(part)
         #expect(user.map { if case let .user(files) = $0.kind { files.count } else { -1 } }.last == 1)
         #expect(user.dropLast().allSatisfy { $0.kind == .user(files: []) })
-        guard case .plan(openFence: "```swift")? = feed.item("p#1").flatMap(part)?.kind else {
-            Issue.record("the plan lost its code block")
-            return
-        }
-    }
-
-    @Test func theAnchorOfOlderMessagesIsThePartOfALongText() {
-        var feed = ChatFeed()
-        let long = ChatRow(id: "b", content: .answer(Self.paragraphs))
-        feed.update(state([long]))
-        let ids = feed.turn.map(\.id)
-        var next = state([ChatRow(id: "a", content: .answer(Self.paragraphs)), long])
-        next.olderAnchor = "b"
-        feed.update(next)
-        #expect(feed.olderAnchor == "b")
-        // Each row that can hold the place is still there.
-        #expect(feed.turn.map(\.id).suffix(ids.count) == ids[...])
     }
 
     // MARK: Labels
@@ -159,32 +126,5 @@ import Testing
     @Test func aLongFirstLineIsNotATitle() {
         let headline = ChatMessage.Part(text: String(repeating: "x", count: 9_000), afterTools: 0).headline
         #expect(headline?.count == 201)
-    }
-
-    /// The cost of an answer of 100 KB that streams. Run it with `-c release` for numbers.
-    @Test func aStreamedAnswerChangesOnlyItsLastRows() {
-        let text = String(Self.paragraphs.prefix(100_000))
-        var feed = ChatFeed()
-        var before: [ChatFeedItem] = []
-        var (updates, built, bytes, largest) = (0, 0, 0, 0)
-        var time = Duration.zero
-        var end = text.startIndex
-        while end < text.endIndex {
-            end = text.index(end, offsetBy: 40, limitedBy: text.endIndex) ?? text.endIndex
-            let next = state([ChatRow(id: "a", content: .answer(String(text[..<end])))])
-            time += ContinuousClock().measure { feed.update(next) }
-            let old = Set(before.map(\.id))
-            let changed = zip(feed.turn, before).filter { $0 != $1 }.map(\.0)
-                + feed.turn.filter { !old.contains($0.id) }
-            #expect(changed.count <= 2)
-            let size = changed.reduce(0) { $0 + (part($1)?.text.utf8.count ?? 0) }
-            (updates, built, bytes) = (updates + 1, built + changed.count, bytes + size)
-            largest = max(largest, size)
-            before = feed.turn
-        }
-        #expect(largest <= 2 * ChatTextCutter.largest)
-        #expect(feed.turn.count > 20)
-        print("100 KB in \(updates) pieces: \(time / updates) for each, \(feed.turn.count) rows, "
-            + "\(built) row changes, \(bytes / updates) bytes laid out for each piece, most \(largest)")
     }
 }
